@@ -4,6 +4,8 @@
 //! relays that serve nothing by id (`Hostile::AdvertisePopular`); a body comes only on the live socket of a relay
 //! whose NIP-77 set leaves the ids of the test out (`Hostile::HideFromSet`), when the test publishes it there.
 
+use std::collections::hash_map::Entry;
+
 use bigbrotr_core::Kind;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_store::migrations::Target;
@@ -681,9 +683,11 @@ async fn unserved_kept_row() {
     );
     assert_eq!(times_asked(&net, 0, &e.id), 4);
     assert!(attempts(&db, r).await.is_empty());
+    // The stop can cut a session of the newest window, whose row ends above.
     let rows = neg_rows(&db, r).await;
+    let november = |(s, _, to): &&(String, u64, u64)| s == "interrupted" && *to == DEC_1;
     assert_eq!(
-        rows.iter().filter(|(s, ..)| s == "interrupted").count(),
+        rows.iter().filter(november).count(),
         1,
         "the session of the first run: {rows:?}"
     );
@@ -1523,7 +1527,14 @@ async fn dropped_wanted_keys_leave() {
     let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
     role.hold_chain.send_replace(true);
     let (tapped, deletes) = (Arc::clone(&role.tapped), Arc::clone(&role.deletes));
-    role.until("the deletes of every body, the window held", || async {
+    let seen = std::fmt::from_fn(|f| {
+        let (deletes, held) = (&deletes, tapped.lock().unwrap().held_from.len());
+        write!(
+            f,
+            "{EVENTS} deletes, the window held: {deletes:?} deletes, {held} reports held"
+        )
+    });
+    role.until(&seen, || async {
         deletes.load(Ordering::SeqCst) == EVENTS && !tapped.lock().unwrap().held_from.is_empty()
     })
     .await;
@@ -1559,6 +1570,47 @@ async fn dropped_wanted_keys_leave() {
             .any(|p| (dropped(2)..=dropped(1)).contains(&p.1)),
         "no page with the rows of the dropped keys: {pages:?}"
     );
+}
+
+// neg::body_leaves_wanted_once. Property: the sweep delivers no body that is on its way to the chain. One NIP-77 replay
+// relay serves 2,000 events of 2023-11: each `wanted` row is deleted once, and the relay gets no `neg` sighting beside
+// its `req` one. Race: the stage waits in the middle of a copy, as the channel to the chain is full, while the sweep
+// reads two pages with the rows. Restricted: the range is proven, so no copy waits for a fallback read
+// (docs/spec/collect.md#dedupe-map). Oracles: the deletes that the stage sent; `wanted` and `sightings` read with SQL of
+// this test; docs/spec/collect.md#sweep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn body_leaves_wanted_once() {
+    const EVENTS: usize = 2_000;
+    let db = TempDb::new().await;
+    let mut own = sweep::Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let a = own.add(&db, &synthetic(EVENTS), nip77, None).await;
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, Wiring::default()).await;
+    role.hold_items.send_replace(true);
+    let (tapped, deletes) = (Arc::clone(&role.tapped), Arc::clone(&role.deletes));
+    let items = role.items.clone();
+    let full = || items.upgrade().is_some_and(|items| items.capacity() == 0);
+    role.until("the stage waits", || async { full() }).await;
+    let read = tapped.lock().unwrap().pages.len();
+    role.until("two pages of the sweep", || async {
+        let pages = &tapped.lock().unwrap().pages;
+        pages.iter().skip(read).filter(|p| p.1 > 0).count() >= 2
+    })
+    .await;
+    assert!(full());
+    role.hold_items.send_replace(false);
+    role.until("no wanted row", || async { wanted_rows(&db, a).await == 0 })
+        .await;
+    role.stop().await;
+    assert_eq!(deletes.load(Ordering::SeqCst), EVENTS);
+    let announced = db
+        .clickhouse()
+        .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'neg'")
+        .bind(a.0)
+        .fetch_one::<u64>()
+        .await
+        .unwrap();
+    assert_eq!(announced, 0);
 }
 
 // neg::sweep_reads_at_steps (review of PR #1924, must-fix 2). Property: the sweep reads `wanted` at the plan steps and
@@ -2449,6 +2501,200 @@ async fn skipped_kind_present() {
     assert_eq!(held, 0, "no body of a skipped kind");
 }
 
+// neg::known_ids_of_a_kind_at_skip (docs/spec/collect.md#spot-checks, the NIP-77 rows). Property: no check of a NIP-77
+// session asks an id of a kind that is at `skip` now and was kept before, as collect keeps no copy that would say that
+// the relay served it: a relay that serves all that it lists ends `ok` with no `missing`. The record holds 100 events
+// of kind 7 and 25 of kind 1 of 2023-11, the relay lists and serves these 125, and kind 7 is at `skip`. The record
+// also says that the relay had 25 more of kind 7 and 2 of kind 1, which it left out since: the have sample asks the 2.
+// Hostile: a relay that withholds 10 of the 25 of kind 1 still ends `violation`, so the ids of kind 7 hide nothing: a
+// sample of 20 always holds 5 of the 10, so the session asks the other ids too.
+// Sources of truth: the request logs of the relays; `sessions FINAL` by SQL; the kinds of the events made here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn known_ids_of_a_kind_at_skip() {
+    let db = TempDb::new().await;
+    let skipped = of_kind(100, 7, NOV_1 + 86_400);
+    let kept = of_kind(25, 1, NOV_1 + 2 * 86_400);
+    let left_skipped = of_kind(25, 7, NOV_1 + 3 * 86_400);
+    let left_kept = of_kind(2, 1, NOV_1 + 4 * 86_400);
+    let listed: Vec<Event> = skipped.iter().chain(&kept).cloned().collect();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let mut own = sweep::Own::default();
+    let a = own.add(&db, &listed, nip77, None).await;
+    let withhold = Hostile::Withhold {
+        ids: kept[..10].iter().map(|e| e.id).collect(),
+    };
+    let b = own.add(&db, &listed, nip77, Some(withhold)).await;
+    let x = super::spot::elsewhere(&db).await;
+    let copies: Vec<(&Event, RelayId)> = listed
+        .iter()
+        .map(|e| (e, x))
+        .chain(left_skipped.iter().chain(&left_kept).map(|e| (e, a)))
+        .collect();
+    sightings_by_writer(&db, &copies).await;
+    let policy = KindPolicy::new(
+        &[(bigbrotr_core::policy::Selector::Kind(Kind(7)), Level::Skip)],
+        Level::Full,
+    )
+    .unwrap();
+    let wiring = Wiring {
+        policy,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    let ended = async |relay| super::spot::asked_november(&db, relay, "neg").await;
+    role.until("a final row of 2023-11 on each", || async {
+        !ended(a).await.is_empty() && !ended(b).await.is_empty()
+    })
+    .await;
+    role.stop().await;
+
+    let (status, .., missing, _) = ended(a).await.remove(0);
+    assert_eq!((status.as_str(), missing), ("ok", 0));
+    let (status, .., missing, _) = ended(b).await.remove(0);
+    assert_eq!((status.as_str(), missing), ("violation", 10));
+    let of_skip: BTreeSet<EventId> = ids_of(&skipped)
+        .into_iter()
+        .chain(ids_of(&left_skipped))
+        .collect();
+    for net in &own.nets {
+        let asked: BTreeSet<EventId> = asked_by_id(net, 0).into_iter().flatten().collect();
+        assert!(asked.is_disjoint(&of_skip), "a kind at `skip` is asked");
+    }
+    let asked: BTreeSet<EventId> = asked_by_id(&own.nets[0], 0).into_iter().flatten().collect();
+    assert_eq!(asked.intersection(&ids_of(&kept)).count(), 20);
+    assert!(asked.is_superset(&ids_of(&left_kept)));
+}
+
+// neg::skipped_bodies_are_served (docs/spec/collect.md#nip77, "Unserved ids"). Property: a body that came answers its
+// id, whatever collect does with it then. A lists 500 ids of 2023-11, 450 of an ephemeral kind, which the default policy
+// has at `skip`, and B lists the same: with all served, each id is asked once over both, none is `missing`, both end
+// `ok`, and no `wanted` row stays. Hostile: with ids that A alone announces and does not serve, only those count, and
+// from 10 on they end A's session `violation`. Race: the sessions of A and B want the same ids at the same time. Source
+// of truth: the ids that A withholds; the request logs of the relays; `sessions FINAL` and `wanted` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skipped_bodies_are_served() {
+    let mut events = of_kind(450, 20_001, NOV_1 + 86_400);
+    events.extend(of_kind(50, 1, NOV_1 + 2 * 86_400));
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    for n in [0, 9, 12] {
+        let db = TempDb::new().await;
+        let mut own = sweep::Own::default();
+        // Ephemeral ones but the last two.
+        let ids = if n == 0 {
+            Vec::new()
+        } else {
+            some_of(&events, 41, n)
+        };
+        let withhold = (n > 0).then(|| Hostile::Withhold { ids: ids.clone() });
+        let a = own.add(&db, &events, nip77, withhold).await;
+        let served: Vec<Event> = events
+            .iter()
+            .filter(|e| !ids.contains(&e.id))
+            .cloned()
+            .collect();
+        let b = own.add(&db, &served, nip77, None).await;
+        let wiring = Wiring {
+            policy: KindPolicy::new(&[], Level::Full).unwrap(),
+            step_s: 1,
+            ..Wiring::default()
+        };
+        let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+        role.until("a final row of A and of B", || async {
+            !november(&db, a).await.is_empty() && !november(&db, b).await.is_empty()
+        })
+        .await;
+        role.until("no wanted row", || async {
+            wanted_rows(&db, a).await + wanted_rows(&db, b).await == 0
+        })
+        .await;
+        role.stop().await;
+
+        let ended = async |relay| {
+            let rows = november(&db, relay).await;
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            (rows[0].status.clone(), rows[0].missing)
+        };
+        let status = if n >= 10 { "violation" } else { "ok" };
+        assert_eq!(
+            ended(a).await,
+            (status.to_owned(), u64::try_from(n).unwrap())
+        );
+        assert_eq!(ended(b).await, ("ok".to_owned(), 0));
+        for e in &events {
+            let asked: Vec<usize> = own
+                .nets
+                .iter()
+                .map(|net| times_asked(net, 0, &e.id))
+                .collect();
+            if ids.contains(&e.id) {
+                assert!(asked[0] >= 3, "{asked:?}: A does not serve it");
+            } else if e.kind == Kind(20_001) {
+                assert_eq!(asked.iter().sum::<usize>(), 1, "{asked:?}");
+            } else {
+                // Once at the relay that gave its body; the spot check of the other one can ask it there too.
+                assert!(matches!(asked[..], [1, 0 | 1] | [0, 1]), "{asked:?}");
+            }
+        }
+    }
+}
+
+// neg::rejected_bodies_answer_nothing (docs/spec/collect.md#class: an event that fails its verification gives no id;
+// #verification: a kind at `skip` is no error). Property: the id of a body that fails a check is not served, so the
+// relay is asked three times and it counts in `missing`: here a false signature, and an event above the size limit.
+// Hostile: the relay sends both at each request, and 20 good bodies beside them. Source of truth: the two bodies, made
+// here; the request log of the relay; `sessions FINAL` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejected_bodies_answer_nothing() {
+    let db = TempDb::new().await;
+    let good = synthetic(20);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: good.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let mut forged = of_kind(1, 1, NOV_1 + 3 * 86_400).remove(0);
+    forged.sig[0] ^= 1;
+    let key = &fixtures::keys()[0];
+    // Its canonical size is above 512 KiB, and its message below the limit of a message, 1 KiB more.
+    let content = "x".repeat(512 << 10);
+    let huge = fixtures::signed(key, NOV_1 + 4 * 86_400, Kind(1), Vec::new(), content);
+    net.publish(0, forged.clone());
+    net.publish(0, huge.clone());
+    let relays = relays(&db, &net).await;
+    let n = relays[0].0;
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.until("the final row of 2023-11", || async {
+        !november(&db, n).await.is_empty()
+    })
+    .await;
+    role.stop().await;
+
+    let rows = november(&db, n).await;
+    assert_eq!(
+        (rows[0].status.as_str(), rows[0].missing),
+        ("ok", 2),
+        "{rows:?}"
+    );
+    for e in &good {
+        assert_eq!(times_asked(&net, 0, &e.id), 1);
+    }
+    for id in [&forged.id, &huge.id] {
+        assert!(times_asked(&net, 0, id) >= 3);
+        assert!(body_sigs(&db, id).await.is_empty());
+    }
+    let rejected = rejected_by_method(&db, n).await;
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert!(
+        rejected[0].1.contains("bad_sig=3") && rejected[0].1.contains("too_large:1=3"),
+        "{rejected:?}"
+    );
+}
+
 // neg::kept_kinds_listed (#2150). Property: with `default = "skip"` and a list of kept kinds, the `COUNT` and the
 // `NEG-OPEN` of a NIP-77 session list the kept kinds, and its local set holds only them, so an honest relay's session
 // ends `ok` with no fetch of a skipped kind (docs/spec/config.md#filters). The policy keeps kind 1 only. N, a NIP-77
@@ -2516,6 +2762,612 @@ async fn kept_kinds_listed() {
     assert!(
         asked_by_id(&net, 0).iter().all(|q| q.is_disjoint(&skipped)),
         "no id of kind 7 asked"
+    );
+}
+
+/// The bounds of `wanted` that give each relay `per_relay` rows, and no late request. The ceiling of the requests of a
+/// host counts the minutes of the plan: the sessions of a narrow room send many.
+fn narrow(per_relay: u64, first_step: u64) -> Wiring {
+    let total = 5 * per_relay;
+    Wiring {
+        step_s: 60,
+        slow: Duration::MAX,
+        plan_net: true,
+        first_step,
+        wanted_max: Some(total),
+        wanted: WantedRows { total, per_relay },
+        ..Wiring::default()
+    }
+}
+
+/// A closed NEG session of 2023-11.
+#[derive(Debug)]
+struct Ended {
+    status: String,
+    t_from: u64,
+    t_to: u64,
+    missing: u64,
+    remote_ids: u64,
+}
+
+/// The closed NEG sessions of `relay` in 2023-11, in the order of their starts.
+async fn november(db: &TempDb, relay: RelayId) -> Vec<Ended> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(status), t_from, t_to, missing, remote_ids FROM sessions FINAL \
+             WHERE relay = ? AND method = 'neg' AND status != 'open' AND t_from >= ? AND t_to <= ? \
+             ORDER BY id",
+        )
+        .bind(relay.0)
+        .bind(NOV_1)
+        .bind(DEC_1)
+        .fetch_all::<(String, u64, u64, u64, u64)>()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(status, t_from, t_to, missing, remote_ids)| Ended {
+            status,
+            t_from,
+            t_to,
+            missing,
+            remote_ids,
+        })
+        .collect()
+}
+
+/// `rows` cover 2023-11: each stretch starts right below the last, and only the final one is `ok`.
+fn assert_chain(rows: &[Ended]) {
+    let mut top = DEC_1;
+    let covers: Vec<&Ended> = rows.iter().filter(|r| r.t_from < r.t_to).collect();
+    for (i, r) in covers.iter().enumerate() {
+        assert_eq!(r.t_to, top, "a stretch that is not right below: {rows:?}");
+        top = r.t_from;
+        let last = i + 1 == covers.len();
+        assert_eq!(r.status, if last { "ok" } else { "no_credit" }, "{rows:?}");
+    }
+    assert_eq!(top, NOV_1, "{rows:?}");
+}
+
+/// The seconds of 2023-11 below the lowest stretch of `relay` that a row covers; `None` when nothing is covered.
+fn lowest(rows: &[Ended]) -> Option<u64> {
+    rows.iter()
+        .filter(|r| r.t_from < r.t_to)
+        .map(|r| r.t_from)
+        .min()
+}
+
+/// Holds `relay` from the copy of the oldest event that it serves on: only its last session asks that one, so a role
+/// that stops after a cut session never has the whole month, however late the test sees the cut.
+fn before_its_last(
+    relay: RelayId,
+    events: &[Event],
+    withheld: &[EventId],
+) -> Vec<(RelayId, Trigger)> {
+    let served = events.iter().filter(|e| !withheld.contains(&e.id));
+    let oldest = served.min_by_key(|e| e.created_at).unwrap();
+    vec![(relay, Trigger::Copy(oldest.id))]
+}
+
+/// Every `n`-th of `events`, `take` of them.
+fn some_of(events: &[Event], n: usize, take: usize) -> Vec<EventId> {
+    let ids: Vec<EventId> = events.iter().step_by(n).take(take).map(|e| e.id).collect();
+    assert_eq!(ids.len(), take);
+    ids
+}
+
+// neg::cut_session_covers_its_pieces (docs/spec/collect.md#nip77, "Pieces"). Property: a window of ten times the room of
+// `wanted` comes to its end over sessions that each cover the pieces they finished, with and without `COUNT` and over a
+// restart: each stretch starts right below the last, the final session is `ok`, and each body is asked once. With
+// `COUNT` the relay names at most half again as many ids as it has. The events lie in 84 minutes of the month, so the
+// first cuts by length do not split them. Source of truth: the 5,000 ids of the corpus, the request log of the relay
+// and the rows of `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cut_session_covers_its_pieces() {
+    const ROOM: u64 = 500;
+    let events = synthetic(5_000);
+    for count in [true, false] {
+        let db = TempDb::new().await;
+        let mut own = sweep::Own::default();
+        let class = ReplayClass::Nip77(Nip77 {
+            count,
+            ..Nip77::default()
+        });
+        let a = own.add(&db, &events, class, None).await;
+        let mut role = Role::start_with(&db, &own.relays, NOV_1, narrow(ROOM, 0)).await;
+        role.until("two cut sessions", || async {
+            november(&db, a).await.len() >= 2
+        })
+        .await;
+        let steps = role.steps();
+        let mut named = named(&role);
+        role.stop().await;
+        let before = november(&db, a).await;
+        assert_ne!(lowest(&before), Some(NOV_1), "count {count}: {before:?}");
+
+        let mut role = Role::start_with(&db, &own.relays, NOV_1, narrow(ROOM, steps)).await;
+        role.until("2023-11 covered", || async {
+            lowest(&november(&db, a).await) == Some(NOV_1)
+        })
+        .await;
+        named += self::named(&role);
+        role.stop().await;
+        assert_chain(&november(&db, a).await);
+        assert_eq!(sweep::seen(&db, a, "req").await, hex_ids(&events));
+        let asked: Vec<EventId> = own.asked(0).into_iter().flatten().collect();
+        let once: BTreeSet<EventId> = asked.iter().copied().collect();
+        assert_eq!(asked.len(), once.len(), "count {count}: a body asked twice");
+        assert!(!count || named <= 7_500, "{named} ids named");
+    }
+}
+
+/// A closed NEG session of 2023-11: the bodies that came for it, its samples among them, and the ids that it named and
+/// that its relay had not served before it.
+#[derive(Debug)]
+struct Asked {
+    status: String,
+    covers: bool,
+    found: u64,
+    wanted: u64,
+}
+
+/// The closed NEG sessions of `relay` in 2023-11, in the order of their starts. `need`: the ids that each named;
+/// `served`: when the relay sent a body first.
+async fn asked_by_session(
+    db: &TempDb,
+    relay: RelayId,
+    need: &HashMap<SessionId, Vec<EventId>>,
+    served: &HashMap<EventId, i64>,
+) -> Vec<Asked> {
+    let rows = db
+        .clickhouse()
+        .query(
+            "SELECT id, toString(status), t_from < t_to, found, toUnixTimestamp64Milli(started) FROM sessions FINAL \
+             WHERE relay = ? AND method = 'neg' AND status != 'open' AND t_from >= ? AND t_to <= ? \
+             ORDER BY id",
+        )
+        .bind(relay.0)
+        .bind(NOV_1)
+        .bind(DEC_1)
+        .fetch_all::<(u64, String, bool, u64, i64)>()
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|(id, status, covers, found, started)| {
+            let named: BTreeSet<&EventId> =
+                need.get(&SessionId(id)).into_iter().flatten().collect();
+            let wanted = named.iter().filter(|id| served[**id] >= started).count();
+            Asked {
+                status,
+                covers,
+                found,
+                wanted: u64::try_from(wanted).unwrap(),
+            }
+        })
+        .collect()
+}
+
+// neg::closed_socket_keeps_the_window (docs/spec/collect.md#nip77, "What the relay can serve"). Property: a relay that
+// closes each connection after 300 bodies, so its connections of one hour give fewer bodies than the window has, comes to
+// the end of the window all the same. A session whose relay has no connection left covers nothing, and the next one wants
+// at most half of what came for it, 500 in any case; each session that this room cut and that got its bodies doubles it.
+// The relay sends no body twice, but the samples of a check. Source of truth: the 4,000 ids of the corpus, the served log
+// of the relay, the lists that it gave, and the rows of `sessions FINAL` and `samples`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closed_socket_keeps_the_window() {
+    const IDS: u64 = 4_000;
+    let events = synthetic(usize::try_from(IDS).unwrap());
+    let db = TempDb::new().await;
+    let log =
+        std::env::temp_dir().join(format!("bigbrotr-closed-socket-{}.log", std::process::id()));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::CloseAfter { bodies: 300 }],
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: Some(bigbrotr_replay::ServedLog::create(&log).unwrap()),
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    // Its part of `wanted` has room for all: only what the relay serves cuts a session.
+    let mut role = Role::start_with(&db, &relays, NOV_1, narrow(5 * IDS, 0)).await;
+    role.until("2023-11 covered", || async {
+        lowest(&november(&db, relay).await) == Some(NOV_1)
+    })
+    .await;
+    let need = role.tapped.lock().unwrap().need.clone();
+    role.stop().await;
+
+    assert_chain(&november(&db, relay).await);
+    assert_eq!(sweep::seen(&db, relay, "req").await, hex_ids(&events));
+
+    let lines = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    let mut served: HashMap<EventId, i64> = HashMap::new();
+    let mut twice = BTreeSet::new();
+    for line in lines.lines() {
+        let of: Vec<&str> = line.split('\t').collect();
+        if of[2] != "req" {
+            continue;
+        }
+        let mut id = [0; 32];
+        hex::decode_to_slice(of[1], &mut id).unwrap();
+        match served.entry(EventId(id)) {
+            Entry::Vacant(first) => {
+                first.insert(of[3].parse().unwrap());
+            }
+            Entry::Occupied(_) => {
+                twice.insert(EventId(id));
+            }
+        }
+    }
+    let samples = samples::samples_of(&db, relay).await;
+    let sampled: BTreeSet<EventId> = samples.iter().map(|s| s.id).collect();
+    assert!(
+        twice.is_subset(&sampled),
+        "{} bodies asked twice, {} of them samples",
+        twice.len(),
+        twice.intersection(&sampled).count()
+    );
+
+    let sessions = asked_by_session(&db, relay, &need, &served).await;
+    let mut room = u64::MAX;
+    for s in &sessions {
+        assert!(s.wanted <= room, "a room of {room}: {sessions:?}");
+        match s.status.as_str() {
+            "interrupted" => {
+                assert!(!s.covers, "{sessions:?}");
+                room = (s.found / 2).max(500);
+            }
+            // `assert_chain` holds the others: `no_credit` with a stretch, and `ok` at the end.
+            _ => room = room.saturating_mul(2),
+        }
+    }
+    assert_eq!((sessions[0].covers, sessions[0].wanted), (false, IDS));
+    let cut = sessions.iter().filter(|s| s.covers).count();
+    assert!(
+        cut > 1,
+        "no session cut by what the relay serves: {sessions:?}"
+    );
+}
+
+/// The ids that the relays named in the need lists of `role`.
+fn named(role: &Role) -> usize {
+    role.tapped
+        .lock()
+        .unwrap()
+        .need
+        .values()
+        .map(Vec::len)
+        .sum()
+}
+
+// neg::a_second_past_the_room (docs/spec/collect.md#nip77, "Pieces"). Property: one second has no smaller piece, so a
+// session takes it past its room of 500 up to 2,500 ids, and a larger one is walked by pages. Source of truth: the
+// events of the one second of each relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_past_the_room() {
+    let keys = fixtures::keys();
+    for (ids, paged) in [(2_000, false), (3_000, true)] {
+        // Ten kinds: the walk of a second with more than a page of events goes by kind.
+        let events: Vec<Event> = (0..ids)
+            .map(|i| {
+                let kind = Kind(1_000 + u16::try_from(i % 10).unwrap());
+                let content = format!("one second {i}");
+                fixtures::signed(&keys[0], SYNTHETIC_BASE, kind, Vec::new(), content)
+            })
+            .collect();
+        let db = TempDb::new().await;
+        let mut own = sweep::Own::default();
+        let nip77 = ReplayClass::Nip77(Nip77::default());
+        let a = own.add(&db, &events, nip77, None).await;
+        let mut role = Role::start_with(&db, &own.relays, NOV_1, narrow(500, 0)).await;
+        role.until("each event of the second", || async {
+            sweep::seen(&db, a, "req").await == hex_ids(&events)
+        })
+        .await;
+        role.until("2023-11 covered", || async {
+            let bottom: u64 = db
+                .clickhouse()
+                .query(
+                    "SELECT min(t_from) FROM sessions FINAL WHERE relay = ? AND method IN ('neg', 'req') \
+                     AND status != 'open' AND t_from < t_to AND t_to <= ?",
+                )
+                .bind(a.0)
+                .bind(DEC_1)
+                .fetch_one()
+                .await
+                .unwrap();
+            bottom == NOV_1
+        })
+        .await;
+        role.stop().await;
+        let rows = november(&db, a).await;
+        let refused = rows.iter().any(|r| r.status == "refused_size");
+        assert_eq!(refused, paged, "{rows:?}");
+        assert_eq!(lowest(&rows) == Some(NOV_1), !paged, "{rows:?}");
+    }
+}
+
+/// How the bodies of a session stop to come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stopped {
+    Credit,
+    HostPause,
+    CleanStop,
+}
+
+// neg::cut_session_without_its_bodies (docs/spec/collect.md#nip77, "Pieces"). Property: a cut session whose bodies stop
+// before their end covers nothing, whatever stops them, and its stretch is asked again: the next session starts at the
+// top of the window. The tap holds the end of the first session, with its need ids asked of nobody, or for the clean stop
+// the end of its first body request. Source of truth:
+// the corpus and `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cut_session_without_its_bodies() {
+    let events = synthetic(1_200);
+    for by in [Stopped::Credit, Stopped::HostPause, Stopped::CleanStop] {
+        let db = TempDb::new().await;
+        let mut own = sweep::Own::default();
+        let nip77 = ReplayClass::Nip77(Nip77::default());
+        let a = own.add(&db, &events, nip77, None).await;
+        let mut wiring = narrow(500, 0);
+        if by == Stopped::CleanStop {
+            wiring.hold_from = vec![(a, Trigger::Fetched)];
+        }
+        let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+        role.hold_neg_end.send_replace(by != Stopped::CleanStop);
+        let tapped = Arc::clone(&role.tapped);
+        role.until("the cut session waits for its bodies", || async {
+            let t = tapped.lock().unwrap();
+            !t.held.is_empty() || !t.held_from.is_empty()
+        })
+        .await;
+        if let Some(e) = tapped.lock().unwrap().held.first() {
+            assert_eq!(e.status, Status::Ok, "{by:?}");
+            assert!(
+                NOV_1 < e.window.t_from && e.window.t_from < DEC_1,
+                "{by:?}: {e:?}"
+            );
+        }
+        let one = || async { !november(&db, a).await.is_empty() };
+        match by {
+            Stopped::Credit => {
+                role.credit.set(0);
+                role.release(a);
+                role.until("the final row", one).await;
+                role.credit.set(CREDIT);
+            }
+            Stopped::HostPause => {
+                // Ten steps of the plan.
+                let until_s = role.plan_s(role.steps()) + 600;
+                let pause = Pause {
+                    until_ms: i64::try_from(until_s * 1_000).unwrap(),
+                    wait_s: 600,
+                };
+                role.table.pause(&own.relays[0].1, pause);
+                role.release(a);
+                role.until("the final row", one).await;
+            }
+            Stopped::CleanStop => {
+                let steps = role.steps();
+                role.stop().await;
+                role = Role::start_with(&db, &own.relays, NOV_1, narrow(500, steps)).await;
+            }
+        }
+        role.until(&format!("2023-11 covered after {by:?}"), || async {
+            lowest(&november(&db, a).await) == Some(NOV_1)
+        })
+        .await;
+        role.stop().await;
+        let rows = november(&db, a).await;
+        assert_eq!(rows[0].t_from, rows[0].t_to, "{by:?}: {rows:?}");
+        assert_chain(&rows);
+        assert_eq!(sweep::seen(&db, a, "req").await, hex_ids(&events), "{by:?}");
+    }
+}
+
+/// How the sessions of one window come to an end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chain {
+    /// One session.
+    Whole,
+    /// Cut by the room, with a restart after the first.
+    Restart,
+    /// Cut by the room, and no final row is in the record before the last session ends: each waits for a cold row.
+    RowsWait,
+}
+
+// neg::one_verdict_over_sessions (docs/spec/collect.md#nip77, "Unserved ids"). Property: the ids that a relay announces
+// and does not serve are judged over the sessions of a window as over one: 12 of 1,212 are no violation, and count in
+// `missing` once; 13 of 1,213 are one, in the last session. The same in one session, in cut ones over a restart, and
+// in cut ones whose rows above are not in the record yet. Source of truth: the ids that the relay withholds, 1% by
+// hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_verdict_over_sessions() {
+    for (chain, unserved) in [
+        (Chain::Whole, 12),
+        (Chain::Whole, 13),
+        (Chain::Restart, 12),
+        (Chain::Restart, 13),
+        (Chain::RowsWait, 12),
+        (Chain::RowsWait, 13),
+    ] {
+        let what = format!("{chain:?}, {unserved} unserved");
+        let events = synthetic(1_200 + unserved);
+        let ids = some_of(&events, 90, unserved);
+        let db = TempDb::new().await;
+        let mut own = sweep::Own::default();
+        let nip77 = ReplayClass::Nip77(Nip77::default());
+        let mode = Hostile::Withhold { ids: ids.clone() };
+        let a = own.add(&db, &events, nip77, Some(mode)).await;
+        let room = if chain == Chain::Whole { 100_000 } else { 600 };
+        let mut wiring = narrow(room, 0);
+        if chain == Chain::Restart {
+            wiring.hold_from = before_its_last(a, &events, &ids);
+        }
+        let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+        if chain == Chain::RowsWait {
+            role.hold_finals.send_replace(true);
+        }
+        if chain == Chain::Restart {
+            role.until("a cut session", || async {
+                lowest(&november(&db, a).await).is_some()
+            })
+            .await;
+            let steps = role.steps();
+            role.stop().await;
+            assert_ne!(lowest(&november(&db, a).await), Some(NOV_1), "{what}");
+            role = Role::start_with(&db, &own.relays, NOV_1, narrow(room, steps)).await;
+        }
+        let covered = unserved == 12;
+        if chain == Chain::RowsWait {
+            let tapped = Arc::clone(&role.tapped);
+            let last = if covered {
+                Status::Ok
+            } else {
+                Status::Violation
+            };
+            role.until("the last session", || async {
+                let t = tapped.lock().unwrap();
+                let cut = t.ended.iter().filter(|e| e.1 == Status::NoCredit).count();
+                cut > 0 && t.ended.last().is_some_and(|e| e.1 == last)
+            })
+            .await;
+            assert!(
+                november(&db, a).await.is_empty(),
+                "{what}: a row in the record"
+            );
+            role.hold_finals.send_replace(false);
+        }
+        role.until("the verdict", || async {
+            let rows = november(&db, a).await;
+            lowest(&rows) == Some(NOV_1) || rows.iter().any(|r| r.status == "violation")
+        })
+        .await;
+        role.stop().await;
+        let rows = november(&db, a).await;
+        if covered {
+            assert_chain(&rows);
+            // Each stretch counts its own part of the relay's set. A session that a stop interrupted counts the pieces
+            // that it finished, and the next one asks them again.
+            let covering = || rows.iter().filter(|r| r.t_from < r.t_to);
+            let sums: (u64, u64) = (
+                covering().map(|r| r.missing).sum(),
+                covering().map(|r| r.remote_ids).sum(),
+            );
+            assert_eq!(sums, (12, 1_212), "{what}: {rows:?}");
+        } else {
+            let at = rows.iter().position(|r| r.status == "violation").unwrap();
+            assert!(
+                rows[..at]
+                    .iter()
+                    .all(|r| r.status == "no_credit" || r.t_from == r.t_to),
+                "{what}: {rows:?}"
+            );
+            assert_ne!(lowest(&rows), Some(NOV_1), "{what}: {rows:?}");
+        }
+        let cut = rows.iter().any(|r| r.status == "no_credit");
+        assert_eq!(cut, chain != Chain::Whole, "{what}: {rows:?}");
+        let ids: BTreeSet<String> = ids.iter().map(|id| hex::encode(id.0)).collect();
+        assert!(sighted(&db, a).await.is_disjoint(&ids), "{what}");
+    }
+}
+
+// neg::second_relay_brings_the_bodies (docs/spec/collect.md#nip77, "Unserved ids"). Property: a relay that announces 12
+// ids which it does not serve is judged the same when the record gets their bodies from another relay between two of
+// its sessions: its window is covered, and no id that it did not serve when asked counts as seen there. The other
+// relay brings the 12, or the whole window: then a sample of 20 can miss the unserved ids, and one that it misses is a
+// sighting. Source of truth: the 12 ids that the relay withholds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn second_relay_brings_the_bodies() {
+    let events = synthetic(1_212);
+    let ids = some_of(&events, 90, 12);
+    let withheld: BTreeSet<String> = ids.iter().map(|id| hex::encode(id.0)).collect();
+    for whole in [false, true] {
+        let db = TempDb::new().await;
+        let mut own = sweep::Own::default();
+        let nip77 = ReplayClass::Nip77(Nip77::default());
+        let mode = Hostile::Withhold { ids: ids.clone() };
+        let a = own.add(&db, &events, nip77, Some(mode)).await;
+        let brings: Vec<Event> = events
+            .iter()
+            .filter(|e| whole || ids.contains(&e.id))
+            .cloned()
+            .collect();
+        let b = own.add(&db, &brings, nip77, None).await;
+        let wiring = Wiring {
+            hold_from: before_its_last(a, &events, &ids),
+            ..narrow(600, 0)
+        };
+        let mut role = Role::start_with(&db, &own.relays[..1], NOV_1, wiring).await;
+        role.until("a cut session", || async {
+            lowest(&november(&db, a).await).is_some()
+        })
+        .await;
+        let steps = role.steps();
+        role.stop().await;
+        assert_ne!(lowest(&november(&db, a).await), Some(NOV_1));
+
+        let mut role = Role::start_with(&db, &own.relays[1..], NOV_1, narrow(100_000, steps)).await;
+        role.until("the bodies of the other relay", || async {
+            sweep::seen(&db, b, "req").await.is_superset(&withheld)
+                && november_neg(&db, b).await.is_some()
+        })
+        .await;
+        let steps = role.steps();
+        role.stop().await;
+
+        let mut role = Role::start_with(&db, &own.relays, NOV_1, narrow(600, steps)).await;
+        role.until("2023-11 covered", || async {
+            lowest(&november(&db, a).await) == Some(NOV_1)
+        })
+        .await;
+        role.stop().await;
+        let rows = november(&db, a).await;
+        assert_chain(&rows);
+        let covering = rows.iter().filter(|r| r.t_from < r.t_to);
+        let missing = usize::try_from(covering.map(|r| r.missing).sum::<u64>()).unwrap();
+        let sighted = sighted(&db, a).await.intersection(&withheld).count();
+        assert_eq!(missing + sighted, 12, "whole {whole}: {rows:?}");
+        assert!(
+            whole || sighted == 0,
+            "{sighted} unserved ids seen: {rows:?}"
+        );
+    }
+}
+
+// neg::made_up_ids_end_violation (docs/spec/collect.md#nip77, "Unserved ids"). Property: a relay that makes up one id in
+// ten ends `violation` once 100 of them are unserved, however small the room: a cut session with fewer covers its
+// pieces, and never the window. Source of truth: 1,800 events and 200 made-up ids; the rule by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn made_up_ids_end_violation() {
+    let events = synthetic(1_800);
+    let db = TempDb::new().await;
+    let mut own = sweep::Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let mode = Hostile::Advertise {
+        ids: 200,
+        serve: false,
+    };
+    let a = own.add(&db, &events, nip77, Some(mode)).await;
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, narrow(500, 0)).await;
+    role.until("a violation", || async {
+        let rows = november(&db, a).await;
+        assert_ne!(lowest(&rows), Some(NOV_1), "{rows:?}");
+        rows.iter().any(|r| r.status == "violation")
+    })
+    .await;
+    role.stop().await;
+    let rows = november(&db, a).await;
+    let at = rows.iter().position(|r| r.status == "violation").unwrap();
+    let above: u64 = rows[..at].iter().map(|r| r.missing).sum();
+    assert!(at > 0 && above < 100, "{rows:?}");
+    assert!(above + rows[at].missing >= 100, "{rows:?}");
+    assert!(
+        rows[..at].iter().all(|r| r.status == "no_credit"),
+        "{rows:?}"
     );
 }
 

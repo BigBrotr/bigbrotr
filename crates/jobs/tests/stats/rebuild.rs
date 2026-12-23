@@ -14,39 +14,50 @@ use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
 use crate::author_cohort::whole_rows;
 use crate::authors::three_days;
+use crate::month::answers;
 use crate::overlap::{START, monthly_rows};
 use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 
 /// The monthly tables that count relays, whose rows of one key from two slices stay apart.
-const MONTHLY: [&str; 4] = [
+const MONTHLY: [&str; 8] = [
     "overlap",
     "seen_only_here",
     "replication_month",
     "holder_month",
+    "deletion_compliance",
+    "no_holder_left",
+    "selective_absence",
+    "selective_absence_author",
 ];
 /// The tables of the month end that count authors.
 const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
-const OF_RELAYS: [&str; 18] = [
+const OF_RELAYS: [&str; 24] = [
+    "arrival_spread",
     "author_dist",
     "author_relay",
     "coverage_month",
     "coverage_span",
     "delay_first",
+    "deletion_compliance",
     "holder_month",
     "id_checks",
+    "no_holder_left",
     "overlap",
     "relay_day",
     "relay_declared",
     "relay_kind_month",
     "relay_lag",
     "relay_list_stats",
+    "relay_removal_month",
     "relay_span",
     "replication",
     "replication_month",
     "seen_day",
     "seen_only_here",
+    "selective_absence",
+    "selective_absence_author",
 ];
 
 fn all() -> Vec<&'static str> {
@@ -70,17 +81,15 @@ pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
     let mut ran = Vec::new();
     for table in monthly::tables().unwrap() {
         for month in monthly::due(rig.job(), &session, table).await.unwrap() {
-            monthly::run(rig.job(), &session, table, month, ONE)
-                .await
-                .unwrap()
-                .unwrap();
+            let run = Box::pin(monthly::run(rig.job(), &session, table, month, ONE));
+            rig.beside_collect(run).await.unwrap().unwrap();
             ran.push(table.name);
         }
     }
     for table in whole::TABLES {
         if whole::due(&session, table).await.unwrap() {
-            let run = whole::run(rig.job(), &session, table, &[], ONE).await;
-            run.unwrap().unwrap();
+            let run = Box::pin(whole::run(rig.job(), &session, table, &[], ONE));
+            rig.beside_collect(run).await.unwrap().unwrap();
             ran.push(table.name);
         }
     }
@@ -89,8 +98,8 @@ pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
 
 /// Rebuilds `tables` at 00:15 UTC after the insert day `day`, and none of them fails.
 async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64) -> Report {
-    let report = rebuild::run(rig.job(), tables, removed, after(day), k).await;
-    let report = report.unwrap().unwrap();
+    let report = Box::pin(rebuild::run(rig.job(), tables, removed, after(day), k));
+    let report = rig.beside_collect(report).await.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(report.day, day);
     report
@@ -98,15 +107,29 @@ async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64)
 
 /// The rows of `table` as a reader sees them. The `as_of` of a table that a day writes in part names the day of each row,
 /// and a rebuild writes every row on one.
-async fn rows(rig: &Rig, table: &str) -> Vec<String> {
+pub(crate) async fn rows(rig: &Rig, table: &str) -> Vec<String> {
     let from = match table {
         "follows"
+        | "follow_span"
+        | "mutes"
         | "relay_list"
         | "write_relay_span"
         | "relay_declared"
         | "relay_list_stats"
-        | "author_volume_month" => {
+        | "author_volume_month"
+        | "selective_absence"
+        | "selective_absence_author" => {
             format!("SELECT * FROM {table}")
+        }
+        "deletion_compliance" => {
+            "SELECT month, relay, kind, as_of, sum(told), sum(still_served), sum(still_announced), \
+                                         sum(removed) FROM deletion_compliance GROUP BY ALL"
+                .to_owned()
+        }
+        "no_holder_left" => {
+            "SELECT month, kind, as_of, sum(events), sum(not_audited), sum(caused), sum(none_left) \
+                             FROM no_holder_left GROUP BY ALL"
+                .to_owned()
         }
         "author_cohort" | "author_dist" => {
             format!("SELECT * EXCEPT authors, sum(authors) FROM {table} GROUP BY ALL")
@@ -198,33 +221,67 @@ pub(crate) async fn every_table(rig: &Rig) {
     .await;
 }
 
-// Property: a rebuild of each table gives the rows that the day job wrote over three insert days, and the monthly job
-// after them, though each table is empty before it; an event with no sighting, a late sighting of an old event, a second
-// address of a relay and a local row that came after an imported one are in them. Each checkpoint is at the last closed
-// insert day, with the loaded relay map and the next epoch, in ClickHouse too, and no table of the rebuild stays. The
-// first build of an installation, with no `derived` row and no run of a month, gives the same rows by the trigger, and
-// the day job and the jobs of the month end have nothing left to do. Source of truth: the rows of the jobs, which the other tests of this binary
-// compare with the record.
-#[tokio::test]
-async fn equals_day_job() {
+/// Three insert days with a row for every table, as the day job and the jobs of the month end left them, and those rows:
+/// an event with no sighting, a late sighting of an old event, a second address of a relay and a local row that came
+/// after an imported one are in them.
+async fn days_and_months() -> (Rig, BTreeMap<&'static str, Vec<String>>) {
     let rig = rig().await;
     every_table(&rig).await;
+    // The day job counts a spread eight days after the first live arrival, so it begins with that day. The days
+    // between have no row.
+    rig.pg(&format!("UPDATE derived SET done_ins = {}", D - 7))
+        .await;
+    let live = Ev::new(1, &hex32(0xa3, 1), T - 6 * DAY, &hex32(0xb1, 1), D - 6).seen(
+        2,
+        "live",
+        T - 6 * DAY + 9,
+        D - 6,
+    );
+    let mutes = Ev::new(10_000, &hex32(0xa3, 1), T, &hex32(0xb1, 2), D).tag(&["p", &hex32(1, 1)]);
+    rig.write(&[live, mutes]).await;
+    // And an audit found a note of October gone.
+    rig.ch(&format!(
+        "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
+         ({}, unhex('{}'), 1, toDateTime64({}, 3, 'UTC'), 'gone', 1)",
+        T - 60 * DAY,
+        hex32(0xb0, 6),
+        T + DAY + 60
+    ))
+    .await;
+    answers(&rig).await;
+    rig.run(D - 6).await;
+    rig.pg(&format!("UPDATE derived SET done_ins = {}", D - 1))
+        .await;
     rig.run(D + 2).await;
     let ran: BTreeSet<&str> = months(&rig).await.into_iter().collect();
-    assert_eq!(ran, MONTHLY.into_iter().chain(OF_AUTHORS).collect());
+    // One run writes the two tables of a step.
+    let mut one_each: BTreeSet<&str> = MONTHLY.into_iter().chain(OF_AUTHORS).collect();
+    one_each.remove("selective_absence_author");
+    assert_eq!(ran, one_each);
     let before = every_row(&rig).await;
-    let empty = async || {
-        for table in all() {
-            rig.ch(&format!("TRUNCATE TABLE {table}")).await;
-        }
-    };
     for (table, rows) in &before {
         assert!(!rows.is_empty(), "{table} has no row to compare");
     }
-    empty().await;
+    (rig, before)
+}
+
+async fn empty(rig: &Rig) {
+    for table in all() {
+        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+    }
+}
+
+// Property: a rebuild of each table gives the rows that the day job wrote over three insert days, and the monthly job
+// after them, though each table is empty before it. Each checkpoint is at the last closed insert day, with the loaded
+// relay map and the next epoch, in ClickHouse too, and no table of the rebuild stays. Source of truth: the rows of the
+// jobs, which the other tests of this binary compare with the record.
+#[tokio::test]
+async fn equals_day_job() {
+    let (rig, before) = days_and_months().await;
+    empty(&rig).await;
     let report = run(&rig, &all(), Removed::Keep, D + 2, ONE).await;
     let read: Vec<u32> = report.months.iter().map(|m| m.0).collect();
-    assert_eq!(read, [0, 202_609, 202_610, 202_612, 1]);
+    assert_eq!(read, [0, 202_609, 202_610, 202_611, 202_612, 1]);
     let after = every_row(&rig).await;
     for (table, rows) in &before {
         assert_eq!(&after[table], rows, "{table}");
@@ -241,8 +298,16 @@ async fn equals_day_job() {
         "SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ({made})"
     );
     assert_eq!(rig.read(&left).await, Vec::<String>::new());
+}
 
-    empty().await;
+// Property: the first build of an installation, with no `derived` row and no run of a month, gives by the trigger the
+// rows that the day job wrote over three insert days, and the monthly job after them, though each table is empty before
+// it; then the day job and the jobs of the month end have nothing left to do. Source of truth: the rows of the jobs,
+// which the other tests of this binary compare with the record.
+#[tokio::test]
+async fn first_build_equals_day_job() {
+    let (rig, before) = days_and_months().await;
+    empty(&rig).await;
     rig.pg("DELETE FROM derived; DELETE FROM job").await;
     let report = trigger(&rig, D + 2).await.unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -294,7 +359,6 @@ async fn author_relay_sums_months() {
 async fn month_in_slices() {
     let rig = rig().await;
     crate::seen_only::many(&rig).await;
-    rig.run(D).await;
     let report = run(&rig, &all(), Removed::Keep, D, ONE).await;
     assert_eq!(
         report.months.len(),
@@ -332,6 +396,7 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
         ("seen_only_here", "month"),
         ("replication_month", "month"),
         ("holder_month", "toYYYYMM(month)"),
+        ("no_holder_left", "month"),
         ("author_volume_month", "toYYYYMM(month)"),
     ] {
         let merged = if MONTHLY.contains(&table) || OF_AUTHORS.contains(&table) {
@@ -374,8 +439,9 @@ async fn removed_months() {
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
     // Fourteen of them are those of `author_volume_month`: two rows for each of the seven groups of the two kinds. Three
-    // are of the tags: the notes in `facet_month` and in `facet_day`, and the tag name of the list, which one key used.
-    assert_eq!(before.len(), 47, "{before:#?}");
+    // are of the tags: the notes in `facet_month` and in `facet_day`, and the tag name of the list, which one key used. One
+    // is that of `no_holder_left`: no audit covers the events of kind 1.
+    assert_eq!(before.len(), 50, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
@@ -482,7 +548,12 @@ async fn requests_of_a_removed_month() {
 
 /// Rebuilds `table` at 00:15 UTC after the insert day `day` as a person asks for it, without the rows of the removed
 /// months `drop`: how it ended, the rows that it counted, and what it said, each month with no time.
-async fn asked(rig: &Rig, table: &str, drop: &[u32], day: i32) -> ((Ended, u64), Vec<Said>) {
+pub(crate) async fn asked(
+    rig: &Rig,
+    table: &str,
+    drop: &[u32],
+    day: i32,
+) -> ((Ended, u64), Vec<Said>) {
     let said = Mutex::new(Vec::new());
     let tell = |mut what: Said| {
         if let Said::Month { took, .. } = &mut what {
@@ -585,6 +656,7 @@ async fn leaving_is_what_goes() {
         .await;
     assert!(ticks.unwrap().is_empty());
     of_months.sort_unstable();
+    // Those with rows here: `arrival_spread` and `relay_removal_month` have none.
     let with_a_month = [
         "active_authors",
         "author_cohort",
@@ -595,6 +667,7 @@ async fn leaving_is_what_goes() {
         "facet_month",
         "holder_month",
         "kind_day",
+        "no_holder_left",
         "overlap",
         "relay_day",
         "relay_kind_month",
@@ -886,9 +959,11 @@ fn on_three_and_one(at: u64, n: u64) -> [Ev; 3] {
 }
 
 /// The tables with a month whose rows count canonical relays, so they read `sightings`.
-const MONTHS_OF_RELAYS: [&str; 10] = [
+/// `arrival_spread` and `relay_removal_month` have a month too, and no row here.
+const MONTHS_OF_RELAYS: [&str; 11] = [
     "delay_first",
     "holder_month",
+    "no_holder_left",
     "overlap",
     "relay_day",
     "relay_kind_month",
@@ -1061,7 +1136,8 @@ pub(crate) async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
     };
     let working = queued().await;
     let due = rebuild::due(rig.job(), after(day)).await.unwrap();
-    let report = rebuild::trigger(rig.job(), after(day), ONE).await.unwrap();
+    let report = Box::pin(rebuild::trigger(rig.job(), after(day), ONE));
+    let report = rig.beside_collect(report).await.unwrap();
     assert_eq!(due, working || report.is_some());
     report
 }

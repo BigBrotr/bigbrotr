@@ -1,11 +1,14 @@
 //! A test database as the day job finds it, and the rows of the record that a test writes with SQL.
 
+use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::{Bulk, Disk, Live};
+use bigbrotr_store::pg::rows::governor::{self, Governor};
 use bigbrotr_store::testkit::TempDb;
 
 /// The first insert day of the tests: 2026-12-09.
@@ -18,7 +21,7 @@ pub(crate) const DAY: u64 = 86_400;
 pub(crate) const ONE: u64 = 1_000_000_000;
 
 /// The tables of the day job, in the order of docs/spec/statistics.md#day-job.
-pub(crate) const TABLES: [&str; 25] = [
+pub(crate) const TABLES: [&str; 29] = [
     "kind_day",
     "relay_day",
     "relay_kind_month",
@@ -36,8 +39,12 @@ pub(crate) const TABLES: [&str; 25] = [
     "relay_list",
     "relay_list_stats",
     "write_relay_span",
+    "follow_span",
+    "mutes",
     "author_relay",
     "relay_declared",
+    "arrival_spread",
+    "relay_removal_month",
     "delay_first",
     "relay_lag",
     "seen_day",
@@ -104,6 +111,60 @@ impl Rig {
         }
     }
 
+    /// `work` beside a collect that ticks each second: a session of the test holds the collect lock, and its row gives
+    /// the go-ahead. So a statement of a job reads that row, as beside a live collection; with no collect each one takes
+    /// a whole tick of the governor, whose reads of the engine take most of the time of a run on a few rows. The caller
+    /// boxes a job: its future is large.
+    pub(crate) async fn beside_collect<T>(&self, work: impl Future<Output = T>) -> T {
+        const LOCK: &str = "x'6262636f6c6c6563'::bigint";
+        let (pg, connection) = tokio_postgres::connect(&self.url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let took: bool = pg
+            .query_one(&format!("SELECT pg_try_advisory_lock({LOCK})"), &[])
+            .await
+            .unwrap()
+            .get(0);
+        if !took {
+            // The collect of the test itself.
+            return work.await;
+        }
+        let ticks = async {
+            loop {
+                let row = Governor {
+                    at: SystemTime::now(),
+                    credit: 0,
+                    cap: 1,
+                    epoch_ms: 2_000,
+                    live: Live::Reading,
+                    bulk: Bulk::MayStart,
+                    guard: Disk::None,
+                    p: None,
+                    m: None,
+                    l: None,
+                    delayed: 0,
+                    rejected: 0,
+                    disk_free: 1,
+                    wanted: 0,
+                    reason: "test".to_owned(),
+                    stages: serde_json::json!({}),
+                };
+                governor::upsert(&pg, &row).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let out = tokio::select! {
+            out = work => out,
+            () = ticks => unreachable!("collect ticks on"),
+        };
+        // The end of the session frees it too, but some moments later.
+        pg.execute(&format!("SELECT pg_advisory_unlock({LOCK})"), &[])
+            .await
+            .unwrap();
+        out
+    }
+
     /// A statement of the test itself in ClickHouse.
     pub(crate) async fn ch(&self, sql: &str) {
         if let Err(e) = self.db.clickhouse().query_raw(sql).execute().await {
@@ -163,7 +224,8 @@ impl Rig {
     /// `day::due` says so.
     pub(crate) async fn run_k(&self, day: i32, k: u64) -> Report {
         let due = day::due(self.job(), after(day)).await.unwrap();
-        let report = day::run(self.job(), after(day), k).await.unwrap();
+        let run = Box::pin(day::run(self.job(), after(day), k));
+        let report = self.beside_collect(run).await.unwrap();
         let report = report.unwrap_or_else(|| panic!("another run holds the working tables"));
         assert_eq!(due, !report.days.is_empty() || !report.failed.is_empty());
         report

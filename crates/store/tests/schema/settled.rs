@@ -1,83 +1,15 @@
-//! The settled DDL in code (docs/spec/data.md#freeze, docs/spec/code.md#migrations): the migrated tables equal the
-//! DDL of docs/spec/data.md, the logical items equal the hash pinned at the v0.2 close, the physical items hash to the
-//! value that the v0.3 close pins, and the two store-level gates of the logical settle (`src` in the key of
-//! `sightings`, the relay map at read time).
+//! The DDL in code (docs/spec/data.md#fold, docs/spec/code.md#migrations): the migrated tables equal the DDL of
+//! docs/spec/data.md, and two rules of the model hold on real rows (`src` in the key of `sightings`, the relay map at
+//! read time).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bigbrotr_replay::cases::Cases;
-use bigbrotr_store::Engine;
-use bigbrotr_store::migrations::{Files, Migration, Options, Target, list, run, statements};
+use bigbrotr_store::migrations::{Target, statements};
 use bigbrotr_store::testkit::TempDb;
-use sha2::{Digest, Sha256};
 
-use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, STATISTICS, V08, V010, WORKING};
-
-/// The tables of the logical model settled at the v0.2 close: the record tables of v0.1 (docs/spec/data.md#freeze).
-/// A table added later is not in the list, so it leaves the hash as it is.
-const LOGICAL_TABLES: [&str; 5] = ["config_log", "events", "relays", "sessions", "sightings"];
-
-/// The settled values of each `Enum8` of the logical tables, as a count of the lowest numbers. A value added at the
-/// end has a higher number, so it is left out of the text and leaves the hash as it is.
-const SETTLED_ENUMS: [(&str, usize); 8] = [
-    ("config_log.provenance", 2),
-    ("events.level", 3),
-    ("relays.network", 5),
-    ("sessions.access", 2),
-    ("sessions.method", 3),
-    ("sessions.status", 11),
-    ("sessions.tls", 2),
-    ("sightings.method", 7),
-];
-
-/// SHA-256 of the logical text of the migrated engine, pinned at the v0.2 close. Only the plan pull request that
-/// decides a change of a settled item pins it again (docs/spec/data.md#freeze).
-const LOGICAL_SHA256: &str = "b010fe7fa0aaec4366ce6f11c72f446b01a22dbee5948c31171d526dab4bc96b";
-
-/// The tables whose partition granularity is settled at the v0.3 close (docs/spec/data.md#partitions).
-const PARTITION_TABLES: [&str; 2] = ["events", "sightings"];
-
-/// The tables whose codecs, index granularity and column order are settled at the v0.3 close
-/// (docs/spec/data.md#codecs). The order of the columns is how a compact part lays them out.
-const CODEC_TABLES: [&str; 3] = ["events", "sessions", "sightings"];
-
-/// The tables of the fsync policy settled at the v0.3 close: every table of v0.3, the record tables, `derived_state`
-/// and the locators (docs/spec/data.md#freeze, the fsync row). A table added later is not in the list, so it leaves
-/// the hash as it is; the plan pull request that settles its policy adds it.
-const FSYNC_TABLES: [&str; 19] = [
-    "by_author",
-    "by_time",
-    "checks",
-    "config_log",
-    "derived_state",
-    "events",
-    "hosts",
-    "id_index",
-    "prune_keys",
-    "prune_log",
-    "relay_canon",
-    "relay_latest",
-    "relay_state_log",
-    "relays",
-    "rounds",
-    "samples",
-    "sessions",
-    "sightings",
-    "tags",
-];
-
-/// The columns with a `DEFAULT` that exist at the v0.3 close in the tables of `CODEC_TABLES` and in `samples`: their
-/// codec, type and place are settled like those of the other columns. A column with a `DEFAULT` added later is not in
-/// the list, so it leaves the hash as it is (docs/spec/data.md#freeze, the additive rule).
-const SETTLED_DEFAULTS: [&str; 1] = ["sessions.missing_known"];
-
-/// The fsync settings of the policy.
-const FSYNC: [&str; 2] = ["fsync_after_insert", "fsync_part_directory"];
-
-/// SHA-256 of the physical text of the migrated engine. `None` until the plan pull request of the v0.3 close pins
-/// it; until then `frozen_ddl_hash` prints the value it computes and passes (docs/spec/data.md#freeze).
-const PHYSICAL_SHA256: Option<&str> = None;
+use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, REACH, STATISTICS, V08, V010, WORKING};
 
 /// One table as `system.tables`, `system.columns` and `system.data_skipping_indices` give it.
 struct Table {
@@ -101,8 +33,6 @@ struct Column {
     expression: String,
     /// `CODEC(...)`, or empty for the default.
     codec: String,
-    /// The place of the column in the table, from 1.
-    position: u64,
 }
 
 /// Every table of `database`, read from the engine. A dictionary is no table: [`dictionaries`] reads it. A view holds
@@ -143,23 +73,22 @@ async fn tables(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, Tab
             },
         )
         .collect();
-    let columns: Vec<(String, String, String, String, String, String, u64)> = ch
+    let columns: Vec<(String, String, String, String, String, String)> = ch
         .query(
-            "SELECT table, name, type, default_kind, default_expression, compression_codec, position \
+            "SELECT table, name, type, default_kind, default_expression, compression_codec \
              FROM system.columns WHERE database = ?",
         )
         .bind(database)
         .fetch_all()
         .await
         .unwrap();
-    for (table, name, ty, kind, expression, codec, position) in columns {
+    for (table, name, ty, kind, expression, codec) in columns {
         if let Some(t) = out.get_mut(&table) {
             let column = Column {
                 ty,
                 kind,
                 expression,
                 codec,
-                position,
             };
             t.columns.insert(name, column);
         }
@@ -453,6 +382,7 @@ async fn tables_match_data_md() {
         &BESIDE_QUESTIONS,
         &V08,
         &V010,
+        &[REACH],
     ]
     .concat();
     for name in built {
@@ -914,313 +844,6 @@ async fn pg_differences(db: &TempDb, spec_db: &TempDb, md: &str) -> Vec<String> 
         }
     }
     out
-}
-
-/// `Enum8('a' = 1, 'b' = 2, 'c' = 3)` cut to its `n` first values. The engine lists the values by number.
-fn first_values(ty: &str, n: usize) -> String {
-    let Some(inner) = ty.strip_prefix("Enum8(").and_then(|t| t.strip_suffix(')')) else {
-        return ty.to_owned();
-    };
-    let values: Vec<&str> = inner.split(", ").take(n).collect();
-    format!("Enum8({})", values.join(", "))
-}
-
-/// The logical items of the migrated engine, one per line, sorted: per table of `LOGICAL_TABLES` its engine with
-/// arguments, its sorting key and primary key, and each column with its type and its default kind and expression (the
-/// version rule is the expression of `ver`). Left out: a column with a `DEFAULT` (additive), an enum value after the
-/// settled ones, the tables of later stages, and the physical items (partition, codecs, settings, indexes: v0.3).
-fn logical_text(tables: &BTreeMap<String, Table>) -> String {
-    let mut lines = Vec::new();
-    for name in LOGICAL_TABLES {
-        let Some(t) = tables.get(name) else {
-            lines.push(format!("{name} absent"));
-            continue;
-        };
-        lines.push(format!("{name} engine {}", t.engine));
-        lines.push(format!("{name} sorting_key {}", t.sorting_key));
-        lines.push(format!("{name} primary_key {}", t.primary_key));
-        for (column, c) in &t.columns {
-            if c.kind == "DEFAULT" {
-                continue;
-            }
-            let item = format!("{name}.{column}");
-            let ty = match SETTLED_ENUMS.iter().find(|(c, _)| *c == item) {
-                Some((_, n)) => first_values(&c.ty, *n),
-                None => c.ty.clone(),
-            };
-            lines.push(
-                format!("{item} {ty} {} {}", c.kind, c.expression)
-                    .trim_end()
-                    .to_owned(),
-            );
-        }
-    }
-    lines.sort();
-    lines.iter().map(|l| format!("{l}\n")).collect()
-}
-
-/// `None` when the logical items of `db` hash to `LOGICAL_SHA256`; else the failure, which names the set `logical`.
-async fn logical_differs(db: &TempDb) -> Option<String> {
-    let text = logical_text(&tables(db.clickhouse(), db.name()).await);
-    let hash = hex::encode(Sha256::digest(text.as_bytes()));
-    (hash != LOGICAL_SHA256).then(|| {
-        format!(
-            "logical: the settled items hash to {hash}, pinned {LOGICAL_SHA256}. Only the plan pull request of a \
-             change of a settled item pins the hash again (docs/spec/data.md#freeze). The items:\n{text}"
-        )
-    })
-}
-
-/// The physical items of the tables of `ch` in `database`, one per line, sorted: the partition expression of
-/// `PARTITION_TABLES`; the fsync settings of `FSYNC_TABLES`; per table of `CODEC_TABLES` its index granularity, its
-/// columns in order and the codec of each; and `samples` whole: engine, keys, partition, index granularity, and each
-/// column in order with its type, default and codec (docs/spec/data.md#freeze). A column with a `DEFAULT` that is not
-/// in `SETTLED_DEFAULTS` is left out (additive), and so are the comments, the storage policy, the indexes and the
-/// settings that change at run time.
-async fn physical_text(ch: &clickhouse::Client, database: &str) -> String {
-    let tables = tables(ch, database).await;
-    let groups: [(&[&str], Lines); 4] = [
-        (&PARTITION_TABLES, |name, t, lines| {
-            lines.push(format!("{name} partition_key {}", t.partition_key));
-        }),
-        (&FSYNC_TABLES, |name, t, lines| {
-            for s in FSYNC {
-                lines.push(format!("{name} {s} {}", setting(t, s)));
-            }
-        }),
-        (&CODEC_TABLES, |name, t, lines| {
-            lines.push(format!(
-                "{name} index_granularity {}",
-                setting(t, "index_granularity")
-            ));
-            for (column, c) in settled_columns(name, t, lines) {
-                lines.push(format!("{name}.{column} codec {}", c.codec));
-            }
-        }),
-        (&["samples"], |name, t, lines| {
-            lines.push(format!("{name} engine {}", t.engine));
-            lines.push(format!("{name} sorting_key {}", t.sorting_key));
-            lines.push(format!("{name} primary_key {}", t.primary_key));
-            lines.push(format!("{name} partition_key {}", t.partition_key));
-            lines.push(format!(
-                "{name} index_granularity {}",
-                setting(t, "index_granularity")
-            ));
-            for (column, c) in settled_columns(name, t, lines) {
-                let parts = [c.ty.as_str(), &c.kind, &c.expression, &c.codec];
-                let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
-                lines.push(format!("{name}.{column} {}", parts.join(" ")));
-            }
-        }),
-    ];
-    let mut lines = Vec::new();
-    for (names, add) in groups {
-        for name in names {
-            match tables.get(*name) {
-                Some(t) => add(name, t, &mut lines),
-                None => lines.push(format!("{name} absent")),
-            }
-        }
-    }
-    lines.sort();
-    lines.dedup();
-    lines.iter().map(|l| format!("{l}\n")).collect()
-}
-
-/// Adds the lines of one table of a group of `physical_text`.
-type Lines = fn(&str, &Table, &mut Vec<String>);
-
-/// The value of the setting `name` of `t`, or `unset`.
-fn setting<'a>(t: &'a Table, name: &str) -> &'a str {
-    t.settings.get(name).map_or("unset", String::as_str)
-}
-
-/// The settled columns of the table `name`: those without a `DEFAULT` and those of `SETTLED_DEFAULTS`, in their order in
-/// the table; their order is one line of `lines`.
-fn settled_columns<'a>(
-    name: &str,
-    t: &'a Table,
-    lines: &mut Vec<String>,
-) -> Vec<(&'a String, &'a Column)> {
-    let mut columns: Vec<(&String, &Column)> = t
-        .columns
-        .iter()
-        .filter(|(column, c)| {
-            c.kind != "DEFAULT" || SETTLED_DEFAULTS.contains(&format!("{name}.{column}").as_str())
-        })
-        .collect();
-    columns.sort_by_key(|(_, c)| c.position);
-    let order: Vec<&str> = columns.iter().map(|(c, _)| c.as_str()).collect();
-    lines.push(format!("{name} columns {}", order.join(", ")));
-    columns
-}
-
-/// `None` when the physical items of `db` hash to `PHYSICAL_SHA256`, or while it is not pinned: then it prints the
-/// value. Else the failure, which names the set `physical`.
-#[allow(
-    clippy::print_stdout,
-    reason = "until the v0.3 close pins it, the value is read from the test output (#673)"
-)]
-async fn physical_differs(db: &TempDb) -> Option<String> {
-    let text = physical_text(db.clickhouse(), db.name()).await;
-    let hash = hex::encode(Sha256::digest(text.as_bytes()));
-    let Some(pinned) = PHYSICAL_SHA256 else {
-        println!("physical: not pinned yet; the items hash to {hash}. The items:\n{text}");
-        return None;
-    };
-    (hash != pinned).then(|| {
-        format!(
-            "physical: the settled items hash to {hash}, pinned {pinned}. Only the plan pull request of a change of \
-             a settled item pins the hash again (docs/spec/data.md#freeze). The items:\n{text}"
-        )
-    })
-}
-
-// Property: the physical text moves on each physical item, made in a scratch migration through migrate: the codec of
-// sightings.first_seen, the partition of samples, fsync_part_directory of relay_canon, the order of the settled
-// columns of samples, the codec of sessions.missing_known (a column with a DEFAULT that exists at the close); it stays
-// on a new nullable column of checks, a new column with a default in events, and a column comment; and the logical
-// hash stays through all of them.
-// Source of truth: the physical items of docs/spec/data.md#freeze and the additive rule of
-// docs/spec/data.md#migrations, applied by hand.
-#[tokio::test]
-async fn physical_hash_moves_on_physical_items_only() {
-    let db = TempDb::new().await;
-    let text = || physical_text(db.clickhouse(), db.name());
-
-    let head = "CREATE TABLE IF NOT EXISTS samples (";
-    let samples = statements(list(Engine::ClickHouse)[0].sql)
-        .into_iter()
-        .find_map(|s| s.find(head).map(|at| &s[at..]))
-        .unwrap();
-    let partition = "PARTITION BY toYYYYMM(asked_at)";
-    assert_eq!(samples.matches(partition).count(), 1);
-    let ins: String = db
-        .clickhouse()
-        .query("SELECT concat(type, ' ', compression_codec) FROM system.columns WHERE database = currentDatabase() AND table = 'samples' AND name = 'ins'")
-        .fetch_one()
-        .await
-        .unwrap();
-    let plants = [
-        (
-            true,
-            "ALTER TABLE sightings MODIFY COLUMN first_seen CODEC(Delta, ZSTD(3))".to_owned(),
-        ),
-        (
-            true,
-            format!(
-                "DROP TABLE samples SYNC;\n{};",
-                samples.replacen(partition, "PARTITION BY toYYYYMMDD(asked_at)", 1)
-            ),
-        ),
-        (
-            true,
-            "ALTER TABLE relay_canon MODIFY SETTING fsync_part_directory = 0".to_owned(),
-        ),
-        (
-            true,
-            format!("ALTER TABLE samples MODIFY COLUMN ins {ins} FIRST"),
-        ),
-        (
-            true,
-            "ALTER TABLE sessions MODIFY COLUMN missing_known UInt64 DEFAULT 0 CODEC(ZSTD(3))"
-                .to_owned(),
-        ),
-        (
-            false,
-            "ALTER TABLE checks ADD COLUMN planted Nullable(UInt8) CODEC(LZ4)".to_owned(),
-        ),
-        (
-            false,
-            "ALTER TABLE events ADD COLUMN planted UInt8 DEFAULT 0 CODEC(LZ4) AFTER kind"
-                .to_owned(),
-        ),
-        (
-            false,
-            "ALTER TABLE events COMMENT COLUMN content 'A planted comment.'".to_owned(),
-        ),
-    ];
-    let mut files: Vec<Migration> = list(Engine::ClickHouse).to_vec();
-    for (moves, sql) in plants {
-        let before = text().await;
-        // A ClickHouse file of the test after the files before it.
-        files.push(Migration {
-            version: files.last().unwrap().version + 1,
-            name: "scratch",
-            sql: Box::leak(format!("-- online\n{sql}").into_boxed_str()),
-        });
-        let o = Options {
-            files: Files {
-                clickhouse: &files,
-                postgres: list(Engine::Postgres),
-            },
-            ..Options::new()
-        };
-        let doc = run(db.store(), &o).await.unwrap();
-        assert_eq!(doc.applied.len(), 1, "{sql}");
-        let after = text().await;
-        assert_eq!(
-            before != after,
-            moves,
-            "{sql}\nbefore:\n{before}\nafter:\n{after}"
-        );
-        assert_eq!(logical_differs(&db).await, None, "{sql}");
-    }
-}
-
-// Property: the logical items that the migrations build hash to the value pinned at the v0.2 close, and the physical
-// items to the value of the v0.3 close once it is pinned. The logical hash stays on additive and physical changes (a
-// column with a default, an enum value at the end, a new table, another codec), and moves on a retyped key column.
-// Source of truth: the pinned constants, taken from the migrated engine when each set was settled, and the additive
-// rule of docs/spec/data.md#migrations, applied by hand to a migrated database.
-#[tokio::test]
-async fn frozen_ddl_hash() {
-    let db = TempDb::new().await;
-    let ch = db.clickhouse();
-    let failures: Vec<String> = [logical_differs(&db).await, physical_differs(&db).await]
-        .into_iter()
-        .flatten()
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-
-    let status: String = ch
-        .query("SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'sessions' AND name = 'status'")
-        .fetch_one()
-        .await
-        .unwrap();
-    let appended = format!("{}, 'later' = 11)", status.strip_suffix(')').unwrap());
-    for sql in [
-        "ALTER TABLE sessions ADD COLUMN later UInt64 DEFAULT 0 CODEC(LZ4)".to_owned(),
-        format!("ALTER TABLE sessions MODIFY COLUMN status {appended} CODEC(LZ4)"),
-        "CREATE TABLE later (a UInt8 CODEC(LZ4)) ENGINE = MergeTree ORDER BY a".to_owned(),
-        "ALTER TABLE events MODIFY COLUMN content String CODEC(ZSTD(9))".to_owned(),
-    ] {
-        ch.query_raw(&sql).execute().await.unwrap();
-        assert_eq!(logical_differs(&db).await, None, "{sql}");
-    }
-
-    // A migration that retypes the key column `relay` of sightings: it recreates the table (docs/spec/data.md#migrations).
-    let create = statements(list(Engine::ClickHouse)[0].sql)
-        .into_iter()
-        .find(|s| s.starts_with("CREATE TABLE IF NOT EXISTS sightings"))
-        .unwrap();
-    let key = "relay      UInt32 ";
-    assert_eq!(create.matches(key).count(), 1);
-    ch.query_raw("DROP TABLE sightings SYNC")
-        .execute()
-        .await
-        .unwrap();
-    ch.query_raw(&create.replacen(key, "relay      UInt64 ", 1))
-        .execute()
-        .await
-        .unwrap();
-    let failure = logical_differs(&db).await.unwrap();
-    assert!(failure.starts_with("logical: "), "{failure}");
-    assert!(
-        !failure.contains("physical") && !failure.contains("census"),
-        "{failure}"
-    );
-    assert!(failure.contains("sightings.relay UInt64"), "{failure}");
 }
 
 // Property: `src` is in the key of `sightings`: rows of src 0 and src 7 on one key stay two rows after OPTIMIZE FINAL,

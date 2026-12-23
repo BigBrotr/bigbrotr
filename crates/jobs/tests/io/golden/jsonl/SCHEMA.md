@@ -19,6 +19,8 @@ One row per relay URL of the registry, with its state at the cut. Files: `relays
 | `alias_of` | VARCHAR | The canonical relay of the target when state = alias, else NULL. |
 | `discovered_at` | TIMESTAMP WITH TIME ZONE | When the URL entered the registry, UTC milliseconds. |
 | `discovered_source` | VARCHAR | Where the URL was found first. |
+| `software` | VARCHAR | The software that the latest NIP-11 document of the URL states; NULL with no document. |
+| `version` | VARCHAR | The version that the same document states. |
 
 ## sessions
 
@@ -38,7 +40,7 @@ One row per closed session with a relay, the proof of coverage: what was asked o
 | `ended` | TIMESTAMP WITH TIME ZONE | When the session ended. |
 | `found` | UBIGINT | Copies or ids found. |
 | `missing` | UBIGINT | neg: ids that the relay announced and did not serve. |
-| `remote_ids` | UBIGINT | neg: size of the set of the relay for the window; NULL for req and live. |
+| `remote_ids` | UBIGINT | neg: size of the set of the relay for the finished pieces; NULL for req and live. |
 | `bytes` | UBIGINT | Bytes received in the session. |
 | `messages` | UBIGINT | Relay messages received. |
 | `pages` | UINTEGER | REQ pages or NEG-MSG rounds. |
@@ -46,7 +48,35 @@ One row per closed session with a relay, the proof of coverage: what was asked o
 | `unserved` | VARCHAR[] | neg: the first 100 ids announced and not served, lower-case hex. |
 | `tls` | VARCHAR | none for ws, verified for wss with a valid chain. |
 | `status` | VARCHAR | How the session ended: ok, or why it did not. |
+| `compared` | UBIGINT | neg audit: ids of the local set compared with the relay; NULL when it compared none. |
 | `missing_known` | UBIGINT | req: known ids of the walked stretches that the walk did not return. |
+
+## transitions
+
+One row per event that an audit found gone from inside the retained range of a relay, or back on it. Files: `transitions/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | VARCHAR | Event id, lower-case hex. |
+| `created_at` | UBIGINT | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
+| `relay` | VARCHAR | The canonical relay: the URL itself, or the relay it is an alias of (relay map). |
+| `change` | VARCHAR | gone: the relay no longer served the event; back: it served it again. |
+| `observed_at` | TIMESTAMP WITH TIME ZONE | End of the audit session that found the change, UTC milliseconds. |
+| `session` | UBIGINT | That session (sessions.id). |
+
+## retention
+
+One row per audit session that found a horizon of a relay: it held nothing older in the audited window. Files: `retention/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `relay` | VARCHAR | The canonical relay: the URL itself, or the relay it is an alias of (relay map). |
+| `access` | VARCHAR | anon, or auth when the relay asked for NIP-42 AUTH. |
+| `observed_at` | TIMESTAMP WITH TIME ZONE | End of the audit session, UTC milliseconds. |
+| `session` | UBIGINT | That session (sessions.id). |
+| `t_from` | UBIGINT | Start of the audited window of created_at, Unix seconds. |
+| `t_min` | UBIGINT | The horizon: the relay held no event with created_at in [t_from, t_min). |
+| `gone_events` | UBIGINT | Known events of the relay in [t_from, t_min): gone since the horizon before. |
 
 ## samples
 
@@ -97,7 +127,7 @@ One row per check of a relay URL or of its host. Files: `checks/part-NNNN.parque
 | `retry_after` | VARCHAR | open: the header Retry-After of a refusal. |
 | `cf_mitigated` | VARCHAR | open: the header cf-mitigated of a refusal. |
 | `via` | VARCHAR | open: the header Via of a refusal. |
-| `auth_challenge` | BOOLEAN | read: true when an AUTH challenge arrived. |
+| `auth_challenge` | BOOLEAN | read: true when an AUTH challenge arrived; write: true when the result is the answer after AUTH. |
 | `events` | UINTEGER | read: events before EOSE; live: EVENT messages in the bucket. |
 | `last_at` | TIMESTAMP WITH TIME ZONE | live: last message or pong of the bucket. |
 | `doc` | VARCHAR | nip11: SHA-256 of the raw document, lower-case hex. |
@@ -115,6 +145,8 @@ One row per check of a relay URL or of its host. Files: `checks/part-NNNN.parque
 | `probe_event` | VARCHAR | write, stored, retained: id of the probe event. |
 | `probe_slot` | VARCHAR | h or d: the slot of the probe event. |
 | `probe_age_s` | UINTEGER | retained: age of the previous probe event in seconds. |
+| `conformance` | VARCHAR[] | nip11: codes of the rules that the document breaks. |
+| `rule_version` | UTINYINT | nip11: version of those rules; NULL when none ran. |
 
 ## events
 

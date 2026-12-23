@@ -25,6 +25,7 @@ pub mod metrics;
 pub mod migrations;
 pub mod ops;
 pub mod pg;
+pub mod rank;
 pub mod registry;
 pub mod sql;
 #[cfg(feature = "testkit")]
@@ -41,6 +42,7 @@ use bigbrotr_core::doc::Document;
 use url::ClickHouseUrl;
 
 pub use migrations::MigrateDoc;
+pub use url::engine_names;
 
 /// The two engines. The name is the folder of its migrations and the word of every message about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,7 +237,7 @@ impl fmt::Display for Error {
             },
             Error::Changed { engine, file } => write!(
                 f,
-                "migrations/{engine}/{file}: another build made this database, and no build before the release 0.1.0 keeps \
+                "migrations/{engine}/{file}: another build made this database, and no build before the release 1.0.0 keeps \
                  data: stop the installation, delete the folder BIGBROTR_DATA (./data by default) and start again"
             ),
             Error::Newer {
@@ -626,15 +628,12 @@ impl StoreCmd {
         }
     }
 
-    /// The document types of the database commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract).
+    /// The document types of the database commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract), but
+    /// `migrate`: the binary completes that document with its part on the configuration file.
     pub fn documents() -> Vec<Document> {
-        let migrate = Document {
-            name: "migrate",
-            major: 1,
-            schema: || schemars::schema_for!(MigrateDoc),
-        };
-        std::iter::once(migrate)
-            .chain(ops::OpsCmd::DOCUMENTS.iter().copied())
+        ops::OpsCmd::DOCUMENTS
+            .iter()
+            .copied()
             .chain([sql::DOCUMENT, lookup::CANDIDATES])
             .collect()
     }

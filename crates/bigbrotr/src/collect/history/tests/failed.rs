@@ -101,7 +101,7 @@ async fn other_windows_first() {
 async fn refused_size_window_waits_too() {
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: synthetic_at(10, START_S - 60),
+        corpus: synthetic_at(10, START_S - 660),
         relays: 1,
         rate: Rate::off(),
         hostile: Vec::new(),
@@ -246,9 +246,10 @@ async fn no_cursor_after_a_restart() {
     runner.parts.credit.set(64 << 20);
     runner.step().await;
     let runs: Vec<(RelayId, Window)> = runner.runs.values().map(|r| (r.relay, r.window)).collect();
+    // By NIP-77 up to 10 minutes before the clock (docs/spec/collect.md#settled-top).
     let newest = Window {
         t_from: DEC_1,
-        t_to: START_S,
+        t_to: SETTLED,
     };
     assert_eq!(runs, [(failed, newest)]);
     for a in read_actors(&runner.parts.actors).values() {

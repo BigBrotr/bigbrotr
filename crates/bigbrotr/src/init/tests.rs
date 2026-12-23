@@ -116,6 +116,9 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[2],
     files::TABLES[3],
     files::TABLES[4],
+    files::TABLES[5],
+    files::TABLES[6],
+    files::TABLES[7],
 ];
 
 const TERMINAL: Style = Style {
@@ -249,7 +252,7 @@ const RELAYS: [(&[&str], &str); 3] = [
     (&["--relay", "wss://relay.example.org"], "own.toml"),
 ];
 
-/// Property: each of the 72 combinations of the flags (relays 3 × store 3 × kinds 2 × encrypted 2 × provenance 2) writes
+/// Property: each of the 96 combinations of the flags (relays 3 × store 4 × kinds 2 × encrypted 2 × provenance 2) writes
 /// the same bytes as its golden copy, `config check --strict` finds nothing in it but the provenance of `--provenance
 /// off`, which exits 3, and the command of its header writes the same file again. Source of truth: the golden copies of
 /// `tests/init/`, read line by line against docs/spec/config.md#questions and #init-files when they change.
@@ -268,7 +271,7 @@ fn golden_files() {
     let mut wrong = Vec::new();
     for (relays, base) in RELAYS {
         let base = golden(base);
-        for store in ["full", "lean", "meta"] {
+        for store in ["full", "lean", "meta", "nothing"] {
             for kinds in [&[][..], &["--kinds", "0,3,10002,30000-30099"]] {
                 for encrypted in [&[][..], &["--encrypted", "full"]] {
                     for provenance in [&[][..], &["--provenance", "off"]] {
@@ -316,7 +319,7 @@ fn golden_files() {
             }
         }
     }
-    assert_eq!(made.matches("## ").count(), 72);
+    assert_eq!(made.matches("## ").count(), 96);
     let path = std::env::temp_dir().join("bigbrotr-init-combinations.txt");
     if !wrong.is_empty() {
         fs::write(&path, &made).unwrap();
@@ -326,6 +329,71 @@ fn golden_files() {
         "{wrong:?} are not their golden copies; the files of this build: {}",
         path.display()
     );
+}
+
+/// Property: the answer 4, and the word `nothing`, at question 2 write the bytes of `init --yes --store nothing`, and
+/// `init` then says that collect does not run and gives no size of a record, no history, no live traffic and no need of
+/// a machine for them; with the encrypted kinds stored collect runs. Source of truth: docs/spec/config.md#questions (the
+/// answer `nothing`), and docs/spec/config.md#shares for the need: the parts of census and maintain alone.
+#[test]
+fn store_nothing_interactive() {
+    let seeds = fixture(3_000_000);
+    // 6.9 GB available and 466 GB free, where neither the memory nor the history of the default fits.
+    let host = small(&seeds);
+    empty("nothing");
+    let quiet = yes(&["--store", "nothing"], &host);
+    let file = text_of("bigbrotr.toml");
+    for (folder, answer) in [("nothing-4", "4"), ("nothing-word", "nothing")] {
+        empty(folder);
+        let asked = session(&[], &host, &["", answer, "", ""]);
+        assert_eq!(text_of("bigbrotr.toml"), file, "{}", asked.text);
+        for said in [
+            "    4 nothing: measure relays only                           —        — [1]",
+            "  → nothing · collect does not run; the census measures the relays\n\n",
+            "[all] \n  → collect does not run\n\n",
+            "(need: 2.1 GB)",
+            "[6GB] \n  → collect does not run\n\n",
+        ] {
+            assert!(asked.text.contains(said), "{said}: {}", asked.text);
+        }
+        let of_nothing = asked.text.split("2/4").nth(1).unwrap();
+        assert!(!of_nothing.contains("fit"), "{}", asked.text);
+    }
+    let text = quiet.text;
+    for said in [
+        "store     nothing · collect does not run\n",
+        "history   none\n",
+        "disk      the checks of the relays only\n",
+        "traffic   the checks of the relays only\n",
+        "memory    6GB, the computed need · 6.9 GB available\n",
+    ] {
+        assert!(text.contains(&format!("  {said}")), "{said}: {text}");
+    }
+    let doc = quiet.doc.unwrap();
+    let e = &doc.estimate;
+    assert_eq!((doc.answers.store.as_str(), e.collects), ("nothing", false));
+    assert_eq!(
+        (e.relays, e.events_per_day, e.month_bytes),
+        (1812, 0, Some(0))
+    );
+    assert_eq!(e.months_to_history_guard, None);
+    assert_eq!(doc.warnings, Vec::<String>::new());
+
+    // Some of the encrypted kinds are replaceable, so their deletion and vanish requests are kept, as with a list.
+    for (folder, flags) in [
+        ("nothing-encrypted", ["--store", "nothing"]),
+        ("list-encrypted", ["--kinds", "1"]),
+    ] {
+        empty(folder);
+        let kept = yes(&[&flags[..], &["--encrypted", "full"]].concat(), &host);
+        let doc = kept.doc.unwrap();
+        assert!(doc.estimate.collects, "{folder}");
+        assert!(
+            doc.active.ends_with(&["\"62\"".into(), "memory".into()]),
+            "{:?}",
+            doc.active
+        );
+    }
 }
 
 /// Property: Enter at every question writes the files of `init --yes`, byte for byte but the random secrets; the default
@@ -338,11 +406,12 @@ fn enter_at_every_question() {
     let host = host(&seeds);
     let known = |(name, (bytes, mode)): (String, (Vec<u8>, u32))| {
         let bytes = if name.starts_with("secrets/") && !name.ends_with('/') {
-            // A password is 32 random bytes in hex, a key its bech32 form; each with its line feed.
-            let long = if name.ends_with("identity_key") {
-                64
-            } else {
-                65
+            // A password is 32 random bytes in hex, a key its bech32 form, a token a line of the tokens file; each with
+            // its line feed.
+            let long = match name.as_str() {
+                "secrets/identity_key" => 64,
+                "secrets/serve_tokens" => 71,
+                _ => 65,
             };
             assert_eq!((bytes.len(), mode), (long, 0o600), "{name}");
             Vec::new()
@@ -420,7 +489,10 @@ fn enter_at_every_question() {
     let again = crate::deploy::env::write(crate::deploy::env::Run::Again, || {
         Ok((
             hash.clone(),
-            (11 * GB, crate::config::Split::of(11 * GB, false)),
+            (
+                11 * GB,
+                crate::config::Split::of(11 * GB, Default::default()),
+            ),
         ))
     });
     assert_eq!(again.unwrap().files, Vec::<String>::new());
@@ -693,6 +765,42 @@ fn only_missing_secrets() {
         assert_eq!(file != &before[name], new, "{name}");
         assert_eq!(file.1, before[name].1, "{name}");
     }
+}
+
+/// Property: `init --yes` writes the token `ops`, the cookie key and the password of the public reader, each a file of
+/// its owner alone, and a second `init --secrets` keeps their bytes; two installations have other ones. Source of truth:
+/// the row of each file in docs/spec/deploy.md#secrets and its form in docs/spec/security.md#secrets.
+#[test]
+fn serve_secrets() {
+    let hex = |text: &str, digits: usize| {
+        let lower = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        assert!(text.len() == digits && text.bytes().all(lower), "{digits}");
+    };
+    let seeds = fixture(3_000_000);
+    let three = || {
+        ["serve_tokens", "serve_cookie_key", "ch_reader_public"]
+            .map(|f| text_of(&format!("secrets/{f}")))
+    };
+    let mut seen = Vec::new();
+    for folder in ["serve-secrets", "serve-secrets-2"] {
+        empty(folder);
+        yes(&[], &host(&seeds)).doc.unwrap();
+        let [tokens, cookie, reader] = three();
+        let secret = tokens.strip_prefix("ops bbt_").unwrap();
+        hex(secret.strip_suffix(" unlimited ops\n").unwrap(), 48);
+        hex(cookie.strip_suffix('\n').unwrap(), 64);
+        hex(reader.strip_suffix('\n').unwrap(), 64);
+        let there = files();
+        for name in ["serve_tokens", "serve_cookie_key", "ch_reader_public"] {
+            assert_eq!(there[&format!("secrets/{name}")].1, 0o600, "{name}");
+        }
+        command(&args(&["--secrets"]), &out()).unwrap();
+        assert_eq!(three(), [tokens.clone(), cookie.clone(), reader.clone()]);
+        seen.extend([tokens, cookie, reader]);
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 6, "each installation has its own");
 }
 
 /// Property: the `compose.yaml` that `init` writes has the bytes of the file of the release; where that file is not

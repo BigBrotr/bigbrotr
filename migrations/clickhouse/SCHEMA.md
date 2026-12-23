@@ -354,6 +354,56 @@ SELECT count() AS lists, countIf(deletion_requested) AS asked_to_delete FROM bb.
 | content | Nullable(String) | The content; NULL unless stored at level full. |
 | tags | Array(Array(String)) | The tags: one r tag per relay, as written. |
 
+## bb.delay_first
+
+Statistics view.
+
+First live arrival of an event at this installation less its created_at, in log2 buckets of seconds, by kind and by class of the late ones. Median and 95th percentile: bb.delay_summary.
+
+Answers: How long after created_at do events arrive live, by kind?
+
+Cost: ms: one row per month, kind, bucket, class and insert day.
+
+```sql
+SELECT from_s, to_s, sum(events) AS events FROM bb.delay_first WHERE kind = 1 GROUP BY from_s, to_s ORDER BY to_s LIMIT 40
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day. |
+| kind | UInt16 | Event kind; a gift wrap (1059) has no row: its created_at is no time of publication. |
+| from_s | Nullable(UInt64) | Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at. |
+| to_s | UInt64 | End of the bucket, excluded, seconds. |
+| late | Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) | Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified. |
+| events | UInt64 | Events whose first live arrival has this delay after created_at. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+
+## bb.delay_summary
+
+Statistics view.
+
+How long after created_at the events of a month and kind first arrived live at this host: the buckets of the median and of the 95th percentile. The histogram is in bb.delay_first.
+
+Answers: How long after created_at do the events of a kind first arrive live?
+
+Cost: ms: one row per month and kind.
+
+```sql
+SELECT month, events, events_live, p50_from_s, p50_to_s, p95_to_s FROM bb.delay_summary WHERE kind = 1 ORDER BY month DESC LIMIT 12
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day. |
+| kind | UInt16 | Event kind; 1059 is left out: NIP-59 sets its created_at in the past. |
+| events | UInt64 | Distinct events seen of the month and kind. |
+| events_live | UInt64 | Of them, those with a live arrival: the denominator of the two buckets. |
+| p50_from_s | Nullable(UInt64) | Start of the bucket that holds the median delay (nearest rank), included, seconds; NULL for an arrival before created_at, and with no live arrival. |
+| p50_to_s | Nullable(UInt64) | End of that bucket, excluded; 0 for an arrival before created_at, NULL with no live arrival. |
+| p95_from_s | Nullable(UInt64) | Start of the bucket that holds the 95th percentile, as p50_from_s. |
+| p95_to_s | Nullable(UInt64) | End of that bucket, as p50_to_s. |
+| as_of | Nullable(Date) | The last insert day in both counts, UTC. |
+
 ## bb.deletion
 
 Statistics view.
@@ -396,7 +446,7 @@ SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM b
 | month | Date | Month of created_at of the target, UTC, as its first day; 1970-01-01: every month before 2020. |
 | relay | String | The canonical relay, by the relay map of the run. |
 | kind | UInt16 | Kind of the target. |
-| told | UInt64 | Targets that the relay held before the deletion request reached it: the denominator of the four below, which add up to it. |
+| told | UInt64 | Targets that the relay held when the deletion request reached it: the denominator of the four below, which add up to it. |
 | still_served | UInt64 | Targets that it served to a spot check after the request. |
 | still_announced | UInt64 | Targets that an audit after the request found in its NIP-77 set. |
 | removed | UInt64 | Targets that it no longer has. |
@@ -645,6 +695,36 @@ SELECT followed, count() AS followers FROM bb.follows GROUP BY followed ORDER BY
 | follower | String | The author of the current kind 3 that names it, lower-case hex. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
+## bb.gone_month
+
+Statistics view.
+
+Copies that the relays stopped returning, over all relays, per audit month and month of the event, by removal cause. Only unexplained has no reason in the protocol.
+
+Answers: What did the audited relays stop returning, by cause, and how old were the events?
+
+Cost: ms: one row per audit month and month of the event.
+
+```sql
+SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gone_month WHERE month = '2026-11-01' ORDER BY window_month
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of the audit day, UTC, as its first day. |
+| window_month | Date | Month of created_at of the events, UTC, as its first day. |
+| retention | UInt64 | Copies gone below the horizon of a relay. |
+| superseded | UInt64 | Copies gone with a newer version stored. |
+| deleted | UInt64 | Copies gone after a request of the author to delete or to vanish. |
+| expired | UInt64 | Copies gone after their expiration. |
+| unexplained | UInt64 | Copies gone with no cause in the record. |
+| back | UInt64 | Copies that a relay gave again. |
+| audited | UInt64 | Ids of one audit pass of each relay, summed over the relays. |
+| unexplained_audited | UInt64 | unexplained, of the relays with audited above 0. |
+| unexplained_share | Nullable(Float64) | unexplained_audited / audited, the one share of this view; NULL when no relay was audited. |
+| relays | UInt32 | Relays with audited above 0 in this window month: never sum it over rows. |
+| as_of | Nullable(Date) | The insert day of the run that counted the row, UTC. |
+
 ## bb.headline_log
 
 Statistics view.
@@ -887,9 +967,9 @@ SELECT presence, reason, absent_as_of FROM bb.presence(relay = 'wss://relay.damu
 | relay | String | The canonical relay (relay map). |
 | presence | String | served, announced (only NIP-77 announcements), absent, or unknown at the instant at. |
 | reason | Nullable(String) | For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL. |
-| absent_as_of | Nullable(DateTime64(3)) | For absent: the end of the session that proves it; else NULL. |
-| cause | Nullable(String) | The removal cause of a removal proof (from v0.5); else NULL. |
-| proof | String | The evidence as JSON: the first sighting, the proving or refused session, or the prune_log row; {} when there is none. |
+| absent_as_of | Nullable(DateTime64(3)) | For absent: the end of the session that proves it, or that found the removal; else NULL. |
+| cause | Nullable(String) | For absent by a removal: retention, superseded, deleted, expired or unexplained, by the record of now; else NULL. |
+| proof | String | The evidence as JSON: the first sighting, the proving or refused session, the gone or retention row with the sighting before it, or the prune_log row; {} when there is none. |
 
 ## bb.presence_of
 
@@ -911,8 +991,8 @@ SELECT presence, reason, count() AS relays FROM bb.presence_of(id = '9d2dc522bf3
 | relay | String | The canonical relay (relay map). |
 | presence | String | served, announced, absent or unknown at the instant at. |
 | reason | Nullable(String) | For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL. |
-| absent_as_of | Nullable(DateTime64(3)) | For absent: the end of the session that proves it; else NULL. |
-| cause | Nullable(String) | The removal cause of a removal proof (from v0.5); else NULL. |
+| absent_as_of | Nullable(DateTime64(3)) | For absent: the end of the session that proves it, or that found the removal; else NULL. |
+| cause | Nullable(String) | For absent by a removal: its cause, as in bb.presence; else NULL. |
 | proof | String | The evidence as JSON, as in bb.presence. |
 
 ## bb.rank
@@ -1023,6 +1103,34 @@ SELECT state, count() AS relays FROM bb.relay GROUP BY state ORDER BY relays DES
 | alias_of | Nullable(String) | The canonical relay of the target when state = alias, else NULL. |
 | discovered_at | DateTime64(3) | When the address entered the registry, UTC milliseconds. |
 | discovered_source | String | Where the address was found first. |
+| software | Nullable(String) | The software that the latest NIP-11 document of the address states; NULL with no document, or when it states none. |
+| version | Nullable(String) | The version that the same document states. |
+
+## bb.relay_census_day
+
+Statistics view.
+
+The relays as a population, per ended UTC day: how many have each value of each fact. A relay can have several values of a fact, or none: the rows of a fact do not add up to counted.
+
+Answers: How many relays have each network, software, country, tested NIP or requirement, per day?
+
+Cost: ms: about 3,000 rows per day; give a day and a dim.
+
+```sql
+SELECT value, relays, counted FROM bb.relay_census_day WHERE day = today() - 1 AND scope = 'answered' AND dim = 'software' ORDER BY relays DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| day | Date | The ended UTC day. |
+| scope | Enum8('known' = 1, 'answered' = 2) | known: every relay of the registry at the end of the day; answered: those that answered a round of the day. Never add the two. |
+| dim | String | The fact, such as network, software or nip_tested; all: the relays of the scope. |
+| value | Nullable(String) | The value of the fact; NULL in the row of the dim all, and for the keys that one relay states in the dim operator. |
+| relays | UInt32 | Relays of the scope with this value. |
+| counted | UInt32 | Relays of the scope that the dim counted: the denominator of the row. |
+| addresses | UInt32 | Distinct addresses of these relays outside the CDN ranges: never sum it over rows. |
+| addresses_cdn | UInt32 | Distinct addresses of these relays inside the CDN ranges: never sum it over rows. |
+| as_of | Nullable(Date) | The last day in the table, UTC; NULL until its job has ended one. |
 
 ## bb.relay_check_latest
 
@@ -1119,6 +1227,29 @@ SELECT relay, events, declared_share FROM bb.relay_declared ORDER BY events DESC
 | declared_authors | UInt64 | Those whose current kind 10002 lists the relay. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
 
+## bb.relay_first
+
+Statistics view.
+
+Live events per relay and month, and those of which the first live arrival at this host came from the relay. Not the fastest relay: the time holds the network distance from this host, and only relays with a live socket enter.
+
+Answers: From which relays do events first arrive live at this host, and does their author declare that relay?
+
+Cost: ms: up to three rows per relay and month.
+
+```sql
+SELECT relay, sum(arrived_first) / sum(arrived_live) AS first_share, sum(arrived_live) AS live FROM bb.relay_first WHERE month = '2026-11-01' GROUP BY relay ORDER BY live DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The relay that the table counted, as its canonical URL (relay map). |
+| month | Date | Month of created_at, UTC, as its first day; 1970-01-01: before 2020; 2040-01-01: from 2040. |
+| declared | Enum8('yes' = 1, 'no' = 2, 'unknown' = 3) | Whether the author declares the relay as a write relay at created_at (NIP-65); unknown: no list held then. |
+| arrived_first | UInt64 | Events whose first live arrival at this host came from the relay. |
+| arrived_live | UInt64 | Events that the relay delivered live on the day they were first seen: the denominator. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+
 ## bb.relay_health_day
 
 Scan view.
@@ -1175,6 +1306,54 @@ SELECT relay, sum(events) AS events FROM bb.relay_kind_month WHERE month = '2026
 | events | UInt64 | Distinct events seen on the relay. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
 
+## bb.relay_lag
+
+Statistics view.
+
+The arrival delay of copies on a relay, measured from this host: first live arrival on the relay less the first live arrival anywhere, in log2 buckets of milliseconds. It holds the network distance from this host. Its summary: bb.relay_lag_summary.
+
+Answers: How long after its first arrival anywhere does a copy arrive on a relay?
+
+Cost: ms: one row per relay, month, bucket and insert day.
+
+```sql
+SELECT relay, from_ms, to_ms, events FROM bb.relay_lag ORDER BY relay, month, from_ms LIMIT 40
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The relay that the table counted, as its canonical URL (relay map). |
+| month | Date | Month of created_at, UTC, as its first day. |
+| from_ms | UInt64 | Start of the lag bucket, included, milliseconds. |
+| to_ms | UInt64 | End of the bucket, excluded, milliseconds. |
+| events | UInt64 | Live copies on the relay with this lag, whose author declares it as a write relay at created_at. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+
+## bb.relay_lag_summary
+
+Statistics view.
+
+The arrival delay of copies on a relay, measured from this host: first live arrival on the relay less the first live arrival anywhere, as the buckets of the median and of the 95th percentile. It holds the network distance from this host.
+
+Answers: How late do copies of events come to a relay that their author declares?
+
+Cost: ms: one row per relay and month.
+
+```sql
+SELECT relay, events, p50_from_ms, p50_to_ms, p95_to_ms FROM bb.relay_lag_summary WHERE month = '2026-11-01' ORDER BY events DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The relay that the table counted, as its canonical URL (relay map). |
+| month | Date | Month of created_at, UTC, as its first day. |
+| events | UInt64 | Live copies on the relay whose author declares it as a write relay at created_at: the denominator of the two buckets. |
+| p50_from_ms | UInt64 | Start of the bucket that holds the median lag (nearest rank), included, milliseconds. |
+| p50_to_ms | UInt64 | End of that bucket, excluded. |
+| p95_from_ms | UInt64 | Start of the bucket that holds the 95th percentile, included, milliseconds. |
+| p95_to_ms | UInt64 | End of that bucket, excluded. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+
 ## bb.relay_list
 
 Statistics view.
@@ -1220,6 +1399,64 @@ SELECT key AS relay, authors, write_authors, read_authors FROM bb.relay_list_sta
 | write_authors | Nullable(UInt64) | Class relay: authors that list it for writing (no marker, or write); else NULL. |
 | read_authors | Nullable(UInt64) | Class relay: authors that list it for reading (no marker, or read); else NULL. |
 | as_of | Nullable(Date) | The insert day of the run that counted the table, UTC. |
+
+## bb.relay_reach
+
+Lookup view. Parameters: days UInt16.
+
+How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.
+
+Answers: Which share of the last days was each relay reachable from here, and how fast did it answer?
+
+Cost: ms: one row per address and day.
+
+```sql
+SELECT relay, reachable_share, open_p50_ms FROM bb.relay_reach(days = 30) WHERE network = 'clearnet' ORDER BY reachable_share DESC NULLS LAST, relay LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The canonical relay (relay map). |
+| network | Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) | Its network: compare times only inside one, a Tor circuit adds seconds. |
+| reachable_s | UInt64 | Seconds of the window in which the relay was reachable from this installation. |
+| unreachable_s | UInt64 | Seconds in which it was not. |
+| unknown_s | UInt64 | Seconds that nothing judged: no census round, or one that says nothing of the relay. In no share. |
+| refused_s | UInt64 | Seconds in which the relay refused this installation. In no share. |
+| reachable_share | Nullable(Float64) | reachable_s / (reachable_s + unreachable_s); NULL under 5 checks, or with no judged second: not measured. |
+| checks | UInt64 | Census open checks of the window that said ok or fail. |
+| open_p50_ms | Nullable(UInt32) | Median time of the open checks that passed (nearest rank), milliseconds; NULL with none. |
+| open_values | UInt64 | The times that this median is of. |
+| read_p50_ms | Nullable(UInt32) | Median time of the read checks that passed (nearest rank), milliseconds; NULL with none. |
+| read_values | UInt64 | The times that this median is of. |
+| as_of | Nullable(Date) | The last day of the window, UTC: the last day that the table holds. |
+
+## bb.relay_removal_month
+
+Statistics view.
+
+Copies that each relay stopped returning per month of the audits, by removal cause. Only unexplained has no reason in the protocol: show it with audited. Over all relays: bb.gone_month.
+
+Answers: Which copies did each relay stop serving, per month and removal cause?
+
+Cost: ms: one row per relay, audit day and month of created_at.
+
+```sql
+SELECT relay, month, unexplained, audited, unexplained_share FROM bb.relay_removal_month ORDER BY unexplained_share DESC NULLS LAST, relay, month LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The relay that the table counted, as its canonical URL (relay map). |
+| month | Date | Month of the audits, UTC, as its first day. |
+| retention | UInt64 | Copies gone below the horizon of the relay. |
+| superseded | UInt64 | Copies gone with a newer version stored. |
+| deleted | UInt64 | Copies gone after a request of the author to delete or to vanish. |
+| expired | UInt64 | Copies gone after their expiration. |
+| unexplained | UInt64 | Copies gone with no cause in the record. |
+| back | UInt64 | Copies that the relay gave again. |
+| audited | UInt64 | Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited. |
+| unexplained_share | Nullable(Float64) | unexplained / audited, the one share; NULL when the relay was not audited. |
+| as_of | Nullable(Date) | The last audit day in the counts, UTC. |
 
 ## bb.relay_span
 
@@ -1326,6 +1563,76 @@ SELECT month, events, relays_mean, relays_p50, relays_p90, one_relay_share FROM 
 | weighted_share | Nullable(Float64) | The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none. |
 | low_coverage | Nullable(Bool) | The share of the relays or the weighted share is below 0.8: do not compare this month with another. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
+
+## bb.restricted_served
+
+Statistics view.
+
+Events of the restricted kinds that a relay served with no AUTH. It says nothing of a relay that this installation does not read live or with REQ.
+
+Answers: Which relays give events of the restricted kinds with no AUTH?
+
+Cost: ms: one row per relay, month and restricted kind.
+
+```sql
+SELECT relay, kind, sum(events) AS events FROM bb.restricted_served GROUP BY relay, kind ORDER BY events DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The relay that the table counted, as its canonical URL (relay map). |
+| month | Date | Month of created_at, UTC, as its first day; 1970-01-01: before 2020; 2040-01-01: from 2040. |
+| kind | UInt16 | A restricted kind: a relay that follows NIP-17 and NIP-42 serves it only to a party of the event. |
+| events | UInt64 | Events of the kind that the relay gave this installation, never a party, with no AUTH. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+
+## bb.retention
+
+Statistics view.
+
+One row per audit session that found a horizon of a relay: it held nothing older in the audited window. The newest per relay: bb.retention_horizon.
+
+Answers: What did each audit find as the oldest event of a relay?
+
+Cost: ms: one row per audit session that found a horizon.
+
+```sql
+SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observed_at DESC, relay LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The canonical relay (relay map). |
+| access | String | anon, or auth for a session after NIP-42 AUTH. |
+| observed_at | DateTime64(3) | End of the audit session that found the horizon, UTC milliseconds. |
+| session | UInt64 | That session (bb.session). |
+| t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
+| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min). |
+| gone_events | UInt64 | Known events of the relay in [t_from, t_min): gone since the horizon before. |
+
+## bb.retention_horizon
+
+Scan view.
+
+The newest horizon of the latest audit day of each relay and access, beside the retention that the relay declares. A relay whose audits found no horizon has no row.
+
+Answers: How far back does a relay still hold events, and which retention does it declare?
+
+Cost: ms: one row per audit session that found a horizon.
+
+```sql
+SELECT relay, horizon_s / 86400 AS days, declared FROM bb.retention_horizon WHERE access = 'anon' ORDER BY horizon_s LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The canonical relay (relay map). |
+| access | String | anon, or auth for a session after NIP-42 AUTH. |
+| observed_at | DateTime64(3) | End of the audit session that found the horizon, UTC milliseconds. |
+| t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
+| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min). |
+| horizon_s | Int64 | observed_at less t_min in whole seconds: how far back the relay reached. |
+| declared | Nullable(String) | The retention entries of the latest NIP-11 document of the relay, as JSON: a policy that it states; NULL when it states none. |
 
 ## bb.seen_day
 
@@ -1458,7 +1765,7 @@ SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GR
 | ended | Nullable(DateTime64(3)) | When the session ended; NULL while it is open. |
 | found | UInt64 | Copies or ids found. |
 | missing | UInt64 | neg: ids unserved by the relay (docs/spec/collect.md#nip77). |
-| remote_ids | Nullable(UInt64) | neg: size of the set of the relay for the window; NULL for req and live. |
+| remote_ids | Nullable(UInt64) | neg: size of the set of the relay for the finished pieces; NULL for req and live. |
 | bytes | UInt64 | Bytes received in the session. |
 | messages | UInt64 | Relay messages received. |
 | pages | UInt32 | REQ pages or NEG-MSG rounds. |
@@ -1565,6 +1872,29 @@ SELECT kind, count() AS events FROM bb.tagged(name = 't', value = 'bitcoin') GRO
 | kind | UInt16 | Event kind. |
 | pubkey | String | Public key of the author, lower-case hex. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed. |
+
+## bb.transition
+
+Statistics view.
+
+One row per event that an audit found gone from inside the retained range of a relay, or back on it. The cause of a gone row is in bb.presence and, counted, in bb.relay_removal_month.
+
+Answers: Which copies did a relay stop serving, or serve again?
+
+Cost: s: one row per change; give a relay or a created_at range.
+
+```sql
+SELECT change, count() FROM bb.transition GROUP BY change ORDER BY change LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| id | String | Event id, lower-case hex. |
+| created_at | UInt64 | created_at of the event, Unix seconds. |
+| relay | String | The canonical relay (relay map). |
+| change | Enum8('gone' = 1, 'back' = 2) | gone: the relay no longer served the event; back: it served it again. |
+| observed_at | DateTime64(3) | End of the audit session that found the change, UTC milliseconds. |
+| session | UInt64 | That session (bb.session). |
 
 ## bb.write_relay_span
 

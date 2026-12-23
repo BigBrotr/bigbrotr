@@ -198,6 +198,8 @@ pub(crate) struct Run {
     pub(crate) verify: Verify,
     /// The reports beyond the sessions that the actor gives; an actor `beside` it gives the same.
     asks: Asks,
+    /// The sessions of the `Report::Asked`s so far: `next` does not give them.
+    pub(crate) asked: Vec<bigbrotr_core::SessionId>,
 }
 
 /// The parts of `Shared` that most tests leave off: the reports beyond the sessions that an actor gives
@@ -653,6 +655,7 @@ fn spawn_shared(
         bandwidth,
         verify,
         asks,
+        asked: Vec::new(),
     }
 }
 
@@ -662,11 +665,39 @@ impl Run {
         &self.asks.lists
     }
 
+    /// The next report. A NIP-77 session goes on as with room for every id: the test takes each of its pieces, and passes
+    /// its need sample.
     pub(crate) async fn next(&mut self) -> Report {
-        tokio::time::timeout(LOST, self.reports.recv())
-            .await
-            .expect("no report from the actor")
-            .expect("the actor ended")
+        let mut report = self.unjudged().await;
+        if let Report::Checked { reply, .. } = &mut report
+            && let Some(reply) = reply.take()
+        {
+            let _ = reply.send(actor::Judged::Passed);
+        }
+        report
+    }
+
+    /// `next`, with the reply of a `Report::Checked` left to the test.
+    pub(crate) async fn unjudged(&mut self) -> Report {
+        let mut report = loop {
+            let report = tokio::time::timeout(LOST, self.reports.recv())
+                .await
+                .expect("no report from the actor")
+                .expect("the actor ended");
+            match report {
+                Report::Asked { session } => self.asked.push(session),
+                other => break other,
+            }
+        };
+        if let Report::Need { ids, reply, .. } = &mut report {
+            let reply = std::mem::replace(reply, tokio::sync::oneshot::channel().0);
+            let _ = reply.send(actor::Took {
+                taken: true,
+                wanted: u64::try_from(ids.len()).unwrap(),
+                room: u64::MAX,
+            });
+        }
+        report
     }
 
     /// The next report, with the paused clock held: the actor reads each frame at the instant the test wrote it, and no
@@ -707,7 +738,9 @@ impl Run {
         self.actor.join().await;
         let mut rest = Vec::new();
         while let Ok(r) = self.reports.try_recv() {
-            rest.push(r);
+            if !matches!(r, Report::Asked { .. }) {
+                rest.push(r);
+            }
         }
         rest
     }
@@ -773,6 +806,7 @@ impl Run {
             bandwidth: self.bandwidth.clone(),
             verify: self.verify.clone(),
             asks: self.asks.clone(),
+            asked: Vec::new(),
         }
     }
 }

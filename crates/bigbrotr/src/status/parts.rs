@@ -21,6 +21,8 @@ pub(crate) struct CollectDoc {
     pub(crate) as_of_ms: i64,
     /// The tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
+    /// `collects` of `bigbrotr.status/1`.
+    pub(crate) collects: bool,
     /// `roles.collect` of `bigbrotr.status/1`; null before the first tick of collect, as `stages`.
     pub(crate) collect: Option<CollectStatus>,
     pub(crate) stages: Option<Stages>,
@@ -58,6 +60,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) ok: bool,
     pub(crate) as_of_ms: i64,
     pub(crate) governor_tick_ms: i64,
+    /// `collects` of `bigbrotr.status/1`.
+    pub(crate) collects: bool,
     /// `roles.collect` of `bigbrotr.status/1`: its state, the relays whose history is done and the days left.
     pub(crate) collect: Option<CollectStatus>,
     /// `since` as the configuration resolves it: `all`, `none` or a day.
@@ -146,6 +150,8 @@ pub(crate) struct DiskDoc {
     pub(crate) as_of_ms: i64,
     /// The time of the free space and the sizes: the tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
+    /// `collects` of `bigbrotr.status/1`.
+    pub(crate) collects: bool,
     /// `roles.collect` of `bigbrotr.status/1`: only a collect that runs goes on above a guard. Null before its first tick.
     pub(crate) collect: Option<CollectStatus>,
     /// The ClickHouse tables, record and derived.
@@ -241,6 +247,7 @@ impl View {
             ok: true,
             as_of_ms: self.doc.as_of_ms,
             governor_tick_ms: self.governor.at_ms,
+            collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             stages: self.collect.as_ref().map(|c| c.stages.clone()),
             epoch: self.epoch,
@@ -293,6 +300,7 @@ impl View {
             ok: true,
             as_of_ms: self.doc.as_of_ms,
             governor_tick_ms: g.at_ms,
+            collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             since: c.map(|c| c.history.since.clone()),
             open_from: c.and_then(|c| c.history.open_from.clone()),
@@ -332,6 +340,7 @@ impl View {
             bigbrotr: self.doc.bigbrotr.clone(),
             as_of_ms: self.doc.as_of_ms,
             governor_tick_ms: g.at_ms,
+            collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             used_bytes: disk.used_bytes,
             free_bytes: disk.free_bytes,

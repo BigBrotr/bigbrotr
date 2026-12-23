@@ -446,7 +446,7 @@ async fn cold_relay_quota_at_small_memory() {
 /// `bandwidth`.
 fn share_of(memory: u64, relays: u64, events: u64, bandwidth: u64) -> config::Collect {
     config::Collect::of(
-        config::Split::of(memory * config::GB, false).collect,
+        config::Split::of(memory * config::GB, config::Helpers::default()).collect,
         relays,
         events,
         Some(bandwidth),

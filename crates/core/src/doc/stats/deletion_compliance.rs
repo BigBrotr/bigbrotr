@@ -55,7 +55,7 @@ pub struct DeletionComplianceFields {
     pub relay: String,
     /// The kind of the target.
     pub kind: u16,
-    /// The targets that the relay held before the request reached it, with a sighting of the request on it.
+    /// The targets that the relay held when the request reached it, with a sighting of the request on it.
     pub told: u64,
     /// A spot check of claim `deleted_target` served the target.
     pub still_served: u64,

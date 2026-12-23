@@ -1685,7 +1685,8 @@ impl Run {
                         "prune_log row {} has a form {} whose arg this build does not read",
                         r.id, r.what
                     ),
-                    fix: "open an issue and attach: bigbrotr doctor --json".to_owned(),
+                    fix: "open an issue and attach: bigbrotr doctor --report > report.json"
+                        .to_owned(),
                 })?;
                 Ok(Run {
                     id: r.id,

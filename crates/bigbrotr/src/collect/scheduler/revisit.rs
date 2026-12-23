@@ -84,13 +84,14 @@ impl Last {
 }
 
 /// The window of the revisit that is due at `now` of a relay of `class`; `None`: none is. A relay of class `nip77` is
-/// asked its last 48 h every hour, by NIP-77. Any other one gets a `REQ` walk a day from 1 h below the top of its last
-/// one, and none while it is `live`: its live socket brings each event as it arrives, also the late ones. What the last
+/// asked its last 48 h every hour, by NIP-77, up to the last settled second (`plan::newest`). Any other one gets a
+/// `REQ` walk a day from 1 h below the top of its last one, and none while it is `live`: its live socket brings each event as it arrives, also the late ones. What the last
 /// revisit left of its window comes before a new one; when it was asked and covered nothing, the new one asks it too, so
 /// a part that fails each time does not keep the newest events away.
 pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Window> {
-    let oldest = now.saturating_sub(RECENT_S);
     let by_neg = class == Class::Nip77;
+    let newest = plan::newest(class, now);
+    let oldest = newest.saturating_sub(RECENT_S);
     if (live && !by_neg)
         || last.turn.is_some_and(|until| now <= until)
         || (last.failed).is_some_and(|at| now < at.saturating_add(HOUR_S))
@@ -102,7 +103,7 @@ pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Wind
         t_to,
     };
     let every = if by_neg { HOUR_S } else { DAY_S };
-    let waits = (last.top.max(last.refused)).is_some_and(|t| now < t.saturating_add(every));
+    let waits = (last.top.max(last.refused)).is_some_and(|t| newest < t.saturating_add(every));
     let rest = (last.rest)
         .map(|r| from(r.t_from, r.t_to))
         .filter(|r| !r.is_empty());
@@ -112,7 +113,7 @@ pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Wind
     let below_top = (last.top.filter(|_| !by_neg)).map_or(0, |top| top.saturating_sub(HOUR_S));
     Some(from(
         rest.map_or(below_top, |r| r.t_from.min(below_top)),
-        now,
+        newest,
     ))
 }
 
@@ -217,7 +218,8 @@ mod tests {
         asked
     }
 
-    // Property: over 3 days a `nip77` relay gets 72 revisits of its last 48 h, with a live socket or without; a `paged`
+    // Property: over 3 days a `nip77` relay gets 72 revisits of 48 h up to 10 minutes before the clock, with a live
+    // socket or without; a `paged`
     // relay with a live socket gets none; one out of live, of class `paged` or `live`, gets 3 walks. Source of truth:
     // docs/spec/collect.md#scheduler, the table of "Revisits and audit", and #recent-walk, the windows by hand.
     #[test]
@@ -227,7 +229,7 @@ mod tests {
             assert_eq!(asked.len(), 72);
             for (n, w) in (0..).zip(&asked) {
                 let now = NOW + n * HOUR_S;
-                assert_eq!((w.t_from, w.t_to), (now - 48 * HOUR_S, now));
+                assert_eq!((w.t_from, w.t_to), (now - 600 - 48 * HOUR_S, now - 600));
             }
         }
         for class in [Class::Paged, Class::Live] {
@@ -391,7 +393,13 @@ mod tests {
         let refused = failed(Status::RefusedAuth, hours(33, 58), 58);
         assert_eq!(paged(&refused, 81), None);
         assert_eq!(paged(&refused, 82), Some(hours(34, 82)));
-        assert_eq!(at(Class::Nip77, true, &refused, 59), Some(hours(11, 59)));
+        // By NIP-77 up to 10 minutes before the clock, so an hour after that top.
+        assert_eq!(at(Class::Nip77, true, &refused, 59), None);
+        let next = Window {
+            t_from: NOW + 12 * HOUR_S - 600,
+            t_to: NOW + 60 * HOUR_S - 600,
+        };
+        assert_eq!(at(Class::Nip77, true, &refused, 60), Some(next));
     }
 
     // Property: after a revisit the history of its relay has its turn for as long as that one took, at most 1 h, when it

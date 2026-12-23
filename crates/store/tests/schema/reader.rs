@@ -11,7 +11,7 @@ use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, Target, sta
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
-use crate::statistics::{V08, V010};
+use crate::statistics::{REACH, V08, V010};
 use crate::users::admin;
 
 /// The error of `sql` as `reader` in `db`, or `None` when it runs.
@@ -91,7 +91,7 @@ async fn reader_cannot_write() {
         .chain(
             V08.into_iter()
                 .chain(V010)
-                .chain(["absence_pairs"])
+                .chain(["absence_pairs", REACH])
                 .map(move |t| {
                     (
                         u,

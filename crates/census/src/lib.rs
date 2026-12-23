@@ -25,6 +25,7 @@ pub mod monitor;
 pub mod nip11;
 pub mod nip66;
 pub mod places;
+pub mod probe;
 pub mod refusal;
 pub mod status;
 pub mod validate;

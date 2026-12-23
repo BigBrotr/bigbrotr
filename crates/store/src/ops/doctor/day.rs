@@ -327,6 +327,16 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
     Ok((from..=last_closed(store, today).await?).collect())
 }
 
+/// Whether the insert day `day` is closed at `today`. A day with a stored check was closed, so it stays closed for a
+/// writer that starts again after it.
+pub async fn is_closed(store: &Store, day: Day, today: Day) -> Result<bool, Error> {
+    if day >= today {
+        return Ok(false);
+    }
+    let checked = invariant_day::last_whole(store.postgres(), Day::MAX).await?;
+    Ok(checked >= Some(day) || last_closed(store, today).await? >= day)
+}
+
 /// Runs the two checks of the closed day `d` and writes one `invariant_day` row each, with the time it took; a check
 /// run again replaces its row. The caller gives a closed day (`closed_days`): no epoch of it is in flight, so one
 /// read of each part (`parts`) is the count. Each read has the memory limit of `memory(Some(share))`, with `share`

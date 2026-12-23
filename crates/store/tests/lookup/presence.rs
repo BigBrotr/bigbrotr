@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{EventRelay, PresenceWord, UnknownReason};
+use bigbrotr_core::doc::{EventRelay, PresenceWord, Proof, UnknownReason};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_store::Store;
-use bigbrotr_store::lookup;
+use bigbrotr_store::lookup::{self, EventRelayFilter};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 
@@ -550,4 +550,96 @@ async fn restricted_is_unknown() {
         of_item(&item.unwrap()).1,
         answer("unknown", "restricted_kind", None)
     );
+}
+
+// Property: an event that an audit found gone is `absent` with the `gone` row as its proof and its cause, and one below
+// the horizon of a relay with the `retention` row, also on a relay that never gave the event; the sighting before the
+// removal is among those of the relay. The page of the relays without the event and the page of one relay agree, and
+// before the audit the relay is `served`. The words of the summary add up. Source of truth: the rows written here and
+// docs/spec/api.md#res-event-relays (the three proofs).
+#[tokio::test]
+async fn removal_is_its_proof() {
+    let db = fixture::database().await;
+    let rec = Rec {
+        relays: (1..=3).map(|r| (r, relay_url(r))).collect(),
+        events: vec![Ev::new(&hex_of(3, 0), &hex_of(2, 0), 1, C0)],
+        sessions: (1..=3)
+            .map(|r| Ss::ok(1_000 + u64::from(r), r, "req", 0, 1, S0 + HOUR))
+            .collect(),
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let event = &rec.events[0];
+    for sql in [
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, kind, first_seen, ins) \
+             SELECT {C0}, unhex('{}'), number, 'req', 0, 1, fromUnixTimestamp64Milli({S0}), {} FROM numbers(1, 2)",
+            event.id,
+            S0 / DAY
+        ),
+        format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+             VALUES ({C0}, unhex('{}'), 1, fromUnixTimestamp64Milli({}), 'gone', 77)",
+            event.id,
+            S0 + 5 * HOUR
+        ),
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
+             SELECT number, fromUnixTimestamp64Milli({}), 80 + number, 'auth', {C0}, {C0} + 1, 1 FROM numbers(2, 2)",
+            S0 + 6 * HOUR
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let id = event_id(&event.id);
+    let retention = |session: u64| {
+        serde_json::json!({"retention": {
+            "at_ms": S0 + 6 * HOUR, "session": session, "access": "auth", "t_from": C0, "t_min": C0 + 1,
+            "cause": "retention"
+        }})
+    };
+    let gone = serde_json::json!({"transition": {
+        "change": "gone", "at_ms": S0 + 5 * HOUR, "session": 77, "cause": "unexplained"
+    }});
+    let want = [
+        (S0 + 5 * HOUR, gone, Some(S0)),
+        (S0 + 6 * HOUR, retention(82), Some(S0)),
+        (S0 + 6 * HOUR, retention(83), None),
+    ];
+    let proven = |item: &EventRelay| {
+        assert_eq!(item.presence, PresenceWord::Absent, "{item:?}");
+        // the document holds no proof that its own type does not read back
+        let text = serde_json::to_value(&item.proof).unwrap();
+        let read: Option<Proof> = serde_json::from_value(text.clone()).unwrap();
+        assert_eq!(read, item.proof);
+        assert_eq!(
+            item.sightings.len(),
+            usize::from(item.first_seen_ms.is_some())
+        );
+        (item.absent_as_of_ms.unwrap(), text, item.first_seen_ms)
+    };
+    let at = Some(S0 + DAY);
+    let page = lookup::event_relays(
+        &store,
+        &id,
+        fixture::instant(S0 + DAY),
+        NOW_MS,
+        &EventRelayFilter::Words(vec![PresenceWord::Absent]),
+        10,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.items.iter().map(proven).collect::<Vec<_>>(), want);
+    let counts = page.presence.unwrap();
+    assert_eq!((counts.relays, counts.served, counts.absent), (3, 0, 3));
+    for (relay, want) in (1..).zip(&want) {
+        let url = relay_url(relay);
+        let item = fixture::on_relay(&store, &id, &url, at, NOW_MS).await;
+        assert_eq!(proven(&item.unwrap()), *want, "relay {relay}");
+        let item = fixture::on_relay(&store, &id, &url, Some(S0 + 4 * HOUR), NOW_MS).await;
+        let word = if relay == 3 { "unknown" } else { "served" };
+        assert_eq!(of_item(&item.unwrap()).1.0, word, "relay {relay}");
+    }
 }

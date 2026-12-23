@@ -15,6 +15,7 @@ use clickhouse::insert_formatted::InsertFormatted;
 use clickhouse::query::Query;
 
 use super::compact;
+use crate::migrations::Target;
 use crate::{Engine, Error, Store, ch_error};
 
 /// The settings profile of the statements of a job, which `migrate` writes: the workload `jobs`, a memory limit and the
@@ -100,6 +101,16 @@ impl Store {
             .with_setting("query_id", id))
     }
 
+    /// `sql` of a job that reads the views `bb.*`, with their names in the database of this store
+    /// (`migrations::Target::statement`).
+    pub fn job_views(&self, sql: &str) -> Result<String, Error> {
+        let target = Target {
+            database: self.job_database()?.to_owned(),
+            reads_threads: 1,
+        };
+        Ok(target.statement(sql))
+    }
+
     fn job_ids(&self, kind: &str) -> Result<Ids, Error> {
         if kind.is_empty()
             || !kind
@@ -114,13 +125,17 @@ impl Store {
                 ),
             });
         }
-        let Some(database) = self.clickhouse_url().database.as_deref() else {
-            return Err(Error::Url {
+        Ok(Ids::new(self.job_database()?))
+    }
+
+    fn job_database(&self) -> Result<&str, Error> {
+        self.clickhouse_url()
+            .database
+            .as_deref()
+            .ok_or(Error::Url {
                 engine: Engine::ClickHouse,
                 reason: "it names no database, which the id of a job statement names (http://host:8123/bigbrotr)",
-            });
-        };
-        Ok(Ids::new(database))
+            })
     }
 }
 

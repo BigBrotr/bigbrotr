@@ -27,8 +27,8 @@ use bigbrotr_replay::tap::{Play, Tap, Up, lower_limit};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
 use bigbrotr_store::chain::{self, Item};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
+use bigbrotr_store::dedupe::{self, Seen};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, ColdBytes, Hot, SessionMethod, SessionRow};
@@ -68,6 +68,8 @@ const HISTORY: [u64; 5] = [
 const MONTHS: [u32; 5] = [202_310, 202_309, 202_308, 202_307, 202_306];
 /// The clock of the plan at its first step: 2023-12-05 00:00.
 const START_S: u64 = DEC_1 + 4 * 86_400;
+/// The top of the newest window of a NIP-77 relay at that clock (docs/spec/collect.md#settled-top).
+const SETTLED: u64 = START_S - 600;
 /// Each step moves the plan's clock on by this: one past the 10 min of `plan::CLOSE_AFTER_S`.
 const STEP_S: u64 = 601;
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
@@ -386,6 +388,8 @@ struct Tapped {
     opened: Vec<(RelayId, u64)>,
     /// The end of each walk (`req`) that the tap gives the stage: its relay and the window that it covers.
     walked: Vec<(RelayId, Window)>,
+    /// The relay of each end of a NEG session that the tap gave the stage.
+    compared: Vec<RelayId>,
     /// The final rows of the history sessions as the runner sent them, each with the plan step at that send: the step
     /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
@@ -458,7 +462,7 @@ impl Tapped {
         let fires = self.hold_from.iter().any(|&(of, trigger)| {
             of == relay
                 && match (trigger, r) {
-                    (Trigger::Need, Report::Need { .. }) => true,
+                    (Trigger::Need, Report::Need { ids, .. }) => !ids.is_empty(),
                     (Trigger::Copy(id), Report::Copy { copy, .. }) => copy.event().id == id,
                     (Trigger::Check(at), Report::Checkpoint { stretch, .. }) => {
                         stretch.contains(at)
@@ -486,6 +490,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         Report::Need { session, .. }
         | Report::Have { session, .. }
         | Report::Piece { session, .. }
+        | Report::Asked { session }
         | Report::Checkpoint { session, .. }
         | Report::Checked { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
@@ -513,6 +518,11 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
+    /// While true, nobody reads the channel of the stage to the chain: it fills, and the stage waits in the middle of
+    /// a report.
+    hold_items: watch::Sender<bool>,
+    /// That channel.
+    items: mpsc::WeakSender<Item>,
     /// The `wanted` keys to delete that the stage sent toward the chain, those that `hold_chain` holds too.
     deletes: Arc<std::sync::atomic::AtomicUsize>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
@@ -588,6 +598,8 @@ impl Role {
         let (items, mut items_rx) = mpsc::channel::<Item>(512);
         let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
         let (hold_chain, mut held) = watch::channel(false);
+        let (hold_items, mut unread) = watch::channel(false);
+        let to_stage = items.downgrade();
         // The items wait here while the test holds the chain: the stage never waits on them.
         let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let sent = Arc::clone(&deletes);
@@ -606,7 +618,7 @@ impl Role {
                     return;
                 }
                 tokio::select! {
-                    i = items_rx.recv(), if open => match i {
+                    i = items_rx.recv(), if open && !*unread.borrow() => match i {
                         Some(i) => {
                             if let Item::Cursor(c) = &i {
                                 sent.fetch_add(c.wanted.len(), Ordering::SeqCst);
@@ -616,6 +628,7 @@ impl Role {
                         None => open = false,
                     },
                     _ = held.changed() => {}
+                    _ = unread.changed() => {}
                 }
             }
         });
@@ -624,16 +637,12 @@ impl Role {
         let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
-        {
-            // The start load, for the plan clock. The stage lets ids go by its own clock, the wall.
-            let mut held = bigbrotr_store::dedupe::Map::new();
-            let (from, until_ms) = (
-                START_S - 48 * 3_600,
-                crate::date::now_ms() + super::super::MAP_HOLD_MS,
-            );
-            held.load_held(&store, from, until_ms, true).await.unwrap();
-            *map.write().unwrap() = held;
-        }
+        // The live range of the plan clock. The stage moves the one of the map by its own clock, the wall, so a window
+        // that nobody closes takes its place.
+        let live = (START_S - 48 * 3_600, START_S + 48 * 3_600);
+        dedupe::open_window(&store, &map, live, &[], true, u64::MAX)
+            .await
+            .unwrap();
         let (hub, toward, checks) = Hub::new();
         let account = Account::new(wiring.room);
         let hub = hub.with_account(account.clone());
@@ -791,7 +800,7 @@ impl Role {
                         Report::SessionEnd(e) if e.method == Method::Req => {
                             tapped.lock().unwrap().walked.push((e.relay, e.window));
                         }
-                        Report::Need { session, ids, .. } => {
+                        Report::Need { session, ids, .. } if !ids.is_empty() => {
                             let mut t = tapped.lock().unwrap();
                             t.need
                                 .entry(*session)
@@ -808,6 +817,9 @@ impl Role {
                                 tapped.lock().unwrap().held.push(e);
                             }
                             continue;
+                        }
+                        Report::SessionEnd(e) if e.method == Method::Neg => {
+                            tapped.lock().unwrap().compared.push(e.relay);
                         }
                         _ => {}
                     }
@@ -912,9 +924,9 @@ impl Role {
         // step read at a row is the step whose clock the runner gave the ladder for that end.
         let (finals, mut finals_rx) = mpsc::channel::<Report>(512);
         let (hold_finals, mut finals_held) = watch::channel(false);
+        let (to_waits, mut waits) = mpsc::unbounded_channel();
         let finals_task = {
-            let (tapped, stage_tx, steps) =
-                (Arc::clone(&tapped), stage_tx.clone(), Arc::clone(&steps));
+            let (tapped, steps) = (Arc::clone(&tapped), Arc::clone(&steps));
             let sink = sink.clone();
             tokio::spawn(async move {
                 while let Some(r) = finals_rx.recv().await {
@@ -928,6 +940,16 @@ impl Role {
                         let step = steps.load(Ordering::SeqCst);
                         tapped.lock().unwrap().ended.push((e.relay, e.status, step));
                     }
+                    if to_waits.send(r).is_err() {
+                        return;
+                    }
+                }
+            })
+        };
+        let held_finals_task = {
+            let stage_tx = stage_tx.clone();
+            tokio::spawn(async move {
+                while let Some(r) = waits.recv().await {
                     // The role that ends drops the sender: nothing holds the row then.
                     let _ = finals_held.wait_for(|held| !held).await;
                     if stage_tx.send(r).await.is_err() {
@@ -946,7 +968,7 @@ impl Role {
             Shares::default(),
             config::COLD_PER_RELAY,
         ));
-        let mut tasks = vec![forward, tap, finals_task];
+        let mut tasks = vec![forward, tap, finals_task, held_finals_task];
         if let Some(bound) = wiring.wanted_max {
             let mut governor = Governor::new(
                 Pool::new(0, 1 << 20, 0).credit(),
@@ -1053,6 +1075,8 @@ impl Role {
             board: stage_board,
             spot_checks,
             hold_chain,
+            hold_items,
+            items: to_stage,
             deletes,
             hold_neg_end,
             hold_finals,
@@ -1176,7 +1200,7 @@ impl Role {
     }
 
     /// Waits over acknowledged epochs and plan steps until `probe` holds.
-    async fn until<F, Fut>(&mut self, what: &str, mut probe: F)
+    async fn until<F, Fut>(&mut self, what: impl std::fmt::Display, mut probe: F)
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = bool>,
@@ -1627,6 +1651,24 @@ pub(crate) async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)
     sightings_by_writer_as(db, copies, Method::Req).await;
 }
 
+/// The copy of `e` that `relay` gave by `method` at `recv_ms`.
+fn admitted(
+    e: &Event,
+    relay: RelayId,
+    method: Method,
+    recv_ms: i64,
+) -> Result<verify::Admitted, verify::Reject> {
+    let r = Received {
+        relay,
+        session: SessionId(1),
+        method,
+        raw: e.to_json().into(),
+        recv_ms,
+        permit: Pool::new(1, 0, 0).try_take(PoolKind::Live, 1).unwrap(),
+    };
+    verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None)
+}
+
 /// `sightings_by_writer` with the method `method`: each relay gave its copy 10 min ago, so before a session that starts
 /// now (docs/spec/collect.md#spot-checks, "Only settled ids").
 async fn sightings_by_writer_as(db: &TempDb, copies: &[(&Event, RelayId)], method: Method) {
@@ -1638,19 +1680,11 @@ async fn sightings_by_writer_as(db: &TempDb, copies: &[(&Event, RelayId)], metho
 /// `sightings_by_writer_as` with the instant at which each relay gave its copy, in Unix ms.
 async fn sightings_given(db: &TempDb, copies: &[(&Event, RelayId, i64)], method: Method) {
     let mut writer = db.writer().await;
-    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
-    let mut epoch = testkit::epoch(1);
+    let next = "SELECT coalesce(max(epoch), 0) + 1 FROM batch";
+    let next: i64 = db.postgres().query_one(next, &[]).await.unwrap().get(0);
+    let mut epoch = testkit::epoch(u64::try_from(next).unwrap());
     for (e, relay, recv_ms) in copies {
-        let r = Received {
-            relay: *relay,
-            session: SessionId(1),
-            method,
-            raw: e.to_json().into(),
-            recv_ms: *recv_ms,
-            permit: pool.try_take(PoolKind::Live, 1).unwrap(),
-        };
-        let copy = verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
-        epoch.push(copy, Seen::New);
+        epoch.push(admitted(e, *relay, method, *recv_ms).unwrap(), Seen::New);
     }
     let now = crate::date::now_ms();
     testkit::seal(&mut epoch, now, now);
@@ -2147,9 +2181,10 @@ async fn body_fetch_order() {
 // a relay whose announcement of an id is written after the runner took the holders of that id from the `wanted` rows,
 // and whose session ends while the body request of that id is out, gets its `neg` sighting and keeps no `wanted` row.
 // One normal NIP-77 replay relay A and one B (`Hostile::AdvertisePopular`: it announces the event of 2023-11 and serves
-// none) hold one event. The tap holds every report of B from its need list on, and every report of A from its copy of
-// the body on: A's session ends, the runner reads the holders of the id (A only) and asks A for the body. Then the tap
-// gives the stage B's reports (its `wanted` row, the end of its session), then A's (the body, the end of its request).
+// none) hold one event. The tap holds the need list of B, whose actor waits for the answer, and every report of A from
+// its copy of the body on: A's session ends, the runner reads the holders of the id (A only) and asks A for the body.
+// Then the tap gives the stage the need list of B, and once B's session has ended the reports of A (the body, the end of
+// its request).
 // Hostile: B announces what it never serves. Race: B's row is written between the read of the holders and the body.
 // Oracles: `sightings`, the `wanted` rows and `sessions FINAL`, read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2183,12 +2218,9 @@ async fn no_wanted_left() {
             .iter()
             .any(|(of, r)| *of == relay && what(r))
     };
-    role.until("A's body and B's session end held", || async {
+    role.until("A's body and B's need list held", || async {
         held(a, |r| matches!(r, Report::Copy { .. }))
-            && held(
-                b,
-                |r| matches!(r, Report::SessionEnd(e) if e.method == Method::Neg),
-            )
+            && held(b, |r| matches!(r, Report::Need { .. }))
     })
     .await;
     let rows = "SELECT count(*) FROM wanted WHERE relay = $1";
@@ -2197,6 +2229,10 @@ async fn no_wanted_left() {
     assert!(november_neg(&db, a).await.is_none());
 
     role.release(b);
+    role.until("the end of B's session", || async {
+        tapped.lock().unwrap().compared.contains(&b)
+    })
+    .await;
     role.release(a);
     role.until(
         "both sessions end, no wanted row, B's neg sighting",
@@ -2715,6 +2751,7 @@ mod neg;
 mod probe;
 mod refetch;
 mod relays;
+mod requests;
 mod retry;
 mod revisit;
 mod room;

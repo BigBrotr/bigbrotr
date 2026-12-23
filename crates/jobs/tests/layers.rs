@@ -135,6 +135,13 @@ fn no_inline_group_by_in_jobs() {
     assert_eq!(finds, [1, 1, 1, 1]);
 }
 
+/// The ranges of windows, which have no ids: those that begin in the slice, those that meet it, and `ok_windows`.
+const WINDOWS: [&str; 3] = [
+    "t_from BETWEEN {a:UInt64} AND {b:UInt64}",
+    "t_from <= {b:UInt64}",
+    "ok_windows(a = {a:UInt64}, b = {b:UInt64}",
+];
+
 /// The `.sql` files of `dir` in which a range of `created_at` stands with no range of ids: a cut second would write the
 /// rows of the whole second in each part. `count_rows.sql` fills nothing.
 fn ranges_without_ids(dir: &Path) -> Vec<String> {
@@ -146,8 +153,10 @@ fn ranges_without_ids(dir: &Path) -> Vec<String> {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let ends = |end: &str| text.matches(end).count();
-        if ends("{b:UInt64}") > ends("{j:String}") {
+        let windows: usize = WINDOWS.into_iter().map(ends).sum();
+        if ends("{b:UInt64}") > ends("{j:String}") + windows {
             found.push(name);
         }
     }
@@ -157,7 +166,8 @@ fn ranges_without_ids(dir: &Path) -> Vec<String> {
 
 // Property: each range of `created_at` that a file of `crates/jobs/sql/` reads names a range of ids too. The scan finds a
 // planted file with no ids, and one with the ids on one of its two reads; it passes a file with both ranges, a file with
-// no slice, and `count_rows.sql`. Source of truth: docs/spec/statistics.md#slice-cut, and the files planted here.
+// no slice, and `count_rows.sql`. A range of windows needs no ids, in each of its three forms, and does not hide a range
+// of `created_at` beside it. Source of truth: docs/spec/statistics.md#slice-cut, and the files planted here.
 #[test]
 fn sliced_files_name_the_ids() {
     let sql = Path::new(env!("CARGO_MANIFEST_DIR")).join("sql");
@@ -185,7 +195,21 @@ fn sliced_files_name_the_ids() {
     ] {
         std::fs::write(root.join(name), text).unwrap();
     }
+    let window = [
+        "SELECT 1 FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64}",
+        "SELECT 1 FROM sessions WHERE t_from BETWEEN {a:UInt64}\n  AND {b:UInt64}",
+        "SELECT 1 FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16})",
+    ];
+    for (n, window) in window.iter().enumerate() {
+        std::fs::write(root.join(format!("window_{n}.sql")), window).unwrap();
+        let beside = format!("{window} AND 1 IN (SELECT 1 FROM t WHERE {time})");
+        std::fs::write(root.join(format!("beside_{n}.sql")), beside).unwrap();
+    }
     let found = ranges_without_ids(&root);
     std::fs::remove_dir_all(&root).unwrap();
-    assert_eq!(found, ["none.sql", "one_of_two.sql"]);
+    let beside = ["beside_0.sql", "beside_1.sql", "beside_2.sql"];
+    assert_eq!(
+        found,
+        [&beside[..], &["none.sql", "one_of_two.sql"]].concat()
+    );
 }

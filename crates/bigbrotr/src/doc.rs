@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use crate::around::Around;
 use crate::config::{
-    self, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays, Setting, kinds,
+    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays,
+    Setting, kinds,
 };
 use crate::deploy::FilesPlan;
 
@@ -16,9 +17,24 @@ use crate::deploy::FilesPlan;
 pub(crate) fn documents() -> Vec<Document> {
     let own = [
         Document {
+            name: "migrate",
+            major: 1,
+            schema: || schemars::schema_for!(MigrateDoc),
+        },
+        Document {
             name: "config.check",
             major: 1,
             schema: || schemars::schema_for!(ConfigCheckDoc),
+        },
+        Document {
+            name: "config_keys",
+            major: 1,
+            schema: || schemars::schema_for!(config::ConfigKeysDoc),
+        },
+        Document {
+            name: "alert_rules",
+            major: 1,
+            schema: || schemars::schema_for!(crate::alerts::AlertRulesDoc),
         },
         Document {
             name: "config.env",
@@ -41,6 +57,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::init::SecretsDoc),
         },
         Document {
+            name: "report",
+            major: 1,
+            schema: || schemars::schema_for!(crate::report::ReportDoc),
+        },
+        Document {
             name: "relay.probe",
             major: 1,
             schema: || schemars::schema_for!(crate::probe::ProbeDoc),
@@ -59,6 +80,11 @@ pub(crate) fn documents() -> Vec<Document> {
             name: "relay.unblock",
             major: 1,
             schema: || schemars::schema_for!(crate::relay::UnblockDoc),
+        },
+        Document {
+            name: "relay.alias",
+            major: 1,
+            schema: || schemars::schema_for!(crate::relay::AliasDoc),
         },
         Document {
             name: "relay.normalize",
@@ -84,6 +110,11 @@ pub(crate) fn documents() -> Vec<Document> {
             name: "key.import",
             major: 1,
             schema: || schemars::schema_for!(crate::key::WrittenDoc<crate::key::ImportFormat>),
+        },
+        Document {
+            name: "open",
+            major: 1,
+            schema: || schemars::schema_for!(crate::open::OpenDoc),
         },
         Document {
             name: "maintain.rebuild",
@@ -141,6 +172,17 @@ pub(crate) fn documents() -> Vec<Document> {
         .collect()
 }
 
+/// `bigbrotr.migrate/1`: the document of the store, which knows no key of the file, then what the release of this binary
+/// changes in `bigbrotr.toml` (docs/spec/cli.md#migrate).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct MigrateDoc {
+    #[serde(flatten)]
+    pub(crate) store: bigbrotr_store::MigrateDoc,
+    /// With `--dry-run`: the keys that this release adds and the file of `-c` does not write, and the keys of the file
+    /// that this binary does not read; else `null`.
+    pub(crate) config: Option<Changes>,
+}
+
 /// `bigbrotr.config.check/1`: every value used with its origin, what memory becomes, the errors and the warnings
 /// (docs/spec/config.md#config-check).
 #[derive(Debug, Serialize, JsonSchema)]
@@ -171,6 +213,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) estimate: Option<EstimateDoc>,
     /// `null` with `keep = "off"`, or when the file has an error.
     pub(crate) keep: Option<KeepPlan>,
+    /// `null` with no `[rank] seeds`, or when the file has an error.
+    pub(crate) rank: Option<RankPlan>,
     /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
     pub(crate) filters: Option<FilterPlan>,
     /// The level of each kind of `--kinds`, and the rule that decides it; empty without `--kinds`.
@@ -209,6 +253,41 @@ pub(crate) struct KeepPlan {
     pub(crate) free_at_size_bytes: Option<u64>,
     /// The free space at which history stops when the largest partition is a month of these events.
     pub(crate) history_guard_bytes: Option<u64>,
+}
+
+/// The ranking from the seeds of the file, and its NIP-85 publication (docs/spec/config.md#rank).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RankPlan {
+    /// The seed keys, each counted once.
+    pub(crate) seeds: u64,
+    /// `rank_runs.seeds_hash`, 64 hex digits: the SHA-256 of the seed keys in byte order.
+    pub(crate) seeds_sha256: String,
+    pub(crate) algorithm: u16,
+    /// The most memory of the ranking job, a part of what maintain has.
+    pub(crate) bound_bytes: u64,
+    /// The newest run that converged, by any seeds; `null`: there is none, or the runs were not read.
+    pub(crate) last_run: Option<u32>,
+    /// The keys above the uniform score in it.
+    pub(crate) floor: Option<u64>,
+    /// `null` with `enabled = false` in `[rank.publish]`.
+    pub(crate) publish: Option<RankPublishPlan>,
+}
+
+/// Who signs the NIP-85 assertions and where they go (docs/spec/nip85.md#enable).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RankPublishPlan {
+    /// The permission bits of the file `nip85_key`, as `0600`.
+    pub(crate) secret_mode: Option<String>,
+    /// The npub that signs the assertions of the view of these seeds.
+    pub(crate) service_key: String,
+    /// Why it is not the service key of the newest run that has one; `null`: it is the same, or the runs were not read.
+    pub(crate) service_key_new: Option<String>,
+    /// The relays that the census pushes to; `[]`: the relay interface alone serves them.
+    pub(crate) relays: Vec<String>,
+    /// The events of the first push, by the floor set of `last_run`; `null`: it is not known, or nothing is pushed.
+    pub(crate) first_push_events: Option<u64>,
+    /// Their bytes (estimate).
+    pub(crate) first_push_bytes: Option<u64>,
 }
 
 /// One kind of `--kinds` (docs/spec/config.md#filters).
@@ -251,10 +330,12 @@ pub(crate) enum ConfigCheckFormat {
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct MemorySplit {
     pub(crate) memory_bytes: u64,
-    /// census and maintain, 1 GiB each, and the Tor proxy.
+    /// census and maintain, 1 GiB each, the bound of the ranking and the Tor proxy.
     pub(crate) fixed_bytes: u64,
     /// The part of the Tor proxy in it: 256 MiB with `"tor"` in `networks`, else 0.
     pub(crate) tor_bytes: u64,
+    /// The bound of the ranking job in the part of maintain: 1/16 of `memory` with `[rank] seeds`, else 0.
+    pub(crate) rank_bytes: u64,
     pub(crate) clickhouse_bytes: u64,
     pub(crate) collect_bytes: u64,
     pub(crate) serve_bytes: u64,
@@ -342,6 +423,9 @@ impl DiskPlan {
 /// The numbers of docs/spec/config.md#init-files, all from the header of the seed list.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct EstimateDoc {
+    /// `false`: every kind is `skip`, so collect does not run: the census measures the relays, no event is stored, and
+    /// the numbers of events and of the disk are 0.
+    pub(crate) collects: bool,
     pub(crate) relays: u64,
     /// The computed need of the answers.
     pub(crate) memory_need_bytes: u64,
@@ -367,7 +451,7 @@ pub(crate) struct EstimateDoc {
     /// The free space at which history stops when the largest partition is a month of these events; `null` also for a
     /// `disk_free_min` in percent.
     pub(crate) history_guard_bytes: Option<u64>,
-    /// `null` when history does not fit, or a number of it is not known.
+    /// `null` when history does not fit, a number of it is not known, or nothing is stored.
     pub(crate) months_to_history_guard: Option<u64>,
     pub(crate) live_month_bytes: Option<u64>,
     /// `null`: `since = "none"`, or the seed list does not have every relay.
@@ -401,6 +485,7 @@ impl EstimateDoc {
         let disk = derived.estimate.as_ref().ok().and_then(|e| e.disk.as_ref());
         let guarded = disk.filter(|_| !matches!(config.disk_free_min, DiskFreeMin::Percent(_)));
         EstimateDoc {
+            collects: derived.collects,
             relays: derived.load.relays,
             memory_need_bytes: derived.need,
             events_per_day: derived.load.events_per_day,
@@ -425,7 +510,10 @@ impl EstimateDoc {
             history_bytes: disk.map(|d| d.history),
             disk_free_min_bytes: guarded.map(|d| d.refuse),
             history_guard_bytes: guarded.map(|d| d.guard),
-            months_to_history_guard: guarded.zip(free).and_then(|(d, free)| d.months(free)),
+            months_to_history_guard: guarded
+                .filter(|_| derived.collects)
+                .zip(free)
+                .and_then(|(d, free)| d.months(free)),
             live_month_bytes: derived.load.known.then(|| derived.load.live_month()),
             history_download: derived.history_download.clone(),
         }
@@ -497,6 +585,7 @@ impl ConfigCheckDoc {
                     memory_bytes: d.memory,
                     fixed_bytes: d.split.fixed,
                     tor_bytes: if c.tor() { config::TOR } else { 0 },
+                    rank_bytes: d.split.maintain - config::MAINTAIN,
                     clickhouse_bytes: d.split.clickhouse,
                     collect_bytes: d.split.collect,
                     serve_bytes: d.split.serve,
@@ -548,6 +637,7 @@ impl ConfigCheckDoc {
             values: checked.values,
             registry_relays: around.relays,
             keep: around.keep,
+            rank: around.rank,
             memory,
             collect,
             disk,

@@ -52,6 +52,8 @@ pub(super) enum Decided {
     Map,
     /// The fallback read found the body: a known id that needed a read.
     Read,
+    /// A new body: the map lacks its id in a proven range, so no read was needed (docs/spec/collect.md#proven-ranges).
+    Proven,
     /// A body: the fallback read found none, or the queue was full and no read checked it, so it can repeat a stored
     /// one (`Seen::Unsure`: the chain counts it in `Ack::repeated`).
     New,
@@ -199,6 +201,8 @@ struct Run {
     /// of the same chain).
     bodies: u64,
     repeated: u64,
+    /// The bodies that lay in no proven range of the map.
+    unproven: u64,
     /// The verify pool at the tick before: each run has a pool of its own.
     verify: Option<Worked>,
 }
@@ -393,9 +397,12 @@ impl Tally {
         match how {
             Decided::Map => t.by_map += 1,
             Decided::Read => t.by_read += 1,
-            Decided::New => {
+            Decided::Proven | Decided::New => {
                 t.run.bodies += 1;
                 t.new.add(now_ms, 1);
+                if how == Decided::New {
+                    t.run.unproven += 1;
+                }
             }
         }
         t.admit.add(now_ms, lag(recv_ms, now_ms), 1);
@@ -607,6 +614,7 @@ impl Tally {
                     fallback: u32::try_from(t.run.queue.fallback).unwrap_or(u32::MAX),
                     oldest_ms: age(t.run.queue.fallback_first_ms),
                     entries: reading.map_entries,
+                    unproven_share: (t.run.bodies > 0).then(|| ratio(t.run.unproven, t.run.bodies)),
                 },
                 writer: Writer {
                     hot_months: hot_months(&t.run.windows, at_ms),

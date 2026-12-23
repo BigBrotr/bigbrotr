@@ -5,6 +5,7 @@
 // clippy.toml allows unwrap in #[test] functions only; the helpers here are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod absence;
 mod author_cohort;
 mod author_dist;
 mod author_volume;
@@ -13,11 +14,16 @@ mod coverage;
 mod current;
 mod day_job;
 mod delays;
+mod deletions;
 mod facets;
+mod graph;
+mod headline;
 mod health;
 mod holder_month;
+mod holders;
 mod id_checks;
 mod level_raise;
+mod month;
 mod monthly;
 mod overlap;
 mod pass;
@@ -26,8 +32,11 @@ mod query;
 mod rebuild;
 mod refetch;
 mod relay_list_stats;
+mod relay_reach;
 mod relays;
+mod removals;
 mod rig;
 mod run;
 mod seen_only;
+mod spread;
 mod writes;

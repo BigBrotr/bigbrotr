@@ -42,8 +42,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::pace::host_interval_s;
-use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::retry;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_net::addr::{
@@ -74,6 +75,7 @@ use crate::installation::Installation;
 use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Reader, Subject};
 use crate::nip11::{self, Bad};
 use crate::places::Places;
+use crate::probe::Probes;
 
 mod periodic;
 use periodic::OfHost;
@@ -114,6 +116,7 @@ pub struct Net<R> {
     pub(crate) table: Table,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) coordination: Coordination,
+    probe: Option<Signer>,
     /// What the role asked since the last write (`Net::write_asks`).
     pub(crate) asks: Asks,
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
@@ -193,11 +196,24 @@ impl<R> Net<R> {
             table,
             clock,
             coordination,
+            probe: None,
             asks: Asks::default(),
             turns: std::sync::Mutex::default(),
             changed: Mutex::default(),
             pairs: Semaphore::new(Part::CENSUS.other_sockets - 1),
         }
+    }
+
+    /// The dialer of a run whose rounds make the write probe (`probe::Probes`) with the key of `signer`; `None`: they
+    /// make none.
+    pub fn with_probe(mut self, signer: Option<Signer>) -> Net<R> {
+        self.probe = signer;
+        self
+    }
+
+    /// The key of the write probe, when it is on.
+    pub(crate) fn probe_key(&self) -> Option<&Signer> {
+        self.probe.as_ref()
     }
 
     /// Writes what the role asked since the last write, and how the relays refused, into the day counters of their
@@ -344,6 +360,7 @@ pub struct Checks<'n, R> {
     documents: Documents,
     periodic: HashMap<Periodic, i64>,
     places: Places,
+    probes: Probes,
 }
 
 /// What a probe of the canary knows of a relay.
@@ -397,13 +414,13 @@ impl Got {
 
 /// The room for one connection to a relay, which the shared budget counted: the row of the relay before it and the
 /// sockets to its host.
-struct Room {
+pub(crate) struct Room {
     status: Option<Box<RelayStatus>>,
     host_sockets: u16,
 }
 
 /// Why the shared budget lets no connection go out.
-enum Held {
+pub(crate) enum Held {
     /// The host is paused after a refused answer.
     Paused,
     Late,
@@ -431,6 +448,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             documents: Documents::default(),
             periodic: HashMap::new(),
             places: Places::default(),
+            probes: Probes::new(of),
         }
     }
 
@@ -524,6 +542,16 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 *active_on.entry(r.host).or_default() += 1;
             }
         }
+        let measured = |r: &CensusRelay| self.listed.as_ref().is_none_or(|l| l.contains(&r.url));
+        let to_probe: Vec<CensusRelay> = match self.net.probe_key() {
+            Some(_) => registry
+                .relays
+                .iter()
+                .filter(|r| measured(r))
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
         let probed = std::mem::take(&mut self.probed);
         let begins = clock.now_ms().max(started);
         let of = self.of;
@@ -576,9 +604,16 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 });
             }
         }
-        let hosts = self.hosts(by_host, &probed, clock, finished).await;
+        let (hosts, probes) = tokio::join!(
+            self.hosts(by_host, &probed, clock, finished),
+            self.probes
+                .round(self.net, store, clock, to_probe, started, finished)
+        );
         self.late.clear();
-        let mut out = Checked::default();
+        let mut out = Checked {
+            rows: probes,
+            ..Checked::default()
+        };
         for (r, done) in hosts {
             match done {
                 Done::Left => {}
@@ -890,45 +925,6 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }
     }
 
-    /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count; it leaves
-    /// the relay `kept` connections of its hour. Its rows of PostgreSQL are those of this time: the round began up to a
-    /// slice before.
-    async fn budget(&self, r: &CensusRelay, at_ms: i64, kept: usize) -> Result<Room, Held> {
-        let at = system_time(at_ms);
-        let coordination = &self.net.coordination;
-        let read = async {
-            let relay = coordination.measured(r.id).await?;
-            Ok::<_, bigbrotr_store::Error>((relay, coordination.host(r.host, at).await?))
-        };
-        let (status, host) = match read.await {
-            Ok((RelayLookup::NoRelay, _)) => return Err(Held::Left),
-            Ok((RelayLookup::NoRow, host)) => (None, host),
-            Ok((RelayLookup::Row(row), host)) => (Some(row), host),
-            Err(e) => {
-                tracing::warn!(relay = r.id.0, error = %e, "the budget of a host is not read: the check waits");
-                return Err(Held::Late);
-            }
-        };
-        if host.refused_until.is_some_and(|u| u > at) || self.net.table.paused(&r.url).is_some() {
-            return Err(Held::Paused);
-        }
-        let host_hour = usize::try_from(host.conns_hour).unwrap_or(usize::MAX);
-        if host_hour >= CONNECTIONS_PER_HOST || full(status.as_deref(), at_ms, kept) {
-            return Err(Held::Late);
-        }
-        if let Err(e) = coordination.count_connection(r.id, at).await {
-            tracing::warn!(relay = r.id.0, error = %e, "a connection is not counted: the check waits");
-            return Err(Held::Late);
-        }
-        let host_sockets = u16::try_from(host.sockets)
-            .unwrap_or(u16::MAX)
-            .saturating_add(u16::try_from(self.net.table.host_sockets(&r.url)).unwrap_or(u16::MAX));
-        Ok(Room {
-            status,
-            host_sockets,
-        })
-    }
-
     /// The shared budget of a redirect of the `GET` of `r` to `url` at `at_ms`, read in the turn of its host, and its
     /// count. On the host of `r` a URL that is no relay counts in the row of `r`, every other one in the row that
     /// `Coordination::url_host` gives. On another host that row keeps the part of live, and so does the host: hostile
@@ -954,6 +950,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         match &found {
             Some((row, _)) if near && (*url == r.url || !own(row)) => {
                 return Ok(self
+                    .net
                     .budget(r, at_ms, self.kept(r.url.as_str(), at_ms))
                     .await
                     .map(|_| ()));
@@ -1025,7 +1022,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let Room {
             status,
             host_sockets,
-        } = match self.budget(r, at_ms, 0).await {
+        } = match self.net.budget(r, at_ms, 0).await {
             Ok(room) => room,
             Err(Held::Paused) => {
                 let paused = |kind| Check::Paused(kind).row(s);
@@ -1087,6 +1084,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             };
             let budget = match redirect {
                 None => self
+                    .net
                     .budget(r, now, self.kept(r.url.as_str(), now))
                     .await
                     .map(|_| ()),
@@ -1137,8 +1135,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         status: Option<&RelayStatus>,
         (open, read, requested): (&Open, Option<&Read>, bool),
     ) {
-        let (table, coordination) = (&self.net.table, &self.net.coordination);
-        let at = system_time(s.at_ms);
+        let table = &self.net.table;
         if requested {
             self.net.asks.request(s.relay, s.at_ms);
         }
@@ -1154,14 +1151,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 -bigbrotr_core::refusal::SPREAD_PERMILLE..=bigbrotr_core::refusal::SPREAD_PERMILLE,
             );
             let pause = table.refused(url, refusal, own, spread);
-            let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
-            if let Err(e) = coordination
-                .pause_host(s.relay, at, system_time(pause.until_ms), wait)
-                .await
-            {
-                tracing::warn!(relay = s.relay.0, error = %e, "the pause of a host is not written");
-            }
-            self.net.asks.refusal(s.relay, s.at_ms, refusal);
+            self.net.refusal(s.relay, s.at_ms, pause, refusal).await;
         } else if read.is_some_and(|r| matches!(r.end, ReadEnd::Eose | ReadEnd::Event)) {
             table.on_success(url);
         }
@@ -1169,6 +1159,61 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
 }
 
 impl<R: Resolve + Sync> Net<R> {
+    /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count; it leaves
+    /// the relay `kept` connections of its hour. Its rows of PostgreSQL are those of this time: the round began up to a
+    /// slice before.
+    pub(crate) async fn budget(
+        &self,
+        r: &CensusRelay,
+        at_ms: i64,
+        kept: usize,
+    ) -> Result<Room, Held> {
+        let at = system_time(at_ms);
+        let coordination = &self.coordination;
+        let read = async {
+            let relay = coordination.measured(r.id).await?;
+            Ok::<_, bigbrotr_store::Error>((relay, coordination.host(r.host, at).await?))
+        };
+        let (status, host) = match read.await {
+            Ok((RelayLookup::NoRelay, _)) => return Err(Held::Left),
+            Ok((RelayLookup::NoRow, host)) => (None, host),
+            Ok((RelayLookup::Row(row), host)) => (Some(row), host),
+            Err(e) => {
+                tracing::warn!(relay = r.id.0, error = %e, "the budget of a host is not read: the check waits");
+                return Err(Held::Late);
+            }
+        };
+        if host.refused_until.is_some_and(|u| u > at) || self.table.paused(&r.url).is_some() {
+            return Err(Held::Paused);
+        }
+        let host_hour = usize::try_from(host.conns_hour).unwrap_or(usize::MAX);
+        if host_hour >= CONNECTIONS_PER_HOST || full(status.as_deref(), at_ms, kept) {
+            return Err(Held::Late);
+        }
+        if let Err(e) = coordination.count_connection(r.id, at).await {
+            tracing::warn!(relay = r.id.0, error = %e, "a connection is not counted: the check waits");
+            return Err(Held::Late);
+        }
+        let host_sockets = u16::try_from(host.sockets)
+            .unwrap_or(u16::MAX)
+            .saturating_add(u16::try_from(self.table.host_sockets(&r.url)).unwrap_or(u16::MAX));
+        Ok(Room {
+            status,
+            host_sockets,
+        })
+    }
+
+    /// Tells both roles of `refusal`, the answer of `relay` at `url` to a check of `at_ms`: `pause`, the pause of its
+    /// host in the table, and its count in the day of the relay.
+    pub(crate) async fn refusal(&self, relay: RelayId, at_ms: i64, pause: Pause, refusal: Refusal) {
+        let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
+        let (at, until) = (system_time(at_ms), system_time(pause.until_ms));
+        if let Err(e) = self.coordination.pause_host(relay, at, until, wait).await {
+            tracing::warn!(relay = relay.0, error = %e, "the pause of a host is not written");
+        }
+        self.asks.refusal(relay, at_ms, refusal);
+    }
+
     /// The `open` on a fresh connection to `url`, in the `turn` of its host, and, when it opened, the `read` on its
     /// socket: the check of a relay, and the random path of step 1 of the alias test (`alias`); and whether the
     /// `REQ` of the read went out. The turn ends with the open: the read holds no other open back. `host_sockets` goes

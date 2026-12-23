@@ -40,21 +40,31 @@ relays = []                        # push them to these relays; empty: served on
 
 ```
 $ bigbrotr config check
-  changed  [rank.publish] enabled = false → true
-  effect   maintain signs NIP-85 assertions of the floor set after each run: yes
-  secret   nip85_key (BIGBROTR_NIP85_KEY_FILE) · mode 0600
-  seeds    1 key · sha256 1093…6d96 · algorithm 1
-  service  npub1yp8md5mpm0nx3vsq6ca9pql567u8l9fzr5x8skjmvwtdv6wtqmwq… (new: the seeds differ from run 412)
-  served   the relay interface answers REQ by the service key (access private: NIP-42 with a pubkey of the tokens file, or a token)
-  pushed   none ([rank.publish] relays is empty)
-  floor    81,855 keys above the uniform score in run 412
+ranking
+  effect    maintain signs NIP-85 assertions of the floor set after each run:
+            yes
+  secret    nip85_key (BIGBROTR_NIP85_KEY_FILE) · mode 0600
+  seeds     1 key · sha256 1093…6d96 · algorithm 1
+  service   npub1yp8md5mpm0nx3vsq6ca9pql567u8l9fzr5x8skjmvwtdv6wtqmwq8zh6vq
+            (new: the seeds differ from run 412)
+  served    the relay interface answers REQ by the service key (access private:
+            NIP-42 with a pubkey of the tokens file, or a token)
+  pushed    none ([rank.publish] relays is empty)
+  floor     81,855 keys above the uniform score in run 412
 ```
+
+Until the relay interface is there (v0.9), `served` says `no`, and an empty `relays` is an error. `service` is new when the last run with publication on had another service key, or when no run had one; `floor` is the one of the last run that converged, or `not known`. Without the engines a note says that the runs are not read.
 
 With a relay that is not the operator's own:
 
 ```
-  pushed   wss://relay.example.org (1) · first push 81,855 events, about 49 MB (estimate) · then the daily change set
-warning: bigbrotr.toml:31:10: [rank.publish] relays[0] = "wss://relay.example.org" is not your own relay (its NIP-11 pubkey is not the identity key or [identity] contact): the floor set of run 412 is 81,855 events; ask its operator first
+  pushed    1 relay: wss://relay.example.org
+            first push 81,855 events, about 49 MB (estimate)
+            then the daily change set
+warning: bigbrotr.toml:31:10: [rank.publish] relays[0] =
+  "wss://relay.example.org" is not your own relay (its NIP-11 pubkey is not the
+  identity key or [identity] contact): the floor set of run 412 is 81,855
+  events; ask its operator first
 ```
 
 Release: v0.10.

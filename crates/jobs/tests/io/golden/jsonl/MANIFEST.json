@@ -4,7 +4,7 @@
   "software": {
     "version": "0.4.0",
     "commit": "3f9c2ab",
-    "clickhouse": "26.8.59.11"
+    "clickhouse": "26.8.73.10"
   },
   "source": null,
   "coverage": null,
@@ -54,7 +54,7 @@
   },
   "tables": {
     "checks": {
-      "rows": 4,
+      "rows": 8,
       "files": 1,
       "columns": null
     },
@@ -65,6 +65,11 @@
     },
     "relays": {
       "rows": 4,
+      "files": 1,
+      "columns": null
+    },
+    "retention": {
+      "rows": 1,
       "files": 1,
       "columns": null
     },
@@ -82,22 +87,27 @@
       "rows": 26,
       "files": 1,
       "columns": null
+    },
+    "transitions": {
+      "rows": 2,
+      "files": 1,
+      "columns": null
     }
   },
   "files": [
     {
       "path": "SCHEMA.md",
-      "bytes": 8583,
+      "bytes": 10643,
       "rows": null,
       "created_at": null,
-      "sha256": "55eba2af9d45804ed7197ae37ba5d749b9674859931d7bab9e9e2a3f1a6d5115"
+      "sha256": "c7c032e411cdc4b3ca20e789e23d71af4fa98d6f693dcd39d3870675f96611b4"
     },
     {
       "path": "checks/part-0000.parquet",
-      "bytes": 15547,
-      "rows": 4,
+      "bytes": 16838,
+      "rows": 8,
       "created_at": null,
-      "sha256": "5299b149a8471e91c30568029b09ed0ff666c1277298831fc1c74572abf5d0f7"
+      "sha256": "c945bc2a8821e3e6c27724169dae9c8989912c83b09cb747de82dd27147935a0"
     },
     {
       "path": "events/month=2026-11/part-0000.jsonl.zst",
@@ -111,24 +121,31 @@
     },
     {
       "path": "relays/part-0000.parquet",
-      "bytes": 5322,
+      "bytes": 6269,
       "rows": 4,
       "created_at": null,
-      "sha256": "70dede8a48d2c6f8bf12a3c19992d169ae36069191305d49f288cc81b537caaf"
+      "sha256": "187e3020dfe7e1ef6a7823cffa9eccf5349927880227d5dcaab639ce099f40a0"
+    },
+    {
+      "path": "retention/part-0000.parquet",
+      "bytes": 3304,
+      "rows": 1,
+      "created_at": null,
+      "sha256": "b5e84a047735e71d13dd3bd11d23cd659083203d308f293f1891ee1453f98522"
     },
     {
       "path": "samples/part-0000.parquet",
       "bytes": 4197,
       "rows": 1,
       "created_at": null,
-      "sha256": "fb7f337184ce964b284dad8cc4de796e887e3f6370069f123f0ed34e1387dfd4"
+      "sha256": "26de3692893cc9dfb13a7b71868aac217f8fac81082ec01bc18c1b3ae6dd6b9b"
     },
     {
       "path": "sessions/part-0000.parquet",
-      "bytes": 9839,
+      "bytes": 10264,
       "rows": 2,
       "created_at": null,
-      "sha256": "1c115e9b90bc55da504fa96de6a7538fd1a9641991aaae26e8db7daf05d4fe9c"
+      "sha256": "0163e8ebd8b68f50136bb03116f6d02bb304d78f6bde2ae0db7385eb7d9577e0"
     },
     {
       "path": "sightings/month=2026-11/part-0000.jsonl.zst",
@@ -141,11 +158,18 @@
       "sha256": "455809c338ff27b7d6d75b708f9b4c2d0a0b394ac6410e69dd913c2fe919486f"
     },
     {
+      "path": "transitions/part-0000.parquet",
+      "bytes": 3116,
+      "rows": 2,
+      "created_at": null,
+      "sha256": "ac5b6c8c428c16c11e37a3af09121965742ba4f6c07ba7a05a1d261db7893c6a"
+    },
+    {
       "path": "views.sql",
-      "bytes": 6013,
+      "bytes": 6495,
       "rows": null,
       "created_at": null,
-      "sha256": "f1ea692758c9adf7383d51a18750984860615f785ccac2fcc37ec2afc36f1997"
+      "sha256": "0d7b58f2678a5d6b08690533fc5d6a595022f597e988f75d9212ce8cc1211ca9"
     }
   ]
 }

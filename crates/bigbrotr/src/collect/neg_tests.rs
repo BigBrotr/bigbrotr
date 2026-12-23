@@ -276,13 +276,20 @@ impl<'a> Harness<'a> {
         let reconciled = loop {
             match self.flow.next().await {
                 Report::Need {
-                    session: s, ids, ..
-                } if s == session => need.extend(ids),
-                Report::Piece {
                     session: s,
-                    need: n,
+                    remote_ids,
+                    ids,
+                    reply,
                     ..
-                } if s == session => tally.need(n),
+                } if s == session => {
+                    tally.remote(remote_ids);
+                    let _ = reply.send(actor::Took {
+                        taken: true,
+                        wanted: u64::try_from(ids.len()).unwrap(),
+                        room: u64::MAX,
+                    });
+                    need.extend(ids);
+                }
                 Report::SessionEnd(e) if e.session == session => break e,
                 other => self.flow.pass(other).await,
             }
@@ -376,7 +383,12 @@ impl<'a> Harness<'a> {
             tally.sighted(id);
         }
 
-        let end = tally.end(reconciled.status, reconciled.window, &self.unserved_ids);
+        let end = tally.end(
+            reconciled.status,
+            reconciled.window,
+            window.t_from,
+            &self.unserved_ids,
+        );
         let status = end.status;
         self.end(SessionEnd {
             status: end.status,
@@ -488,6 +500,8 @@ impl<'a> Harness<'a> {
 // more history of the relay; `bb_bigbrotr_unserved_ids_total` reads 1. The bodies of the 9,999 served ids of the newest
 // month are stored before, from another relay, so only the unserved id is wanted there; every id of the older month
 // is wanted and served.
+// The clock of the plan is 10 minutes past the end of 2023-11, the first second at which a NIP-77 session asks that
+// month whole (docs/spec/collect.md#settled-top).
 // Source of truth: the calendar months written out above; the unserved id is the one need id that is not in the
 // corpus given to the replay relay; the record read as the admin user, with SQL of this test; the text exposition of
 // the registry.
@@ -537,6 +551,7 @@ async fn unserved_id_covers_window() {
             filter: "{}".into(),
             started_ms: now_ms(),
             retries: None,
+            asked: true,
         }))
         .await
         .unwrap();
@@ -556,7 +571,7 @@ async fn unserved_id_covers_window() {
 
     let handle = run.actor(relay, url);
     let inputs = |covered| Inputs {
-        clock: DEC_1,
+        clock: DEC_1 + 600,
         since: OCT_1,
         relays: vec![plan::Relay {
             id: relay,

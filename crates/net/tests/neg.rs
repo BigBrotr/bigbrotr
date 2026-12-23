@@ -1134,7 +1134,7 @@ async fn nip77(
 async fn tapped(corpus: Vec<Event>, max_sync: usize, play: Play) -> (bigbrotr_replay::Handle, Tap) {
     let nip77 = Nip77 {
         max_sync,
-        frame_max: 500_000,
+        ..Nip77::default()
     };
     served(corpus, nip77, play).await
 }
@@ -1403,7 +1403,7 @@ async fn remote_ids() {
         w,
         Class::Nip77,
         SessionId(101),
-        Some(LocalSet(local.clone())),
+        Some(LocalSet::from(local.clone())),
     );
     let got = session(&mut run, SessionId(101)).await;
 
@@ -1595,7 +1595,7 @@ async fn new_ids_cut_by_count() {
         let (_net, tap, mut run) = nip77(corpus.clone(), 1_000_000, Play::pass(), small).await;
         let need = 1_000 - local.len();
         run.actor
-            .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+            .history(w, Class::Nip77, SessionId(101), Some(LocalSet::from(local)));
         let got = session(&mut run, SessionId(101)).await;
         assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
         assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), need);
@@ -1683,7 +1683,7 @@ async fn have_ids_count_in_the_room() {
     let mut local = local_of(&lost);
     local.extend(local_of(&there[..50]));
     run.actor
-        .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+        .history(w, Class::Nip77, SessionId(101), Some(LocalSet::from(local)));
     let got = session(&mut run, SessionId(101)).await;
     assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
     assert_eq!(got.end.remote_ids, 100);
@@ -2724,7 +2724,7 @@ async fn frame_limit_halves() {
 
 /// Property: a relay that answers a frame of ours over 8,192 B with a `NOTICE` and drops it: every later frame is at most
 /// half the limit before, down to 4,096 B, in the session itself, which asks the silent piece again in shorter ones and
-/// covers its window, and in the next session.
+/// covers its window, and in the next sessions: each gets two silences, and the seven halves of 500,000 B need four.
 /// Source of truth: as `frame_limit_halves`; docs/spec/collect.md#nip77 ("Windows": a piece without an answer is cut).
 #[tokio::test(start_paused = true)]
 async fn notice_halves_frame_limit() {
@@ -2745,11 +2745,11 @@ async fn notice_halves_frame_limit() {
     let local = local_of(&spread(5_000, w, 7));
     let (_net, tap, mut run) = nip77(spread(5_000, w, 6), 1_000_000, play, limits()).await;
     let mut limit = 500_000;
-    for n in 0..2 {
+    for n in 0..4 {
         let seen = tap.log().len();
         let id = SessionId(101 + n);
         run.actor
-            .history(w, Class::Nip77, id, Some(LocalSet(local.clone())));
+            .history(w, Class::Nip77, id, Some(LocalSet::from(local.clone())));
         let got = session(&mut run, id).await;
         for f in &tap.log()[seen..] {
             if !f.out || !matches!(f.head().0, "NEG-OPEN" | "NEG-MSG") {
@@ -2806,7 +2806,7 @@ async fn refusal_keeps_frame_limit() {
     let seen = tap.log().len();
     let local = local_of(&spread(12_000, w, 32));
     run.actor
-        .history(w, Class::Nip77, SessionId(104), Some(LocalSet(local)));
+        .history(w, Class::Nip77, SessionId(104), Some(LocalSet::from(local)));
     let got = session(&mut run, SessionId(104)).await;
     assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
     assert_eq!(got.have.len(), 12_000);
@@ -2834,7 +2834,7 @@ async fn halves_to_floor(play: Play) {
         let seen = tap.log().len();
         let id = SessionId(101 + n);
         run.actor
-            .history(w, Class::Nip77, id, Some(LocalSet(local.clone())));
+            .history(w, Class::Nip77, id, Some(LocalSet::from(local.clone())));
         let got = session(&mut run, id).await;
         let sent: Vec<Frame> = tap.log()[seen..]
             .iter()
@@ -3037,7 +3037,7 @@ async fn broken_neg_msg_interrupts() {
 /// same relay. The session then ends `ok` with the whole set, one `COUNT` asked and no pause. In place of the
 /// relay's first `NEG-MSG`: a `NEG-MSG` or a `NEG-ERR` of no shape ends the session `interrupted` at once, with a
 /// `NEG-CLOSE`; a `NOTICE` of no shape refuses nothing, and at the silence the day is cut: its newest hour, then the rest
-/// in pieces of at most half of it, and the session ends `ok` with the whole set, with no pause. Source of truth: the tap, which writes each frame in place of the relay's; the relay's set; the paused
+/// in pieces that grow from it, and the session ends `ok` with the whole set, with no pause. Source of truth: the tap, which writes each frame in place of the relay's; the relay's set; the paused
 /// clock for the times.
 #[tokio::test(start_paused = true)]
 async fn shapeless_answer_is_read_by_its_type() {
@@ -3107,11 +3107,11 @@ async fn shapeless_answer_is_read_by_its_type() {
         let (_net, tap, mut run) = nip77(spread(100, w, 23), 1_000_000, play, limits()).await;
         run.actor.history(w, Class::Nip77, SessionId(101), None);
         let got = session(&mut run, SessionId(101)).await;
-        // Of a cut day: the whole, 1 h, 12 h, 11 h.
+        // Of a cut day: the whole, 1 h, 2 h, 4 h, 8 h, 9 h.
         let (status, ids, opened) = if at_once {
             (Status::Interrupted, 0, 1)
         } else {
-            (Status::Ok, 100, 4)
+            (Status::Ok, 100, 6)
         };
         let end = (got.end.status, got.end.remote_ids);
         assert_eq!(end, (status, ids), "{row}");
@@ -3174,8 +3174,10 @@ async fn other_frames_do_not_hold_session() {
 /// maximum that sizes no cut, and leaves a set below that maximum without an answer. It closes each `COUNT`, answers a
 /// `NEG-OPEN` of a day or more with `NEG-ERR blocked` and 1,000,000, one of more than 6 h with nothing, and a shorter
 /// one as NIP-77 says (relay.ditto.pub, 2026-12-23, scaled). Each silence costs one limit: the newest hour follows it,
-/// and no later piece is longer than half of the silent one, so there are two, of 22.5 h and 11.25 h. Source of truth:
-/// the corpus, the windows of the `NEG-OPEN` frames in the tap's log, and the halves of 30 days by hand.
+/// no later piece is longer than half of the silent one, and with no `COUNT` none is longer than twice the last one
+/// (docs/spec/collect.md#nip77, "Windows" and "Pieces"). So there are two: 22.5 h, and the 8 h that come after 1, 2 and
+/// 4 h. Source of truth: the corpus, the windows of the `NEG-OPEN` frames in the tap's log, and the halves of 30 days
+/// and the doubles of 1 h by hand.
 #[tokio::test(start_paused = true)]
 async fn month_over_the_maximum() {
     let w = Window {
@@ -3221,7 +3223,7 @@ async fn month_over_the_maximum() {
     let silent = |w: &Window| (6 * HOUR + 1..DAY).contains(&length(w));
     let silences: Vec<usize> = (0..opened.len()).filter(|i| silent(&opened[*i])).collect();
     let lengths: Vec<u64> = silences.iter().map(|i| length(&opened[*i])).collect();
-    assert_eq!(lengths, [81_000, 40_500]);
+    assert_eq!(lengths, [81_000, 28_800]);
     for i in silences {
         let hour = opened[i + 1];
         assert_eq!((hour.t_to, length(&hour)), (opened[i].t_to, HOUR));
@@ -3289,7 +3291,7 @@ async fn stop_mid_reconciliation() {
     let (_net, tap, mut run) = nip77(spread(100, w, 12), 1_000_000, play, limits()).await;
     let local = local_of(&spread(1_000, w, 13));
     run.actor
-        .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+        .history(w, Class::Nip77, SessionId(101), Some(LocalSet::from(local)));
     let open = run.open().await;
     assert_eq!(open.method, Method::Neg);
     logged(&tap, "NEG-OPEN").await;
@@ -3328,7 +3330,7 @@ async fn local_set_holds_no_room() {
     };
     let corpus = spread(2_000, w, 14);
     let (local, lacks): (Vec<_>, Vec<_>) = corpus.iter().zip(0..).partition(|(_, i)| i % 50 != 0);
-    let local = local.iter().map(|(e, _)| (e.created_at, e.id)).collect();
+    let local: Vec<_> = local.iter().map(|(e, _)| (e.created_at, e.id)).collect();
     let mut small = limits();
     small.neg_kept_max = 100;
     let answer = u64::try_from(small.neg_message_max).unwrap();
@@ -3339,7 +3341,7 @@ async fn local_set_holds_no_room() {
         let _ = read.set((of.1.in_use(), of.0.in_use(PoolKind::History)));
     });
     let mut one = Beside::new(corpus.clone(), play, small, &rooms, false).await;
-    one.start(w, Some(LocalSet(local))).await;
+    one.start(w, Some(LocalSet::from(local))).await;
     let (reports, end) = one.run.until_end().await;
     assert_eq!((end.status, end.window), (Status::Ok, w));
     let need: Vec<EventId> = reports
@@ -3365,7 +3367,7 @@ async fn no_credit_ends_the_session() {
     };
     let (_net, tap, mut run) = nip77(spread(100, w, 18), 1_000_000, Play::pass(), limits()).await;
     run.pool.credit().set(0);
-    let local = LocalSet(local_of(&spread(10, w, 19)));
+    let local = LocalSet::from(local_of(&spread(10, w, 19)));
     run.actor
         .history(w, Class::Nip77, SessionId(101), Some(local.clone()));
     let got = session(&mut run, SessionId(101)).await;
@@ -3469,7 +3471,7 @@ async fn credit_falls_to_zero_mid_session() {
         };
         let (_net, tap, mut run) = nip77(spread(1_000, w, 40), 1_000_000, play, limits()).await;
         assert!(pool.set(run.pool.clone()).is_ok());
-        let local = LocalSet(local_of(&spread(1_000, w, 41)));
+        let local = LocalSet::from(local_of(&spread(1_000, w, 41)));
         run.actor
             .history(w, Class::Nip77, SessionId(101), Some(local.clone()));
         if fall == Fall::BeforeOpen {
@@ -3625,7 +3627,8 @@ async fn neg_open_notice_refuses() {
             assert_eq!((got.end.status, got.end.remote_ids), (Status::Ok, 20_000));
             assert_not_paused(&run, &got);
         }
-        let opened = if kind == "NEG-OPEN" { 1 } else { 4 };
+        // Of a cut day: the whole, 1 h, 2 h, 4 h, 8 h, 9 h.
+        let opened = if kind == "NEG-OPEN" { 1 } else { 6 };
         assert_eq!(frames(&tap, "NEG-OPEN", true).len(), opened, "{kind}");
     }
 }

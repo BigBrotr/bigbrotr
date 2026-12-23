@@ -821,9 +821,9 @@ async fn flagged_relay_has_no_live_req() {
 /// The probe measures again whether the relay ignores `limit:0` (docs/spec/collect.md#live), and the live part asks by
 /// it from its next connection on. The relay reads `limit:0` as its page of 500, or keeps to it. (a) Its first live
 /// `REQ` got the store, and so does step 1 of the probe: `since` beside `limit:0`. (b) At the next probe the relay
-/// keeps to it: `limit:0` alone. (c) Only step 1 of a probe gets the store: `since` again. Two probes tell nothing, and
-/// the `since` stays: (d) the relay refuses step 3, so there is no result; (e) the relay dropped the history socket,
-/// so step 1 does not go out. The status of the actor says the same (`Status::limit_zero_ignored`). Source of truth: the
+/// keeps to it: `limit:0` alone. (c) Only step 1 of a probe gets the store: `since` again. (d) The relay refuses step 3,
+/// so there is no result, and the `since` stays. (e) The relay dropped the history socket: step 1 goes out on a new one,
+/// and the relay keeps to it. The status of the actor says the same (`Status::limit_zero_ignored`). Source of truth: the
 /// live `REQ`s at the tap.
 #[tokio::test(start_paused = true)]
 async fn limit_zero_is_measured_again() {
@@ -852,9 +852,9 @@ async fn limit_zero_is_measured_again() {
     for (case, ignored, steps, from_now) in [
         ("a", true, all.clone(), true),
         ("b", false, all.clone(), false),
-        ("c", true, all, true),
+        ("c", true, all.clone(), true),
         ("d", false, None, true),
-        ("e", false, Some(vec![2, 3]), true),
+        ("e", false, all, false),
     ] {
         refuses.store(steps.is_none(), Ordering::SeqCst);
         if case == "e" {
@@ -1457,7 +1457,7 @@ async fn nip77_frames_follow_the_probe() {
             w,
             Class::Nip77,
             SessionId(session),
-            Some(bigbrotr_net::actor::LocalSet(local.clone())),
+            Some(bigbrotr_net::actor::LocalSet::from(local.clone())),
         );
     };
 

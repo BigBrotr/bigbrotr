@@ -38,7 +38,7 @@ pub(crate) fn memory(bytes: u64) -> String {
 }
 
 /// The profile of `limited`.
-fn jobs(rig: &Rig) -> String {
+pub(crate) fn jobs(rig: &Rig) -> String {
     format!("{}_jobs", rig.db.name())
 }
 

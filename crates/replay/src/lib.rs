@@ -90,6 +90,8 @@ pub struct Nip77 {
     /// The largest negentropy message the relay sends, in bytes before hex; at least 4,096, the smallest the
     /// `negentropy` crate takes.
     pub frame_max: u64,
+    /// It answers `COUNT`; else `CLOSED`, as a relay of `Class::Paged`.
+    pub count: bool,
 }
 
 impl Default for Nip77 {
@@ -97,6 +99,7 @@ impl Default for Nip77 {
         Self {
             max_sync: 1_000_000,
             frame_max: 500_000,
+            count: true,
         }
     }
 }
@@ -167,6 +170,10 @@ pub struct Counters {
     pub served_log_failures: u64,
     /// Every HTTP request, the upgrades too, with its path and headers, on every listener.
     pub http: Vec<HttpRequest>,
+    /// Each `EVENT` that a client sent, the refused ones too.
+    pub events: Vec<Event>,
+    /// The event of each `AUTH` that a client sent, the refused ones too.
+    pub auths: Vec<Event>,
 }
 
 /// The bytes of live frames that relays hold unsent, over every connection that `Handle::feed` reaches with it: a
@@ -432,6 +439,7 @@ impl Server {
                     .unwrap_or(Class::Nip77(Nip77::default())),
                 stored: held.stored.into(),
                 announced: held.announced,
+                unindexed: Vec::new(),
                 depth_from: held.depth_from,
                 streamed,
                 hostile: mode,
@@ -528,6 +536,14 @@ impl Handle {
             id: event.id,
             at: Instant::now(),
         });
+    }
+
+    /// The readers of a `Hostile::LateRead` relay find every event that it took until now.
+    pub fn index(&self, relay: usize) {
+        let mut r = lock(&self.shared.relays[relay]);
+        for event in std::mem::take(&mut r.unindexed) {
+            r.store(&event);
+        }
     }
 
     /// Sends the event to every open subscription of the relay that matches, and keeps nothing: no stored copy and
@@ -953,6 +969,8 @@ struct Relay {
     stored: VecDeque<Event>,
     /// In the NIP-77 set beside `stored`, never served (`hostile::Holding`).
     announced: Vec<Event>,
+    /// The events that a `Hostile::LateRead` relay took and does not serve yet.
+    unindexed: Vec<Event>,
     depth_from: u64,
     /// The rate of `Hostile::Flood` (signed events) or `Hostile::BadSigs` (wrong signatures) at spawn: a restart
     /// streams these, whatever `Handle::set_hostile` set later.
@@ -992,6 +1010,8 @@ struct Conn {
     challenge: String,
     challenged: bool,
     authed: Vec<PubKey>,
+    /// `Hostile::CloseAfter`: the events that it sent in answer to `ids`.
+    bodies: usize,
     /// The listener: 1 for the second one of `Hostile::TwoPorts`.
     port: usize,
 }
@@ -1158,8 +1178,15 @@ impl Relay {
         id: &str,
         raw: &[u8],
     ) {
+        self.counters
+            .events
+            .extend(bigbrotr_core::parse(raw).map(|p| p.event));
         let (fresh, text) = match hostile::admit_write(mode, authed, raw) {
             Err(reason) => (None, Err(reason)),
+            Ok(e) if mode == Some(&Hostile::LateRead) => {
+                self.unindexed.push(e);
+                (None, Ok(""))
+            }
             Ok(e) if e.kind.class() == Some(KindClass::Ephemeral) || self.store(&e) => {
                 (Some(e), Ok(""))
             }
@@ -1285,13 +1312,26 @@ impl Relay {
                     }
                 }
                 let method = req_method(&filters);
+                let by_id = filters.iter().all(|f| f.ids.is_some());
                 for (e, _) in self.stored.iter().zip(take).filter(|(_, t)| *t) {
+                    if by_id && let Some(Hostile::CloseAfter { bodies }) = mode {
+                        if c.bodies >= bodies {
+                            let _ = c.tx.send(Out::Close);
+                            return;
+                        }
+                        c.bodies += 1;
+                    }
                     c.send_event(&sub, e, method);
                     if mode == Some(Hostile::ForgedCopy) {
                         c.send_text(&wire::event_msg(&sub, &hostile::forged(e)));
                     }
                 }
-                if mode != Some(Hostile::NoEose) {
+                let no_eose = match &mode {
+                    Some(Hostile::NoEose) => true,
+                    Some(Hostile::NoEoseOf { sub: of }) => sub.starts_with(of),
+                    _ => false,
+                };
+                if !no_eose {
                     c.send_text(&wire::eose_msg(&sub));
                     self.counters.eoses += 1;
                 }
@@ -1306,7 +1346,7 @@ impl Relay {
                 self.counters.closes += 1;
             }
             Ok(wire::ClientMsg::Count { sub, filters }) => match self.class {
-                Class::Nip77(_) => {
+                Class::Nip77(Nip77 { count: true, .. }) => {
                     // Every stored event that matches a filter, once; `limit` does not cut a count.
                     let n = self
                         .stored
@@ -1315,7 +1355,9 @@ impl Relay {
                         .count();
                     c.send_text(&wire::count_msg(&sub, n));
                 }
-                Class::Paged => c.send_text(&wire::closed_msg(&sub, "unsupported: COUNT")),
+                Class::Nip77(_) | Class::Paged => {
+                    c.send_text(&wire::closed_msg(&sub, "unsupported: COUNT"));
+                }
             },
             Ok(wire::ClientMsg::NegOpen { sub, filter, msg }) => {
                 // A new NEG-OPEN on an open subscription id replaces its session (NIP-77).
@@ -1345,6 +1387,8 @@ impl Relay {
                 }
             }
             Ok(wire::ClientMsg::Auth { id, event }) => {
+                let sent = bigbrotr_core::parse(&event).map(|p| p.event);
+                self.counters.auths.extend(sent);
                 let answer = if c.challenged {
                     hostile::authenticate(&event, &c.challenge)
                 } else {
@@ -1626,6 +1670,7 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
             challenge,
             challenged,
             authed: Vec::new(),
+            bodies: 0,
             port,
         };
         r.conns.insert(id, conn);
@@ -1900,7 +1945,7 @@ impl Relay {
                 Read::Req { sub, filters }
             }
             Ok(wire::ClientMsg::Count { sub, filters })
-                if matches!(self.class, Class::Nip77(_)) =>
+                if matches!(self.class, Class::Nip77(Nip77 { count: true, .. })) =>
             {
                 self.refusal(None, &sub, false);
                 Read::Count { sub, filters }

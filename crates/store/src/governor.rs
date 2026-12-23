@@ -503,8 +503,7 @@ pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
             .postgres_run(Again::Always, row::read)
             .await
             .map(|r| go_ahead_at(r.as_ref(), SystemTime::now())),
-        // Boxed: the future of a tick is large, and every caller of the go-ahead would hold it in its own.
-        Ok(false) => Box::pin(Governor::alone(disk_free_min).tick(store, SystemTime::now()))
+        Ok(false) => tick_alone(store, disk_free_min, SystemTime::now())
             .await
             .map(|state| state.bulk),
         Err(e) => Err(e),
@@ -513,6 +512,17 @@ pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
         tracing::warn!(error = %e, "governor: no go-ahead");
         Bulk::Pause
     })
+}
+
+/// One tick at `at` of a governor that no writer and no collect feed: that of a job, and that of maintain where the
+/// file runs no collect, so that `status` and the disk rules have a row to read (docs/spec/flow.md#governor).
+pub async fn tick_alone(
+    store: &Store,
+    disk_free_min: DiskFreeMin,
+    at: SystemTime,
+) -> Result<State, Error> {
+    // Boxed: the future of a tick is large, and every caller of the go-ahead would hold it in its own.
+    Box::pin(Governor::alone(disk_free_min).tick(store, at)).await
 }
 
 /// The go-ahead that `row` gives at `now` on the host clock, the clock collect writes `at` with: its `bulk`, but

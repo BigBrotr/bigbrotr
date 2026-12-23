@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 
 use super::super::metrics::Verdict;
 use super::super::scheduler::samples::Known;
-use super::super::{MAP_HOLD_MS, Resolver, load_map};
+use super::super::{Resolver, load_map};
 use super::*;
 use crate::date::now_ms;
 use crate::metrics::SpotKind;
@@ -40,6 +40,7 @@ fn open(id: u64, relay: RelayId, method: Method, filter: &str, at: i64) -> Repor
         filter: filter.into(),
         started_ms: at,
         retries: None,
+        asked: true,
     })
 }
 
@@ -69,6 +70,7 @@ fn end_with(
         rejected,
         unserved: Vec::new(),
         status: Status::Ok,
+        asked: true,
         gap_from_ms: None,
     })
 }
@@ -321,7 +323,7 @@ fn unread_check_covers_nothing_across_a_stop() {
         e
     };
     for id in [1, 2, 3] {
-        hub.run(SessionId(id), RelayId(1), false);
+        hub.run(SessionId(id), RelayId(1), None);
     }
     for (id, top) in [(1, 300), (1, 200), (2, 300), (4, 300)] {
         hub.unproved(SessionId(id), top);
@@ -418,7 +420,7 @@ async fn runner_rows_with(provenance: bool) {
         stopping_rx,
     ));
     let now = now_ms();
-    hub.run(SessionId(7), a, true);
+    hub.run(SessionId(7), a, Some(Sums::default()));
     actor
         .send(open(7, a, Method::Neg, "{}", now - 5_000))
         .await
@@ -586,7 +588,7 @@ fn hub_stage_read(
 
 /// The NEG session `n` of `relay`, which the runner runs, opens, and its actor asks the samples.
 async fn neg_session(s: &mut Stage, hub: &Hub, n: u64, relay: RelayId) {
-    hub.run(SessionId(n), relay, true);
+    hub.run(SessionId(n), relay, Some(Sums::default()));
     assert!(
         s.report(open(n, relay, Method::Neg, "{}", now_ms()))
             .await
@@ -595,20 +597,47 @@ async fn neg_session(s: &mut Stage, hub: &Hub, n: u64, relay: RelayId) {
     let (reply, given) = oneshot::channel();
     let samples = Report::Samples {
         session: SessionId(n),
+        window: ALL,
         reply,
     };
     assert!(s.report(samples).await.is_ok());
     assert!(given.await.is_ok());
 }
 
-/// The need list of the NEG session `n`: `ids`, whose bodies the map does not hold yet.
-async fn need_of(s: &mut Stage, n: u64, ids: &[EventId]) {
+/// Every second.
+const ALL: Window = Window {
+    t_from: 0,
+    t_to: u64::MAX,
+};
+
+/// The need list `ids` of the piece `window` of the NEG session `n`, where its relay has `remote_ids` ids, and the
+/// answer to it.
+fn piece(
+    n: u64,
+    window: Window,
+    remote_ids: u64,
+    ids: &[EventId],
+) -> (Report, oneshot::Receiver<Took>) {
+    let (reply, took) = oneshot::channel();
     let need = Report::Need {
         session: SessionId(n),
+        window,
+        remote_ids,
         ids: ids.to_vec(),
         room: bigbrotr_net::neg::ListPermit::default(),
+        reply,
     };
-    assert!(s.report(need).await.is_ok());
+    (need, took)
+}
+
+/// `piece` of all the window of the session.
+fn need_list(n: u64, ids: &[EventId]) -> Report {
+    piece(n, ALL, u64::try_from(ids.len()).unwrap(), ids).0
+}
+
+/// The need list of the NEG session `n`: `ids`, whose bodies the map does not hold yet.
+async fn need_of(s: &mut Stage, n: u64, ids: &[EventId]) {
+    assert!(s.report(need_list(n, ids)).await.is_ok());
 }
 
 /// The actor's end of the NEG session `n` of `relay`.
@@ -864,6 +893,10 @@ async fn skipped_forged_id_not_held() {
     let map: SharedMap = Arc::default();
     let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![d]);
     let now = now_ms();
+    assert!(
+        s.report(open(1, r, Method::Live, "{}", now)).await.is_ok(),
+        "the live socket of R"
+    );
     assert!(s.report(skipped_copy(&forged, r, 1, now)).await.is_ok());
     assert!(s.report(skipped_copy(&skipped, r, 1, now)).await.is_ok());
     assert!(
@@ -1009,7 +1042,7 @@ async fn held_arrival_with_provenance_off() {
     let map: SharedMap = Arc::default();
     let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![t, server]);
     s.provenance = false;
-    hub.run(SessionId(50), t, true);
+    hub.run(SessionId(50), t, Some(Sums::default()));
     assert!(
         s.report(open(50, t, Method::Neg, "{}", now_ms()))
             .await
@@ -1146,7 +1179,7 @@ async fn samples_before_final() {
         kind: events[i].kind,
         created_at: events[i].created_at,
     };
-    hub.run(session, relay, false);
+    hub.run(session, relay, None);
     s.report(open(7, relay, Method::Req, "{}", 1_000))
         .await
         .ok()
@@ -1173,10 +1206,13 @@ async fn samples_before_final() {
             asked_ms: 2_000 + i64::try_from(i).unwrap(),
         });
         let ids = ids.collect();
-        s.report(Report::Checked { session, ids })
-            .await
-            .ok()
-            .unwrap();
+        let reply = None;
+        let checked = Report::Checked {
+            session,
+            ids,
+            reply,
+        };
+        s.report(checked).await.ok().unwrap();
     }
     s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
     hub.end(session, Vec::new());
@@ -1280,7 +1316,7 @@ async fn final_rows_keep_order() {
         .unwrap();
     s.advance(8_000).await.ok().unwrap();
     assert_eq!(sent(&mut chain, &mut w), [(6, Change::Clear)]);
-    let read = s.next_read();
+    let read = s.next_read(true).await.ok().flatten();
     assert!(read.is_some());
     s.answered(Default::default()).await.ok().unwrap();
     assert_eq!(
@@ -1552,6 +1588,8 @@ async fn tally_by_path() {
     let (known, new) = (verdicts(&metrics, "known"), verdicts(&metrics, "new"));
     assert_eq!((known, new), (2, 4));
     assert_eq!(tally.copies(), known + new);
+    // The map has no proven range: no new body lay in one.
+    assert_eq!(c.stages.dedupe.unproven_share, Some(1.0));
     // Of the two copies of known ids, the map answered one (l1) with no read.
     assert_eq!(c.ingest.dedupe_hit_share, 0.5);
     assert_eq!(c.stages.admission.new_share, 4.0 / 6.0);
@@ -1660,7 +1698,7 @@ async fn later_copies_need_no_read() {
             .await
             .is_ok()
     );
-    assert!(s.next_read().is_some());
+    assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
     for (e, n, relay) in [(stored, 2, b), (new, 1, a), (new, 2, b)] {
         assert!(
             s.report(copy(e, relay, n, Method::Req, 1_200))
@@ -1678,7 +1716,7 @@ async fn later_copies_need_no_read() {
         [new.id, new.id],
         "the map knows `stored` now"
     );
-    assert!(s.next_read().is_some());
+    assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
     assert_eq!(ids_of(&s.asked), [new.id, new.id]);
     let found = answer(&s, &[stored]);
     assert!(s.answered((found, Vec::new())).await.is_ok());
@@ -1717,7 +1755,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
     };
     let rows = [(waits.id, c), (over.id, d)];
     let (hub, _toward, _checks) = Hub::new();
-    hub.run(SessionId(3), c, true);
+    hub.run(SessionId(3), c, Some(Sums::default()));
     let admission = Admission {
         shares: shares.clone(),
         announcers: Arc::new(move |ids: Vec<EventId>, _| {
@@ -1738,16 +1776,12 @@ async fn no_other_counts_dropped_and_needed_copies() {
     ] {
         assert!(s.report(open(n, relay, method, &filter, now)).await.is_ok());
     }
-    let need = |id| Report::Need {
-        session: SessionId(3),
-        ids: vec![id],
-        room: bigbrotr_net::neg::ListPermit::default(),
-    };
+    let need = |id| need_list(3, &[id]);
     assert!(s.report(need(waits.id)).await.is_ok());
     for e in &events {
         assert!(s.report(copy(e, a, 1, Method::Live, now)).await.is_ok());
     }
-    assert!(s.next_read().is_some());
+    assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
     assert!(s.answered(Default::default()).await.is_ok());
     // The rows of the bodies that came.
     assert!(s.line_out().await.is_ok());
@@ -1832,7 +1866,7 @@ async fn permit_goes_whole_to_the_chain() {
     drop(permit);
     assert_eq!(pool.in_use(PoolKind::Live), bytes(new));
 
-    assert!(s.next_read().is_some());
+    assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
     assert!(s.answered(Default::default()).await.is_ok());
     assert_eq!(pool.in_use(PoolKind::Live), bytes(new), "its item waits");
     let (id, permit) = next_copy(&mut chain);
@@ -2035,8 +2069,8 @@ async fn fetch_rejects_counted_once() {
 
 // Property: a session has an entry in the stage from its open row to its final row, and no longer. A body of its fetch
 // that comes after the final row makes one again, which the end of that body request takes; so does a body of the sweep,
-// which has no row. Race: a hold of the memory ends the session with its request in flight
-// (docs/spec/flow.md#history-memory). Source of truth: the reports that this test sends, in the order of the actor.
+// which has no row. The rows of both bodies go, so nobody asks their ids again. Race: a hold of the memory ends the
+// session with its request in flight (docs/spec/flow.md#history-memory). Source of truth: the reports that this test sends, in the order of the actor.
 #[tokio::test]
 async fn late_body_leaves_no_session() {
     let (map, a) = (SharedMap::default(), RelayId(1));
@@ -2057,7 +2091,10 @@ async fn late_body_leaves_no_session() {
     assert!(s.report(body(0, 5)).await.is_ok());
     assert!(s.report(fetched(5)).await.is_ok());
     assert!(s.sessions.contains_key(&SessionId(5)), "its row is open");
-    assert!(s.next_read().is_some() && s.answered(Default::default()).await.is_ok());
+    assert!(
+        s.next_read(true).await.is_ok_and(|r| r.is_some())
+            && s.answered(Default::default()).await.is_ok()
+    );
     hub.end(SessionId(5), Vec::new());
     let end = neg_end(5, a, Status::NoCredit);
     let Report::SessionEnd(e) = &end else {
@@ -2073,6 +2110,9 @@ async fn late_body_leaves_no_session() {
         assert!(s.sessions.contains_key(&SessionId(session)));
         assert!(s.report(fetched(session)).await.is_ok());
         assert!(s.sessions.is_empty(), "session {session}");
+        // It still waits for its fallback read, in no map.
+        let id = bodies[i].id;
+        assert_eq!(hub.leaving(&[id]), HashSet::from([id]), "{session}");
     }
 }
 
@@ -2511,29 +2551,31 @@ async fn too_large_per_kind() {
     assert_eq!(count(&db, "SELECT count() FROM events").await, 0);
 }
 
-// Property: the start load holds each id of the last 48 h as an id that arrives (fill rule 1), to 48 h after the
-// load, and keeps no window: the id is known until the second before that end, and the first expiry from that
-// second removes it, which no open window that covers its `created_at` would. An id older than 48 h is not loaded.
-// Source of truth: docs/spec/collect.md#start-stop-crash (step 4: "they hold for 48 h, as the ids that arrive")
-// and #dedupe-map (fill rule 1); the bodies this test writes and their times.
+// Property: the start load holds the ids of the live range, from 48 h before the start to 48 h after it: an id leaves at
+// the first expiry whose clock is more than 48 h past its `created_at`, not before, and an id outside is not loaded. An
+// id that the record lacks is new in the range and `Unsure` outside. Source of truth: docs/spec/collect.md#proven-ranges
+// ("The live range"); the bodies this test writes and their times.
 #[tokio::test]
-async fn start_load_held_by_arrival() {
+async fn start_load_holds_the_live_range() {
+    const HOUR_S: u64 = 3_600;
     let db = TempDb::new().await;
     let a = relay(&db, "wss://a.example").await;
     let now = now_ms();
     let now_s = u64::try_from(now / 1_000).unwrap();
-    let fresh = synthetic_at(1, now_s - 3_600).remove(0);
-    let old = synthetic_at(1, now_s - 49 * 3_600).remove(0);
+    let at = |created_at: u64| synthetic_at(1, created_at).remove(0);
+    let (fresh, ahead) = (at(now_s - HOUR_S), at(now_s + 47 * HOUR_S));
+    let outside = [at(now_s - 49 * HOUR_S), at(now_s + 49 * HOUR_S)];
     let run = Run::start(&db, 8, None, Vec::new()).await;
     run.send(open(1, a, Method::Live, "{}", now)).await;
-    run.send(copy(&fresh, a, 1, Method::Live, now)).await;
-    run.send(copy(&old, a, 1, Method::Live, now)).await;
+    for e in [&fresh, &ahead].into_iter().chain(&outside) {
+        run.send(copy(e, a, 1, Method::Live, now)).await;
+    }
     run.send(end_with(
         1,
         a,
         Method::Live,
         (now, now + 1),
-        2,
+        4,
         BTreeMap::new(),
     ))
     .await;
@@ -2542,15 +2584,20 @@ async fn start_load_held_by_arrival() {
     chain.await.unwrap().unwrap();
 
     let store = db.store_as("collect").await;
-    let loaded_at = now_ms();
-    let mut map = load_map(&store, loaded_at, true).await.unwrap();
-    assert!(map.known_id(&fresh.id).is_some());
-    assert!(map.known_id(&old.id).is_none(), "an id older than 48 h");
-    let end = (loaded_at + MAP_HOLD_MS).div_euclid(1_000) * 1_000;
-    map.expire(end - 1_000);
-    assert!(map.known_id(&fresh.id).is_some(), "the second before 48 h");
-    map.expire(end);
-    assert!(map.known_id(&fresh.id).is_none(), "held by a window");
+    let mut map = load_map(&store, now).await.unwrap();
+    assert!(map.known_id(&fresh.id).is_some() && map.known_id(&ahead.id).is_some());
+    for e in &outside {
+        assert_eq!(map.lookup(&e.id, e.created_at), Seen::Unsure);
+    }
+    let lacked = EventId([7; 32]);
+    assert_eq!(map.lookup(&lacked, fresh.created_at), Seen::New);
+    let last = i64::try_from((fresh.created_at + 48 * HOUR_S) * 1_000).unwrap();
+    map.expire(last);
+    assert!(map.known_id(&fresh.id).is_some(), "48 h old");
+    map.expire(last + 1_000);
+    assert!(map.known_id(&fresh.id).is_none(), "a second older");
+    assert!(map.known_id(&ahead.id).is_some());
+    assert_eq!(map.lookup(&fresh.id, fresh.created_at), Seen::Unsure);
 }
 
 // Property: the need list of a NIP-77 piece splits by the dedupe map. An id whose body is stored (the start
@@ -2587,7 +2634,7 @@ async fn need_split() {
     chain.await.unwrap().unwrap();
 
     let store = Arc::new(db.store_as("collect").await);
-    let map = load_map(&store, now_ms(), true).await.unwrap();
+    let map = load_map(&store, now_ms()).await.unwrap();
     // No chain takes the rows: the epoch of `fresh` is never acknowledged. With no room in the fallback queue its
     // live copy is written at once, so the map knows it before the next report.
     let (items, mut rows) = mpsc::channel(64);
@@ -2625,6 +2672,8 @@ async fn need_split() {
     );
     let skipped = as_kind(&events[2], 20_001);
     assert!(write_map(&s.map).skip(&skipped, now));
+    // Beside an import no range is proven, so the live copy needs a read.
+    write_map(&s.map).importing(true);
     let (unknown, made_up) = (events[3].id, EventId([7; 32]));
     let reports = [
         open(2, a, Method::Live, "{}", now),
@@ -2634,12 +2683,8 @@ async fn need_split() {
     for r in reports {
         assert!(s.report(r).await.is_ok());
     }
-    let need = Report::Need {
-        session: SessionId(3),
-        ids: vec![stored.id, unknown, fresh.id, skipped.id, made_up, unknown],
-        room: bigbrotr_net::neg::ListPermit::default(),
-    };
-    assert!(s.report(need).await.is_ok());
+    let ids = [stored.id, unknown, fresh.id, skipped.id, made_up, unknown];
+    need_of(&mut s, 3, &ids).await;
     assert_eq!(written.load(Ordering::SeqCst), 0, "no report waits");
     assert!(s.line_out().await.is_ok());
     assert_eq!(written.load(Ordering::SeqCst), 1, "one write");
@@ -2658,6 +2703,7 @@ async fn need_split() {
     let (reply, given) = oneshot::channel();
     let samples = Report::Samples {
         session: SessionId(3),
+        window: ALL,
         reply,
     };
     assert!(s.report(samples).await.is_ok());
@@ -2681,7 +2727,7 @@ async fn need_split() {
     while let Some(item) = rows.recv().await {
         sent.push(item);
     }
-    let announced: Vec<(EventId, u64, Kind, RelayId, i64)> = sent
+    let announced: BTreeSet<(EventId, u64, Kind, RelayId, i64)> = sent
         .iter()
         .filter_map(|i| match i {
             Item::Announced {
@@ -2692,10 +2738,10 @@ async fn need_split() {
         .collect();
     assert_eq!(
         announced,
-        [
+        BTreeSet::from([
             (stored.id, stored.created_at, stored.kind, a, now + 1),
             (fresh.id, fresh.created_at, fresh.kind, a, now + 1)
-        ]
+        ])
     );
     // No read checked the body of the live copy: the chain does.
     assert!(
@@ -2779,7 +2825,7 @@ async fn an_unsure_copy_beside_a_raise() {
     ] {
         assert!(s.report(r).await.is_ok());
     }
-    let answer = s.next_read().unwrap().await;
+    let answer = s.next_read(true).await.ok().flatten().unwrap().await;
     // No room in the queue: a live copy is treated as new.
     s.queue_max = 0;
     let live = |e| copy(e, a, 2, Method::Live, now);
@@ -2835,12 +2881,7 @@ async fn need_written_through_a_stop() {
     let now = now_ms();
     let ids = vec![EventId([1; 32]), EventId([2; 32])];
     run.send(open(4, a, Method::Neg, "{}", now)).await;
-    run.send(Report::Need {
-        session: SessionId(4),
-        ids: ids.clone(),
-        room: bigbrotr_net::neg::ListPermit::default(),
-    })
-    .await;
+    run.send(need_list(4, &ids)).await;
     run.send(end_with(4, a, Method::Neg, (now, now), 0, BTreeMap::new()))
         .await;
     let (stage, chain, _) = run.stop();
@@ -2869,11 +2910,12 @@ async fn need_written_through_a_stop() {
 }
 
 mod line;
+mod proven;
 
 /// The hold of each copy in the dedupe map by its method and its session (docs/spec/collect.md#dedupe-map, fill
 /// rules 1 and 2; #2070).
 mod dedupe {
-    use bigbrotr_store::dedupe::{Hold, Map, Seen, Window as MapWindow, WindowId};
+    use bigbrotr_store::dedupe::{Hold, Map, Seen, WindowId, load_live, open_window};
 
     use super::*;
 
@@ -2903,12 +2945,11 @@ mod dedupe {
             Some(hub.clone()),
         )
         .await;
-        let read = MapWindow::read(&db.store_as("collect").await, from, to, &[a], true)
-            .await
-            .unwrap();
-        let window = write_map(&run.map).load_window(read);
-        hub.run(SessionId(3), a, false);
-        hub.run(SessionId(4), a, true);
+        let store = db.store_as("collect").await;
+        let opened = open_window(&store, &run.map, (from, to), &[a], true, u64::MAX).await;
+        let window = opened.unwrap().window;
+        hub.run(SessionId(3), a, None);
+        hub.run(SessionId(4), a, Some(Sums::default()));
         run.send(open(2, a, Method::Live, "{}", now)).await;
         run.send(open(3, a, Method::Req, "{}", now)).await;
         run.send(open(4, a, Method::Neg, "{}", now)).await;
@@ -2923,7 +2964,10 @@ mod dedupe {
     }
 
     fn known(map: &SharedMap, e: &Event) -> bool {
-        matches!(read_map(map).lookup(&e.id), Seen::Known { .. })
+        matches!(
+            read_map(map).lookup(&e.id, e.created_at),
+            Seen::Known { .. }
+        )
     }
 
     /// Expires the map at `from` and then 2 s later at each acknowledged epoch, until no id of `gone` is known:
@@ -3067,10 +3111,13 @@ mod dedupe {
         clock.set(now + 2_000);
         write_map(&run.map).close_window(window);
         let last = expire_until_gone(&mut run, now + 47 * HOUR_MS, &[walked]).await;
-        assert_eq!(read_map(&run.map).lookup(&walked.id), Seen::Unsure);
+        assert_eq!(
+            read_map(&run.map).lookup(&walked.id, walked.created_at),
+            Seen::Unsure
+        );
 
         clock.set(last);
-        hub.run(SessionId(6), b, false);
+        hub.run(SessionId(6), b, None);
         run.send(open(6, b, Method::Req, "{}", last)).await;
         run.send(copy(walked, b, 6, Method::Req, last)).await;
         run.until("the sighting of the late copy", || async {
@@ -3123,7 +3170,7 @@ mod dedupe {
             Some(hub.clone()),
         )
         .await;
-        hub.run(SessionId(3), a, false);
+        hub.run(SessionId(3), a, None);
         run.send(open(3, a, Method::Req, "{}", now)).await;
         run.send(copy(tail, a, 3, Method::Req, now)).await;
         let queue = run.metrics.fallback_queue.clone();
@@ -3143,45 +3190,51 @@ mod dedupe {
         chain.await.unwrap().unwrap();
     }
 
-    // Property: a history copy of an event created in the 48 h before it came, both ends included, holds its id 48 h from
-    // its arrival, with no window over it; an older one leaves once its row is written, and so does one dated after its
-    // arrival, a date that a hostile relay is free to choose. A second history copy an hour later adds no time. Source of
-    // truth: docs/spec/collect.md#dedupe-map ("How long an id stays"), the seconds by hand.
+    // Property: a history copy adds no time to its id: one in the live range stays as long as the range holds its second,
+    // both ends of the range included, and one outside leaves once its row is written, also one dated past the range, a
+    // date that a hostile relay is free to choose. Source of truth: docs/spec/collect.md#dedupe-map ("How long an id
+    // stays") and #proven-ranges (from 48 h before now to 48 h after the load), the seconds by hand.
     #[tokio::test]
-    async fn recent_history_copy_holds_as_live() {
+    async fn live_range_holds_a_history_copy() {
+        const DAY_S: u64 = 86_400;
+        let db = TempDb::new().await;
         let relay = RelayId(1);
         let map: SharedMap = Arc::default();
         let (mut s, _chain, hub, _toward) = hub_stage(&map, Vec::new());
         let came_s = 1_800_000_000_u64;
         let came = i64::try_from(came_s).unwrap() * 1_000;
+        load_live(&db.store_as("collect").await, &map, came)
+            .await
+            .unwrap();
         let at = |created_at: u64| synthetic_at(1, created_at).remove(0);
-        let recent = [at(came_s - 48 * 3_600), at(came_s)];
-        let others = [at(came_s - 48 * 3_600 - 1), at(came_s + 1)];
-        let known = |id: &EventId| matches!(read_map(&map).lookup(id), Seen::Known { .. });
-        hub.run(SessionId(3), relay, false);
+        let inside = [at(came_s - 2 * DAY_S), at(came_s + 2 * DAY_S - 1)];
+        let outside = [at(came_s - 2 * DAY_S - 1), at(came_s + 2 * DAY_S)];
+        let known = |e: &Event| read_map(&map).known_id(&e.id).is_some();
+        hub.run(SessionId(3), relay, None);
         s.report(open(3, relay, Method::Req, "{}", came))
             .await
             .ok()
             .unwrap();
-        for e in recent.iter().chain(&others) {
+        for (e, read) in inside
+            .iter()
+            .zip([false; 2])
+            .chain(outside.iter().zip([true; 2]))
+        {
             s.report(copy(e, relay, 3, Method::Req, came))
                 .await
                 .ok()
                 .unwrap();
-            assert!(s.next_read().is_some());
+            // Only a copy outside the range takes a read.
+            assert_eq!(s.next_read(true).await.is_ok_and(|r| r.is_some()), read);
             s.answered(Default::default()).await.ok().unwrap();
         }
-        let again = copy(&recent[0], relay, 3, Method::Req, came + HOUR_MS);
-        s.report(again).await.ok().unwrap();
-        s.advance(came + HOUR_MS + 1_000).await.ok().unwrap();
-        s.confirm(came + HOUR_MS + 1_000);
-        // An id leaves at the first expiry past the one that last kept it.
-        let expire = |t: i64| (0..3).for_each(|n| write_map(&map).expire(t + n * 2_000));
-        expire(came + 47 * HOUR_MS);
-        assert_eq!(recent.each_ref().map(|e| known(&e.id)), [true; 2]);
-        assert_eq!(others.each_ref().map(|e| known(&e.id)), [false; 2]);
-        expire(came + 48 * HOUR_MS + 2_000);
-        assert_eq!(recent.each_ref().map(|e| known(&e.id)), [false; 2]);
+        s.advance(came + 1_000).await.ok().unwrap();
+        s.confirm(came + 1_000);
+        write_map(&map).expire(came);
+        assert_eq!(inside.each_ref().map(known), [true; 2]);
+        assert_eq!(outside.each_ref().map(known), [false; 2]);
+        write_map(&map).expire(came + 1_000);
+        assert_eq!(inside.each_ref().map(known), [false, true]);
     }
 
     // dedupe::open_epoch_holds_a_history_copy, at the stage (#2070). Property: the id that a history copy brought, a
@@ -3212,7 +3265,10 @@ mod dedupe {
         // The id is in the map at `t`, after an expiry at `t`: each check is 2 s after the one before.
         let held = |s: &Stage, t: i64| {
             write_map(&s.map).expire(t);
-            matches!(read_map(&s.map).lookup(&swept.id), Seen::Known { .. })
+            matches!(
+                read_map(&s.map).lookup(&swept.id, swept.created_at),
+                Seen::Known { .. }
+            )
         };
 
         s.advance(1_000).await.ok().unwrap();
@@ -3220,7 +3276,7 @@ mod dedupe {
             .await
             .ok()
             .unwrap();
-        assert!(s.next_read().is_some());
+        assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
         s.answered(Default::default()).await.ok().unwrap();
         assert!(held(&s, 10_000));
         // The epoch in flight when the copy came, and a later one sealed before the next W.
@@ -3258,18 +3314,30 @@ mod dedupe {
         let mut map = Map::new();
         assert_eq!(map.enter(&admitted(&events[0]), 1, Hold::Window), Seen::New);
         map.expire(47 * HOUR_MS);
-        assert!(matches!(map.lookup(&events[0].id), Seen::Known { .. }));
+        assert!(matches!(
+            map.lookup(&events[0].id, events[0].created_at),
+            Seen::Known { .. }
+        ));
         map.confirm(1);
         map.expire(47 * HOUR_MS);
         assert!(
-            matches!(map.lookup(&events[0].id), Seen::Known { .. }),
+            matches!(
+                map.lookup(&events[0].id, events[0].created_at),
+                Seen::Known { .. }
+            ),
             "to the next pass"
         );
         map.expire(47 * HOUR_MS + 1_000);
-        assert_eq!(map.lookup(&events[0].id), Seen::Unsure);
+        assert_eq!(
+            map.lookup(&events[0].id, events[0].created_at),
+            Seen::Unsure
+        );
 
         assert_eq!(map.enter(&admitted(&events[1]), 2, Hold::Window), Seen::New);
         map.drop_epoch(2);
-        assert_eq!(map.lookup(&events[1].id), Seen::Unsure);
+        assert_eq!(
+            map.lookup(&events[1].id, events[1].created_at),
+            Seen::Unsure
+        );
     }
 }
