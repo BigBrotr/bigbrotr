@@ -364,10 +364,10 @@ async fn a_wait_of_collect_makes_no_request_late() {
 
 // Property: late requests keep to the half of the history pool that the sweep may take, so slow relays leave the other
 // half to history: of four relays that write one event in 5 s, with 600 rows each, two hold a place of the four, and a
-// NIP-77 relay that comes later covers its window. A relay whose request is late gets no session, which would wait
-// behind that request: of the two, one is late. Source of truth: the requests that the relays count, `sessions FINAL`
-// and the sessions that the actors open; docs/spec/collect.md#slow-request, a quarter of the pool. Restricted: a pool
-// of 4. Hostile: relays that are never silent.
+// NIP-77 relay that comes later covers its window, with ids that a late request has too. A relay whose request is late
+// gets no session, which would wait behind that request. Source of truth: the requests that the relays count, `sessions
+// FINAL` and the sessions that the actors open; docs/spec/collect.md#slow-request. Restricted: a pool of 4, so of the
+// two late requests one is past a quarter of it. Hostile: relays that are never silent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_relays_leave_half_of_the_pool() {
     const SLOW_RELAYS: usize = 4;
@@ -381,7 +381,8 @@ async fn slow_relays_leave_half_of_the_pool() {
         want(&db, relay, events).await;
     }
     let nip77 = ReplayClass::Nip77(Nip77::default());
-    let good = own.add(&db, &synthetic(100), nip77, None).await;
+    let window = [&corpus[..50], &corpus[600..650], &synthetic(100)[..]].concat();
+    let good = own.add(&db, &window, nip77, None).await;
     asks::write_class(&db, good, Class::Nip77).await;
     set_state(&db, good, "dormant").await;
     let wiring = Wiring {
@@ -416,8 +417,7 @@ async fn slow_relays_leave_half_of_the_pool() {
     assert_eq!(november_neg(&db, good).await.unwrap().0, "ok");
     assert_eq!(asked(), two, "a third slow relay holds a place");
     let opened = role.tapped.lock().unwrap().opened.clone();
-    let walks: BTreeSet<RelayId> = opened.iter().map(|(relay, _)| *relay).collect();
-    assert!(!two.iter().all(|relay| walks.contains(relay)), "{opened:?}");
+    assert!(opened.iter().all(|(relay, _)| *relay == good), "{opened:?}");
     role.stop().await;
 }
 
@@ -447,13 +447,18 @@ async fn a_request_that_waits_ends_no_credit() {
     for _ in 0..5 {
         role.step_and_epoch().await;
     }
-    assert!(own.asked(0).is_empty() && november_neg(&db, relay).await.is_none());
+    let ends = || async {
+        let rows = "SELECT toString(status) FROM sessions FINAL WHERE relay = ? AND method = 'neg' AND status != 'open' \
+                    ORDER BY ended";
+        let rows = db.clickhouse().query(rows).bind(relay.0);
+        rows.fetch_all::<String>().await.unwrap()
+    };
+    let before = ends().await.len();
+    assert!(own.asked(0).is_empty());
     role.credit.set(0);
-    role.until("the final row", || async {
-        november_neg(&db, relay).await.is_some()
-    })
-    .await;
-    assert_eq!(november_neg(&db, relay).await.unwrap().0, "no_credit");
+    role.until("the final row", || async { ends().await.len() > before })
+        .await;
+    assert_eq!(ends().await[before..], ["no_credit"]);
     none_lost(&db, relay, &events).await;
     role.stop().await;
 }
