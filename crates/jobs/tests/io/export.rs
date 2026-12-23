@@ -718,9 +718,12 @@ async fn manifest_last() {
         .expect("the child writes a table");
     child.kill().unwrap();
     child.wait().unwrap();
-    assert!(written.ends_with("written relays"), "{written}");
+    assert!(written.ends_with("written stats"), "{written}");
     let left = files(&out);
-    assert_eq!(left, ["relays/part-0000.parquet"]);
+    assert!(
+        !left.is_empty() && left.iter().all(|f| f.starts_with("stats/")),
+        "{left:?}"
+    );
     for dry_run in [false, true] {
         let (code, text) = refusal(
             export(
@@ -1931,20 +1934,27 @@ async fn a_month_outside_the_filter() {
     }
 }
 
-/// Runs the statements that `README.md` shows, after `views.sql`.
-fn readme_runs(folder: &Path) {
+/// Runs the statements that `README.md` shows, after `views.sql`: the three queries, and for a delta of `base` the list
+/// of the two folders, over which the first query then has more rows.
+fn readme_runs(folder: &Path, base: Option<&Path>) {
     let text = std::fs::read_to_string(folder.join("README.md")).unwrap();
     let queries: Vec<&str> = text
         .split("```sql\n")
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
         .collect();
-    assert_eq!(queries.len(), 3, "{text}");
+    assert_eq!(queries.len(), 3 + usize::from(base.is_some()), "{text}");
     if !has_duckdb() {
         return;
     }
-    for query in queries {
+    for query in &queries[..3] {
         assert!(!duckdb(folder, query).is_empty(), "{query}");
+    }
+    if let Some(base) = base {
+        let list = queries[3].replace("../the-folder-before", base.to_str().unwrap());
+        assert_ne!(list, queries[3]);
+        let both = duckdb(folder, &format!("{list}{}", queries[0]));
+        assert!(both.len() > duckdb(folder, queries[0]).len(), "{both:?}");
     }
 }
 
@@ -2040,7 +2050,11 @@ async fn manifest_is_a_dataset() {
                  (DESCRIBE FROM read_parquet('{file}', hive_partitioning = false))"
             ),
         );
-        let table = file.split('/').next().unwrap();
+        let table = whole
+            .tables
+            .keys()
+            .find(|table| file.starts_with(&format!("{table}/")))
+            .unwrap();
         let says: Vec<String> = whole.tables[table]
             .columns
             .as_ref()
@@ -2057,8 +2071,8 @@ async fn manifest_is_a_dataset() {
 }
 
 // Property: the README of a folder, of both forms, of a delta and of a folder with no row, says the source, the cut, the
-// filter and the licence of its manifest, its three queries run, and no text of the folder names a path of the machine.
-// Source of truth: the manifest, and DuckDB for the queries.
+// filter and the licence of its manifest, its three queries run, in a delta also over the folder before it, and no text
+// of the folder names a path of the machine. Source of truth: the manifest, and DuckDB for the queries.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn readme_from_manifest() {
     let db = fixture::record().await;
@@ -2127,7 +2141,7 @@ async fn readme_from_manifest() {
         sums_hold(&out);
         valid(&out);
         if name != "nothing" {
-            readme_runs(&out);
+            readme_runs(&out, (name == "delta").then(|| base.parent().unwrap()));
         }
     }
 }

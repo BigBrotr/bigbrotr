@@ -16,15 +16,15 @@ use crate::io::time;
 const QUERIES: [(&str, &str); 3] = [
     (
         "The events by kind, and how many of them have their content:",
-        "SELECT kind, level, count(*) AS events, count(content) AS with_content\nFROM bb.event GROUP BY ALL ORDER BY events DESC, kind, level;",
+        include_str!("sql/readme_kinds.sql"),
     ),
     (
         "The relays that served the most of these events:",
-        "SELECT relay, count(DISTINCT id) AS events\nFROM bb.sighting GROUP BY relay ORDER BY events DESC, relay LIMIT 20;",
+        include_str!("sql/readme_relays.sql"),
     ),
     (
         "What was asked of each relay URL, and how it ended:",
-        "SELECT url, status, count(*) AS sessions, min(started) AS first, max(ended) AS last\nFROM bb.session GROUP BY ALL ORDER BY url, status;",
+        include_str!("sql/readme_sessions.sql"),
     ),
 ];
 
@@ -122,7 +122,7 @@ pub(super) fn readme(manifest: &Manifest, form: Form) -> String {
     }
     let mut queries = String::new();
     for (what, sql) in QUERIES {
-        let _ = write!(queries, "\n{what}\n\n```sql\n{sql}\n```\n");
+        let _ = write!(queries, "\n{what}\n\n```sql\n{}\n```\n", sql.trim_end());
     }
     let limits: String = limits(manifest, form)
         .iter()

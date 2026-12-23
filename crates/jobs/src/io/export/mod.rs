@@ -274,6 +274,16 @@ impl ExportCmd {
                 rows,
                 files,
             });
+            // Before the files, because the last look at the prunes is at the end of the last table: a prune that begins
+            // after it takes nothing from the folder.
+            let left_out = match self.format {
+                Form::Jsonl => {
+                    let [.., events, _] = &SOURCES;
+                    work.left_out(events, &months).await?
+                }
+                Form::Parquet => Vec::new(),
+            };
+            let coverage = coverage(job, &work.select).await?;
             for source in &SOURCES {
                 let selects = work.selects(source, &months);
                 let (rows, files) = work.table(source, selects).await?;
@@ -284,9 +294,7 @@ impl ExportCmd {
                 });
             }
             if self.format == Form::Jsonl {
-                let [.., events, _] = &SOURCES;
-                said(Said::LeftOut(&work.left_out(events, &months).await?));
-                work.no_prune().await?;
+                said(Said::LeftOut(&left_out));
             }
             if cut::map(job).await? != canon {
                 return Err(Stop::Text(
@@ -303,7 +311,6 @@ impl ExportCmd {
             .await?;
             let clickhouse: Vec<String> =
                 run::rows(job, "SELECT version()", &[], "export.clickhouse").await?;
-            let coverage = coverage(job, &work.select).await?;
             let source = folder::Source {
                 named: run.source.clone(),
                 vantage: vantage(job, work.select.as_of).await?,

@@ -175,6 +175,9 @@ fn path_that_ends_with_the_container() {
         "kind_day",
         "replication",
         "relay_day",
+        "relay_kind_month",
+        "coverage_month",
+        "relay_span",
         "tags",
         "relay_health_day",
     ] {

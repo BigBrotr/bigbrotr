@@ -1568,10 +1568,13 @@ async fn replaced_url_enters_no_registry() {
         text.contains("3 URLs with a hidden path (/…): no relay"),
         "{text}"
     );
-    let count = "SELECT count(*) FROM read_parquet('sightings/*/*.parquet') WHERE url LIKE '%/…'";
-    let replaced: u64 = fixture::rows(&public, count)[0].parse().unwrap();
-    assert!(replaced >= 4);
-    assert_eq!(report.sightings.replaced, replaced);
+    assert!(report.sightings.replaced >= 4, "{:?}", report.sightings);
+    if fixture::has_duckdb() {
+        let count =
+            "SELECT count(*) FROM read_parquet('sightings/*/*.parquet') WHERE url LIKE '%/…'";
+        let replaced: u64 = fixture::rows(&public, count)[0].parse().unwrap();
+        assert_eq!(report.sightings.replaced, replaced);
+    }
     assert!(report.sightings.placeholder >= 1);
     let of_only = |rows: Vec<String>| -> Vec<String> {
         rows.into_iter()

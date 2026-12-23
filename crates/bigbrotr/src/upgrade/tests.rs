@@ -261,6 +261,7 @@ async fn no_argument_names_the_next() {
             version,
             folder: &folder.0,
             in_service: false,
+            owner: Owner::default(),
         };
         let doc = next(&here, &github).await.unwrap();
         render::upgrade::next(&doc, &TTY)
