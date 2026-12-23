@@ -100,7 +100,7 @@ fn group(
 
 fn revisit(r: &Revisit) -> Item {
     let reason = match r.reason {
-        RevisitReason::BeyondLiveBudget => "beyond the live budget",
+        RevisitReason::LiveBudgetOrAddressCap => "beyond the live budget or the per-address cap",
     };
     (inert(&r.url), vec![reason.to_owned()])
 }

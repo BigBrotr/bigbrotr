@@ -26,7 +26,7 @@ pub(crate) struct RelaysDoc {
     pub(crate) heartbeat_age_s: Option<u64>,
     /// The relays without a live socket: the daily `req` revisit reads them.
     pub(crate) revisit: Vec<Revisit>,
-    /// The hosts whose pause has not ended, the first to end first.
+    /// The hosts whose pause has not ended, the first to end first. Their relays are in no other list.
     pub(crate) paused: Vec<PausedHost>,
     /// The relays that wait after a failed connection, the next attempt first.
     pub(crate) backoff: Vec<Backoff>,
@@ -46,7 +46,7 @@ pub(crate) struct Revisit {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RevisitReason {
     /// Beyond the live budget, or beyond the live sockets of one address: the rows do not tell which.
-    BeyondLiveBudget,
+    LiveBudgetOrAddressCap,
 }
 
 /// One paused host (docs/spec/collect.md#backoff).
@@ -94,11 +94,12 @@ pub(crate) fn document(
     collect: Option<(RoleState, u64)>,
     now_ms: i64,
 ) -> RelaysDoc {
-    let rows: Vec<&Listed> = rows
+    let pauses = pauses(rows, now_ms);
+    let (paused, free): (Vec<&Listed>, Vec<&Listed>) = rows
         .iter()
         .filter(|l| only.is_none_or(|urls| urls.contains(&l.url)))
-        .collect();
-    let of = |socket: Socket| rows.iter().filter(move |l| l.row.tick.socket == socket);
+        .partition(|l| pauses.contains_key(&host(l)));
+    let of = |socket: Socket| free.iter().filter(move |l| l.row.tick.socket == socket);
     let mut backoff: Vec<Backoff> = of(Socket::Backoff)
         .map(|l| Backoff {
             url: l.url.clone(),
@@ -119,41 +120,54 @@ pub(crate) fn document(
             .map(|l| Revisit {
                 url: l.url.clone(),
                 relay: l.row.tick.relay,
-                reason: RevisitReason::BeyondLiveBudget,
+                reason: RevisitReason::LiveBudgetOrAddressCap,
             })
             .collect(),
-        paused: paused(&rows, now_ms),
+        paused: paused_hosts(&paused, &pauses, now_ms),
         backoff,
     }
 }
 
-/// The paused hosts of `rows`, one for all relays of a host: each row of a host carries its pause.
-fn paused(rows: &[&Listed], now_ms: i64) -> Vec<PausedHost> {
-    let mut hosts: BTreeMap<String, Vec<(&Listed, i64)>> = BTreeMap::new();
+/// The host of a relay; a stored URL that the URL rules refuse stands for its own host.
+fn host(l: &Listed) -> String {
+    canonical(&l.url).map_or_else(|_| l.url.clone(), |u| u.host().to_owned())
+}
+
+/// The end of the pause of each paused host. The pause is one for all relays of a host, and a relay that joined it
+/// later has no pause in its own row.
+fn pauses(rows: &[Listed], now_ms: i64) -> BTreeMap<String, i64> {
+    let mut hosts = BTreeMap::new();
     for l in rows {
-        let Some(until_ms) = l.row.refused_until.map(unix_ms).filter(|u| *u > now_ms) else {
-            continue;
-        };
-        // A stored URL that the URL rules refuse stands for its own host.
-        let host = canonical(&l.url).map_or_else(|_| l.url.clone(), |u| u.host().to_owned());
-        hosts.entry(host).or_default().push((l, until_ms));
+        if let Some(until_ms) = l.row.refused_until.map(unix_ms).filter(|u| *u > now_ms) {
+            let end = hosts.entry(host(l)).or_insert(until_ms);
+            *end = until_ms.max(*end);
+        }
+    }
+    hosts
+}
+
+/// The hosts of `rows`, each with its end in `pauses`.
+fn paused_hosts(rows: &[&Listed], pauses: &BTreeMap<String, i64>, now_ms: i64) -> Vec<PausedHost> {
+    let mut hosts: BTreeMap<String, Vec<&Listed>> = BTreeMap::new();
+    for l in rows {
+        hosts.entry(host(l)).or_default().push(l);
     }
     let mut paused: Vec<PausedHost> = hosts
         .into_iter()
         .map(|(host, rows)| {
-            let since = rows.iter().filter_map(|(l, _)| l.row.refused_since).min();
+            let since = rows.iter().filter_map(|l| l.row.refused_since).min();
             let refused_since_ms = since.map(unix_ms);
             PausedHost {
+                until_ms: pauses.get(&host).copied().unwrap_or(now_ms),
                 host,
                 state: if refused_since_ms.is_some_and(|s| refuses(s, now_ms)) {
                     PauseState::Refusing
                 } else {
                     PauseState::Paused
                 },
-                until_ms: rows.iter().map(|(_, u)| *u).max().unwrap_or(now_ms),
                 refused_since_ms,
-                reasons: reasons(rows.iter().map(|(l, _)| &l.row)),
-                relays: rows.iter().map(|(l, _)| l.url.clone()).collect(),
+                reasons: reasons(rows.iter().map(|l| &l.row)),
+                relays: rows.iter().map(|l| l.url.clone()).collect(),
             }
         })
         .collect();

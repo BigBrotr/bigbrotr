@@ -194,7 +194,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
         "collect": "running", "heartbeat_age_s": 4,
         "revisit": [
-            { "url": "wss://small.example.net", "relay": 1741, "reason": "beyond_live_budget" }
+            { "url": "wss://small.example.net", "relay": 1741, "reason": "live_budget_or_address_cap" }
         ],
         "paused": [
             {

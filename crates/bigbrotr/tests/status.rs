@@ -262,7 +262,9 @@ async fn document_from_rows() {
 // status::relays_and_backup_parts. Property: `status relays` names a relay of the daily revisit, a paused host with the
 // answer that refused, and a relay in backoff with its last error, each in its own group, and `status backup` the error
 // of the last backup beside the one that is complete; both read PostgreSQL alone, in a session that may only read. A
-// relay with a live socket is in no group, and with an explicit list in `[collect] relays` only its relays are. Hostile:
+// relay with a live socket is in no group, and with an explicit list in `[collect] relays` only its relays are. The
+// relays of a paused host are under that host alone, whatever their own socket says: in the revisit, in backoff, and one
+// that joined the host after the pause; they are in their own group again when the pause has ended. Hostile:
 // a stored error with control characters prints inert. Source of truth: docs/spec/cli.md#status (the table "Parts") and
 // the rows written here.
 #[tokio::test]
@@ -272,34 +274,48 @@ async fn relays_and_backup_parts() {
     rows(&db, now, ms(now)).await;
     other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
     let pg = db.postgres();
-    let mut ticks = Vec::new();
-    for (url, socket) in [
-        ("wss://small.example.net", Socket::Revisit),
-        ("wss://down.example.net", Socket::Backoff),
-        ("wss://paused.example.net", Socket::Refused),
-    ] {
+    let tick = async |url: &str, socket: Socket| {
         let id = db
             .store()
             .relay_id(&canonical(url).unwrap(), "operator")
             .await;
         let id = i32::try_from(id.unwrap().0).unwrap();
         let backoff = socket == Socket::Backoff;
-        ticks.push(Tick {
+        Tick {
             socket,
             attempts: if backoff { 4 } else { 0 },
             next_attempt: backoff.then(|| now + Duration::from_secs(3_600)),
             last_error: backoff.then(|| "time\u{1b}[31mout\u{202e}".to_owned()),
             ..Tick::new(id)
-        });
+        }
+    };
+    let mut ticks = Vec::new();
+    for (url, socket) in [
+        ("wss://small.example.net", Socket::Revisit),
+        ("wss://down.example.net", Socket::Backoff),
+        ("wss://paused.example.net", Socket::Refused),
+        ("wss://paused.example.net/revisit", Socket::Revisit),
+        ("wss://paused.example.net/backoff", Socket::Backoff),
+        ("wss://over.example.net", Socket::Revisit),
+    ] {
+        ticks.push(tick(url, socket).await);
     }
     relay_status::upsert_changed(pg, now, &ticks).await.unwrap();
     let paused = ticks[2].relay;
-    let host: i32 = pg
-        .query_one("SELECT host FROM relay WHERE id = $1", &[&paused])
-        .await
-        .unwrap()
-        .get(0);
-    relay_status::pause_host(pg, host, now, now + Duration::from_secs(7_200), 60)
+    // one pause that lasts, and one that has ended
+    for (relay, from, to) in [(paused, 0, 7_200), (ticks[5].relay, 7_200, 3_600)] {
+        let host: i32 = pg
+            .query_one("SELECT host FROM relay WHERE id = $1", &[&relay])
+            .await
+            .unwrap()
+            .get(0);
+        let from = now - Duration::from_secs(from);
+        relay_status::pause_host(pg, host, from, from + Duration::from_secs(to), 60)
+            .await
+            .unwrap();
+    }
+    let late = tick("wss://paused.example.net/late", Socket::Backoff).await;
+    relay_status::upsert_changed(pg, now, &[late])
         .await
         .unwrap();
     relay_status::count_refusal(pg, paused, now, Refusal::Http429, false)
@@ -342,17 +358,31 @@ async fn relays_and_backup_parts() {
         doc
     };
     let doc = document("relays");
-    assert_eq!(doc["revisit"].as_array().unwrap().len(), 1);
-    assert_eq!(doc["revisit"][0]["url"], "wss://small.example.net");
-    assert_eq!(doc["revisit"][0]["reason"], "beyond_live_budget");
+    let revisit: Vec<&Value> = doc["revisit"].as_array().unwrap().iter().collect();
+    let urls: Vec<&Value> = revisit.iter().map(|r| &r["url"]).collect();
+    assert_eq!(urls, ["wss://small.example.net", "wss://over.example.net"]);
+    assert!(
+        revisit
+            .iter()
+            .all(|r| r["reason"] == "live_budget_or_address_cap")
+    );
     assert_eq!(doc["paused"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        doc["paused"][0]["relays"],
+        json!([
+            "wss://paused.example.net",
+            "wss://paused.example.net/revisit",
+            "wss://paused.example.net/backoff",
+            "wss://paused.example.net/late"
+        ])
+    );
     assert_eq!(doc["paused"][0]["host"], "paused.example.net");
     assert_eq!(doc["paused"][0]["reasons"], json!(["429"]));
     assert_eq!(doc["backoff"].as_array().unwrap().len(), 1);
     assert_eq!(doc["backoff"][0]["attempts"], 4);
     let text = stdout(&with_file(&discovered, &["status", "relays"], &env));
     for line in [
-        "revisit\twss://small.example.net\tbeyond the live budget\n",
+        "revisit\twss://small.example.net\tbeyond the live budget or the per-address cap\n",
         "paused\tpaused.example.net\tpaused (rate limit)\t429\tends in ",
         "backoff\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
     ] {
