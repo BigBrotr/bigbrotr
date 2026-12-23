@@ -34,7 +34,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::Mutex;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, RelayFilter, Relays, Requires, Scope, SessionFilter, Sort, Word,
+    CheckFilter, Collect, EventRelayFilter, RelayFilter, Relays, Requires, Scope, SessionFilter,
+    Sort,
 };
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;

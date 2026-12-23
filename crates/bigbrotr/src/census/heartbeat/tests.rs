@@ -105,10 +105,10 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     }
 }
 
-/// Keeps each write of the row that PostgreSQL commits, in the order of the writes, in the table `seen`.
-const SEE: &str = "CREATE TABLE seen (n bigserial, state text, since timestamptz, fields jsonb); \
+/// Keeps each write of the row that PostgreSQL commits, in the order of the writes, in the table `writes`.
+const SEE: &str = "CREATE TABLE writes (n bigserial, state text, since timestamptz, fields jsonb); \
     CREATE FUNCTION see() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
-      INSERT INTO seen (state, since, fields) VALUES (NEW.state, NEW.since, NEW.fields); RETURN NEW; END$$; \
+      INSERT INTO writes (state, since, fields) VALUES (NEW.state, NEW.since, NEW.fields); RETURN NEW; END$$; \
     CREATE TRIGGER see AFTER INSERT OR UPDATE ON role_status FOR EACH ROW EXECUTE FUNCTION see()";
 
 struct NoName;
@@ -267,7 +267,7 @@ async fn stopped_is_the_last_write() {
 
     let seen: Vec<(String, i64, String)> = pg
         .query(
-            "SELECT state, (extract(epoch FROM since) * 1000)::bigint, fields::text FROM seen ORDER BY n",
+            "SELECT state, (extract(epoch FROM since) * 1000)::bigint, fields::text FROM writes ORDER BY n",
             &[],
         )
         .await
@@ -334,7 +334,7 @@ async fn stopped_is_last_after_a_stall() {
         .unwrap();
     until("no write is in flight", async || in_flight(&db).await == 0).await;
     let seen: Vec<String> = pg
-        .query("SELECT state FROM seen ORDER BY n", &[])
+        .query("SELECT state FROM writes ORDER BY n", &[])
         .await
         .unwrap()
         .iter()

@@ -18,8 +18,8 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
 use bigbrotr_query::{
-    Budget, CheckFilter, Collect, ReadError, RelayFilter, Relays, Rest, Scope, SessionFilter, Sort,
-    Word, denominator,
+    Budget, CheckFilter, Collect, EventRelayFilter, ReadError, RelayFilter, Relays, Rest, Scope,
+    SessionFilter, Sort, denominator,
 };
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup;
@@ -578,7 +578,7 @@ async fn doors_have_the_budget() {
             q.sessions(u, &SessionFilter::default(), 500, None, b)
                 .await
                 .err(),
-            q.sightings(&event, None, Word::Seen, 500, None, b)
+            q.event_relays(&event, None, &EventRelayFilter::default(), 500, None, b)
                 .await
                 .err(),
             denominator::month(&q, &[(month, 1)], cut, Rest::of(b))

@@ -1477,6 +1477,46 @@ async fn kept_month_note() {
     }
 }
 
+// Property: `canon_removed`, and `removed months` of `cite`, come from the tables that count relays: rows of removed
+// months that a rebuild carried over in every table that counts none are in no answer, whichever table the answer
+// reads, also where provenance was `off`; those of `overlap` are in the answer that reads it. Source of truth: the
+// versions written here and docs/spec/api.md#cut.
+#[tokio::test]
+async fn canon_removed_counts_relays() {
+    let db = world().await;
+    let q = query(&db).await;
+    let carried = async |tables: &str, version: u8| {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+                 SELECT toString(name), {D}, 1, max(version), {version}, [], 'ok', now64(3) FROM relay_canon \
+                 ARRAY JOIN [{tables}] AS name GROUP BY name"
+            ),
+        )
+        .await;
+    };
+    let cut = async |command: &str| {
+        let answer = whole(&db, &q, command).await;
+        let cited = answer["cite"]
+            .as_str()
+            .unwrap()
+            .contains("(removed months 1)");
+        (answer["cut"]["canon_removed"].clone(), cited)
+    };
+    carried(
+        "'active_authors', 'author_dist', 'current', 'deletion', 'kind_day', 'seen_day'",
+        1,
+    )
+    .await;
+    for command in COMMANDS {
+        assert_eq!(cut(command).await, (Value::Null, false), "{command}");
+    }
+    carried("'overlap'", 1).await;
+    assert_eq!(cut("overlap").await, (json!(1), true));
+    assert_eq!(cut("events --period day").await, (Value::Null, false));
+}
+
 // Property: the 30-day count of a relay that collect reads is the events dated on the 30 days that end with the cut, 0
 // when there are none; a relay that the installation knows and does not read has no count; an address of another relay
 // and an import are no relay of the list. Source of truth: the rows of `relay_rows`, with events on the day before the

@@ -729,11 +729,9 @@ A reader scans a page of numbers. Words that repeat beside every number are skip
 
 | Name in this file | In an example of `api.md` today |
 |---|---|
-| `/v1/events/{id}/relays` | `/v1/events/{id}/sightings` |
 | `/v1/events/count` | `/v1/count` |
 | `…/-/nip11` | `…/-/docs` |
 | `coordinates` (the filter) | `addresses` |
-| `transitions[].change` | `transitions[].state` |
 
 | Label on the page | Field |
 |---|---|

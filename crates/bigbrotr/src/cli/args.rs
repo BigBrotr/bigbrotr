@@ -8,13 +8,13 @@ use clap::{ArgGroup, Subcommand, ValueEnum};
 
 use crate::date::Date;
 
-/// `event <ref> [--at T] [--raw] [--absence] [--scan --since D]` (docs/spec/cli.md#event).
+/// `event <ref> [--at T] [--raw] [--relays [--presence L] [--relay R]] [--scan --since D]` (docs/spec/cli.md#event).
 #[derive(clap::Args, Debug)]
 #[command(
-    mut_arg("limit", |a| a.requires("absence")),
-    mut_arg("cursor", |a| a.requires("absence")),
-    mut_arg("all", |a| a.requires("absence")),
-    after_help = "Examples:\n  bigbrotr event note1… --absence --json --all | jq -c '.items[]'"
+    mut_arg("limit", |a| a.requires("relays")),
+    mut_arg("cursor", |a| a.requires("relays")),
+    mut_arg("all", |a| a.requires("relays")),
+    after_help = "Examples:\n  bigbrotr event note1… --relays --presence absent,unknown --json --all | jq -c '.items[]'"
 )]
 pub(crate) struct EventArgs {
     /// hex, note1…, nevent1…, naddr1… or kind:pubkey:d
@@ -26,11 +26,17 @@ pub(crate) struct EventArgs {
     #[arg(long, value_name = "T", value_parser = parse_at)]
     pub(crate) at: Option<Time>,
     /// Print the signed event as one JSON line
-    #[arg(long, conflicts_with = "absence")]
+    #[arg(long, conflicts_with = "relays")]
     pub(crate) raw: bool,
-    /// List the collected relays where the event is absent, each with its proof
-    #[arg(long)]
-    pub(crate) absence: bool,
+    /// List the collected relays, each with its presence word, its sightings and the proof of an absence
+    #[arg(long, conflicts_with = "scan")]
+    pub(crate) relays: bool,
+    /// With --relays: the presence words to list, comma-separated; default: served,announced
+    #[arg(long, value_enum, value_delimiter = ',', requires = "relays")]
+    pub(crate) presence: Vec<PresenceWord>,
+    /// With --relays: this one relay, whatever its presence word: URL, host or relay number
+    #[arg(long, requires = "relays", conflicts_with_all = ["presence", "cursor", "all"])]
+    pub(crate) relay: Option<String>,
     /// Search the record directly, not the id index (slow)
     #[arg(long, requires = "since")]
     pub(crate) scan: bool,
@@ -39,6 +45,15 @@ pub(crate) struct EventArgs {
     pub(crate) since: Option<Time>,
     #[command(flatten)]
     pub(crate) page: Page,
+}
+
+/// The words of docs/spec/api.md#presence.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum PresenceWord {
+    Served,
+    Announced,
+    Absent,
+    Unknown,
 }
 
 /// `relay list` (docs/spec/cli.md#relay): the filters and the order of `GET /v1/relays` (docs/spec/api.md).

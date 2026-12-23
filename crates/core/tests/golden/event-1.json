@@ -75,6 +75,8 @@
     "vanish_requested": false,
     "replaced": false
   },
+  "deletion_request": null,
+  "vanish_request": null,
   "versions": null,
   "references": {
     "cited_by_notes": 14,
@@ -84,6 +86,6 @@
   },
   "missing": {},
   "links": {
-    "sightings": "/v1/events/9d2dc522…f06b/sightings"
+    "relays": "/v1/events/9d2dc522…f06b/relays"
   }
 }

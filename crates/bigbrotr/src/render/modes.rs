@@ -4,23 +4,23 @@
 //! docs/spec/api.md (`crates/core/tests/golden/`).
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, RelayDoc, RelaysDoc, SessionsDoc, StatusDoc,
 };
 
 use super::ascii;
 use super::event::event;
-use super::examples::{absence, checks, golden, relays, sessions};
+use super::examples::{checks, event_relays, golden, relays, sessions};
 use super::relay::relay;
 use super::status::status;
 use crate::cli::{Style, dumb_terminal, utf8_locale};
 
 /// The text of each v0.3 read document of api.md in `style`, by command.
 fn texts(style: &Style) -> Vec<(&'static str, String)> {
-    let page: SightingsDoc = golden("sightings");
+    let page: EventRelaysDoc = golden("event_relays");
     vec![
         ("status", status(&golden::<StatusDoc>("status"), style)),
         ("event", event(&golden::<EventDoc>("event"), &page, style)),
-        ("event --absence", absence(&page, style)),
+        ("event --relays", event_relays(&page, style)),
         ("relay list", relays(&golden::<RelaysDoc>("relays"), style)),
         ("relay show", relay(&golden::<RelayDoc>("relay"), style)),
         (

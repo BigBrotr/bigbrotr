@@ -903,7 +903,16 @@ fn v03_tree() {
         "30023:52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1:attic-log";
     let file = format!("{}/v03-tree", env!("CARGO_TARGET_TMPDIR"));
     for args in [
-        &["event", id, "--at", "2027-05-14T09:41:12.104Z", "--absence"][..],
+        &[
+            "event",
+            id,
+            "--at",
+            "2027-05-14T09:41:12.104Z",
+            "--relays",
+            "--presence",
+            "absent,unknown",
+        ][..],
+        &["event", &note, "--relays", "--relay", "nos.lol"],
         &["event", id, "--at", "2027-05"],
         &["event", &note, "--raw"],
         &["event", coordinate, "--scan", "--since", "180d"],
@@ -1010,7 +1019,25 @@ fn v03_tree() {
         &["relay", "normalize"],
         &["event", id, "--scan"],
         &["event", id, "--since", "180d"],
-        &["event", id, "--raw", "--absence"],
+        &["event", id, "--raw", "--relays"],
+        &["event", id, "--absence"],
+        &["event", id, "--presence", "absent"],
+        &["event", id, "--relay", "nos.lol"],
+        &["event", id, "--limit", "5"],
+        &["event", id, "--relays", "--presence", "gone"],
+        &["event", id, "--relays", "--presence", ""],
+        &["event", id, "--relays", "--relay", "https://nos.lol"],
+        &[
+            "event",
+            id,
+            "--relays",
+            "--relay",
+            "nos.lol",
+            "--presence",
+            "served",
+        ],
+        &["event", id, "--relays", "--relay", "nos.lol", "--all"],
+        &["event", id, "--relays", "--scan", "--since", "180d"],
         &["event", id, "--at", "2027-05-14T09:41:12+02:00"],
         &["event", "npub1x"],
         &["key", "new", "probe", "--confirm=probe"],
@@ -3094,7 +3121,7 @@ fn all_conflicts_with_cursor() {
         &["relay", "list"][..],
         &["relay", "show", "nos.lol", "--sessions"],
         &["relay", "show", "nos.lol", "--checks"],
-        &["event", id, "--absence"],
+        &["event", id, "--relays"],
         &["backup", "list"],
     ];
     let refused = |args: &[&str], with: &[&str], word: &str| {
