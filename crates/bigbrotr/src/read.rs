@@ -15,6 +15,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::page::Page;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
+use schemars::JsonSchema;
 
 use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsCmd};
 use crate::cli::{self, Class, Failure, Global, Out, relay_url};
@@ -211,34 +212,39 @@ pub(crate) fn stats(cmd: &StatsCmd, global: &Global, out: &Out) -> u8 {
         Ok(ask) => ask,
         Err(failure) => return failure.print(out),
     };
+    let is_csv = cmd.file().map_or(Ok(false), |file| file.is_csv(out.json()));
+    let is_csv = match is_csv {
+        Ok(is_csv) => is_csv,
+        Err(failure) => return failure.print(out),
+    };
     let budget = Budget::OPERATOR;
     on_core("stats", global, out, async |core| match &ask {
         Ask::Events(ask, page) => {
-            answer(out, page, async |after| {
+            answer(out, page, is_csv, async |after| {
                 stats::events(&core, ask, after, budget).await
             })
             .await
         }
         Ask::Replication(ask, page) => {
-            answer(out, page, async |after| {
+            answer(out, page, is_csv, async |after| {
                 stats::replication(&core, ask, after, budget).await
             })
             .await
         }
         Ask::Authors(ask, page) => {
-            answer(out, page, async |after| {
+            answer(out, page, is_csv, async |after| {
                 stats::authors(&core, ask, after, budget).await
             })
             .await
         }
         Ask::Deletions(ask, page) => {
-            answer(out, page, async |after| {
+            answer(out, page, is_csv, async |after| {
                 stats::deletions(&core, ask, after, budget).await
             })
             .await
         }
         Ask::Overlap(ask, page) => {
-            answer(out, page, async |after| {
+            answer(out, page, is_csv, async |after| {
                 stats::overlap(&core, ask, after, budget).await
             })
             .await
@@ -246,7 +252,9 @@ pub(crate) fn stats(cmd: &StatsCmd, global: &Global, out: &Out) -> u8 {
         Ask::Relay(ask) => {
             let doc = stats::relay(&core, ask, budget).await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
-            under(out, &doc, &mut Vec::new());
+            if !out.style().tty {
+                under(out, &doc, &mut Vec::new());
+            }
             Ok(out.document(&doc, |style| render::stats::relay(&doc, style)))
         }
     })
@@ -262,32 +270,35 @@ enum Ask<'a> {
     Relay(RelayAsk),
 }
 
-/// The pages of an answer. A pipe has its rows alone, so what stands under them goes to stderr, each line once.
-async fn answer<D: render::stats::Paged>(
+/// The pages of an answer. A pipe and a file have its rows alone, so what stands under them goes to stderr, each line
+/// once.
+async fn answer<D: render::stats::Paged + JsonSchema>(
     out: &Out,
     page: &Page,
+    is_csv: bool,
     read: impl AsyncFn(Paging<'_>) -> Result<D, ReadError>,
 ) -> Result<u8, Failure> {
     let limit = page.limit.unwrap_or(PAGE);
     let mut said = Vec::new();
-    out.pages(
-        page,
-        async |after| {
-            let doc = read(Paging { limit, after }).await;
-            let doc = doc.map_err(|e| Failure::read(&e))?;
+    let read = async |after: Option<&str>| {
+        let doc = read(Paging { limit, after }).await;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
+        if is_csv || !out.style().tty {
             under(out, &doc, &mut said);
-            Ok(doc)
-        },
-        |doc| doc.next(),
-        render::stats::answer,
-    )
-    .await
+        }
+        Ok(doc)
+    };
+    if is_csv {
+        return out.csv(page, read, |doc| doc.next()).await;
+    }
+    out.pages(page, read, |doc| doc.next(), render::stats::answer)
+        .await
 }
 
-/// In a pipe, the lines of `doc` that are no rows, on stderr; `said` holds those of the pages before.
+/// The lines of `doc` that are no rows, on stderr; `said` holds those of the pages before.
 fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
     let style = out.style();
-    if out.json() || style.tty || style.quiet {
+    if out.json() || style.quiet {
         return;
     }
     for line in render::stats::notes(doc, style) {

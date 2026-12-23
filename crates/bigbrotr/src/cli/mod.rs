@@ -7,12 +7,14 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use bigbrotr_census::CensusCmd;
+use bigbrotr_core::csv;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::page::Page;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::render::form::Listing;
@@ -512,18 +514,76 @@ impl Out {
         self.write(&text)
     }
 
-    /// A list (docs/spec/cli.md#output): the page that `page` names or, with `--all`, page after page until `next` is
-    /// null or the cursor of the request again, the end of the data of a walk by arrival (docs/spec/api.md#arrival),
-    /// each printed as it is read, so the memory holds one page. A page that fails ends the walk with its
-    /// problem after the pages before it.
+    /// A list (docs/spec/cli.md#output), as text or with `--json` as one document a line.
     pub(crate) async fn pages<D: Serialize>(
         &self,
         page: &Page,
-        mut read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
+        read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
         next: impl Fn(&D) -> Option<&String>,
         text: impl Fn(&D, &Style, &mut Listing) -> String,
     ) -> Result<u8, Failure> {
         let mut listing = Listing::new(page);
+        self.walk(page, read, next, |doc, more| {
+            if self.json {
+                return json_line(doc);
+            }
+            listing.more = more;
+            Ok(self.people(text(doc, &self.style, &mut listing)))
+        })
+        .await
+    }
+
+    /// A list as one CSV file (`--format csv`, docs/spec/api.md#res-stats): one header and a row per item. A file that is
+    /// not the whole list says so on stderr.
+    pub(crate) async fn csv<D: Serialize + JsonSchema>(
+        &self,
+        page: &Page,
+        read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
+        next: impl Fn(&D) -> Option<&String>,
+    ) -> Result<u8, Failure> {
+        let mut file = None;
+        let after = &next;
+        self.walk(page, read, &next, |doc, more| {
+            let (items, header) = match file.take() {
+                Some(items) => (items, String::new()),
+                None => {
+                    let items = csv::Items::of(doc)?;
+                    let header = items.header();
+                    (items, header)
+                }
+            };
+            let (rows, n) = items.rows(doc)?;
+            if let (false, false, Some(cursor)) = (more || page.all, self.style.quiet, after(doc)) {
+                self.line(&format!(
+                    "more: {n} rows printed; next page: --cursor {cursor}"
+                ));
+            }
+            file = Some(items);
+            let text = header + &rows;
+            // A file has the bytes of each value; on a terminal the texts of strangers are inert.
+            Ok(if self.style.tty {
+                let lines = text.split_terminator("\r\n");
+                lines
+                    .map(|line| render::inert::inert(line) + "\n")
+                    .collect()
+            } else {
+                text
+            })
+        })
+        .await
+    }
+
+    /// The page that `page` names or, with `--all`, page after page until `next` is null or the cursor of the request
+    /// again, the end of the data of a walk by arrival (docs/spec/api.md#arrival), each printed as it is read, so the
+    /// memory holds one page. `text` gets each page and whether another one follows it. A page that fails ends the walk
+    /// with its problem after the pages before it.
+    async fn walk<D>(
+        &self,
+        page: &Page,
+        mut read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
+        next: impl Fn(&D) -> Option<&String>,
+        mut text: impl FnMut(&D, bool) -> Result<String, serde_json::Error>,
+    ) -> Result<u8, Failure> {
         let mut cursor = page.cursor.clone();
         loop {
             let doc = read(cursor.as_deref()).await?;
@@ -531,15 +591,10 @@ impl Out {
             cursor = next(&doc)
                 .filter(|next| page.all && asked.as_ref() != Some(*next))
                 .cloned();
-            listing.more = cursor.is_some();
-            let text = if self.json {
-                json_line(&doc).map_err(|e| {
-                    Failure::internal("a page cannot be written as JSON".into(), e.to_string())
-                })?
-            } else {
-                text(&doc, &self.style, &mut listing)
-            };
-            match self.part(&text) {
+            let text = text(&doc, cursor.is_some()).map_err(|e| {
+                Failure::internal("a page cannot be written as JSON".into(), e.to_string())
+            })?;
+            match self.write(&text) {
                 Ok(()) if cursor.is_some() => {}
                 Ok(()) => return Ok(0),
                 // A closed pipe (`| head`) is the reader's choice: no further page is read.

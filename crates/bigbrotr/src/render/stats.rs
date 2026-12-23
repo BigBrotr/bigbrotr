@@ -185,8 +185,7 @@ fn cite(text: &str) -> Vec<String> {
         }
         _ => lines.push(piece.to_owned()),
     };
-    let mut used = 0;
-    for part in text.split_inclusive(DOT).map(str::trim_end) {
+    for (used, part) in text.split_inclusive(DOT).map(str::trim_end).enumerate() {
         if width(part) <= WIDTH {
             put(part, false);
         } else {
@@ -194,7 +193,6 @@ fn cite(text: &str) -> Vec<String> {
                 put(piece, i == 0 && used > 0);
             }
         }
-        used += 1;
     }
     lines
 }

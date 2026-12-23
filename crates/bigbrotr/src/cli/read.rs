@@ -9,6 +9,7 @@ use bigbrotr_store::ops::page::Page;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clap::{Subcommand, ValueEnum};
 
+use super::Failure;
 use super::args::{Network, State, parse_month};
 use crate::date::Date;
 
@@ -246,6 +247,8 @@ pub(crate) enum StatsCmd {
         period: Option<EventsPeriod>,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// On how many relays the events of a month were seen
     Replication {
@@ -259,6 +262,8 @@ pub(crate) enum StatsCmd {
         count_by: CountBy,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// Active authors per day, week and month, the gift-wrap keys apart
     Authors {
@@ -269,6 +274,8 @@ pub(crate) enum StatsCmd {
         period: Option<Period>,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// How long after its created_at an event first arrives
     Delay {
@@ -278,6 +285,8 @@ pub(crate) enum StatsCmd {
         kinds: Kinds,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// Deletion and vanish requests, and the stored events that they mark
     Deletions {
@@ -285,6 +294,8 @@ pub(crate) enum StatsCmd {
         asked: Asked,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// Which relays hold the same events
     Overlap {
@@ -307,6 +318,8 @@ pub(crate) enum StatsCmd {
         group_min_shared: Option<u64>,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// The statistics of one relay
     Relay {
@@ -318,6 +331,19 @@ pub(crate) enum StatsCmd {
 }
 
 impl StatsCmd {
+    /// The form of the items; the one relay has more than one list, so it takes no `--format`.
+    pub(crate) fn file(&self) -> Option<&AsFile> {
+        match self {
+            StatsCmd::Events { file, .. }
+            | StatsCmd::Replication { file, .. }
+            | StatsCmd::Authors { file, .. }
+            | StatsCmd::Delay { file, .. }
+            | StatsCmd::Deletions { file, .. }
+            | StatsCmd::Overlap { file, .. } => Some(file),
+            StatsCmd::Relay { .. } => None,
+        }
+    }
+
     /// The question in the words of the documents, and what every question takes.
     pub(crate) fn asked(&self) -> (Question, &Asked) {
         match self {
@@ -332,6 +358,33 @@ impl StatsCmd {
             StatsCmd::Relay { asked, .. } => (Question::Relay, asked),
         }
     }
+}
+
+/// The form of a list as a file, in place of the text and of `--json`.
+#[derive(clap::Args, Debug, Default)]
+pub(crate) struct AsFile {
+    /// One row per item as CSV, under one header
+    #[arg(long, value_enum, value_name = "FORM")]
+    pub(crate) format: Option<FileForm>,
+}
+
+impl AsFile {
+    /// Whether the list is asked as CSV, with `--json` or not.
+    pub(crate) fn is_csv(&self, json: bool) -> Result<bool, Failure> {
+        if json && self.format.is_some() {
+            return Err(Failure::usage(
+                "--format csv and --json are two forms of one list".into(),
+                "a command prints one form".into(),
+                vec!["leave out one of the two".into()],
+            ));
+        }
+        Ok(self.format == Some(FileForm::Csv))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum FileForm {
+    Csv,
 }
 
 /// The flags of every question.

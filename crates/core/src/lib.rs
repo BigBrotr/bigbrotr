@@ -1,5 +1,6 @@
 //! The types that cross lanes, listed in docs/spec/code.md#workspace. No I/O, not async.
 
+pub mod csv;
 pub mod doc;
 mod event;
 pub mod kinds;

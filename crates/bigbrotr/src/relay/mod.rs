@@ -66,6 +66,10 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     if args.candidates {
         return candidates(&args.page, out);
     }
+    let is_csv = match args.file.is_csv(out.json()) {
+        Ok(is_csv) => is_csv,
+        Err(failure) => return failure.print(out),
+    };
     if args.sort == Some(Sort::UnexplainedShare) {
         return Failure::unbuilt("relay list --sort unexplained_share").print(out);
     }
@@ -82,17 +86,16 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     };
     crate::with_store(User::Reader, out, async |store| {
         let (collect, now_ms) = (collect(&config), crate::date::now_ms());
-        out.pages(
-            &args.page,
-            async |cursor| {
-                lookup::relays(&store, &collect, &filter, args.page.rows(), cursor, now_ms)
-                    .await
-                    .map_err(|e| refused(&e, None))
-            },
-            |page| page.next.as_ref(),
-            text,
-        )
-        .await
+        let read = async |cursor: Option<&str>| {
+            lookup::relays(&store, &collect, &filter, args.page.rows(), cursor, now_ms)
+                .await
+                .map_err(|e| refused(&e, None))
+        };
+        if is_csv {
+            return out.csv(&args.page, read, |page| page.next.as_ref()).await;
+        }
+        out.pages(&args.page, read, |page| page.next.as_ref(), text)
+            .await
     })
     .unwrap_or_else(|code| code)
 }

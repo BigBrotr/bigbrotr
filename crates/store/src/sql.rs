@@ -19,13 +19,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bigbrotr_core::csv;
 use bigbrotr_core::doc::{Document, schema_of};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
 pub use self::cell::Cell;
-use self::cell::{Shape, csv_text, json_string};
+use self::cell::{Shape, json_string};
 pub use self::estimate::{Estimate, Limits, TableEstimate};
 use crate::migrations::secret::read_secret;
 use crate::{Error, Store, interrupt};
@@ -365,7 +366,7 @@ async fn write_csv(mut rows: Rows, path: &Path) -> Result<Written, Error> {
     }
     let mut part = Part::create(path)?;
     let mut line = String::new();
-    let names: Vec<String> = rows.columns.iter().map(|c| csv_text(&c.name)).collect();
+    let names: Vec<String> = rows.columns.iter().map(|c| csv::text(&c.name)).collect();
     line.push_str(&names.join(","));
     line.push_str("\r\n");
     let mut n = 0;

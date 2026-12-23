@@ -323,6 +323,7 @@ fn saved<T: serde::Serialize + serde::de::DeserializeOwned>(doc: &T) -> T {
 async fn text_renders_from_document() {
     use bigbrotr_store::ops::page::Page;
 
+    use crate::cli::read::AsFile;
     use crate::cli::{EventArgs, PresenceWord, RelayListArgs, RelayShowArgs};
     use crate::event::{self, Read};
     use crate::render;
@@ -416,6 +417,7 @@ async fn text_renders_from_document() {
         software: None,
         requires: None,
         sort: None,
+        file: AsFile::default(),
         page: Page::default(),
         candidates: false,
         aliases: false,
