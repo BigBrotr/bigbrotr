@@ -2185,7 +2185,7 @@ SELECT nullIf(lower(hex(t.target)), repeat('0', 64)) AS followed, lower(hex(t.au
        toDate(t.ins) AS insert_day, toBool(t.tags_known) AS tags_known,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'follow_span') AS as_of
 FROM bigbrotr.follow_span AS t
-COMMENT 'Which list of an author named which key, and from when to when. Only the lists that this installation stored: the follows before a list that it missed hold longer here. A row with t_to = t_from never held.';
+COMMENT 'Which list of an author named which key, and from when to when. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with t_to = t_from never held.';
 
 CREATE OR REPLACE VIEW bb.mutes (
   muted String         COMMENT 'The muted key, lower-case hex.',

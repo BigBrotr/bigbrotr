@@ -1,14 +1,16 @@
 //! The steps of the day job: one table each, in the order of docs/spec/statistics.md#day-job. A new table is an entry
 //! of `STEPS` and its SQL files.
 
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::pg::rows::derived::State;
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
-use super::pass::{EVENTS, NEW, PAIRS};
+use super::pass::{EVENTS, NEW, PAIRS, RECORD};
 use crate::Error;
-use crate::stats::run::{self, Job, Params, Session, place};
+use crate::stats::run::place::Target;
+use crate::stats::run::{self, Job, Params, Session, Slice, Sliced, place, sliced};
 use crate::stats::sql;
 
 /// How the rows of `<table>_next` go in place (docs/spec/statistics.md#in-place).
@@ -27,6 +29,9 @@ pub(in crate::stats) enum Place {
 enum Fill {
     /// One statement for the insert days.
     File(&'static str),
+    /// One statement per slice of the working tables, for a step that joins two of them: the join of a whole day does not
+    /// fit one statement. The rows go into `<table>_part` (docs/spec/statistics.md#parts).
+    Slices(&'static str),
     /// One statement per period: `{period}` is `day`, `week` and `month`.
     Periods(&'static str),
     /// One statement per class of `relay_list_stats`: `{class}`.
@@ -49,7 +54,7 @@ pub(in crate::stats) struct Step {
     pub(in crate::stats) table: &'static str,
     /// The working tables that hold what the step reads, with those that they are made from.
     pub(in crate::stats) pass: &'static [&'static str],
-    /// The rows are counts per canonical relay, so another relay map gives other rows.
+    /// The rows count canonical relays, or compare them, so another relay map gives other rows.
     pub(in crate::stats) relays: bool,
     /// The month of `created_at` that a row is of, as a partition value; `None`: a row has no such time.
     pub(in crate::stats) month: Option<&'static str>,
@@ -66,9 +71,23 @@ impl Step {
     }
 
     /// Whether a rebuild fills the table one month of `created_at` at a time: the working tables give all of its rows.
-    /// A table that is made from another one is made from the whole of it.
+    /// `active_authors` also reads them, but to find the periods of a day: it is made from the whole of `author_day`.
     pub(in crate::stats) fn by_month(&self) -> bool {
-        self.reads_pass() && self.after.is_empty()
+        self.reads_pass() && !matches!(self.fill, Fill::Periods(_))
+    }
+
+    /// What follows the name of `<table>_part` in its `CREATE TABLE`, for a table of which two statements of one fill, for
+    /// two slices or for two months of a rebuild, can write the same key (docs/spec/statistics.md#parts).
+    pub(in crate::stats) fn part(&self) -> Option<&'static str> {
+        match self.table {
+            "author_relay" => Some("AS author_relay ENGINE = MergeTree ORDER BY (pk8, relay, ins)"),
+            "delay_first" => Some(
+                "(month UInt32, kind UInt16, b Int8, ins UInt16, relay UInt32, minute UInt32, second UInt64, n UInt64) \
+                 ENGINE = MergeTree ORDER BY (ins, relay, minute)",
+            ),
+            "relay_lag" => Some("AS relay_lag ENGINE = MergeTree ORDER BY (relay, month, b, ins)"),
+            _ => None,
+        }
     }
 
     /// The month of a row, as a partition value, and the condition on a row that counts an event of the months
@@ -103,6 +122,8 @@ pub(in crate::stats) struct Rows<'a> {
     pub(in crate::stats) into: &'a str,
     /// The removed months, as partition values, whose rows the fill leaves out (`rebuild --drop-removed`).
     pub(in crate::stats) without: &'a [u32],
+    /// The slices of the working tables.
+    pub(in crate::stats) slices: &'a [Slice],
 }
 
 const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
@@ -282,6 +303,24 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::File("relay_declared"),
     },
     Step {
+        table: "delay_first",
+        pass: &[PAIRS, EVENTS, NEW],
+        relays: true,
+        month: Some(OF_MONTH),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Slices("delay_first"),
+    },
+    Step {
+        table: "relay_lag",
+        pass: &[PAIRS, EVENTS],
+        relays: true,
+        month: Some(OF_MONTH),
+        after: &["write_relay_span"],
+        place: Place::Attach,
+        fill: Fill::Slices("relay_lag"),
+    },
+    Step {
         table: "seen_day",
         pass: &[PAIRS, NEW],
         relays: true,
@@ -301,17 +340,17 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     },
 ];
 
-/// Runs `step` for the insert day `day` and writes its checkpoint with `done`, the last insert day that the table then
-/// holds. The error of a step leaves `failed` in the checkpoint, but for a `sum` table whose rows never began to go in
-/// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
+/// Runs `step` for the insert day `day`, whose working tables have `slices`, and writes its checkpoint with `done`, the
+/// last insert day that the table then holds. The error of a step leaves `failed` in the checkpoint, but for a `sum`
+/// table whose rows never began to go in place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
 pub(super) async fn run(
     job: Job<'_>,
     session: &Session,
     step: &Step,
-    day: u16,
-    done: i32,
+    (day, done): (u16, i32),
+    slices: &[Slice],
 ) -> Result<(), Error> {
-    let Err(error) = in_place(job, session, step, day, done).await else {
+    let Err(error) = in_place(job, session, step, (day, done), slices).await else {
         return Ok(());
     };
     if step.place != Place::Once {
@@ -328,8 +367,8 @@ async fn in_place(
     job: Job<'_>,
     session: &Session,
     step: &Step,
-    day: u16,
-    done: i32,
+    (day, done): (u16, i32),
+    slices: &[Slice],
 ) -> Result<(), Error> {
     let next = place::next(job.store, step.table).await?;
     // A whole table reads its rows up to `done`, as far as the tables of `after` go.
@@ -338,8 +377,17 @@ async fn in_place(
         days: (day, last),
         into: &format!("{}_next", step.table),
         without: &[],
+        slices,
     };
-    fill(job, session, step, rows).await?;
+    match (step.fill, step.part()) {
+        (Fill::Slices(_), Some(form)) => {
+            place::part(job.store, step.table, form).await?;
+            fill(job, session, step, rows).await?;
+            sum(job, session, step).await?;
+            place::drop_part(job.store, step.table).await?;
+        }
+        _ => fill(job, session, step, rows).await?,
+    }
     // The rows go in place only while the locks are held: another run could fill the same `<table>_next`.
     match step.place {
         Place::Attach => {
@@ -379,6 +427,19 @@ pub(in crate::stats) async fn fill(
             let params = [&days[..], &[("into", rows.into.into())]].concat();
             send(job, session, file, &params).await
         }
+        Fill::Slices(file) => {
+            for &slice in rows.slices {
+                let fill = Sliced {
+                    target: Target::Part(step.table),
+                    sql: sql::load(file)?,
+                    params: &days,
+                    tables: RECORD,
+                    days: rows.days,
+                };
+                sliced(job, session, fill, slice).await?;
+            }
+            Ok(())
+        }
         Fill::Periods(file) => {
             let every = [
                 ("every", (d1 == 0).into()),
@@ -416,6 +477,28 @@ pub(in crate::stats) async fn fill(
             vanish(job, session).await
         }
     }
+}
+
+/// Writes `<table>_next` of `step` from its `<table>_part` (docs/spec/statistics.md#parts). `delay_first` goes one insert
+/// day at a time: the class of a late arrival is that of its day.
+pub(in crate::stats) async fn sum(
+    job: Job<'_>,
+    session: &Session,
+    step: &Step,
+) -> Result<(), Error> {
+    let file = format!("{}_sum", step.table);
+    let sql = sql::load(&file)?;
+    if step.table != "delay_first" {
+        return run::statement(job, session, sql, &[], &file).await;
+    }
+    let days = "SELECT DISTINCT ins FROM delay_first_part ORDER BY ins";
+    let days: Vec<u16> = run::rows(job, days, &[], "delay_first.days").await?;
+    let restricted = RESTRICTED.map(|kind| kind.0).to_vec();
+    for day in days {
+        let params = [("d", day.into()), ("restricted", restricted.clone().into())];
+        run::statement(job, session, sql, &params, &file).await?;
+    }
+    Ok(())
 }
 
 async fn send(
@@ -574,6 +657,7 @@ mod tests {
             ("write_relay_span", "current"),
             ("relay_declared", "relay_list"),
             ("relay_declared", "author_relay"),
+            ("relay_lag", "write_relay_span"),
         ] {
             let step = STEPS.iter().find(|s| s.table == table);
             assert!(step.is_some_and(|s| s.after.contains(&after)), "{table}");
@@ -581,8 +665,9 @@ mod tests {
     }
 
     // Property: a step names in `pass` each working table that a file of it reads, so a rebuild never runs a file on a
-    // working table that it left empty, and it fills no table for nothing; only `current` also needs the tables that
-    // give an event its arrival. Source of truth: the files of `sql/`, and docs/spec/statistics.md#rebuild.
+    // working table that it left empty, and it fills no table for nothing; a file that reads `day_events` also needs the
+    // table that it is made from, and `current` those that give an event its arrival. Source of truth: the files of
+    // `sql/`, and docs/spec/statistics.md#rebuild.
     #[test]
     fn a_step_names_the_working_tables_of_its_files() {
         for step in STEPS {
@@ -603,6 +688,7 @@ mod tests {
             let expected: &[&str] = match step.table {
                 "current" => &[PAIRS, EVENTS, NEW],
                 "replication" => &[PAIRS, EVENTS],
+                "delay_first" => &[PAIRS, EVENTS, NEW],
                 _ => &read,
             };
             assert_eq!(step.pass, expected, "{}", step.table);
