@@ -3356,15 +3356,20 @@ GROUP BY r.url, r.network
 COMMENT 'How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.';
 
 -- Not a view of bb: the one classification of the removal causes (docs/spec/statistics.md#removal-causes). Per event of
--- a range of the key of `sightings`, of no restricted kind: whether a newer version of it is stored, whether a request
--- of its author names it, the canonical relays that its author vanished from at or after it (0: every relay), and when
--- it expires (0: never). A kind range and the first bytes of the author let the read of one event use the key of
+-- a range of the key of `sightings`, of no restricted kind: whether it is a version that is not the current one, whether
+-- its author asked to delete it, the canonical relays that its author vanished from at or after it (0: every relay), and
+-- when it expires (0: never). A kind range and the first bytes of the author let the read of one event use the key of
 -- `events`; 0, 65535 and '' take every event. {gone} = 1: only the events with a `gone` row whose `at` is in [since,
 -- until). The flags `hit` say that a joined row is there, so the result is the same with join_use_nulls on and off.
 CREATE OR REPLACE VIEW event_causes AS
 WITH
+  moved AS (
+    SELECT created_at, id FROM bigbrotr.transitions
+    WHERE state = 'gone' AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+      AND at >= {since:DateTime64(3)} AND at < {until:DateTime64(3)}),
   ev AS (
     SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind, any(e.pubkey) AS pubkey, any(e.content_len) AS content_len,
+           min(e.ins) AS ins, (e.created_at, bitNot(e.id)) AS version,
            argMax(if(e.kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', e.tags)[2], ''), e.ver) AS d,
            argMax(toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]), e.ver) AS expires,
            kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS repl,
@@ -3372,22 +3377,25 @@ WITH
     FROM bigbrotr.events AS e
     WHERE e.kind BETWEEN {kind_from:UInt16} AND {kind_to:UInt16} AND startsWith(e.pubkey, unhex({author:String}))
       AND e.created_at BETWEEN {a:UInt64} AND {b:UInt64} AND e.id BETWEEN unhex({i:String}) AND unhex({j:String})
-      AND ({gone:UInt8} = 0 OR (e.created_at, e.id) IN (
-            SELECT created_at, id FROM bigbrotr.transitions
-            WHERE state = 'gone' AND created_at BETWEEN {a:UInt64} AND {b:UInt64}
-              AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-              AND at >= {since:DateTime64(3)} AND at < {until:DateTime64(3)}))
+      AND ({gone:UInt8} = 0 OR (e.created_at, e.id) IN (SELECT created_at, id FROM moved))
       AND e.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted'))
     GROUP BY e.created_at, e.id),
   newest AS (   -- the winner of each coordinate
     SELECT kind, pubkey, d, max(w) AS w, 1 AS hit FROM bigbrotr.current
     WHERE (kind, pubkey) IN (SELECT kind, pubkey FROM ev) GROUP BY kind, pubkey, d),
+  ahead AS (    -- the versions dated more than a day after their arrival, which never win (docs/spec/data.md#current-state)
+    SELECT created_at, id FROM bigbrotr.sightings
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+      AND ({gone:UInt8} = 0 OR (created_at, id) IN (SELECT created_at, id FROM moved))
+      AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)
+      AND created_at > toUInt64(toUnixTimestamp(first_seen)) + 86400
+      AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')),
   by_id AS (    -- substring: toString drops the zero bytes at the end
     SELECT target, author, 1 AS hit FROM bigbrotr.deletion
     WHERE tk = 'e' AND target IN (SELECT substring(id, 1, 32) FROM ev) GROUP BY target, author),
   by_coord AS (
     SELECT target, author, max(del_ca) AS until_ca, 1 AS hit FROM bigbrotr.deletion
-    WHERE tk = 'a' AND target IN (SELECT coord FROM ev) GROUP BY target, author),
+    WHERE tk = 'a' AND target IN (SELECT coord FROM ev WHERE repl) GROUP BY target, author),
   scopes AS (
     SELECT author, scope, max(del_ca) AS until_ca FROM bigbrotr.deletion
     WHERE tk = 'v' AND scope != 'none' AND target IN (SELECT substring(pubkey, 1, 32) FROM ev) GROUP BY author, scope),
@@ -3401,8 +3409,15 @@ WITH
     GROUP BY author)
 SELECT ev.created_at AS created_at, ev.id AS id, ev.kind AS kind, ev.pubkey AS pubkey, ev.content_len AS content_len,
        ev.expires AS expires,
-       ev.repl AND newest.hit = 1 AND newest.w > (ev.created_at, bitNot(ev.id)) AS superseded,
-       by_id.hit = 1 OR by_coord.hit = 1 AND by_coord.until_ca >= ev.created_at AS deleted,
+       -- `current` also lacks a version that no day pass has read yet, so one that never wins is found by its arrival,
+       -- which is the end of its insert day at the latest
+       ev.repl AND (ifNull(newest.hit = 1 AND newest.w > ev.version, 0)
+                    OR NOT ifNull(newest.hit = 1 AND newest.w = ev.version, 0)
+                       AND (ev.created_at > (toUInt64(ev.ins) + 2) * 86400
+                            OR (ev.created_at, ev.id) IN (SELECT created_at, id FROM ahead))) AS superseded,
+       -- a request to vanish: a relay need not keep it (NIP-62); a kind 5 has no effect on a kind 5
+       ev.kind = 62 OR ev.kind != 5 AND by_id.hit = 1
+         OR ev.repl AND by_coord.hit = 1 AND by_coord.until_ca >= ev.created_at AS deleted,
        arrayMap(v -> v.1, arrayFilter(v -> v.2 >= ev.created_at, vanish.rows)) AS vanished
 FROM ev
 LEFT JOIN newest ON newest.kind = ev.kind AND newest.pubkey = ev.pubkey AND newest.d = ev.d

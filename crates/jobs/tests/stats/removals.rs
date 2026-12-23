@@ -57,14 +57,17 @@ async fn rebuild(rig: &Rig, day: i32) {
 }
 
 // Property: each event that an audit found gone counts once under the first cause that holds, on the canonical relay,
-// the day of the audit and the month of its created_at. A relay drops an older profile and an older addressable version
-// (superseded), a note that its author named by id, one whose id ends with a zero byte, an addressable version named by
-// its coordinate, also one stored at `meta`, and the notes of authors who vanished for that relay, one by the URL of
-// its other address (deleted), and two events past their expiration, one at `meta` that ends with the audit (expired). Not a cause: a request of
-// another author, a request older than the version, a vanish for another relay, an expiration after the audit. The ids
-// below a horizon are `retention` in the month where its window begins, a return is `back`, and nothing counts for a
-// restricted kind. A rebuild gives the same rows, and leaves those of a removed month. Source of truth: the cause
-// written beside each event here (docs/spec/statistics.md#removal-causes), counted in this test.
+// the day of the audit and the month of its created_at. A relay drops an older profile, an older addressable version,
+// and versions dated more than a day after their arrival, beside an older one, alone, and with no sighting
+// (superseded); a note that its author named by id, one whose id ends with a zero byte, an addressable version named by
+// its coordinate, also one stored at `meta`, the notes of authors who vanished for that relay, one by the URL of its
+// other address, and a request to vanish itself, for another relay (deleted); and two events past their expiration, one
+// at `meta` that ends with the audit (expired). Not a cause: a request of another author, a request older than the
+// version, a coordinate of kind 1, which has none, a request that names a request, a vanish for another relay, an
+// expiration after the audit, a date one day after the arrival, and an older sighting of an import. The ids below a
+// horizon are `retention` in the month where its window begins, a return is `back`, and nothing counts for a restricted
+// kind. A rebuild gives the same rows, and leaves those of a removed month. Source of truth: the cause written beside
+// each event here (docs/spec/statistics.md#removal-causes), counted in this test.
 #[tokio::test]
 async fn removal_causes_equal_direct() {
     let rig = Rig::new().await;
@@ -111,6 +114,27 @@ async fn removal_causes_equal_direct() {
         (ev(1, &a, 0, 16), 2, "unexplained"),
         (ev(1, &a, u64::MAX, 17), 2, "unexplained"),
         (ev(4, &a, T, 18), 2, ""),
+        (ev(3, &a, T + DAY + 1, 19).arrives(T), 2, "superseded"),
+        (ev(10_002, &a, T + DAY + 1, 20).arrives(T), 2, "superseded"),
+        (
+            ev(10_003, &a, T + 2 * DAY + 1, 21).unseen(),
+            2,
+            "superseded",
+        ),
+        (ev(10_004, &a, T + DAY, 22).arrives(T), 2, "unexplained"),
+        (
+            ev(10_005, &a, T + DAY, 23)
+                .arrives(T)
+                .seen(4, "import", T - DAY, D),
+            2,
+            "unexplained",
+        ),
+        (ev(5, &a, T, 24), 2, "unexplained"),
+        (
+            ev(62, &gone_there, T, 25).tag(&["relay", "wss://other.example"]),
+            2,
+            "deleted",
+        ),
     ];
     let returned = ev(1, &a, T, 30);
     let vanish = |author: &str, n: u64, relay: &str| ev(62, author, T, n).tag(&["relay", relay]);
@@ -118,16 +142,18 @@ async fn removal_causes_equal_direct() {
     events.extend([
         returned.clone(),
         ev(0, &a, T, 40),
+        ev(3, &a, T, 47),
         long(T, 41, "x"),
         ev(5, &a, T + 1, 42)
             .tag(&["e", &id(3)])
             .tag(&["e", &ends_with_zero])
             .tag(&["a", &coordinate("y")])
             .tag(&["a", &coordinate("meta")])
-            .tag(&["a", &coordinate("z")]),
+            .tag(&["a", &coordinate("z")])
+            .tag(&["a", &format!("1:{a}:")])
+            .tag(&["e", &id(24)]),
         ev(5, &other, T + 1, 43).tag(&["e", &id(10)]),
         vanish(&gone_here, 44, "wss://b.example"),
-        vanish(&gone_there, 45, "wss://other.example"),
         vanish(&gone_alias, 46, ALIAS),
     ]);
     rig.write(&events).await;

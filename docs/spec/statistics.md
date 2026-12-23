@@ -1216,8 +1216,8 @@ A relay may drop events that the NIPs let it drop: an older version of a replace
 | Cause | When |
 |---|---|
 | `retention` | the id is below a horizon of the relay: a `retention` row |
-| `superseded` | a newer version of the same coordinate is stored: `current` holds a winner after (`created_at`, id) of the event, for a replaceable kind (0, 3, 10000 to 19999) or an addressable kind (30000 to 39999, with its `d` tag) |
-| `deleted` | a kind 5 of the same author names the id (`e`), or names the coordinate (`a`) with a `created_at` at or after the event's; or a kind 62 of the author, at or after the event, is scoped to this relay or to `ALL_RELAYS` (`deletion`) |
+| `superseded` | the event is a version of a replaceable kind (0, 3, 10000 to 19999) or an addressable kind (30000 to 39999, with its `d` tag), and not the current one: `current` holds a winner after (`created_at`, id) of the event, or the event is dated more than 86,400 s after its arrival, so it never wins ([data.md#current-state](data.md#current-state)) |
+| `deleted` | a kind 5 of the same author names the id (`e`), and the event is no kind 5 itself; or it names the coordinate (`a`) of a replaceable or addressable event, with a `created_at` at or after the event's; or a kind 62 of the author, at or after the event, is scoped to `ALL_RELAYS` or to any address of this relay (`deletion`); or the event is a kind 62 itself |
 | `expired` | the event has an `expiration` tag (NIP-40) that is not after the end of the audit session (`at`) |
 | `unexplained` | the rest |
 
@@ -1234,7 +1234,13 @@ FROM gone_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
 
 It reads the winner of the coordinate from `current`, the requests from `deletion`: by the 32 bytes of the id (`e`), by the coordinate (`a`), and by the author (`v`) for each relay in the scope. A scope names a relay by any of its addresses, through the relay map. The same author made the event and the request. `retention` is no cause of a `gone` row: such a copy is in a `retention` row. An event with no stored body, or of a restricted kind, has no row.
 
-Test `removal_causes_equal_direct` (v0.5, [code.md#integration](code.md#integration)): a fixture relay drops a superseded kind 0 version, an addressable version, an event deleted by `e` and one by `a`, an event that a kind 5 of another author names (`unexplained`), an addressable event newer than the `a` request that names its coordinate (`unexplained`), an event of an author who vanished for that relay and one for another relay, an expired event, one deleted by `a` and one expired that are stored at `meta`, an event deleted by `e` whose id ends with a zero byte, one event with no cause, and one gone on an alias address (counted for its canonical relay); each row gets its cause, and the counts of `relay_removal_month` equal this query run directly, with `audited` from two passes over the same windows on two days counted once.
+What counts as replaced or deleted follows [data.md#current-state](data.md#current-state):
+
+- Only a replaceable or addressable kind has a coordinate. An `a` tag `1:<pubkey>:` names no event.
+- A request against a kind 5 has no effect (NIP-09), so it is no cause for a relay that drops a kind 5. A kind 62 has a cause on every relay: NIP-62 says only that relays "MAY store" it "for bookkeeping".
+- A version that `current` does not hold is not superseded by that alone: `current` also lacks one that no day pass has read yet, and one of a removed month that came again. A version that never wins is found by its own dates: its arrival is its first sighting, but not one on the pseudo relay of an import, and at the latest the end of its insert day. The older version that it replaced on a relay stays the current one here, so a copy of that one that is gone counts as `unexplained`.
+
+Test `removal_causes_equal_direct` (v0.5, [code.md#integration](code.md#integration)): a fixture relay drops a superseded kind 0 version, an addressable version, an event deleted by `e` and one by `a`, versions dated more than a day after their arrival, beside an older one, alone, and with no sighting (`superseded`), one dated a day after it (`unexplained`), an event that a kind 5 of another author names (`unexplained`), a note of an author whose request names the coordinate `1:<pubkey>:` (`unexplained`), a kind 5 that a kind 5 names (`unexplained`), a kind 62 for another relay (`deleted`), an addressable event newer than the `a` request that names its coordinate (`unexplained`), an event of an author who vanished for that relay and one for another relay, an expired event, one deleted by `a` and one expired that are stored at `meta`, an event deleted by `e` whose id ends with a zero byte, one event with no cause, and one gone on an alias address (counted for its canonical relay); each row gets its cause, and the counts of `relay_removal_month` equal this query run directly, with `audited` from two passes over the same windows on two days counted once.
 
 Release: v0.5
 
