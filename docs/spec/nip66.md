@@ -315,6 +315,7 @@ Release: v0.5.
 ## When a 30166 is published
 
 - Every 3,600 s per relay (start value); a change of the tag set goes out with the next event. About 43,200 events per day at 1,800 relays (arithmetic: 1,800 × 24). Why 3,600 and not the 14,400 s of the crawler of the test corpus: the main readers judge freshness by the hour ([readers](#readers)), and the census measures every 30 min anyway, so a monitor that reports every 4 h reads as stale there for most of each cycle.
+- On a host with many relays the census checks each relay less often ([census.md#host-part](census.md#host-part)). At an interval of 60 min to 2 h each check gives one event. Two checks are at most the interval + 1 h apart, so at 2 h the next event comes when the last one expires at the latest (3 h, [expiration](#expiration)). A relay with a longer interval gets no event: it would expire before the next check, and a reader would take a relay that is up for one not reached, while a missing event is no claim ([readers](#readers)). That is a relay on a host with more than 10 `active` relays, or more than 53 in a monitor-only installation. When a host grows past that, the last event of each of its relays expires once.
 - Only for relays that are up by rule G1 ([rules](#rules)).
 - Never for `flaky`, `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for a relay whose latest round was refused, never for candidates, never from an unknown round. Such a relay gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
 - Never re-dated: a value older than 28,800 s is left out, not refreshed.
@@ -356,7 +357,7 @@ Release: v0.5 (pushed: the table, delivery, NIP-66); v0.9 (served); v0.10 (NIP-8
 
 | Tag | Value | Required | Rule | Example |
 |---|---|---|---|---|
-| `frequency` | seconds | yes | the real interval between two 30166 of an up relay; readers use 2 × `frequency` for monitor liveness ([readers](#readers)) | `["frequency","3600"]` |
+| `frequency` | seconds | yes | the real interval between two 30166 of an up relay (longer, up to 2 h, on a host with 6 to 10 `active` relays, or 27 to 53 in a monitor-only installation, [cadence](#cadence)); readers use 2 × `frequency` for monitor liveness ([readers](#readers)) | `["frequency","3600"]` |
 | `timeout` | check name, then ms | per check | written `["timeout", <check>, <ms>]` (the NIP example; 44 of 60 live monitors, measured). A reader accepts both orders: the integer element is the ms. The values are the clearnet values. | `["timeout","open","10000"]` |
 | `c` | check name | per check | only the checks that really run, from the [vocabulary](#layer-2). `write`, `stored`, `retained` only with the write probe; `net`, `geo` only with their database. | `["c","ssl"]` |
 | `extension` | format name, then the URL of its page | only with `extended = true` | [extended tags](#extended) | `["extension","bigbrotr-1","https://bigbrotr.com/nip66/bigbrotr-1"]` |
