@@ -483,6 +483,8 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
+    /// The `wanted` keys to delete that the stage sent toward the chain, those that `hold_chain` holds too.
+    deletes: Arc<std::sync::atomic::AtomicUsize>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
     hold_neg_end: watch::Sender<bool>,
     /// While true, no final row of the runner reaches the stage: each waits after its entry in `Tapped::ended`.
@@ -556,6 +558,8 @@ impl Role {
         let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
         let (hold_chain, mut held) = watch::channel(false);
         // The items wait here while the test holds the chain: the stage never waits on them.
+        let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sent = Arc::clone(&deletes);
         let forward = tokio::spawn(async move {
             let mut queue = std::collections::VecDeque::new();
             let mut open = true;
@@ -572,7 +576,12 @@ impl Role {
                 }
                 tokio::select! {
                     i = items_rx.recv(), if open => match i {
-                        Some(i) => queue.push_back(i),
+                        Some(i) => {
+                            if let Item::Cursor(c) = &i {
+                                sent.fetch_add(c.wanted.len(), Ordering::SeqCst);
+                            }
+                            queue.push_back(i);
+                        }
                         None => open = false,
                     },
                     _ = held.changed() => {}
@@ -991,6 +1000,7 @@ impl Role {
             board: stage_board,
             spot_checks,
             hold_chain,
+            deletes,
             hold_neg_end,
             hold_finals,
             release,

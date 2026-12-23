@@ -24,13 +24,13 @@ fn by_step() -> Wiring {
 /// Replay relays each with an address, a host name and a corpus of its own, so no cap or pause of one is of another.
 /// The class of a paged one says that it walks no history: only the sweep asks it.
 #[derive(Default)]
-struct Own {
+pub(super) struct Own {
     nets: Vec<bigbrotr_replay::Handle>,
-    relays: Vec<(RelayId, RelayUrl)>,
+    pub(super) relays: Vec<(RelayId, RelayUrl)>,
 }
 
 impl Own {
-    async fn add(
+    pub(super) async fn add(
         &mut self,
         db: &TempDb,
         corpus: &[Event],
@@ -65,7 +65,7 @@ impl Own {
     }
 
     /// The ids that relay `i` was asked, one set for each request.
-    fn asked(&self, i: usize) -> Vec<BTreeSet<EventId>> {
+    pub(super) fn asked(&self, i: usize) -> Vec<BTreeSet<EventId>> {
         asked_by_id(&self.nets[i], 0)
     }
 }
