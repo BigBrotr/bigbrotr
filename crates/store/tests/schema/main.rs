@@ -19,6 +19,7 @@ mod role_status;
 mod rows;
 mod settled;
 mod statistics;
+mod statistics_views;
 mod users;
 mod views;
 

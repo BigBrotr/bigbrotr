@@ -12,7 +12,7 @@ use bigbrotr_store::migrations::{Files, Migration, Options, Target, list, run, s
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
-use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, STATISTICS, WORKING};
+use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, STATISTICS, V08, V010, WORKING};
 
 /// The tables of the logical model settled at the v0.2 close: the record tables of v0.1 (docs/spec/data.md#freeze).
 /// A table added later is not in the list, so it leaves the hash as it is.
@@ -414,11 +414,11 @@ const V05: [&str; 7] = [
 
 // Property: the tables and dictionaries that the migrations build equal their DDL in the spec: engine, keys, partition
 // expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
-// dictionary whole; and every object of v0.3, v0.4 and v0.5 is there. The PostgreSQL tables and sequences equal the
+// dictionary whole; and every object of v0.3, v0.4 and v0.5 and every statistics table of v0.8 and v0.10 is there. The PostgreSQL tables and sequences equal the
 // PostgreSQL block of docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, their
 // order, every check, key, foreign key and index, every sequence; and every v0.3 table, the two relay_status columns,
-// the samples columns of epoch_journal, the sequence import_id and the table open_epoch of v0.4 and the two tables of
-// own events of v0.5 are there. Source of truth: the `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*`
+// the samples columns of epoch_journal, the sequence import_id and the table open_epoch of v0.4, the two tables of
+// own events of v0.5 and the sequence rank_run of v0.10 are there. Source of truth: the `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*`
 // blocks of docs/spec/data.md and statistics.md, and the PostgreSQL block, built by their engines in a pair of their
 // own and read from the catalog. A copy of the spec with a type, codec, partition, setting, key, check, default, null
 // rule, column order, sequence and dictionary source changed gives exactly the lines of those items: a case is one
@@ -450,6 +450,8 @@ async fn tables_match_data_md() {
         &WORKING,
         &QUESTIONS,
         &BESIDE_QUESTIONS,
+        &V08,
+        &V010,
     ]
     .concat();
     for name in built {
@@ -557,6 +559,42 @@ async fn tables_match_data_md() {
             &["overlap: partition expression month in the migrated table,  in data.md"],
         ),
         (
+            "  kb    UInt8,            -- band of k",
+            "  kb    UInt16,            -- band of k",
+            &["arrival_spread.kb: type UInt8 in the migrated table, UInt16 in data.md"],
+        ),
+        (
+            ") ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, author, kind)",
+            ") ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, kind, author)",
+            &[
+                "selective_absence_author: sorting key month, relay, author, kind in the migrated table, month, relay, \
+                 kind, author in data.md",
+                "selective_absence_author: primary key month, relay, author, kind in the migrated table, month, relay, \
+                 kind, author in data.md",
+            ],
+        ),
+        (
+            "ENGINE = ReplacingMergeTree(ended) ORDER BY run",
+            "ENGINE = ReplacingMergeTree(started) ORDER BY run",
+            &[
+                "rank_runs: engine ReplacingMergeTree(ended) in the migrated table, ReplacingMergeTree(started) in \
+                 data.md",
+            ],
+        ),
+        (
+            "ENGINE = MergeTree PARTITION BY run ORDER BY pubkey",
+            "ENGINE = MergeTree ORDER BY pubkey",
+            &["rank: partition expression run in the migrated table,  in data.md"],
+        ),
+        (
+            "  first     SimpleAggregateFunction(min, Tuple(",
+            "  first     SimpleAggregateFunction(max, Tuple(",
+            &[
+                "zap_invoice.first: type SimpleAggregateFunction(min, Tuple(UInt64, FixedString(32))) in the migrated \
+                 table, SimpleAggregateFunction(max, Tuple(UInt64, FixedString(32))) in data.md",
+            ],
+        ),
+        (
             "ORDER BY (created_at, id, x) SETTINGS",
             "ORDER BY (created_at, id) SETTINGS",
             &[
@@ -599,11 +637,13 @@ async fn tables_match_data_md() {
     t.case("PostgreSQL, the spec as it is");
     t.eq(pg_differences(&db, &same, &md).await, none);
     let migrated = pg_tables(db.postgres()).await;
-    for name in
-        V03_PG
-            .into_iter()
-            .chain(["import_id", "open_epoch", "own_event_send", "own_events"])
-    {
+    for name in V03_PG.into_iter().chain([
+        "import_id",
+        "open_epoch",
+        "own_event_send",
+        "own_events",
+        "rank_run",
+    ]) {
         let found = match name.split_once('.') {
             Some((table, column)) => migrated
                 .get(table)
@@ -683,6 +723,16 @@ async fn tables_match_data_md() {
                 "import_id: sequence bigint start 1 min 1 max 65535 increment 1 cycle f cache 1 in the migrated \
                  table only",
                 "import_id: sequence bigint start 1 min 1 max 9223372036854775807 increment 1 cycle f cache 1 \
+                 in data.md only",
+            ],
+        ),
+        (
+            "CREATE SEQUENCE rank_run; ",
+            "CREATE SEQUENCE rank_run CYCLE; ",
+            &[
+                "rank_run: sequence bigint start 1 min 1 max 9223372036854775807 increment 1 cycle f cache 1 \
+                 in the migrated table only",
+                "rank_run: sequence bigint start 1 min 1 max 9223372036854775807 increment 1 cycle t cache 1 \
                  in data.md only",
             ],
         ),

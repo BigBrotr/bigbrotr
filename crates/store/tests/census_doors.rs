@@ -549,7 +549,7 @@ async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
     let pg = db.postgres();
     let relays = pg
         .query(
-            "SELECT state, health, count(*) FROM relay GROUP BY 1, 2 ORDER BY 1, 2",
+            "SELECT state, health, count(*) FROM relay WHERE network <> 'import' GROUP BY 1, 2 ORDER BY 1, 2",
             &[],
         )
         .await
@@ -650,8 +650,8 @@ async fn latest(db: &TempDb, kind: &str, relay: u32, at_ms: i64) {
 }
 
 // Property: each field of `status census` equals the test's own count (docs/spec/census.md#reading, the v0.3 lines),
-// read by the census with the ClickHouse user `census`: the relays of every pair of state and health (an import pseudo
-// relay among them), the health and the start of each run of refusals of an `active` relay (the runs of `dormant` ones
+// read by the census with the ClickHouse user `census`: the relays of every pair of state and health (the placeholder
+// relay of an import is none of them, docs/spec/census.md#sources), the health and the start of each run of refusals of an `active` relay (the runs of `dormant` ones
 // are not among them), the `dormant` relays whose newest change has the reason `refused-30d` (not one that was refused
 // earlier and is dormant with `down-7d` now), the candidates waiting and expired, the newest `rounds` row by number
 // (inserted first), the rounds `unknown`, every `checks` row (of the census and of collect), and the newest `open` or
@@ -690,7 +690,7 @@ async fn status_equals_sql() {
                   generate_series(1, (i + j)::integer % 3 + 1) AS n; \
              INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
-             VALUES ('import:7', 1, NULL, 'import', 'active', 'unknown', now(), now(), 'import:7'); \
+             VALUES ('import:x', 1, NULL, 'import', 'dormant', 'unknown', now(), now(), 'import:7'); \
              INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
              SELECT 'wss://c' || n || '.example.com', 'clearnet', now(), 'seed', now(), \
                CASE WHEN n <= 3 THEN 'waiting' ELSE 'expired' END FROM generate_series(1, 5) AS n; \
@@ -741,8 +741,8 @@ async fn status_equals_sql() {
     let runs: Vec<(Health, SystemTime)> =
         runs.iter().map(|r| (health(r.get(0)), r.get(1))).collect();
     assert_eq!(refused, runs);
-    // 3 `up`, 1 `flaky`, 3 `unknown` and the import relay; the 2 `dormant` `flaky` relays.
-    assert_eq!((runs.len(), got.dormant_refused), (8, 2));
+    // 3 `up`, 1 `flaky` and 3 `unknown`; the 2 `dormant` `flaky` relays.
+    assert_eq!((runs.len(), got.dormant_refused), (7, 2));
     let newest = newest_round(&db).await;
     assert_eq!(got.newest_round, newest);
     assert_eq!(newest.map(|r| (r.number, r.row.unknown)), Some((7, true)));
