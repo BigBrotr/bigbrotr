@@ -53,7 +53,7 @@ async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
 async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
     let url = db.postgres_url();
     let mut m = maintain(db, &url, courier(None, None)).await;
-    m.target = facts.backup_url.is_some();
+    m.target = facts.backup_url.is_some().then_some("file");
     m.jobs = Jobs::new(
         &TABLE,
         db.store_as(&name(db)).await,
@@ -1083,6 +1083,45 @@ async fn daily_jobs() {
         [-900, -600, -300, -1, 15, 20, 60, 120, 179, 300, 530]
     );
     assert_eq!(logged(&db, RELOAD).await.len(), 1);
+}
+
+// Property: a refetch that waits runs in steps, one at a tick and beside the other jobs: it goes on while the bulk work
+// pauses, no job after it is held back, and with no refetch it is no job of the status row. The record is empty, so its
+// job ends at its first step; one with a row in `wanted` goes on until the row is gone. Source of truth:
+// docs/spec/code.md#maintain-jobs, and the `job` rows by SQL.
+#[tokio::test]
+async fn a_refetch_goes_in_steps() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let mut m = working(&db, no_target()).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let (started, now) = until_idle(&mut m, NOW).await;
+    assert!(!started.contains(&"refetch"), "{started:?}");
+    assert!(next(&db).await.iter().all(|(job, _)| job != "refetch"));
+    db.postgres()
+        .batch_execute(
+            r#"INSERT INTO job (name, args, state) VALUES ('refetch:7', '{"level":"full","since":0}', 'queued');
+               INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source)
+                 VALUES ('wss://r1', 1, 'clearnet', 'active', now(), now(), 'operator');
+               INSERT INTO wanted (id, relay, at, job) SELECT decode(repeat('ab', 32), 'hex'), r.id, now(), j.id FROM relay r, job j WHERE j.name = 'refetch:7'"#,
+        )
+        .await
+        .unwrap();
+    let state = async || -> String {
+        let sql = "SELECT state FROM job WHERE name = 'refetch:7'";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
+    for n in 0..3 {
+        assert_eq!(step(&mut m, now + n * TICK_MS).await, Some("refetch"));
+        assert_eq!(state().await, "running");
+    }
+    db.postgres()
+        .batch_execute("DELETE FROM wanted")
+        .await
+        .unwrap();
+    assert_eq!(step(&mut m, now + 3 * TICK_MS).await, Some("refetch"));
+    assert_eq!(state().await, "done");
+    assert_eq!(step(&mut m, now + 4 * TICK_MS).await, None);
 }
 
 // Property: a backup that fails each time (its credentials file is not there) stops neither the tick nor the other
@@ -2172,7 +2211,7 @@ async fn lag_backup() {
     let db = TempDb::new().await;
     admin(&db, 0).await;
     let (mut m, registry) = lagging(&db, &[]).await;
-    m.target = true;
+    m.target = Some("file");
     m.tick(at(NOW)).await;
     assert_eq!(lag(&registry, "backup"), None);
     let sql = "INSERT INTO job (name, args, state, started, ended) \
@@ -2191,7 +2230,7 @@ async fn lag_backup() {
     }
     m.tick(at(NOW)).await;
     assert_eq!(lag(&registry, "backup"), Some(10_800.0));
-    m.target = false;
+    m.target = None;
     m.tick(at(NOW)).await;
     assert_eq!(lag(&registry, "backup"), None);
 }

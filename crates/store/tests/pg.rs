@@ -434,6 +434,77 @@ async fn wanted_count_counts_the_rows_of_the_relay() {
     assert_eq!((check(a).await, check(b).await), (14, 0));
 }
 
+// Property: the rows of a refetch take no room of the NIP-77 ids: no count of `wanted` has them, before and after a
+// recount, and the reads of the NIP-77 rows (`wanted_after`, `announcers`) skip them, while `refetch_rows` and
+// `refetched` read them alone. An id that a relay announced keeps its row beside a refetch, and one that a relay
+// announces later takes the place of the row of a refetch, with its count. `drop_refetch` and the end of a job delete
+// the rows of refetches only; the third failed fetch deletes a row of either. Source of truth: the rows by SQL.
+#[tokio::test]
+async fn refetch_rows_stand_apart() {
+    let db = TempDb::postgres_only().await;
+    let r = relays(&db, 2).await;
+    let (a, b) = (r[0], r[1]);
+    let collect = db.store_as("collect").await;
+    let of = |relay: RelayId, n: std::ops::Range<u32>| -> Vec<wanted::Key> {
+        let keys = ids(n).into_iter();
+        keys.map(|id| wanted::Key {
+            id: id.0,
+            relay: key(relay),
+        })
+        .collect()
+    };
+    collect.want(a, t(DAY_START), &ids(0..2)).await.unwrap();
+    let keys: Vec<wanted::Key> = of(a, 0..5).into_iter().chain(of(b, 0..5)).collect();
+    let added = wanted::insert_refetch(db.postgres(), 7, t(DAY_START), &keys)
+        .await
+        .unwrap();
+    assert_eq!(added, 8, "the two announced ids of a keep their rows");
+    let counts = async || {
+        let counts = (
+            collect.wanted_count(a).await.unwrap(),
+            collect.wanted_count(b).await.unwrap(),
+        );
+        let sql = "SELECT count(*) FROM wanted WHERE job IS NULL";
+        let rows: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
+        assert_eq!(wanted::count(db.postgres()).await.unwrap(), rows);
+        counts
+    };
+    assert_eq!(counts().await, (2, 0));
+    wanted::recount(db.postgres()).await.unwrap();
+    assert_eq!(counts().await, (2, 0));
+    let read =
+        |rows: Vec<wanted::Wanted>| -> Vec<wanted::Key> { rows.iter().map(|w| w.key).collect() };
+    assert_eq!(
+        read(collect.wanted_after(None, 100).await.unwrap()),
+        of(a, 0..2)
+    );
+    assert_eq!(
+        collect.announcers(&ids(0..5)).await.unwrap(),
+        [(id(0), a), (id(1), a)]
+    );
+    assert_eq!(
+        collect.refetched(&ids(0..3)).await.unwrap(),
+        [(id(0), b), (id(1), b), (id(2), a), (id(2), b)]
+    );
+    assert_eq!(read(collect.refetch_rows().await.unwrap()).len(), 8);
+
+    assert_eq!(collect.want(b, t(DAY_START), &ids(4..6)).await.unwrap(), 2);
+    assert_eq!(counts().await, (2, 2));
+    assert_eq!(collect.drop_refetch(&ids(0..3)).await.unwrap(), 4);
+    assert_eq!(counts().await, (2, 2));
+    for _ in 0..wanted::ATTEMPTS {
+        collect.fetch_failed(&[id(3), id(0)], &[]).await.unwrap();
+    }
+    assert_eq!(counts().await, (1, 2));
+    assert_eq!(read(collect.refetch_rows().await.unwrap()), of(a, 4..5));
+    assert_eq!(wanted::count_refetch(db.postgres(), 7).await.unwrap(), 1);
+    assert_eq!(wanted::delete_refetch(db.postgres(), 7).await.unwrap(), 1);
+    assert_eq!(
+        (wanted_rows(&db, a).await, wanted_rows(&db, b).await),
+        (1, 2)
+    );
+}
+
 /// The `wanted` rows of 32-byte ids, by SQL: key → (time, attempts).
 async fn wanted_by_key(db: &TempDb) -> BTreeMap<wanted::Key, (SystemTime, i16)> {
     db.postgres()

@@ -27,6 +27,11 @@ impl JobsCmd {
                 major: 1,
                 schema: || schemars::schema_for!(io::import::report::Report),
             },
+            Document {
+                name: "refetch",
+                major: 1,
+                schema: || schemars::schema_for!(io::refetch::RefetchDoc),
+            },
         ]
     }
 }

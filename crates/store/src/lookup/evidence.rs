@@ -1,18 +1,14 @@
 //! The `checks` rows of one relay as the relay documents read them (docs/spec/api.md#res-relay): the facts of each
-//! relay (the latest census check that ran, the medians of 24 h, the tested NIPs, the times of both writers that the
+//! relay (the time of the latest census check that ran, the medians of 24 h, the tested NIPs, the times of both writers that the
 //! health word reads), and the rounds of the relay judged by `core::relay_state`, the rule the census runs, from the
 //! rows of both writers and the `rounds` slices. The rounds give `open_success`, `limited` and the run of refusals with
 //! its words; the rows give the refused answers of `refused` and the run of failed connections of the pace of a `down`
 //! relay. No rule of a round is here: each outcome is the one `relay_state::judge` gives.
 
 use std::collections::HashSet;
-use std::net::Ipv6Addr;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{
-    CheckItem, CheckStatus, CheckType, LimitedAnswer, LimitedRounds, OpenCheck, OpenSuccess,
-    Phases, ReadCheck, RefusedAnswer,
-};
+use bigbrotr_core::doc::{CheckStatus, LimitedAnswer, LimitedRounds, OpenSuccess, RefusedAnswer};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::{
     self, Attempt, CheckReason, LIMITED_503_MS, Open, Outcome, Read, Relay, Round, Slice, Writer,
@@ -39,49 +35,25 @@ const LIST_MS: i64 = TESTED_42_MS;
 /// A `live` row starts at most one bucket before a slice that it overlaps (docs/spec/census.md#health-evidence).
 const LIVE_BUCKET_MS: i64 = 300_000;
 
-/// One `checks` row: the columns of `open`, `read` and `live` (docs/spec/census.md#check-result), the enums as
-/// their words.
+/// One `checks` row as the rule of a round reads it: the columns of `open`, `read` and `live`
+/// (docs/spec/census.md#check-result), the enums as their words.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
 pub(super) struct Line {
-    pub(super) kind: String,
-    pub(super) at_ms: i64,
-    pub(super) round: u32,
-    pub(super) monitor: u16,
-    pub(super) method: u8,
-    pub(super) status: String,
-    pub(super) reason: String,
-    pub(super) reason_text: String,
-    pub(super) http_status: Option<u16>,
-    pub(super) ms: Option<u32>,
-    pub(super) dns_ms: Option<u32>,
-    pub(super) tcp_ms: Option<u32>,
-    pub(super) tls_ms: Option<u32>,
-    pub(super) upgrade_ms: Option<u32>,
-    pub(super) family: Option<String>,
-    /// IPv6, an IPv4 address mapped.
-    pub(super) ip: Option<[u8; 16]>,
-    pub(super) tcp_v4: String,
-    pub(super) tcp_v6: String,
-    pub(super) cdn: String,
-    pub(super) host_sockets: u16,
-    pub(super) retry_after: Option<String>,
-    pub(super) server: Option<String>,
-    pub(super) cf_mitigated: Option<String>,
-    pub(super) via: Option<String>,
-    pub(super) auth_challenge: u8,
-    pub(super) events: Option<u32>,
+    kind: String,
+    at_ms: i64,
+    method: u8,
+    status: String,
+    reason: String,
+    http_status: Option<u16>,
+    host_sockets: u16,
+    retry_after: Option<String>,
+    server: Option<String>,
+    cf_mitigated: Option<String>,
+    via: Option<String>,
+    auth_challenge: u8,
     /// `live`: the last message of the bucket; `at` for every other row.
-    pub(super) last_at_ms: i64,
+    last_at_ms: i64,
 }
-
-/// The columns of `Line`, as every read of `checks` of this module names them.
-pub(super) const LINE: &str = "toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, round, monitor, method, \
-     toString(status) AS status, toString(reason) AS reason, CAST(reason_text AS String) AS reason_text, http_status, ms, \
-     dns_ms, tcp_ms, tls_ms, upgrade_ms, toString(family) AS family, ip, toString(tcp_v4) AS tcp_v4, \
-     toString(tcp_v6) AS tcp_v6, CAST(cdn AS String) AS cdn, host_sockets, CAST(retry_after AS Nullable(String)) AS retry_after, \
-     CAST(server AS Nullable(String)) AS server, CAST(cf_mitigated AS Nullable(String)) AS cf_mitigated, \
-     CAST(via AS Nullable(String)) AS via, auth_challenge, events, \
-     toUnixTimestamp64Milli(coalesce(last_at, at)) AS last_at_ms";
 
 const AT: &str = "read the checks of a relay";
 
@@ -106,15 +78,6 @@ impl Line {
         census_reads::reason(&self.reason, AT)
     }
 
-    /// The reason of a row that is not `ok`, as the documents name it; absent after an `ok`.
-    fn reason_word(&self) -> Option<String> {
-        (!self.reason.is_empty()).then(|| self.reason.clone())
-    }
-
-    fn reason_text(&self) -> Option<String> {
-        (!self.reason_text.is_empty()).then(|| self.reason_text.clone())
-    }
-
     /// An answer of the `refused` class (docs/spec/census.md#refused): HTTP 429 or 403 on the upgrade, 503 with a
     /// `Retry-After` header, or a `read` that failed with `rate-limited`.
     fn refused(&self) -> bool {
@@ -131,94 +94,6 @@ impl Line {
             _ => false,
         }
     }
-
-    /// The `latest.open` of the document.
-    pub(super) fn open_check(&self) -> Result<OpenCheck, Error> {
-        Ok(OpenCheck {
-            at_ms: self.at_ms,
-            status: self.status()?,
-            reason: self.reason_word(),
-            reason_text: self.reason_text(),
-            ms: self.ms.map(u64::from),
-            family: self.family.clone(),
-            ip: self.ip.map(ip_text),
-            cdn: (!self.cdn.is_empty()).then(|| self.cdn.clone()),
-            phases_ms: self.phases(),
-            tcp_v4: (!self.tcp_v4.is_empty()).then(|| self.tcp_v4.clone()),
-            tcp_v6: (!self.tcp_v6.is_empty()).then(|| self.tcp_v6.clone()),
-        })
-    }
-
-    /// The `latest.read` of the document.
-    pub(super) fn read_check(&self) -> Result<ReadCheck, Error> {
-        Ok(ReadCheck {
-            at_ms: self.at_ms,
-            status: self.status()?,
-            reason: self.reason_word(),
-            reason_text: self.reason_text(),
-            ms: self.ms.map(u64::from),
-            events: self.events,
-        })
-    }
-
-    /// The item of the checks page: the fields of its check type, null on a row of another type.
-    pub(super) fn item(&self) -> Result<CheckItem, Error> {
-        let kind: CheckType = word(&self.kind, AT)?;
-        let open = kind == CheckType::Open;
-        Ok(CheckItem {
-            kind,
-            round: self.round,
-            status: self.status()?,
-            reason: self.reason_word(),
-            reason_text: self.reason_text(),
-            ms: self.ms.map(u64::from),
-            family: self.family.clone().filter(|_| open),
-            ip: self.ip.filter(|_| open).map(ip_text),
-            cdn: (open && !self.cdn.is_empty()).then(|| self.cdn.clone()),
-            phases_ms: open.then(|| self.phases()),
-            events: self.events.filter(|_| kind == CheckType::Read),
-            probe_event: None,
-            probe_slot: None,
-            probe_age_s: None,
-            software: None,
-            version: None,
-            declared_nips: None,
-            limitation: None,
-            retention: None,
-            conformance_errors: None,
-            rule_version: None,
-            http_status: None,
-            server: None,
-            a: None,
-            aaaa: None,
-            verify: None,
-            not_after_ms: None,
-            issuer: None,
-            asn: None,
-            as_org: None,
-            prefix: None,
-            edge: None,
-            country: None,
-            at_ms: self.at_ms,
-        })
-    }
-
-    /// A phase not reached is null, never 0.
-    fn phases(&self) -> Phases {
-        Phases {
-            dns: self.dns_ms.map(u64::from),
-            tcp: self.tcp_ms.map(u64::from),
-            tls: self.tls_ms.map(u64::from),
-            upgrade: self.upgrade_ms.map(u64::from),
-        }
-    }
-}
-
-/// An address as the documents write it: an IPv4 address in its own form.
-fn ip_text(bytes: [u8; 16]) -> String {
-    let v6 = Ipv6Addr::from(bytes);
-    v6.to_ipv4_mapped()
-        .map_or_else(|| v6.to_string(), |v4| v4.to_string())
 }
 
 /// The `open`, `read` and `live` rows of both writers of the relay `relay` on `host` from `from_ms` to `to_ms`, in
@@ -230,12 +105,17 @@ pub(super) async fn lines(
     to_ms: i64,
 ) -> Result<Vec<Line>, Error> {
     reads
-        .query(&format!(
-            "SELECT {LINE} FROM checks \
+        .query(
+            "SELECT toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, method, toString(status) AS status, \
+               toString(reason) AS reason, http_status, host_sockets, \
+               CAST(retry_after AS Nullable(String)) AS retry_after, CAST(server AS Nullable(String)) AS server, \
+               CAST(cf_mitigated AS Nullable(String)) AS cf_mitigated, CAST(via AS Nullable(String)) AS via, \
+               auth_challenge, toUnixTimestamp64Milli(coalesce(last_at, at)) AS last_at_ms \
+             FROM checks \
              WHERE type IN ('open', 'read', 'live') AND host = ? AND relay = ? \
                AND at >= fromUnixTimestamp64Milli(?) AND at <= fromUnixTimestamp64Milli(?) \
-             ORDER BY at, type, method"
-        ))
+             ORDER BY at, type, method",
+        )
         .bind(host)
         .bind(relay)
         .bind(from_ms.saturating_sub(LIVE_BUCKET_MS))
@@ -243,27 +123,6 @@ pub(super) async fn lines(
         .fetch_all()
         .await
         .map_err(ch_error(AT))
-}
-
-/// The newest census `open` and `read` of the relay that ran (`ok`, `fail` or `unknown`; a `skip` did not run).
-pub(super) async fn latest(
-    reads: &Reads<'_>,
-    (relay, host): (u32, u32),
-) -> Result<(Option<Line>, Option<Line>), Error> {
-    let rows: Vec<Line> = reads
-        .query(&format!(
-            "SELECT {LINE} FROM checks \
-             WHERE type IN ('open', 'read') AND host = ? AND relay = ? AND method < ? AND status != 'skip' \
-             ORDER BY at DESC LIMIT 1 BY type"
-        ))
-        .bind(host)
-        .bind(relay)
-        .bind(COLLECT_METHOD)
-        .fetch_all()
-        .await
-        .map_err(ch_error(AT))?;
-    let of = |kind: &str| rows.iter().find(|l| l.kind == kind).cloned();
-    Ok((of("open"), of("read")))
 }
 
 /// The rows of `checks` that `facts` reads.

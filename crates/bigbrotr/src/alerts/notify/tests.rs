@@ -532,7 +532,7 @@ async fn notify_text_for_chat() {
         .await
         .unwrap();
     let mut coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let rows = read(&mut coordination).await.unwrap();
+    let rows = read(&mut coordination, at(NOW)).await.unwrap();
     let relays = coordination.relay_statuses().await.unwrap();
     let mut previous = Previous::default();
     let mut posts = Vec::new();
@@ -620,7 +620,7 @@ async fn notify_has_no_relay_bytes() {
         .await
         .unwrap();
     let mut coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let rows = read(&mut coordination).await.unwrap();
+    let rows = read(&mut coordination, at(NOW)).await.unwrap();
     let relays = coordination.relay_statuses().await.unwrap();
     let beside = Beside {
         backup: Some(Backup {
