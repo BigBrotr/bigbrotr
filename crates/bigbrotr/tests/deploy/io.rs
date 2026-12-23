@@ -137,10 +137,12 @@ fn path_that_ends_with_the_container() {
 
     // The steps as they are printed. `config env` is not in this build, and its part is to name the file in `.env`
     // (docs/spec/deploy.md#compose-override).
+    // Some releases of Compose (5.1.3) end a run that failed with an empty line of their own.
     let printed: Vec<&str> = text
         .lines()
         .skip_while(|l| !l.contains("compose.override.yaml"))
         .skip(1)
+        .filter(|l| !l.is_empty())
         .collect();
     let [volume, "then:", "  bigbrotr config env", again] = printed[..] else {
         panic!("{text}")
