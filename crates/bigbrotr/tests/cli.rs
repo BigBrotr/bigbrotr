@@ -174,10 +174,10 @@ async fn schema_docs_prints_schema_md() {
 // Property: with one pending migration, that of ClickHouse, `migrate --dry-run` prints the schema of each engine now
 // and after, the migration with its type and estimate, what the release changes in the file of `-c`, the backup and
 // what a start does, and exits 0, also when that file cannot be read or has an error; `--json` has it as `pending`, and
-// nothing as `applied`. A run that applies has no `config`. The ledgers of both engines, their tables and the announcement stay as they
-// were, and the next `migrate` applies that one migration. The earlier flag `--plan` exits 2, and so does `--dry-run`
-// beside `--confirm`. Source of truth: the lines of docs/spec/cli.md#migrate for the first file of
-// migrations/clickhouse/, the ledgers and the tables read by SQL.
+// nothing as `applied`. A run that applies has no `config`. The ledgers of both engines, their tables and the
+// announcement stay as they were, and the next `migrate` applies that one migration. The earlier flag `--plan` exits 2,
+// and so does `--dry-run` beside `--confirm`. Source of truth: the lines of docs/spec/cli.md#migrate for the first file
+// of migrations/clickhouse/, the ledgers and the tables read by SQL.
 #[tokio::test]
 async fn migrate_dry_run_applies_nothing() {
     let db = TempDb::unmigrated().await;
