@@ -378,7 +378,7 @@ In no session:
 
 - what collect sent; pings, pongs, close frames, binary messages and the upgrade;
 - a message that the actor had not read when the socket ended: one that the end cuts, each one behind the last message read, and one that is no UTF-8, which ends the socket. Of a message above the message limit the bytes read count all the same: on the live socket all of them, on the history socket from its first 128 B on;
-- the messages that wait for a next session when the actor of the relay ends (collect stops, or the relay is removed);
+- the messages that wait for a next session when the actor of the relay ends: collect stops, the relay is removed, it gets or loses its live place ([collect.md#relays](collect.md#relays)), or the 403 rule holds its host ([collect.md#backoff](collect.md#backoff), rule 7);
 - a session that the start repair closed: its row keeps 0.
 
 <a id="fetch-bytes"></a>**The body fetches by id stay outside `sessions`.** So do the sweep and the probe: they have no session row, and no row counts their bytes. Why: a fetch can go to another relay than the one of the NIP-77 session that asked for it, and `bytes` over `remote_ids` of a `neg` row is the cost of an id ([collect.md#nip77](collect.md#nip77)). Their bytes are in the counter `bb_net_received_bytes_total`, by method, which counts every byte read from the sockets after TLS, frame headers included. That counter, and not `sessions`, is what the monthly transfer counts against `transfer_per_month` ([flow.md#transfer](flow.md#transfer)), and what the governor and `status` read.

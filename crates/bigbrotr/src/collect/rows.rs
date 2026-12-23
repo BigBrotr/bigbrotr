@@ -14,34 +14,40 @@
 //! - The tick tells the stage summary what it saw (`Seen`): the socket state of each running relay as its row holds
 //!   it, with the run of refused rounds of the row, and the host of each with its pause.
 //! - `pinned` is the writer's (`ColdBytes::pinned`); `invalid` counts the reject reasons of the session ends of the
-//!   UTC day, which the admission stage gives the board (`Board::rejected`). The counts of the day that an earlier
-//!   process wrote into a row are added once, at the first write, so a restart keeps them.
+//!   UTC day (`Board::rejected`), and `spot_checks_day` the spot checks by claim and result (`Board::spot`). The counts
+//!   of the day that an earlier process wrote into a row are added once, at the first write, so a restart keeps them.
+//! - `class` and `depth_limit` get what the failed sessions of a relay changed since its probe (`Board::judged`).
 //!
-//! The columns that other writers own keep the values of the row: the probe fields and the depth limit, the run of
-//! refused rounds, the spot checks, the pause and the counters. The runner's probe write and the tick hold one lock
-//! (`Board::writes`), so a tick never writes back a probe field that it read before that probe was written.
+//! The columns that other writers own keep the values of the row: the other probe fields, the run of refused rounds,
+//! the pause and the counters. The runner's probe write and the tick hold one lock (`Board::writes`), so a tick never
+//! writes back a probe field that it read before that probe was written.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
+use bigbrotr_core::{Class, RelayId};
 use bigbrotr_net::actor::status::{Outcome, Socket, Status};
 use bigbrotr_net::addr::Table;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{self, Listed, Tick};
 use bigbrotr_store::writer::ColdBytes;
+use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
 use tokio::sync::watch;
 
 use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
+use super::scheduler::samples::After;
 use super::stages::States;
 use crate::alerts::{Starts, maintain_seen};
 use crate::date::unix_ms;
+use crate::metrics::{SpotKind, SpotLabel, SpotResult};
 use crate::status::stages::{MaintainSeen, NoOther};
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
@@ -58,16 +64,31 @@ pub(super) struct Board {
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
     /// The `wanted` rows of each relay as the runner counted them at its last plan step.
     wanted: Arc<Mutex<HashMap<RelayId, u64>>>,
+    /// The start of the oldest live gap of each relay that no recovery answered, as its actors reported it, else as the
+    /// start read it (docs/spec/collect.md#live, "Recovery after a gap"): where the next actor of the relay starts.
+    gaps: Arc<Mutex<HashMap<RelayId, Option<i64>>>>,
+    /// The address that the last live socket of each relay reached; none behind a proxy.
+    peers: Arc<Mutex<HashMap<RelayId, IpAddr>>>,
+    /// The hosts whose pause the 403 rule holds (`Barred`), as the last read of the rows left them, and the relays
+    /// that have no actor for it.
+    barred: Arc<Mutex<Barred>>,
     /// The last snapshot of each actor that the runner stopped, for the next tick.
     ended: Arc<Mutex<Vec<(RelayId, Status)>>>,
-    invalid: Arc<Mutex<Invalid>>,
+    invalid: Arc<Mutex<Counts>>,
+    /// The spot checks, keyed `<claim>/<result>`.
+    spots: Arc<Mutex<Counts>>,
+    /// `bb_bigbrotr_spot_checks_total`.
+    spot_checks: Family<SpotLabel, Counter>,
+    /// The class and the depth limit that the runner found and no tick has written yet.
+    judged: Arc<Mutex<HashMap<RelayId, After>>>,
     /// Held by each write of the tick columns.
     writes: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// The reject counts of each relay in its latest UTC day: the `invalid` column (docs/spec/data.md#postgresql).
+/// The counts of each relay in its latest UTC day: the columns `invalid` and `spot_checks_day`
+/// (docs/spec/data.md#postgresql).
 #[derive(Default)]
-struct Invalid {
+struct Counts {
     /// The counts that an earlier process wrote into the rows are taken.
     seeded: bool,
     days: HashMap<RelayId, Day>,
@@ -76,11 +97,11 @@ struct Invalid {
 struct Day {
     /// Days since 1970-01-01, UTC.
     day: i64,
-    /// By reject reason, keyed as the session rows key it (`too_large:<kind>`).
+    /// In `invalid` by reject reason, keyed as the session rows key it (`too_large:<kind>`).
     counts: BTreeMap<String, u64>,
 }
 
-impl Invalid {
+impl Counts {
     /// Adds `counts` to the day `day` of `relay`. A later day starts again from them; an earlier one is over for the
     /// row, so its late counts go nowhere.
     fn add(&mut self, relay: RelayId, day: i64, counts: impl IntoIterator<Item = (String, u64)>) {
@@ -97,12 +118,61 @@ impl Invalid {
                 counts: BTreeMap::new(),
             };
         }
-        for (reason, n) in counts {
-            let c = d.counts.entry(reason).or_default();
+        for (key, n) in counts {
+            let c = d.counts.entry(key).or_default();
             *c = c.saturating_add(n);
         }
     }
+
+    /// The counts of each relay that has some on the UTC day of `at`.
+    fn on(&self, at: SystemTime) -> impl Iterator<Item = (RelayId, &BTreeMap<String, u64>)> {
+        let day = unix_ms(at).div_euclid(DAY_MS);
+        self.days
+            .iter()
+            .filter(move |(_, d)| d.day == day && !d.counts.is_empty())
+            .map(|(relay, d)| (*relay, &d.counts))
+    }
+
+    /// Adds, once, the counts of the UTC day of `at` that an earlier process wrote; `of` reads them from a row. A row's
+    /// `at` is the time of the last tick that changed it, and a tick of a later day writes that day's counts, so a row
+    /// whose `at` is in the day holds counts of the day.
+    fn seed(&mut self, rows: &[Listed], at: SystemTime, of: impl Fn(&Tick) -> Vec<(String, u64)>) {
+        if std::mem::replace(&mut self.seeded, true) {
+            return;
+        }
+        let day = unix_ms(at).div_euclid(DAY_MS);
+        for l in rows {
+            let Ok(relay) = u32::try_from(l.row.tick.relay) else {
+                continue;
+            };
+            let counts = of(&l.row.tick);
+            if !counts.is_empty() && unix_ms(l.row.at).div_euclid(DAY_MS) == day {
+                self.add(RelayId(relay), day, counts);
+            }
+        }
+    }
 }
+
+/// The counts of one level of a JSON object of a row; a value that is no count is not taken.
+fn counts_of(v: &serde_json::Value) -> impl Iterator<Item = (&String, u64)> {
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, n)| Some((key, n.as_u64()?)))
+}
+
+/// The hosts that get no new connection of collect beside the daily check of the census (docs/spec/collect.md#backoff,
+/// rule 7).
+#[derive(Default)]
+struct Barred {
+    /// By host: the end of the pause that the rule set last, in Unix ms.
+    hosts: HashMap<String, i64>,
+    out: BTreeSet<RelayId>,
+}
+
+/// The end of a pause alone gives no actor back for this long: the census checks the host again in that time, and
+/// either renews the pause or ends it.
+const BARRED_REST_MS: i64 = 3_600_000;
 
 /// A key of a session's `rejected` map that is a reject reason: `skipped` and `out_of_filter` are counted and
 /// dropped, never errors (docs/spec/collect.md#verification).
@@ -117,6 +187,16 @@ impl Board {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&relay)
             .cloned()
+    }
+
+    /// The URL of each relay that had an actor in this run.
+    pub(super) fn all(&self) -> Vec<RelayUrl> {
+        self.urls
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// The registry host id of `relay`, when its row has one.
@@ -140,6 +220,54 @@ impl Board {
         } else {
             hosts.insert(relay, host);
         }
+    }
+
+    /// The live gap of `relay` starts at `from`, or it has none.
+    pub(super) fn gap(&self, relay: RelayId, from: Option<i64>) {
+        self.gaps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(relay, from);
+    }
+
+    /// What `gap` said last of `relay`; `None`: nothing in this run.
+    pub(super) fn gap_of(&self, relay: RelayId) -> Option<Option<i64>> {
+        self.gaps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&relay)
+            .copied()
+    }
+
+    /// A new live socket of `relay` reached `ip`; `None` behind a proxy.
+    pub(super) fn reached(&self, relay: RelayId, ip: Option<IpAddr>) {
+        let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+        match ip {
+            Some(ip) => peers.insert(relay, ip.to_canonical()),
+            None => peers.remove(&relay),
+        };
+    }
+
+    pub(super) fn peer(&self, relay: RelayId) -> Option<IpAddr> {
+        self.peers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&relay)
+            .copied()
+    }
+
+    fn barred(&self) -> std::sync::MutexGuard<'_, Barred> {
+        self.barred.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the 403 rule holds the host of `url` (docs/spec/collect.md#backoff, rule 7).
+    pub(super) fn bars(&self, url: &RelayUrl) -> bool {
+        self.barred().hosts.contains_key(url.host())
+    }
+
+    /// The relays that have no actor because of the 403 rule: the summary counts them beside the actors.
+    pub(super) fn out(&self, relays: BTreeSet<RelayId>) {
+        self.barred().out = relays;
     }
 
     pub(super) fn wanted(&self, relay: RelayId, rows: u64) {
@@ -180,50 +308,90 @@ impl Board {
 
     /// The `invalid` value of each relay with a count on the UTC day of `at`.
     pub(super) fn invalid_on(&self, at: SystemTime) -> HashMap<RelayId, serde_json::Value> {
-        let day = unix_ms(at).div_euclid(DAY_MS);
         self.invalid()
-            .days
-            .iter()
-            .filter(|(_, d)| d.day == day && !d.counts.is_empty())
-            .map(|(relay, d)| {
-                let counts = d
-                    .counts
-                    .iter()
-                    .map(|(key, n)| (key.clone(), serde_json::Value::from(*n)))
-                    .collect();
-                (*relay, serde_json::Value::Object(counts))
+            .on(at)
+            .map(|(relay, counts)| (relay, serde_json::json!(counts)))
+            .collect()
+    }
+
+    /// The board of the role: its spot checks count into `spot_checks`.
+    pub(super) fn counting(spot_checks: Family<SpotLabel, Counter>) -> Board {
+        Board {
+            spot_checks,
+            ..Board::default()
+        }
+    }
+
+    /// One spot check of a claim of `relay` ended with `result` at `at_ms`: it counts in the UTC day of its end, and in
+    /// the metric (docs/spec/collect.md#spot-checks).
+    pub(super) fn spot(&self, relay: RelayId, at_ms: i64, kind: SpotKind, result: SpotResult) {
+        self.spot_checks
+            .get_or_create(&SpotLabel { kind, result })
+            .inc();
+        let key = format!("{}/{}", kind.word(), result.word());
+        self.spots()
+            .add(relay, at_ms.div_euclid(DAY_MS), [(key, 1)]);
+    }
+
+    /// The `spot_checks_day` value of each relay with a check on the UTC day of `at`: by claim, then by result.
+    pub(super) fn spots_on(&self, at: SystemTime) -> HashMap<RelayId, serde_json::Value> {
+        self.spots()
+            .on(at)
+            .map(|(relay, counts)| {
+                let mut claims: BTreeMap<&str, BTreeMap<&str, u64>> = BTreeMap::new();
+                for (key, n) in counts {
+                    if let Some((claim, result)) = key.split_once('/') {
+                        claims.entry(claim).or_default().insert(result, *n);
+                    }
+                }
+                (relay, serde_json::json!(claims))
             })
             .collect()
     }
 
-    /// Once per process, at the first read of the rows by a write of the tick columns, at `at`: the counts of that
-    /// UTC day that an earlier process wrote. No row holds a count of this process then, as that write is its first.
-    /// A row's `at` is the time of the last tick that changed it, and a tick of a later day writes that day's counts,
-    /// so a row whose `at` is in the day holds counts of the day.
-    fn seed(&self, rows: &[Listed], at: SystemTime) {
-        let mut invalid = self.invalid();
-        if std::mem::replace(&mut invalid.seeded, true) {
-            return;
-        }
-        let day = unix_ms(at).div_euclid(DAY_MS);
-        for l in rows {
-            let Ok(relay) = u32::try_from(l.row.tick.relay) else {
-                continue;
-            };
-            let Some(counts) = l.row.tick.invalid.as_ref().and_then(|v| v.as_object()) else {
-                continue;
-            };
-            if unix_ms(l.row.at).div_euclid(DAY_MS) == day {
-                let counts = counts
-                    .iter()
-                    .filter_map(|(key, n)| Some((key.clone(), n.as_u64()?)));
-                invalid.add(RelayId(relay), day, counts);
-            }
-        }
+    /// The failed sessions of `relay` left it with `after` (docs/spec/collect.md#spot-checks): the next tick writes it.
+    pub(super) fn judged(&self, relay: RelayId, after: After) {
+        self.judgements().insert(relay, after);
     }
 
-    fn invalid(&self) -> std::sync::MutexGuard<'_, Invalid> {
+    /// What `judged` said of `relay`, while no tick has written it.
+    pub(super) fn judged_of(&self, relay: RelayId) -> Option<After> {
+        self.judgements().get(&relay).copied()
+    }
+
+    /// A probe of `relay` wrote its class and cleared its depth limit; under the lock of `write`.
+    pub(super) fn unjudged(&self, relay: RelayId) {
+        self.judgements().remove(&relay);
+    }
+
+    fn judgements(&self) -> std::sync::MutexGuard<'_, HashMap<RelayId, After>> {
+        self.judged.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Once per process, at the first read of the rows by a write of the tick columns, at `at`: the counts of that
+    /// UTC day that an earlier process wrote. No row holds a count of this process then, as that write is its first.
+    fn seed(&self, rows: &[Listed], at: SystemTime) {
+        self.invalid().seed(rows, at, |t| {
+            let counts = t.invalid.iter().flat_map(counts_of);
+            counts.map(|(key, n)| (key.clone(), n)).collect()
+        });
+        self.spots().seed(rows, at, |t| {
+            let claims = t.spot_checks_day.iter().filter_map(|v| v.as_object());
+            claims
+                .flatten()
+                .flat_map(|(claim, results)| {
+                    counts_of(results).map(move |(result, n)| (format!("{claim}/{result}"), n))
+                })
+                .collect()
+        });
+    }
+
+    fn invalid(&self) -> std::sync::MutexGuard<'_, Counts> {
         self.invalid.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spots(&self) -> std::sync::MutexGuard<'_, Counts> {
+        self.spots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The reject counts of each relay whose latest day is a UTC day from `from_ms` to `to_ms`: a test whose counts
@@ -401,6 +569,8 @@ impl Rows {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let mut invalid = self.board.invalid_on(at);
+        let mut spots = self.board.spots_on(at);
+        let judged = self.board.judgements().clone();
         let ticks: Vec<Tick> = snapshots
             .iter()
             .filter_map(|(relay, s)| {
@@ -409,6 +579,8 @@ impl Rows {
                     cold: cold.relays.get(relay).copied().unwrap_or(0),
                     pinned: cold.pinned.get(relay).copied(),
                     invalid: invalid.remove(relay),
+                    spots: spots.remove(relay),
+                    judged: judged.get(relay).copied(),
                     wanted: wanted.get(relay).copied(),
                     no_other: shares
                         .as_ref()
@@ -421,6 +593,11 @@ impl Rows {
         if let Err(e) = self.coordination.upsert_relay_status(at, &ticks).await {
             tracing::warn!(error = %e, "relay status rows not written; the next tick writes them");
             self.board.put_back(removed);
+        } else {
+            // What the runner found while this write ran stays for the next tick.
+            self.board.judgements().retain(|relay, after| {
+                !snapshots.contains_key(relay) || judged.get(relay) != Some(after)
+            });
         }
         self.clear_shares(&rows, &snapshots).await;
         seen
@@ -462,12 +639,19 @@ impl Rows {
             .filter_map(|l| Some((l.row.tick.relay, unix_ms(l.row.refused_since?))))
             .collect();
         let mut seen = Seen::default();
-        for (relay, s) in snapshots {
+        // A relay with no actor because of the 403 rule still refuses this installation.
+        let out = self.board.barred().out.clone();
+        let refused = Socket::Refused.as_str();
+        let relays = snapshots
+            .iter()
+            .map(|(relay, s)| (relay, s.socket.as_str(), s.credit_bytes))
+            .chain(out.iter().map(|relay| (relay, refused, 0)));
+        for (relay, socket, credit_bytes) in relays {
             let run = i32::try_from(relay.0)
                 .ok()
                 .and_then(|k| since.get(&k).copied());
-            seen.states.count(s.socket.as_str(), run, at_ms);
-            if s.credit_bytes > 0 {
+            seen.states.count(socket, run, at_ms);
+            if credit_bytes > 0 {
                 seen.requests += 1;
             }
             if let Some(url) = self.board.url(*relay) {
@@ -481,15 +665,17 @@ impl Rows {
     }
 
     /// The pauses of `rows`, read at `at`, go into the table: first the ends of the 403 rule, then the pauses in force.
+    /// The board gets the hosts that the rule holds.
     fn read_pauses(&self, rows: &[Listed], at: SystemTime) {
         self.end_403(rows);
         self.take_pauses(rows, at);
+        self.bar(rows, at);
     }
 
     /// Ends the run of refusals in the table of each host whose pause is no longer that of the 403 rule since the last
     /// read of the rows: the census took it out at the first answer that is no 403, and the table would write the old
     /// pause back (`write_pauses`) and double its wait (docs/spec/collect.md#backoff, rule 7). A pause that took its
-    /// place comes back with `take_pauses`.
+    /// place comes back with `take_pauses`; so does the one of the next daily 403, which the census has not judged yet.
     fn end_403(&self, rows: &[Listed]) {
         let daily: HashMap<String, RelayUrl> = rows
             .iter()
@@ -532,6 +718,31 @@ impl Rows {
         }
     }
 
+    /// The hosts that the 403 rule holds at `at`: those of a pause of the rule in `rows`, until `BARRED_REST_MS` after
+    /// its end. Also when another pause has taken its place since that end: it can be of the next daily 403, which the
+    /// census writes at the answer and makes a pause of the rule only when it judges the round.
+    fn bar(&self, rows: &[Listed], at: SystemTime) {
+        let now = unix_ms(at);
+        let mut barred = self.board.barred();
+        let before = std::mem::take(&mut barred.hosts);
+        for l in rows {
+            let (Some(until), Ok(url)) = (l.row.refused_until.map(unix_ms), canonical(&l.url))
+            else {
+                continue;
+            };
+            let last = before.get(url.host()).copied().filter(|&u| u <= now);
+            let end = if l.row.refused_daily {
+                Some(until)
+            } else {
+                last
+            };
+            if let Some(end) = end.filter(|&u| now < u + BARRED_REST_MS) {
+                let host = barred.hosts.entry(url.host().to_owned()).or_insert(end);
+                *host = end.max(*host);
+            }
+        }
+    }
+
     /// Each pause of the table in force for a relay of `relays` that its row does not hold yet is written, once per
     /// host: a pause whose write failed, or one that a refusal set between two reads.
     async fn write_pauses(
@@ -569,13 +780,16 @@ impl Rows {
 }
 
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
-/// (`None`: no cold row, NULL), the reject counts of the day (`None`: none, NULL), the `wanted` rows that the runner
-/// counted (`None`: not counted, the row keeps its value) and the seen-on-no-other share (`None`: no running actor, or
-/// under the floor of the sample, NULL).
+/// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
+/// the depth limit after failed sessions (`None`: no change, the row keeps its values), the `wanted` rows that the
+/// runner counted (`None`: not counted, the row keeps its value) and the seen-on-no-other share (`None`: no running
+/// actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
     invalid: Option<serde_json::Value>,
+    spots: Option<serde_json::Value>,
+    judged: Option<After>,
     wanted: Option<u64>,
     no_other: Option<f64>,
 }
@@ -611,6 +825,15 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.cold_bytes = Some(int(ours.cold));
     t.pinned = ours.pinned;
     t.invalid = ours.invalid;
+    t.spot_checks_day = ours.spots;
+    if let Some(after) = ours.judged {
+        t.class = Some(match after.class {
+            Class::Nip77 => relay_status::Class::Nip77,
+            Class::Paged => relay_status::Class::Paged,
+            Class::Live => relay_status::Class::Live,
+        });
+        t.depth_limit = after.depth_limit.map(int);
+    }
     if let Some(w) = ours.wanted {
         t.wanted = Some(i32::try_from(w).unwrap_or(i32::MAX));
     }
@@ -684,11 +907,12 @@ pub(super) mod tests {
 
         /// Live makes `bodies` bodies new at `at`, each first on the first of `relays`, then on the others.
         pub(crate) fn live(&self, relays: &[i32], bodies: u64, at: SystemTime) {
+            let created_s = u64::try_from(unix_ms(at) / 1_000).unwrap();
             for n in 0..bodies {
                 let mut id = [0; 32];
                 id[..8].copy_from_slice(&n.to_le_bytes());
                 for (i, relay) in relays.iter().enumerate() {
-                    let (relay, new) = (id_of(*relay), i == 0);
+                    let (relay, new) = (id_of(*relay), (i == 0).then_some(created_s));
                     let shares = &self.0.shares;
                     shares.copy(relay, &EventId(id), Method::Live, new, unix_ms(at));
                 }
@@ -877,6 +1101,8 @@ pub(super) mod tests {
                 cold: 5,
                 pinned: None,
                 invalid: None,
+                spots: None,
+                judged: None,
                 wanted: None,
                 no_other: None,
             };
@@ -1102,5 +1328,107 @@ pub(super) mod tests {
         assert!(!board.invalid_on(at(day_ms(d, 200))).contains_key(&b));
         board.seed(&rows, at(day_ms(d, 300)));
         assert_eq!(board.invalid_on(at(day_ms(d, 300))), want);
+    }
+
+    // Property: each spot check counts once, by its claim and its result, in the row of its relay for the UTC day of
+    // its end and in the metric for all relays and days; a check of the day before that ends late counts in no row; a
+    // new process goes on from the counts that the row of the same day has, once, and never from those of an earlier
+    // day; a relay with no check today has no value. Source of truth: docs/spec/collect.md#spot-checks ("Each result
+    // counts"), docs/spec/data.md#postgresql (`spot_checks_day`), the sums by hand. Race: a check that ends before the
+    // first read of the rows, and one of the day before that ends after midnight. Hostile: a row whose object has a
+    // level that is no object and a count that is no integer.
+    #[test]
+    fn spot_checks_of_the_day() {
+        let total = Family::<SpotLabel, Counter>::default();
+        let board = Board::counting(total.clone());
+        let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
+        let d = 20_000;
+        board.spot(a, day_ms(d, 50), SpotKind::Need, SpotResult::Passed);
+        let row = |relay, at_ms, spots| {
+            let mut l = listed(relay, at_ms, None);
+            l.row.tick.spot_checks_day = Some(spots);
+            l
+        };
+        let rows = [
+            row(
+                1,
+                day_ms(d, 10),
+                serde_json::json!({"need": {"passed": 10, "failed": "x"}, "have": 3, "walk": {"passed": 2}}),
+            ),
+            row(
+                2,
+                day_ms(d - 1, DAY_MS - 1),
+                serde_json::json!({"need": {"passed": 8}}),
+            ),
+        ];
+        board.seed(&rows, at(day_ms(d, 100)));
+        board.seed(&rows, at(day_ms(d, 200)));
+        board.spot(a, day_ms(d, 300), SpotKind::Elsewhere, SpotResult::Failed);
+        board.spot(
+            c,
+            day_ms(d, DAY_MS - 1),
+            SpotKind::Probe,
+            SpotResult::NotCheckable,
+        );
+        let want = HashMap::from([
+            (
+                a,
+                serde_json::json!({"need": {"passed": 11}, "walk": {"passed": 2}, "elsewhere": {"failed": 1}}),
+            ),
+            (c, serde_json::json!({"probe": {"not_checkable": 1}})),
+        ]);
+        assert_eq!(board.spots_on(at(day_ms(d, 400))), want);
+        assert!(!want.contains_key(&b), "a count of the day before");
+
+        board.spot(a, day_ms(d + 1, 5), SpotKind::Need, SpotResult::Failed);
+        board.spot(a, day_ms(d, DAY_MS - 1), SpotKind::Need, SpotResult::Passed);
+        assert_eq!(
+            board.spots_on(at(day_ms(d + 1, 10))),
+            HashMap::from([(a, serde_json::json!({"need": {"failed": 1}}))])
+        );
+        let of = |kind, result| total.get_or_create(&SpotLabel { kind, result }).get();
+        assert_eq!(
+            of(SpotKind::Need, SpotResult::Passed),
+            2,
+            "this process alone"
+        );
+        assert_eq!(of(SpotKind::Need, SpotResult::Failed), 1);
+        assert_eq!(of(SpotKind::Elsewhere, SpotResult::Failed), 1);
+        assert_eq!(of(SpotKind::Probe, SpotResult::NotCheckable), 1);
+    }
+
+    // Property: what the failed sessions of a relay changed goes into its row as the class and the depth limit, and a
+    // change that lifts a depth limit clears it. Source of truth: docs/spec/data.md#postgresql (`class`,
+    // `depth_limit`), docs/spec/collect.md#spot-checks ("What a failed check does").
+    #[test]
+    fn judged_class_and_depth_limit() {
+        let mut base = Tick::new(7);
+        base.class = Some(relay_status::Class::Nip77);
+        base.depth_limit = Some(1_700_000_000);
+        let no_attempt = Status {
+            outcome: None,
+            ..snapshot(Socket::Connected, Outcome::Answered)
+        };
+        for (class, depth_limit, want) in [
+            (Class::Paged, None, relay_status::Class::Paged),
+            (Class::Live, Some(5), relay_status::Class::Live),
+            (Class::Nip77, Some(6), relay_status::Class::Nip77),
+        ] {
+            let ours = Ours {
+                cold: 0,
+                pinned: None,
+                invalid: None,
+                spots: Some(serde_json::json!({"walk": {"failed": 1}})),
+                judged: Some(After { class, depth_limit }),
+                wanted: None,
+                no_other: None,
+            };
+            let t = tick(7, Some(&base), &no_attempt, ours);
+            assert_eq!((t.class, t.depth_limit), (Some(want), depth_limit.map(int)));
+            assert_eq!(
+                t.spot_checks_day,
+                Some(serde_json::json!({"walk": {"failed": 1}}))
+            );
+        }
     }
 }

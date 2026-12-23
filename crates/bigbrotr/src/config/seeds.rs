@@ -74,6 +74,11 @@ impl Seeds {
         self.rate(1)
     }
 
+    /// The 1-based number of the line of each URL, by its canonical form.
+    pub(crate) fn order(self) -> HashMap<String, usize> {
+        self.index
+    }
+
     /// The 1-based number of the line of `url` (canonical form), if it is on the list.
     pub(crate) fn line_of(&self, url: &str) -> Option<usize> {
         self.index.get(url).copied()
