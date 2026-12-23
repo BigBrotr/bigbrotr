@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::PER_PARTITION;
-use super::bulk::Ids;
+use super::bulk::{self, Ids};
 use super::progress::{self, Bar};
 use super::stop::Stop;
 use crate::{Error, Store, ch_error};
@@ -184,8 +184,7 @@ pub fn bar<W: Write>(out: W, total: u64) -> Bar<W> {
 /// The rows a scrub checks: those of `events FINAL` at level `full` or `lean`, or `sample` of them. Read only for the
 /// bar.
 pub async fn total(store: &Store, sample: Option<u64>) -> Result<u64, Error> {
-    let rows = store
-        .clickhouse()
+    let rows = bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT count() FROM events FINAL WHERE {SIGNED} {PER_PARTITION}, {KEYS}"
         ))
@@ -206,8 +205,8 @@ pub async fn check<W: Write>(
     sample: Option<u64>,
     bar: Option<Bar<W>>,
 ) -> Result<ScrubDoc, Error> {
-    let ch = store.clickhouse();
-    check_in(ch, &Ids::of(ch).await?, sample, bar).await
+    let ch = bulk::limited(store.clickhouse());
+    check_in(&ch, &Ids::of(&ch).await?, sample, bar).await
 }
 
 /// `check` on the `events` of the database of `ch`: the record, or the scratch database of `backup verify`. Its reads

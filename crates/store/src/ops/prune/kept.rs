@@ -4,7 +4,7 @@
 
 use super::import::IN_ORDER;
 use super::{Lock, window};
-use crate::ops::sighted;
+use crate::ops::{bulk, sighted};
 use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
 
@@ -23,8 +23,7 @@ pub(in crate::ops) async fn count(store: &Store) -> Result<u64, Error> {
     let mut n = 0;
     for p in partitions(store, at).await? {
         let window = window(p);
-        n += store
-            .clickhouse()
+        n += bulk::limited(store.clickhouse())
             .query(&format!(
                 "SELECT count() FROM prune_kept FINAL WHERE {window} AND (created_at, id) NOT IN ( \
                    SELECT created_at, id FROM sightings WHERE {window} \
@@ -39,8 +38,7 @@ pub(in crate::ops) async fn count(store: &Store) -> Result<u64, Error> {
 
 /// The partitions that hold rows.
 async fn partitions(store: &Store, at: &'static str) -> Result<Vec<u32>, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query("SELECT DISTINCT toUInt32(_partition_id) FROM prune_kept")
         .fetch_all()
         .await
@@ -52,8 +50,7 @@ async fn partitions(store: &Store, at: &'static str) -> Result<Vec<u32>, Error> 
 pub(super) async fn write(store: &Store, lock: &Lock, p: u32, keys: &str) -> Result<(), Error> {
     let window = window(p);
     lock.prove().await?;
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "INSERT INTO prune_kept (ins, created_at, id) SELECT DISTINCT ins, created_at, id FROM events \
              WHERE {window} AND {sighted} AND {unnamed} AND (created_at, id) IN ({keys}) {IN_ORDER}",
@@ -68,7 +65,7 @@ pub(super) async fn write(store: &Store, lock: &Lock, p: u32, keys: &str) -> Res
 /// The end of each form: the rows of `months` whose event is gone go too.
 pub(super) async fn tidy(store: &Store, lock: &Lock, months: &[u32]) -> Result<(), Error> {
     let at = "delete the rows of the events that a prune kept";
-    let ch = store.clickhouse();
+    let ch = bulk::limited(store.clickhouse());
     let held = partitions(store, at).await?;
     for p in held.into_iter().filter(|p| months.contains(p)) {
         let window = window(p);

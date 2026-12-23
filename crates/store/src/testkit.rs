@@ -405,6 +405,23 @@ impl TempDb {
         store.unwrap_or_else(|e| panic!("store of {} as {user}: {e}", self.name))
     }
 
+    /// A store of this pair whose jobs run under `settings` and not under those of `bb_jobs`: the profile
+    /// `<database>_jobs`, for a limit that a test can reach (docs/spec/flow.md#jobs-limits).
+    pub async fn store_limited(&self, settings: &str) -> Store {
+        let profile = format!("{}_jobs", self.name);
+        let sql = format!("CREATE SETTINGS PROFILE {profile} SETTINGS {settings}");
+        self.clickhouse()
+            .query(&sql)
+            .execute()
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let pg = self.postgres_url().parse().expect("a PostgreSQL URL");
+        let url = self.clickhouse_url_as(&self.ch_admin.user);
+        let ch = clickhouse_client(&url).with_setting("profile", profile);
+        let store = Box::pin(Store::unasked(ch, &url, &pg)).await;
+        store.unwrap_or_else(|e| panic!("store of {}: {e}", self.name))
+    }
+
     /// The reader of this test, for `clickhouse_as` and `store_as`: the user `<database>_reader`, made at the first
     /// call. In this database it has what `reader` has: the grants, the profiles and the login with the password of the
     /// engine URL. Its query slots are its own: the engine counts the 16 of `max_concurrent_queries_for_user`
@@ -776,6 +793,8 @@ struct Names {
     postgres: Vec<(String, bool)>,
     /// The ClickHouse users.
     users: Vec<String>,
+    /// The ClickHouse settings profiles.
+    profiles: Vec<String>,
     /// The database of each ClickHouse grant and the user that holds it: a grant outlives its database.
     grants: Vec<(String, String)>,
 }
@@ -808,10 +827,12 @@ impl Names {
     }
 
     async fn of_clickhouse(ch: &clickhouse::Client) -> Result<Names, String> {
-        let (clickhouse, users, grants) = tokio::try_join!(
+        let (clickhouse, users, profiles, grants) = tokio::try_join!(
             ch.query("SELECT name FROM system.databases WHERE startsWith(name, 't_')")
                 .fetch_all(),
             ch.query("SELECT name FROM system.users WHERE startsWith(name, 't_')")
+                .fetch_all(),
+            ch.query("SELECT name FROM system.settings_profiles WHERE startsWith(name, 't_')")
                 .fetch_all(),
             ch.query(
                 "SELECT DISTINCT assumeNotNull(database), assumeNotNull(user_name) FROM system.grants \
@@ -824,11 +845,12 @@ impl Names {
             clickhouse,
             postgres: Vec::new(),
             users,
+            profiles,
             grants,
         })
     }
 
-    /// The databases that `database` takes, with the grants on them, and the users that `user` takes.
+    /// The databases that `database` takes, with the grants on them, and the users and profiles that `user` takes.
     fn of(&self, database: impl Fn(&str) -> bool, user: impl Fn(&str) -> bool) -> Names {
         fn only<T: Clone>(all: &[T], take: impl Fn(&T) -> bool) -> Vec<T> {
             all.iter().filter(|x| take(x)).cloned().collect()
@@ -837,11 +859,12 @@ impl Names {
             clickhouse: only(&self.clickhouse, |d| database(d)),
             postgres: only(&self.postgres, |(d, _)| database(d)),
             users: only(&self.users, |u| user(u)),
+            profiles: only(&self.profiles, |p| user(p)),
             grants: only(&self.grants, |(d, _)| database(d)),
         }
     }
 
-    /// Drops the databases and the users, and revokes the grants of the users that stay. PostgreSQL comes first: the
+    /// Drops the databases, the users and the profiles, and revokes the grants of the users that stay. PostgreSQL comes first: the
     /// database there is what shows that a pair is at work (`leftovers`), so a removal that stops half way is finished
     /// by the next one.
     async fn remove(
@@ -870,6 +893,10 @@ impl Names {
         let mut sqls = Vec::new();
         if !self.users.is_empty() {
             sqls.push(format!("DROP USER IF EXISTS `{}`", self.users.join("`, `")));
+        }
+        if !self.profiles.is_empty() {
+            let profiles = self.profiles.join("`, `");
+            sqls.push(format!("DROP SETTINGS PROFILE IF EXISTS `{profiles}`"));
         }
         for d in &self.clickhouse {
             sqls.push(format!("DROP DATABASE IF EXISTS `{d}`{sync}"));
@@ -922,6 +949,7 @@ async fn leftovers(
         .chain(there.grants.iter().map(|(d, _)| d))
         .filter_map(|d| pair_of_database(d))
         .chain(there.users.iter().filter_map(|u| pair_of_user(u)))
+        .chain(there.profiles.iter().filter_map(|p| pair_of_user(p)))
         .filter(|pair| **pair < *new)
         .collect();
     let at_work = there.postgres.iter().filter(|(_, client)| *client);
@@ -981,9 +1009,10 @@ fn pair_of_database(name: &str) -> Option<&str> {
     pair(name, &["", "_verify", "_piece"])
 }
 
-/// The pair of a user that a pair has for itself.
+/// The pair of a user or of a profile that a pair has for itself.
 fn pair_of_user(name: &str) -> Option<&str> {
-    pair(name, &["_collect", "_census", "_reader", "_reader_public"])
+    let own = ["_collect", "_census", "_reader", "_reader_public", "_jobs"];
+    pair(name, &own)
 }
 
 /// The `t_<unix>_<hex>` in `name`, when `name` as a whole is that with one of `suffixes`: 10 digits, the unix seconds

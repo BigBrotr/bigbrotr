@@ -1,17 +1,15 @@
 //! Rule 7 of docs/spec/code.md#dependency-rules inside this crate: analytics SQL lives in `crates/jobs/sql/`, never
-//! inline in Rust; and the text of the files there that a slice fills. The rules between crates:
-//! `crates/bigbrotr/tests/layers.rs`.
+//! inline in Rust, and no code here has a ClickHouse client of its own; and the text of the files there that a slice
+//! fills. The rules between crates: `crates/bigbrotr/tests/layers.rs`.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Each `GROUP BY` in the code of a `.rs` file under `dir`, as "path: the words before it". Rust has no such words
-/// outside a string literal, so a query built from several literals is found too. A comment line is no code; a line
-/// break, a continuation or an escaped one between the two words is a space.
-fn inline_group_by(dir: &Path) -> Vec<String> {
-    let mut found = Vec::new();
+/// Each `.rs` file under `dir` with its lines, without the comment lines.
+fn code(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
     let mut todo = vec![dir.to_owned()];
     while let Some(d) = todo.pop() {
         for entry in std::fs::read_dir(&d).unwrap() {
@@ -24,26 +22,82 @@ fn inline_group_by(dir: &Path) -> Vec<String> {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            let code: Vec<String> = text
-                .lines()
+            let lines = text.lines();
+            let code: Vec<&str> = lines
                 .filter(|l| !l.trim_start().starts_with("//"))
-                .map(|l| l.replace("\\n", " ").replace("\\t", " ").replace('\\', " "))
                 .collect();
-            let words: Vec<String> = code
-                .iter()
-                .flat_map(|l| l.split_whitespace())
-                .map(str::to_lowercase)
-                .collect();
-            for (i, pair) in words.windows(2).enumerate() {
-                let by = pair[1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
-                if pair[0].ends_with("group") && by == "by" {
-                    let before = words[i.saturating_sub(5)..i].join(" ");
-                    found.push(format!("{}: {before}", path.display()));
-                }
+            files.push((path, code.join("\n")));
+        }
+    }
+    files
+}
+
+/// Each `GROUP BY` in the code of a `.rs` file under `dir`, as "path: the words before it". Rust has no such words
+/// outside a string literal, so a query built from several literals is found too. A line break, a continuation or an
+/// escaped one between the two words is a space.
+fn inline_group_by(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, code) in code(dir) {
+        let code = code.replace("\\n", " ").replace("\\t", " ");
+        let code = code.replace('\\', " ").to_lowercase();
+        let words: Vec<&str> = code.split_whitespace().collect();
+        for (i, pair) in words.windows(2).enumerate() {
+            let by = pair[1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            if pair[0].ends_with("group") && by == "by" {
+                let before = words[i.saturating_sub(5)..i].join(" ");
+                found.push(format!("{}: {before}", path.display()));
             }
         }
     }
     found
+}
+
+/// The `.rs` files under `dir` that reach ClickHouse past the door: the client of a store (`Store::clickhouse`), or the
+/// type `clickhouse::Client` by its path, by a `use` or under another name of the crate.
+fn past_the_door(dir: &Path) -> Vec<PathBuf> {
+    let reaches = |code: &str| {
+        let code: String = code.split_whitespace().collect();
+        let of_crate = code.split("clickhouse::").skip(1).any(|path| {
+            let end = path.find(';').unwrap_or(path.len());
+            path.starts_with("Client") || path.starts_with('{') && path[..end].contains("Client")
+        });
+        of_crate || code.contains(".clickhouse()") || code.contains("useclickhouseas")
+    };
+    let files = code(dir).into_iter();
+    files
+        .filter(|(_, code)| reaches(code))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+// Property: no code of the crate has a ClickHouse client, so each statement goes through `Store::job_query` or
+// `Store::job_insert` and runs under the limits of a job (docs/spec/flow.md#jobs-limits). The scan finds each planted
+// way to a client, and passes a file that names other types of the driver and a client of PostgreSQL. The product code
+// (`src/`) only: a test reads the engine as its own source of truth.
+#[test]
+fn jobs_only_through_the_door() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    assert_eq!(past_the_door(&src), Vec::<PathBuf>::new());
+
+    let root = std::env::temp_dir().join(format!("jobs-door-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("io")).unwrap();
+    let clean = "// clickhouse::Client\nuse clickhouse::{Row, RowRead};\nuse tokio_postgres::{Client, Row as Pg};\n";
+    std::fs::write(root.join("io/clean.rs"), clean).unwrap();
+    let passes = past_the_door(&root).len();
+    let mut finds = Vec::new();
+    for planted in [
+        "async fn f(s: &Store) { s.clickhouse().query(\"SELECT 1\").execute().await; }\n",
+        "async fn f(s: &Store) {\n    s\n        .clickhouse()\n        .query(\"SELECT 1\");\n}\n",
+        "fn f() { clickhouse::Client::default(); }\n",
+        "use clickhouse::{\n    Client,\n    Row,\n};\n",
+        "use clickhouse as ch;\n",
+    ] {
+        std::fs::write(root.join("io/planted.rs"), planted).unwrap();
+        finds.push(past_the_door(&root).len());
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(passes, 0);
+    assert_eq!(finds, [1; 5]);
 }
 
 // Property: no Rust file of the crate groups rows in an SQL string of its own, and the scan finds the planted literal

@@ -588,14 +588,50 @@ fn want(reader: (u64, u64, u64), public: (u64, u64), threads: (u64, u64)) -> Hel
     )
 }
 
+/// The limits of one statement of a job as the engine holds them: the settings of `bb_jobs` and the workload `jobs`.
+async fn held_by_jobs(ch: &clickhouse::Client) -> (Vec<(String, String)>, String) {
+    let profile = ch
+        .query(
+            "SELECT assumeNotNull(setting_name) AS name, assumeNotNull(value) FROM system.settings_profile_elements \
+             WHERE profile_name = 'bb_jobs' ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let workload = ch
+        .query("SELECT create_query FROM system.workloads WHERE name = 'jobs'")
+        .fetch_one()
+        .await
+        .unwrap();
+    (profile, workload)
+}
+
+/// `held_by_jobs` of the memory of one statement and the CPU slots, with the spill at half of that memory.
+fn want_of_jobs(memory: u64, threads: u64) -> (Vec<(String, String)>, String) {
+    let row = |name: &str, value: String| (name.to_owned(), value);
+    let spill = (memory / 2).to_string();
+    (
+        vec![
+            row("max_bytes_before_external_group_by", spill.clone()),
+            row("max_bytes_before_external_sort", spill),
+            row("max_memory_usage", memory.to_string()),
+            row("workload", "jobs".to_owned()),
+        ],
+        format!(
+            "CREATE WORKLOAD jobs IN `all` SETTINGS priority = 2, max_concurrent_threads = {threads}"
+        ),
+    )
+}
+
 // Property: the user step of `migrate` writes the reader limits of the machine at each start, after it made the users
 // again, and a start with other values replaces them: at the ClickHouse shares of `memory = "6GB"` (2,388,560,138 B)
 // and `"24GB"` (13,548,560,138 B), with 4 and 28 cores, `system.settings_profile_elements` holds the memory of one
 // query min(4 GB, share / 4), of all queries share / 2 and the concurrency all / 256 MiB from 4 to 16, each CONST,
 // for the anonymous queries min(1 GB, share / 8) and share / 8, and `system.workloads` the CPU share max(1, cores / 2)
-// and half of it for the anonymous reads; the users then run with them. A start with no share from the binary leaves
+// and half of it for the anonymous reads; the users then run with them. A statement of a job gets share / 3, its spill at
+// half of that, and max(1, cores / 4), which is 1 on one core too. A start with no share from the binary leaves
 // the profiles and the workloads of the schema file. Source of truth: the formulas of
-// docs/spec/flow.md#reader-limits and the shares of docs/spec/config.md#shares, worked by hand, against the system
+// docs/spec/flow.md#reader-limits, docs/spec/flow.md#jobs-limits and the shares of docs/spec/config.md#shares, worked by hand, against the system
 // tables of the engine and the settings of a reader session. A case of `users::earlier_objects_take_the_file`, on its
 // server at `url` with the secret files of `dir`.
 pub(crate) async fn limits_follow_the_machine(url: &str, db: &TempDb, dir: &Path) {
@@ -615,11 +651,39 @@ pub(crate) async fn limits_follow_the_machine(url: &str, db: &TempDb, dir: &Path
     let large_reader = (3_387_140_034, 6_774_280_069, 16);
     let small_public = (298_570_017, 298_570_017);
     let large_public = (1_000_000_000, 1_693_570_017);
-    for (clickhouse_share, cores, values) in [
-        (small, 4, want(small_reader, small_public, (2, 1))),
-        (small, 28, want(small_reader, small_public, (14, 7))),
-        (large, 28, want(large_reader, large_public, (14, 7))),
-        (large, 4, want(large_reader, large_public, (2, 1))),
+    let small_job = 796_186_712;
+    let large_job = 4_516_186_712;
+    for (clickhouse_share, cores, values, jobs) in [
+        (
+            small,
+            1,
+            want(small_reader, small_public, (1, 1)),
+            want_of_jobs(small_job, 1),
+        ),
+        (
+            small,
+            4,
+            want(small_reader, small_public, (2, 1)),
+            want_of_jobs(small_job, 1),
+        ),
+        (
+            small,
+            28,
+            want(small_reader, small_public, (14, 7)),
+            want_of_jobs(small_job, 7),
+        ),
+        (
+            large,
+            28,
+            want(large_reader, large_public, (14, 7)),
+            want_of_jobs(large_job, 7),
+        ),
+        (
+            large,
+            4,
+            want(large_reader, large_public, (2, 1)),
+            want_of_jobs(large_job, 1),
+        ),
     ] {
         start(Some(Machine {
             clickhouse_share,
@@ -629,6 +693,11 @@ pub(crate) async fn limits_follow_the_machine(url: &str, db: &TempDb, dir: &Path
         assert_eq!(
             held(&admin(url)).await,
             values,
+            "share {clickhouse_share}, cores {cores}"
+        );
+        assert_eq!(
+            held_by_jobs(&admin(url)).await,
+            jobs,
             "share {clickhouse_share}, cores {cores}"
         );
     }
@@ -666,4 +735,6 @@ pub(crate) async fn limits_follow_the_machine(url: &str, db: &TempDb, dir: &Path
     );
     profile.retain(|(name, ..)| !name.ends_with("max_memory_usage_for_user"));
     assert_eq!(held(&admin(url)).await, (profile, workload));
+    let jobs = want_of_jobs(5_333_333_333, (file / 2).max(1));
+    assert_eq!(held_by_jobs(&admin(url)).await, jobs);
 }

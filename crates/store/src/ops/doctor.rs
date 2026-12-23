@@ -21,7 +21,7 @@ pub use parts::{Parts, broken_parts};
 use super::progress::{self, Bar};
 use super::prune::{Run, kept};
 use super::stop::Stop;
-use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
+use super::{Facts, PER_PARTITION, bulk, rebuild, reconcile, restore};
 use crate::calendar;
 use crate::migrations::{self, Mode, Step};
 use crate::pg::lock;
@@ -772,7 +772,7 @@ fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {
 }
 
 async fn data(store: &Store) -> Result<Data, Error> {
-    let ch = store.clickhouse();
+    let ch = bulk::limited(store.clickhouse());
     let events: u64 = ch
         .query(&format!("SELECT count() FROM events FINAL {PER_PARTITION}"))
         .fetch_one()
@@ -813,7 +813,7 @@ async fn invariants(
     full: bool,
     memory: u64,
 ) -> Result<(Invariants, Option<Day>, [Vec<Day>; 2], Vec<Cut>), Error> {
-    let ch = store.clickhouse();
+    let ch = &bulk::limited(store.clickhouse());
     let pg = store.postgres();
     let count = |sql: &'static str, at: &'static str| async move {
         ch.query(sql).fetch_one::<u64>().await.map_err(ch_error(at))

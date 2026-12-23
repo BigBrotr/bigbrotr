@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use clickhouse::query::Query;
 
 use crate::calendar;
-use crate::ops::bulk::Ids;
+use crate::ops::bulk::{self, Ids};
 use crate::ops::prune::{Run, kept};
 use crate::ops::sighted;
 use crate::pg::lock::Key;
@@ -346,7 +346,7 @@ pub async fn check_day(
     }
     let memory = memory(Some(share));
     let mut checks = Vec::with_capacity(CHECKS.len());
-    let ch = store.clickhouse();
+    let ch = &bulk::limited(store.clickhouse());
     let ids = Ids::of(ch).await?;
     let read = |sql: &str| ids.tag(ch.query(sql), "check");
     for name in CHECKS {

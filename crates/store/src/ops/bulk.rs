@@ -17,6 +17,21 @@ use clickhouse::query::Query;
 use super::compact;
 use crate::{Engine, Error, Store, ch_error};
 
+/// The settings profile of the statements of a job, which `migrate` writes: the workload `jobs`, a memory limit and the
+/// spill to disk (docs/spec/flow.md#jobs-limits).
+const PROFILE: &str = "bb_jobs";
+
+/// `ch` for the `SELECT`s and the `INSERT … SELECT`s of a job: each one runs under the limits of `PROFILE`, or of the
+/// profile that `ch` names (`TempDb::store_limited`). The settings of a client reach the engine in no order, so a
+/// statement with a memory limit of its own names it in its text, which the engine reads last. A `BACKUP`, a `RESTORE` and an `OPTIMIZE` go on the client of the store: the engine runs
+/// them outside the query, where no setting of it reaches.
+pub(crate) fn limited(ch: &clickhouse::Client) -> clickhouse::Client {
+    match ch.get_setting("profile") {
+        Some(_) => ch.clone(),
+        None => ch.clone().with_setting("profile", PROFILE),
+    }
+}
+
 /// The query ids of the bulk statements of one record database: `bulk:<database>:<kind>.<16 hex digits>`, random per
 /// statement. The engine refuses a query with the id of a running one (code 216), and two runs can send the same kind
 /// at once: a `bigbrotr scrub` beside maintain's sample. A kind holds no `:`, so the ids of a database named
@@ -63,23 +78,23 @@ impl Ids {
 
 impl Store {
     /// The bulk door of `crates/jobs`, its one path to ClickHouse (docs/spec/flow.md#jobs-limits,
-    /// docs/spec/code.md#dependency-rules rule 7): the statement `sql` on the client of this store, with a new bulk id
-    /// of `kind`, `bulk:<database>:<kind>.<16 hex digits>`, so `bulk::cancel` finds it when a `migrate` is announced.
-    /// The caller binds its values and runs it. A `kind` is one or more of `[a-z0-9_.-]`: with a `:` the cancel would
+    /// docs/spec/code.md#dependency-rules rule 7): the statement `sql` under the limits of a job, with a new bulk id of
+    /// `kind`, `bulk:<database>:<kind>.<16 hex digits>`, so `bulk::cancel` finds it when a `migrate` is announced. The
+    /// caller binds its values and runs it. A `kind` is one or more of `[a-z0-9_.-]`: with a `:` the cancel would
     /// not find its ids, and an empty kind says nothing. Any other kind is refused before a statement exists, with an
     /// error that names it. The database is the one of the store's URL: a URL with no database runs in the default
     /// database of its user, whose name the store does not know without a query, so such a store is refused as a
     /// configuration error (exit 2).
     pub fn job_query(&self, sql: &str, kind: &str) -> Result<Query, Error> {
-        Ok(self.job_ids(kind)?.tag(self.clickhouse().query(sql), kind))
+        let ids = self.job_ids(kind)?;
+        Ok(ids.tag(limited(self.clickhouse()).query(sql), kind))
     }
 
     /// The bulk door for the bytes of a file: `sql` is an `INSERT INTO … FORMAT <name>`, and the caller sends the bytes.
-    /// The id, the `kind` and the refusals are those of `job_query`.
+    /// The limits, the id, the `kind` and the refusals are those of `job_query`.
     pub fn job_insert(&self, sql: &str, kind: &str) -> Result<InsertFormatted, Error> {
         let id = self.job_ids(kind)?.next(kind);
-        Ok(self
-            .clickhouse()
+        Ok(limited(self.clickhouse())
             .insert_formatted_with(sql)
             .with_setting("query_id", id))
     }

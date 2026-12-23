@@ -19,7 +19,7 @@ use super::kept;
 use super::keys::{self, PARTITION, Rows};
 use super::{Form, Lock, POINTERS, Plan, Stop, freed, parts, room, window};
 use crate::calendar::{date, day};
-use crate::ops::{OFF_DAYS, rebuild};
+use crate::ops::{OFF_DAYS, bulk, rebuild};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job::{self, State};
 use crate::pg::rows::open_epoch::BodyWriter;
@@ -143,8 +143,7 @@ pub(super) const IN_ORDER: &str = "SETTINGS optimize_aggregation_in_order = 1";
 
 /// The partitions with a sighting of the run `run`.
 async fn sighted(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(
             "SELECT DISTINCT toUInt32(_partition_id) AS p FROM sightings WHERE src = ? ORDER BY p",
         )
@@ -158,8 +157,7 @@ async fn sighted(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
 async fn partitions(store: &Store, undo: Undo) -> Result<Vec<u32>, Error> {
     let mut all = sighted(store, undo.import).await?;
     if let Some(since) = undo.since {
-        let brought: Vec<u32> = store
-            .clickhouse()
+        let brought: Vec<u32> = bulk::limited(store.clickhouse())
             .query(&format!(
                 "SELECT DISTINCT {PARTITION} AS p FROM events WHERE ins >= {since}"
             ))
@@ -223,7 +221,7 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
     let named = named(store, run).await?;
     let undo = Undo::of(store, run).await?;
     let audited = parts(store, &["transitions"]).await?;
-    let ch = store.clickhouse();
+    let ch = bulk::limited(store.clickhouse());
     let (mut events, mut sightings, mut transitions) = (Vec::new(), Vec::new(), Vec::new());
     let at = "count the rows of the import";
     let mut kept = 0;
@@ -311,8 +309,7 @@ pub(super) async fn cut_off(store: &Store, lock: &Lock, run: NonZeroU16) -> Resu
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: Undo) -> Result<(), Error> {
     for p in partitions(store, undo).await? {
         lock.prove().await?;
-        store
-            .clickhouse()
+        bulk::limited(store.clickhouse())
             .query(&format!(
                 "INSERT INTO prune_keys (run, created_at, id) SELECT {id}, created_at, id FROM ({}) {IN_ORDER}",
                 keys_sql(undo, p, false)

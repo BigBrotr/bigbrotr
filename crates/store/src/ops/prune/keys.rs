@@ -11,6 +11,7 @@ use super::{
     Form, Lock, Month, POINTERS, Plan, Run, Stop, delete_marked, freed, npub, room, window,
 };
 use crate::locator::Look;
+use crate::ops::bulk;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats::Table;
 use crate::{Error, Store, ch_error};
@@ -138,7 +139,7 @@ pub(super) fn keys(id: u64, p: u32) -> String {
 /// finds no event while `id_index` is incomplete: it can be stored where the index does not reach it yet
 /// (docs/spec/data.md#locators).
 pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
-    let ch = store.clickhouse();
+    let ch = bulk::limited(store.clickhouse());
     let find = select.find();
     let before = look(store, select).await?;
     let events: Vec<(u32, u64)> = ch
@@ -224,8 +225,7 @@ pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -> Result<(), Stop> {
     lock.prove().await?;
     let before = look(store, select).await?;
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "INSERT INTO prune_keys (run, created_at, id) SELECT DISTINCT {id}, created_at, id FROM events WHERE {}",
             select.find()
@@ -346,8 +346,7 @@ pub(super) async fn next(
     step: u8,
 ) -> Result<Option<(&'static str, u32)>, Error> {
     if step == 0 {
-        let found: Vec<u32> = store
-            .clickhouse()
+        let found: Vec<u32> = bulk::limited(store.clickhouse())
             .query(&format!(
                 "SELECT DISTINCT toUInt32(_partition_id) AS p FROM events WHERE {}",
                 select.find()
@@ -371,8 +370,7 @@ pub(super) async fn next(
 
 /// Whether `table` holds a row that `filter` finds; it stops at the first.
 async fn any(store: &Store, table: &str, filter: &str) -> Result<bool, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT count() > 0 FROM (SELECT 1 FROM {table} WHERE {filter} LIMIT 1)"
         ))
@@ -387,8 +385,7 @@ pub(super) const PARTITION: &str = "toUInt32(multiIf(created_at < 1577836800, 0,
 
 /// The partitions of the keys of the run `id`, for the rebuild jobs of the locators.
 pub(super) async fn months(store: &Store, id: u64) -> Result<Vec<u32>, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT DISTINCT {PARTITION} AS p FROM prune_keys WHERE run = ? ORDER BY p"
         ))

@@ -1,5 +1,5 @@
-//! A slice that does not fit is cut (docs/spec/statistics.md#slice-cut): the jobs run here as a user whose statements may
-//! take little memory, so the real engine refuses a real slice.
+//! A slice that does not fit is cut (docs/spec/statistics.md#slice-cut): the jobs run here with statements that may take
+//! little memory, so the real engine refuses a real slice.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -18,21 +18,11 @@ use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 const LOWEST: [u8; 32] = [0; 32];
 const HIGHEST: [u8; 32] = [0xff; 32];
 
-/// A store of `rig` as a user of this test with every right on its database and `settings`, two threads and an exact
-/// count of the memory: with the threads of the host a statement takes more, and by up to 4 MiB each unseen.
+/// A store of `rig` whose jobs run under `settings`, with two threads and an exact count of the memory: with the threads
+/// of the host a statement takes more, and by up to 4 MiB each unseen.
 pub(crate) async fn limited(rig: &Rig, settings: &str) -> Store {
-    let user = jobs(rig);
-    let db = rig.db.name();
-    let password = rig.db.clickhouse_password();
-    rig.ch(&format!(
-        "CREATE USER {user} IDENTIFIED BY '{password}' \
-         SETTINGS max_threads = 2, max_untracked_memory = 0, {settings}"
-    ))
-    .await;
-    rig.ch(&format!("GRANT ALL ON {db}.* TO {user}")).await;
-    // The tick of the governor reads the disks and the parts of the server.
-    rig.ch(&format!("GRANT SELECT ON system.* TO {user}")).await;
-    rig.db.store_as(&user).await
+    let settings = format!("max_threads = 2, max_untracked_memory = 0, {settings}");
+    rig.db.store_limited(&settings).await
 }
 
 /// The memory of one statement, with the spill at half of it (docs/spec/flow.md#jobs-limits).
@@ -44,6 +34,7 @@ pub(crate) fn memory(bytes: u64) -> String {
     )
 }
 
+/// The profile of `limited`.
 fn jobs(rig: &Rig) -> String {
     format!("{}_jobs", rig.db.name())
 }
@@ -255,9 +246,11 @@ async fn one_event_over_the_limit_fails_the_pass() {
     assert!(error.contains("Code: 241."), "{error}");
     assert_eq!(rig.checkpoints().await, all_at(D - 1));
 
-    let user = jobs(&rig);
-    rig.ch(&format!("ALTER USER {user} SETTINGS max_memory_usage = 0"))
-        .await;
+    rig.ch(&format!(
+        "ALTER SETTINGS PROFILE {} SETTINGS max_memory_usage = 0",
+        jobs(&rig)
+    ))
+    .await;
     let report = day::run(rig.job_on(&store), after(D), ONE).await;
     assert!(report.unwrap().unwrap().failed.is_empty());
     assert_eq!(rig.checkpoints().await, all_at(D));
@@ -387,7 +380,7 @@ async fn failed_slice_leaves_no_row() {
     // The last row takes 286 MB for the whole slice, and half of it for a half. One thread: the row is in the last block.
     let store = limited(&rig, "max_memory_usage = 250000000").await;
     rig.ch(&format!(
-        "ALTER USER {} MODIFY SETTINGS max_threads = 1",
+        "ALTER SETTINGS PROFILE {} MODIFY SETTINGS max_threads = 1",
         jobs(&rig)
     ))
     .await;

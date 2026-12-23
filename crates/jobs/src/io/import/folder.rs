@@ -31,8 +31,6 @@ const MANIFEST_MAX: u64 = 64 << 20;
 const FILE_ROWS_MAX: u64 = 1_000_000;
 /// The longest path of a file in a folder.
 const PATH_MAX: usize = 255;
-/// The memory of the engine for the rows of one file: a file of an export needs a third of it.
-const FILE_MEMORY: &str = "1000000000";
 /// The tables whose rows an import reads.
 const READ: [&str; 4] = ["relays", "checks", "events", "sightings"];
 
@@ -253,7 +251,6 @@ impl Source {
             .with_setting("session_id", &loaded.session)
             .with_setting("async_insert", "0")
             .with_setting("max_insert_threads", "1")
-            .with_setting("max_memory_usage", FILE_MEMORY)
             // With one thread that reads the table, the rows come in the order of the file: `rejects/` numbers them.
             .with_setting("input_format_parquet_preserve_order", "1")
             // A column that is not there is an error, never a default value.
@@ -292,8 +289,7 @@ impl Loaded<'_> {
             .job_query(sql, self.kind)
             .map_err(crate::Error::from)?
             .with_setting("session_id", &self.session)
-            .with_setting("session_timeout", "120")
-            .with_setting("max_memory_usage", FILE_MEMORY))
+            .with_setting("session_timeout", "120"))
     }
 
     /// The rows of the last statement of the session, as they come.
