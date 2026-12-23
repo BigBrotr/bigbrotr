@@ -195,7 +195,8 @@ async fn no_hold_in_time_exits() {
     role.chain.abort();
     let _ = (&mut role.chain).await;
     db.allow_connections(true).await;
-    role.tick(at(10)).await;
+    // Such a tick writes nothing, no relay row either.
+    role.heartbeat(at(10)).await;
     assert!(shared_holders(&db).await.is_empty());
     assert_eq!(last_batch(&db).await, written);
 }

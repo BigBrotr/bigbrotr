@@ -127,6 +127,8 @@ pub(crate) fn rows(g: Governor) -> Rows {
         marked_days: 0,
         postgres_schema: Some(5),
         roles: Vec::new(),
+        sessions: Sessions::new(),
+        open_epoch: None,
         alerts: Vec::new(),
         growth_per_day: None,
         backup: BackupStatus::default(),
@@ -1496,7 +1498,7 @@ fn maintain_down_printed() {
         quiet: true,
         ..PIPE
     };
-    let line = "verdict\tfail\tRoleDown\n";
+    let line = "verdict\tfail\tRoleDown: maintain gives no tick\n";
     let fix = "fix\tdocker compose ps\nfix\tdocker compose logs maintain\n";
     let ok = build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
     assert!(text::status(&ok.doc, &PIPE).starts_with("verdict\tok"));
@@ -1687,6 +1689,108 @@ fn roles_of_the_rows() {
     };
     assert_eq!(closed(NOW), RoleState::Paused);
     assert_eq!(closed(NOW - 30_001), RoleState::Stale);
+}
+
+// status::a_late_role_is_not_down. Property: at a fixed reading time, a collect whose process lives (its session holds
+// the schema lock) and whose last tick is older than 30 s is `late` with the verdict `warn` and the stage that holds
+// it; after 10 min the verdict is `RoleDown` with a restart as its fix, and no line starts a role that runs. One with
+// no session is `stale` and down at 30 s, with its start as the fix. A session that is younger than the last tick is a
+// role that has just started, and it is well. Source of truth: docs/spec/flow.md#late-role; the ages written here, one
+// ms at each side of a bound.
+#[test]
+fn a_late_role_is_not_down() {
+    let of = |age_ms: i64, session_ms: Option<i64>| {
+        let mut rows = rows(governor(NOW, Some(part(NOW - age_ms))));
+        rows.open_epoch = Some(NOW - age_ms);
+        if let Some(age) = session_ms {
+            rows.sessions
+                .insert("collect".to_owned(), Some(at(NOW - age)));
+        }
+        build(&rows, &derived(), NOW).unwrap().doc
+    };
+    let day = Some(86_400_000);
+    for (age_ms, session, state, verdict, reason, value) in [
+        (
+            30_000,
+            day,
+            RoleState::Running,
+            VerdictState::Ok,
+            None,
+            None,
+        ),
+        (
+            30_001,
+            day,
+            RoleState::Late,
+            VerdictState::Warn,
+            Some("RoleLate"),
+            Some("collect late 30 s: chain"),
+        ),
+        (
+            600_000,
+            day,
+            RoleState::Late,
+            VerdictState::Warn,
+            Some("RoleLate"),
+            Some("collect late 10 min: chain"),
+        ),
+        (
+            600_001,
+            day,
+            RoleState::Late,
+            VerdictState::Fail,
+            Some("RoleDown"),
+            Some("collect late 10 min: chain"),
+        ),
+        (
+            30_001,
+            None,
+            RoleState::Stale,
+            VerdictState::Fail,
+            Some("RoleDown"),
+            Some("collect status row 30 s old"),
+        ),
+        (
+            600_001,
+            Some(20_000),
+            RoleState::Running,
+            VerdictState::Ok,
+            None,
+            None,
+        ),
+    ] {
+        let case = format!("{age_ms} ms, session {session:?}");
+        let doc = of(age_ms, session);
+        let v = &doc.verdict;
+        assert_eq!(
+            (v.state, v.reason.as_deref(), v.value.as_deref()),
+            (verdict, reason, value),
+            "{case}"
+        );
+        let collect = doc.roles.collect.as_ref().unwrap();
+        assert_eq!(collect.state, state, "{case}");
+        // The epoch of the row is as old as the tick.
+        let held = age_ms > 30_000;
+        assert_eq!(
+            collect.held_by.as_deref(),
+            held.then_some("chain"),
+            "{case}"
+        );
+        let fix = match (verdict, session) {
+            (VerdictState::Fail, Some(_)) => "docker compose restart collect",
+            (VerdictState::Fail, None) => "docker compose up -d collect",
+            (VerdictState::Warn, _) => "bigbrotr status collect",
+            _ => continue,
+        };
+        assert_eq!(v.fix[0], fix, "{case}");
+        // A role that runs has no line that starts it.
+        let text = text::status(&doc, &PIPE);
+        assert_eq!(
+            text.contains("up -d collect"),
+            session.is_none(),
+            "{case}: {text}"
+        );
+    }
 }
 
 // status::disk_growth. Property: with 8 daily readings that grow by 1.4 GB a day, `status disk` gives that growth, and
