@@ -50,6 +50,9 @@ FROM (SELECT id, kind, max(cause NOT IN ('', 'unexplained')) AS stated, min(audi
 WHERE kind NOT IN (4, 1059, 78, 30078)
 GROUP BY kind ORDER BY kind";
 
+/// The kind of a case, its cell, the relays that gave the event, and what each relay says of it.
+type Case = (u16, &'static str, &'static [u32], Vec<(u32, Says)>);
+
 // Property: each event of the month counts once under its kind, and once more when a holder was never audited after its
 // first sighting there, when a copy of it is gone for a stated cause, or when it is gone from every holder, each one
 // audited, with no cause. A return, or a sighting by another method after the removal, is a copy that is there. The
@@ -64,7 +67,7 @@ async fn no_holder_left_equals_direct() {
     relays(&rig, 20).await;
     let (none_left, not_audited, caused, held) = ("0 0 1", "1 0 0", "0 1 0", "0 0 0");
     // Relays 1 (with 3) and 2 are audited, 10 never, 11 before the first sighting of the events, and 12 with a skipped kind.
-    let cases: [(u16, &str, &[u32], Vec<(u32, Says)>); 13] = [
+    let cases: [Case; 13] = [
         (
             1_001,
             none_left,

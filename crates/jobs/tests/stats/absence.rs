@@ -73,6 +73,10 @@ WHERE o.n >= 3 AND (p.given OR p.declared AND (p.author, p.r) IN (SELECT author,
 /// The relays that hold each event but where a case says otherwise.
 const ALWAYS: [u32; 3] = [21, 22, 23];
 
+/// The kind of a case, the relay R with its cell ("": no row), the list of the author, and the relays that gave the event
+/// live beside `ALWAYS`.
+type Case = (u16, u32, &'static str, Vec<u32>, Vec<u32>);
+
 // Property: an event counts as expected on a relay that its author declares and whose client keeps to the list, or that
 // served it here, when three other relays served it, no cause explains its absence, a session asked for it an hour after
 // it was first seen, and the relay states no smaller size; and then as missing when the relay never gave it, or when an
@@ -89,10 +93,8 @@ async fn selective_absence_equals_direct() {
     let id = |n: u64| hex32(0xe0, n);
     let (missing, there, removed) = ("1 1 0 1", "1 0 0 1", "1 0 1 1");
 
-    // The kind of the case, the relay R with its cell ("": no row), the list of the author, and the relays that gave the
-    // event live beside `ALWAYS`.
     let r_and = |r: u32| -> Vec<u32> { [&[r][..], &ALWAYS[..]].concat() };
-    let cases: Vec<(u16, u32, &str, Vec<u32>, Vec<u32>)> = vec![
+    let cases: Vec<Case> = vec![
         (2_001, 20, missing, r_and(20), vec![]),
         (2_002, 20, there, r_and(20), vec![20]),
         // The client writes to one relay of its list alone: 24, 25 and 26 never got the event.

@@ -67,7 +67,7 @@ async fn runs_after_month_end() {
 #[tokio::test]
 async fn reruns_on_one_percent() {
     let rig = step_rig().await;
-    // The months 2026-06 to 2026-10, with the first second of each.
+    // The months 2026-06 to 2026-10, with the first day of each.
     let months: [(u32, i32); 5] = [
         (202_606, 20_605),
         (202_607, 20_635),
@@ -103,11 +103,10 @@ async fn reruns_on_one_percent() {
         };
         rig.ch(&format!("INSERT INTO {rows}")).await;
     };
-    for i in 0..5 {
+    for (i, (_, from)) in months.iter().enumerate() {
         if i > 0 {
             rig.ch(&format!(
-                "INSERT INTO relay_day VALUES (1, toDate({}), {D}, 1000, 0)",
-                months[i].1
+                "INSERT INTO relay_day VALUES (1, toDate({from}), {D}, 1000, 0)"
             ))
             .await;
         }
