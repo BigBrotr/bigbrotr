@@ -6,7 +6,7 @@ use std::fmt::Write;
 use serde_json::Value;
 
 use super::form::{
-    DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, table, thousands,
+    DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, runway, table, thousands,
 };
 use super::inert::wide;
 use super::plural;
@@ -14,7 +14,7 @@ use super::screen::{WIDTH, words};
 use crate::cli::Style;
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::deploy::{self, FilesPlan};
-use crate::doc::{ConfigCheckDoc, FilterPlan, Threshold};
+use crate::doc::{ConfigCheckDoc, EstimateDoc, FilterPlan, Threshold};
 
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
 const VALUE: usize = 16;
@@ -112,10 +112,14 @@ fn header(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
 
 /// Every value under the table that holds its key.
 fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
-    let relays = doc.collect.as_ref().map_or(0, |c| c.relays);
+    let relays = match (doc.registry_relays, &doc.collect) {
+        (Some(active), _) => format!("{} active relays", thousands(active)),
+        (None, Some(c)) => format!("{} relays (seed list)", thousands(c.relays)),
+        (None, None) => String::new(),
+    };
     let mut table = "";
     for v in &doc.values {
-        let (value, below) = value_text(v, relays, style);
+        let (value, below) = value_text(v, &relays, style);
         if !style.tty {
             let value = std::iter::once(value).chain(below).collect::<Vec<_>>();
             let _ = write!(s, "{}\t{}\t{}", v.key, value.join(" "), v.origin);
@@ -185,11 +189,11 @@ fn end_of(origin: &str, width: usize) -> String {
 
 /// A value in the unit that the file writes for it, and the lines under it; `relays`: the relays that `"discovered"`
 /// gives now. A list is its count and its first three items on a terminal, whole in a pipe.
-fn value_text(v: &Setting, relays: u64, style: &Style) -> (String, Vec<String>) {
+fn value_text(v: &Setting, relays: &str, style: &Style) -> (String, Vec<String>) {
     let n = |k: &str| thousands(v.value.get(k).and_then(Value::as_u64).unwrap_or(0));
     let text = match (v.key.as_str(), &v.value) {
         ("collect.relays", Value::String(d)) => {
-            format!("{d} → {} active relays", thousands(relays))
+            format!("{d} → {relays}")
         }
         ("collect.relays", Value::Array(list)) if style.tty => first_items("relay", &texts(list)),
         ("census.canary", Value::Array(list)) if list.is_empty() => {
@@ -490,6 +494,38 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         traffic.push(format!("{end} (estimate)"));
     }
     summary(s, style, "traffic", &traffic);
+    let free = doc.files.as_ref().and_then(|f| f.free_bytes);
+    summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
+}
+
+/// The bytes of an event, what the record takes on the disk and when history stops, by the header of the seed list;
+/// `free_known`: the free space of the data folder is.
+fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
+    let Some(per_event) = &e.bytes_per_event else {
+        let why = e.bytes_unknown.as_deref().unwrap_or_default();
+        return vec![format!("not read: {why}")];
+    };
+    let word = if e.at_most { "at most" } else { "about" };
+    let mut first = format!("{word} {} B per event", per_event.total);
+    let mut then = Vec::new();
+    match (e.history_bytes, e.month_bytes) {
+        (Some(0), Some(month)) => then.push(format!("{word} {} a month", disk_size(month))),
+        (Some(once), Some(month)) => {
+            let _ = write!(first, "{DOT}history {word} {} once", disk_size(once));
+            then.push(format!("then {word} {} a month", disk_size(month)));
+        }
+        _ => then.push("size unknown until 24 h of collection".to_owned()),
+    }
+    if let Some(months) = e.months_to_history_guard {
+        then.push(format!("history guard {}", runway(months)));
+    } else if free_known && e.history_guard_bytes.is_some() {
+        then.push("less free space than history needs".to_owned());
+    }
+    vec![
+        first,
+        then.join(DOT),
+        format!("(estimate; seeds.txt {})", e.seeds_date),
+    ]
 }
 
 /// The computed numbers of a pipe: whole bytes and sockets, by the names of the document.
@@ -517,20 +553,6 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
     ] {
         let _ = writeln!(s, "{k}\t{v}\tcomputed");
     }
-    let download = doc
-        .estimate
-        .as_ref()
-        .and_then(|e| e.history_download.as_ref());
-    for (k, v) in [
-        ("bytes_low", download.and_then(|d| d.bytes_low)),
-        ("bytes_high", download.and_then(|d| d.bytes_high)),
-        ("days_low", download.map(|d| d.days_low)),
-        ("days_high", download.map(|d| d.days_high)),
-    ] {
-        if let Some(v) = v {
-            let _ = writeln!(s, "estimate.history_download.{k}\t{v}\tcomputed");
-        }
-    }
     for (k, v) in [
         ("disk.refuse", &d.refuse),
         ("disk.collection_stop", &d.collection_stop),
@@ -541,6 +563,38 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
     }
     if let Some(free) = doc.files.as_ref().and_then(|f| f.free_bytes) {
         let _ = writeln!(s, "files.free_bytes\t{free}\tcomputed");
+    }
+    let Some(e) = &doc.estimate else {
+        return;
+    };
+    let download = e.history_download.as_ref();
+    for (k, v) in [
+        (
+            "bytes_per_event.total",
+            e.bytes_per_event.as_ref().map(|b| b.total),
+        ),
+        ("month_bytes", e.month_bytes),
+        ("history_bytes", e.history_bytes),
+        ("disk_free_min_bytes", e.disk_free_min_bytes),
+        ("history_guard_bytes", e.history_guard_bytes),
+        ("months_to_history_guard", e.months_to_history_guard),
+        (
+            "history_download.bytes_low",
+            download.and_then(|d| d.bytes_low),
+        ),
+        (
+            "history_download.bytes_high",
+            download.and_then(|d| d.bytes_high),
+        ),
+        ("history_download.days_low", download.map(|d| d.days_low)),
+        ("history_download.days_high", download.map(|d| d.days_high)),
+    ] {
+        if let Some(v) = v {
+            let _ = writeln!(s, "estimate.{k}\t{v}\tcomputed");
+        }
+    }
+    if let Some(why) = &e.bytes_unknown {
+        let _ = writeln!(s, "estimate\tnot read: {why}\tcomputed");
     }
 }
 

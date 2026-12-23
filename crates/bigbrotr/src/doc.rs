@@ -130,6 +130,9 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) hash: Option<String>,
     /// Empty when the file has an error.
     pub(crate) values: Vec<Setting>,
+    /// The relays that collect reads by the registry now; `null`: it was not read, and the counts are those of the seed
+    /// list.
+    pub(crate) registry_relays: Option<u64>,
     /// `null` when the file has an error.
     pub(crate) memory: Option<MemorySplit>,
     /// `null` when the file has an error.
@@ -288,6 +291,11 @@ pub(crate) struct EstimateDoc {
     pub(crate) memory_need_bytes: u64,
     /// An upper bound for relays that are not on the seed list.
     pub(crate) events_per_day: u64,
+    /// The `# date:` of the seed list.
+    pub(crate) seeds_date: String,
+    /// Why the bytes of an event, of the disk and of the guard are `null`: the line of the header that is missing or
+    /// wrong.
+    pub(crate) bytes_unknown: Option<String>,
     /// The bytes of the stored events; `null` when the header of the seed list does not have them.
     pub(crate) bytes_per_event: Option<Groups>,
     /// The share of each kind group in the events of the network.
@@ -340,6 +348,8 @@ impl EstimateDoc {
             relays: derived.load.relays,
             memory_need_bytes: derived.need,
             events_per_day: derived.load.events_per_day,
+            seeds_date: derived.seeds_date.clone(),
+            bytes_unknown: derived.estimate.as_ref().err().cloned(),
             bytes_per_event: per_event.map(|p| Groups {
                 encrypted: p.groups[0],
                 app: p.groups[1],
@@ -378,10 +388,11 @@ pub(crate) struct TrafficPlan {
 }
 
 impl ConfigCheckDoc {
-    /// `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`); `files`: `deploy::check`.
+    /// `registry_relays`: `around::relays`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`); `files`: `deploy::check`.
     pub(crate) fn new(
         file: String,
         checked: Checked,
+        registry_relays: Option<u64>,
         strict: bool,
         asked: &[u16],
         setup: Vec<String>,
@@ -472,6 +483,7 @@ impl ConfigCheckDoc {
             file,
             hash: checked.hash,
             values: checked.values,
+            registry_relays,
             memory,
             collect,
             disk,

@@ -272,7 +272,7 @@ pub(crate) struct Finding {
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
-    /// `bind-folder`, `generated-files`.
+    /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }

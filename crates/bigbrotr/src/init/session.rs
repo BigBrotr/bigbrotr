@@ -10,7 +10,7 @@ use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::Cause;
 use crate::config::size;
-use crate::render::form::{DASH, DOT, about, about_bytes, disk_size, gb1, thousands};
+use crate::render::form::{DASH, DOT, about, about_bytes, disk_size, gb1, runway, thousands};
 use crate::render::screen::{WIDTH, pad, words};
 
 /// Prints a text; with a prompt also asks, and gives the answer, `None` at the end of the input.
@@ -440,7 +440,7 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
     if let Some(months) = host.disk.as_ref().and_then(|d| disk.months(d.free)) {
         facts.push(format!(
             "this disk reaches the history guard {}",
-            super::text::runway(months)
+            runway(months)
         ));
     }
     facts

@@ -8,7 +8,7 @@ use crate::config::HistoryDownload;
 use crate::config::size;
 use crate::doc::EstimateDoc;
 use crate::machine::Disk;
-use crate::render::form::{DOT, about_bytes, disk_size, gb1, millions, thousands};
+use crate::render::form::{DOT, about_bytes, disk_size, gb1, millions, runway, thousands};
 use crate::render::inert::inert;
 use crate::render::mark::Mark;
 use crate::render::screen::{Screen, WIDTH, width, words};
@@ -91,17 +91,6 @@ pub(super) fn at_most(draft: &Draft, bytes: u64) -> String {
         .is_ok_and(|e| e.per_event.at_most);
     let word = if bound { "at most" } else { "about" };
     format!("{word} {}", disk_size(bytes))
-}
-
-/// `in about 5 years`: whole months below two years, whole years from there on, a century at most.
-pub(super) fn runway(months: u64) -> String {
-    match months {
-        0 => "in less than a month".to_owned(),
-        1 => "in about 1 month".to_owned(),
-        2..24 => format!("in about {months} months"),
-        24..1200 => format!("in about {} years", months / 12),
-        _ => "in more than 100 years".to_owned(),
-    }
 }
 
 /// What `init` did: with `yes` the facts first, as a session has shown them before its questions.

@@ -24,6 +24,8 @@ struct Host<'a> {
     list: Option<&'a Path>,
     rate: u64,
     env: &'a [(&'a str, &'a Path)],
+    /// The machine (`machine`); `None`: one with 1 TB of memory.
+    root: Option<&'a Path>,
 }
 
 /// The seed list fixture at 3.0 M events a day and no setup variable.
@@ -31,6 +33,7 @@ const PLAIN: Host<'static> = Host {
     list: None,
     rate: 3_000_000,
     env: &[],
+    root: None,
 };
 
 /// `bigbrotr config check [--json] PATH EXTRA` as `main` runs it: its exit code and what it prints on stdout. A usage
@@ -62,7 +65,8 @@ fn run(path: &Path, extra: &[&str], json: bool, host: &Host<'_>) -> (u8, String)
         let set = host.env.iter().find(|(key, _)| *key == name);
         set.map(|(_, value)| value.display().to_string())
     };
-    let doc = crate::config_check(&file.unwrap(), seeds, env, strict, &kinds);
+    let root = host.root.map_or_else(large_machine, Path::to_path_buf);
+    let doc = crate::config_check(&file.unwrap(), seeds, env, &root, strict, &kinds);
     let shown = if json {
         serde_json::to_string(&doc).unwrap()
     } else {
@@ -84,7 +88,8 @@ fn text(doc: &ConfigCheckDoc, tty: bool) -> String {
 /// The document and the exit code of `config check PATH` with the kinds `kinds` on the host `PLAIN`, and its text on a
 /// terminal, whose lines have at most the 80 columns of docs/spec/cli.md#first-screen.
 fn on_terminal(path: &Path, kinds: &[u16]) -> (ConfigCheckDoc, String) {
-    let doc = crate::config_check(path, Some(Ok(fixture(3_000_000))), |_| None, false, kinds);
+    let seeds = Some(Ok(fixture(3_000_000)));
+    let doc = crate::config_check(path, seeds, |_| None, &large_machine(), false, kinds);
     let text = text(&doc, true);
     for line in text.lines() {
         assert!(line.chars().count() <= 80, "{path:?}: {line}");
@@ -105,6 +110,32 @@ pub(crate) fn fixture(rate: u64) -> Seeds {
 /// The folder of the files of this test process: `TMPDIR` holds it (no `CARGO_TARGET_TMPDIR` in a unit test).
 fn dir() -> PathBuf {
     std::env::temp_dir().join(format!("bigbrotr-config-{}", std::process::id()))
+}
+
+/// The root folder of a machine with `available` kB of `MemAvailable` and, in the cgroup of the process, `memory.max`.
+fn machine(name: &str, available: u64, limit: Option<&str>) -> PathBuf {
+    let root = dir().join(format!("machine-{name}"));
+    let write = |path: &str, text: String| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let info = format!("MemTotal: 2000000000 kB\nMemAvailable: {available} kB\n");
+    write("proc/meminfo", info);
+    write("proc/self/cgroup", "0::/\n".into());
+    if let Some(limit) = limit {
+        write("sys/fs/cgroup/memory.max", format!("{limit}\n"));
+    }
+    root
+}
+
+fn today() -> crate::date::Date {
+    crate::date::Date::parse_day("2027-05-12").unwrap()
+}
+
+/// A machine that holds every `memory` of these tests.
+pub(crate) fn large_machine() -> PathBuf {
+    machine("large", 1_000_000_000, None)
 }
 
 fn file(name: &str, text: &str) -> PathBuf {
@@ -1358,7 +1389,7 @@ fn example_of_this_build(hash: &str) -> String {
         .take_while(|l| l.starts_with('|'))
         .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .collect();
-    assert!(later.len() >= 7, "{later:?}");
+    assert!(later.len() >= 6, "{later:?}");
     let example = block(&spec, "config-check", "```");
     let mut found = Vec::new();
     let mut kept = Vec::new();
@@ -1413,6 +1444,16 @@ fn default_example() {
     assert_eq!(code, 0, "{doc}");
     assert_eq!(doc["warnings"], serde_json::json!([]));
     let (mut doc, _) = on_terminal(&path, &[]);
+    // As in the installation of the example, whose registry has the relays of the seed list.
+    doc.registry_relays = Some(1812);
+    let (config, derived) = crate::config::check(&path, today(), Some(Ok(fixture(3_000_000))))
+        .valid
+        .unwrap();
+    doc.estimate = Some(crate::doc::EstimateDoc::of(
+        &config,
+        &derived,
+        Some(3_600_000_000_000),
+    ));
     doc.files = Some(crate::deploy::FilesPlan {
         generated_current: true,
         data: "./data".into(),
@@ -1493,7 +1534,7 @@ fn history_download_line() {
         ..PLAIN
     };
     let seeds = Seeds::load_from(Some(list.clone().into()));
-    let doc = crate::config_check(&default, seeds, |_| None, false, &[]);
+    let doc = crate::config_check(&default, seeds, |_| None, &large_machine(), false, &[]);
     let lines = traffic(&self::text(&doc, true));
     let says = "size not known (the seed list has no NIP-77 share), about 20 to 33 days, set by the largest hosts (estimate)";
     assert_eq!(
@@ -1511,6 +1552,272 @@ fn history_download_line() {
         [&download["bytes_low"], &download["bytes_high"]],
         [&Value::Null; 2]
     );
+}
+
+/// A file with the lines `collect` in `[collect]` and room for every relay.
+fn collecting(name: &str, collect: &str) -> PathBuf {
+    file(
+        name,
+        &format!("[collect]\n{collect}\n[resources]\nmemory = \"20GB\"\n"),
+    )
+}
+
+/// Property: the `estimate` line gives the bytes of an event, of history and of a month and the time to the history
+/// guard by the header of the seed list; the data folder counts only where it is known; a header line that does not
+/// parse, a relay that is not on the list and a disk without room each say so. Source of truth: the arithmetic of
+/// docs/spec/config.md#init-files, done here on the numbers of the header.
+#[test]
+fn estimate_line() {
+    let list = seed_list::text(3_000_000);
+    let header = |key: &str| -> u64 {
+        let line = list.lines().find_map(|l| l.strip_prefix(key)).unwrap();
+        line.split_whitespace().last().unwrap().parse().unwrap()
+    };
+    let (rate, total) = (header("# network_rate:"), header("# bytes: total"));
+    let month = rate * 304 / 10 * total;
+    let history = 1_400_000_000 * total;
+    // A month of `events` is 282 B an event; the guard is 5/3 of 1.2 × that month, in whole GB.
+    let guard = (rate * 304 / 10 * 282 * 12 / 10).div_ceil(1_000_000_000) * 1_000_000_000 * 5 / 3;
+    let estimate = |doc: &ConfigCheckDoc| -> String {
+        let text = text(doc, true);
+        assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
+        let lines = text.lines().skip_while(|l| !l.starts_with("estimate"));
+        let own = |l: &&str| l.starts_with("estimate") || l.starts_with(' ');
+        let words = lines.take_while(own).flat_map(str::split_whitespace);
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let default = named("estimate", &default_file());
+    let (mut doc, _) = on_terminal(&default, &[]);
+    let gb = |bytes: u64| (bytes + 500_000_000) / 1_000_000_000;
+    let sizes = format!(
+        "estimate about {total} B per event · history about {} GB once then about {} GB a month",
+        gb(history),
+        gb(month)
+    );
+    let date = "(estimate; seeds.txt 2027-01-20)";
+    assert_eq!(estimate(&doc), format!("{sizes} {date}"));
+
+    let folder = |doc: &mut ConfigCheckDoc, free: u64| {
+        let (config, derived) =
+            crate::config::check(&default, today(), Some(Ok(fixture(3_000_000))))
+                .valid
+                .unwrap();
+        doc.estimate = Some(crate::doc::EstimateDoc::of(&config, &derived, Some(free)));
+        doc.files = Some(crate::deploy::FilesPlan {
+            generated_current: true,
+            data: "./data".into(),
+            uid: 1000,
+            free_bytes: Some(free),
+            not_mounted: Vec::new(),
+        });
+    };
+    let free = 3_600_000_000_000;
+    folder(&mut doc, free);
+    let years = (free - history - guard) / month / 12;
+    assert_eq!(
+        estimate(&doc),
+        format!("{sizes} · history guard in about {years} years {date}")
+    );
+    folder(&mut doc, history);
+    assert_eq!(
+        estimate(&doc),
+        format!("{sizes} · less free space than history needs {date}")
+    );
+
+    let of = |collect: &str| on_terminal(&collecting("estimate-of", collect), &[]).0;
+    let none = estimate(&of("relays = \"discovered\"\nsince = \"none\""));
+    assert_eq!(
+        none,
+        format!(
+            "estimate about {total} B per event about {} GB a month {date}",
+            gb(month)
+        )
+    );
+    let unknown = estimate(&of("relays = [\"wss://relay.example.org\"]"));
+    assert!(
+        unknown.contains(" B per event size unknown until 24 h of collection (estimate"),
+        "{unknown}"
+    );
+
+    let wrong = list.replace("# bytes: social 0.764 245", "# bytes: social much 245");
+    assert_ne!(wrong, list);
+    let line = 1 + wrong.lines().position(|l| l.contains("much")).unwrap();
+    let seeds = crate::config::seeds::parse(&wrong);
+    let doc = crate::config_check(&default, Some(seeds), |_| None, &large_machine(), true, &[]);
+    assert_eq!(doc.exit(), 0);
+    let says = estimate(&doc);
+    assert!(
+        says.starts_with("estimate not read: ") && says.contains(&format!("line {line}")),
+        "{says}"
+    );
+    assert!(text(&doc, false).contains("\nestimate\tnot read: "));
+}
+
+/// Property: with the registry readable the count is that of the active relays in the networks of the file, and a list
+/// warns for its blocked, its dormant and its alias relay, never with a secret path; a listed relay that the registry
+/// does not have is no warning; with PostgreSQL stopped the count is that of the seed list, a note says so and no line
+/// holds the password. Source of truth: the rows that this test writes and docs/spec/config.md#which-relays.
+#[test]
+fn registry_relays() {
+    use bigbrotr_core::url::canonical;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let secret = format!("wss://dormant.example.com/{}", "ab12".repeat(8));
+    let db = runtime.block_on(async {
+        let db = bigbrotr_store::testkit::TempDb::postgres_only().await;
+        for url in [
+            "wss://a.example.com",
+            "wss://b.example.com",
+            "wss://blocked.example.com",
+            "wss://alias.example.com",
+            &secret,
+            "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion",
+        ] {
+            db.store().relay_id(&canonical(url).unwrap(), "operator").await.unwrap();
+        }
+        let pg = db.postgres();
+        for (state, host) in [("blocked", "blocked"), ("dormant", "dormant"), ("alias", "alias")] {
+            let sql = format!(
+                "UPDATE relay SET state = '{state}', \
+                   alias_of = CASE WHEN '{state}' = 'alias' THEN (SELECT id FROM relay WHERE url LIKE 'wss://a.%') END \
+                 WHERE url LIKE 'wss://{host}.%'"
+            );
+            assert_eq!(pg.execute(&sql, &[]).await.unwrap(), 1);
+        }
+        db
+    });
+    let check = |collect: &str, url: &str| {
+        let path = collecting("registry", collect);
+        let env = |name: &str| (name == "BIGBROTR_POSTGRES_URL").then(|| url.to_owned());
+        let doc = crate::config_check(
+            &path,
+            Some(Ok(fixture(3_000_000))),
+            env,
+            &large_machine(),
+            true,
+            &[],
+        );
+        let text = text(&doc, true);
+        (doc, text)
+    };
+    let url = db.postgres_url();
+    let (doc, text) = check("relays = \"discovered\"", &url);
+    assert!(text.contains("discovered → 2 active relays "), "{text}");
+    assert_eq!((doc.registry_relays, doc.exit()), (Some(2), 0));
+    let list = format!(
+        "relays = [\"wss://a.example.com\", \"wss://new.example.com\", \"wss://blocked.example.com\", \
+         \"{secret}\", \"wss://alias.example.com\"]"
+    );
+    let (doc, _) = check(&list, &url);
+    let warnings: Vec<&str> = doc.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(
+        warnings,
+        [
+            "wss://blocked.example.com is blocked in the registry, so collect does not read it",
+            "wss://dormant.example.com/… is dormant in the registry, so collect does not read it",
+            "wss://alias.example.com is an alias of another relay in the registry, so collect does not read it",
+        ]
+    );
+    assert!(
+        doc.warnings
+            .iter()
+            .all(|w| w.key == "collect.relays" && w.line == Some(2))
+    );
+    assert_eq!((doc.registry_relays, doc.exit()), (Some(2), 3));
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let stopped = format!("postgres://reader:hunter2@127.0.0.1:{port}/bigbrotr");
+    let (doc, text) = check("relays = \"discovered\"", &stopped);
+    assert!(
+        text.contains("discovered → 1,812 relays (seed list) "),
+        "{text}"
+    );
+    assert_eq!((doc.registry_relays, doc.exit()), (None, 0));
+    assert!(
+        doc.notes
+            .iter()
+            .any(|n| n.starts_with("the registry is not read: PostgreSQL ")),
+        "{:?}",
+        doc.notes
+    );
+    assert!(!text.contains("hunter2"), "{text}");
+}
+
+/// Property: a `memory` above the memory of the machine is a warning with both values, at it and below it there is
+/// none; the limit of the container counts when it is the smaller, and `max` is no limit; without `/proc/meminfo`
+/// there is a note. Source of truth: docs/spec/config.md#detection; the files of the machine are written by hand.
+#[test]
+fn memory_above_ram() {
+    // 20,000,000,000 B = 19,531,250 kB.
+    let cases = [
+        (
+            "available",
+            machine("available", 19_531_250, None),
+            Some("20.0 GB"),
+        ),
+        (
+            "limit",
+            machine("limit", 58_000_000, Some("20000000000")),
+            Some("20.0 GB"),
+        ),
+        (
+            "no-limit",
+            machine("no-limit", 19_531_250, Some("max")),
+            Some("20.0 GB"),
+        ),
+        ("none", dir().join("machine-none"), None),
+    ];
+    for (name, root, says) in &cases {
+        let of = |memory: &str| {
+            let path = file(
+                &format!("memory-{name}"),
+                &format!(
+                    "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"{memory}\"\n"
+                ),
+            );
+            let (code, json) = run(
+                &path,
+                &["--strict"],
+                true,
+                &Host {
+                    root: Some(root),
+                    ..PLAIN
+                },
+            );
+            (code, serde_json::from_str::<Value>(&json).unwrap())
+        };
+        let (code, doc) = of("20GB");
+        assert_eq!(
+            (code, &doc["warnings"]),
+            (0, &serde_json::json!([])),
+            "{name}"
+        );
+        let (code, doc) = of("21GB");
+        let Some(available) = says else {
+            assert_eq!(code, 0);
+            assert!(
+                doc["notes"]
+                    .to_string()
+                    .contains("/proc/meminfo cannot be read"),
+                "{doc}"
+            );
+            continue;
+        };
+        assert_eq!(code, 3, "{name}: {doc}");
+        let warning = &doc["warnings"][0];
+        assert_eq!(
+            (&warning["rule"], &warning["line"]),
+            (&"available-memory".into(), &4.into())
+        );
+        let message = warning["message"].as_str().unwrap();
+        assert!(
+            message.contains("\"21GB\"") && message.contains(available),
+            "{message}"
+        );
+    }
 }
 
 /// Property: the default file, a file with 200 relays and each example file print at most 80 columns, a list as its

@@ -1,6 +1,7 @@
 //! The `bigbrotr` binary: parse, dispatch, map errors to exit codes (docs/spec/code.md#workspace).
 
 mod alerts;
+mod around;
 mod census;
 mod cli;
 mod collect;
@@ -117,7 +118,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             let path = file.unwrap_or_else(|| global.config.clone());
             let seeds = config::seeds::Seeds::load();
             let env = |name: &str| std::env::var(name).ok();
-            let doc = config_check(&path, seeds, env, strict, &kinds);
+            let root = std::path::Path::new("/");
+            let doc = config_check(&path, seeds, env, root, strict, &kinds);
             match out.document(&doc, |style| render::config_check(&doc, style)) {
                 0 => doc.exit(),
                 failed => failed,
@@ -184,23 +186,26 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
 }
 
 /// The document of `config check` for the file at `path`, with the seed list `seeds` (`Seeds::load`) and the setup
-/// variables that `env` gives; `strict` and `kinds` are its flags. With no file at `path` that is the one error: the
+/// variables that `env` gives; `/proc` and `/sys` of the machine are under `root`; `strict` and `kinds` are its flags. With no file at `path` that is the one error: the
 /// secret files belong to an installation that is not there.
 fn config_check(
     path: &std::path::Path,
     seeds: Option<Result<config::seeds::Seeds, String>>,
     env: impl Fn(&str) -> Option<String>,
+    root: &std::path::Path,
     strict: bool,
     kinds: &[u16],
 ) -> ConfigCheckDoc {
     let mut checked = config::check(path, date::Date::today(), seeds);
+    let relays = env("BIGBROTR_POSTGRES_URL").and_then(|url| around::relays(&mut checked, &url));
+    around::memory(&mut checked, root);
     let (setup, secret_files) = config::setup_gaps(env);
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
     let files = deploy::check(&mut checked);
     let path = path.display().to_string();
-    ConfigCheckDoc::new(path, checked, strict, kinds, setup, files)
+    ConfigCheckDoc::new(path, checked, relays, strict, kinds, setup, files)
 }
 
 fn unbuilt(command: &str) -> Result<u8, Failure> {

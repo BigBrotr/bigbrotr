@@ -367,7 +367,7 @@ impl Draft {
 }
 
 /// A relay URL in a text for people: the path of a secret one is `/…` (docs/spec/data.md, `export --public`).
-pub(super) fn shown(url: &RelayUrl) -> String {
+pub(crate) fn shown(url: &RelayUrl) -> String {
     if !url.secret_path() {
         return url.as_str().to_owned();
     }

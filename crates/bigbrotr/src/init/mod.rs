@@ -1,7 +1,7 @@
 //! `bigbrotr init` (docs/spec/cli.md#init): four questions, an estimate after each answer, then an install folder. The
 //! facts of the machine are only compared with the answers; the answers alone decide the files.
 
-mod answers;
+pub(crate) mod answers;
 mod files;
 mod session;
 #[cfg(test)]

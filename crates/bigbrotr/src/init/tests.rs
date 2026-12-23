@@ -12,7 +12,7 @@ use clap::Parser;
 use super::*;
 use crate::cli::{Cli, Command};
 use crate::config::GB;
-use crate::config::check_tests::{block, fixture, spec};
+use crate::config::check_tests::{block, fixture, large_machine, spec};
 
 /// The bytes of a release `compose.yaml` that is no other file.
 const COMPOSE_YAML: &[u8] = b"# compose.yaml of the release\nservices: {}\n";
@@ -272,8 +272,14 @@ fn golden_files() {
                         }
                         fs::write("bigbrotr.toml", &text).unwrap();
                         let toml = Path::new("bigbrotr.toml");
-                        let check =
-                            crate::config_check(toml, Some(Ok(seeds.clone())), |_| None, true, &[]);
+                        let check = crate::config_check(
+                            toml,
+                            Some(Ok(seeds.clone())),
+                            |_| None,
+                            &large_machine(),
+                            true,
+                            &[],
+                        );
                         assert_eq!(
                             check.exit(),
                             if provenance.is_empty() { 0 } else { 3 },
