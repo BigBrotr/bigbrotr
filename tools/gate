@@ -260,7 +260,7 @@ prune() {
 # WEIGHTS: the test seconds of each unit on a hosted runner (4 cores), every test of the unit summed, under nextest at
 # 8 tests at a time, those of 5 s or more; tools/gate weights prints them from a log (cat the logs of the share jobs
 # into one). A unit not listed weighs 1. A share takes about its weight / 8 seconds, and at least the seconds of its
-# slowest test. Here: the mean of the runs 51280840357, 51278156080 and 51273806494 (2026-12-23). Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
+# slowest test. Here: the run 51390698197 (2026-12-23, 17:10 UTC): the longest share by weight 374 s, 457 s with the weights of that morning. Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
 # hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s, and
 # on 2026-12-23 one of 985 s beside five of 260 to 430 s, which dropped a green PR from the train by its time limit.
 # Not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
@@ -271,81 +271,87 @@ prune() {
 # minutes. The check of a pull request (.github/workflows/pr-tests.yml) cuts by test all the same: it runs only the
 # crates of its diff, which these shares cannot choose, in at most 2 jobs.
 WEIGHTS='
---bin bigbrotr 2352
---test ops 2010
---test stats 1905
---test collect 863
---test io 856
---test deploy 560
---test lookup 463
---test arrival 460
---test life 422
---test schema 409
---test slices 309
---test chain_3 281
---test loadtest 240
---test generate 231
---test chain_1 203
---test chain_2 198
---test chain_4 190
---test rebuild 151
---test read 139
---test census_epoch 128
---test collect_lock 119
---test cycle 106
---test plan 104
---test checks 103
---test migrate 98
---lib 89
---test testkit 87
---test census 87
---test governor 87
---test dedupe_memory 81
---test pg 80
---test cli 73
---test sql 71
---test validate 68
---test catch_all 67
---test dedupe 66
---test registry 62
---test coverage 51
---test live_pause 50
---test walk 49
---test page 45
---test canon 42
---test incomplete 42
---test status 41
---test logs 39
---test query 38
---test recipes 37
---test values 37
---test rank 34
---test bandwidth 33
---test verify 33
---test census_doors 25
---test differential 24
---test replay 21
+--bin bigbrotr 2992
+--test stats 2623
+--test ops 1861
+--test collect 1616
+--test io 1171
+--test schema 611
+--test lookup 520
+--test arrival 464
+--test deploy 358
+--test life 313
+--test presence 258
+--test slices 239
+--test read 222
+--test loadtest 195
+--test author 191
+--test chain_3 175
+--test chain_2 173
+--test census_epoch 172
+--test validate 169
+--test plan 158
+--test generate 154
+--test census 136
+--test chain_1 134
+--test migrate 129
+--test event 121
+--test collect_lock 114
+--test chain_4 108
+--lib 102
+--test dedupe 100
+--test rebuild 89
+--test cli 89
+--test coverage 83
+--test dedupe_memory 77
+--test catch_all 77
+--test pg 75
+--test nip11 72
+--test incomplete 67
+--test testkit 66
+--test registry 65
+--test logs 58
+--test status 57
+--test walk 56
+--test governor 52
+--test alias 52
+--test collection 52
+--test bandwidth 51
+--test sql 49
+--test checks 47
+--test cycle 43
+--test page 42
+--test values 41
+--test query 41
+--test denominator 40
+--test neg 37
+--test maintain 33
+--test disk 32
+--test census_reads 30
+--test canon 29
+--test rank 29
+--test live 27
+--test census_doors 23
+--test recipes 23
 --test config 20
---test store 19
---test neg 19
---test window 18
---test alerts 17
---test http 17
---test live 17
---test coordination 14
---test census_reads 13
---test user_agent 13
---test url 13
---test disk 12
---test limit 10
---test web 10
---test probe 9
---test actor 9
---test metrics 8
---test run 8
---test endpoints 7
---test addr 5
---test retry 5
+--test live_pause 19
+--test alerts 19
+--test differential 17
+--test discover 16
+--test monitor 15
+--test run 14
+--test verify 14
+--test limit 13
+--test store 13
+--test window 13
+--test coordination 13
+--test user_agent 11
+--test url 10
+--test probe 8
+--test http 8
+--test actor 7
+--test endpoints 5
+--test metrics 5
 '
 
 # $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | failed LOG |
