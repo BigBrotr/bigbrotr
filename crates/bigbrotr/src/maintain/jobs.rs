@@ -39,7 +39,7 @@ const CHECKS_FROM_MS: i64 = 15 * MINUTE_MS;
 const CHECKS_EVERY_MS: i64 = 5 * MINUTE_MS;
 /// The wait after a run that failed, or that the disk or the governor cut short (start value).
 const AGAIN_MS: i64 = 60 * MINUTE_MS;
-/// The rows of the daily scrub (start value, docs/spec/code.md#roles).
+/// The rows of the weekly scrub (start value, docs/spec/code.md#roles).
 const SAMPLE: NonZeroU64 = match NonZeroU64::new(100_000) {
     Some(n) => n,
     None => NonZeroU64::MIN,

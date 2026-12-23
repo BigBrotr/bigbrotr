@@ -435,8 +435,8 @@ async fn proofs(
         .collect())
 }
 
-/// The partitions `tables` of a backup in the order in which a run proves them, each queue with the number that it proves at least
-/// (docs/spec/deploy.md#backup-verify, step 2). First those whose last proof failed and that got a new piece since: a
+/// The partitions `tables` of a backup in the order in which a run proves them, each queue with the number that it
+/// proves at least (docs/spec/deploy.md#backup-verify, step 2). First those whose last proof failed and that got a new piece since: a
 /// queue of its own, so a partition that fails each day takes no turn from the others. Then the others, those with no
 /// proof first, the newest piece first, and then the oldest proof. `Scope::All` proves each one.
 fn queues<'a>(

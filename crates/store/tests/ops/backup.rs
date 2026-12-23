@@ -1872,7 +1872,8 @@ async fn hidden_rows_are_counted() {
         .await
         .unwrap();
     assert_eq!(left, 8);
-    run_and_check(8, 2).await;
+    insert_into(&db, &["events"], DEC, 1, 300).await;
+    run_and_check(9, 2).await;
     clean(&target).await;
 }
 

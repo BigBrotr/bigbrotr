@@ -72,8 +72,7 @@ pub struct Checked {
 /// differs from the file collect runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
-    /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
-    /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
+    /// `None`: the app did not read the file, or it did not pass the check. `backup verify` then refuses; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
     /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
     pub file: Option<Box<applied::File>>,

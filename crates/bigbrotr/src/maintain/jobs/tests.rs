@@ -661,23 +661,19 @@ async fn backup_between_months() {
         }
         let mut m = with_table(&db, &s3.facts, table, 1).await;
         let with = Arc::clone(&m.jobs.with);
-        // The first that asks for a turn gets it, so this loop lets the rebuild do one step at a time.
-        let mut turn = with.turns.take().await;
+        let turn = with.turns.take().await;
         with_go_ahead(&db, async {
             m.tick(at(NOW)).await;
             assert_eq!(running(&m), [long]);
-            within("a step of the rebuild", async {
-                while !db
-                    .clickhouse()
-                    .query(filled)
-                    .fetch_one::<bool>()
-                    .await
-                    .unwrap()
-                {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+            // The first that asks for a turn gets it, so this loop lets the rebuild do one step at a time.
+            let turn = within("a fill of the rebuild", async {
+                let mut turn = turn;
+                let ch = db.clickhouse();
+                while !ch.query(filled).fetch_one::<bool>().await.unwrap() {
                     drop(turn);
                     turn = with.turns.take().await;
                 }
+                turn
             })
             .await;
             for tick in 1..3 {
@@ -689,7 +685,7 @@ async fn backup_between_months() {
         })
         .await;
         let heavy = logged(&db, HEAVY).await;
-        let of = |kind: &str| heavy.iter().filter(move |h| h.0 == kind);
+        let of = |kind: &'static str| heavy.iter().filter(move |h| h.0 == kind);
         let first = of("Backup").map(|h| h.1).min().unwrap();
         let last = of("Backup").map(|h| h.2).max().unwrap();
         let fills: Vec<_> = of("Insert").collect();
@@ -710,8 +706,8 @@ async fn backup_between_months() {
             assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["done"]);
             assert_eq!(unfound(&db).await, 0);
         } else {
-            let held = table_rows(&db, "kind_month").await;
-            assert!(!held.is_empty());
+            let tables = ["relay_day", "kind_day", "current"];
+            assert_eq!(done(&db, &tables).await, [TODAY - 1; 3]);
         }
         let ids = s3.target.children("backups").await.unwrap();
         assert_eq!(ids.len(), 1, "{ids:?}");
@@ -1154,7 +1150,7 @@ async fn a_failing_locator_stops_no_other() {
 
 // maintain::marked_days_close. Property: the mark of an insert day stays while bulk work has no go-ahead; then one run
 // gives the locator the rows of the day and removes the mark, before the whole rebuild of another locator starts. When
-// the chain marks the day again and again, the compaction and the scrub of the day still run. Source of truth:
+// the chain marks the day again and again, the compaction and the scrub of a week later still run. Source of truth:
 // docs/spec/code.md#maintain-jobs, docs/spec/data.md#locators, the rows of `marked_day`, and a count of `events` against
 // `id_index`.
 #[tokio::test]
@@ -1181,7 +1177,7 @@ async fn marked_days_close() {
     assert_eq!(marked(&db).await, []);
     assert_eq!(unfound(&db).await, 0);
 
-    let mut now = (TODAY + 1) * DAY_MS + QUIET_MS;
+    let mut now = (TODAY + 7) * DAY_MS + QUIET_MS;
     let started = with_go_ahead(&db, async {
         let mut names = Vec::new();
         while names.last() != Some(&"scrub") {
@@ -1205,13 +1201,13 @@ async fn marked_days_close() {
     );
 }
 
-// maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job at once: the relay map with
-// one alias is loaded and the part snapshot written. Over the 24 h after it, each daily job runs once, at 03:00 UTC:
-// the part snapshot is replaced in one transaction, and the relay map, which has no change, is not loaded again. The
-// checks of the insert day that ended run first at 00:15 UTC, once, and so do the rebuilds of the statistics tables,
-// which have no row yet. Source of truth: docs/spec/code.md#maintain-jobs
-// and docs/spec/statistics.md#day-job (the times), the `xmin` of the rows of `part_snapshot`, `invariant_day`, the
-// `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
+// maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job and the weekly scrub at once:
+// the relay map with one alias is loaded and the part snapshot written. Over the 24 h after it, each daily job runs
+// once, at 03:00 UTC, and the scrub not: the part snapshot is replaced in one transaction, and the relay map, which has
+// no change, is not loaded again. The checks of the insert day that ended run first at 00:15 UTC, once, and so do the
+// rebuilds of the statistics tables, which have no row yet. Source of truth: docs/spec/code.md#maintain-jobs and
+// docs/spec/statistics.md#day-job (the times), the `xmin` of the rows of `part_snapshot`, `invariant_day`, the `SYSTEM
+// RELOAD DICTIONARY` statements of `system.query_log`.
 #[tokio::test]
 async fn daily_jobs() {
     let db = TempDb::new().await;
@@ -1288,8 +1284,7 @@ async fn daily_jobs() {
             (180, "relay_map"),
             (180, "keep"),
             (180, "monthly"),
-            (180, "compaction"),
-            (180, "scrub")
+            (180, "compaction")
         ]
     );
     assert_eq!(
@@ -1374,7 +1369,7 @@ async fn a_failing_job_stops_no_other() {
     assert_eq!(step(&mut m, again).await, Some("backup"));
 }
 
-// Property: a wrong row in the daily scrub raises `ScrubFailed` at the tick after it, and a maintain that starts again
+// Property: a wrong row in the weekly scrub raises `ScrubFailed` at the tick after it, and a maintain that starts again
 // on that day repeats no daily job and keeps the alert. Source of truth: docs/spec/flow.md#alerts (`ScrubFailed`),
 // docs/spec/code.md#maintain-jobs, the three rows with no signature written here.
 #[tokio::test]

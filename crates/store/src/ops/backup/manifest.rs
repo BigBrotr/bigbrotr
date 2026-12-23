@@ -140,8 +140,7 @@ pub struct TableEntry {
     pub table: String,
     /// The `partition_id` of `system.parts`; `all` for a table with no `PARTITION BY`.
     pub partition: String,
-    /// `count()` of the piece, read from the piece after its `BACKUP`: the rows that a restore of the piece with its
-    /// chain gives, without the rows that a lightweight `DELETE` hid.
+    /// The rows that a restore of the piece with its chain gives, without those that a lightweight `DELETE` hid.
     pub rows: u64,
     /// The bytes of the partition that a restore of the piece with its chain writes (`system.backups.total_size` of
     /// its `BACKUP`, base files included): the room that `backup verify` needs for it.

@@ -209,7 +209,7 @@ async fn left_pairs_go() {
         .unwrap();
     let connection = tokio::spawn(connection);
     let (whole, whole_new) = (a.holds(&at_work).await, a.holds(&new).await);
-    assert_eq!((whole.len(), whole_new.len()), (15, 15), "{whole:?}");
+    assert_eq!((whole.len(), whole_new.len()), (13, 13), "{whole:?}");
 
     let all = [&*left, &gone, &at_work, &new];
     let before = b.read(&[&left, &gone]).await;

@@ -224,7 +224,7 @@ impl Release {
     }
 
     /// A command in the install folder, as a shell of the operator runs it.
-    fn command(&self, program: &str, args: &[&str]) -> Command {
+    pub(super) fn command(&self, program: &str, args: &[&str]) -> Command {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .current_dir(&self.dir)

@@ -208,7 +208,7 @@ pub(crate) struct Inputs {
     pub(crate) map_broken: Vec<u32>,
     /// The broken or unexpected parts of record tables in `system.detached_parts`; `None` while not read.
     pub(crate) record_parts_broken: Option<u64>,
-    /// The events of maintain's last daily scrub sample whose id or signature does not verify; `None` before one.
+    /// The events of maintain's last weekly scrub sample whose id or signature does not verify; `None` before one.
     pub(crate) scrub_failed: Option<u64>,
 }
 
@@ -533,7 +533,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ScrubFailed",
         severity: Severity::Critical,
-        when: "the daily scrub sample of maintain found a stored event whose id or signature does not verify",
+        when: "the weekly scrub sample of maintain found a stored event whose id or signature does not verify",
         condition: |i| {
             let n = i.scrub_failed.filter(|n| *n > 0)?;
             Some(format!("{n} events of the scrub sample do not verify"))

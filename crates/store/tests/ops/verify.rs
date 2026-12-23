@@ -15,11 +15,11 @@ use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::ops::backup::Report;
 use bigbrotr_store::ops::backup::list;
 use bigbrotr_store::ops::backup::manifest::Manifest;
+use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{
     self, Ended, Point, SAMPLE, Scope, Verify, VerifyDoc, Wait,
 };
-use bigbrotr_store::ops::backup::{RunDoc, run};
 use bigbrotr_store::ops::{Hooks, Marks, OpsReport};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
@@ -212,16 +212,18 @@ async fn verify_order() {
     let doc = done_with(&db, &collect, &target, &with_time).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(proven(&doc), [&oldest[2..], &steps[..]].concat());
-    assert_eq!((doc.cycle_done, doc.cycle_total), (n + 2, n + 2));
+    // The two new ones ended the cycle 1. The two after them began the cycle 2, which ended before those two came again.
+    let cycle = (doc.cycle, doc.cycle_done, doc.cycle_total);
+    assert_eq!(cycle, (3, 2, n + 2));
     clean(&target).await;
 }
 
 // verify::every_partition_gets_a_turn (the bound at 200 partitions: the unit test `a_turn_within_the_cycle`). Property
-// (hostile): with a month that changes each day and one proof a day, each partition has its turn once in as many days
-// as there are partitions. A data file that is damaged at the target in the base under the increments of that month is
-// found in its turn, with the step that fails; the backups until then chain on it and pass. The next backup copies the
-// month as a new base, and the next step proves that one first, beside the partition whose turn it is. Source of truth:
-// the byte flipped here at the target, the manifests, and the days counted here.
+// (hostile): with a month that changes each day and one proof a day, the partition whose proof is older goes before that
+// month. A data file that is damaged at the target in the base under the increments of the month is found in its turn,
+// with the step that fails; the backups until then chain on it and pass. The next backup copies the month as a new base,
+// and the next step proves that one first, beside the partition whose turn it is. Source of truth: the byte flipped here
+// at the target, the manifests, and the order of the first pass.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_partition_gets_a_turn() {
     let db = TempDb::new().await;
@@ -232,7 +234,13 @@ async fn every_partition_gets_a_turn() {
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
     let all = done(&db, &collect, &target, None, Scope::All).await;
     assert!(all.ok, "{all:?}");
-    let base = entry(&manifest(&target, &first.id).await, "events", "202412")
+    let order = proven(&all);
+    let month = ("sightings".to_owned(), "202411".to_owned());
+    assert_eq!(order[1], month, "{order:?}");
+    // A merge would take the damaged part out of the backups of the next days.
+    let stop = format!("SYSTEM STOP MERGES {}.{}", db.name(), month.0);
+    db.clickhouse().query(&stop).execute().await.unwrap();
+    let base = entry(&manifest(&target, &first.id).await, &month.0, &month.1)
         .piece
         .clone();
     damage(&target, &data_file(&target, &base).await, |b| {
@@ -241,50 +249,32 @@ async fn every_partition_gets_a_turn() {
     })
     .await;
 
-    let month = ("events".to_owned(), "202412".to_owned());
     let mut day = 0;
-    let mut backup = async || {
+    let mut step = async || {
         day += 1;
-        insert(&db, DEC, 1, 10_000 + 10 * day).await;
+        insert(&db, NOV, 1, 10_000 + 10 * day).await;
         let at = t0 + 60 * i64::try_from(day).unwrap();
-        run(db.store(), &target, plan(at)).await.unwrap()
-    };
-    let of_events = |doc: &RunDoc| {
-        let done = doc.tables.iter().find(|t| t.table == "events").unwrap();
-        (done.bases.clone(), done.increments.clone())
-    };
-    let mut turns = Vec::new();
-    let found = loop {
-        let doc = backup().await;
-        assert_eq!(of_events(&doc), (Vec::new(), vec!["202412".to_owned()]));
+        let backup = run(db.store(), &target, plan(at)).await.unwrap();
+        let of = backup.tables.into_iter().find(|t| t.table == month.0);
+        let of = of.unwrap();
         let step = done(&db, &collect, &target, None, Scope::Next).await;
-        assert_eq!(step.partitions.len(), 1, "{step:?}");
-        turns.extend(proven(&step));
-        if !step.ok {
-            break step;
-        }
-        assert!(turns.len() < all.partitions.len(), "{turns:?}");
+        ((of.bases, of.increments), step)
     };
-    // The order of the first pass is the order of the turns.
-    assert_eq!(turns, proven(&all)[..turns.len()]);
-    assert_eq!(turns.last(), Some(&month));
-    let bad = &found.partitions[0];
-    assert_eq!(bad.chain, u64::try_from(turns.len()).unwrap());
-    assert!(
-        bad.detail.as_deref().unwrap().starts_with("checksum: "),
-        "{bad:?}"
-    );
-    assert!(
-        proof(&db, "events", "202412").await.unwrap().2,
-        "the chain is marked"
-    );
+    let changed = || vec![month.1.clone()];
+    let (copied, doc) = step().await;
+    assert_eq!(copied, (Vec::new(), changed()));
+    assert_eq!((proven(&doc), doc.ok), (order[..1].to_vec(), true));
+    let (copied, doc) = step().await;
+    assert_eq!(copied, (Vec::new(), changed()));
+    assert_eq!((proven(&doc), doc.ok), (order[1..2].to_vec(), false));
+    let bad = &doc.partitions[0];
+    assert_eq!(bad.chain, 2);
+    let detail = bad.detail.as_deref().unwrap();
+    assert!(detail.starts_with("checksum: "), "{bad:?}");
 
-    let doc = backup().await;
-    assert_eq!(of_events(&doc), (vec!["202412".to_owned()], Vec::new()));
-    let step = done(&db, &collect, &target, None, Scope::Next).await;
-    assert!(step.ok, "{step:?}");
-    let next = proven(&all)[turns.len()].clone();
-    assert_eq!(proven(&step), [month, next]);
+    let (copied, doc) = step().await;
+    assert_eq!(copied, (changed(), Vec::new()));
+    assert_eq!((proven(&doc), doc.ok), (order[1..3].to_vec(), true));
     clean(&target).await;
 }
 
@@ -325,7 +315,7 @@ async fn a_partition_with_no_room_holds_back_no_other() {
         error: "error:",
     };
     let line = format!(
-        "no room      {} {} needs 100000000.0 GB above the history guard\n",
+        "no room      {} {} needs 100,000,000.0 GB above the history guard\n",
         name.0, name.1
     );
     assert!(step.render(marks).contains(&line), "{}", step.render(marks));
