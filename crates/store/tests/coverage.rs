@@ -5,10 +5,11 @@
 //! that the test inserts with SQL.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, UNIX_EPOCH};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::session::Status;
+use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Method, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::coverage::{HistorySum, Refused};
@@ -1412,4 +1413,638 @@ async fn history_sums_while_sessions_close() {
     };
     let ((), seen) = tokio::join!(write, read);
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+}
+
+/// The authors of the deletion tests: each its pubkey, one byte 32 times.
+const ANN: [u8; 32] = [0xa1; 32];
+const BOB: [u8; 32] = [0xb2; 32];
+const CAT: [u8; 32] = [0xc3; 32];
+const DAN: [u8; 32] = [0xd4; 32];
+const EVE: [u8; 32] = [0xe5; 32];
+const FAY: [u8; 32] = [0xf6; 32];
+const GUS: [u8; 32] = [0x17; 32];
+const HAL: [u8; 32] = [0x28; 32];
+/// The first 4 bytes of `ANN`, which her locator rows hold, and another key.
+const ANNA: [u8; 32] = {
+    let mut key = [0xa1; 32];
+    key[31] = 0;
+    key
+};
+
+/// An address that the relay map counts as `ASKED`.
+const ALIAS: u32 = 17;
+/// The span of the deletion tests, in ms: `(FROM, TO]`. The requests are written about a day before it.
+const FROM: i64 = AT - 2 * H;
+const TO: i64 = AT - H;
+/// `created_at` of most targets of the deletion tests, and of their requests.
+const WROTE: u64 = 1_796_600_000;
+const ASKS: u64 = 1_796_680_000;
+
+/// A stored event of the deletion tests.
+#[derive(Clone, Debug)]
+struct Event {
+    id: [u8; 32],
+    author: [u8; 32],
+    kind: u16,
+    created_at: u64,
+    tags: Vec<Vec<String>>,
+}
+
+/// What the record says of one event on one relay, or of one relay, at a time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fact {
+    /// A sighting by this method, from this source.
+    Seen(&'static str, u16),
+    Gone,
+    Back,
+    /// The relay holds nothing with a `created_at` from the first to the second, the second not in.
+    Horizon(u64, u64),
+}
+
+/// The record of a deletion test: its events, and its facts by event (none for a horizon), relay and time in ms.
+#[derive(Default)]
+struct Record {
+    events: Vec<Event>,
+    facts: Vec<([u8; 32], u32, i64, Fact)>,
+}
+
+/// The id of event number `n`. Two numbers that differ by a multiple of 1,000,000 give ids with the same first 8 bytes.
+fn event_id(n: u32) -> [u8; 32] {
+    let mut id = [0x5a; 32];
+    id[..4].copy_from_slice(&(n % 1_000_000).wrapping_mul(0x9e37_79b1).to_be_bytes());
+    id[28..].copy_from_slice(&n.to_be_bytes());
+    id
+}
+
+fn tag(name: &str, value: &str) -> Vec<String> {
+    vec![name.to_owned(), value.to_owned()]
+}
+
+/// The `e` tag of event number `n`.
+fn e(n: u32) -> Vec<String> {
+    tag("e", &hex::encode(event_id(n)))
+}
+
+/// The `a` tag of a coordinate.
+fn a(kind: u16, author: [u8; 32], d: &str) -> Vec<String> {
+    tag("a", &format!("{kind}:{}:{d}", hex::encode(author)))
+}
+
+impl Record {
+    fn event(
+        &mut self,
+        n: u32,
+        author: [u8; 32],
+        kind: u16,
+        created_at: u64,
+        tags: Vec<Vec<String>>,
+    ) {
+        self.events.push(Event {
+            id: event_id(n),
+            author,
+            kind,
+            created_at,
+            tags,
+        });
+    }
+
+    fn fact(&mut self, n: u32, relay: u32, at: i64, fact: Fact) {
+        self.facts.push((event_id(n), relay, at, fact));
+    }
+
+    /// An event that `ASKED` gave this installation a day before the span.
+    fn held(
+        &mut self,
+        n: u32,
+        author: [u8; 32],
+        kind: u16,
+        created_at: u64,
+        tags: Vec<Vec<String>>,
+    ) {
+        self.event(n, author, kind, created_at, tags);
+        self.fact(n, ASKED, FROM - DAY, Fact::Seen("req", 0));
+    }
+
+    /// A request that `ASKED` first gave at `at`.
+    fn request(&mut self, n: u32, author: [u8; 32], kind: u16, at: i64, tags: Vec<Vec<String>>) {
+        self.event(n, author, kind, ASKS, tags);
+        self.fact(n, ASKED, at, Fact::Seen("live", 0));
+    }
+
+    /// Writes the record with SQL, each fact a row of its own, and the locator rows of the events.
+    async fn write(&self, db: &TempDb) {
+        let ch = db.clickhouse();
+        let send = async |sql: String| ch.query_raw(&sql).execute().await.unwrap();
+        for some in self.events.chunks(500) {
+            let mut sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT kind, unhex(pubkey), created_at, unhex(id), repeat('\\0', 64), tags, '', 0, 'lean', 20700 \
+                 FROM input('kind UInt16, pubkey String, created_at UInt64, id String, tags Array(Array(String))') \
+                 FORMAT JSONEachRow\n"
+                .to_owned();
+            for e in some {
+                sql += &serde_json::json!({
+                    "kind": e.kind, "pubkey": hex::encode(e.author), "created_at": e.created_at,
+                    "id": hex::encode(e.id), "tags": e.tags,
+                })
+                .to_string();
+                sql.push('\n');
+            }
+            send(sql).await;
+        }
+        for sql in [
+            "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
+            "INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events",
+        ] {
+            send(sql.to_owned()).await;
+        }
+        let of: HashMap<[u8; 32], (u64, u16)> = self
+            .events
+            .iter()
+            .map(|e| (e.id, (e.created_at, e.kind)))
+            .collect();
+        let (mut seen, mut moved) = (String::new(), String::new());
+        for (id, relay, at, fact) in &self.facts {
+            let (created_at, kind) = of.get(id).copied().unwrap_or_default();
+            let id = hex::encode(id);
+            let day = at.div_euclid(DAY);
+            match fact {
+                Fact::Seen(method, src) => {
+                    seen += &format!(
+                        "({created_at}, unhex('{id}'), {relay}, '{method}', {src}, fromUnixTimestamp64Milli({at}), {day}, {kind}),"
+                    );
+                }
+                Fact::Gone | Fact::Back => {
+                    let state = if *fact == Fact::Gone { "gone" } else { "back" };
+                    moved += &format!(
+                        "({created_at}, unhex('{id}'), {relay}, fromUnixTimestamp64Milli({at}), '{state}', 1),"
+                    );
+                }
+                Fact::Horizon(t_from, t_min) => {
+                    send(format!(
+                        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
+                         VALUES ({relay}, fromUnixTimestamp64Milli({at}), 1, 'anon', {t_from}, {t_min}, 1)"
+                    ))
+                    .await;
+                }
+            }
+        }
+        if !seen.is_empty() {
+            send(format!("INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {seen}")).await;
+        }
+        if !moved.is_empty() {
+            send(format!(
+                "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES {moved}"
+            ))
+            .await;
+        }
+    }
+
+    /// The first time of event `id` on the relay whose addresses are `of`, by any method.
+    fn first(&self, id: [u8; 32], of: &[u32]) -> Option<i64> {
+        self.seen(id, of).min()
+    }
+
+    fn seen(&self, id: [u8; 32], of: &[u32]) -> impl Iterator<Item = i64> {
+        self.facts.iter().filter_map(move |(i, relay, at, fact)| {
+            (*i == id && of.contains(relay) && matches!(fact, Fact::Seen(_, 0))).then_some(*at)
+        })
+    }
+
+    /// Whether the relay lost `event` at or before `t` and did not give it again up to then.
+    fn lost(&self, event: &Event, of: &[u32], t: i64) -> bool {
+        let facts = |is: &dyn Fn(&Fact, bool) -> bool| {
+            let times = self.facts.iter().filter(|(i, relay, at, fact)| {
+                of.contains(relay) && *at <= t && is(fact, *i == event.id)
+            });
+            times.map(|(_, _, at, _)| *at).max()
+        };
+        let removal = facts(&|fact, same| match fact {
+            Fact::Gone => same,
+            Fact::Horizon(lo, hi) => (*lo..*hi).contains(&event.created_at),
+            _ => false,
+        });
+        let back = facts(&|fact, same| same && *fact == Fact::Back);
+        removal.is_some_and(|gone| {
+            back.is_none_or(|back| back <= gone)
+                && !self.seen(event.id, of).any(|at| gone <= at && at <= t)
+        })
+    }
+
+    /// Whether `request` names `event`, on the relay whose URLs are `urls`: docs/spec/data.md#current-state.
+    fn names(request: &Event, event: &Event, urls: &[&str]) -> bool {
+        if request.author != event.author {
+            return false;
+        }
+        let values = |name: &'static str| {
+            let of = request
+                .tags
+                .iter()
+                .filter(move |t| t.first().is_some_and(|n| n == name));
+            of.filter_map(|t| t.get(1).map(String::as_str))
+        };
+        if request.kind == 62 {
+            let here = values("relay").any(|url| {
+                url == "ALL_RELAYS" || canonical(url).is_ok_and(|url| urls.contains(&url.as_str()))
+            });
+            return here && event.created_at <= request.created_at;
+        }
+        let d = match event.kind {
+            0 | 3 | 10_000..=19_999 => Some(""),
+            30_000..=39_999 => Some(
+                event
+                    .tags
+                    .iter()
+                    .find(|t| t[0] == "d")
+                    .map_or("", |t| t[1].as_str()),
+            ),
+            _ => None,
+        };
+        let coordinate = d.map(|d| format!("{}:{}:{d}", event.kind, hex::encode(event.author)));
+        (event.kind != 5 && values("e").any(|id| id == hex::encode(event.id)))
+            || (event.created_at <= request.created_at
+                && values("a").any(|text| coordinate.as_deref() == Some(text)))
+    }
+
+    /// The targets of the requests first seen in `(from, to]` on the relay whose addresses are `of`, by event.
+    fn targets(&self, of: &[u32], urls: &[&str], from: i64, to: i64) -> BTreeSet<Target> {
+        let mut out = BTreeSet::new();
+        for request in self.events.iter().filter(|e| matches!(e.kind, 5 | 62)) {
+            let Some(t) = self.first(request.id, of).filter(|t| from < *t && *t <= to) else {
+                continue;
+            };
+            for event in &self.events {
+                if Self::names(request, event, urls)
+                    && ![4, 1059, 78, 30_078].contains(&event.kind)
+                    && self.first(event.id, of).is_some_and(|first| first < t)
+                    && !self.lost(event, of, t)
+                {
+                    out.insert((event.id, event.kind, event.created_at));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A target as the tests compare it: id, kind and `created_at`.
+type Target = ([u8; 32], u16, u64);
+
+fn time(ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
+}
+
+/// The targets that the read gives for `relay` and `(from, to]`, in its order, each once.
+async fn read_targets(
+    store: &Store,
+    relay: u32,
+    (from, to): (i64, i64),
+    limit: u32,
+    seed: u64,
+) -> Vec<Target> {
+    let got = store
+        .deletion_targets(RelayId(relay), time(from), time(to), limit, seed)
+        .await
+        .unwrap();
+    let rows: Vec<Target> = got
+        .iter()
+        .map(|t| (t.id.0, t.kind.0, t.created_at))
+        .collect();
+    assert_eq!(rows.iter().collect::<BTreeSet<_>>().len(), rows.len());
+    rows
+}
+
+/// The relays of the deletion tests in `relays`, and the relay map with `ALIAS` as an address of `ASKED`. The dictionary
+/// of the map loads as the user `canon_loader`, which an installation has from `deploy/clickhouse/users.d` and the shared
+/// test engine by SQL.
+async fn write_relays(db: &TempDb) {
+    let relays: Vec<String> = [
+        (ASKED, "wss://asked.example"),
+        (ALIAS, "wss://alias.example/path"),
+        (OTHER_B, "wss://other.example"),
+    ]
+    .map(|(id, url)| format!("({id}, '{url}', 'clearnet', 1, 1, 0, 0, 'operator')"))
+    .into();
+    for sql in [
+        format!("INSERT INTO relays VALUES {}", relays.join(", ")),
+        format!("INSERT INTO relay_canon VALUES ({ALIAS}, {ASKED}, 1, 0, 'operator')"),
+        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+}
+
+// Property: the targets of the deletion requests that a relay first gave in a span are the events of the author of the
+// request that it names and that the relay held then: the `e` targets, the versions of an `a` coordinate at or before
+// the request, and the events of the author of a kind 62 that names the relay, an alias address of it or `ALL_RELAYS`.
+// Not an event of another author, one that the relay first gave with or after the request, one that it had lost before
+// it, one of a restricted kind, nor a kind 5 by an `e` tag. Read as the SQL user `collect`, with its real grants. Source
+// of truth: `Record::targets`, a second computation over the same events from docs/spec/data.md#current-state and
+// #presence, and the list by hand.
+#[tokio::test]
+async fn deletion_targets_due() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    let q = FROM + H / 2;
+    let bad = hex::encode(event_id(1)).to_uppercase();
+
+    // Ann's kind 5 names 1 to 13 and the event 20 of Bob, and tags that are no id.
+    let mut names: Vec<Vec<String>> = (1..=13).chain([20, 21, 1_000_014]).map(e).collect();
+    names.extend([
+        tag("e", ""),
+        tag("e", &bad),
+        tag("e", "zz"),
+        vec!["e".to_owned()],
+        tag("p", &bad),
+    ]);
+    r.held(1, ANN, 1, WROTE, vec![]);
+    // 2: only on another relay. 3: first here after the request. 4: at the millisecond of the request.
+    r.event(2, ANN, 1, WROTE, vec![]);
+    r.fact(2, OTHER_B, FROM - DAY, Fact::Seen("live", 0));
+    r.event(3, ANN, 1, WROTE, vec![]);
+    r.fact(3, ASKED, q + 1, Fact::Seen("req", 0));
+    r.event(4, ANN, 1, WROTE, vec![]);
+    r.fact(4, ASKED, q, Fact::Seen("live", 0));
+    // 5: only an import says that the relay had it. 6: on an alias address of the relay. 7: announced only.
+    r.event(5, ANN, 1, WROTE, vec![]);
+    r.fact(5, ASKED, FROM - DAY, Fact::Seen("import", 3));
+    r.event(6, ANN, 1, WROTE, vec![]);
+    r.fact(6, ALIAS, FROM - DAY, Fact::Seen("live", 0));
+    r.event(7, ANN, 1, WROTE, vec![]);
+    r.fact(7, ASKED, FROM - DAY, Fact::Seen("neg", 0));
+    // 8 and 9: restricted kinds. 10: a kind 5, which no request deletes.
+    r.held(8, ANN, 4, WROTE, vec![]);
+    r.held(9, ANN, 1059, WROTE, vec![]);
+    r.held(10, ANN, 5, WROTE, vec![]);
+    // 11: an `e` tag has no time cut. 12: a kind of no class. 13: not stored.
+    r.held(11, ANN, 1, ASKS + 5, vec![]);
+    r.held(12, ANN, 65_000, WROTE, vec![]);
+    // 14 and 1,000,014 share their first 8 bytes: the tag names the second.
+    r.held(14, ANN, 1, WROTE, vec![]);
+    r.held(1_000_014, ANN, 1, WROTE, vec![]);
+    // 20: of Bob. 21: of an author with the first 4 bytes of Ann.
+    r.held(20, BOB, 1, WROTE, vec![]);
+    r.held(21, ANNA, 1, WROTE, vec![]);
+    // 30 to 33: two versions at or before the request and one after it, and another `d`.
+    let d = |d: &str| vec![tag("d", d), tag("d", "second")];
+    r.held(30, ANN, 30_023, WROTE, d("x:y"));
+    r.held(31, ANN, 30_023, ASKS, d("x:y"));
+    r.held(32, ANN, 30_023, ASKS + 1, d("x:y"));
+    r.held(33, ANN, 30_023, WROTE, d("x"));
+    r.held(34, ANN, 30_024, WROTE, vec![]);
+    r.held(35, ANN, 0, WROTE, vec![]);
+    r.held(36, ANN, 10_002, WROTE, vec![]);
+    r.held(37, ANN, 30_078, WROTE, d("app"));
+    r.held(38, BOB, 30_023, WROTE, d("x:y"));
+    r.held(39, ANN, 1, WROTE + 1, vec![]);
+    let ann = hex::encode(ANN);
+    names.extend([
+        a(30_023, ANN, "x:y"),
+        a(30_024, ANN, ""),
+        a(0, ANN, ""),
+        a(30_078, ANN, "app"),
+        a(1, ANN, ""),
+        // Bob's coordinate; no last colon; a kind over 16 bits, which is 0 when it wraps; none at all.
+        a(30_023, BOB, "x:y"),
+        tag("a", &format!("10002:{ann}")),
+        tag("a", &format!("65536:{ann}:")),
+        tag("a", ""),
+        vec!["a".to_owned()],
+    ]);
+    r.request(100, ANN, 5, q, names);
+    // Bob's request puts his key of kind 30023 beside Ann's in the read. It names an event of Ann.
+    r.request(101, BOB, 5, q, vec![e(1), a(30_023, BOB, "other")]);
+    r.held(40, BOB, 30_023, WROTE, d("other"));
+
+    // Cat asks this relay to forget her, by a URL that is not canonical; Dan another one; Eve every relay; Fay none.
+    let relay = |url: &str| tag("relay", url);
+    r.request(
+        110,
+        CAT,
+        62,
+        q,
+        vec![relay("no url"), relay("WSS://Asked.example:443/")],
+    );
+    r.request(
+        111,
+        DAN,
+        62,
+        q,
+        vec![relay("wss://other.example"), relay("wss://asked.example/x")],
+    );
+    r.request(112, EVE, 62, q, vec![relay("ALL_RELAYS")]);
+    r.request(
+        113,
+        FAY,
+        62,
+        q,
+        vec![relay(""), vec!["relay".to_owned()], e(56)],
+    );
+    // Gus: an alias address of the relay names it; an `e` tag of a kind 62 names nothing.
+    r.request(
+        114,
+        GUS,
+        62,
+        q,
+        vec![relay("wss://alias.example/path"), e(57)],
+    );
+    // Hal asks twice, and the relay gave the later request first. It held 60 only when it gave the earlier one, which is
+    // older than 60.
+    r.event(115, HAL, 62, ASKS + 10, vec![relay("ALL_RELAYS")]);
+    r.fact(115, ASKED, q - 1, Fact::Seen("live", 0));
+    r.request(116, HAL, 62, q, vec![relay("ALL_RELAYS")]);
+    r.event(60, HAL, 1, ASKS + 5, vec![]);
+    r.fact(60, ASKED, q - 1, Fact::Seen("live", 0));
+    r.held(61, HAL, 1, ASKS + 5, vec![]);
+    for (n, author) in [(50, CAT), (54, DAN), (55, EVE), (56, FAY), (59, GUS)] {
+        r.held(n, author, 1, WROTE, vec![]);
+    }
+    r.held(51, CAT, 3, ASKS, vec![]);
+    r.held(52, CAT, 1, ASKS + 1, vec![]);
+    r.held(53, CAT, 4, WROTE, vec![]);
+    r.held(57, GUS, 1, ASKS + 1, vec![]);
+    r.held(58, CAT, 5, WROTE, vec![]);
+    r.write(&db).await;
+
+    let urls = ["wss://asked.example", "wss://alias.example/path"];
+    let expected = r.targets(&[ASKED, ALIAS], &urls, FROM, TO);
+    let by_hand: BTreeSet<[u8; 32]> = [
+        1, 6, 7, 11, 12, 1_000_014, 30, 31, 34, 35, // Ann
+        40, // Bob
+        50, 51, 58, // Cat
+        55, // Eve
+        59, // Gus
+        61, // Hal
+    ]
+    .map(event_id)
+    .into();
+    assert_eq!(
+        expected.iter().map(|t| t.0).collect::<BTreeSet<_>>(),
+        by_hand
+    );
+
+    let collect = db.store_as("collect").await;
+    // The alias address is the same relay.
+    for asked in [ASKED, ALIAS] {
+        let got = read_targets(&collect, asked, (FROM, TO), 100, 5).await;
+        assert_eq!(
+            got.into_iter().collect::<BTreeSet<_>>(),
+            expected,
+            "{asked}"
+        );
+    }
+    // The other relay never gave a request, and a relay that no row names has none.
+    for asked in [OTHER_B, OTHER_C] {
+        assert_eq!(read_targets(&collect, asked, (FROM, TO), 100, 5).await, []);
+    }
+}
+
+// Property: a target that the relay had lost before it gave the request is not one that it held then: a removal in force
+// at the first sighting of the request leaves the target out, a `gone` row or a horizon, also at that same time, unless
+// a `back` row or a sighting by another method came after it; a removal after the request leaves it in, for the check
+// asks what the relay did with it. Source of truth: `Record::targets`, from docs/spec/data.md#presence ("A removal in
+// force"), and the list by hand.
+#[tokio::test]
+async fn deletion_targets_not_lost_before() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    let q = FROM + H / 2;
+    for n in 1..=11 {
+        r.held(n, ANN, 1, WROTE + u64::from(n), vec![]);
+    }
+    // 1: lost before the request. 2: lost at its time. 3: lost after it.
+    r.fact(1, ASKED, q - H, Fact::Gone);
+    r.fact(2, ASKED, q, Fact::Gone);
+    r.fact(3, ASKED, q + 1, Fact::Gone);
+    // 4: back before the request. 5: back only after it. 6: lost, back and lost again.
+    r.fact(4, ASKED, q - H, Fact::Gone);
+    r.fact(4, ASKED, q - 1, Fact::Back);
+    r.fact(5, ASKED, q - H, Fact::Gone);
+    r.fact(5, ASKED, q + 1, Fact::Back);
+    r.fact(6, ASKED, q - 3, Fact::Gone);
+    r.fact(6, ASKED, q - 2, Fact::Back);
+    r.fact(6, ASKED, q - 1, Fact::Gone);
+    // 7: given again by another method at the time of the removal. 8: given again only after the request.
+    r.fact(7, ASKED, q - H, Fact::Gone);
+    r.fact(7, ASKED, q - H, Fact::Seen("live", 0));
+    r.fact(8, ASKED, q - H, Fact::Gone);
+    r.fact(8, ASKED, q + 1, Fact::Seen("live", 0));
+    // 9: lost by another relay. 10: under a horizon. 11: at its end, which it does not hold; 3 stands at its start.
+    r.fact(9, OTHER_B, q - H, Fact::Gone);
+    r.facts
+        .push(([0; 32], ASKED, q - H, Fact::Horizon(WROTE + 10, WROTE + 11)));
+    r.facts
+        .push(([0; 32], ASKED, q + 1, Fact::Horizon(WROTE, WROTE + 11)));
+    r.facts
+        .push(([0; 32], OTHER_B, q - H, Fact::Horizon(0, WROTE + 20)));
+    r.request(100, ANN, 5, q, (1..=11).map(e).collect());
+    // A second request: the relay had lost 3 when it gave this one, and had 5 and 8 again.
+    r.request(101, ANN, 5, q + 2, [1, 3, 5, 8].map(e).to_vec());
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    let expected = r.targets(&[ASKED, ALIAS], &[], FROM, q);
+    let by_hand: BTreeSet<[u8; 32]> = [3, 4, 7, 9, 11].map(event_id).into();
+    assert_eq!(
+        expected.iter().map(|t| t.0).collect::<BTreeSet<_>>(),
+        by_hand
+    );
+    let got = read_targets(&store, ASKED, (FROM, q), 100, 5).await;
+    assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), expected);
+
+    let expected = r.targets(&[ASKED, ALIAS], &[], q, TO);
+    let by_hand: BTreeSet<[u8; 32]> = [8].map(event_id).into();
+    assert_eq!(
+        expected.iter().map(|t| t.0).collect::<BTreeSet<_>>(),
+        by_hand
+    );
+    let got = read_targets(&store, ASKED, (q, TO), 100, 5).await;
+    assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), expected);
+}
+
+// Property: a request counts in the span that holds its first sighting on the relay by any method, `(from, to]`: one
+// first seen at `from` is not in it, one first seen at `to` is, and a later sighting in the span of a request that the
+// relay gave before it, on an earlier insert day too, does not count; so of spans one after the other each request is in
+// one. An empty span and one that ends before it starts give nothing. 30 targets give 20, by the seed. Source of truth:
+// the times of the test, by hand.
+#[tokio::test]
+async fn deletion_targets_span() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    for n in 1..=5 {
+        r.held(n, ANN, 1, WROTE, vec![]);
+    }
+    r.request(101, ANN, 5, FROM, vec![e(1)]);
+    r.request(102, ANN, 5, TO, vec![e(2)]);
+    r.request(103, ANN, 5, FROM + 1, vec![e(3)]);
+    r.fact(103, ASKED, TO + 1, Fact::Seen("req", 0));
+    r.request(104, ANN, 5, FROM + 1, vec![e(4)]);
+    r.fact(104, ASKED, FROM - DAY / 2, Fact::Seen("neg", 0));
+    r.request(105, ANN, 5, TO + 1, vec![e(5)]);
+    let later = TO + DAY;
+    for n in 201..=230 {
+        r.held(n, BOB, 1, WROTE, vec![]);
+    }
+    r.request(200, BOB, 5, later, (201..=230).map(e).collect());
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    let read = async |from, to| -> Vec<u32> {
+        let got = read_targets(&store, ASKED, (from, to), 100, 5).await;
+        let number = |t: &Target| u32::from_be_bytes(t.0[28..].try_into().unwrap());
+        let mut got: Vec<u32> = got.iter().map(number).collect();
+        got.sort_unstable();
+        got
+    };
+    assert_eq!(read(FROM, TO).await, [2, 3]);
+    assert_eq!(read(FROM - DAY, FROM).await, [1, 4]);
+    assert_eq!(read(TO, TO + 1).await, [5]);
+    for (from, to) in [(TO, TO), (TO, FROM), (FROM + 1, TO - 1)] {
+        assert_eq!(read(from, to).await, [0_u32; 0]);
+    }
+    assert_eq!(read(TO + 1, later).await, (201..=230).collect::<Vec<_>>());
+
+    let mut cuts = BTreeSet::new();
+    for seed in [1, 2] {
+        let whole = read_targets(&store, ASKED, (TO + 1, later), 100, seed).await;
+        let cut = read_targets(&store, ASKED, (TO + 1, later), 20, seed).await;
+        assert_eq!(cut, whole[..20], "seed {seed}");
+        cuts.insert(cut);
+    }
+    assert_eq!(cuts.len(), 2, "both seeds gave the same 20 targets");
+}
+
+// Property: the largest inputs of the read. More requests than one statement holds (1,000), and one with 2,000 `e` tags,
+// give every target; one that requests of both statements name is there once; the cut is the head of the whole order,
+// also when the statements give more. Source of truth: the lists of the test, by hand.
+#[tokio::test]
+async fn deletion_targets_many() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    for n in 1..=2_000 {
+        r.held(n, ANN, 1, WROTE, vec![]);
+    }
+    r.request(10_000, ANN, 5, TO, (1..=2_000).map(e).collect());
+    // Each request of Bob names an event of its own, and all of them the event 3,000.
+    for n in 3_000..=4_100 {
+        r.held(n, BOB, 1, WROTE, vec![]);
+    }
+    for n in 3_001..=4_100 {
+        r.request(10_000 + n, BOB, 5, TO, vec![e(3_000), e(n)]);
+    }
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    let whole = read_targets(&store, ASKED, (FROM, TO), 5_000, 5).await;
+    assert_eq!(
+        whole.iter().map(|t| t.0).collect::<BTreeSet<_>>(),
+        (1..=2_000).chain(3_000..=4_100).map(event_id).collect()
+    );
+    let cut = read_targets(&store, ASKED, (FROM, TO), 20, 5).await;
+    assert_eq!(cut, whole[..20]);
 }
