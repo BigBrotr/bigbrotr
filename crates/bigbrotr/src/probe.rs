@@ -30,6 +30,7 @@ use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
 use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Table, TokioClock};
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_net::neg::ListRoom;
 use bigbrotr_net::probe::{End, Probed, Step};
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::pg::Probe;
@@ -428,7 +429,8 @@ pub(crate) async fn step_ids(
     // No relay has the number 0: the ids of the numbers start at 1.
     let relay = relay.unwrap_or(RelayId(0));
     let held = store.held_elsewhere(relay, window, limit, seed).await?;
-    Ok(samples::elsewhere(&held, window, seed))
+    let ids = samples::elsewhere(&held, window, seed);
+    Ok(ids.iter().map(|k| k.id).collect())
 }
 
 /// The fields of `relay_status` that the probe `p` gives at `at`.
@@ -583,6 +585,8 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         clock,
         ids: Arc::new(LocalIds::default()),
         limits: Limits::start(MAX_EVENT_SIZE),
+        // Room for the largest set of a window (`neg::SET_MAX`): this is the one reconciliation of the process.
+        lists: ListRoom::of_rest(1 << 30),
         policy: Arc::new(KindPolicy::all(Level::Full)),
         fingerprints: Arc::new(|_| None),
         verify: bigbrotr_net::verify::Verify::per_core(),

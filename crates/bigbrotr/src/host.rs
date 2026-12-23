@@ -25,6 +25,16 @@ pub(crate) enum Stopped {
     Interrupt,
 }
 
+impl Stopped {
+    /// The signal, for the last line of a role.
+    pub(crate) fn signal(&self) -> &'static str {
+        match self {
+            Stopped::Term => "SIGTERM",
+            Stopped::Interrupt => "SIGINT",
+        }
+    }
+}
+
 /// The start of `role`, before it reads its file or its secrets: its time, and the row of the last clean stop says
 /// `running` again (docs/spec/data.md#postgresql, `role_status`). A start that fails after this leaves a row that grows
 /// old. With no PostgreSQL to write into, the start goes on: it ends with the words of that failure.

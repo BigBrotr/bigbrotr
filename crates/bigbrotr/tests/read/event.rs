@@ -123,11 +123,9 @@ mod event_relays {
         };
         record::event(&db, &e).await;
         record::sighting(&db, &e, 1, now - 2 * DAY + 1_500).await;
-        let announced = format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT created_at, id, 2, 'neg', src, first_seen, ins, kind FROM sightings WHERE relay = 1"
-        );
-        record::ch(&db, &announced).await;
+        let announced = "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                         SELECT created_at, id, 2, 'neg', src, first_seen, ins, kind FROM sightings WHERE relay = 1";
+        record::ch(&db, announced).await;
         // the relays 1 to 3 asked the time of the event, the relay 4 another one
         sessions_of_each(&db, 3, (created - 3_600, created + 3_600), now - DAY).await;
         record::session(&db, 9, 4, (created + 7_200, created + 7_300), now - DAY).await;

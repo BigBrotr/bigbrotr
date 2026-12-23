@@ -8,7 +8,7 @@ mod shared;
 
 pub(crate) use shared::{Again, Ended, Shared, Timeouts, server_end};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -415,22 +415,36 @@ impl Store {
         Ok(out)
     }
 
-    /// Counts one failed fetch of each id of `ids` on every relay that wants it (docs/spec/collect.md#nip77): the
-    /// third failure is a fact of the id, so when one key of an id reaches `wanted::ATTEMPTS`, every row of the id
-    /// leaves, also one that a relay added after the first failure. Returns those ids, in id order: the sessions that
-    /// hold them count them in `missing`. One transaction: its rows are locked in (id, relay) order before the
-    /// count, so a fetch that fails at the same time in another process waits and then counts on the rows as this
-    /// one left them. A row at or above `ATTEMPTS` (no row stays there: one written by hand) leaves at once.
+    /// Counts one failed fetch of each id of `ids` on every relay that wants it (docs/spec/collect.md#nip77). When one
+    /// row of an id has its third failure, every row of the id leaves, also one that a relay added after the first
+    /// failure; but a row named in `keep` stays with one attempt left: its relay has an open session and was never
+    /// asked for the id. Returns those ids, in id order: the sessions of the other relays count them in `missing`.
+    /// One transaction: its rows are locked in (id, relay) order before the count, so a fetch that fails at the same
+    /// time in another process waits and then counts on the rows as this one left them. A row at or above `ATTEMPTS`
+    /// (no row stays there: one written by hand) is at its third failure at once.
     /// A transaction whose connection ended before its `COMMIT` went out wrote nothing, and runs again once on a new
     /// connection; one that ended in its `COMMIT` is not run again, as it can have counted.
-    pub async fn fetch_failed(&self, ids: &[EventId]) -> Result<Vec<EventId>, Error> {
+    pub async fn fetch_failed(
+        &self,
+        ids: &[EventId],
+        keep: &[(EventId, RelayId)],
+    ) -> Result<Vec<EventId>, Error> {
+        let keep: HashSet<wanted::Key> = keep
+            .iter()
+            .map(|(id, relay)| {
+                Ok(wanted::Key {
+                    id: id.0,
+                    relay: relay_key(*relay)?,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
         let mut ids: Vec<&[u8]> = ids.iter().map(|id| &id.0[..]).collect();
         ids.sort_unstable();
         ids.dedup();
         let (mut slot, seen) = self.pg_tx.lock().await;
-        let gone = match fetch_failed(&mut slot, seen, &ids).await {
+        let gone = match fetch_failed(&mut slot, seen, &ids, &keep).await {
             Err((e, false)) if slot.again(Again::Always, &e).await => {
-                fetch_failed(&mut slot, seen, &ids)
+                fetch_failed(&mut slot, seen, &ids, &keep)
                     .await
                     .map_err(|(e, _)| e)?
             }
@@ -564,6 +578,7 @@ async fn fetch_failed(
     slot: &mut Connection,
     seen: u64,
     ids: &[&[u8]],
+    keep: &HashSet<wanted::Key>,
 ) -> Result<Vec<[u8; 32]>, (Error, bool)> {
     let at = "count a failed fetch";
     let before = |e: Error| (e, false);
@@ -577,34 +592,33 @@ async fn fetch_failed(
         )
         .await
         .map_err(failed)?;
-    let mut keys = Vec::new();
-    let mut gone = Vec::new();
+    let mut held: Vec<(wanted::Key, i16)> = Vec::with_capacity(rows.len());
     for r in &rows {
         let id: Vec<u8> = r.try_get(0).map_err(failed)?;
         let relay: i32 = r.try_get(1).map_err(failed)?;
         let attempts: i16 = r.try_get(2).map_err(failed)?;
-        let Ok(id) = <[u8; 32]>::try_from(id) else {
-            continue;
-        };
-        if attempts >= wanted::ATTEMPTS {
-            gone.push(id);
-        } else {
-            keys.push(wanted::Key { id, relay });
+        if let Ok(id) = <[u8; 32]>::try_from(id) {
+            held.push((wanted::Key { id, relay }, attempts));
         }
     }
-    gone.extend(
-        wanted::attempt(&tx, &keys)
-            .await
-            .map_err(before)?
-            .into_iter()
-            .map(|k| k.id),
-    );
-    gone.sort_unstable();
-    gone.dedup();
-    let left: Vec<&[u8]> = gone.iter().map(|id| &id[..]).collect();
-    tx.execute("DELETE FROM wanted WHERE id = ANY($1)", &[&left])
-        .await
-        .map_err(failed)?;
+    let last = wanted::ATTEMPTS - 1;
+    let (mut stay, mut leave, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+    for of_id in held.chunk_by(|(a, _), (b, _)| a.id == b.id) {
+        if of_id.iter().all(|(_, n)| *n < last) {
+            stay.extend(of_id.iter().map(|(key, n)| (*key, n + 1)));
+            continue;
+        }
+        gone.push(of_id[0].0.id);
+        for (key, _) in of_id {
+            if keep.contains(key) {
+                stay.push((*key, last));
+            } else {
+                leave.push(*key);
+            }
+        }
+    }
+    wanted::set_attempts(&tx, &stay).await.map_err(before)?;
+    wanted::delete_in(&tx, &leave).await.map_err(before)?;
     tx.commit().await.map_err(|e| (pg_error(at)(e), true))?;
     slot.put_client(client);
     Ok(gone)

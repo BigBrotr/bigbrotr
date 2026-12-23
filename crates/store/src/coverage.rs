@@ -2,17 +2,19 @@
 //! of its closed history sessions, its history sessions that ended refused, the asked windows of its closed live
 //! recoveries, the bytes of its sessions of the last 24 h (docs/spec/collect.md#history-asks, #recovery-windows,
 //! #sessions, #scheduler rule 3), the sums of its closed history sessions per month (docs/spec/data.md#sessions), the
-//! history ends of a relay since its probe (docs/spec/collect.md#spot-checks, "3 in a row" and "Depth limit"); and
+//! history ends of a relay since its probe (docs/spec/collect.md#spot-checks, "3 in a row" and "Depth limit"), and the
+//! last revisit of each relay (docs/spec/collect.md#recent-walk); and
 //! from `sightings`, the newest id that a relay served, which its class probe asks for (docs/spec/collect.md#class),
-//! and the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask
-//! (docs/spec/collect.md#spot-checks). Each read here is one statement, with the ClickHouse user of the store:
-//! `collect` in the role. The targets of the deletion requests that a relay gave, which the spot check "deletion" asks,
-//! are in `deletion`; the denominators of a count, for the readers of the statistics, in `denominators`.
+//! the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask, and the kinds of
+//! the ids that a walk missed (docs/spec/collect.md#spot-checks). Each read here is one statement, but that of the
+//! kinds, one for each 10,000 ids, with the ClickHouse user of the store: `collect` in the role. The targets of the
+//! deletion requests that a relay gave, which the spot check "deletion" asks, are in `deletion`; the denominators of a
+//! count, for the readers of the statistics, in `denominators`.
 
 mod deletion;
 mod denominators;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::policy::RESTRICTED;
@@ -36,6 +38,12 @@ const HISTORY: &str =
 /// A live recovery: the `req` row whose `t_to` (`until` + 1) is above the second of its `started`
 /// (docs/spec/collect.md#live, "The session of a recovery"). Among `req` rows, the exact complement of [`HISTORY`].
 const RECOVERY: &str = "method = 'req' AND toInt128(t_to) * 1000 > toUnixTimestamp64Milli(started)";
+
+/// A revisit of the recent window, by the note of its `filter` (docs/spec/collect.md#sessions). It is no part of the
+/// history of its relay: it stops nothing and counts in no sum, and only what it covers history does not ask again. No
+/// window and no clock tells it apart: a revisit that a relay refused in a live gap has its top inside the window of the
+/// recovery that follows, and a history session lies above the cursor that it moved.
+const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
 
 /// The window `[asked.1, asked.2)` of `created_at` that a closed `req` or `neg` row of `sessions` stands for: the
 /// written one; when that covers nothing, the asked one, `[since, until + 1)` of `filter`
@@ -98,6 +106,18 @@ struct HeldRow {
     copies: u32,
 }
 
+/// One row of the statement of `kinds`, with `held_kind` as in [`HeldRow`].
+#[derive(clickhouse::Row, Deserialize)]
+struct KindRow {
+    created_at: u64,
+    id: [u8; 32],
+    held_kind: u16,
+}
+
+/// The seconds of one statement of `kinds`, whose text the engine takes up to 262,144 bytes (`max_query_size`); a second
+/// takes at most 21 bytes.
+const SECONDS: usize = 10_000;
+
 /// A closed history session of one relay, as the rules "3 in a row" and "Depth limit" read it
 /// (docs/spec/collect.md#spot-checks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +127,21 @@ pub struct HistoryEnd {
     /// The window that [`ASKED`] gives.
     pub asked: Window,
     /// When it ended, Unix seconds.
+    pub ended: u64,
+    /// It is a revisit of the recent window, no session of the relay's history.
+    pub revisit: bool,
+}
+
+/// A closed revisit of the recent window of a relay, as the next one goes on from it
+/// (docs/spec/collect.md#recent-walk).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Revisited {
+    pub status: Status,
+    /// `[since, until + 1)` of its `filter`, also when it covered a part of it.
+    pub asked: Window,
+    pub written: Window,
+    /// Unix seconds, as `ended`.
+    pub started: u64,
     pub ended: u64,
 }
 
@@ -134,14 +169,15 @@ impl Store {
     }
 
     /// Per relay, its history sessions that ended `refused_age`, `refused_auth` or `refused_size`, in order of
-    /// `t_to` and start.
+    /// `t_to` and start. A refused revisit is none: its top is the clock, so all of history would lie below it.
     pub async fn refused(&self) -> Result<BTreeMap<RelayId, Vec<Refused>>, Error> {
         let rows: Vec<(u32, u8, u8, u64, i64, i64)> = self
             .clickhouse()
             .query(&format!(
                 "SELECT relay, toUInt8(status), toUInt8(method), t_to, toUnixTimestamp64Milli(started), \
                    toUnixTimestamp64Milli(ended) FROM sessions FINAL \
-                 WHERE {HISTORY} AND status IN ('refused_age', 'refused_auth', 'refused_size') \
+                 WHERE {HISTORY} AND NOT {REVISIT} \
+                   AND status IN ('refused_age', 'refused_auth', 'refused_size') \
                  ORDER BY relay, t_to, started, id"
             ))
             .fetch_all()
@@ -274,6 +310,40 @@ impl Store {
             .collect())
     }
 
+    /// `ids`, each with its `created_at`, with their kinds: ids that `relay` gave this installation (`src = 0`), as
+    /// `dedupe::relay_ids` reads them. One that `sightings` does not hold of the relay is not in the answer. The
+    /// statement names the seconds of the ids, so it reads the key head of those seconds alone; none for no id.
+    pub async fn kinds(
+        &self,
+        relay: RelayId,
+        ids: &[(u64, EventId)],
+    ) -> Result<Vec<(u64, EventId, Kind)>, Error> {
+        let asked: HashSet<&(u64, EventId)> = ids.iter().collect();
+        let mut seconds: Vec<u64> = ids.iter().map(|(at, _)| *at).collect();
+        seconds.sort_unstable();
+        seconds.dedup();
+        let mut held = Vec::with_capacity(ids.len());
+        for seconds in seconds.chunks(SECONDS) {
+            let rows: Vec<KindRow> = self
+                .clickhouse()
+                .query(
+                    "SELECT created_at, id, any(kind) AS held_kind FROM sightings \
+                     WHERE created_at IN ? AND relay = ? AND src = 0 GROUP BY created_at, id \
+                     ORDER BY created_at, id SETTINGS optimize_aggregation_in_order = 1",
+                )
+                .bind(seconds)
+                .bind(relay.0)
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the kinds of the ids of a relay"))?;
+            let rows = rows
+                .into_iter()
+                .map(|r| (r.created_at, EventId(r.id), Kind(r.held_kind)));
+            held.extend(rows.filter(|(at, id, _)| asked.contains(&(*at, *id))));
+        }
+        Ok(held)
+    }
+
     /// The closed `req` and `neg` sessions of `relay` that ended at or after `since` and are not a live recovery
     /// (docs/spec/collect.md#live, "The session of a recovery"), in the order of their end: what the rules "3 in a row"
     /// and "Depth limit" read since the last probe (docs/spec/collect.md#spot-checks). The rows whose window [`ASKED`]
@@ -284,12 +354,13 @@ impl Store {
         relay: RelayId,
         since: SystemTime,
     ) -> Result<Vec<HistoryEnd>, Error> {
-        type Raw = (u8, u8, u64, u64, i64);
+        type Raw = (u8, u8, u64, u64, i64, bool);
         let rows: Vec<Raw> = self
             .clickhouse()
             .query(&format!(
                 "WITH {ASKED} AS asked \
-                 SELECT toUInt8(method), toUInt8(status), asked.1, asked.2, toUnixTimestamp64Milli(ended) AS ended_ms \
+                 SELECT toUInt8(method), toUInt8(status), asked.1, asked.2, toUnixTimestamp64Milli(ended) AS ended_ms, \
+                   {REVISIT} \
                  FROM sessions FINAL WHERE relay = ? AND {HISTORY} AND status != 'open' AND ended_ms >= ? \
                  ORDER BY ended_ms, id"
             ))
@@ -300,7 +371,7 @@ impl Store {
             .map_err(ch_error("read the history ends of a relay"))?;
         let mut out = Vec::with_capacity(rows.len());
         let mut bad = 0_usize;
-        for (method, status, t_from, t_to, ended_ms) in rows {
+        for (method, status, t_from, t_to, ended_ms, revisit) in rows {
             // The statement reads only the two methods (`req` 2, `neg` 3) and closed statuses.
             let method = match method {
                 2 => Method::Req,
@@ -319,6 +390,7 @@ impl Store {
                 status,
                 asked,
                 ended: u64::try_from(ended_ms.div_euclid(1000)).unwrap_or(0),
+                revisit,
             });
         }
         if bad > 0 {
@@ -331,8 +403,46 @@ impl Store {
         Ok(out)
     }
 
+    /// Per relay, its newest closed revisit that ended at or after `since`. One whose filter names no window below its
+    /// `t_to` is not in it.
+    pub async fn revisits(&self, since: SystemTime) -> Result<BTreeMap<RelayId, Revisited>, Error> {
+        type Raw = (u32, u8, u64, u64, u64, i64, i64);
+        let rows: Vec<Raw> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT relay, toUInt8(status), JSONExtractUInt(filter, 'since') AS since, t_from, t_to, \
+                   toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms \
+                 FROM sessions FINAL \
+                 WHERE {HISTORY} AND {REVISIT} AND status != 'open' AND ended_ms >= ? \
+                   AND JSONHas(filter, 'since') AND since < t_to \
+                 ORDER BY relay, started_ms DESC, id DESC LIMIT 1 BY relay"
+            ))
+            .bind(unix_ms(since))
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the last revisits"))?;
+        let second = |ms: i64| u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
+        let row = |(relay, status, since, t_from, t_to, started_ms, ended_ms): Raw| {
+            Some((
+                RelayId(relay),
+                Revisited {
+                    status: Status::try_from(status).ok()?,
+                    asked: Window {
+                        t_from: since,
+                        t_to,
+                    },
+                    written: Window { t_from, t_to },
+                    started: second(started_ms),
+                    ended: second(ended_ms),
+                },
+            ))
+        };
+        Ok(rows.into_iter().filter_map(row).collect())
+    }
+
     /// Per relay and month, the sums of `found`, `bytes` and `pages` of its closed history sessions and their number:
-    /// what history has received (docs/spec/data.md#sessions). A month is the partition of rule 2 of
+    /// what history has received (docs/spec/data.md#sessions). No revisit counts: it asks again what live or history
+    /// brought. A month is the partition of rule 2 of
     /// docs/spec/collect.md#scheduler, as `events` names it: 0 before 2020, 1 from 2040, else `YYYYMM` of the UTC
     /// month. A session counts in the month of `t_to − 1`, the top second that it asked: that is the month of `t_from`
     /// for a window that covers a second, as a history window lies in one month, and the month asked for a session that
@@ -353,7 +463,7 @@ impl Store {
                    toUInt64(least(sum(toUInt128(bytes)), toUInt128(18446744073709551615))), \
                    toUInt64(least(sum(toUInt128(pages)), toUInt128(18446744073709551615))), \
                    count() \
-                 FROM sessions FINAL WHERE {HISTORY} AND status != 'open' \
+                 FROM sessions FINAL WHERE {HISTORY} AND NOT {REVISIT} AND status != 'open' \
                  GROUP BY relay, month ORDER BY relay, month"
             ))
             .fetch_all()

@@ -226,6 +226,51 @@ async fn exited(c: Collect) -> (std::process::ExitStatus, String) {
     c.term().await
 }
 
+// start::killed_run_is_named_once. Property: a run that ends with no line of a clean stop is named by the next start, once,
+// and no other start names one: the first start of a database, the start after a clean stop, and (race) a second
+// collect that starts while the first one runs, which ends by the lock with its reason in one line. Each clean stop
+// writes its signal in its last line. Hostile: SIGKILL, as the kernel ends a process at its memory limit, so the killed
+// process writes nothing. Source of truth: docs/spec/collect.md#start-stop-crash; the stderr of each process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn killed_run_is_named_once() {
+    const KILLED: &str = "the last run ended without a stop line";
+    const NO_STOP: &str = "collect ends with no clean stop";
+    const STOPPED: &str = "collect stopped: the last epoch is acknowledged";
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let urls = urls(&net);
+
+    let first = live_only(&db, &urls);
+    live_open(&db, &first, 1).await;
+    assert_eq!(first.count(KILLED), 0, "first start: {}", first.log());
+    let (exit, log) = exited(live_only(&db, &urls)).await;
+    assert_eq!(exit.code(), Some(1), "{log}");
+    assert!(!log.contains(KILLED), "the first one runs: {log}");
+    let end: Vec<&str> = log.lines().filter(|l| l.contains(NO_STOP)).collect();
+    assert!(end.len() == 1 && end[0].contains("\"reason\":\""), "{log}");
+    first.kill();
+    super::engines_quiet(&db).await;
+
+    let after_kill = live_only(&db, &urls);
+    // The session of the killed process is `open` until the repair.
+    wait_until("the repair of the killed run", &after_kill, || async {
+        live(&db, "interrupted").await == 1
+    })
+    .await;
+    live_open(&db, &after_kill, 1).await;
+    let (exit, log) = after_kill.term().await;
+    assert!(exit.success(), "{log}");
+    assert_eq!(log.matches(KILLED).count(), 1, "{log}");
+    let end = log.lines().last().unwrap();
+    assert!(end.contains(STOPPED) && end.contains("SIGTERM"), "{log}");
+
+    let after_stop = live_only(&db, &urls);
+    live_open(&db, &after_stop, 1).await;
+    assert_eq!(after_stop.count(KILLED), 0, "{}", after_stop.log());
+    let (_, log) = after_stop.signal("INT").await;
+    assert!(log.lines().last().unwrap().contains("SIGINT"), "{log}");
+}
+
 // Property: after an unclean stop, a cursor that its sessions do not prove moves back to what they prove: a history
 // cursor up to the nearest `t_from` of a closed `req` or `neg` window of its relay above it, or to no position; a live
 // cursor down to W. A row that claims more than it proves moves nothing: an `open` row, a `live` row with a
