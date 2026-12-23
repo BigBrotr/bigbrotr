@@ -67,6 +67,18 @@ pub struct UrlRow {
     pub conns_hour: i32,
 }
 
+impl UrlRow {
+    /// The relay of the row.
+    pub fn relay(&self) -> RelayId {
+        RelayId(u32::try_from(self.relay).unwrap_or(0))
+    }
+
+    /// The relay of the row when its URL is `url`: `None` when the row is that of another relay of the host.
+    pub fn of(&self, url: &RelayUrl) -> Option<RelayId> {
+        (self.url == url.as_str()).then(|| self.relay())
+    }
+}
+
 /// The answer for one relay URL. "Not found" and "cannot answer" are different exits (docs/spec/cli.md#exit-codes).
 #[derive(Clone, Debug, PartialEq)]
 pub enum RelayLookup {

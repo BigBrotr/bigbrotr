@@ -221,11 +221,7 @@ impl Store {
                 Ok(Probed {
                     relay: RelayId(u32::try_from(relay).unwrap_or(0)),
                     probe: Probe {
-                        class: class.map(|c| match c {
-                            relay_status::Class::Nip77 => Class::Nip77,
-                            relay_status::Class::Paged => Class::Paged,
-                            relay_status::Class::Live => Class::Live,
-                        }),
+                        class: class.map(Class::from),
                         probed_at: r.try_get(2).map_err(get)?,
                         page: r.try_get(3).map_err(get)?,
                         auth_required: r.try_get(4).map_err(get)?,

@@ -2265,7 +2265,7 @@ async fn down_relay_waits() {
     let (down, violating) = (relays[0].0, relays[1].0);
     let probed = UNIX_EPOCH + Duration::from_secs(START_S);
     for (relay, _) in &relays {
-        let probe = Probe {
+        let probe = pg::Probe {
             class: Some(Class::Paged),
             probed_at: Some(probed),
             page: Some(500),

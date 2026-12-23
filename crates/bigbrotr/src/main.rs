@@ -150,7 +150,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         } => collect::health(out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
         Command::Health { role: Role::Census } => census::health(out),
-        Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
+        Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, global, out),
         Command::Status(args) => status::command(args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
