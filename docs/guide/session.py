@@ -49,8 +49,8 @@ def docker(*args, text=None):
 
 @contextlib.contextmanager
 def release_image(image, root, work):
-    """The name of the image that init of a session runs: IMAGE in the form of a release (deploy/release-images) at a
-    registry of 127.0.0.1, with the seed list of the sessions."""
+    """The image that init of a session runs, and how each image name of this build begins: IMAGE in the form of a
+    release (deploy/release-images) at a registry of 127.0.0.1, with the seed list of the sessions."""
     registry = docker("run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY)
     repository = "%s/bigbrotr" % docker("port", registry, "5000/tcp").split("\n")[0]
     try:
@@ -63,7 +63,7 @@ def release_image(image, root, work):
         release.mkdir()
         subprocess.run([str(root / "crates/bigbrotr/src/deploy/release-images"), repository, "guide",
                         guide.workspace_version(root), str(release)], check=True, stdout=subprocess.DEVNULL)
-        yield repository + ":guide"
+        yield repository + ":guide", repository + ":"
     finally:
         subprocess.run(["docker", "rmi", repository + ":guide", repository + ":guide-runtime"], capture_output=True)
         subprocess.run(["docker", "rm", "--force", registry], capture_output=True)
@@ -110,18 +110,52 @@ class Receiver:
         return out
 
 
+@contextlib.contextmanager
+def engine_images(own, release, work):
+    """The environment in which Compose runs the engines under image names of this run, and the call that gives them
+    these names: the page of the removal takes the images of the installation away, and other projects of this host use
+    the engines by the names that they have there."""
+    config = docker("compose", "-f", str(release), "config", "--no-interpolate", "--format", "json")
+    pinned = {name: service["image"] for name, service in json.loads(config)["services"].items()
+              if not service["image"].startswith(own) and not service.get("profiles")}
+    names = {service: "guide-%d/%s:run" % (os.getpid(), service) for service in pinned}
+    override = work / "images.yaml"
+    override.write_text(json.dumps({"services": {s: {"image": name} for s, name in names.items()}}), encoding="utf-8")
+
+    def tag():
+        for service, image in pinned.items():
+            if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode != 0:
+                docker("pull", "--quiet", image)
+            docker("tag", image, names[service])
+
+    try:
+        yield {"COMPOSE_FILE": "compose.yaml:deploy/compose.yaml:%s" % override}, tag
+    finally:
+        subprocess.run(["docker", "rmi", *names.values()], capture_output=True)
+
+
+def guarded(line, own):
+    """The line of a page, behind a look at what it takes: a line that removes images ends the session when one of them
+    has no name of this run."""
+    if "--rmi" not in line:
+        return [line]
+    return ["if docker compose config --images | grep -Ev '^(guide-%d/|%s)'; then" % (os.getpid(), re.escape(own)),
+            "  echo 'the image above is not of this run: nothing was removed'; exit 1", "fi", line]
+
+
 def swapped(command, values):
     """The command with the values of this run in the place of those that stand on a page for the reader's own."""
     command = guide.IMAGE.sub(values["image"], command)
     return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"])
 
 
-def play(blocks, folder, env, receiver):
+def play(blocks, folder, env, receiver, own):
     """Runs the blocks, each a ("page:line", lines), in one shell on a terminal; gives the error of the session or
     None."""
     script = []
     for i, (_, lines) in enumerate(blocks):
-        script += ["printf '%s%d%s\\n'" % (MARK, i, MARK), *lines]
+        script.append("printf '%s%d%s\\n'" % (MARK, i, MARK))
+        script += [part for line in lines for part in guarded(line, own)]
     file = folder.with_suffix(".sh")
     file.write_text("\n".join(script) + "\n", encoding="utf-8")
     pid, terminal = pty.fork()
@@ -174,11 +208,16 @@ def run(commands, image, root):
     if not commands:
         return []
     errors = []
+    # The backup folder is on another disk than the data, and each host has /dev/shm. A container has its own one, so
+    # `config check` of a session calls that folder missing.
     with tempfile.TemporaryDirectory(prefix="guide-session-") as work, \
-            tempfile.TemporaryDirectory(prefix="guide-session-", dir="/dev/shm") as usb, Receiver() as receiver:
+            tempfile.TemporaryDirectory(prefix="guide-session-", dir="/dev/shm") as usb, \
+            Receiver() as receiver:
         work = Path(work)
-        with release_image(image, root, work) as own:
+        with release_image(image, root, work) as (own, repository), \
+                engine_images(repository, work / "release/compose.yaml", work) as (files, tag):
             values = {"image": own, "big": str(work / "big"), "usb": usb}
+            (work / "big").mkdir()  # else `sudo install -d` of a page makes it for root, and no cleanup can remove it
             for name in dict.fromkeys(name for name, _, _ in commands):
                 blocks = {}
                 for of, where, command in commands:
@@ -189,9 +228,10 @@ def run(commands, image, root):
                 project = "guide-%d-%s" % (os.getpid(), name.partition(":")[2])
                 env = {k: os.environ[k] for k in ("HOME", "PATH", "USER") if k in os.environ}
                 env.update(LANG="C.UTF-8", TERM="xterm", NO_COLOR="1", COMPOSE_PROGRESS="plain",
-                           COMPOSE_PROJECT_NAME=project)
+                           COMPOSE_PROJECT_NAME=project, **files)
+                tag()  # the session before took the names away
                 try:
-                    error = play(list(blocks.items()), folder, env, receiver)
+                    error = play(list(blocks.items()), folder, env, receiver, repository)
                 finally:
                     subprocess.run(["docker", "compose", "-p", project, "down", "--volumes", "--remove-orphans"],
                                    capture_output=True, cwd=work)

@@ -2,23 +2,24 @@
 
 Everything on the host is in the install folder, in the data folder when you put it on another disk, and in Docker.
 
-In the install folder, stop it and remove its containers, its networks and its images. Images that another project uses
-stay:
+In the install folder, stop it and remove its containers, its networks and its images:
 
 <!-- test: run:install -->
 ```sh
 docker compose down --rmi all
 ```
 
-Then delete the folders. **This deletes the data.** With a data folder on another disk, delete that one too:
+Then delete the folder. **This deletes the data:**
 
 <!-- test: run:install -->
 ```sh
 cd .. && rm -r bigbrotr
-rm -r /mnt/big/bigbrotr-data
 ```
 
-If you made the link for the command: `sudo rm /usr/local/bin/bigbrotr`.
+Two things can be outside of it:
+
+- a data folder on another disk: `sudo rm -r /mnt/big/bigbrotr-data`, with the path that `BIGBROTR_DATA` had
+- the link for the command: `sudo rm /usr/local/bin/bigbrotr`
 
 ## What stays
 

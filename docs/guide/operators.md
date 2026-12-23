@@ -19,7 +19,7 @@ bigbrotr/<version> (+https://bigbrotr.com/operators; mailto:relays@example.org)
 
 The second form has the contact of the person who runs it, when they set one. A build that is not a release has a `+` and
 seven digits after the version; the installation of the project is one of those. There is no list of addresses. Anyone can
-send this header, so it proves nothing.
+send this header, so it proves nothing. An installation that logs in (AUTH) uses one key, always the same.
 
 ## What it asks
 
@@ -54,7 +54,7 @@ become lower.
 Answer with one of these, and add how long to wait if you like:
 
 - HTTP 429, or HTTP 503 with a `Retry-After` header, on the upgrade
-- `CLOSED` with `rate-limited:`
+- `CLOSED` with `rate-limited:` and the milliseconds to wait, as NIP-01 has it
 
 BigBrotr then asks nothing new of the whole host, for the time that you gave or at least 60 seconds. Each further refusal
 doubles the pause, up to 6 hours, and halves its rate of requests. It never reads this as "down". An open subscription
