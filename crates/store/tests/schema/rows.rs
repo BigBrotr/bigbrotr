@@ -787,16 +787,21 @@ async fn rank_run_is_never_reused() {
 // catalog of the engine.
 #[tokio::test]
 async fn level_raise_tables_of_v010() {
-    let db = TempDb::new().await;
-    let pg = db.postgres();
-    let marks = [
+    marks_read_back([
         (Table::AuthorCounts, "author_counts", 1),
         (Table::AuthorCounts, "author_counts", 7),
         (Table::AuthorCounts, "author_counts", 1984),
         (Table::ZapInvoice, "zap_invoice", 9735),
         (Table::ZapMonth, "zap_month", 9735),
         (Table::ZapSignerMonth, "zap_signer_month", 9735),
-    ];
+    ])
+    .await;
+}
+
+/// Each table of `marks` has the name of a migrated table, and a mark of it for the kind reads back with its state.
+pub(crate) async fn marks_read_back<const N: usize>(marks: [(Table, &str, i32); N]) {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
     for (table, name, kind) in marks {
         assert_eq!(table.as_str(), name);
         let built: u64 = db

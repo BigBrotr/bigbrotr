@@ -486,3 +486,47 @@ async fn views_need_no_setting() {
     let turned_on: Vec<String> = db.clickhouse().query_raw(&sql).fetch_all().await.unwrap();
     assert_eq!(turned_on, [""; 0]);
 }
+
+// Property: the keys of a value on a day of created_at are given as two bounds over its insert days, because one key can
+// be in each of them: the largest count of one insert day and the sum. The row of the values that the table left out
+// has its uses and no value, events or keys. A value of 64 characters with a tab and a quote reads back as it is, a row
+// written twice counts once, and an insert day after as_of counts in none of the numbers. Source of truth: the rows
+// written here, and docs/spec/statistics.md#facet-day.
+#[tokio::test]
+async fn facet_day_key_bounds() {
+    let db = database().await;
+    // 62 characters of 3 bytes, a tab and a quote
+    let text = "concat(repeat('\u{65e5}', 62), '\\t', '\\'')";
+    let twice = format!("('hashtag', '2026-11-02', 'nostr', {D2}, 2, 1)");
+    insert(
+        &db,
+        "facet_day",
+        &[
+            format!(
+                "('hashtag', '2026-11-02', 'nostr', {D1}, 10, 4), ('hashtag', '2026-11-02', '', {D1}, 9, 0), \
+                 ('client', '2026-11-02', {text}, {D1}, 3, 3), ('hashtag', '2026-11-03', 'nostr', {D3}, 5, 5)"
+            ),
+            twice.clone(),
+            twice,
+            format!(
+                "('hashtag', '2026-11-02', '', {D2}, 1, 0), ('hashtag', '2026-11-02', 'nostr', {D3}, 70, 60)"
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(read(&db, "facet_day").await, [""; 0], "no checkpoint");
+    done(&db, "facet_day", D2).await;
+    let long = "\u{65e5}".repeat(62);
+    assert_eq!(
+        read(&db, "facet_day").await,
+        [
+            format!(r"client 2026-11-02 {long}\t\' 3 3 3 3 1 2026-11-04"),
+            "hashtag 2026-11-02 nostr 12 12 4 5 2 2026-11-04".to_owned(),
+            r"hashtag 2026-11-02 \N \N 10 \N \N 2 2026-11-04".to_owned(),
+        ]
+    );
+    let sql = format!(
+        "SELECT value = {text} ? 'same' : 'other' FROM bb.facet_day WHERE facet = 'client'"
+    );
+    assert_eq!(crate::fixture::rows(&db, &sql).await, ["same"]);
+}

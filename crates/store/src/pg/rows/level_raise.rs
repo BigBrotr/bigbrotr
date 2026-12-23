@@ -13,6 +13,7 @@ text_enum! {
     Table {
         AuthorCounts = "author_counts",
         Deletion = "deletion",
+        FacetDay = "facet_day",
         FacetMonth = "facet_month",
         ZapInvoice = "zap_invoice",
         ZapMonth = "zap_month",
