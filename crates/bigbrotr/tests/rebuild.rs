@@ -1433,15 +1433,16 @@ async fn statistics_reload_the_relay_map() {
 }
 
 /// `bigbrotr <args>` with collect stopped, which must exit 0: what it printed. It runs in a directory of its own: an
-/// import writes its report below the current one.
-fn exits_0(db: &TempDb, args: &[&str]) -> String {
+/// import writes its report below the current one. The run has a thread of its own, so another installation goes on beside
+/// it.
+async fn exits_0(db: &TempDb, args: &[&str]) -> String {
     let file = config(db, Some("1GB"));
     let dir = file.with_extension("dir");
     std::fs::create_dir_all(&dir).unwrap();
-    let out = command("bigbrotr", db.name(), &file, args)
-        .current_dir(&dir)
-        .output()
-        .unwrap();
+    let mut run = command("bigbrotr", db.name(), &file, args);
+    run.current_dir(&dir);
+    let out = tokio::task::spawn_blocking(move || run.output().unwrap());
+    let out = out.await.unwrap();
     assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
     String::from_utf8(out.stdout).unwrap()
 }
@@ -1501,14 +1502,13 @@ async fn signed() -> (TempDb, Vec<String>) {
     (db, ids)
 }
 
-/// An installation that imported the folder `dir` of the events `ids`, with rows of its own beside it: a walk and an audit
-/// of the relays A and B, an event that B gave to it, and one that B has no more. An import enters today, a day that is
-/// not closed, so its rows get a closed insert day here.
-async fn imported(dir: &str, ids: &[String], now: i64) -> TempDb {
-    let db = record::database().await;
-    record::pg(&db, "UPDATE collect_stop SET clean = true").await;
-    record::rounds(&db, now - 2 * record::DAY, now).await;
-    exits_0(&db, &["import", dir]);
+/// The installation `db` imports the folder `dir` of the events `ids`, and gets rows of its own beside it: a walk and an
+/// audit of the relays A and B, an event that B gave to it, and one that B has no more. An import enters today, a day that
+/// is not closed, so its rows get a closed insert day here.
+async fn import(db: &TempDb, dir: &str, ids: &[String], now: i64) {
+    record::pg(db, "UPDATE collect_stop SET clean = true").await;
+    record::rounds(db, now - 2 * record::DAY, now).await;
+    exits_0(db, &["import", dir]).await;
     for table in ["events", "sightings"] {
         for sql in [
             format!(
@@ -1519,7 +1519,7 @@ async fn imported(dir: &str, ids: &[String], now: i64) -> TempDb {
             format!("INSERT INTO {table} SELECT * FROM moved"),
             "DROP TABLE moved".to_owned(),
         ] {
-            record::ch(&db, &sql).await;
+            record::ch(db, &sql).await;
         }
     }
     let at = |day: u64| format!("toDateTime64({day} * 86400, 3, 'UTC')");
@@ -1554,9 +1554,8 @@ async fn imported(dir: &str, ids: &[String], now: i64) -> TempDb {
             at(INS + 2)
         ),
     ] {
-        record::ch(&db, &sql).await;
+        record::ch(db, &sql).await;
     }
-    db
 }
 
 /// The rebuilds that maintain starts at `now` when a table needs one, until none does.
@@ -1615,7 +1614,8 @@ fn same(left: &BTreeMap<String, BTreeSet<String>>, right: &BTreeMap<String, BTre
 async fn relay_map_undo() {
     let now = SystemTime::now();
     let now_ms = record::now_ms();
-    let (source, ids) = signed().await;
+    let ((source, ids), folded, own) =
+        tokio::join!(signed(), record::database(), record::database());
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("undo_{}", source.name()));
     std::fs::create_dir_all(&home).unwrap();
     let folder = |name: &str| home.join(name).to_str().unwrap().to_owned();
@@ -1625,24 +1625,11 @@ async fn relay_map_undo() {
         "INSERT INTO derived_state VALUES ('relay_span', {INS}, 1, 1, NULL, [], 'ok', now64(3))"
     );
     record::ch(&source, &ended).await;
-    exits_0(&source, &["export", "--out", &apart]);
+    exits_0(&source, &["export", "--out", &apart]).await;
     let confirm = format!("--confirm={B}");
-    exits_0(&source, &["relay", "alias", B, "--of", A, &confirm]);
-    // The copy that the census writes of the decision, on the insert day of the folder: a folder has the states at its cut.
-    let copied = format!(
-        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, alias_of, reason) \
-         VALUES (3, toDateTime64({INS} * 86400, 3, 'UTC'), 'active', 'alias', 'unknown', 2, 'operator')"
-    );
-    record::ch(&source, &copied).await;
-    exits_0(&source, &["rebuild", "relay_day"]);
-    exits_0(&source, &["export", "--out", &alias]);
-
-    let (folded, own) = (
-        imported(&alias, &ids, now_ms).await,
-        imported(&apart, &ids, now_ms).await,
-    );
     let registry = "SELECT concat(id, ' ', url, ' ', coalesce(alias_of, 0)) FROM relay ORDER BY id";
-    for (db, target) in [(&folded, 2), (&own, 0)] {
+    let built = async |db: &TempDb, dir: &str, target: u32| {
+        import(db, dir, &ids, now_ms).await;
         let found = db.postgres().query(registry, &[]).await.unwrap();
         let found: Vec<String> = found.iter().map(|row| row.get(0)).collect();
         let [first, a, b] = URLS;
@@ -1654,10 +1641,24 @@ async fn relay_map_undo() {
                 format!("3 {b} {target}")
             ]
         );
-        exits_0(db, &["rebuild", "relay_day"]);
-    }
-    tokio::join!(maintained(&folded, now), maintained(&own, now));
-    let (as_alias, as_own) = (answers(&folded, &ids).await, answers(&own, &ids).await);
+        exits_0(db, &["rebuild", "relay_day"]).await;
+        maintained(db, now).await;
+        answers(db, &ids).await
+    };
+    let decide_first = async {
+        exits_0(&source, &["relay", "alias", B, "--of", A, &confirm]).await;
+        // The copy that the census writes of the decision, on the insert day of the folder: a folder has the states at its
+        // cut.
+        let copied = format!(
+            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, alias_of, reason) \
+             VALUES (3, toDateTime64({INS} * 86400, 3, 'UTC'), 'active', 'alias', 'unknown', 2, 'operator')"
+        );
+        record::ch(&source, &copied).await;
+        exits_0(&source, &["rebuild", "relay_day"]).await;
+        exits_0(&source, &["export", "--out", &alias]).await;
+        built(&folded, &alias, 2).await
+    };
+    let (as_alias, as_own) = tokio::join!(decide_first, built(&own, &apart, 0));
     let moved: Vec<&str> = (as_own.iter())
         .filter(|(name, rows)| as_alias[*name] != **rows)
         .map(|(name, _)| name.as_str())
@@ -1681,27 +1682,23 @@ async fn relay_map_undo() {
 
     let sums = "SELECT concat(toString(count()), ' ', toString(sum(cityHash64(*)))) FROM sightings";
     let versions = "SELECT concat(toString(version), ': ', toString(relay), ' is ', toString(canonical)) FROM relay_canon";
-    for (db, args, want, map) in [
-        (
-            &folded,
-            &["--none"][..],
-            &as_own,
-            &["1: 3 is 2", "2: 3 is 3"][..],
-        ),
-        (&own, &["--of", A], &as_alias, &["1: 3 is 2"]),
-    ] {
+    let decided = async |db: &TempDb, args: &[&str], want: &_, map: &[&str]| {
         let before = rows(db, sums).await;
         let decide = [&["relay", "alias", B], args, &[&confirm]].concat();
-        let said = exits_0(db, &decide);
+        let said = exits_0(db, &decide).await;
         let version = format!("relay map version {} at the next day pass", map.len());
         assert!(said.contains(&version), "{said}");
-        exits_0(db, &["rebuild", "relay_day"]);
+        exits_0(db, &["rebuild", "relay_day"]).await;
         maintained(db, now).await;
         same(&answers(db, &ids).await, want);
         assert_eq!(rows(db, sums).await, before);
         let map: BTreeSet<String> = map.iter().map(|&row| row.to_owned()).collect();
         assert_eq!(rows(db, versions).await, map);
-    }
+    };
+    tokio::join!(
+        decided(&folded, &["--none"], &as_own, &["1: 3 is 2", "2: 3 is 3"]),
+        decided(&own, &["--of", A], &as_alias, &["1: 3 is 2"]),
+    );
     std::fs::remove_dir_all(&home).unwrap();
 }
 
