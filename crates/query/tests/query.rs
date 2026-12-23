@@ -18,7 +18,8 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
 use bigbrotr_query::{
-    Budget, CheckFilter, Collect, ReadError, RelayFilter, Relays, Scope, SessionFilter, Sort,
+    Budget, CheckFilter, Collect, ReadError, RelayFilter, Relays, Rest, Scope, SessionFilter, Sort,
+    Word, denominator,
 };
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup;
@@ -553,17 +554,31 @@ async fn doors_have_the_budget() {
         .fetch_one()
         .await
         .unwrap();
-    let id = Input::Hex(event_id(&id));
+    // the month and the day of the event, for the denominators of a count
+    run(
+        &db,
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)",
+    )
+    .await;
+    let (month, cut) = (202_611, 20_787);
+    let event = event_id(&id);
+    let id = Input::Hex(event);
     let u = &urls[0];
-    let doors = async |b: Budget| -> [Option<ReadError>; 5] {
+    let doors = async |b: Budget| -> [Option<ReadError>; 7] {
         [
-            q.event(&id, b).await.err(),
+            q.event(&id, None, b).await.err(),
             q.relay(u, b).await.err(),
             q.relays(&RelayFilter::default(), 500, None, b).await.err(),
             q.checks(u, &CheckFilter::default(), 500, None, b)
                 .await
                 .err(),
             q.sessions(u, &SessionFilter::default(), 500, None, b)
+                .await
+                .err(),
+            q.sightings(&event, None, Word::Seen, 500, None, b)
+                .await
+                .err(),
+            denominator::month(&q, &[(month, 1)], cut, Rest::of(b))
                 .await
                 .err(),
         ]
@@ -598,6 +613,8 @@ async fn doors_have_the_budget() {
         "bb_session",
         "bb_relay",
         "FROM rounds",
+        "FROM config_log",
+        "relays_collected",
     ] {
         assert!(
             sent.iter().any(|s| s.0.contains(table)),
@@ -617,6 +634,8 @@ async fn doors_have_the_budget() {
         &["use SQL for scans"],
         &["add type", "narrow since/until", "use SQL for scans"],
         &["add method", "use SQL for scans"],
+        &["use SQL for scans"],
+        &["use SQL for scans"],
     ];
     for (e, want) in doors(budget(1)).await.into_iter().zip(fixes) {
         let e = e.unwrap();

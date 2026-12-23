@@ -9,11 +9,12 @@ mod schema;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_core::doc::{DOCUMENTS, EventsDoc, Marks, MissingWord};
+use bigbrotr_core::doc::{DOCUMENTS, EventItem, EventsDoc, Marks, MissingWord};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
+use bigbrotr_query::Query;
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, filter, ids_of, merge,
+    A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, done, filter, ids_of, merge,
     next_of, now, query, query_storing, rebuild, rows, run, too_broad,
 };
 use serde_json::Value;
@@ -69,6 +70,7 @@ async fn envelope_schema() {
     ] {
         run(&db, &sql).await;
     }
+    done(&db, "deletion", INS, "ok").await;
     rebuild(&db, &ALL).await;
     arrive(&db, &format!("{E0} + created_at % 3"), "1").await;
     let q = query(&db).await;
@@ -158,6 +160,7 @@ async fn skipped_kinds() {
     let at = format!("{T0} + number");
     let author = format!("unhex('{A1}')");
     bodies(&db, "k", 5, ["1", &author, &at, "[]"]).await;
+    done(&db, "deletion", INS, "ok").await;
     rebuild(&db, &ALL).await;
     arrive(&db, &E0.to_string(), "1").await;
     // an ephemeral kind is `skip` with no rule
@@ -339,6 +342,7 @@ async fn marks_of_items() {
         &format!("INSERT INTO current VALUES {}", w(3, "", T0 - 7, &id(98))),
     )
     .await;
+    done(&db, "deletion", INS, "ok").await;
     rebuild(&db, &ALL).await;
     arrive(&db, &E0.to_string(), "1").await;
     let q = query(&db).await;
@@ -358,6 +362,74 @@ async fn marks_of_items() {
         let page = q.events(&one, None, ANSWER).await.unwrap();
         assert_eq!(marks_of(&page), BTreeMap::from([(43, "dev".to_owned())]));
     }
+}
+
+// Property: an item whose requests are not known has `null` for their marks, never false, and the page names the reason:
+// before the first closed day of the job, and where the installation stores no request of the kind; a request that it
+// has from before still marks its event. A page with no item has no reason. Source of truth:
+// docs/spec/data.md#current-state ("Levels") and docs/spec/api.md#conventions ("Missing words").
+#[tokio::test]
+async fn marks_not_known() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    bodies(&db, "u", 2, ["1", &author, &format!("{T0} + number"), "[]"]).await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO deletion SELECT 'e', unhex(hex(id)), pubkey, '', {T0} FROM events WHERE created_at = {T0}"
+        ),
+    )
+    .await;
+    rebuild(&db, &ALL).await;
+    arrive(&db, &E0.to_string(), "1").await;
+    let (deletion, vanish) = (
+        "items.marks.deletion_requested",
+        "items.marks.vanish_requested",
+    );
+    let skip = async |kind: u16| {
+        let kinds = KindPolicy::new(&[(Selector::Kind(Kind(kind)), Level::Skip)], Level::Full);
+        query_storing(&db, kinds.unwrap()).await
+    };
+    // the marks of the newer event, then those of the one with a request
+    let check = async |q: &Query,
+                       marks: [(Option<bool>, Option<bool>); 2],
+                       missing: &[(&str, MissingWord)]| {
+        let missing: Vec<_> = missing.iter().map(|(f, w)| ((*f).to_owned(), *w)).collect();
+        for order in ["created", "arrival"] {
+            let f = filter(&format!(r#"{{"order": "{order}"}}"#));
+            let page = q.events(&f, None, ANSWER).await.unwrap();
+            let mut items = page.items.unwrap();
+            items.sort_by_key(|i| std::cmp::Reverse(i.event.created_at));
+            let of = |i: &EventItem| (i.marks.deletion_requested, i.marks.vanish_requested);
+            assert_eq!(items.iter().map(of).collect::<Vec<_>>(), marks, "{order}");
+            assert_eq!(page.missing.0, missing, "{order}");
+        }
+        let empty = q
+            .events(&filter(r#"{"kinds": [9]}"#), None, ANSWER)
+            .await
+            .unwrap();
+        assert_eq!((empty.items, empty.missing.0), (Some(vec![]), vec![]));
+    };
+    let word = MissingWord::NotMeasured;
+    let q = query(&db).await;
+    check(&q, [(None, None); 2], &[(deletion, word), (vanish, word)]).await;
+
+    done(&db, "deletion", INS, "ok").await;
+    let no = Some(false);
+    check(&q, [(no, no), (Some(true), no)], &[]).await;
+    let word = MissingWord::NotCollected;
+    check(
+        &skip(5).await,
+        [(None, no), (Some(true), no)],
+        &[(deletion, word)],
+    )
+    .await;
+    check(
+        &skip(62).await,
+        [(no, None), (Some(true), None)],
+        &[(vanish, word)],
+    )
+    .await;
 }
 
 // Property: the marks of a page are read inside its budget. Where those of its items do not fit, a page by arrival ends
@@ -381,6 +453,7 @@ async fn marks_inside_the_budget() {
     ] {
         run(&db, &sql).await;
     }
+    done(&db, "deletion", INS, "ok").await;
     rebuild(&db, &ALL).await;
     arrive(&db, &format!("{E0} + created_at % 2"), "1").await;
     merge(&db, &["events", "by_arrival", "by_time", "deletion"]).await;

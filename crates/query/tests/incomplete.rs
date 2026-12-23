@@ -217,10 +217,14 @@ async fn stopped_rebuild_is_not_absent() {
             ("the new note", &id(new), Some(Locator::IdIndex)),
             ("the new profile", &profile, Some(Locator::IdIndex)),
         ] {
-            let got = answer(q.event(input, ANSWER).await).map(|_| ());
+            let got = answer(q.event(input, None, ANSWER).await).map(|_| ());
             assert_eq!(got, gap(of), "{rebuilt:?}: {name}");
         }
-        let p = q.event(&id(MISSING), ANSWER).await.unwrap_err().problem();
+        let p = q
+            .event(&id(MISSING), None, ANSWER)
+            .await
+            .unwrap_err()
+            .problem();
         let of_index = rebuilt == Locator::IdIndex;
         assert_eq!(p.status, if of_index { 503 } else { 404 }, "{p:?}");
         assert!(!p.detail.contains("insert day"), "{}", p.detail);
@@ -237,9 +241,9 @@ async fn stopped_rebuild_is_not_absent() {
             assert_eq!(count(&q, json).await, Ok(n), "{rebuilt:?}: {json}");
         }
         for input in [&id(new), &profile] {
-            assert!(q.event(input, ANSWER).await.is_ok(), "{rebuilt:?}");
+            assert!(q.event(input, None, ANSWER).await.is_ok(), "{rebuilt:?}");
         }
-        let err = q.event(&id(MISSING), ANSWER).await.unwrap_err();
+        let err = q.event(&id(MISSING), None, ANSWER).await.unwrap_err();
         assert_eq!((err.problem().status, err.exit_code()), (404, 4));
     }
 }
@@ -281,10 +285,11 @@ async fn looks(db: &TempDb) -> i64 {
 
 // Property (race): a rebuild that begins after the first look of a request, and a whole one that runs between two looks,
 // give `503 index-incomplete` for a walk, its count and a miss, never a page that lacks events and never `404`. A walk
-// looks twice, a request that finds every asked id once, and one that reads no locator that a rebuild empties never. A
-// view in place of the table `derived` plays the rebuild: it counts the looks, and the state or the time that a rebuild
-// writes changes from one look to the next. Source of truth: docs/spec/statistics.md#rebuild (the state is written
-// before the table is emptied, and after its last row), the count of PostgreSQL.
+// looks twice, a request that finds every asked id once, and one that reads no locator that a rebuild empties never. The
+// document of an event that is found looks twice more, at `tags`, and has no `references` then. A view in place of the
+// table `derived` plays the rebuild: it counts the looks, and the state or the time that a rebuild writes changes from
+// one look to the next. Source of truth: docs/spec/statistics.md#rebuild (the state is written before the table is
+// emptied, and after its last row), the count of PostgreSQL.
 #[tokio::test]
 async fn rebuild_during_a_request() {
     let db = record().await;
@@ -346,10 +351,11 @@ async fn rebuild_during_a_request() {
             let got = page(&q, &json).await.map(|_| ());
             assert_eq!((got, looks(&db).await), (Ok(()), 0), "{state}: {json}");
         }
-        assert!(q.event(&id(new), ANSWER).await.is_ok());
-        assert_eq!(looks(&db).await, 1, "a hit");
+        let hit = q.event(&id(new), None, ANSWER).await.unwrap();
+        assert_eq!(hit.references.is_none(), is_rebuilt, "{state}");
+        assert_eq!(looks(&db).await, 3, "a hit");
         let status = q
-            .event(&id(MISSING), ANSWER)
+            .event(&id(MISSING), None, ANSWER)
             .await
             .unwrap_err()
             .problem()

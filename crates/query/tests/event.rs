@@ -1,0 +1,313 @@
+//! The event document of the core: the marks of the event and the counts of the events that cite it
+//! (docs/spec/api.md#res-event).
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod common;
+
+use bigbrotr_core::doc::{EventDoc, Marks, MissingWord, References};
+use bigbrotr_core::nip19::{Coordinate, Input};
+use bigbrotr_core::policy::{KindPolicy, Selector};
+use bigbrotr_core::{EventId, Kind, Level, PubKey};
+use bigbrotr_query::Query;
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::testkit::TempDb;
+use std::time::SystemTime;
+
+use common::{
+    A1, ALL, ANSWER, INS, T0, budget, database, done, query, query_storing, rebuild, run,
+};
+
+const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+/// A time of the insert day `INS` at the latest a day after it, so a version of this time can be the current one.
+const AT: u64 = T0 - 86_400;
+
+fn id(n: u8) -> String {
+    format!("{n:02x}").repeat(32)
+}
+
+fn bytes(hex: &str) -> [u8; 32] {
+    hex::decode(hex).unwrap().try_into().unwrap()
+}
+
+fn input(n: u8) -> Input {
+    Input::Event(EventId(bytes(&id(n))))
+}
+
+/// The bodies (n, kind, author, created_at, tags), one insert of one row each, with their rows in every locator.
+async fn events(db: &TempDb, events: &[(u8, u16, &str, u64, String)]) {
+    let rows: Vec<String> = events
+        .iter()
+        .map(|(n, kind, author, at, tags)| {
+            format!(
+                "({kind}, unhex('{author}'), {at}, unhex('{}'), unhex(repeat('00', 64)), {tags}, 'x', 1, 'full', {INS})",
+                id(*n)
+            )
+        })
+        .collect();
+    let columns = "kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins";
+    run(
+        db,
+        &format!("INSERT INTO events ({columns}) VALUES {}", rows.join(", ")),
+    )
+    .await;
+    rebuild(db, &ALL).await;
+}
+
+fn marks(deletion: bool, expired: bool, vanish: bool, replaced: bool) -> Marks {
+    Marks {
+        deletion_requested: Some(deletion),
+        expired: Some(expired),
+        vanish_requested: Some(vanish),
+        replaced,
+    }
+}
+
+/// The kinds that `references` counts, from two direct queries that have to agree: over the rows of `tags`, each key
+/// once, and over the tags of the stored bodies.
+async fn direct(db: &TempDb, id: &str) -> References {
+    let kinds = "kind IN (1, 6, 7, 16, 9735)";
+    let mut answers = Vec::new();
+    for sql in [
+        format!(
+            "SELECT kind, count() FROM (SELECT DISTINCT kind, created_at, pk4, id4 FROM tags \
+             WHERE name = 'e' AND value = '{id}' AND {kinds}) GROUP BY kind"
+        ),
+        format!(
+            "SELECT kind, uniqExact(id) FROM events \
+             WHERE arrayExists(t -> t[1] = 'e' AND t[2] = '{id}', tags) AND {kinds} GROUP BY kind"
+        ),
+    ] {
+        let rows: Vec<(u16, u64)> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+        let of = |kinds: &[u16]| {
+            let of = rows.iter().filter(|(kind, _)| kinds.contains(kind));
+            of.map(|(_, n)| n).sum()
+        };
+        answers.push(References {
+            cited_by_notes: of(&[1]),
+            reactions: of(&[7]),
+            reposts: of(&[6, 16]),
+            zaps: of(&[9735]),
+        });
+    }
+    assert_eq!(answers[0], answers[1]);
+    answers[0]
+}
+
+/// The words of the marks and of `references` in `missing`.
+fn missing(doc: &EventDoc) -> Vec<(&str, MissingWord)> {
+    let of = doc.missing.0.iter();
+    of.map(|(field, word)| (field.as_str(), *word)).collect()
+}
+
+async fn get(q: &Query, n: u8) -> EventDoc {
+    q.event(&input(n), None, ANSWER).await.unwrap()
+}
+
+// Property: a deleted, a vanished, an expired and a replaced event have their mark and no other, by id and, for the
+// current version, by address; an event with none has four times false, also when its author asked one relay alone to
+// forget him. `references` counts each stored note, reaction, repost of either kind and zap that cites the event with
+// an `e` tag once: not twice for two such tags or for rows that the engine did not merge, and never an event of another
+// kind, with another tag or that cites another event. Cited by none is four times 0. A reader with a budget that holds
+// the document and not the rows of a popular event gets the document with `references` null. Source of truth: the
+// events and the requests written here by the rules of docs/spec/data.md#current-state, the counts by hand, and
+// `direct`.
+#[tokio::test]
+async fn marks_and_references() {
+    let db = database().await;
+    let none = "[]".to_owned();
+    let cites = |n: u8| format!("[['e', '{}']]", id(n));
+    let d = "[['d', 'a']]".to_owned();
+    events(
+        &db,
+        &[
+            (1, 1, A1, AT, none.clone()),
+            (2, 1, A2, AT, none.clone()),
+            (3, 1, A1, AT, "[['expiration', '1600000000']]".to_owned()),
+            (4, 30023, A1, AT, d.clone()),
+            (5, 30023, A1, AT + 1, d),
+            (6, 1, A1, AT, none),
+            // two notes, one of them with the tag twice, a reaction by each author and a second one, a repost of
+            // each kind, two of the second, and a zap
+            (20, 1, A2, AT + 1, cites(6)),
+            (
+                21,
+                1,
+                A2,
+                AT + 2,
+                format!(
+                    "[['e', '{0}', '', 'root'], ['e', '{0}', '', 'reply'], ['e', '{1}']]",
+                    id(6),
+                    id(1)
+                ),
+            ),
+            (22, 7, A1, AT + 1, cites(6)),
+            (23, 7, A2, AT + 1, cites(6)),
+            (24, 7, A2, AT + 2, cites(6)),
+            (25, 6, A2, AT + 1, cites(6)),
+            (26, 16, A2, AT + 1, cites(6)),
+            (27, 16, A2, AT + 2, cites(6)),
+            (28, 9735, A2, AT + 1, cites(6)),
+            // an article and a deletion that cite it, a note that quotes it in another tag, a reaction to another event
+            (30, 30024, A2, AT + 1, cites(6)),
+            (31, 5, A2, AT + 1, cites(6)),
+            (
+                32,
+                1,
+                A2,
+                AT + 1,
+                format!("[['q', '{0}'], ['E', '{0}']]", id(6)),
+            ),
+            (33, 7, A2, AT + 1, cites(1)),
+        ],
+    )
+    .await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO deletion VALUES ('e', unhex('{}'), unhex('{A1}'), '', {AT}), \
+             ('e', unhex('{}'), unhex('{A2}'), '', {AT}), ('v', unhex('{A2}'), unhex('{A2}'), '', {AT}), \
+             ('v', unhex('{A1}'), unhex('{A1}'), 'wss://r1.example.com', {AT})",
+            id(1),
+            id(6)
+        ),
+    )
+    .await;
+    run(&db, "SYSTEM STOP MERGES tags").await;
+    run(&db, "INSERT INTO tags SELECT * FROM tags").await;
+    done(&db, "deletion", 20_786, "ok").await;
+    let q = query(&db).await;
+
+    for (n, want) in [
+        (1, marks(true, false, false, false)),
+        (2, marks(false, false, true, false)),
+        (3, marks(false, true, false, false)),
+        (4, marks(false, false, false, true)),
+        (5, marks(false, false, false, false)),
+        (6, marks(false, false, false, false)),
+    ] {
+        let doc = get(&q, n).await;
+        assert_eq!((doc.marks, missing(&doc)), (want, vec![]), "event {n}");
+        assert_eq!(doc.references, Some(direct(&db, &id(n)).await), "event {n}");
+    }
+    let address = Input::Address(Coordinate {
+        kind: Kind(30_023),
+        pubkey: PubKey(bytes(A1)),
+        d: "a".to_owned(),
+    });
+    let current = q.event(&address, None, ANSWER).await.unwrap();
+    assert_eq!(current.event.id, id(5));
+    assert_eq!(current.marks, marks(false, false, false, false));
+    let of = |cited_by_notes, reactions, reposts, zaps| {
+        Some(References {
+            cited_by_notes,
+            reactions,
+            reposts,
+            zaps,
+        })
+    };
+    assert_eq!(get(&q, 6).await.references, of(2, 3, 3, 1));
+    assert_eq!(get(&q, 1).await.references, of(1, 1, 0, 0));
+    assert_eq!(get(&q, 2).await.references, of(0, 0, 0, 0));
+
+    // 50,000 reactions more
+    run(
+        &db,
+        &format!(
+            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb', {INS} FROM numbers(50000)",
+            id(6)
+        ),
+    )
+    .await;
+    assert_eq!(get(&q, 6).await.references, of(2, 50_003, 3, 1));
+    let cut = q.event(&input(6), None, budget(20_000)).await.unwrap();
+    let whole = get(&q, 6).await;
+    assert_eq!((cut.references, cut.marks), (None, whole.marks));
+    assert_eq!(
+        (cut.event, cut.presence.map(|p| p.counts)),
+        (whole.event, whole.presence.map(|p| p.counts))
+    );
+}
+
+// Property: what the installation cannot know is null, with its word, and never false or 0. Before the first closed day
+// of the job no request is known, and `expired` and `replaced` are; while `tags` can lack rows there is no count, and
+// after its rebuild there is. Where the installation stores no request, none found is no answer, but one that it has
+// from before still marks its event; where it stores no reaction, or zaps without their tags, there is no count. Source
+// of truth: docs/spec/api.md#conventions ("Missing words") and docs/spec/data.md#current-state ("Levels").
+#[tokio::test]
+async fn not_known_is_null() {
+    let db = database().await;
+    let none = "[]".to_owned();
+    events(
+        &db,
+        &[
+            (1, 1, A1, AT, none.clone()),
+            (2, 1, A1, AT, none),
+            (3, 7, A2, AT, format!("[['e', '{}']]", id(1))),
+        ],
+    )
+    .await;
+    let q = query(&db).await;
+    let unmarked = |deletion_requested, vanish_requested| Marks {
+        deletion_requested,
+        expired: Some(false),
+        vanish_requested,
+        replaced: false,
+    };
+    let (deletion, vanish) = ("marks.deletion_requested", "marks.vanish_requested");
+    let one = Some(References {
+        cited_by_notes: 0,
+        reactions: 1,
+        reposts: 0,
+        zaps: 0,
+    });
+    let new = get(&q, 1).await;
+    assert_eq!((new.marks, new.references), (unmarked(None, None), one));
+    let not_measured = MissingWord::NotMeasured;
+    assert_eq!(
+        missing(&new),
+        [(deletion, not_measured), (vanish, not_measured)]
+    );
+
+    run(
+        &db,
+        &format!(
+            "INSERT INTO deletion VALUES ('e', unhex('{}'), unhex('{A1}'), '', {AT})",
+            id(1)
+        ),
+    )
+    .await;
+    done(&db, "deletion", 20_785, "ok").await;
+    marked_day::mark(db.postgres(), Locator::Tags, INS, SystemTime::now())
+        .await
+        .unwrap();
+    let gap = get(&q, 1).await;
+    let marked = unmarked(Some(true), Some(false));
+    assert_eq!((gap.marks, gap.references), (marked, None));
+    rebuild(&db, &[Locator::Tags]).await;
+    assert_eq!(get(&q, 1).await.references, one);
+
+    let storing = async |kind: u16, level: Level| {
+        let kinds = KindPolicy::new(&[(Selector::Kind(Kind(kind)), level)], Level::Full);
+        query_storing(&db, kinds.unwrap()).await
+    };
+    let not_collected = MissingWord::NotCollected;
+    let q = storing(5, Level::Skip).await;
+    let doc = get(&q, 1).await;
+    assert_eq!((doc.marks, missing(&doc)), (marked, vec![]));
+    let doc = get(&q, 2).await;
+    assert_eq!(doc.marks, unmarked(None, Some(false)));
+    assert_eq!(missing(&doc), [(deletion, not_collected)]);
+    let doc = get(&storing(62, Level::Meta).await, 2).await;
+    assert_eq!(doc.marks, unmarked(Some(false), None));
+    assert_eq!(missing(&doc), [(vanish, not_measured)]);
+    for (kind, level, word) in [
+        (7, Level::Skip, not_collected),
+        (9735, Level::Meta, not_measured),
+    ] {
+        let doc = get(&storing(kind, level).await, 1).await;
+        assert_eq!((doc.references, doc.marks), (None, marked));
+        assert_eq!(missing(&doc), [("references", word)]);
+    }
+}

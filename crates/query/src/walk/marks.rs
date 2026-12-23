@@ -14,6 +14,7 @@ use bigbrotr_core::policy::KindClass;
 use super::{Body, Group, Reads, join};
 use crate::ReadError;
 use crate::filter::Filter;
+use crate::presence::{DELETION, VANISH};
 
 /// The part of the budget of a page that its other reads leave for the marks.
 const KEPT: u64 = 16;
@@ -26,9 +27,6 @@ const KEYS: usize = 200_000;
 type Requests = HashMap<(String, String), u64>;
 /// The `created_at` and id of the winner, by kind, pubkey and the hash of `d`.
 type Winners = HashMap<(u16, String, String), (u64, String)>;
-
-/// The kind of a deletion request (NIP-09).
-const DELETION: u16 = 5;
 
 /// A key of a table: a tuple of the values of its first columns, or a condition of its own.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -100,23 +98,24 @@ impl Of<'_> {
         })
     }
 
-    fn marks(&self, now: u64, requests: &Requests, winners: &Winners) -> Marks {
+    /// `requests`: `None` while the statistics job has closed no day of `deletion`, so nothing is known of them.
+    fn marks(&self, now: u64, requests: Option<&Requests>, winners: &Winners) -> Marks {
         let b = self.body;
-        let at = |tk: &str, target: &[u8]| requests.get(&(tk.to_owned(), hash(target))).copied();
         let bytes = |text: &str| hex::decode(text).unwrap_or_default();
         let is_after = |at: Option<u64>| at.is_some_and(|at| at >= b.created_at);
         let winner = self
             .d
             .and_then(|d| winners.get(&(b.kind, b.pubkey.clone(), hash(d.as_bytes()))));
+        let is_deleted = |requests: &Requests| {
+            at(requests, "e", &bytes(&b.id)).is_some()
+                || self
+                    .d
+                    .is_some_and(|d| is_after(at(requests, "a", self.address(d).as_bytes())))
+        };
         Marks {
-            deletion_requested: Some(
-                at("e", &bytes(&b.id)).is_some()
-                    || self
-                        .d
-                        .is_some_and(|d| is_after(at("a", self.address(d).as_bytes()))),
-            ),
+            deletion_requested: requests.map(is_deleted),
             expired: Some(b.expiration().is_some_and(|at| at <= now)),
-            vanish_requested: Some(is_after(at("v", &bytes(&b.pubkey)))),
+            vanish_requested: requests.map(|r| is_after(at(r, "v", &bytes(&b.pubkey)))),
             replaced: winner
                 .is_some_and(|(at, id)| (*at, Reverse(id)) > (b.created_at, Reverse(&b.id))),
         }
@@ -138,6 +137,11 @@ impl Body {
         let at = self.first_tag("expiration")?.parse().ok()?;
         (at > 0).then_some(at)
     }
+}
+
+/// The time of the newest request of this kind and target.
+fn at(requests: &Requests, tk: &str, target: &[u8]) -> Option<u64> {
+    requests.get(&(tk.to_owned(), hash(target))).copied()
 }
 
 /// The condition for a long text in a column of a key: its start, which the key reads, and its hash. `head` is the
@@ -186,7 +190,8 @@ fn conditions(columns: &str, mut terms: Vec<Term>) -> Vec<String> {
         .collect()
 }
 
-/// The reads of the marks of `rows`: those of `deletion`, then those of `current`.
+/// The reads of the marks of `rows`: those of `deletion`, each with a row of no kind that has the last closed insert day
+/// of the table, then those of `current`.
 fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
     let requests = rows.iter().flat_map(|b| of(b).requests()).collect();
     let winners = rows.iter().filter_map(|b| of(b).winner()).collect();
@@ -195,7 +200,9 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
         .map(|c| {
             format!(
                 "SELECT toString(tk), lower(hex(BLAKE3(target))), max(del_ca) \
-                 FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target"
+                 FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target \
+                 UNION ALL SELECT '', '', toUInt64(max(done_ins)) \
+                 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion'"
             )
         });
     let winners = conditions("kind, pubkey, d", winners).into_iter().map(|c| {
@@ -236,11 +243,17 @@ impl Reads<'_> {
         let rows = &rows[..n?];
         let (of_requests, of_winners) = reads(rows);
         let mut requests = Requests::new();
+        let mut is_known = false;
         for sql in of_requests {
             for (tk, target, at) in self.fetch::<(String, String, u64)>(&sql, f).await? {
-                requests.insert((tk, target), at);
+                if tk.is_empty() {
+                    is_known = at > 0;
+                } else {
+                    requests.insert((tk, target), at);
+                }
             }
         }
+        let requests = is_known.then_some(&requests);
         let mut winners = Winners::new();
         for sql in of_winners {
             let rows = self.fetch::<(u16, String, String, u64, String)>(&sql, f);
@@ -253,7 +266,14 @@ impl Reads<'_> {
             .map_or(0, |d| d.as_secs());
         Ok(rows
             .iter()
-            .map(|b| of(b).marks(now, &requests, &winners))
+            .map(|b| {
+                let marks = of(b).marks(now, requests, &winners);
+                Marks {
+                    deletion_requested: self.q.requested(marks.deletion_requested, DELETION).ok(),
+                    vanish_requested: self.q.requested(marks.vanish_requested, VANISH).ok(),
+                    ..marks
+                }
+            })
             .collect())
     }
 }

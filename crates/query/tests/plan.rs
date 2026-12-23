@@ -1148,7 +1148,7 @@ async fn incomplete_not_absent() {
     let id = |hex: &str| Input::Hex(EventId(hex::decode(hex).unwrap().try_into().unwrap()));
 
     for hex in [id_of(2), MISSING.to_owned()] {
-        let err = q.event(&id(&hex), ANSWER).await.unwrap_err();
+        let err = q.event(&id(&hex), None, ANSWER).await.unwrap_err();
         assert!(
             matches!(&err, ReadError::IndexIncomplete { locator: "id_index", days } if days == &[INS]),
             "{err:?}"
@@ -1181,10 +1181,14 @@ async fn incomplete_not_absent() {
 
     repair::rebuild_marked(db.store()).await.unwrap();
     assert_eq!(
-        q.event(&id(&id_of(2)), ANSWER).await.unwrap().event.id,
+        q.event(&id(&id_of(2)), None, ANSWER)
+            .await
+            .unwrap()
+            .event
+            .id,
         id_of(2)
     );
-    let err = q.event(&id(MISSING), ANSWER).await.unwrap_err();
+    let err = q.event(&id(MISSING), None, ANSWER).await.unwrap_err();
     assert_eq!((err.problem().status, err.exit_code()), (404, 4));
     let page = q.events(&ids, None, ANSWER).await.unwrap();
     assert_eq!(ids_of(&page), [id_of(2)]);
