@@ -17,6 +17,7 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Event, Kind, PubKey};
 use bigbrotr_replay::{Handle, Hostile, Server};
 use bigbrotr_store::Store;
+use bigbrotr_store::pg::rows::own_events::OwnEvent;
 use bigbrotr_store::pg::rows::own_events::Publication::{self, Nip66, Nip85};
 use bigbrotr_store::testkit::Manual;
 use futures_util::{SinkExt, StreamExt};
@@ -56,6 +57,17 @@ fn settings(relays: &[&RelayUrl]) -> Publish {
         geohash_precision: 4,
         ..Publish::default()
     }
+}
+
+/// A rank of `d`, an event of the NIP-85 publication signed at `T0`.
+fn rank(d: &str) -> OwnEvent {
+    let template = Template {
+        created_at: (T0 / 1_000).cast_unsigned(),
+        kind: Kind(30_382),
+        tags: vec![vec!["d".to_owned(), d.to_owned()]],
+        content: String::new(),
+    };
+    own::signed(Nip85, &signer(9), template, format!("30382:{d}"), None)
 }
 
 /// The deliverer of the events of `publications` to `relays`, as a run of its own on `clock`.
@@ -520,15 +532,6 @@ async fn a_rest_for_each_publication() {
     })
     .await;
     let made = T0 / 1_000;
-    let rank = |d: &str| {
-        let template = Template {
-            created_at: made.cast_unsigned(),
-            kind: Kind(30_382),
-            tags: vec![vec!["d".to_owned(), d.to_owned()]],
-            content: String::new(),
-        };
-        own::signed(Nip85, &signer(9), template, format!("30382:{d}"), None)
-    };
     let to = [out.as_str().to_owned()];
     for d in ["a", "b"] {
         assert!(store.put_own_event(&rank(d), &to).await.unwrap());
@@ -704,7 +707,7 @@ async fn slow_relay_gets_a_batch_a_minute() {
 }
 
 // Property: a connection on which a batch got no `OK` is not used again: it can be dead with no word of it. The next
-// try of the event, a minute later, opens a new one. Source of truth: docs/spec/nip66.md#own-events ("Delivery"); the
+// try, a minute later, opens a new one, and the other publication opens none before. Source of truth: docs/spec/nip66.md#own-events ("Delivery"); the
 // connections that the relay of the test counted.
 #[tokio::test]
 async fn silent_connection_is_left() {
@@ -712,12 +715,20 @@ async fn silent_connection_is_left() {
     let store = w.db.store_as("census").await;
     let (out, heard) = plays(&w, "silent.test", |n| (n > 0).then_some((true, ""))).await;
     put(&store, 0, "", T0 / 1_000, &[&out]).await;
+    let to = [out.as_str().to_owned()];
+    assert!(store.put_own_event(&rank("a"), &to).await.unwrap());
     let clock = Manual::new(T0);
-    let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
+    let run = deliver(&w, &clock, &[Nip66, Nip85], &[&out]).await;
     rests_until(&clock, T0 + MIN).await;
-    assert_eq!(sends(&w).await, [(1, Some("timeout".to_owned()), false)]);
+    let tried = |s: &&(i16, Option<String>, bool)| s.0 > 0;
+    let first = sends(&w).await;
+    let first: Vec<_> = first.iter().filter(tried).collect();
+    assert_eq!(first, [&(1, Some("timeout".to_owned()), false)]);
     clock.set(T0 + MIN);
-    until("the event is sent", async || sends(&w).await[0].2).await;
+    until("both are sent", async || {
+        sends(&w).await.iter().all(|s| s.2)
+    })
+    .await;
     assert_eq!(heard.connections.load(SeqCst), 2);
     run.abort();
 }

@@ -470,8 +470,8 @@ enum Shut {
 
 impl<R: Resolve + Sync> Line<'_, R> {
     /// Sends what is due of `publications`, at once and then every `POLL_MS`, a batch of one of them at a time. A relay
-    /// that gives no connection, or that stops the sending, rests by the steps of a send before the next batch of any,
-    /// and from the first step again once it takes an event: one that is down costs its host no more than a few
+    /// that gives no connection or no `OK`, or that stops the sending, rests by the steps of a send before the next batch
+    /// of any, and from the first step again once it takes an event: one that is down costs its host no more than a few
     /// connections an hour. One that answers a batch and takes nothing of it rests for that publication alone, whose new
     /// events wait for the same step.
     async fn run(&self, publications: &[Publication]) {
@@ -544,7 +544,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
                         (relay.vain, rest.vain) = (0, 0);
                     }
                     let now = self.clock.now_ms();
-                    if slower || answers < sends.len() {
+                    if slower || !heard || answers < sends.len() {
                         relay.grow(now);
                     } else if taken == 0 {
                         rest.grow(now);

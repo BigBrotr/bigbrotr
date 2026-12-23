@@ -131,7 +131,7 @@ fn date(unix_s: u64) -> String {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let (days, s) = (unix_s / 86_400, unix_s % 86_400);
-    let weekday = WEEKDAYS[(days % 7) as usize];
+    let weekday = WEEKDAYS[usize::try_from(days % 7).unwrap_or(0)];
     let leap =
         |year: u64| year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400);
     let (mut year, mut day) = (1970, days);

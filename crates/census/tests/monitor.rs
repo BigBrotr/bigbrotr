@@ -719,12 +719,8 @@ mod monitor {
         w.relay(&format!("ws://{ONION}"), "up").await;
         w.candidates(&[onion(1)]).await;
         let waiting = "SELECT count(*) FROM candidate WHERE status = 'waiting' AND attempts = 0 AND last_reason IS NULL \
-            AND next_attempt_at = to_timestamp($1::float8 / 1000)";
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "a time of this century in ms is exact"
-        )]
-        let due = T0 as f64;
+            AND next_attempt_at = $1";
+        let due = std::time::UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
         let candidates = async |w: &World| -> i64 {
             let row = w.db.postgres().query_one(waiting, &[&due]).await;
             row.unwrap().get(0)
