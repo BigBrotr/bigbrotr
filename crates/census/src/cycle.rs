@@ -4,10 +4,11 @@
 //! stop is never stored, and a loop that wakes a whole slice late starts its next round at that time, not at the
 //! boundary it missed, so no round claims a time in which the census did nothing.
 //!
-//! Each round runs the checks of its due relays from its start (`checks`), and its rows wait until it ends. Then the canary says whether the network of this host worked (`canary`), the evidence of the slice moves the
-//! states and the healths of the registry (`judge`), and the round is sent as one epoch, its checks before its `rounds`
-//! row, so a round row never comes without its checks and a stopped round stores none (`epochs`). The rows go to the
-//! census chain of the store (`chain::census`), which writes them in its 10 s epochs; when the chain is held, the next
+//! Each round runs the checks of its due relays from its start (`checks`), and its rows wait until it ends. Then the
+//! canary says whether the network of this host worked (`canary`), the evidence of the slice moves the states and the
+//! healths of the registry (`judge`), and the round is sent as one epoch, its checks before its `rounds` row, so a
+//! round row never comes without its checks and a stopped round stores none (`epochs`). The rows go to the census chain
+//! of the store (`chain::census`), which writes them in its 10 s epochs; when the chain is held, the next
 //! judgement waits and the loop with it (docs/spec/flow.md#path, step 12).
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
@@ -140,6 +141,7 @@ pub async fn rounds<R: Resolve + Sync>(
         let mut before = std::mem::take(&mut probed);
         before.retain(|r| (started..finished).contains(&r.at_ms));
         checks.probed(&before);
+        checks.pool(canary.pool());
         if sound {
             checks.retry();
         }
@@ -165,6 +167,7 @@ pub async fn rounds<R: Resolve + Sync>(
             }
             if let Some(lost) = probe.lost() {
                 rows.iter_mut().for_each(|r| canary::without(lost, r));
+                canary::unreached(&mut rows);
             }
             let mut round = epochs.open().await?;
             let mut found = judge.read(store, &span, &rows).await?;

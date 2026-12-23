@@ -897,7 +897,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// Every census row of `checks`: (relay, round, type, status, at), by relay, round and type (`open` before `read`).
+/// Every census row of `checks`: (relay, round, type, status, at), by relay, round and type (`open`, `read`, `nip11`).
 async fn census_rows(db: &TempDb) -> Vec<(u32, u32, String, String, i64)> {
     db.clickhouse()
         .query(
@@ -963,7 +963,9 @@ async fn checks_stored() {
         })
         .collect();
     assert_eq!(spans, tiles);
-    let rows = census_rows(&db).await;
+    let mut rows = census_rows(&db).await;
+    // No relay has a NIP-11 document.
+    rows.retain(|r| r.2 != "nip11");
     for (relay, round, _, status, at) in &rows {
         let span = spans
             .iter()
@@ -1047,13 +1049,20 @@ async fn a_check_after_its_round_is_late() {
     let ok = |relay: RelayId, round: u32, kind: &str, at: i64| {
         (relay.0, round, kind.to_owned(), "ok".to_owned(), at)
     };
+    // The relays have no NIP-11 document. The `GET` of the held check goes out once it ended, in its round.
+    let none = |relay: RelayId, round: u32| {
+        let fail = ("nip11".to_owned(), "fail".to_owned());
+        (relay.0, round, fail.0, fail.1, judged)
+    };
     assert_eq!(
         census_rows(&db).await,
         [
             ok(a, 1, "open", T0),
             ok(a, 1, "read", T0),
+            none(a, 1),
             ok(b, 2, "open", judged),
-            ok(b, 2, "read", judged)
+            ok(b, 2, "read", judged),
+            none(b, 2)
         ]
     );
     let spans: Vec<(u32, i64, i64)> = rounds(&db).await.iter().map(|r| (r.0, r.2, r.3)).collect();
@@ -1206,7 +1215,9 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
     // Two checks reached the relay; only the one of the stored round is stored.
     assert_eq!(relays.counters(0).upgrades.len(), 2);
     let ok = |kind: &str| (d.0, 1, kind.to_owned(), "ok".to_owned(), judged);
-    assert_eq!(census_rows(&db).await, [ok("open"), ok("read")]);
+    // The relay has no NIP-11 document, and the probe that started the round could not be made: its failure says nothing.
+    let none = (d.0, 1, "nip11".to_owned(), "unknown".to_owned(), judged);
+    assert_eq!(census_rows(&db).await, [ok("open"), ok("read"), none]);
     let spans: Vec<(u32, i64, i64)> = rounds(&db).await.iter().map(|r| (r.0, r.2, r.3)).collect();
     assert_eq!(spans, [(1, T0 + SLICE_MS, T0 + 2 * SLICE_MS)]);
 }
@@ -1577,13 +1588,17 @@ async fn a_run_enters_its_list() {
         .map(|r| (i32::try_from(r.0).unwrap(), r.1, r.2, r.3))
         .collect();
     let ok = |id: i32, kind: &str| (id, 1, kind.to_owned(), "ok".to_owned());
+    // The relays have no NIP-11 document.
+    let none = |id: i32| (id, 1, "nip11".to_owned(), "fail".to_owned());
     assert_eq!(
         checked,
         [
             ok(ids[0], "open"),
             ok(ids[0], "read"),
+            none(ids[0]),
             ok(ids[1], "open"),
-            ok(ids[1], "read")
+            ok(ids[1], "read"),
+            none(ids[1])
         ]
     );
     // The next round can check the two again, at their points.

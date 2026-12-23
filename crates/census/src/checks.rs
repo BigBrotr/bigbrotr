@@ -63,6 +63,7 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::Error;
+use crate::canary;
 use crate::documents::{Documents, Found, Settled};
 use crate::installation::Installation;
 use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Reader, Subject};
@@ -267,8 +268,10 @@ pub struct Checks<'n, R> {
     /// The URLs of `[collect] relays = [list]`, read at the start of the run; `None` for `"discovered"`.
     listed: Option<HashSet<RelayUrl>>,
     late: HashSet<RelayId>,
-    /// The relays that the probe at the start of the open round checked.
-    probed: HashSet<RelayId>,
+    /// The relays that the probe at the start of the open round checked, each with whether it answered.
+    probed: HashMap<RelayId, bool>,
+    /// The canary pool: a `GET` leaves room for its probes (`canary::kept`).
+    pool: Vec<RelayUrl>,
     /// `Seen::again` of the stored rounds, until a probe passes; then `retried`, until a round is stored.
     again: HashSet<RelayId>,
     retried: HashSet<RelayId>,
@@ -283,8 +286,8 @@ pub struct Checks<'n, R> {
 
 /// How the check of one relay ended.
 enum Done {
-    /// The `open` and the `read` row, and the `nip11` check that went with them.
-    Rows(Box<([CheckRow; 2], Option<Got>)>),
+    /// The `open` and the `read` row, `None` when the probe has them, and the `nip11` check that went with them.
+    Rows(Box<(Option<[CheckRow; 2]>, Option<Got>)>),
     /// The host or the relay is at its hourly ceiling, in the budget rows or in the table of the process, the count
     /// failed, or the round ended before the check started: no connection, no row.
     Late,
@@ -329,7 +332,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             of,
             listed: listed.map(|l| l.iter().cloned().collect()),
             late: HashSet::new(),
-            probed: HashSet::new(),
+            probed: HashMap::new(),
+            pool: Vec::new(),
             again: HashSet::new(),
             retried: HashSet::new(),
             dormant_checked: HashMap::new(),
@@ -354,12 +358,13 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// The checks of the round `[started, finished)`: each due relay of `Store::census_relays` that the run measures
     /// (`Checks::new`), on a fresh connection, the relays of one host one after the other, at most `PARALLEL` checks at
     /// once. The time of each check is the time of `clock` at its start; a check whose time would be `finished` or
-    /// later is late, so each `open` and `read` row is inside the round. A relay that the probe at its start checked is not checked again
-    /// (`Checks::probed`). Due (docs/spec/census.md#cadence): an `active` relay at its
-    /// offset in the interval of its host; an `active` `unknown` relay at once, until a stored round of this run
-    /// checked it; an `active` `down` relay that collect does not read at its offset in the step of the retry ladder
-    /// (`down_ms`), by the age of the newest row of its state log; a `dormant` relay at its `recheck_at`, else once a
-    /// day; a relay that waited in the last round, or that a failed probe left due (`Checks::retry`), at once.
+    /// later is late, so each `open` and `read` row is inside the round. A relay that the probe at its start checked
+    /// (`Checks::probed`) gets no second check, only the `nip11` check that goes with it. Due
+    /// (docs/spec/census.md#cadence): an `active` relay at its offset in the interval of its host; an `active`
+    /// `unknown` relay at once, until a stored round of this run checked it; an `active` `down` relay that collect does
+    /// not read at its offset in the step of the retry ladder (`down_ms`), by the age of the newest row of its state
+    /// log; a `dormant` relay at its `recheck_at`, else once a day; a relay that waited in the last round, or that a
+    /// failed probe left due (`Checks::retry`), at once.
     ///
     /// Each check starts at its point of the round (docs/spec/census.md#pace, rule 1). A call that comes after
     /// `started`, as the judgement of the round before takes the first minute, spreads the points in their order over
@@ -439,7 +444,6 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             let due = match (r.state, r.health) {
                 // With a list, only its relays (docs/spec/census.md#scope).
                 _ if self.listed.as_ref().is_some_and(|l| !l.contains(&r.url)) => None,
-                _ if probed.contains(&r.id) => None,
                 _ if self.late.contains(&r.id) || self.retried.contains(&r.id) => Some(begins),
                 // Only clearnet before v0.5 (docs/spec/census.md#networks).
                 _ if r.network != Network::Clearnet => None,
@@ -469,7 +473,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 by_host.entry(r.host).or_default().push((point, r));
             }
         }
-        let hosts = self.hosts(by_host, clock, finished).await;
+        let hosts = self.hosts(by_host, &probed, clock, finished).await;
         self.late.clear();
         let mut out = Checked::default();
         for (r, done) in hosts {
@@ -480,18 +484,22 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 }
                 Done::Rows(done) => {
                     let (rows, nip11) = *done;
-                    let at_ms = rows[0].at_ms;
                     // A check that a pause skipped is no check of the relay.
-                    if rows[0].status != CheckStatus::Skip {
-                        match (r.state, r.health) {
-                            (RelayState::Dormant, _) => out.seen.dormant.push((r.id, at_ms)),
-                            (RelayState::Active, Health::Unknown) => out.seen.first.push(r.id),
+                    let open = rows.as_ref().map(|[open, _]| open);
+                    if open.is_none_or(|o| o.status != CheckStatus::Skip) {
+                        match (open, r.state, r.health) {
+                            (Some(o), RelayState::Dormant, _) => {
+                                out.seen.dormant.push((r.id, o.at_ms));
+                            }
+                            (Some(_), RelayState::Active, Health::Unknown) => {
+                                out.seen.first.push(r.id);
+                            }
                             _ => {}
                         }
                         let made = nip11.as_ref().is_some_and(Got::made);
                         out.seen.nip11.push((r.id, made));
                     }
-                    out.rows.extend(rows);
+                    out.rows.extend(rows.into_iter().flatten());
                     match nip11 {
                         Some(Got::Row(row)) => out.rows.push(row),
                         Some(Got::Document(found)) => out.documents.push(found),
@@ -558,7 +566,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     }
 
     /// `rows` are the checks of the probe at the start of the next round, and rows of it: a relay with a result there
-    /// gets no second connection in that round. A failure that says nothing of the relay (`unknown`) is no result, nor
+    /// gets no second `open` in that round. A failure that says nothing of the relay (`unknown`) is no result, nor
     /// is the `open` `ok` before it: a relay that takes the `REQ` and never answers is still to be judged.
     pub fn probed(&mut self, rows: &[CheckRow]) {
         self.probed = rows
@@ -568,8 +576,18 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 CheckStatus::Ok => r.kind == CheckKind::Read,
                 CheckStatus::Unknown | CheckStatus::Skip => false,
             })
-            .map(|r| RelayId(r.relay))
+            .map(|r| {
+                let answered = monitor::answered(r.status, r.reason, r.auth_challenge);
+                (RelayId(r.relay), r.kind == CheckKind::Read && answered)
+            })
             .collect();
+    }
+
+    /// `pool` is the canary pool from now on.
+    pub fn pool(&mut self, pool: &[RelayUrl]) {
+        if self.pool != pool {
+            self.pool = pool.to_vec();
+        }
     }
 
     fn successes(&self) -> MutexGuard<'_, HashMap<RelayId, i64>> {
@@ -581,6 +599,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     async fn hosts(
         &self,
         by_host: BTreeMap<u32, Vec<(i64, CensusRelay)>>,
+        probed: &HashMap<RelayId, bool>,
         clock: &dyn chain::Clock,
         finished: i64,
     ) -> Vec<(CensusRelay, Done)> {
@@ -598,7 +617,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     for (at, r) in relays {
                         // The round holds the sender, and never closes the places.
                         let _ = time.wait_for(|t| *t >= at).await;
-                        let d = self.relay(&r, clock, finished, places).await;
+                        let probe = probed.get(&r.id).copied();
+                        let d = self.relay(&r, probe, clock, finished, places).await;
                         done.push((r, d));
                     }
                     done
@@ -624,53 +644,61 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }
     }
 
-    /// The check of one relay in the round that ends at `finished`: the `open` and the `read`, then the `nip11` check
-    /// when it is due with them. It holds one of `places` while it can have a connection.
+    /// The check of one relay in the round that ends at `finished`: the `open` and the `read`, which `probe` replaces
+    /// (whether the relay answered the probe), then the `nip11` check when it is due with them. It holds one of
+    /// `places` while it can have a connection.
     async fn relay(
         &self,
         r: &CensusRelay,
+        probe: Option<bool>,
         clock: &dyn chain::Clock,
         finished: i64,
         places: &Semaphore,
     ) -> Done {
-        let rows = {
+        let rows = if probe.is_some() {
+            None
+        } else {
             // The round never closes the places.
             let _place = places.acquire().await;
             match self.open_read(r, clock, finished).await {
-                Ok(rows) => rows,
+                Ok(rows) => Some(rows),
                 Err(done) => return done,
             }
         };
-        let got = match self.nip11_due(r, &rows) {
+        let answered = probe.unwrap_or_else(|| {
+            rows.as_ref().is_some_and(|[_, read]| {
+                monitor::answered(read.status, read.reason, read.auth_challenge)
+            })
+        });
+        let got = match (self.nip11_due(r, answered), &rows) {
+            (false, _) => None,
             // The pause that skipped the check skips its `GET`.
-            true if rows[0].status == CheckStatus::Skip => {
+            (true, Some([open, _])) if open.status == CheckStatus::Skip => {
                 let s = Subject {
                     relay: r.id,
                     host: r.host,
-                    at_ms: rows[0].at_ms,
+                    at_ms: open.at_ms,
                 };
                 Some(Got::Row(Check::Paused(CheckKind::Nip11).row(s)))
             }
-            true => self.nip11(r, clock, places).await,
-            false => None,
+            (true, _) => self.nip11(r, clock, places).await,
         };
         Done::Rows(Box::new((rows, got)))
     }
 
-    /// Whether the check of `r` that gave `rows` has a `nip11` check (docs/spec/census.md#cadence): each one after a
-    /// check that had none, also when the `open` failed; for a `down` or a `dormant` relay only one that it answered.
-    fn nip11_due(&self, r: &CensusRelay, [_, read]: &[CheckRow; 2]) -> bool {
+    /// Whether a check of `r` has a `nip11` check (docs/spec/census.md#cadence): each one after a check that had none,
+    /// also when the `open` failed; for a `down` or a `dormant` relay only one that it `answered`.
+    fn nip11_due(&self, r: &CensusRelay, answered: bool) -> bool {
         match (r.state, r.health) {
-            (RelayState::Active, Health::Down) | (RelayState::Dormant, _) => {
-                monitor::answered(read.status, read.reason, read.auth_challenge)
-            }
+            (RelayState::Active, Health::Down) | (RelayState::Dormant, _) => answered,
             _ => !self.nip11_made.contains(&r.id),
         }
     }
 
-    /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count. Its rows of
-    /// PostgreSQL are those of this time: the round began up to a slice before.
-    async fn budget(&self, r: &CensusRelay, at_ms: i64) -> Budget {
+    /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count; it leaves the
+    /// relay `kept` connections of its hour. Its rows of PostgreSQL are those of this time: the round began up to a
+    /// slice before.
+    async fn budget(&self, r: &CensusRelay, at_ms: i64, kept: usize) -> Budget {
         let at = system_time(at_ms);
         let coordination = &self.net.coordination;
         let read = async {
@@ -690,7 +718,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             return Budget::Paused;
         }
         let host_hour = usize::try_from(host.conns_hour).unwrap_or(usize::MAX);
-        if host_hour >= CONNECTIONS_PER_HOST || full(status.as_deref(), at_ms) {
+        if host_hour >= CONNECTIONS_PER_HOST || full(status.as_deref(), at_ms, kept) {
             return Budget::Late;
         }
         if let Err(e) = coordination.count_connection(r.id, at).await {
@@ -728,7 +756,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             host: r.host,
             at_ms,
         };
-        let (status, host_sockets) = match self.budget(r, at_ms).await {
+        let (status, host_sockets) = match self.budget(r, at_ms, 0).await {
             Budget::Counted {
                 status,
                 host_sockets,
@@ -771,7 +799,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             host: r.host,
             at_ms: clock.now_ms(),
         };
-        match self.budget(r, s.at_ms).await {
+        let kept = match self.pool.contains(&r.url) {
+            true => canary::kept(self.pool.len(), s.at_ms),
+            false => 0,
+        };
+        match self.budget(r, s.at_ms, kept).await {
             Budget::Counted { .. } => {}
             Budget::Paused => return Some(Got::Row(Check::Paused(CheckKind::Nip11).row(s))),
             Budget::Late | Budget::Left => return None,
@@ -1010,14 +1042,14 @@ async fn read(socket: &mut Socket, table: &Table, url: &RelayUrl) -> (Read, bool
     }
 }
 
-/// Whether the relay of `status`, its row in the shared budget, has all its new connections of the UTC hour of `at_ms`,
-/// those of every role together (docs/spec/collect.md#limits).
-pub(crate) fn full(status: Option<&RelayStatus>, at_ms: i64) -> bool {
+/// Whether the relay of `status`, its row in the shared budget, has all its new connections of the UTC hour of `at_ms`
+/// but the last `kept`, those of every role together (docs/spec/collect.md#limits).
+pub(crate) fn full(status: Option<&RelayStatus>, at_ms: i64, kept: usize) -> bool {
     let hour = at_ms - at_ms.rem_euclid(HOUR_MS);
     let conns = status
         .filter(|s| s.hour_start.map(unix_ms) == Some(hour))
         .map_or(0, |s| usize::try_from(s.conns_hour).unwrap_or(0));
-    conns >= CONNECTIONS_PER_RELAY
+    conns.saturating_add(kept) >= CONNECTIONS_PER_RELAY
 }
 
 /// The key of `refusal` in `refusals_day` (docs/spec/data.md#postgresql).

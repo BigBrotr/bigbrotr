@@ -289,7 +289,7 @@ async fn epoch_tokens() {
             .round(&store, &w.clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS)
             .await
             .unwrap();
-        assert_eq!(found.rows.len(), 2);
+        assert_eq!(found.rows.len(), 3);
         let mut round = epochs.open().await.unwrap();
         round.checks(held.lock(), found.rows).await.unwrap();
         // The second one is dropped.
@@ -319,8 +319,10 @@ async fn epoch_tokens() {
         [
             check("open", T0, 1),
             check("read", T0, 1),
+            check("nip11", T0, 1),
             check("open", T0 + 2 * SLICE_MS, 2),
             check("read", T0 + 2 * SLICE_MS, 2),
+            check("nip11", T0 + 2 * SLICE_MS, 2),
         ]
     );
     let latest: Vec<(String, u32, i64)> = ch
@@ -566,8 +568,7 @@ async fn refused_never_judges() {
             }
         }
     }
-    let first =
-        "SELECT toUnixTimestamp64Milli(min(at)) FROM checks WHERE relay = ? AND status = 'fail'";
+    let first = "SELECT toUnixTimestamp64Milli(min(at)) FROM checks WHERE relay = ? AND status = 'fail' AND type != 'nip11'";
     let mut since = Vec::new();
     for r in refusing {
         assert_eq!(w.health(r).await, words("active", "up"), "{}", r.url);

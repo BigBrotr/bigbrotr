@@ -223,11 +223,11 @@ async fn listed(net: &Handle, relays: usize, ips: &[IpAddr]) -> (World, Vec<Rela
     (w, list)
 }
 
-/// The most connections that one relay got from the census in one UTC hour, by its `open` rows.
+/// The most connections that one relay got from the census in one UTC hour, by its `open` and `nip11` rows.
 async fn most_in_an_hour(w: &World) -> u64 {
     w.db.clickhouse()
         .query(
-            "SELECT max(n) FROM (SELECT count() AS n FROM checks WHERE type = 'open' AND method < 128 \
+            "SELECT max(n) FROM (SELECT count() AS n FROM checks WHERE type != 'read' AND method < 128 \
              GROUP BY relay, toStartOfHour(at))",
         )
         .fetch_one()
@@ -325,8 +325,8 @@ async fn families_stored(w: &World) -> Vec<String> {
 // asked over IPv4, and `families` stays `v4v6`. When no relay answers over IPv4 the family is lost, also in a list that
 // asks one relay first: `families` is `v6`, and a relay reachable only over IPv4 keeps its health, its failure
 // `unknown` with `tcp_v4 = monitor`. The relays of the list keep theirs in both cases. Each connection of a probe, the
-// second one to a relay too, is in the counters of the relay (`conns_day`, `requests_day`) and has its `open` row, and
-// each `REQ` its `read` row. Source of truth: docs/spec/census.md#canary ("Per family"), #health-evidence ("Both
+// second one to a relay too, is in the counters of the relay (`conns_day`, `requests_day`) and has its `open` row, as
+// each `GET` has its `nip11` row and each `REQ` its `read` row. Source of truth: docs/spec/census.md#canary ("Per family"), #health-evidence ("Both
 // address families"), docs/spec/data.md#postgresql ("Day counters"); the rows read with SQL.
 #[tokio::test]
 async fn the_ipv4_of_the_canary() {
@@ -373,7 +373,7 @@ async fn the_ipv4_of_the_canary() {
         let rows: (u64, u64, u64, u64) =
             w.db.clickhouse()
                 .query(
-                    "SELECT countIf(type = 'open'), countIf(type = 'read' AND status != 'skip'), \
+                    "SELECT countIf(type != 'read'), countIf(type = 'read' AND status != 'skip'), \
                        countIf(type = 'open' AND status = 'ok'), uniqExactIf(at, type = 'open' AND status = 'ok') \
                      FROM checks WHERE relay = ? AND method < 128",
                 )
@@ -698,6 +698,8 @@ impl Route6 {
         self.task.abort();
         let _ = self.task.await;
         let hold = tokio::net::TcpSocket::new_v6().unwrap();
+        // The connections that this side closed first still hold the port.
+        hold.set_reuseaddr(true).unwrap();
         hold.bind(SocketAddr::from((Ipv6Addr::LOCALHOST, self.port)))
             .unwrap();
         hold

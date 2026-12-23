@@ -27,7 +27,7 @@ mod nip11 {
         CheckStatus, Health, KindRange, Limitation, Nip11Check, RetentionEntry,
     };
     use bigbrotr_core::relay_state::CheckReason;
-    use bigbrotr_core::url::canonical;
+    use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{Clock, Table};
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
     use bigbrotr_net::fetch::DOCUMENT_MAX;
@@ -491,6 +491,45 @@ mod nip11 {
         let (rows, _) = w.round(&mut checks, T0 + 3 * HALF).await;
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(got(), (1, 1));
+    }
+
+    // Property: a relay that the canary probe checked at the start of its round gets no second `open` there, and still
+    // the `GET` that is due with its check, so a relay whose check point is always at its probe has its document. The
+    // `GET` of a relay of the pool leaves room in its hour for the probes still to come: in a pool of 9 the next turn,
+    // over two families, so the 10 connections before it hold it, and do not hold that of a relay outside the pool.
+    // Source of truth: docs/spec/census.md#canary ("Canary relays", "Canary probe"); the GETs and the upgrades that the
+    // relays counted.
+    #[tokio::test]
+    async fn a_canary_relay() {
+        let net = replay(3, Vec::new()).await;
+        let w = World::new().await;
+        let mut ids = Vec::new();
+        for (i, name) in ["roomy", "busy", "outside"].into_iter().enumerate() {
+            ids.push(w.relay(name, net.addr(i), "active", "up").await);
+        }
+        let others = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+        let at = UNIX_EPOCH + Duration::from_millis((T0 + HALF).unsigned_abs());
+        for id in &ids[1..] {
+            for _ in 0..9 {
+                others.count_connection(*id, at).await.unwrap();
+            }
+        }
+        let mut pool: Vec<RelayUrl> = (0..7)
+            .map(|i| canonical(&format!("wss://other{i}.test")).unwrap())
+            .collect();
+        for (i, name) in ["roomy", "busy"].into_iter().enumerate() {
+            pool.push(canonical(&format!("ws://{name}.test:{}", net.addr(i).port())).unwrap());
+        }
+        let probe = [CheckKind::Open, CheckKind::Read]
+            .map(|kind| CheckRow::new(kind, ids[0].0, 1, T0 + HALF, CheckStatus::Ok));
+
+        let mut checks = w.checks();
+        checks.pool(&pool);
+        checks.probed(&probe);
+        let (rows, _) = w.round(&mut checks, T0 + HALF).await;
+        let got = [0, 1, 2].map(|i| (net.counters(i).upgrades.len(), gets(&net, i)));
+        assert_eq!(got, [(0, 1), (1, 0), (1, 1)]);
+        assert_eq!(rows.len(), 2);
     }
 
     // Property: `docs.facts` holds the fields that the document states and no other key, and reads into the type of
