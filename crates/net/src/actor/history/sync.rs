@@ -432,14 +432,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// Room for `ids` ids in the share of the lists, behind the sessions that wait already. A session that waits holds
     /// no history permit, so the one with the room gets the permits of its rounds. The history socket is read
-    /// meanwhile: the relay gets its pongs and keeps it open. One that the relay closes is gone, and the session keeps
-    /// its place. `Err`: `no_credit` at credit 0, `interrupted` at `stop`.
+    /// meanwhile, each frame with a permit of its own bytes that goes with it: the relay gets its pongs and keeps the
+    /// socket open. One that the relay closes is gone, and the session keeps its place. `Err`: `no_credit` at credit 0,
+    /// `interrupted` at `stop`.
     async fn lists(&mut self, ids: usize, s: &mut Running) -> Result<ListPermit, Status> {
         let lists = self.ctx.shared.lists.clone();
         if let Some(room) = lists.try_take(ids) {
             return Ok(room);
         }
-        self.samples.permit = None;
+        // Set aside for the wait: `Ctx::take` takes the reservation of the samples again with each frame.
+        let samples = std::mem::take(&mut self.samples).bytes;
         self.credit(&None);
         let clock = self.ctx.shared.clock.clone();
         let mut socket = self.socket.take();
@@ -472,6 +474,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 break Err(Status::NoCredit);
             }
         };
+        self.samples.bytes = samples;
         if let Some(socket) = socket {
             self.keep(socket);
         }

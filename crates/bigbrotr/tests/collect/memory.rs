@@ -197,8 +197,7 @@ async fn over_its_share_history_stops() {
         !c.lines("history session starts").is_empty() && sessions("open").await > 0
     })
     .await;
-    // Never all 20,000 at one time: the row of an id leaves with its body, and the first bodies come before the last
-    // rows.
+    // Most, not all: the row of an id leaves with its body, so all 20,000 are there for some 2 s only.
     let rows = "SELECT count(*) FROM wanted";
     c.until("most of its wanted ids are in memory", async |_| {
         let rows = db.postgres().query_one(rows, &[]).await.unwrap();

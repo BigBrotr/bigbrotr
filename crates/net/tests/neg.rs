@@ -22,7 +22,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Window};
 use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stop};
-use bigbrotr_net::addr::{Clock, REQUESTS_PER_MINUTE, Table};
+use bigbrotr_net::addr::{Clock, Kind as Use, OTHER_SOCKETS, REQUESTS_PER_MINUTE, Table};
 use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
 use bigbrotr_net::neg::{
     self, Caps, Client, ListRoom, MESSAGE_MAX, NegError, Refused, SET_MAX, ServerSet, Step,
@@ -1669,17 +1669,75 @@ async fn more_sessions_than_the_room() {
     assert_eq!(rooms.0.in_use(PoolKind::History), 0);
 }
 
+/// Property: a relay that lost its events: the have ids count in the room of the lists beside the need ids, so 1,000
+/// local ids that the relay does not have cut a window whose `COUNT` of 100 fits the room of 300. The session names all
+/// of them and the 50 new ids, and covers its window. Source of truth: the two sets, 1,000 ids spread evenly over the
+/// window, so its quarters are the first pieces with lists that fit; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn have_ids_count_in_the_room() {
+    let w = eight_days();
+    let mut small = limits();
+    small.neg_kept_max = 300;
+    let (lost, there) = (spread(1_000, w, 90), spread(100, w, 91));
+    let (_net, tap, mut run) = nip77(there.clone(), 1_000_000, Play::pass(), small).await;
+    let mut local = local_of(&lost);
+    local.extend(local_of(&there[..50]));
+    run.actor
+        .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    assert_eq!(got.end.remote_ids, 100);
+    let have: BTreeSet<EventId> = got.have.iter().map(|h| h.0).collect();
+    assert_eq!(have, lost.iter().map(|e| e.id).collect());
+    let need: BTreeSet<EventId> = got.need.iter().flatten().copied().collect();
+    assert_eq!(need, there[50..].iter().map(|e| e.id).collect());
+    // The window, its halves, its quarters.
+    assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 1 + 2 + 4);
+}
+
+/// Frames that answer no request: a `NOTICE` that refuses nothing, a challenge, and late frames of closed requests.
+const LATE: [&str; 5] = [
+    r#"["NOTICE","we keep this socket warm"]"#,
+    r#"["AUTH","a challenge"]"#,
+    r#"["NEG-MSG","old","6100"]"#,
+    r#"["CLOSED","old","error: closed late"]"#,
+    r#"["EVENT","old",{}]"#,
+];
+/// The time in which all of `LATE` come.
+const ALL_LATE: Duration = Duration::from_secs(6);
+
+/// A relay that answers a `COUNT` with 80 and sends one frame of `LATE` a second after it.
+fn count_then_late() -> Play {
+    Play {
+        up: Box::new(|text| {
+            if !text.starts_with(r#"["COUNT""#) {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let count = format!(r#"["COUNT","{sub}",{{"count":80}}]"#);
+            let late = (1..).zip(LATE).map(|(s, f)| (s, f.to_owned()));
+            let all = std::iter::once((0, count)).chain(late);
+            Up::Later(all.map(|(s, f)| (Duration::from_secs(s), f)).collect())
+        }),
+        ..Play::pass()
+    }
+}
+
 /// A process whose room of the lists holds one reconciliation of 100 ids, and the actor that has it: its session is at
-/// its end, and nobody reads its need list of 90 ids. Then a second session, on a relay with 80 ids, that waits for
-/// the room on its open socket.
-async fn waits_for_the_room(w: Window, samples: bool) -> ((Pool, ListRoom), Beside, Beside) {
+/// its end, and nobody reads its need list of 90 ids. Then a second session, on a relay with 80 ids and `play`, that
+/// waits for the room on its open socket.
+async fn waits_for_the_room(
+    w: Window,
+    play: Play,
+    samples: bool,
+) -> ((Pool, ListRoom), Beside, Beside) {
     let mut small = limits();
     small.neg_kept_max = 100;
     let rooms = (history_pool(POOL_BYTES), ListRoom::new(100 * ID_BYTES));
     let mut first = Beside::new(spread(90, w, 57), Play::pass(), small, &rooms, false).await;
     first.start(w, None).await;
     logged(&first.tap, "NEG-CLOSE").await;
-    let mut second = Beside::new(spread(80, w, 58), Play::pass(), small, &rooms, samples).await;
+    let mut second = Beside::new(spread(80, w, 58), play, small, &rooms, samples).await;
     second.start(w, None).await;
     settle().await;
     assert_eq!(counts(&second.tap), [80]);
@@ -1695,7 +1753,7 @@ async fn waits_for_the_room(w: Window, samples: bool) -> ((Pool, ListRoom), Besi
 #[tokio::test(start_paused = true)]
 async fn relay_closes_while_the_session_waits() {
     let w = eight_days();
-    let (rooms, mut first, mut second) = waits_for_the_room(w, false).await;
+    let (rooms, mut first, mut second) = waits_for_the_room(w, Play::pass(), false).await;
     second.tap.reset.notify_waiters();
     settle().await;
     assert_eq!(second.opened(), 0);
@@ -1710,15 +1768,139 @@ async fn relay_closes_while_the_session_waits() {
     assert_eq!(rooms.1.in_use(), 0);
 }
 
+/// Hostile: the relay closes the history socket of a session that waits for the room of its lists, and no place of its
+/// address is free for the one more dial, which has the room in hand: the dial ends at the silence limit, the session
+/// `interrupted`, and the room goes to the others. Source of truth: the clock; the places that the test holds; the
+/// room's own count.
+#[tokio::test(start_paused = true)]
+async fn dial_with_the_room_in_hand_ends() {
+    let w = eight_days();
+    let (rooms, mut first, mut second) = waits_for_the_room(w, Play::pass(), false).await;
+    second.tap.reset.notify_waiters();
+    settle().await;
+    let place = |_| second.run.table.socket(second.tap.addr.ip(), Use::Other);
+    let places: Vec<_> = (0..OTHER_SOCKETS).map_while(place).collect();
+    assert_eq!(places.len(), OTHER_SOCKETS);
+    let from_ms = second.run.clock.unix_ms();
+    assert_eq!(first.run.until_end().await.1.status, Status::Ok);
+    settle().await;
+    assert_eq!(rooms.1.in_use(), 100);
+    let end = tokio::time::timeout(Duration::from_secs(DAY), second.run.until_end()).await;
+    let end = end.expect("the dial holds the room with no end").1;
+    assert_eq!(end.status, Status::Interrupted);
+    assert!(end.window.is_empty());
+    let silent_ms = i64::from(limits().silent_s) * 1_000;
+    let waited_ms = end.ended_ms - from_ms;
+    assert!(
+        (silent_ms..silent_ms + 1_000).contains(&waited_ms),
+        "{waited_ms}"
+    );
+    assert_eq!(second.opened(), 0);
+    assert_eq!(rooms.1.in_use(), 0);
+}
+
+/// Property: a session that waits for the room of its lists holds no byte of the history pool after a frame that its
+/// relay sends meanwhile, whatever the frame. So two that wait both cover their windows with a credit for one answer and
+/// one reservation of samples: if each kept a reservation, the one that gets the room would wait for the bytes of the
+/// other for ever. Race: the frames come between the `COUNT` of a session and its room. Source of truth: the pool, read
+/// after each frame; the taps' logs.
+#[tokio::test(start_paused = true)]
+async fn frame_in_the_wait_for_the_room_holds_no_byte() {
+    let w = eight_days();
+    let (rooms, mut first, second) = waits_for_the_room(w, count_then_late(), true).await;
+    let mut small = limits();
+    small.neg_kept_max = 100;
+    let relay = spread(80, w, 59);
+    let mut third = Beside::new(relay, count_then_late(), small, &rooms, true).await;
+    third.start(w, None).await;
+    for _ in 0..ALL_LATE.as_secs() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        settle().await;
+        let last = second.tap.history().pop().unwrap().text;
+        assert_eq!(rooms.0.in_use(PoolKind::History), 0, "{last}");
+    }
+    let answer = u64::try_from(small.neg_message_max).unwrap();
+    rooms.0.credit().set(answer + 200_000);
+    for one in [&second, &third] {
+        let came = one.tap.history();
+        let came = came.iter().filter(|f| LATE.contains(&f.text.as_str()));
+        assert_eq!((came.count(), one.opened()), (LATE.len(), 0));
+    }
+    assert_eq!(first.run.until_end().await.1.status, Status::Ok);
+    // The lists of a session drop with its reports, so the other gets the room.
+    let end = async |mut one: Beside| unsampled(&mut one.run).await.1;
+    let both = async { tokio::join!(end(second), end(third)) };
+    let ends = tokio::time::timeout(Duration::from_secs(DAY), both).await;
+    let ends = ends.expect("the sessions wait for each other");
+    for end in [ends.0, ends.1] {
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+    }
+    assert_eq!(rooms.0.in_use(PoolKind::History), 0);
+    assert_eq!(rooms.1.in_use(), 0);
+}
+
+/// Property (case table): the room of its lists comes to a session while others hold the whole history pool, and a frame
+/// of its relay has waited for its bytes since before. The session keeps its room and waits for the pool: it covers its
+/// window when the bytes come back, and ends at that instant `interrupted` at a stop and `no_credit` at credit 0, with
+/// no `NEG-OPEN`. Its room goes back each time. Source of truth: the clock, the permit and the credit that the test
+/// holds; the room's own count; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn room_comes_while_the_pool_is_empty() {
+    let w = eight_days();
+    for status in [Status::Ok, Status::Interrupted, Status::NoCredit] {
+        let (rooms, mut first, mut second) = waits_for_the_room(w, count_then_late(), true).await;
+        let others = rooms.0.try_take(PoolKind::History, POOL_BYTES).unwrap();
+        tokio::time::sleep(ALL_LATE).await;
+        assert_eq!(first.run.until_end().await.1.status, Status::Ok);
+        settle().await;
+        assert_eq!((rooms.1.in_use(), second.opened()), (100, 0));
+        let from_ms = second.run.clock.unix_ms();
+        let end = match status {
+            Status::Interrupted => {
+                let rest = second.run.stop(Stop::Clean).await;
+                match rest.into_iter().next() {
+                    Some(Report::SessionEnd(e)) => e,
+                    other => panic!("want the end of the session, got {other:?}"),
+                }
+            }
+            Status::NoCredit => {
+                rooms.0.credit().set(0);
+                second.run.until_end().await.1
+            }
+            _ => {
+                drop(others);
+                unsampled(&mut second.run).await.1
+            }
+        };
+        assert_eq!(end.status, status);
+        if status == Status::Ok {
+            assert_eq!(end.window, w);
+        } else {
+            assert!(end.window.is_empty());
+            assert_eq!(end.ended_ms, from_ms);
+            assert!(frames(&second.tap, "NEG-OPEN", true).is_empty());
+        }
+        assert_eq!(rooms.1.in_use(), 0);
+    }
+}
+
 /// Property (case table): a session that waits for the room of its lists ends at a clean stop at that instant,
-/// `interrupted`, and at credit 0 within a second, `no_credit`; it asks nothing more, and its place goes. Source of
-/// truth: the clock and the credit that the test sets; the tap's log; the room's own count once the first session's list
-/// is read.
+/// `interrupted`, and at credit 0 within a second, `no_credit`, also after frames that its relay sent in the wait; it
+/// asks nothing more, and its place goes. Source of truth: the clock and the credit that the test sets; the tap's log;
+/// the room's own count once the first session's list is read.
 #[tokio::test(start_paused = true)]
 async fn wait_for_the_room_ends() {
     let w = eight_days();
-    for stop in [true, false] {
-        let (rooms, mut first, mut second) = waits_for_the_room(w, true).await;
+    for (stop, late) in [(true, false), (false, false), (true, true), (false, true)] {
+        let play = if late {
+            count_then_late()
+        } else {
+            Play::pass()
+        };
+        let (rooms, mut first, mut second) = waits_for_the_room(w, play, true).await;
+        if late {
+            tokio::time::sleep(ALL_LATE).await;
+        }
         let from_ms = second.run.clock.unix_ms();
         let end = if stop {
             let rest = second.run.stop(Stop::Clean).await;
