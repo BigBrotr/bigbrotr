@@ -631,11 +631,6 @@ async fn pruned_events_come_again() {
     assert_eq!(rig.read(DELAYS).await, [delays.as_str()]);
     assert_eq!(rig.read(LAGS).await, lags);
 
-    let month = Month::parse("2026-11").unwrap();
-    let store = rig.db.store();
-    prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
-        .await
-        .unwrap();
     let mut rows = Rows::default();
     let day = x + DAY * 1_000;
     list(&mut rows, 1, T - 30 * DAY, D + 1, &[(A, "")]);
@@ -644,8 +639,7 @@ async fn pruned_events_come_again() {
     rows.copies(&old, D + 1, &[(1, "live", day), (5, "live", day)]);
     rows.event(1, 1, october + 1, D + 1, &[(1, "live", day)]);
     rows.event(1, 1, T, D + 1, &[(1, "live", day)]);
-    rows.write(&rig).await;
-    rig.run(D + 1).await;
+    october_goes(&rig, rows).await;
     let new = format!("1 202612 17 unclassified {} 1", D + 1);
     let delays = [delays, new];
     let lags = [
@@ -659,6 +653,87 @@ async fn pruned_events_come_again() {
         rebuilt(&rig, "delay_first", D + 1).await;
         rebuilt(&rig, "relay_lag", D + 1).await;
     }
+}
+
+/// Removes the months before 2026-11 with `prune --before`, and gives the events of the insert day `D + 1` to the job.
+async fn october_goes(rig: &Rig, next: Rows) {
+    let month = Month::parse("2026-11").unwrap();
+    let store = rig.db.store();
+    prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
+        .await
+        .unwrap();
+    next.write(rig).await;
+    rig.run(D + 1).await;
+}
+
+// Property (a stated limit): a burst of 10 events of October and 10 of November is `sync` in both months, also after
+// `prune --before` removed October and the next day ran. A rebuild copies the rows of October, and the 10 of November,
+// which are no burst alone, are `unclassified` in it: the record cannot say that there were more. Source of truth: the
+// rows by hand, and docs/spec/statistics.md#delay-first.
+#[tokio::test]
+async fn a_rebuild_counts_a_burst_without_its_removed_events() {
+    let rig = rig().await;
+    let mut rows = Rows::default();
+    let x = NOON * 1_000;
+    for i in 0..20 {
+        let days = if i < 10 { 43 } else { 20 };
+        rows.event(1, 1, T - days * DAY, D, &[(1, "live", x + i)]);
+    }
+    rows.write(&rig).await;
+    rig.run(D).await;
+    let mut next = Rows::default();
+    next.event(1, 1, T + DAY, D + 1, &[(1, "live", (T + DAY) * 1_000)]);
+    october_goes(&rig, next).await;
+    let all = |class: &str| {
+        [
+            format!("1 202610 22 sync {D} 10"),
+            format!("1 202611 21 {class} {D} 10"),
+            format!("1 202612 0 no {} 1", D + 1),
+        ]
+    };
+    assert_eq!(rig.read(DELAYS).await, all("sync"));
+    rebuilt(&rig, "delay_first", D + 1).await;
+    assert_eq!(rig.read(DELAYS).await, all("unclassified"));
+}
+
+// Property (a stated limit): the pairs of an author whose one list is of October count in October and in December, also
+// after `prune --before` removed October. From the next insert day on that author declares no relay, so a new pair is in
+// no row, and a rebuild copies the rows of October and has none of December; the pair of an author with a list of November
+// stays. Source of truth: the rows by hand, and docs/spec/statistics.md#relay-lag.
+#[tokio::test]
+async fn a_rebuild_reads_no_list_of_a_removed_month() {
+    let rig = rig().await;
+    let x = NOON * 1_000;
+    let copies = [(1, "live", x), (5, "live", x + 64)];
+    let mut rows = Rows::default();
+    for (author, listed) in [(1, T - 43 * DAY), (2, T - 20 * DAY)] {
+        list(&mut rows, author, listed, D, &[(A, ""), (C, "")]);
+        rows.event(author, 1, T, D, &copies);
+    }
+    rows.event(1, 1, T - 43 * DAY, D, &copies);
+    rows.write(&rig).await;
+    rig.run(D).await;
+    let row =
+        |relay: u32, month: u32, b: u32, ins: i32, n: u32| format!("{relay} {month} {b} {ins} {n}");
+    let october = [row(1, 202_610, 0, D, 1), row(5, 202_610, 7, D, 1)];
+    let of = |old: u32| [row(1, 202_612, 0, D, old), row(5, 202_612, 7, D, old)];
+    let all = |old: u32, new: &[String]| {
+        let [first, last] = of(old);
+        let mut rows = [&october[..], &[first, last], new].concat();
+        rows.sort();
+        rows
+    };
+    assert_eq!(rig.read(LAGS).await, all(2, &[]));
+
+    let mut next = Rows::default();
+    for author in [1, 2] {
+        next.event(author, 1, T + 1, D + 1, &[(1, "live", x + DAY * 1_000)]);
+    }
+    october_goes(&rig, next).await;
+    let new = [row(1, 202_612, 0, D + 1, 1)];
+    assert_eq!(rig.read(LAGS).await, all(2, &new));
+    rebuilt(&rig, "relay_lag", D + 1).await;
+    assert_eq!(rig.read(LAGS).await, all(1, &new));
 }
 
 // Property: a day of 100,000 events, whose join of the working tables does not fit one statement, gives both tables the

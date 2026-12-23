@@ -10,6 +10,8 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_jobs::io::export::{self, ExportCmd, Said};
+use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_replay::fixtures::synthetic;
@@ -495,6 +497,56 @@ async fn sum_table_fails_before_and_after_its_mark() {
     }
     assert_eq!(rig.checkpoints().await, all_but(D, &wait("failed")));
     assert_eq!(rig.read("SELECT sum(versions) FROM current").await, ["3"]);
+}
+
+// Property: with the step of `write_relay_span` failed, `relay_lag` alone waits a day behind the others, and a folder
+// ends at the day before; when the next run of the job has ended both, it holds that day too. Source of truth: the
+// checkpoints, and "whose statistics job has ended" of docs/spec/data.md#export.
+#[tokio::test]
+async fn a_table_that_waits_holds_the_export() {
+    let rig = Rig::new().await;
+    rig.write(&[one_of_each(D, 1), one_of_each(D + 1, 2)].concat())
+        .await;
+    rig.run(D).await;
+    let cut = async || {
+        let cmd = ExportCmd {
+            out: rig.db.name().into(),
+            kinds: Vec::new(),
+            since: None,
+            until: None,
+            relay: None,
+            format: Form::Parquet,
+            after: None,
+            dry_run: true,
+        };
+        let run = export::Run {
+            job: rig.job(),
+            version: "0.4.0",
+            commit: "3f9c2ab",
+            now_ms: i64::try_from((T + 2 * DAY + 900) * 1_000).unwrap(),
+        };
+        let mut day = String::new();
+        let mut hears = |said: Said<'_>| {
+            if let Said::Plan(plan) = said {
+                day.clone_from(&plan.as_of);
+            }
+        };
+        let ran = cmd.run(run, &mut hears).await;
+        ran.unwrap();
+        day
+    };
+    rig.ch("ALTER TABLE write_relay_span ADD CONSTRAINT held CHECK t_from = 0")
+        .await;
+    let report = rig.run_k(D + 1, ONE).await;
+    assert_eq!(failed(&report), [("write_relay_span", D + 1)]);
+    let waits = [("write_relay_span", D, "failed"), ("relay_lag", D, "ok")];
+    assert_eq!(rig.checkpoints().await, all_but(D + 1, &waits));
+    assert_eq!(cut().await, "2026-12-09");
+
+    rig.ch("ALTER TABLE write_relay_span DROP CONSTRAINT held")
+        .await;
+    rig.run(D + 1).await;
+    assert_eq!(cut().await, "2026-12-10");
 }
 
 async fn queued(rig: &Rig) -> Vec<String> {

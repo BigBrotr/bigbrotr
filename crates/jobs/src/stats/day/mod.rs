@@ -22,6 +22,11 @@ pub use pass::pass;
 /// The job lock of the working tables, which a rebuild takes too.
 pub(super) const LOCK: &str = "day_pass";
 
+/// The tables that the job fills.
+pub(crate) fn tables() -> Vec<&'static str> {
+    STEPS.iter().map(|step| step.table).collect()
+}
+
 /// What one run of the job did.
 #[derive(Debug, Default)]
 pub struct Report {
