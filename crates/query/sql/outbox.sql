@@ -24,7 +24,7 @@ WITH
   spans AS (
     SELECT DISTINCT if(k.relay = 0, w.url, toString(k.relay)) AS name, w.t_from AS t_from, w.t_to AS t_to
     FROM bigbrotr.write_relay_span AS w FINAL LEFT JOIN known AS k ON k.url = w.url
-    WHERE w.pubkey = {P} AND w.t_from < w.t_to AND w.url != '' AND w.marker != 'read'),
+    WHERE w.pubkey = {P} AND w.t_from < w.t_to AND w.url != '' AND w.marker IN ('', 'write')),
   -- the first version of the run up to the newest one in which each names the relay
   since AS (
     SELECT name, arraySort(groupUniqArray(t_from)) AS named,

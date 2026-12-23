@@ -6,8 +6,8 @@ use crate::rig::{A, ALIAS, B, D, DAY, Ev, Rig, T, hex32};
 
 const NONE: u64 = u64::MAX;
 
-const SPANS: &str = "SELECT lower(hex(pubkey)), url, t_from, t_to, lower(hex(list)), tags_known FROM write_relay_span \
-                     ORDER BY pubkey, t_from, list DESC, url";
+const SPANS: &str = "SELECT lower(hex(pubkey)), url, marker, t_from, t_to, lower(hex(list)), tags_known \
+                     FROM write_relay_span FINAL ORDER BY pubkey, t_from, list DESC, url, marker";
 
 /// The answer of the read of the table for each of `asked`: author, canonical relay, instant.
 async fn read(rig: &Rig, asked: &[(&str, u32, u64)]) -> Vec<(String, String)> {
@@ -61,11 +61,12 @@ async fn direct(rig: &Rig, asked: &[(&str, u32, u64)]) -> Vec<(String, String)> 
 // order in which they came: three versions on three insert days, the newest first; of two with one `created_at` the
 // lowest id holds and the other has an empty span; one dated 86,401 s after its arrival is in no row, and one dated
 // 86,400 s after it is; a version at `meta` has its span and no relay, and the read answers `unknown`,
-// `list_not_kept`; a time before the first version answers `unknown`, `no_list`. A `read` relay is no write relay, a URL
-// that the rules refuse is in no row, two forms of one URL are one row, and an alias keeps its URL and counts for its
-// relay. A version stored at `meta` and at `full` has its relays, whichever row came first. The arrival is the one of the
-// first insert day, from no import: an earlier time on a later day or in an import takes no version out. A version that
-// came after the last day of the job is not in the table yet. Source of truth: the rows and answers written here
+// `list_not_kept`; a time before the first version answers `unknown`, `no_list`. A relay with the marker `read`, or with
+// one that NIP-65 does not know, is no write relay; a marker of that sort beside none has no row. A URL that the rules
+// refuse is in no row, two forms of one URL are one row, and an alias keeps its URL and counts for its relay. A version
+// stored at `meta` and at `full` has its relays, whichever row came first. The arrival is the one of the first insert
+// day, from no import: an earlier time on a later day or in an import takes no version out. A version that came after the
+// last day of the job is not in the table yet. Source of truth: the rows and answers written here
 // (docs/spec/statistics.md#claim-tests), and the direct query over `events` and `sightings`.
 #[tokio::test]
 async fn write_relay_span_equals_versions() {
@@ -80,10 +81,13 @@ async fn write_relay_span_equals_versions() {
     let meta = |e: Ev| e.tag(&["d", ""]).level("meta").unseen();
     rig.write(&[meta(list(&b, T + DAY + 5, &id(5), D))]).await;
     rig.write(&[
-        list(&a, three, &id(3), D).tag(&["r", B, "write"]),
+        list(&a, three, &id(3), D)
+            .tag(&["r", B, "write"])
+            .tag(&["r", A, "both"]),
         list(&a, two, &id(2), D + 1)
             .tag(&["r", "WSS://A.example:443/"])
             .tag(&["r", A, "write"])
+            .tag(&["r", A, "both"])
             .tag(&["r", B, "read"])
             .tag(&["r", "https://b.example"])
             .tag(&["r"]),
@@ -106,23 +110,26 @@ async fn write_relay_span_equals_versions() {
     .await;
     rig.write(&[meta(list(&a, one, &id(1), D + 2))]).await;
     rig.run(D + 2).await;
-    let row = |author: &str, url: &str, from: u64, to: u64, id: &str, known: u8| {
-        format!("{author} {url} {from} {to} {id} {known}")
+    let row = |author: &str, url: &str, marker: &str, from: u64, to: u64, id: &str, known: u8| {
+        format!("{author} {url} {marker} {from} {to} {id} {known}")
     };
     let expected = [
-        row(&a, "", one, two, &id(1), 1),
-        row(&a, ALIAS, one, two, &id(1), 1),
-        row(&a, "", two, three, &id(2), 1),
-        row(&a, A, two, three, &id(2), 1),
-        row(&a, "", three, NONE, &id(3), 1),
-        row(&a, B, three, NONE, &id(3), 1),
-        row(&b, "", one, one, &id(9), 1),
-        row(&b, A, one, one, &id(9), 1),
-        row(&b, "", one, two, &id(8), 1),
-        row(&b, B, one, two, &id(8), 1),
-        row(&b, "", two, T + DAY + 5, &id(7), 0),
-        row(&b, "", T + DAY + 5, NONE, &id(5), 1),
-        row(&b, A, T + DAY + 5, NONE, &id(5), 1),
+        row(&a, "", "", one, two, &id(1), 1),
+        row(&a, ALIAS, "", one, two, &id(1), 1),
+        row(&a, "", "", two, three, &id(2), 1),
+        row(&a, A, "", two, three, &id(2), 1),
+        row(&a, A, "write", two, three, &id(2), 1),
+        row(&a, B, "read", two, three, &id(2), 1),
+        row(&a, "", "", three, NONE, &id(3), 1),
+        row(&a, A, "other", three, NONE, &id(3), 1),
+        row(&a, B, "write", three, NONE, &id(3), 1),
+        row(&b, "", "", one, one, &id(9), 1),
+        row(&b, A, "", one, one, &id(9), 1),
+        row(&b, "", "", one, two, &id(8), 1),
+        row(&b, B, "", one, two, &id(8), 1),
+        row(&b, "", "", two, T + DAY + 5, &id(7), 0),
+        row(&b, "", "", T + DAY + 5, NONE, &id(5), 1),
+        row(&b, A, "", T + DAY + 5, NONE, &id(5), 1),
     ];
     assert_eq!(rig.read(SPANS).await, expected);
 
@@ -171,7 +178,7 @@ async fn write_relay_span_equals_versions() {
 
 // Property: a version that comes on a later day closes the span of the version before it and leaves the rows of the
 // other authors as they are, and a reader never sees a table between the two: each run fills `write_relay_span_next`
-// and puts it in place with one exchange. Source of truth: the rows written here, and `system.query_log`.
+// and adds its rows with one statement. Source of truth: the rows written here, and `system.query_log`.
 #[tokio::test]
 async fn write_relay_span_swap() {
     let rig = Rig::new().await;
@@ -185,7 +192,7 @@ async fn write_relay_span_swap() {
     .await;
     rig.run(D).await;
     let row = |author: &str, url: &str, from: u64, to: u64, n: u64| {
-        format!("{author} {url} {from} {to} {} 1", id(n))
+        format!("{author} {url}  {from} {to} {} 1", id(n))
     };
     let first = [
         row(&a, "", T, NONE, 1),
@@ -216,8 +223,8 @@ async fn write_relay_span_swap() {
             2,
         )
         .await;
-    let swap = "EXCHANGE TABLES write_relay_span_next AND write_relay_span";
-    assert_eq!(writes, [swap, swap]);
+    let add = "ALTER TABLE write_relay_span ATTACH PARTITION tuple() FROM write_relay_span_next";
+    assert_eq!(writes, [add, add]);
 }
 
 // Property: a list that comes again after its month was removed has its spans, whichever other authors the record
@@ -246,7 +253,7 @@ async fn a_list_that_came_again_has_its_spans() {
         let current = "SELECT count() FROM current WHERE kind = 10002";
         assert_eq!(rig.read(current).await, [u8::from(beside).to_string()]);
         let row = |author: &str, url: &str, from: u64, n: u64| {
-            format!("{author} {url} {from} {NONE} {} 1", hex32(0x40, n))
+            format!("{author} {url}  {from} {NONE} {} 1", hex32(0x40, n))
         };
         let mut expected = Vec::new();
         if beside {

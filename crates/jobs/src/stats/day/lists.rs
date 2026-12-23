@@ -2,6 +2,8 @@
 //! `write_relay_span` for kind 10002. A day reads every version of the authors with a new one, and writes what these
 //! changed; a rebuild reads every author. The authors go in parts of the order of the `events` key.
 
+use std::collections::HashSet;
+
 use bigbrotr_core::url::canonical;
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
@@ -196,8 +198,12 @@ pub(super) async fn relays(
     place::renew(job.store, VERSIONS).await
 }
 
+/// The marker of a relay whose tag has a text that is not `read` or `write`.
+const OTHER: &str = "other";
+
 /// `rows` with the URL of each one in canonical form, without the rows whose URL the rules reject and without the
-/// duplicates that the forms of one URL make.
+/// duplicates that the forms of one URL make. A relay that a list names with no marker too has no row with `OTHER`: both
+/// stand for no marker in `relay_list`.
 fn canonical_rows(rows: Vec<Written>) -> Vec<Written> {
     let mut rows: Vec<Written> = rows
         .into_iter()
@@ -210,6 +216,11 @@ fn canonical_rows(rows: Vec<Written>) -> Vec<Written> {
         .collect();
     rows.sort_unstable();
     rows.dedup();
+    let of = |row: &Written| (row.author.clone(), row.url.clone(), row.list.clone());
+    let unmarked: HashSet<_> = (rows.iter().filter(|row| row.marker.is_empty()))
+        .map(of)
+        .collect();
+    rows.retain(|row| row.marker != OTHER || !unmarked.contains(&of(row)));
     rows
 }
 

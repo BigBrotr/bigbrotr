@@ -474,7 +474,7 @@ fn list(rows: &mut Rows, author: u8, at: u64, ins: i32, entries: &[(&str, &str)]
 // milliseconds after the first live arrival of the event anywhere, when the list that the author held at `created_at`
 // names the relay for writes: 0 for the first one and for one of the same millisecond, the powers of two and their
 // neighbours below 1 s and above it. A list that names two addresses of a relay counts it once. No row for a `read`
-// relay, a relay of a later list only, one that the list in force at `created_at` names no more, an author with no list
+// relay, one with a marker that NIP-65 does not know, a relay of a later list only, one that the list in force at `created_at` names no more, an author with no list
 // or a later one only, and for a pair that came by a request, an import or on a day before its live copy, whose times
 // are no arrival either. A live copy of a later day, with an earlier time too, changes no row of the day before. A
 // second run of the days and a rebuild write the same rows. Source of truth: the rows by hand, and the direct query.
@@ -489,6 +489,7 @@ async fn relay_lag_declared_only() {
         (ALIAS, "write"),
         (C, "write"),
         (B, "read"),
+        (B, "both"),
         (nowhere, ""),
     ];
     list(&mut rows, 1, T - 10 * DAY, D, &first);

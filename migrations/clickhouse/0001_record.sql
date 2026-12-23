@@ -778,7 +778,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 CREATE TABLE IF NOT EXISTS write_relay_span (
   pubkey     FixedString(32)        COMMENT 'The author of the kind 10002 version.',
   url        String                 COMMENT 'A relay of the version, canonical by the URL rules; empty on the row of the version itself.',
-  marker     LowCardinality(String) COMMENT 'read, write, or empty for both, and on the row of the version.',
+  marker     LowCardinality(String) COMMENT 'read, write, empty for both and on the row of the version, or other: a text that NIP-65 does not know, no declaration for writing.',
   t_from     UInt64                 COMMENT 'created_at of the version.',
   list       FixedString(32)        COMMENT 'Id of the version.',
   t_to       UInt64                 COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.',
@@ -789,7 +789,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 -- Not a view of bb: the relays of the current kind 10002 of each author
 CREATE OR REPLACE VIEW relay_list AS
-SELECT pubkey, url, marker FROM bigbrotr.write_relay_span FINAL
+SELECT pubkey, url, if(l.marker = 'other', '', toString(l.marker)) AS marker FROM bigbrotr.write_relay_span AS l FINAL
 WHERE t_to = 18446744073709551615 AND url != '';
 
 CREATE TABLE IF NOT EXISTS author_relay (
@@ -2288,7 +2288,7 @@ SELECT lower(hex(w.pubkey)) AS pubkey, nullIf(w.url, '') AS url, nullIf(if(r.rel
        toBool(w.tags_known) AS tags_known,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'write_relay_span')
          AS as_of
-FROM (SELECT * FROM bigbrotr.write_relay_span FINAL WHERE marker != 'read') AS w
+FROM (SELECT * FROM bigbrotr.write_relay_span FINAL WHERE marker IN ('', 'write')) AS w
 LEFT JOIN (SELECT a.url AS url, any(c.url) AS relay
            FROM bigbrotr.relays AS a
            INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS c

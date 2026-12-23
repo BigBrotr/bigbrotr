@@ -32,7 +32,7 @@ WITH
     SELECT w.pubkey AS pubkey, w.t_from AS t_from, max(w.tags_known) AS known,
            groupUniqArrayIf(dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id), r.id != 0) AS relays
     FROM write_relay_span AS w FINAL LEFT JOIN relays AS r ON r.url = w.url
-    WHERE w.t_from < w.t_to AND w.marker != 'read' AND w.pubkey IN (
+    WHERE w.t_from < w.t_to AND w.marker IN ('', 'write') AND w.pubkey IN (
       SELECT pubkey FROM month_bodies
       WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
     GROUP BY w.pubkey, w.t_from),

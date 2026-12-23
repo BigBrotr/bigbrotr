@@ -45,7 +45,7 @@ async fn seen_only_here_equals_direct() {
         list(&alias, before, 2, &[&["r", ALIAS, "write"]]),
         list(&moved, before, 3, &[&["r", B]]),
         list(&moved, T, 4, &[&["r", A]]),
-        list(&reads, before, 5, &[&["r", A, "read"]]),
+        list(&reads, before, 5, &[&["r", A, "read"], &["r", A, "both"]]),
         list(&late, AT + 1, 6, &[&["r", A]]).seen(1, "req", T, D),
         list(&meta, before, 7, &[]).level("meta"),
         list(&starts, AT, 8, &[&["r", A]]),

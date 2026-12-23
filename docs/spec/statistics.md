@@ -955,7 +955,7 @@ Release: v0.4 (first set)
 CREATE TABLE bigbrotr.write_relay_span (
   pubkey     FixedString(32),
   url        String,          -- a relay of the version, canonical by the URL rules v1; '' on the row of the version itself
-  marker     LowCardinality(String),  -- 'read', 'write', or '' for both
+  marker     LowCardinality(String),  -- 'read', 'write', '' for both, or 'other': a text that NIP-65 does not know
   t_from     UInt64,          -- created_at of the version
   list       FixedString(32), -- id of the version
   t_to       UInt64,          -- created_at of the author's next competing version; 18446744073709551615: none
@@ -965,11 +965,11 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 
 CREATE VIEW bigbrotr.relay_list AS
-SELECT pubkey, url, marker FROM bigbrotr.write_relay_span FINAL
+SELECT pubkey, url, if(l.marker = 'other', '', toString(l.marker)) AS marker FROM bigbrotr.write_relay_span AS l FINAL
 WHERE t_to = 18446744073709551615 AND url != '';
 ```
 
-The step is that of [#list-span](#list-span): the versions of the authors with a new list, in the two states of `list_versions`, with the same rules of a version. The table keeps one row per version and relay, and not one per span, because its reads ask for one instant of one author and a relay list is short. So a day writes the rows of the versions that are new, or that end at another time now; `ReplacingMergeTree` keeps the newer row, and a read takes `FINAL`. The job reads the `r` tags of these versions, puts each URL in canonical form with the URL rules v1 (`core::url`, [census.md#url-rules](census.md#url-rules)), drops the URLs that the rules reject and the duplicate rows, and inserts the rest; so `url` joins `relays.url` directly. A marker other than `read` or `write` is stored as `''`. Every read of the write relays leaves out `marker = 'read'`.
+The step is that of [#list-span](#list-span): the versions of the authors with a new list, in the two states of `list_versions`, with the same rules of a version. The table keeps one row per version and relay, and not one per span, because its reads ask for one instant of one author and a relay list is short. So a day writes the rows of the versions that are new, or that end at another time now; `ReplacingMergeTree` keeps the newer row, and a read takes `FINAL`. The job reads the `r` tags of these versions, puts each URL in canonical form with the URL rules v1 (`core::url`, [census.md#url-rules](census.md#url-rules)), drops the URLs that the rules reject and the duplicate rows, and inserts the rest; so `url` joins `relays.url` directly. A marker other than `read` or `write` is stored as `other`: NIP-65 does not know it, so it declares nothing for writing, and `relay_list` shows it as no marker; beside a tag with no marker it has no row. Every read of the write relays takes the markers `''` and `write`.
 
 The read, for author P, relay R and instant T (a `created_at`):
 
@@ -978,7 +978,7 @@ SELECT multiIf(countIf(url = '') = 0, 'unknown',        -- no_list: no stored ve
                max(tags_known) = 0, 'unknown',          -- list_not_kept: the version is stored at meta
                countIf(url != '') > 0, 'yes', 'no') AS declared
 FROM bigbrotr.write_relay_span FINAL
-WHERE marker != 'read' AND pubkey = {P} AND t_from <= {T} AND {T} < t_to
+WHERE marker IN ('', 'write') AND pubkey = {P} AND t_from <= {T} AND {T} < t_to
   AND (url = '' OR url IN (SELECT url FROM bigbrotr.relays
                            WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) = {R}));
 ```
