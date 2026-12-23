@@ -221,7 +221,7 @@ async fn block(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Bloc
                         was,
                     }
                 }
-                // A writer without the URL lock (an import) committed a row of the URL meanwhile: block that row.
+                // A writer without the URL lock (a restore) committed a row of the URL meanwhile: block that row.
                 None => match rows::relay_for_update(&tx, url).await? {
                     Some(l) => block_row(&tx, l, clock).await?,
                     None => return Err(Error::NoRelay { relay: 0 }),
@@ -298,8 +298,8 @@ fn operator(at: SystemTime) -> Discovery {
 }
 
 /// The `relay` row of `url` in `state` since `at`, on its host (inserted when new), with the discovery columns `d`, and
-/// its id. The caller holds the URL lock and found no relay of the URL; `None` when a writer without that lock (an
-/// import) committed a row of the URL meanwhile, which stays as it is.
+/// its id. The caller holds the URL lock and found no relay of the URL; `None` when a writer without that lock (a
+/// restore) committed a row of the URL meanwhile, which stays as it is.
 async fn enter(
     c: &impl GenericClient,
     url: &RelayUrl,
@@ -375,7 +375,7 @@ pub(crate) async fn relay_of_url(
             relay_state::log(c, id, at, None, RelayState::Active, "listed").await?;
             Ok((id, Some(host)))
         }
-        // A writer without the URL lock (an import) committed a row of the URL meanwhile: its id and host.
+        // A writer without the URL lock (a restore) committed a row of the URL meanwhile: its id and host.
         None => rows::relay_of(c, url)
             .await?
             .ok_or(Error::NoRelay { relay: 0 }),

@@ -7,22 +7,26 @@ mod rows;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc::thousands;
 use bigbrotr_core::{shell_word, url};
 use bigbrotr_store::governor::{self, Bulk};
+use bigbrotr_store::ops::stop::Stop as MayStop;
+use schemars::JsonSchema;
+use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use self::rows::{Rows, SOURCES, Select, Source};
-use super::Error;
 use super::folder::{
     Cut, FORMAT, Filter, Folder, Form, LeftOut, MANIFEST, Manifest, Period, Software, TableFiles,
     extension,
 };
+use super::text::{counted, size, stop};
 use super::time;
+use super::{Error, Stop};
 use crate::stats::run::{self, Job};
 
 #[derive(clap::Args, Clone, Debug)]
@@ -39,6 +43,9 @@ pub struct ExportCmd {
     /// Only events up to this created_at, its end included
     #[arg(long, value_name = "TIME")]
     pub until: Option<String>,
+    /// Only events of this month of created_at (UTC), such as 2027-05
+    #[arg(long, value_name = "YYYY-MM", conflicts_with_all = ["since", "until"])]
+    pub month: Option<String>,
     /// Only the events and the sightings of one relay
     #[arg(long, value_name = "URL")]
     pub relay: Option<String>,
@@ -85,9 +92,60 @@ pub enum Said<'a> {
     },
 }
 
+/// What `export` gives: the folder that it wrote, or the plan of `--dry-run`.
+#[derive(Debug)]
+pub enum Done {
+    Folder(Box<FolderDoc>),
+    Plan(Box<PlanDoc>),
+}
+
+/// The document of an export that ended, `bigbrotr.export/1`: the manifest of the folder, and `stop`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FolderDoc {
+    #[serde(flatten)]
+    pub manifest: Manifest,
+    pub stop: MayStop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub enum PlanFormat {
+    #[serde(rename = "bigbrotr.export.plan/1")]
+    V1,
+}
+
+/// `bigbrotr.export.plan/1`: what `export --dry-run` would write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PlanDoc {
+    pub format: PlanFormat,
+    pub ok: bool,
+    /// Whether a person may stop the export, and what a stop leaves.
+    pub stop: MayStop,
+    /// As the manifest will hold it: the kinds, both ends of `created_at` in seconds, and the relay.
+    pub filter: Filter,
+    /// The form of the files: `parquet` or `jsonl`.
+    pub files: &'static str,
+    /// The last insert day of the files, `YYYY-MM-DD`.
+    pub as_of: String,
+    /// The `as_of` of the manifest of `--after`.
+    pub after: Option<String>,
+    /// The rows of the filter that entered after `as_of`, which are in no folder yet.
+    pub entered_after: u64,
+    pub at_most: Vec<AtMost>,
+    /// The size of the files, an estimate from the indexes.
+    pub bytes: u64,
+}
+
+/// The most rows of a table that the files will hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct AtMost {
+    pub table: &'static str,
+    pub rows: u64,
+}
+
 /// What an export will hold, from the indexes and the cut: nothing is written yet.
 #[derive(Clone, Debug)]
 pub struct Plan {
+    pub stop: MayStop,
     pub filter: Filter,
     pub form: Form,
     pub as_of: String,
@@ -111,12 +169,8 @@ struct Base {
 }
 
 impl ExportCmd {
-    /// Writes the folder and gives its manifest; `None` after the plan of `--dry-run`.
-    pub async fn run(
-        self,
-        run: Run<'_>,
-        said: &mut dyn FnMut(Said<'_>),
-    ) -> Result<Option<Manifest>, Error> {
+    /// Writes the folder, or with `--dry-run` nothing.
+    pub async fn run(self, run: Run<'_>, said: &mut dyn FnMut(Said<'_>)) -> Result<Done, Error> {
         let job = run.job;
         free(&self.out)?;
         let base = self.after.as_deref().map(base).transpose()?;
@@ -144,6 +198,7 @@ impl ExportCmd {
         }
         let months = months(job).await?;
         let plan = Plan {
+            stop: may_stop(),
             form: self.format,
             as_of: time::date(select.as_of.into()),
             next: time::date(u64::from(select.as_of) + 1),
@@ -158,7 +213,7 @@ impl ExportCmd {
         };
         said(Said::Plan(&plan));
         if self.dry_run {
-            return Ok(None);
+            return Ok(Done::Plan(Box::new(plan.document())));
         }
         let folder = Folder::create(&self.out)
             .map_err(|e| Error::Refused {
@@ -250,7 +305,10 @@ impl ExportCmd {
             form: self.format,
             manifest: &manifest,
         });
-        Ok(Some(manifest))
+        Ok(Done::Folder(Box::new(FolderDoc {
+            manifest,
+            stop: plan.stop,
+        })))
     }
 
     /// The command of this run, with the times of its filter as they were read.
@@ -280,8 +338,19 @@ impl ExportCmd {
                     .to_owned(),
             })
         };
-        let since = time("--since", &self.since)?.map(|t| t.0);
-        let until = time("--until", &self.until)?.map(|t| t.1);
+        let (since, until) = match &self.month {
+            Some(month) => {
+                let (first, last) = time::month_ends(month).ok_or_else(|| Error::Refused {
+                    reason: format!("--month: {month:?} is not a month"),
+                    fix: "write a month of created_at, such as 2027-05".to_owned(),
+                })?;
+                (Some(first), Some(last))
+            }
+            None => (
+                time("--since", &self.since)?.map(|t| t.0),
+                time("--until", &self.until)?.map(|t| t.1),
+            ),
+        };
         let (from, to) = (since.unwrap_or(0), until.unwrap_or(u64::MAX));
         if from > to {
             return Err(Error::Refused {
@@ -320,6 +389,39 @@ impl ExportCmd {
     }
 }
 
+/// What a person may do with an export that runs.
+fn may_stop() -> MayStop {
+    MayStop::safe(
+        "the manifest is written last, so a folder with no manifest is not complete; run the command again",
+    )
+}
+
+impl Plan {
+    fn document(&self) -> PlanDoc {
+        PlanDoc {
+            format: PlanFormat::V1,
+            ok: true,
+            stop: self.stop.clone(),
+            filter: self.filter.clone(),
+            files: self.form.as_str(),
+            as_of: self.as_of.clone(),
+            after: self.after.clone(),
+            entered_after: self.entered_after,
+            at_most: self
+                .at_most
+                .iter()
+                .map(|(table, rows, _)| AtMost { table, rows: *rows })
+                .collect(),
+            bytes: self.bytes(),
+        }
+    }
+
+    /// The bytes of the record that hold as many rows.
+    fn bytes(&self) -> u64 {
+        self.at_most.iter().map(|(.., bytes)| bytes).sum()
+    }
+}
+
 /// The parts of the record tables by month: table, partition, rows, bytes on the disk.
 type Months = Vec<(String, String, u64, u64)>;
 
@@ -332,43 +434,6 @@ async fn months(job: Job<'_>) -> Result<Months, Error> {
         "export.months",
     )
     .await?)
-}
-
-/// Why a folder was not finished.
-enum Stop {
-    Disk(io::Error),
-    Job(crate::Error),
-    Command(Error),
-    Text(String),
-}
-
-impl fmt::Display for Stop {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Stop::Disk(e) => e.fmt(f),
-            Stop::Job(e) => e.fmt(f),
-            Stop::Command(e) => e.fmt(f),
-            Stop::Text(text) => f.write_str(text),
-        }
-    }
-}
-
-impl From<io::Error> for Stop {
-    fn from(e: io::Error) -> Stop {
-        Stop::Disk(e)
-    }
-}
-
-impl From<crate::Error> for Stop {
-    fn from(e: crate::Error) -> Stop {
-        Stop::Job(e)
-    }
-}
-
-impl From<Error> for Stop {
-    fn from(e: Error) -> Stop {
-        Stop::Command(e)
-    }
 }
 
 /// An export after its plan.
@@ -802,8 +867,9 @@ impl fmt::Display for Plan {
         writeln!(
             f,
             "          about {} (from the indexes, estimate)",
-            size(self.at_most.iter().map(|(.., bytes)| bytes).sum())
-        )
+            size(self.bytes())
+        )?;
+        f.write_str(&stop(&self.stop))
     }
 }
 
@@ -819,6 +885,11 @@ fn words(filter: &Filter) -> [String; 2] {
         .map_or_else(|| "all relays".to_owned(), |url| format!("relay {url}"));
     let window = match (filter.since, filter.until) {
         (None, None) => "every created_at".to_owned(),
+        (Some(since), Some(until)) if time::whole_days(since, until) => format!(
+            "created_at {} → {} (UTC), both days included",
+            time::date(since / time::DAY_S),
+            time::date(until / time::DAY_S)
+        ),
         (since, until) => format!(
             "created_at {} → {}",
             since.map_or_else(|| "the first".to_owned(), time::instant),
@@ -834,9 +905,17 @@ fn flags(filter: &Filter, form: Form) -> String {
     if let Some(kinds) = &filter.kinds {
         flags.push_str(&format!(" --kinds {}", list(kinds, ",")));
     }
-    for (flag, value) in [("since", filter.since), ("until", filter.until)] {
-        if let Some(value) = value {
-            flags.push_str(&format!(" --{flag} {}", time::instant(value)));
+    let month = filter
+        .since
+        .zip(filter.until)
+        .and_then(|(first, last)| time::month_of(first, last));
+    if let Some(month) = month {
+        flags.push_str(&format!(" --month {month}"));
+    } else {
+        for (flag, value) in [("since", filter.since), ("until", filter.until)] {
+            if let Some(value) = value {
+                flags.push_str(&format!(" --{flag} {}", time::instant(value)));
+            }
         }
     }
     if let Some(url) = &filter.relay {
@@ -851,24 +930,4 @@ fn flags(filter: &Filter, form: Form) -> String {
 fn list(kinds: &[u16], between: &str) -> String {
     let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
     kinds.join(between)
-}
-
-fn counted(n: u64, of: &str) -> String {
-    format!("{} {of}{}", thousands(n), if n == 1 { "" } else { "s" })
-}
-
-/// Bytes with one digit after the point, in the units of a disk (1 GB = 10^9 bytes).
-fn size(bytes: u64) -> String {
-    const UNITS: [(u64, &str); 4] = [
-        (1_000_000_000_000, "TB"),
-        (1_000_000_000, "GB"),
-        (1_000_000, "MB"),
-        (1_000, "KB"),
-    ];
-    for (unit, name) in UNITS {
-        if bytes >= unit {
-            return format!("{}.{} {name}", bytes / unit, bytes % unit / (unit / 10));
-        }
-    }
-    format!("{bytes} B")
 }
