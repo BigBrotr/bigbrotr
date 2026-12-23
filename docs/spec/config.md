@@ -219,12 +219,12 @@ Defaults and their reasons: [Defaults](#defaults).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `relays` | array of URLs, or `"discovered"` (the default) | which relays get an actor ([Which relays](#which-relays)) | v0.1 (list, required), v0.3 (`"discovered"`, the default) |
+| `relays` | array of URLs, or `"discovered"` | which relays get an actor ([Which relays](#which-relays)) | v0.1 (list, required), v0.3 (`"discovered"`, the default) |
 | `networks` | array of `"clearnet"`, `"tor"` | which networks are contacted; each overlay network turns on its proxy service | v0.1 (`clearnet`), v0.5 (`tor`) |
-| `since` | `"all"`, a date `"YYYY-MM-DD"`, a duration, or `"none"` | oldest `created_at` that history asks for ([Time window](#time-window)) | v0.2 |
-| `keep` | `"off"`, a duration in months or years, or a size | the oldest whole `created_at` months are removed by maintain past the duration or above the size ([keep](#keep)) | v0.4 |
+| `since` | `"all"`, a date `"YYYY-MM-DD"`, a duration (`"180 days"`), or `"none"` | oldest `created_at` that history asks for ([Time window](#time-window)) | v0.2 |
+| `keep` | `"off"`, a duration in months or years (`"18 months"`), or a size (`"400GB"`) | the oldest whole `created_at` months are removed by maintain past the duration or above the size ([keep](#keep)) | v0.4 |
 | `provenance` | `"all"` or `"off"` | write sightings or not ([Provenance](#provenance)) | v0.3 |
-| `default` | level | level of a kind that no rule covers ([Levels](#levels)) | v0.3 |
+| `default` | level: `"full"`, `"lean"`, `"meta"` or `"skip"` | level of a kind that no rule covers ([Levels](#levels)) | v0.3 |
 | `marked` | `"full"`, `"lean"` or `"meta"` | the highest level at which an event that is deleted, vanished or expired is kept ([Marked events](#marked)) | v0.5 |
 | `max_event_size` | size, `"1KiB"` to `"512KiB"` | an event whose canonical size is larger than this is rejected and counted; the WebSocket message limit is this value + 1 KiB ([Event size](#event-size)) | v0.1 |
 | `auth` | `"off"` or `"on"` | `"on"`: answer NIP-42 challenges with the identity key after a relay refuses a read ([AUTH](#auth)) | v0.5 |
@@ -553,10 +553,10 @@ The six keys are limits, not targets. When one bites, the program gives up work 
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `memory` | size | the whole stack, engines included; every memory limit comes from it ([Shares](#shares)) | v0.1 |
+| `memory` | size, at least `"6GB"` | the whole stack, engines included; every memory limit comes from it ([Shares](#shares)) | v0.1 |
 | `disk_free_min` | `"auto"`, a size (`"200GB"`), or a percent (`"10%"` to `"50%"`) | free space on the ClickHouse volume where inserts are refused; history stops at × 5/3, live at × 4/3 ([flow.md#disk](flow.md#disk)) | v0.2 (size and percent), v0.3 (`"auto"`) |
-| `bandwidth` | rate | ceiling of history and audit download; live has no ceiling | v0.2 |
-| `transfer_per_month` | size, `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)) | v0.3 |
+| `bandwidth` | rate (`"5MB/s"`), `"0"` = no limit | ceiling of history and audit download; live has no ceiling | v0.2 |
+| `transfer_per_month` | size (`"500GB"`), `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)) | v0.3 |
 | `connections` | `"auto"` or an integer | sockets open at one time: live first, then the history pool | v0.1 (`"auto"` from the listed relays), v0.2 (the history pool) |
 | `new_connections_per_second` | a whole number from 1 to 1,000 | new connections a second of the whole host, to all relays together: collect opens at 3/4 of it, the census at 1/4 | v0.3 |
 

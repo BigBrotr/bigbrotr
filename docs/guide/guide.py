@@ -270,60 +270,76 @@ def reference_commands(binary):
     return "\n".join(out)
 
 
-def config_file(root):
-    """The configuration file of the reference and the seed list that config check reads beside it (the binary
-    ships no seed list before v0.3)."""
-    return root / "config/example.toml", root / "config/tracer-seeds.txt"
-
-
-def reference_configuration(binary, root):
-    """One row per key that config check prints for the example file: the value in force and where it comes from."""
-    path, seeds = config_file(root)
-    env = dict(clean_env(), BIGBROTR_SEEDS=str(seeds))
-    doc = json.loads(run(binary, "--json", "config", "check", str(path), env=env))
-    if not doc.get("ok") or not doc.get("values"):
-        raise SystemExit("build: config check of %s is not ok: %s" % (path.name, doc.get("errors")))
-    rows = []
-    for v in doc["values"]:
-        note = v.get("not_applied")
-        rows.append('<tr id="%s"><td>%s</td><td class="wrap">%s</td><td>%s</td><td class="w">%s</td></tr>' % (
-            re.sub(r"[^a-z0-9]+", "-", v["key"].lower()), html.escape(v["key"]),
-            html.escape(json.dumps(v["value"])), html.escape(str(v["origin"])), html.escape(note or "")))
-    return "\n".join([
-        "# Configuration keys", "",
-        "Generated from `bigbrotr config check --json %s` by the binary of this version: one row per key, the value "
-        "in force and where it comes from (a line of the file or the default)." % ("config/" + path.name), "",
-        '<div class="scroll-x"><table class="tbl rows"><thead><tr><th>Key</th><th>Value</th><th>From</th>'
-        "<th>Not applied in this version</th></tr></thead><tbody>", *rows, "</tbody></table></div>", ""])
-
-
 def md_cells(line):
     """The cells of one row of a Markdown table; \\| is a | inside a cell."""
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
 
 
 def cell(text):
-    """One cell of the metrics table: escaped, a `name` in code."""
-    return re.sub(r"`([^`]+)`", lambda m: "<code>%s</code>" % m.group(1), html.escape(text, quote=False))
+    """One cell of a reference table: escaped, a `name` in code and a URL as a link."""
+    text = re.sub(r"`([^`]+)`", lambda m: "<code>%s</code>" % m.group(1), html.escape(text, quote=False))
+    return re.sub(r"^https://[a-z0-9./#-]+$", lambda m: '<a href="%s">%s</a>' % (m.group(0), m.group(0)), text)
+
+
+def tables(binary, name):
+    """The tables that bigbrotr schema <name> prints as Markdown, each a (title, head, rows): the title is the "## "
+    line above the table, None with no such line."""
+    out, title, lines = [], None, run(binary, "schema", name).split("\n") + [""]
+    block = []
+    for line in lines:
+        if line.startswith("|"):
+            block.append(line)
+            continue
+        if block:
+            if len(block) < 3 or not set(block[1]) <= set("|-: "):
+                raise SystemExit("build: bigbrotr schema %s printed no Markdown table" % name)
+            head, rows = md_cells(block[0]), [md_cells(row) for row in block[2:]]
+            for r in rows:
+                if len(r) != len(head):
+                    raise SystemExit("build: a row of bigbrotr schema %s has %d cells, not %d: %s" % (
+                        name, len(r), len(head), r))
+            out.append((title, head, rows))
+            block, title = [], None
+        if line.startswith("## "):
+            title = line[3:]
+    if not out:
+        raise SystemExit("build: bigbrotr schema %s printed no Markdown table" % name)
+    return out
+
+
+def reference(binary, name, title, text, row_id):
+    """The page of bigbrotr schema <name>: its tables, read as rows and written again as escaped HTML. text names the
+    columns that hold sentences, whose lines wrap; row_id(title of the table, cells) is the anchor of a row."""
+    parts = ["# " + title, "", "Generated from `bigbrotr schema %s` by the binary of this version." % name, ""]
+    for heading, head, rows in tables(binary, name):
+        if heading:
+            parts += ["## " + html.escape(heading), ""]
+        tds = ['<td class="w">%s</td>' if h in text else "<td>%s</td>" for h in head]
+        body = "\n".join('<tr id="%s">%s</tr>' % (
+            html.escape(row_id(heading, r), quote=True), "".join(td % cell(c) for td, c in zip(tds, r))) for r in rows)
+        parts += ['<div class="scroll-x"><table class="tbl rows"><thead><tr>%s</tr></thead><tbody>'
+                  % "".join("<th>%s</th>" % html.escape(c) for c in head), body, "</tbody></table></div>", ""]
+    return "\n".join(parts)
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def reference_configuration(binary):
+    """One table per table of bigbrotr.toml, the anchor of a key its path: #collect-relays."""
+    return reference(binary, "config", "Configuration keys", {"Type"},
+                     lambda table, r: slug("%s %s" % (table, r[0])))
 
 
 def reference_metrics(binary):
-    """The table of bigbrotr schema metrics, read as rows and written again as escaped HTML."""
-    lines = [line for line in run(binary, "schema", "metrics").split("\n") if line.strip()]
-    if len(lines) < 3 or not set(lines[1]) <= set("|-: "):
-        raise SystemExit("build: bigbrotr schema metrics printed no Markdown table")
-    head, rows = md_cells(lines[0]), [md_cells(line) for line in lines[2:]]
-    for r in rows:
-        if len(r) != len(head):
-            raise SystemExit("build: a row of bigbrotr schema metrics has %d cells, not %d: %s" % (len(r), len(head), r))
-    body = "\n".join(
-        '<tr id="%s">%s</tr>' % (html.escape(r[0].strip("`"), quote=True), "".join("<td>%s</td>" % cell(c) for c in r))
-        for r in rows)
-    return "\n".join([
-        "# Metrics", "", "Generated from `bigbrotr schema metrics` by the binary of this version.", "",
-        '<div class="scroll-x"><table class="tbl rows"><thead><tr>%s</tr></thead><tbody>' % "".join(
-            "<th>%s</th>" % html.escape(h) for h in head),
-        body, "</tbody></table></div>", ""])
+    return reference(binary, "metrics", "Metrics", {"Help"}, lambda _, r: r[0].strip("`"))
+
+
+def reference_alerts(binary):
+    """The page that each alert names, docs/<version>/alerts#disk-low: the anchor of a rule is the one that it prints."""
+    return reference(binary, "alerts", "Alerts", {"Condition", "What it says", "Fix"},
+                     lambda _, r: r[-1].rpartition("#")[2])
 
 
 def documents(binary):
@@ -456,9 +472,10 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin):
     ref = src / "reference"
     ref.mkdir(parents=True, exist_ok=True)
     (ref / "commands.md").write_text(reference_commands(binary), encoding="utf-8")
-    (ref / "configuration.md").write_text(reference_configuration(binary, root), encoding="utf-8")
+    (ref / "configuration.md").write_text(reference_configuration(binary), encoding="utf-8")
     (ref / "metrics.md").write_text(reference_metrics(binary), encoding="utf-8")
     (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")
+    (src / "alerts.md").write_text(reference_alerts(binary), encoding="utf-8")
     assets(src / "assets", root)
     theme(guide, work / "theme", "../../", "documents for " + label, commit,
           (guide / "SUMMARY.md").read_text(encoding="utf-8"))

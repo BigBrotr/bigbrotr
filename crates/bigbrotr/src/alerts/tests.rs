@@ -266,11 +266,12 @@ fn hold_by_hand(name: &str) -> u64 {
 }
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
-// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`), once
-// each; each has the severity, what it says and the fix of its row, and the hold time and the start value of its
-// condition: at the start value the condition does not hold, past it, it does. `DerivedLag`, `TextIndexStopped` and
-// `RelayMapCycle` are rows of later releases. Source of truth: the alerts table and the warnings table of
-// docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
+// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`), once each;
+// each has the severity, what it says and the fix of its row, and the hold time and the start value of its condition:
+// at the start value the condition does not hold, past it, it does; its sentence for `schema alerts` has the same
+// numbers. `DerivedLag`, `TextIndexStopped` and `RelayMapCycle` are rows of later releases. Source of truth: the alerts
+// table and the warnings table of docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the
+// v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
     // The parser on the forms of the table: a hold time, one before a parenthesis, a second clause, a multiple, the
@@ -334,6 +335,9 @@ fn rules_match_spec() {
         assert_eq!(r.fix, row.fix, "{name}");
         let (start, hold_s) = clause(&row.condition, index, disk_free_min);
         assert_eq!(r.hold_s, hold_s, "{name}");
+        let sentence = clause(r.when, index, disk_free_min);
+        assert_eq!(sentence, (start, hold_s), "{name}: {}", r.when);
+        let (start, _) = sentence;
         let (under, over) = match start {
             Start::Above(v) => (v, v * 1.01),
             Start::Below(v) => (v, v * 0.99),
@@ -345,6 +349,16 @@ fn rules_match_spec() {
         assert_eq!(holding(&i), Vec::<&str>::new(), "{name} at {start:?}");
         set(&mut i, over);
         assert_eq!(holding(&i), [name], "{name} past {start:?}");
+    }
+    // Each number of the sentence that `schema alerts` prints is one of the condition in the specification.
+    let numbers = |text: &str| -> BTreeSet<String> {
+        let parts = text.split(|c: char| !c.is_ascii_digit());
+        parts.filter(|n| !n.is_empty()).map(str::to_owned).collect()
+    };
+    for r in RULES {
+        let row = spec.iter().find(|s| s.name == r.name).unwrap();
+        let (sentence, cell) = (numbers(r.when), numbers(&row.condition));
+        assert!(sentence.is_subset(&cell), "{}: {}", r.name, r.when);
     }
     for (name, under, over) in BY_HAND {
         let r = rule(name);
@@ -364,6 +378,8 @@ fn rules_match_spec() {
             "{name}"
         );
         assert_eq!(row.severity.as_deref(), Some(r.severity.word()), "{name}");
+        let held = r.when.ends_with(&format!(" for {} min", r.hold_s / 60));
+        assert_eq!(held, r.hold_s > 0, "{name}: {}", r.when);
         let mut i = base.clone();
         under(&mut i);
         assert_eq!(holding(&i), Vec::<&str>::new(), "{name} at the start value");

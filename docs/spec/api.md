@@ -365,6 +365,8 @@ Rules:
 | `bigbrotr.restore.plan/1` | `bigbrotr restore --dry-run` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
 | `bigbrotr.keys/1` | `bigbrotr key show` | — | [cli.md#key](cli.md#key) |
+| `bigbrotr.config_keys/1` | `bigbrotr schema config` | — | [cli.md#short-commands](cli.md#short-commands) |
+| `bigbrotr.alert_rules/1` | `bigbrotr schema alerts` | — | [cli.md#short-commands](cli.md#short-commands) |
 | `bigbrotr.<noun>.<action>/1`, `bigbrotr.<action>/1` | the reports of `prune`, `migrate`, `backup verify`, `key new`, `key import` | — | [cli.md](cli.md) |
 
 Tests: `text_renders_from_document` renders the text of every read command from a saved document and compares it with the text the command prints on the same database (v0.3). From v0.6, `cli_equals_http` runs each CLI command of the table and the HTTP request on the same database and compares the two documents byte for byte, after the volatile keys (`as_of_ms`, `heartbeat_age_s`) are removed. For `status` it first checks that the keys which serve cannot read (`config_hash`, `config_applied` of the document and of each role, `generated_current`, `config_fix`; [Status](#res-status)) are `null` in the HTTP body, then removes them from both documents.

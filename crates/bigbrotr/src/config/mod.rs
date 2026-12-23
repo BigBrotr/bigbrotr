@@ -14,6 +14,7 @@ mod keys;
 pub(crate) mod kinds;
 mod phase_two;
 mod rank;
+mod reference;
 mod role;
 pub(crate) mod seeds;
 pub(crate) mod size;
@@ -24,7 +25,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::doc::SetupGap;
-use bigbrotr_core::policy::{EPHEMERAL, KindClass};
+use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
@@ -55,6 +56,7 @@ pub(crate) use identity::{Identity, identity, needs};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
 pub(crate) use rank::Rank;
+pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{Start, for_role, start};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
@@ -489,7 +491,6 @@ impl Origin {
 
 /// The place of a key that stands in no table.
 const TOP_LEVEL: &str = "the top level";
-const KINDS_KEYS: &[&str] = &["encrypted", "regular", "replaceable", "addressable"];
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
@@ -755,11 +756,11 @@ impl File {
             }
         }
         if config.memory.is_none()
-            && self.reads(&["resources.memory"])
-            && self.at("resources.memory").is_none()
+            && self.reads(&[keys::REQUIRED])
+            && self.at(keys::REQUIRED).is_none()
         {
             let f = self.finding(
-                "resources.memory",
+                keys::REQUIRED,
                 None,
                 "required",
                 "memory in [resources] is the one required key; write memory = \"6GB\" or more (bigbrotr init \
@@ -1124,10 +1125,7 @@ impl File {
             let path = format!("collect.kinds.{}", quoted(name));
             let shown = format!("kinds.{}", quoted(name));
             let left = match name {
-                "encrypted" => Left::Encrypted,
-                "regular" => Left::Class(KindClass::Regular),
-                "replaceable" => Left::Class(KindClass::Replaceable),
-                "addressable" => Left::Class(KindClass::Addressable),
+                _ if let Some(left) = kinds::NAMED.iter().find(|l| l.key() == name) => *left,
                 "ephemeral" => {
                     self.error_at(
                         &path,
@@ -1147,7 +1145,9 @@ impl File {
                     }
                 },
                 k => {
-                    self.unknown(k, "[collect.kinds]", KINDS_KEYS, at);
+                    let names = kinds::NAMED.map(Left::key);
+                    let names = names.each_ref().map(String::as_str);
+                    self.unknown(k, "[collect.kinds]", &names, at);
                     continue;
                 }
             };

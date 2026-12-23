@@ -27,6 +27,16 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(ConfigCheckDoc),
         },
         Document {
+            name: "config_keys",
+            major: 1,
+            schema: || schemars::schema_for!(config::ConfigKeysDoc),
+        },
+        Document {
+            name: "alert_rules",
+            major: 1,
+            schema: || schemars::schema_for!(crate::alerts::AlertRulesDoc),
+        },
+        Document {
             name: "config.env",
             major: 1,
             schema: || schemars::schema_for!(crate::deploy::ConfigEnvDoc),

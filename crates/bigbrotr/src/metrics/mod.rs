@@ -22,6 +22,7 @@ pub(crate) use serve::{health, serving};
 
 use crate::alerts::metrics::AlertMetrics;
 use crate::collect::metrics::AdmitMetrics;
+use crate::render::reference::table;
 
 /// The handles that the `register` of each crate returns. Clones count into the same series.
 #[derive(Clone, Debug)]
@@ -278,17 +279,15 @@ const UNITS: [&str; 4] = ["timestamp_seconds", "seconds", "bytes", "ratio"];
 
 /// The metrics reference as Markdown: a header and one row per metric.
 pub(crate) fn markdown(rows: &[Row]) -> String {
-    let mut out = String::from("| Metric | Type | Unit | Help |\n|---|---|---|---|\n");
-    for r in rows {
-        out.push_str(&format!(
-            "| `{}` | {} | {} | {} |\n",
-            r.name,
-            r.kind,
-            r.unit.unwrap_or("-"),
-            r.help.as_deref().unwrap_or("-").replace('|', "\\|")
-        ));
-    }
-    out
+    let cells = |r: &Row| {
+        vec![
+            format!("`{}`", r.name),
+            r.kind.clone(),
+            r.unit.unwrap_or_default().to_owned(),
+            r.help.clone().unwrap_or_default(),
+        ]
+    };
+    table(&["Metric", "Type", "Unit", "Help"], rows.iter().map(cells))
 }
 
 #[cfg(test)]

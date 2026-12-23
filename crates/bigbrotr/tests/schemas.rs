@@ -107,10 +107,18 @@ fn committed_equals_printed() {
     }
 }
 
-mod schema {
-    use std::collections::BTreeSet;
+#[path = "common/schema.rs"]
+mod checker;
 
-    use super::{committed, schema_dirs, schema_json};
+mod schema {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fmt::Write as _;
+    use std::path::Path;
+    use std::process::Command;
+
+    use serde_json::Value;
+
+    use super::{checker, committed, schema_dirs, schema_json, workspace};
 
     /// Property: `schema json` with no name prints the name of every document, one per line and each once, and each
     /// of them is a name that `schema json` takes; a name that no document has, an earlier name among them, and the
@@ -147,5 +155,380 @@ mod schema {
             assert_eq!(out.status.code(), Some(2), "{bad:?}");
             assert!(out.stdout.is_empty(), "{bad:?}");
         }
+    }
+
+    /// Runs `bigbrotr` with `args`: the exit code, stdout and stderr.
+    fn run(args: &[&str]) -> (Option<i32>, String, String) {
+        let bin = env!("CARGO_BIN_EXE_bigbrotr");
+        let out = Command::new(bin).args(args).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    }
+
+    fn json(args: &[&str]) -> Value {
+        let (code, stdout, stderr) = run(args);
+        assert_eq!(code, Some(0), "{args:?}: {stderr}");
+        serde_json::from_str(&stdout).unwrap()
+    }
+
+    /// The cells of each table row of a Markdown text; `\|` is a `|` inside a cell.
+    fn cells(text: &str) -> Vec<Vec<String>> {
+        let row = |line: &str| {
+            let line = line.replace("\\|", "\u{1}");
+            let cells = line.trim().trim_matches('|').split('|');
+            cells
+                .map(|c| c.trim().replace('\u{1}', "|"))
+                .collect::<Vec<_>>()
+        };
+        let rule = |l: &&str| l.starts_with('|') && !l.starts_with("|---");
+        text.lines().filter(rule).map(row).collect()
+    }
+
+    fn spec(file: &str) -> String {
+        std::fs::read_to_string(workspace().join("docs/spec").join(file)).unwrap()
+    }
+
+    /// The part of `text` between the anchor `from` and the anchor `to`.
+    fn part<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+        let anchor = |name: &str| format!("<a id=\"{name}\"></a>");
+        let (_, rest) = text.split_once(&anchor(from)).unwrap();
+        rest.split_once(&anchor(to)).unwrap().0
+    }
+
+    /// The keys that the tables of docs/spec/config.md describe, each as (table, name) with its column "Type" without
+    /// the mark of a start value, in every release. `[collect.kinds]` is a row of `[collect]`.
+    fn keys_of_the_spec() -> BTreeMap<(String, String), String> {
+        let text = spec("config.md");
+        let mut keys = BTreeMap::new();
+        let mut lines = text.lines();
+        let mut table = "";
+        while let Some(line) = lines.next() {
+            if let Some(name) = line.strip_prefix("## [").and_then(|l| l.strip_suffix(']')) {
+                table = name;
+            }
+            // The keys of a sub-table follow a line that names it, `[census.publish]`.
+            if let Some((name, _)) = line
+                .strip_prefix("**`[")
+                .or_else(|| line.strip_prefix("`["))
+                .and_then(|l| l.split_once("]`"))
+            {
+                table = name;
+            }
+            if !line.starts_with("| Key | Type | Meaning |") {
+                continue;
+            }
+            let rows: Vec<&str> = lines
+                .by_ref()
+                .skip(1)
+                .take_while(|l| l.starts_with('|'))
+                .collect();
+            for row in cells(&rows.join("\n")) {
+                let name = row[0].trim_matches('`').to_owned();
+                let kind = row[1].replace(" (start value)", "");
+                assert_eq!(keys.insert((table.to_owned(), name), kind), None, "{row:?}");
+            }
+        }
+        keys
+    }
+
+    /// The defaults of docs/spec/config.md#defaults: the first code of the cell, `None` for `unset` and for the key
+    /// that a file must set.
+    fn defaults_of_the_spec() -> BTreeMap<(String, String), Option<String>> {
+        let text = spec("config.md");
+        let mut defaults = BTreeMap::new();
+        for row in cells(part(&text, "defaults", "init-rule")) {
+            // `[census] geo_database`, `asn_database`: the second one is of the same table.
+            let mut table = String::new();
+            for code in row[0].split('`').skip(1).step_by(2) {
+                let name = match code.strip_prefix('[').and_then(|c| c.split_once("] ")) {
+                    Some((of, name)) => {
+                        of.clone_into(&mut table);
+                        name
+                    }
+                    None => code,
+                };
+                let first = || row[1].split('`').nth(1).map(str::to_owned);
+                let none = row[1].starts_with("unset") || row[1].contains("(required)");
+                let default = if none { None } else { first() };
+                defaults.insert((table.clone(), name.to_owned()), default);
+            }
+        }
+        defaults
+    }
+
+    /// Property: `schema config` has one row for each key that the parser of this build takes, and none for a key that
+    /// it refuses; a row has the type, the unit and the default of its key, and the text has the rows of the document.
+    /// Source of truth: the parser itself, asked by one file that writes every key of docs/spec/config.md; the column
+    /// "Type" of its tables and its table of defaults; the units, by hand from the meaning of each quantity.
+    #[test]
+    fn config_lists_every_key() {
+        let doc = json(&["--json", "schema", "config"]);
+        let rows = doc["keys"].as_array().unwrap();
+        let text = |row: &Value, key: &str| row[key].as_str().unwrap().to_owned();
+        let key = |row: &Value| (text(row, "table"), text(row, "name"));
+        let listed: BTreeSet<_> = rows.iter().map(key).collect();
+        assert_eq!(listed.len(), rows.len(), "a key twice");
+
+        // Every key of every release in one file, with a value that no key takes: what the parser says of a key that it
+        // does not read is another error than what it says of a wrong value.
+        let spec_keys = keys_of_the_spec();
+        assert!(spec_keys.len() > 35, "{spec_keys:?}");
+        let mut tables: BTreeMap<&str, String> = BTreeMap::new();
+        for (table, name) in spec_keys.keys().filter(|(_, n)| !n.starts_with('[')) {
+            let lines = tables.entry(table).or_default();
+            writeln!(lines, "{name} = -1").unwrap();
+        }
+        let kinds = [
+            "\"7\"",
+            "\"30000-30099\"",
+            "encrypted",
+            "regular",
+            "replaceable",
+            "addressable",
+            "ephemeral",
+        ];
+        tables.insert(
+            "collect.kinds",
+            kinds.map(|k| format!("{k} = -1\n")).concat(),
+        );
+        let file: String = tables
+            .iter()
+            .map(|(table, lines)| format!("[{table}]\n{lines}"))
+            .collect();
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("schema-config-every-key.toml");
+        std::fs::write(&path, &file).unwrap();
+        let (code, stdout, stderr) = run(&["--json", "config", "check", path.to_str().unwrap()]);
+        assert_eq!(code, Some(2), "{stderr}");
+        let check: Value = serde_json::from_str(&stdout).unwrap();
+        let lines: Vec<&str> = file.lines().collect();
+        let mut refused = BTreeSet::new();
+        for e in check["errors"].as_array().unwrap() {
+            if !["unknown-key", "later-release", "ephemeral-class"]
+                .contains(&e["rule"].as_str().unwrap())
+            {
+                continue;
+            }
+            let at = usize::try_from(e["line"].as_u64().unwrap()).unwrap() - 1;
+            let header = |l: &&&str| l.starts_with('[');
+            let table = lines[..=at].iter().rev().find(header).unwrap();
+            let table = table.trim_matches(['[', ']']).to_owned();
+            refused.insert((
+                table,
+                lines[at].split_once(" = ").map(|(n, _)| n.to_owned()),
+            ));
+        }
+        let written = tables.iter().flat_map(|(table, lines)| {
+            let name = |l: &str| l.split_once(" = ").unwrap().0.to_owned();
+            lines.lines().map(move |l| ((*table).to_owned(), name(l)))
+        });
+        let taken: BTreeSet<_> = written
+            .filter(|(table, name)| {
+                // A table of a later release is refused whole, at its header.
+                !refused.contains(&(table.clone(), None))
+                    && !refused.contains(&(table.clone(), Some(name.clone())))
+            })
+            .map(|(table, name)| {
+                let name = match name.as_str() {
+                    "\"7\"" => "\"<kind>\"".to_owned(),
+                    "\"30000-30099\"" => "\"<first>-<last>\"".to_owned(),
+                    _ => name,
+                };
+                (table, name)
+            })
+            .collect();
+        assert!(taken.len() > 30 && refused.len() > 1, "{refused:?}");
+        assert_eq!(listed, taken);
+
+        let units = BTreeMap::from([
+            ("since", "days, months or years"),
+            ("keep", "months, years or bytes"),
+            ("max_event_size", "bytes"),
+            ("memory", "bytes"),
+            ("connections", "sockets"),
+            ("disk_free_min", "bytes or percent"),
+            ("bandwidth", "bytes per second"),
+            ("transfer_per_month", "bytes per month"),
+            ("new_connections_per_second", "connections per second"),
+            ("geohash_precision", "characters"),
+        ]);
+        let defaults = defaults_of_the_spec();
+        for row in rows {
+            let (table, name) = key(row);
+            // A rule of `[collect.kinds]` has a level, as `default`.
+            let of = match table.as_str() {
+                "collect.kinds" => ("collect".to_owned(), "default".to_owned()),
+                _ => (table.clone(), name.clone()),
+            };
+            assert_eq!(text(row, "type"), spec_keys[&of], "[{table}] {name}");
+            assert_eq!(
+                row["unit"].as_str(),
+                units.get(name.as_str()).copied(),
+                "{name}"
+            );
+            let default = row["default"].as_str().filter(|d| *d != "\"\"");
+            let spec = defaults.get(&(table.clone(), name.clone()));
+            if table != "collect.kinds" || name == "encrypted" {
+                let spec = spec.unwrap_or_else(|| panic!("no default of [{table}] {name}"));
+                assert_eq!(default, spec.as_deref().filter(|d| *d != "\"\""), "{name}");
+            } else {
+                assert_eq!((default, spec), (None, None), "{name}");
+            }
+            assert_eq!(row["required"], name == "memory", "{name}");
+        }
+
+        let (code, stdout, _) = run(&["schema", "config"]);
+        assert_eq!(code, Some(0));
+        let heads = stdout.lines().filter(|l| l.starts_with("## ["));
+        let tables: BTreeSet<&String> = listed.iter().map(|(table, _)| table).collect();
+        assert_eq!(
+            heads.count(),
+            tables.len(),
+            "one table per table of the file"
+        );
+        let shown = cells(&stdout);
+        let shown = shown.iter().filter(|c| c[0] != "Key").map(|c| c.to_vec());
+        let want = rows.iter().map(|row| {
+            let default = match row["default"].as_str() {
+                Some(d) => format!("`{d}`"),
+                None if row["required"] == true => "required".into(),
+                None => "unset".into(),
+            };
+            let restarts = row["restarts"].as_array().unwrap();
+            let restarts: Vec<&str> = restarts.iter().map(|r| r.as_str().unwrap()).collect();
+            let or_dash = |s: &str| if s.is_empty() { "-" } else { s }.to_owned();
+            vec![
+                format!("`{}`", text(row, "name")),
+                text(row, "type"),
+                or_dash(row["unit"].as_str().unwrap_or_default()),
+                default,
+                text(row, "release"),
+                or_dash(&restarts.join(", ")),
+            ]
+        });
+        assert_eq!(shown.collect::<Vec<_>>(), want.collect::<Vec<_>>());
+    }
+
+    /// Property: `schema alerts` has one row for each alert and each warning of the specification that this build
+    /// evaluates, with the severity, what it says and the fix of the row, a condition, and the page of the rule; a
+    /// warning posts nothing; the text has the rows of the document. Source of truth: the two tables of
+    /// docs/spec/flow.md#alerts, read from the text, without the rules that their issues build: `DerivedLag` and
+    /// `RelayMapCycle` (v0.4), `CollectionPaused` (v0.3), `TextIndexStopped` (v0.9).
+    #[test]
+    fn alerts_lists_every_rule() {
+        let doc = json(&["--json", "schema", "alerts"]);
+        let rules = doc["rules"].as_array().unwrap();
+        let flow = spec("flow.md");
+        let want: BTreeMap<String, Vec<String>> = cells(part(&flow, "alerts", "status"))
+            .into_iter()
+            .filter(|row| row[0].starts_with('`'))
+            .map(|row| (row[0].trim_matches('`').to_owned(), row))
+            .filter(|(name, _)| {
+                ![
+                    "DerivedLag",
+                    "RelayMapCycle",
+                    "CollectionPaused",
+                    "TextIndexStopped",
+                ]
+                .contains(&name.as_str())
+            })
+            .collect();
+        let text = |rule: &Value, key: &str| rule[key].as_str().unwrap().to_owned();
+        let names: BTreeSet<String> = rules.iter().map(|r| text(r, "name")).collect();
+        assert_eq!(names.len(), rules.len(), "a rule twice");
+        assert_eq!(names, want.keys().cloned().collect());
+        for rule in rules {
+            let row = &want[&text(rule, "name")];
+            let alert = row.len() == 5;
+            let severity = if alert {
+                row[1].trim_matches('`')
+            } else {
+                "warn"
+            };
+            assert_eq!(text(rule, "severity"), severity, "{row:?}");
+            assert_eq!(rule["notifies"], alert, "{row:?}");
+            assert_eq!(text(rule, "says"), row[row.len() - 2]);
+            assert_eq!(text(rule, "fix"), row[row.len() - 1]);
+            assert!(!text(rule, "condition").is_empty(), "{row:?}");
+            let page = text(rule, "doc");
+            assert!(page.starts_with("https://bigbrotr.com/docs/"), "{page}");
+        }
+        let (code, stdout, _) = run(&["schema", "alerts"]);
+        assert_eq!(code, Some(0));
+        let shown = cells(&stdout);
+        let shown = shown.iter().filter(|c| c[0] != "Name").map(|c| c.to_vec());
+        let want = rules.iter().map(|rule| {
+            let keys = ["severity", "condition", "says", "fix", "doc"];
+            let mut row = vec![format!("`{}`", text(rule, "name"))];
+            row.extend(keys.map(|key| text(rule, key)));
+            row
+        });
+        assert_eq!(shown.collect::<Vec<_>>(), want.collect::<Vec<_>>());
+    }
+
+    /// Property: `schema config --json` and `schema alerts --json` print a document that is valid under the schema that
+    /// `schema json` prints for its name, `format` first, then `ok`. Source of truth: docs/spec/cli.md#json-contract
+    /// and docs/spec/api.md#documents (the two names).
+    #[test]
+    fn references_as_documents() {
+        for (reference, name) in [("config", "config_keys"), ("alerts", "alert_rules")] {
+            let (code, stdout, _) = run(&["schema", reference, "--json"]);
+            assert_eq!(code, Some(0));
+            let head = format!("{{\"format\":\"bigbrotr.{name}/1\",\"ok\":true,");
+            assert!(stdout.starts_with(&head), "{stdout}");
+            assert_eq!(stdout.lines().count(), 1);
+            let schema: Value = serde_json::from_slice(&schema_json(&[name]).stdout).unwrap();
+            let doc: Value = serde_json::from_str(&stdout).unwrap();
+            let mut errors = Vec::new();
+            checker::validate(&schema, &schema, &doc, "$", &mut errors);
+            assert_eq!(errors, Vec::<String>::new());
+        }
+    }
+
+    /// Property: a word that is no reference exits 2, prints nothing on stdout and names the six references on stderr; a
+    /// reference of a later release exits 2 too. Source of truth: the row of `schema` in
+    /// docs/spec/cli.md#command-tree.
+    #[test]
+    fn unknown_reference_exits_2() {
+        let (code, stdout, stderr) = run(&["schema", "nope"]);
+        assert_eq!((code, stdout.as_str()), (Some(2), ""));
+        let six = "json, metrics, docs, config, alerts, openapi";
+        assert!(stderr.contains(six), "{stderr}");
+        let (code, stdout, stderr) = run(&["schema", "openapi"]);
+        assert_eq!((code, stdout.as_str()), (Some(2), ""));
+        assert!(
+            stderr.contains("schema openapi is not in this build"),
+            "{stderr}"
+        );
+    }
+
+    /// Property: `schema json` takes one name, with dots. The words of a name one by one exit 2 and get the command with
+    /// the dotted name; words that are no name get the command that lists the names, and an unknown name gets the
+    /// names. Source of truth: docs/spec/cli.md#short-commands ("no second spelling").
+    #[test]
+    fn json_takes_one_document_name() {
+        let out = schema_json(&["config.check"]);
+        assert_eq!(out.status.code(), Some(0));
+        let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(schema.to_string().contains("bigbrotr.config.check/1"));
+        for (words, command) in [
+            (
+                &["config", "check"][..],
+                "  bigbrotr schema json config.check\n",
+            ),
+            (&["stats", "relay"], "  bigbrotr schema json stats.relay\n"),
+            (&["config", "nope"], "  bigbrotr schema json\n"),
+        ] {
+            let (code, stdout, stderr) = run(&[&["schema", "json"], words].concat());
+            assert_eq!((code, stdout.as_str()), (Some(2), ""), "{words:?}");
+            assert!(stderr.ends_with(command), "{words:?}: {stderr}");
+        }
+        let (code, _, stderr) = run(&["schema", "json", "nosuch"]);
+        assert_eq!(code, Some(2));
+        let (_, names, _) = run(&["schema", "json"]);
+        let words: BTreeSet<&str> = stderr.split([' ', ',', '\n']).collect();
+        for name in names.lines() {
+            assert!(words.contains(name), "{name} is not in {stderr}");
+        }
+        assert!(stderr.lines().all(|l| l.chars().count() <= 80), "{stderr}");
     }
 }
