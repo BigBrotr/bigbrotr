@@ -52,6 +52,7 @@ pub struct ArrivalSpreadFields {
     pub events: NonZeroU64,
     /// The bucket of the nearest-rank median spread.
     pub p50_ms: SpreadBucket,
+    /// The bucket of the nearest-rank 95th percentile of the spread.
     pub p95_ms: SpreadBucket,
     /// The bucket of the largest spread.
     pub max_ms: SpreadBucket,
@@ -107,8 +108,8 @@ impl MonthRow for ArrivalSpread {
         &["kind", "k_band", "events", "p50_ms", "p95_ms", "max_ms"];
 }
 
-/// The band of k, the relays with a live arrival of the event within the horizon, by its lower bound: 2, 3 (3-4),
-/// 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more); the column `kb` of `arrival_spread`.
+/// The band of k, the relays with a live arrival of the event within the horizon, by its lower bound: 2, 3 (3-4), 5
+/// (5-9), 10 (10-19), 20 (20-49), 50 (50 and more); the column `kb` of `arrival_spread`. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub enum KBand {
@@ -167,7 +168,7 @@ impl JsonSchema for KBand {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         let bands: Vec<u8> = KBand::ALL.into_iter().map(u8::from).collect();
         json_schema!({
-            "description": "The band of k by its lower bound: 2, 3 (3-4), 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more).",
+            "description": "The band of the number of relays by its lower bound: 2, 3 (3-4), 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more). A closed list.",
             "type": "integer",
             "enum": bands,
         })
@@ -178,14 +179,16 @@ impl JsonSchema for KBand {
 /// checks that they are those of a bucket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SpreadBounds {
+    /// The start of the bucket in milliseconds, included.
     pub from_ms: u64,
+    /// The end of the bucket in milliseconds, not included; null for the last one, which has no end.
     pub to_ms: u64,
 }
 
-/// A bucket of the spread, the column `b` of `arrival_spread`: `b` 0 is `[0, 1)` (under 1 ms), `b` i is
-/// `[2^(i-1), 2^i)`. The largest is `b` 52, `[2^51, 2^52)`: every integer of a document is below 2^53
-/// (docs/spec/api.md#conventions), and the `to_ms` of `b` 53 is 2^53. A spread within the horizon of 7 days is in
-/// `b` 30 or below.
+// docs/spec/api.md#conventions.
+/// A bucket of the spread, the column `b` of `arrival_spread`: `b` 0 is `[0, 1)` (under 1 ms), `b` i is `[2^(i-1),
+/// 2^i)`. The largest is `b` 52, `[2^51, 2^52)`: every integer of a document is below 2^53, and the `to_ms` of `b` 53
+/// is 2^53. A spread within the horizon of 7 days is in `b` 30 or below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "SpreadBounds", into = "SpreadBounds")]
 pub struct SpreadBucket(SpreadBounds);

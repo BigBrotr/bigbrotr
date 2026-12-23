@@ -160,6 +160,132 @@ mod schema {
         }
     }
 
+    /// Shows each schema of `node` to `see`, with a path that names it: a property is `<type>.<name>`.
+    fn each_schema(node: &Value, at: &str, see: &mut dyn FnMut(&str, &Value, bool)) {
+        let Some(object) = node.as_object() else {
+            let parts = node.as_array().into_iter().flatten();
+            return parts.for_each(|part| each_schema(part, at, see));
+        };
+        for (key, part) in object {
+            let named = part.as_object().into_iter().flatten();
+            match key.as_str() {
+                "properties" => named.for_each(|(name, property)| {
+                    let at = format!("{at}.{name}");
+                    see(&at, property, true);
+                    each_schema(property, &at, see);
+                }),
+                "$defs" | "schemas" => named.for_each(|(name, part)| {
+                    see(name, part, false);
+                    each_schema(part, name, see);
+                }),
+                "const" | "enum" | "example" | "examples" => {}
+                _ => {
+                    see(at, part, false);
+                    each_schema(part, at, see);
+                }
+            }
+        }
+    }
+
+    /// Each schema that `bigbrotr schema json` prints, by its name, and that of the API.
+    fn all_printed() -> Vec<(String, Value)> {
+        let names = String::from_utf8(schema_json(&[]).stdout).unwrap();
+        let schema = |name: &str| (name.to_owned(), printed(&format!("{name}-1.json")));
+        let mut all: Vec<_> = names.lines().map(schema).collect();
+        all.push(("openapi".to_owned(), json(&["schema", "openapi"])));
+        all
+    }
+
+    fn is_text(value: &Value) -> bool {
+        value.as_str().is_some_and(|text| !text.trim().is_empty())
+    }
+
+    /// Property: no property of a document and no parameter of a route lacks a title or a description, and no
+    /// description names a file of the repository, a release of the past or an issue. Source of truth: the printed
+    /// schemas, read here key by key (docs/spec/api.md#openapi).
+    #[test]
+    fn every_field_has_title_and_description() {
+        let (mut bare, mut inward, mut fields) = (BTreeSet::new(), BTreeSet::new(), 0);
+        for (document, schema) in all_printed() {
+            each_schema(&schema, &document, &mut |at, part, is_property| {
+                if is_property {
+                    fields += 1;
+                    if !(is_text(&part["title"]) && is_text(&part["description"])) {
+                        bare.insert(at.to_owned());
+                    }
+                }
+                let text = part["description"].as_str().unwrap_or_default();
+                let inside = ["docs/spec", ".md#", ".rs", "crate::", "[`", " v0."];
+                if inside.iter().any(|word| text.contains(word)) {
+                    inward.insert(format!("{at}: {text}"));
+                }
+            });
+            for (path, methods) in schema["paths"].as_object().into_iter().flatten() {
+                for (method, operation) in methods.as_object().unwrap() {
+                    for p in operation["parameters"].as_array().into_iter().flatten() {
+                        fields += 1;
+                        if !(is_text(&p["description"]) && is_text(&p["schema"]["title"])) {
+                            bare.insert(format!("{method} {path} {}", p["name"]));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(fields > 1_000, "{fields}");
+        assert_eq!(bare, BTreeSet::new(), "no title or no description");
+        assert_eq!(inward, BTreeSet::new(), "a description for the repository");
+    }
+
+    /// The values of an enumeration of more than one value; a single one is a constant.
+    fn list_of(schema: &Value) -> Option<Vec<&Value>> {
+        let plain = schema["enum"].as_array().into_iter().flatten();
+        let branches = schema["oneOf"].as_array().into_iter().flatten();
+        let told = branches.flat_map(|b| {
+            let listed = b["enum"].as_array().into_iter().flatten();
+            listed.chain(b.get("const"))
+        });
+        let values: Vec<&Value> = plain.chain(told).collect();
+        (values.len() > 1).then_some(values)
+    }
+
+    /// Property: each enumeration of each schema says whether a release may add a value to it, and the storage levels,
+    /// the presence words and the methods are closed. Source of truth: docs/spec/README.md#closed-lists.
+    #[test]
+    fn lists_say_open_or_closed() {
+        let (mut silent, mut said) = (BTreeSet::new(), BTreeMap::new());
+        for (document, schema) in all_printed() {
+            if document == "openapi" {
+                continue;
+            }
+            each_schema(&schema, &document, &mut |at, part, _| {
+                let Some(values) = list_of(part) else { return };
+                let text = part["description"].as_str().unwrap_or_default();
+                let word = ["A closed list.", "An open list."];
+                match word.iter().find(|w| text.contains(**w)) {
+                    Some(word) => {
+                        let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+                        said.insert(values.join(" "), *word);
+                    }
+                    None => {
+                        silent.insert(at.to_owned());
+                    }
+                }
+            });
+        }
+        assert_eq!(silent, BTreeSet::new());
+        for closed in [
+            r#""full" "lean" "meta""#,
+            r#""served" "announced" "absent" "unknown""#,
+            r#""live" "req" "neg" "import""#,
+        ] {
+            assert_eq!(
+                said.get(closed),
+                Some(&"A closed list."),
+                "{closed}: {said:?}"
+            );
+        }
+    }
+
     /// Runs `bigbrotr` with `args`: the exit code, stdout and stderr.
     fn run(args: &[&str]) -> (Option<i32>, String, String) {
         let bin = env!("CARGO_BIN_EXE_bigbrotr");

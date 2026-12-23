@@ -28,7 +28,8 @@ use crate::render::form::{DOT, span, thousands};
 use crate::render::plan;
 use crate::render::screen::words;
 
-/// `bigbrotr.maintain.rebuild/1`: a rebuild that ended, or with `--dry-run` its plan (docs/spec/cli.md#rebuild).
+// docs/spec/cli.md#rebuild.
+/// `bigbrotr.maintain.rebuild/1`: a rebuild that ended, or with `--dry-run` its plan.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct RebuildDoc {
     pub(crate) format: RebuildFormat,
@@ -64,6 +65,7 @@ pub(crate) struct Statistics {
     /// The last insert day in the table, `YYYY-MM-DD`: the last closed one at the start, or for a table made from other
     /// tables the last one that they hold. The daily job goes on after it.
     pub(crate) insert_day: String,
+    /// The rows that the rebuild wrote.
     pub(crate) rows: u64,
     /// The months that `prune` or `keep` removed and that the table counts no more, but for what came again.
     pub(crate) not_counted: Vec<String>,
@@ -89,6 +91,7 @@ pub(crate) struct Dropped {
 /// One month of a rebuild.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct Month {
+    /// The month, `YYYY-MM`.
     pub(crate) month: String,
     /// The inserts of the month, without the wait for the governor before it.
     pub(crate) took_s: f64,

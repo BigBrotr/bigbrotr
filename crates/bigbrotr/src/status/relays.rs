@@ -39,11 +39,13 @@ format_word!(RelaysFormat, "bigbrotr.status.relays/1");
 pub(crate) struct Revisit {
     /// The canonical URL (URL rules v1).
     pub(crate) url: String,
+    /// The number of the relay.
     pub(crate) relay: i32,
     pub(crate) reason: RevisitReason,
 }
 
-/// Why a relay has no live socket (docs/spec/collect.md#relays).
+// docs/spec/collect.md#relays.
+/// Why a relay has no live socket. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RevisitReason {
@@ -51,10 +53,12 @@ pub(crate) enum RevisitReason {
     LiveBudgetOrAddressCap,
 }
 
-/// One paused host (docs/spec/collect.md#backoff).
+// docs/spec/collect.md#backoff.
+/// One paused host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct PausedHost {
+    /// The name of the host.
     pub(crate) host: String,
     /// `refusing`: the run of refused rounds is 7 days or more, "refuses this installation"; else `paused`.
     pub(crate) state: PauseState,
@@ -69,6 +73,7 @@ pub(crate) struct PausedHost {
     pub(crate) relays: Vec<String>,
 }
 
+/// How a host refuses: for some time, or for 7 days and more. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum PauseState {
@@ -80,11 +85,14 @@ pub(crate) enum PauseState {
 #[schemars(transform = every_key_required)]
 pub(crate) struct Backoff {
     pub(crate) url: String,
+    /// The number of the relay.
     pub(crate) relay: i32,
     /// The failed attempts in a row.
     pub(crate) attempts: i32,
+    /// The next attempt to connect, in Unix milliseconds; null when none waits.
     pub(crate) next_attempt_ms: Option<i64>,
-    /// The last error, a word of docs/spec/census.md#check-result; null when the row holds none.
+    // docs/spec/census.md#check-result.
+    /// The word of the last error; null when none is known.
     pub(crate) reason: Option<String>,
 }
 

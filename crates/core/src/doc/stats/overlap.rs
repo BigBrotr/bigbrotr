@@ -19,17 +19,18 @@ pub struct OverlapDoc {
     /// The months of the filter with no item because a relay that was asked for is outside the stored set: of the pair
     /// `a`, `b`, and of one relay when the direct count did not fit the budget. `[]` when none.
     pub not_stored: Vec<NotStored>,
+    // docs/spec/statistics.md#rules, rule 7.
     /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
-    /// month (docs/spec/statistics.md#rules, rule 7), so no number of it is in the answer; `[]` when none.
+    /// month, so no number of it is in the answer; `[]` when none.
     pub not_recorded: Vec<String>,
-    /// Null, with its word, when an empty list would read as "none exist" and it is not known
-    /// (docs/spec/api.md#res-stats, "An empty answer").
+    // docs/spec/api.md#res-stats, "An empty answer".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<OverlapPair>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
-    /// The months of the answer that a removal of their source kept as they were (docs/spec/statistics.md#month-kept);
-    /// `[]` when none.
+    // docs/spec/statistics.md#month-kept.
+    /// The months of the answer that a removal of their source kept as they were; `[]` when none.
     pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,
@@ -37,7 +38,8 @@ pub struct OverlapDoc {
     pub page: StatsPage,
 }
 
-/// The read parameters of `overlap`, the thresholds of the content groups (docs/spec/api.md#res-stats).
+// docs/spec/api.md#res-stats.
+/// The read parameters of `overlap`, the thresholds of the content groups.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OverlapParams {
     /// Both containments of a pair that joins one group are at least this; start value 0.99.
@@ -54,21 +56,31 @@ pub struct OverlapPair {
     /// The last insert day in the numbers of the month, its content groups included, `YYYY-MM-DD`: that of the run
     /// that counted it.
     pub as_of: String,
+    /// The URL of the first relay.
+    #[schemars(title = "Relay A")]
     pub relay_a: String,
+    /// The URL of the second relay.
+    #[schemars(title = "Relay B")]
     pub relay_b: String,
     /// The events that both hold.
     pub shared: u64,
+    /// The events seen on `relay_a`.
+    #[schemars(title = "Events of A")]
     pub events_a: u64,
+    /// The events seen on `relay_b`.
+    #[schemars(title = "Events of B")]
     pub events_b: u64,
     /// `shared / (events_a + events_b − shared)`.
     pub jaccard: f64,
     /// The containment of `relay_a` in `relay_b`: `shared / events_a`.
     pub a_in_b: f64,
+    /// The part of the events of `relay_b` that `relay_a` holds: `shared / events_b`.
+    #[schemars(title = "B in A")]
     pub b_in_a: f64,
     pub form: Form,
 }
 
-/// Where a pair count comes from.
+/// Where a pair count comes from. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Form {
@@ -82,7 +94,9 @@ pub enum Form {
 /// least `group_containment` and it shares at least `group_min_shared` events.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ContentGroups {
+    /// The least part of the events of each relay that the other one holds, for one group.
     pub group_containment: f64,
+    /// The least number of shared events for one group.
     pub group_min_shared: u64,
     /// One item per month of the answer.
     pub months: Vec<MonthGroups>,
@@ -104,6 +118,7 @@ pub struct MonthGroups {
 pub struct NotStored {
     /// `YYYY-MM`.
     pub month: String,
-    /// The number of the recipe in docs/spec/api.md#sql-recipes.
+    // docs/spec/api.md#sql-recipes.
+    /// The number of the SQL recipe.
     pub recipe: u32,
 }

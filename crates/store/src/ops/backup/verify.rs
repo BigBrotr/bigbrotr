@@ -67,19 +67,23 @@ pub struct VerifyDoc {
     pub format: VerifyFormat,
     /// Every proof of this run passed, and the target holds every config file of the backup.
     pub ok: bool,
-    /// Whether a person may stop the run, and what a stop leaves; only with `--all`, which runs long (v0.3).
+    /// Whether a person may stop the run, and what a stop leaves; only with `--all`, which runs long.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
     /// The backup id.
     pub backup: String,
+    /// The proof of each partition of this run.
     pub partitions: Vec<PartitionProof>,
+    /// The proof of each PostgreSQL file of this run.
     pub postgres: Vec<PostgresProof>,
     /// The config files that the manifest names and the target lacks, paths under the backup's folder: the record
     /// restores without them, the settings do not.
     pub config_missing: Vec<String>,
     /// The verify cycle after this run: its number, the partitions of the backup proven in it, and all of them.
     pub cycle: u32,
+    /// The partitions of the backup that this cycle proved.
     pub cycle_done: u64,
+    /// The partitions of the backup.
     pub cycle_total: u64,
 }
 
@@ -93,17 +97,21 @@ pub enum VerifyFormat {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PartitionProof {
     pub table: String,
+    /// The name of the partition.
     pub partition: String,
     /// The piece that the manifest names; `chain` pieces under it.
     pub piece: String,
+    /// The number of pieces that the piece stands on.
     pub chain: u64,
     /// `rows` of the manifest, and `count()` of the restored partition; `null` when the restore failed.
     pub rows: u64,
+    /// The rows of the restored partition; null when the restore failed.
     pub restored: Option<u64>,
     /// The bytes of the restored partition on the disk, as `system.parts` gives them.
     pub bytes: u64,
     /// The rows of `events` whose id and signature were computed again.
     pub sampled: u64,
+    /// The partition was restored and every check passed.
     pub ok: bool,
     /// The failed step: `restore`, `count`, `checksum`, `id`, `signature`; with what the engine said.
     pub detail: Option<String>,
@@ -113,9 +121,11 @@ pub struct PartitionProof {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PostgresProof {
     pub table: String,
+    /// The rows that the manifest names.
     pub rows: u64,
     /// The rows that the load gave; `null` when the file did not load.
     pub loaded: Option<u64>,
+    /// The file was loaded and every check passed.
     pub ok: bool,
     /// The failed step: `blake3`, `load`, `count`.
     pub detail: Option<String>,

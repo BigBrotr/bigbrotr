@@ -184,8 +184,9 @@ pub(crate) fn documents() -> Vec<Document> {
         .collect()
 }
 
-/// `bigbrotr.migrate/1`: the document of the store, which knows no key of the file, then what the release of this binary
-/// changes in `bigbrotr.toml` (docs/spec/cli.md#migrate).
+// docs/spec/cli.md#migrate.
+/// `bigbrotr.migrate/1`: the document of the store, which knows no key of the file, then what the release of this
+/// binary changes in `bigbrotr.toml`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct MigrateDoc {
     #[serde(flatten)]
@@ -195,8 +196,8 @@ pub(crate) struct MigrateDoc {
     pub(crate) config: Option<Changes>,
 }
 
-/// `bigbrotr.config.check/1`: every value used with its origin, what memory becomes, the errors and the warnings
-/// (docs/spec/config.md#config-check).
+// docs/spec/config.md#config-check.
+/// `bigbrotr.config.check/1`: every value used with its origin, what memory becomes, the errors and the warnings.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct ConfigCheckDoc {
     // The first two keys of a command document: serde writes the fields in order.
@@ -240,13 +241,16 @@ pub(crate) struct ConfigCheckDoc {
     /// The install folder around the file; `null` when the working folder is not the one of this file, or when the file
     /// or the folder has an error.
     pub(crate) files: Option<FilesPlan>,
+    /// What is wrong in the file; empty when nothing is.
     pub(crate) errors: Vec<Finding>,
+    /// What is allowed and probably not wanted; empty when there is nothing.
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code.
     pub(crate) notes: Vec<String>,
 }
 
-/// What `keep` takes from the record (docs/spec/config.md#keep).
+// docs/spec/config.md#keep.
+/// What `keep` takes from the record.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct KeepPlan {
     /// The value as the file writes it: `18 months`, `390GB`.
@@ -269,13 +273,15 @@ pub(crate) struct KeepPlan {
     pub(crate) history_guard_bytes: Option<u64>,
 }
 
-/// The ranking from the seeds of the file, and its NIP-85 publication (docs/spec/config.md#rank).
+// docs/spec/config.md#rank.
+/// The ranking from the seeds of the file, and its NIP-85 publication.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct RankPlan {
     /// The seed keys, each counted once.
     pub(crate) seeds: u64,
     /// `rank_runs.seeds_hash`, 64 hex digits: the SHA-256 of the seed keys in byte order.
     pub(crate) seeds_sha256: String,
+    /// The number of the algorithm.
     pub(crate) algorithm: u16,
     /// The most memory of the ranking job, a part of what maintain has.
     pub(crate) bound_bytes: u64,
@@ -287,7 +293,8 @@ pub(crate) struct RankPlan {
     pub(crate) publish: Option<RankPublishPlan>,
 }
 
-/// Who signs the NIP-85 assertions and where they go (docs/spec/nip85.md#enable).
+// docs/spec/nip85.md#enable.
+/// Who signs the NIP-85 assertions and where they go.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct RankPublishPlan {
     /// The permission bits of the file `nip85_key`, as `0600`.
@@ -304,9 +311,11 @@ pub(crate) struct RankPublishPlan {
     pub(crate) first_push_bytes: Option<u64>,
 }
 
-/// One kind of `--kinds` (docs/spec/config.md#filters).
+// docs/spec/config.md#filters.
+/// One kind of `--kinds`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct KindLine {
+    /// The kind number.
     pub(crate) kind: u16,
     /// `full`, `lean`, `meta` or `skip`.
     pub(crate) level: String,
@@ -324,12 +333,14 @@ pub(crate) enum ConfigCheckFormat {
     V1,
 }
 
-/// The numbers of docs/spec/config.md#init-files, all from the header of the seed list.
+// docs/spec/config.md#init-files.
+/// What the installation will need, estimated from the seed list.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct EstimateDoc {
     /// `false`: every kind is `skip`, so collect does not run: the census measures the relays, no event is stored, and
     /// the numbers of events and of the disk are 0.
     pub(crate) collects: bool,
+    /// The relays that collect will read.
     pub(crate) relays: u64,
     /// The computed need of the answers.
     pub(crate) memory_need_bytes: u64,
@@ -348,7 +359,9 @@ pub(crate) struct EstimateDoc {
     pub(crate) at_most: bool,
     /// `null`: the seed list does not have every relay of the answer.
     pub(crate) month_bytes: Option<u64>,
+    /// The events that history will fetch; null when it is not known.
     pub(crate) history_events: Option<u64>,
+    /// The disk that the events of history need, in bytes; null when it is not known.
     pub(crate) history_bytes: Option<u64>,
     /// `disk_free_min` when the largest partition is a month of these events; `null` for a percent.
     pub(crate) disk_free_min_bytes: Option<u64>,
@@ -357,17 +370,23 @@ pub(crate) struct EstimateDoc {
     pub(crate) history_guard_bytes: Option<u64>,
     /// `null` when history does not fit, a number of it is not known, or nothing is stored.
     pub(crate) months_to_history_guard: Option<u64>,
+    /// The bytes that live subscriptions receive in a month; null when it is not known.
     pub(crate) live_month_bytes: Option<u64>,
     /// `null`: `since = "none"`, or the seed list does not have every relay.
     pub(crate) history_download: Option<HistoryDownload>,
 }
 
-/// Bytes per stored event, by kind group (docs/spec/data.md#kind-group-ids); 0 for a group that is not stored.
+// docs/spec/data.md#kind-group-ids.
+/// Bytes per stored event, by kind group; 0 for a group that is not stored.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct Groups {
+    /// The bytes of an event of an encrypted kind.
     pub(crate) encrypted: u64,
+    /// The bytes of an event of an application kind.
     pub(crate) app: u64,
+    /// The bytes of an event of a social kind.
     pub(crate) social: u64,
+    /// The bytes of an event of any other kind.
     pub(crate) other: u64,
     /// The whole record, over every stored event.
     pub(crate) total: u64,
@@ -375,9 +394,13 @@ pub(crate) struct Groups {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct Shares {
+    /// The share of the encrypted kinds.
     pub(crate) encrypted: f64,
+    /// The share of the application kinds.
     pub(crate) app: f64,
+    /// The share of the social kinds.
     pub(crate) social: f64,
+    /// The share of the other kinds.
     pub(crate) other: f64,
 }
 

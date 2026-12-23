@@ -39,7 +39,7 @@ pub enum ConfigFormat {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Loaded {
-    /// Every key, in the order of docs/spec/config.md#reload.
+    /// Every key, in the order of the documentation.
     pub values: Vec<KeyValue>,
     pub memory: MemorySplit,
     pub collect: CollectPlan,
@@ -61,20 +61,27 @@ pub struct KeyValue {
     pub value: Value,
 }
 
-/// The hash of what each role loaded at its start, 64 hex digits (docs/spec/config.md#reload); `null` for a role whose
-/// status row holds none: no role writes it yet.
+// docs/spec/config.md#reload.
+/// The hash of what each role loaded at its start, 64 hex digits; `null` for a role whose status row holds none: no
+/// role writes it yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct RoleHashes {
+    /// The hash that `collect` loaded.
     pub collect: Option<String>,
+    /// The hash that `census` loaded.
     pub census: Option<String>,
+    /// The hash that `serve` loaded.
     pub serve: Option<String>,
+    /// The hash that `maintain` loaded.
     pub maintain: Option<String>,
 }
 
-/// docs/spec/config.md#shares: the helper roles first, then 62/28/7/3% of the rest.
+// docs/spec/config.md#shares.
+/// How the memory is split: the helper roles first, then a share of the rest for each engine and role.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct MemorySplit {
+    /// The memory of the installation, in bytes.
     pub memory_bytes: u64,
     /// census and maintain, 1 GiB each, the bound of the ranking and the Tor proxy.
     pub fixed_bytes: u64,
@@ -82,35 +89,50 @@ pub struct MemorySplit {
     pub tor_bytes: u64,
     /// The bound of the ranking job in the part of maintain: 1/16 of `memory` with `[rank] seeds`, else 0.
     pub rank_bytes: u64,
+    /// The memory of ClickHouse, in bytes.
     pub clickhouse_bytes: u64,
+    /// The memory of the role `collect`, in bytes.
     pub collect_bytes: u64,
+    /// The memory of the role `serve`, in bytes.
     pub serve_bytes: u64,
+    /// The memory of PostgreSQL, in bytes.
     pub postgres_bytes: u64,
 }
 
-/// What the collect share holds (docs/spec/flow.md#permits).
+// docs/spec/flow.md#permits.
+/// What the collect share holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct CollectPlan {
-    /// `relays = "discovered"`: the relays of the seed list (and from v0.5 of discovery).
+    /// The relays are those of the seed list and those that were discovered, not a list of the operator.
     pub discovered: bool,
+    /// The relays that collect reads.
     pub relays: u64,
-    /// The memory that gives every relay a live socket and the full history pool (docs/spec/config.md#shares).
+    // docs/spec/config.md#shares.
+    /// The memory that gives every relay a live socket and the full history pool.
     pub need_bytes: u64,
     /// The `# date:` of the seed list whose rates the estimates read.
     pub seeds_date: String,
     /// `live` + `history_pool`.
     pub sockets: u64,
+    /// The connections for live subscriptions.
     pub live: u64,
+    /// The connections for history.
     pub history_pool: u64,
     /// The sockets the share holds after the message pool, the dedupe map, working memory and the pool floor.
     pub socket_room: u64,
+    /// The fewest connections for history.
     pub history_floor: u64,
+    /// The memory of one connection, in bytes.
     pub socket_bytes: u64,
+    /// The memory for the messages that are read, in bytes.
     pub message_pool_bytes: u64,
     /// The events a day the dedupe map is sized for, from the seed list (estimate).
     pub events_per_day: u64,
+    /// The memory of the map that knows the events seen before, in bytes.
     pub dedupe_map_bytes: u64,
+    /// The memory for everything else, in bytes.
     pub working_memory_bytes: u64,
+    /// The least memory for the messages, in bytes.
     pub pool_floor_bytes: u64,
     /// The reserved byte permits of live: 1/64 of the rest, at least 16 MB.
     pub live_pool_bytes: u64,
@@ -120,13 +142,14 @@ pub struct CollectPlan {
     pub cold_total_bytes: u64,
     /// The cold quota of one relay: 1/8 of the total, from 2 MiB to 32 MB.
     pub cold_per_relay_bytes: u64,
+    /// The largest event that is taken, in bytes.
     pub max_event_size_bytes: u64,
     /// The WebSocket message limit: `max_event_size` + 1 KiB.
     pub message_limit_bytes: u64,
 }
 
-/// The four free-space thresholds that `disk_free_min` of the file gives before the first partition
-/// (docs/spec/flow.md#disk).
+// docs/spec/flow.md#disk.
+/// The four free-space thresholds that `disk_free_min` of the file gives before the first partition.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct DiskPlan {
     /// The engine refuses inserts: × 1.
@@ -147,7 +170,8 @@ pub enum Threshold {
     Percent(f64),
 }
 
-/// The network limits and the expected live traffic (docs/spec/config.md#resources).
+// docs/spec/config.md#resources.
+/// The network limits and the expected live traffic.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct TrafficPlan {
     /// The history and audit ceiling; `null`: no limit.
@@ -158,7 +182,8 @@ pub struct TrafficPlan {
     pub live_month_bytes: u64,
 }
 
-/// The filters of docs/spec/config.md#filters.
+// docs/spec/config.md#filters.
+/// What collect asks relays for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct FilterPlan {
     /// The kinds that live asks for; `null`: the known kinds with `live_known`, else all kinds, the skipped ones
@@ -170,7 +195,9 @@ pub struct FilterPlan {
     pub history_kinds: Option<Vec<u16>>,
     /// Ephemeral kinds stored from live only: history never asks for them.
     pub live_only: Vec<u16>,
+    /// The filter of a live subscription, as a text.
     pub live: String,
+    /// The filter of a history request, as a text.
     pub history: String,
 }
 

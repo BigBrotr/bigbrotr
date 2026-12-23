@@ -35,6 +35,7 @@ pub struct Report {
     /// Whether a person may stop the import, and what a stop leaves.
     pub stop: Stop,
     pub events: Events,
+    /// The sightings that came with the import.
     pub sightings: Sightings,
     pub relays: Relays,
     /// The addresses whose state here is not the one of the folder: the row of the registry here stays.
@@ -48,11 +49,13 @@ pub struct Report {
 /// `read` = `new` + `known` + `skipped` + `rejected`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Events {
+    /// The events that were read.
     pub read: u64,
     /// Stored: the record did not hold the id.
     pub new: u64,
     /// Those of `new` that are stored at the level `lean`, and at the level `meta`.
     pub new_lean: u64,
+    /// The new events that are stored at the level `meta`.
     pub new_meta: u64,
     /// The record held the id already.
     pub known: u64,
@@ -62,6 +65,7 @@ pub struct Events {
     pub skipped: u64,
     /// Not admitted: in the file `rejects`, never in the record.
     pub rejected: u64,
+    /// The rejected events by the reason.
     pub rejected_by: BTreeMap<String, u64>,
     /// The rows without their content that an export folder holds, `lean` and `meta`: their id cannot be computed again,
     /// so they are stored as the folder states them.
@@ -83,7 +87,9 @@ pub struct Sightings {
 /// The addresses of a folder against the registry here.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Relays {
+    /// The relays that the import added.
     pub new: u64,
+    /// The relays that the registry held already.
     pub known: u64,
     /// Not taken by the URL rules, so in no registry.
     pub refused: u64,
@@ -92,7 +98,9 @@ pub struct Relays {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Conflict {
     pub url: String,
+    /// The state of the relay here, which stays.
     pub state_here: String,
+    /// The state of the relay in the folder.
     pub state_folder: String,
 }
 

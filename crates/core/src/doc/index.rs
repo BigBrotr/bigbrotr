@@ -34,7 +34,7 @@ pub struct IndexRoute {
     pub access: RouteAccess,
 }
 
-/// Who may ask a route.
+/// Who may ask a route. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RouteAccess {
@@ -47,12 +47,18 @@ pub enum RouteAccess {
 /// Where to go on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IndexLinks {
+    /// The path of this document.
+    #[schemars(title = "This document")]
     #[serde(rename = "self")]
     pub self_: String,
+    /// The path of the document that says what this installation has.
     pub meta: String,
     /// The statistics questions.
     pub stats: String,
+    /// The path of the schema of the API.
+    #[schemars(title = "OpenAPI")]
     pub openapi: String,
+    /// The path of the reference of the API for people.
     pub docs: String,
     /// The meaning of each problem type.
     pub problems: String,
@@ -78,10 +84,12 @@ pub struct ResolveDoc {
 pub struct Resolved {
     #[serde(rename = "type")]
     pub kind: ResolvedType,
+    /// The identifier in the form of its type: an id or a public key in lower-case hex, a coordinate, a relay URL.
     pub id: String,
     pub links: SelfLink,
 }
 
+/// What the identifier names. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ResolvedType {

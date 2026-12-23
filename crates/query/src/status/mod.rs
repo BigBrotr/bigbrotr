@@ -404,13 +404,16 @@ pub struct GovernorRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PartitionName {
     pub table: String,
+    /// The name of the partition.
     pub partition: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PartitionBytes {
     pub table: String,
+    /// The name of the partition.
     pub partition: String,
+    /// The size of the partition on the disk, in bytes.
     pub bytes: u64,
 }
 
@@ -418,7 +421,9 @@ pub struct PartitionBytes {
 pub struct MonthBytes {
     /// `YYYY-MM`, or `before 2020`.
     pub month: String,
+    /// The bytes of its events.
     pub events_bytes: u64,
+    /// The bytes of its sightings.
     pub sightings_bytes: u64,
 }
 
@@ -451,7 +456,8 @@ pub struct Limits {
     pub rules: &'static [Rule],
 }
 
-/// How a rule wakes a person and sets the verdict (docs/spec/flow.md#alerts, "Severity and verdict").
+// docs/spec/flow.md#alerts, "Severity and verdict".
+/// How a rule wakes a person and sets the verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
     /// The record or a role is at risk now: the verdict is `fail`.

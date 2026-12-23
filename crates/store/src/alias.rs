@@ -88,10 +88,10 @@ pub enum Wrote {
     Dropped,
 }
 
-/// The relays of a read of the registry by id and URL, and the reference of each endpoint
-/// (docs/spec/census.md#alias-test): its root URL while that is `active`; else, when the root is an alias, the end of
-/// its chain by the rule of the relay map, while that is `active`; else its oldest `active` URL, the one with the
-/// lowest id.
+// docs/spec/census.md#alias-test.
+/// The relays of a read of the registry by id and URL, and the reference of each endpoint: its root URL while that is
+/// `active`; else, when the root is an alias, the end of its chain by the rule of the relay map, while that is
+/// `active`; else its oldest `active` URL, the one with the lowest id.
 pub struct Registry<'r> {
     relays: &'r [RelayEndpoint],
     by_id: HashMap<RelayId, &'r RelayEndpoint>,

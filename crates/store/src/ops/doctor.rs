@@ -30,50 +30,47 @@ use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
 use crate::pg::rows::marked_day::Locator;
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
-/// `bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a
-/// later stage is absent, never `null`.
+/// What `doctor` found. A section that was not checked is absent, never null.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct DoctorDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: DoctorFormat,
     /// No finding is a problem and, with `--strict`, none a warning.
     pub ok: bool,
-    /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long (v0.3).
+    /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
     pub engines: Engines,
+    /// The migrations of each engine.
     pub schema: Schemas,
     /// `null` while a migration is pending: the record tables may not exist yet.
     pub data: Option<Data>,
     /// `null` while a migration is pending.
     pub invariants: Option<Invariants>,
-    /// The events with no sighting that `prune --import` kept, as collect can have received them with no trace
-    /// (docs/spec/data.md#prune-kept): `events_without_sighting` counts none of them. Absent when there is none, and
-    /// while a migration is pending (v0.4).
+    // docs/spec/data.md#prune-kept.
+    /// The events with no sighting that `prune --import` kept, as collect can have received them with no trace:
+    /// `events_without_sighting` counts none of them. Absent when there is none, and while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub events_kept_by_prune: Option<u64>,
-    /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were
-    /// read on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day
-    /// on the record (v0.3).
+    /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were read
+    /// on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the
+    /// record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariants_checked_to: Option<String>,
-    /// Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending
-    /// (v0.3).
+    /// Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detached_parts: Option<u64>,
-    /// The daily part snapshot against the active parts; absent with no snapshot or while a migration is pending
-    /// (v0.3).
+    /// The daily part snapshot against the active parts; absent with no snapshot or while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parts: Option<Parts>,
     pub disk: DiskFree,
-    /// Absent with no backup target (v0.3).
+    /// Absent with no backup target.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<BackupState>,
-    /// The parts of the installation that are not set up, as in `bigbrotr.status/1`: neither a warning nor a problem
-    /// (v0.3).
+    /// The parts of the installation that are not set up, as in `bigbrotr.status/1`: neither a warning nor a problem.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<Vec<SetupGap>>,
-    /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).
+    /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prune: Option<PruneInProgress>,
     /// One finding per problem or warning, with the commands to go on.
@@ -90,12 +87,15 @@ pub enum DoctorFormat {
 /// A doctor that runs has reached both engines: an engine that does not answer is exit 1 before any document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Engines {
+    /// What ClickHouse said.
     pub clickhouse: EngineState,
+    /// What PostgreSQL said.
     pub postgres: EngineState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct EngineState {
+    /// The engine answered.
     pub reachable: bool,
     /// The version that the server reports, `26.8.1.1` or `18.1`.
     pub version: String,
@@ -103,7 +103,9 @@ pub struct EngineState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Schemas {
+    /// The migrations of ClickHouse.
     pub clickhouse: SchemaState,
+    /// The migrations of PostgreSQL.
     pub postgres: SchemaState,
 }
 
@@ -113,41 +115,46 @@ pub struct SchemaState {
     pub applied: u32,
     /// The last migration that this binary knows.
     pub expected: u32,
+    // docs/spec/data.md#migrations.
     /// Every ledger row names a file of this binary with its SHA-256. A ledger that differs is exit 2 before any
-    /// document, as in every command (docs/spec/data.md#migrations).
+    /// document, as in every command.
     pub hashes_match: bool,
 }
 
-/// Exact counts of the record (docs/spec/data.md#exact-counts).
+// docs/spec/data.md#exact-counts.
+/// Exact counts of the record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Data {
+    /// The events of the record, each id once.
     pub events: u64,
     /// Sighting rows after the merge: one per event, relay, method and source.
     pub sightings: u64,
+    /// The relays with a sighting.
     pub relays_with_sightings: u64,
     /// The oldest `first_seen` of a sighting, RFC 3339; `null` with no sighting.
     pub first_seen_min: Option<String>,
+    /// The newest `first_seen` of a sighting; null with no sighting.
     pub first_seen_max: Option<String>,
     /// `first_seen_max` − `first_seen_min` in whole seconds; `null` with no sighting.
     pub span_s: Option<u64>,
 }
 
-/// The six invariants of docs/spec/data.md#write-chain; each counts the rows that break it and must be 0.
+// docs/spec/data.md#write-chain.
+/// Rules that the record holds to; each counts the rows that break it and must be 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Invariants {
     /// Event keys `(created_at, id)` of `sightings` with no row in `events`.
     pub sightings_without_event: u64,
-    /// Event keys of `events` with no row in `sightings`. The insert days that had provenance `off` for any part of
-    /// the day (`config_log`) are left out: collect writes no sighting then. So are the months that
-    /// `prune --provenance` removed, and the events of `events_kept_by_prune`. From v0.2 a key that an `epoch_journal`
-    /// row holds after the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).
+    // docs/spec/data.md#write-chain.
+    /// The events with no sighting, without those of the days and the months that keep no sighting. An event whose
+    /// sighting the next start of collect writes is a warning, not counted here.
     pub events_without_sighting: u64,
     /// Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of
     /// coverage that no acknowledged epoch holds.
     pub sessions_beyond_data: u64,
+    // docs/spec/collect.md#start-stop-crash.
     /// Cursors that claim progress the record does not hold, which `reconcile` moves back: a live cursor after W, or a
-    /// history cursor that the written window of no closed `req` or `neg` session of its relay holds
-    /// (docs/spec/collect.md#start-stop-crash).
+    /// history cursor that the written window of no closed `req` or `neg` session of its relay holds.
     pub cursors_beyond_acknowledged: u64,
     /// Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.
     pub relays_missing_in_clickhouse: u64,
@@ -157,8 +164,9 @@ pub struct Invariants {
     pub identity_sequences_behind_data: u64,
 }
 
-/// An action of `prune_log` that stopped in the middle or runs now (docs/spec/data.md#prune-restart). While it is
-/// there, `sightings_without_event` and `events_without_sighting` keep their values and count as no problem.
+// docs/spec/data.md#prune-restart.
+/// An action of `prune_log` that stopped in the middle or runs now. While it is there, `sightings_without_event` and
+/// `events_without_sighting` keep their values and count as no problem.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PruneInProgress {
     /// The `prune_log` id.
@@ -173,32 +181,34 @@ pub struct PruneInProgress {
     pub step: u8,
 }
 
-/// The disk of the record (docs/spec/flow.md#disk), with the thresholds of `disk_free_min` (`Facts`) on the record
-/// now (`disk::thresholds`).
+// docs/spec/flow.md#disk.
+/// The disk of the record, with the thresholds of `disk_free_min` (`Facts`) on the record now (`disk::thresholds`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct DiskFree {
     pub free_bytes: u64,
+    /// The free part of the file system, 0 to 1.
     pub free_ratio: f64,
-    /// Below this free space ClickHouse refuses inserts (v0.3). The three guards are absent when the app read no
+    /// Below this free space ClickHouse refuses inserts. The three guards are absent when the app read no
     /// `disk_free_min`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refuse_bytes: Option<u64>,
-    /// Below it every live subscription closes (v0.3).
+    /// Below it every live subscription closes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_guard_bytes: Option<u64>,
-    /// Below it history, rebuilds, compaction and `backup verify` stop (v0.3).
+    /// Below it history, rebuilds, compaction and `backup verify` stop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_guard_bytes: Option<u64>,
 }
 
-/// The backup at its target and the `backup verify` cycle (docs/spec/deploy.md#backup-verify); absent with no target
-/// (v0.3).
+// docs/spec/deploy.md#backup-verify.
+/// The backup at its target and the `backup verify` cycle; absent with no target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct BackupState {
     /// The kind of the target, `file` or `s3`: never its path, bucket or credentials.
     pub target: String,
     /// The start of the newest complete backup, to the minute of its id; `null` with none.
     pub last_ok_ms: Option<i64>,
+    /// The daily proof of the newest backup.
     pub verify: VerifyState,
 }
 
@@ -206,6 +216,7 @@ pub struct BackupState {
 pub struct VerifyState {
     /// The partitions of the newest backup proven in the current cycle, and all its partitions.
     pub cycle_done: u64,
+    /// The partitions of the newest backup.
     pub cycle_total: u64,
     /// The newest failed proof; `null` with none.
     pub last_failure_ms: Option<i64>,
@@ -223,8 +234,7 @@ pub struct Finding {
     pub fix: Vec<String>,
 }
 
-/// An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0, and 3 with
-/// `--strict`.
+/// How bad a finding is: a `warning` does not fail the command, but under `--strict`. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -235,8 +245,11 @@ pub enum Severity {
 /// The checks of this run: each engine, each schema and, when measured, each invariant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Summary {
+    /// The checks that passed.
     pub ok: u32,
+    /// The checks that gave a warning.
     pub warn: u32,
+    /// The checks that failed.
     pub fail: u32,
 }
 
@@ -599,7 +612,8 @@ impl DoctorDoc {
     }
 }
 
-/// The six invariants of `Invariants`, in the order of the document.
+// docs/spec/data.md#write-chain.
+/// Rules that the record holds to; each counts the rows that break it and must be 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Invariant {
     SightingsWithoutEvent,

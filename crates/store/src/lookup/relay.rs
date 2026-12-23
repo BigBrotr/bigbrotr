@@ -64,6 +64,9 @@ pub(super) async fn relay(
         missing.push(("live".to_owned(), MissingWord::NotCollected));
         missing.push(("collection".to_owned(), MissingWord::NotCollected));
     }
+    if r.census_at_ms.is_none() {
+        missing.insert(0, ("health".to_owned(), MissingWord::NotMeasured));
+    }
     let collection = collections.filter(|_| collected).map(|c| c.object(r.id));
     let (collection, words) = collection.unzip();
     missing.extend(words.unwrap_or_default());
@@ -274,26 +277,23 @@ fn census_runs(r: &Registered, now_ms: i64) -> bool {
 }
 
 /// The health that a surface shows at `now_ms`, on a host with `host_active` active relays: the word of the census, or
-/// `unknown` for an `active` relay when the census does not run, or when the newest evidence of the relay is older than
-/// 3 times its longest interval (docs/spec/api.md#conventions, Relay words). The relay list and the relay show it
-/// alike.
+/// `unknown` for an `active` relay when the census is late, or when the newest evidence of the relay is older than 3
+/// times its longest interval; none with no census (docs/spec/api.md#conventions, Relay words). The relay list and the
+/// relay show it alike.
 pub(super) fn health(
     r: &Registered,
     facts: Option<&Facts>,
     host_active: u64,
     now_ms: i64,
-) -> Health {
+) -> Option<Health> {
+    r.census_at_ms?;
     if r.state != RelayState::Active {
-        return r.health;
+        return Some(r.health);
     }
-    let Some(f) = facts.filter(|_| census_runs(r, now_ms)) else {
-        return Health::Unknown;
-    };
-    if evidence_ms(r, f) >= Some(holds_from(r, f, host_active, now_ms)) {
-        r.health
-    } else {
-        Health::Unknown
-    }
+    let holds = facts
+        .filter(|_| census_runs(r, now_ms))
+        .is_some_and(|f| evidence_ms(r, f) >= Some(holds_from(r, f, host_active, now_ms)));
+    Some(if holds { r.health } else { Health::Unknown })
 }
 
 /// From when on a message of a socket of collect can change the `health` of `r`, whose `facts` have no `live` row;

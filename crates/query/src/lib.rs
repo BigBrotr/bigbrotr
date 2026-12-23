@@ -57,8 +57,9 @@ pub use plan::{Path, Plan};
 
 use filter::invalid;
 
-/// The limits of one request (docs/spec/api.md#budget). ClickHouse holds the same values as hard limits on each
-/// statement. Memory is the `max_memory_usage` of the user's profile, which a query cannot lower (`CONST`).
+// docs/spec/api.md#budget.
+/// The limits of one request. ClickHouse holds the same values as hard limits on each statement. Memory is the
+/// `max_memory_usage` of the user's profile, which a query cannot lower (`CONST`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     pub max_rows_to_read: u64,

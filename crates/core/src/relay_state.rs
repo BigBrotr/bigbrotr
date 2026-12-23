@@ -27,8 +27,9 @@ pub const REFUSES_MS: i64 = 7 * DAY_MS;
 /// the last answered round, and a failed round after it (start value).
 pub const LIMITED_503_MS: i64 = 7 * DAY_MS;
 
-/// The one rule for a run of refused rounds, as every surface names it (docs/spec/census.md#refusals): `words`. A relay
-/// with no run has no word: `None`.
+// docs/spec/census.md#refusals.
+/// The one rule for a run of refused rounds, as every surface names it: `words`. A relay with no run has no word:
+/// `None`. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Words {
@@ -103,8 +104,8 @@ impl ChangeReason {
     }
 }
 
-/// The closed reason list of a `checks` row (docs/spec/census.md#check-result); serde names them as the `reason`
-/// column stores them.
+// docs/spec/census.md#check-result.
+/// The closed reason list of a `checks` row; serde names them as the `reason` column stores them. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum CheckReason {

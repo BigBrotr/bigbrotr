@@ -267,6 +267,37 @@ class Build(unittest.TestCase):
         real = json.loads(subprocess.run([str(BIN), "schema", "json", "status"], capture_output=True, text=True).stdout)
         self.assertEqual(status, real)
 
+    def test_data_dictionary_is_complete(self):
+        # The source of truth: the "properties" of each printed schema, found here with no walk of its paths, and the
+        # columns that the CREATE VIEW statements of the migrations comment.
+        rows = self.rows("docs/dev/reference/dictionary.html")
+        names = subprocess.run([str(BIN), "schema", "json"], capture_output=True, text=True, check=True).stdout.split()
+        plain = lambda text: re.sub(r"\s+", " ", text.replace("`", ""))
+
+        def properties(node):
+            for value in node.values() if isinstance(node, dict) else node if isinstance(node, list) else []:
+                yield from properties(value)
+            if isinstance(node, dict) and isinstance(node.get("properties"), dict):
+                yield from node["properties"].items()
+
+        fields = 0
+        for name in names:
+            schema = json.loads((self.site / ("docs/dev/reference/schemas/%s.json" % name)).read_text())
+            own = {(r[0].split(".")[-1], meaning) for i, r in rows.items()
+                   if i.startswith("bigbrotr.%s-" % name) for meaning in plain(r[3]).split(" Or: ")}
+            for key, field in properties(schema):
+                if isinstance(field, dict) and "title" in field:
+                    fields += 1
+                    self.assertIn((key, plain(field["description"])), own, name)
+        self.assertGreater(fields, 1000)
+        columns = 0
+        for sql in (ROOT / "migrations/clickhouse").glob("*.sql"):
+            for view, body in re.findall(r"CREATE (?:OR REPLACE )?VIEW bb\.(\w+)\s*\((.*?)\n\)", sql.read_text(), re.S):
+                for column in re.findall(r"^\s+`?(\w+)`? .*COMMENT '", body, re.M):
+                    columns += 1
+                    self.assertIn("bb.%s-%s" % (view, column), rows)
+        self.assertGreater(columns, 100)
+
     def test_a_schema_name_with_an_underscore_has_its_file_and_section(self):
         # The source of truth: the schema name bigbrotr.stats.authors/1 of docs/spec/api.md#documents, and the
         # schema that the binary prints for it.
@@ -344,7 +375,7 @@ class Build(unittest.TestCase):
         """A repository of its own with the files that the build reads, none committed, and the git command for it."""
         repo = self.tmp / name
         repo.mkdir()
-        for path in ("Cargo.toml", "config", "design", "docs/guide", "tests/acceptance"):
+        for path in ("Cargo.toml", "config", "design", "docs/guide", "migrations/clickhouse", "tests/acceptance"):
             src, dst = ROOT / path, repo / path
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__")) if src.is_dir() else shutil.copy2(src, dst)
         subprocess.run(["git", "init", "-q", str(repo)], check=True)

@@ -298,7 +298,8 @@ pub struct Seen {
     pub dormant: Vec<(RelayId, i64)>,
     /// Each `active` `unknown` relay checked: its first round has come.
     pub first: Vec<RelayId>,
-    /// Each relay whose failure a failed probe took back (docs/spec/census.md#canary, "Checks taken back").
+    // docs/spec/census.md#canary, "Checks taken back".
+    /// Each relay whose failure a failed probe took back.
     pub again: HashSet<RelayId>,
     /// Each relay checked, with whether its `nip11` check was made too.
     pub nip11: Vec<(RelayId, bool)>,

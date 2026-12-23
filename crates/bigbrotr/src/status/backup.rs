@@ -24,6 +24,7 @@ pub(crate) struct BackupDoc {
     pub(crate) target: Option<String>,
     /// The end of the last backup that is complete, and its id.
     pub(crate) last_ok_ms: Option<i64>,
+    /// The id of that backup.
     pub(crate) last_ok: Option<String>,
     /// The run that holds the target now; its row stays after its process died, until the next run starts.
     pub(crate) running: Option<Running>,
@@ -37,6 +38,7 @@ pub(crate) struct BackupDoc {
     pub(crate) last_failure_ms: Option<i64>,
     /// How many partitions and files have a failed proof, and the newest of them.
     pub(crate) failures: u64,
+    /// The newest failed proofs.
     pub(crate) failed: Vec<FailedProof>,
     /// The commands to go on; empty when there is nothing to do.
     pub(crate) fix: Vec<String>,
@@ -48,6 +50,7 @@ format_word!(BackupFormat, "bigbrotr.status.backup/1");
 pub(crate) struct Running {
     /// `backup run` or `backup verify`.
     pub(crate) command: String,
+    /// The id of the backup that it works on; null before it has one.
     pub(crate) backup: Option<String>,
     pub(crate) started_ms: i64,
 }
@@ -59,12 +62,13 @@ pub(crate) struct RunRow {
     /// The backup that it worked on; null for a run refused before it had one.
     pub(crate) backup: Option<String>,
     pub(crate) started_ms: i64,
+    /// The time of the end, in Unix milliseconds; null when the process died.
     pub(crate) ended_ms: Option<i64>,
     /// Why it failed; null when it did not, and when its process died.
     pub(crate) error: Option<String>,
 }
 
-/// How a run that ended came out.
+/// How a run that ended came out. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RunState {
@@ -74,8 +78,11 @@ pub(crate) enum RunState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct Cycle {
+    /// The number of the cycle.
     pub(crate) cycle: u32,
+    /// The partitions that this cycle proved.
     pub(crate) done: u64,
+    /// The partitions of the backup.
     pub(crate) total: u64,
 }
 
@@ -86,7 +93,9 @@ pub(crate) struct FailedProof {
     pub(crate) table: String,
     /// `""` for a table without partitions.
     pub(crate) partition: String,
+    /// The id of the backup.
     pub(crate) backup: String,
+    /// When the proof failed, in Unix milliseconds.
     pub(crate) at_ms: i64,
     /// The step that failed.
     pub(crate) detail: Option<String>,

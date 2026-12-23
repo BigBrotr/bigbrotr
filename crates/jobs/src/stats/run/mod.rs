@@ -46,10 +46,12 @@ pub struct Job<'s> {
 /// The bounds of a run of a job. A number alone is `k`, with the start values of the others.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// The most rows of a slice (docs/spec/statistics.md#slices).
+    // docs/spec/statistics.md#slices.
+    /// The most rows of a slice.
     pub k: u64,
+    // docs/spec/statistics.md#day-tags.
     /// A facet keeps a value of free text that at least this many keys used, and of those the `most_values` with the
-    /// most keys; the uses of the others count together (docs/spec/statistics.md#day-tags).
+    /// most keys; the uses of the others count together.
     pub least_keys: u64,
     pub most_values: u64,
 }

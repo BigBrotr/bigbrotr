@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::doc::{ProblemType, RouteAccess};
 use bigbrotr_serve::http::{self, Pages};
+use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -114,6 +115,70 @@ fn every_route_documented() {
                 assert!(known["type"].is_string(), "{at}: {scheme}");
             }
         }
+    }
+}
+
+// Property: each operation has what a client reads before its first request: a summary, one example that its schema
+// takes, the types of its refusals under their status, and its access. An operator route needs a token of the scope `ops`;
+// a public one takes a token and answers without one. Source of truth: the marks of the router, the list of the types
+// with their status, and docs/spec/api.md#openapi.
+#[test]
+fn operations_are_complete() {
+    let document = document();
+    let marks: BTreeMap<String, RouteAccess> =
+        bigbrotr_serve::marks(&[Surface::Api]).into_iter().collect();
+    let status: BTreeMap<String, u16> = ProblemType::ALL
+        .iter()
+        .map(|t| (t.uri(), t.status()))
+        .collect();
+    for (path, method, operation) in operations(&document) {
+        let at = format!("{method} {path}");
+        assert!(!operation["summary"].as_str().unwrap().is_empty(), "{at}");
+
+        let answer = &operation["responses"]["200"]["content"]["application/json"];
+        let mut errors = Vec::new();
+        assert!(answer["example"].is_object(), "{at}: no example");
+        validate(
+            &document,
+            &answer["schema"],
+            &answer["example"],
+            &at,
+            &mut errors,
+        );
+        assert_eq!(errors, Vec::<String>::new(), "{at}");
+
+        let mut types = BTreeSet::new();
+        for (code, refused) in operation["responses"].as_object().unwrap() {
+            let schema = &refused["content"]["application/problem+json"]["schema"];
+            for kind in schema["allOf"][1]["properties"]["type"]["enum"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let kind = kind.as_str().unwrap();
+                assert_eq!(status[kind].to_string(), *code, "{at}: {kind}");
+                types.insert(kind.to_owned());
+            }
+        }
+        for every in ["invalid-filter", "token-required", "internal"] {
+            assert!(
+                types.contains(&format!("/docs/problems#{every}")),
+                "{at}: {every}"
+            );
+        }
+
+        let is_public = marks[path] == RouteAccess::Public;
+        let want = if is_public {
+            json!([{"bearer": ["read"]}, {}])
+        } else {
+            json!([{"bearer": ["ops"]}])
+        };
+        assert_eq!(operation["security"], want, "{at}");
+        assert_eq!(
+            types.contains("/docs/problems#token-scope"),
+            !is_public,
+            "{at}"
+        );
     }
 }
 

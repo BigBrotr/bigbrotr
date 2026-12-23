@@ -6,16 +6,19 @@
   "type": "object",
   "properties": {
     "bigbrotr": {
+      "title": "Bigbrotr",
       "description": "The version of the binary that wrote it.",
       "type": "string"
     },
     "bytes_written": {
-      "description": "The bytes that this backup wrote at the target before its manifest: its own pieces as ClickHouse wrote them\n(`system.backups.compressed_size`, without the files of a base), the PostgreSQL files and the config files.",
+      "title": "Bytes written",
+      "description": "The bytes that this backup wrote at the target before its manifest: its own pieces as ClickHouse wrote them (`system.backups.compressed_size`, without the files of a base), the PostgreSQL files and the config files.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "config": {
+      "title": "Config",
       "description": "The config files, paths under the backup's folder.",
       "type": "array",
       "items": {
@@ -23,30 +26,41 @@
       }
     },
     "database": {
+      "title": "Database",
       "description": "The ClickHouse database that the pieces were taken from: a `RESTORE` names the tables as the piece holds them.",
       "type": "string"
     },
     "epoch": {
+      "title": "Epoch",
+      "description": "The last acknowledged epoch and its insert day; `null` before the first epoch.",
       "$ref": "#/$defs/Cut"
     },
     "format": {
+      "title": "Format",
+      "description": "The name of the document and its major version.",
       "$ref": "#/$defs/ManifestFormat"
     },
     "id": {
+      "title": "ID",
       "description": "The UTC start time to the minute, `2027-05-16T0911Z`.",
       "type": "string"
     },
     "postgres": {
+      "title": "PostgreSQL",
+      "description": "The files of the PostgreSQL tables.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/PostgresFile"
       }
     },
     "schema": {
+      "title": "Schema",
+      "description": "The highest `version` of each engine's ledger.",
       "$ref": "#/$defs/SchemaVersions"
     },
     "schema_files": {
-      "description": "The schema files that made the database: `restore` and `backup verify` take the backup only when they are the\nfiles of their own binary. Empty in a manifest of a build before this key, which no build restores.",
+      "title": "Schema files",
+      "description": "The schema files that made the database: `restore` and `backup verify` take the backup only when they are the files of their own binary. Empty in a manifest of a build before this key, which no build restores.",
       "$ref": "#/$defs/SchemaFiles",
       "default": {
         "clickhouse": [],
@@ -54,12 +68,16 @@
       }
     },
     "tables": {
+      "title": "Tables",
+      "description": "The partitions of the tables of the record.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/TableEntry"
       }
     },
     "tag": {
+      "title": "Tag",
+      "description": "The tag of the backup; null with none.",
       "type": [
         "string",
         "null"
@@ -86,13 +104,16 @@
       "type": "object",
       "properties": {
         "insert_day": {
-          "description": "`YYYY-MM-DD`. A manifest without this key does not read: a restore that did not know the cut would leave the\nevents without a sighting of that day unrepaired.",
+          "title": "Insert day",
+          "description": "`YYYY-MM-DD`. A manifest without this key does not read: a restore that did not know the cut would leave the events without a sighting of that day unrepaired.",
           "type": [
             "string",
             "null"
           ]
         },
         "last_acked": {
+          "title": "Last acked",
+          "description": "The last acknowledged epoch, in Unix milliseconds; null before the first.",
           "type": [
             "integer",
             "null"
@@ -115,19 +136,25 @@
       "type": "object",
       "properties": {
         "blake3": {
+          "title": "Blake3",
           "description": "BLAKE3 of the file as written, hex.",
           "type": "string"
         },
         "file": {
+          "title": "File",
           "description": "The path under the backup's folder.",
           "type": "string"
         },
         "rows": {
+          "title": "Rows",
+          "description": "The number of rows.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "table": {
+          "title": "Table",
+          "description": "The name of the table.",
           "type": "string"
         }
       },
@@ -139,16 +166,20 @@
       ]
     },
     "SchemaFiles": {
-      "description": "The fingerprint of each applied migration file of an engine, in the order of the versions: the `sha256` column of\nits ledger (docs/spec/data.md#migrations).",
+      "description": "The fingerprint of each applied migration file of an engine, in the order of the versions: the `sha256` column of its ledger.",
       "type": "object",
       "properties": {
         "clickhouse": {
+          "title": "ClickHouse",
+          "description": "The hash of each migration file of ClickHouse, in their order.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "postgres": {
+          "title": "PostgreSQL",
+          "description": "The hash of each migration file of PostgreSQL, in their order.",
           "type": "array",
           "items": {
             "type": "string"
@@ -165,11 +196,15 @@
       "type": "object",
       "properties": {
         "clickhouse": {
+          "title": "ClickHouse",
+          "description": "The number of the last migration of ClickHouse.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "postgres": {
+          "title": "PostgreSQL",
+          "description": "The number of the last migration of PostgreSQL.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -185,31 +220,40 @@
       "type": "object",
       "properties": {
         "bytes": {
-          "description": "The bytes of the partition that a restore of the piece with its chain writes (`system.backups.total_size` of\nits `BACKUP`, base files included): the room that `backup verify` needs for it.",
+          "title": "Bytes",
+          "description": "The bytes of the partition that a restore of the piece with its chain writes (`system.backups.total_size` of its `BACKUP`, base files included): the room that `backup verify` needs for it.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "chain": {
+          "title": "Chain",
+          "description": "The pieces that the piece stands on, the oldest first.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "partition": {
+          "title": "Partition",
           "description": "The `partition_id` of `system.parts`; `all` for a table with no `PARTITION BY`.",
           "type": "string"
         },
         "piece": {
+          "title": "Piece",
+          "description": "The piece that holds the partition.",
           "type": "string"
         },
         "rows": {
-          "description": "`count()` of the piece, read from the piece after its `BACKUP`: the rows that a restore of the piece with its\nchain gives, without the rows that a lightweight `DELETE` hid.",
+          "title": "Rows",
+          "description": "`count()` of the piece, read from the piece after its `BACKUP`: the rows that a restore of the piece with its chain gives, without the rows that a lightweight `DELETE` hid.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "table": {
+          "title": "Table",
+          "description": "The name of the table.",
           "type": "string"
         }
       },

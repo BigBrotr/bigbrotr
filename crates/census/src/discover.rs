@@ -80,7 +80,8 @@ const SILENCE: Duration = Duration::from_secs(1_800);
 /// relay that sends more waits for its socket.
 const EVENT_GAP: Duration = Duration::from_millis(10);
 
-/// Why the URL rules reject a URL text (docs/spec/census.md#url-rules), as a pass counts it.
+// docs/spec/census.md#url-rules.
+/// Why the URL rules reject a URL text, as a pass counts it. An open list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, schemars::JsonSchema,
 )]

@@ -48,9 +48,11 @@ use parts::Parts;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RelayDoc {
     pub(crate) format: RelayFormat,
+    /// The row was read.
     pub(crate) ok: bool,
     /// The canonical URL (URL rules v1).
     pub(crate) url: String,
+    /// The number of the relay.
     pub(crate) relay: i32,
     /// The last write of the row, Unix ms.
     pub(crate) at_ms: i64,
@@ -59,28 +61,39 @@ pub(crate) struct RelayDoc {
     /// `nip77`, `paged` or `live`; null before a probe.
     pub(crate) class: Option<String>,
     pub(crate) attempts: i32,
+    /// The next attempt to connect, in Unix milliseconds; null when none waits.
     pub(crate) next_attempt_ms: Option<i64>,
     /// The text of the last error; it can hold bytes of the relay.
     pub(crate) last_error: Option<String>,
+    /// The events that live subscriptions received from the relay in a second; null before the first.
     pub(crate) live_rate: Option<f32>,
-    /// The kinds of the last live subscription that the relay took: `kept`, `known`, `public` or `all`
-    /// (docs/spec/collect.md#live-filter); null before the first.
+    // docs/spec/collect.md#live-filter.
+    /// The kinds of the last live subscription that the relay took: `kept`, `known`, `public` or `all`; null before the
+    /// first.
     pub(crate) live_filter: Option<String>,
+    /// The requests that the host may get at once now; null before the first.
     pub(crate) bucket: Option<f32>,
+    /// How long the reading of the relay was paused, in milliseconds; null when it was not measured.
     pub(crate) read_pause_ms: Option<i64>,
+    /// The bytes that the relay may still send for history; null when none was given.
     pub(crate) credit_bytes: Option<i64>,
+    /// The bytes that the relay sent for history on this UTC day; null when none was counted.
     pub(crate) served_today_bytes: Option<i64>,
+    /// The rows of the relay that wait in memory for an old month, in bytes; null when none was measured.
     pub(crate) cold_bytes: Option<i64>,
+    /// The most such bytes of one relay.
     pub(crate) cold_per_relay_bytes: u64,
     /// The oldest receive time not acknowledged of a cold partition, Unix ms.
     pub(crate) pinned_ms: Option<i64>,
+    /// The ids that the relay announced and whose body is missing; null when none was counted.
     pub(crate) wanted: Option<i32>,
     /// Counts by reject reason today.
     pub(crate) invalid: Option<serde_json::Value>,
+    /// The connections that were closed because the relay was silent; null when none was counted.
     pub(crate) silence_closes: Option<i32>,
-    /// The share of the bodies that live made new in the last 24 h and that no other relay gave
-    /// (docs/spec/flow.md#seen-on-no-other); `null`: collect does not ask the relay, or the sample holds fewer than
-    /// 1,000 ids.
+    // docs/spec/flow.md#seen-on-no-other.
+    /// The share of the bodies that live made new in the last 24 h and that no other relay gave; `null`: collect does
+    /// not ask the relay, or the sample holds fewer than 1,000 ids.
     pub(crate) seen_on_no_other: Option<f32>,
     pub(crate) host: HostDoc,
     /// The spot checks of the day by result (`passed`, `failed`, `not_checkable`); null with none.
@@ -91,19 +104,25 @@ pub(crate) struct RelayDoc {
     pub(crate) depth_limit: Option<i64>,
 }
 
+// docs/spec/collect.md#limits.
 /// The new connections, the requests and the refusals of a relay and of its host, all roles and the CLI together,
-/// against their limits (docs/spec/collect.md#limits).
+/// against their limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct HostDoc {
     /// The requests to the host on this UTC day, and the most in any minute.
     pub(crate) requests_today: i64,
+    /// The most requests to the host in a minute.
     pub(crate) requests_per_minute_max: u32,
     /// The new connections to the relay in this UTC hour.
     pub(crate) relay_connections_hour: i64,
+    /// The most new connections to the relay in an hour.
     pub(crate) relay_connections_hour_max: u64,
+    /// The new connections to the host in this UTC hour.
     pub(crate) host_connections_hour: i64,
+    /// The most new connections to the host in an hour.
     pub(crate) host_connections_hour_max: u32,
+    /// The refusals of the host on this UTC day.
     pub(crate) refusals_today: i64,
     /// The end of the pause of the host; null when it is not paused.
     pub(crate) paused_until_ms: Option<i64>,

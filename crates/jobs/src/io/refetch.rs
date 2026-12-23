@@ -74,7 +74,7 @@ pub enum RefetchFormat {
     V1,
 }
 
-/// What the command did.
+/// What the command did. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -100,6 +100,7 @@ pub struct RefetchDoc {
 /// One kind of a refetch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct KindPlan {
+    /// The kind number.
     pub kind: u16,
     /// The level of the kind in the file, to which its rows go: `full`, `lean` or `meta`.
     pub level: &'static str,

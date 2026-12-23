@@ -268,12 +268,15 @@ pub(crate) fn install(
     result
 }
 
-/// `bigbrotr.keys/1`: the keys of this installation, npubs and files only (docs/spec/cli.md#key).
+// docs/spec/cli.md#key.
+/// `bigbrotr.keys/1`: the keys of this installation, npubs and files only.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct ShowDoc {
     format: ShowFormat,
     ok: bool,
+    /// The keys of this installation.
     keys: Vec<KeyLine>,
+    /// What to know about the keys.
     notes: Vec<String>,
 }
 
@@ -316,6 +319,7 @@ pub(crate) struct WrittenDoc<F> {
     npub: Option<String>,
     /// For `nip85`: the view of `npub`, or why there is none.
     view: Option<String>,
+    /// The file of the key.
     file: String,
     /// The permission bits of the written file: `0600`.
     mode: String,
@@ -328,6 +332,7 @@ pub(crate) struct WrittenDoc<F> {
     /// The files that `config env` wrote after it, so `.env` names the new key; `[]` for a key file outside an install
     /// folder.
     generated: Vec<String>,
+    /// What to know about the key.
     notes: Vec<String>,
 }
 

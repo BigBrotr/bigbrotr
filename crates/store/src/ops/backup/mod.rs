@@ -338,11 +338,14 @@ pub fn env_lines(text: &str) -> String {
 pub struct RunDoc {
     pub format: RunFormat,
     pub ok: bool,
+    /// The id of the backup: its start in UTC, to the minute.
     pub id: String,
+    /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// The target without credentials or query.
     pub target: String,
     pub expiry_before: Expired,
+    /// The tables of PostgreSQL that were copied.
     pub postgres: PostgresDone,
     /// The record tables in the order they were copied.
     pub tables: Vec<TableDone>,
@@ -350,10 +353,12 @@ pub struct RunDoc {
     pub config: Vec<String>,
     /// The pieces that the manifest names, and how many of them earlier backups wrote.
     pub pieces: u64,
+    /// Those of the pieces that earlier backups wrote.
     pub pieces_shared: u64,
     /// The bytes that this run wrote: its own pieces, the PostgreSQL files and the config files.
     pub bytes_written: u64,
     pub expiry_after: Expired,
+    /// The seconds that the run took.
     pub elapsed_s: u64,
 }
 
@@ -376,7 +381,9 @@ pub struct Expired {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PostgresDone {
+    /// The tables that were copied.
     pub tables: u64,
+    /// The rows that were copied.
     pub rows: u64,
     /// Compressed bytes written.
     pub bytes: u64,
@@ -389,6 +396,7 @@ pub struct TableDone {
     pub partitions: u64,
     /// The partitions copied whole, and as an increment on the piece of the newest complete manifest.
     pub bases: Vec<String>,
+    /// The partitions that were copied as a difference from an earlier piece.
     pub increments: Vec<String>,
 }
 

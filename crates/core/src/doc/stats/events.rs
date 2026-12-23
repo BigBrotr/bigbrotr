@@ -15,8 +15,8 @@ pub struct StatsEventsDoc {
     pub meaning: EventsMeaning,
     /// `day` or `month`.
     pub params: PeriodParams,
-    /// Null, with its word, when an empty list would read as "none exist" and it is not known
-    /// (docs/spec/api.md#res-stats, "An empty answer").
+    // docs/spec/api.md#res-stats, "An empty answer".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<EventsPerPeriod>>,
     /// One item per month of the answer, kind-less: a month in which many relays refused history has fewer events.
     pub coverage: Vec<MonthCoverage>,
@@ -33,7 +33,11 @@ pub struct StatsEventsDoc {
 pub struct EventsPerPeriod {
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
+    /// The kind number.
+    #[schemars(title = "Kind")]
     pub kind: u16,
+    /// The events of the period, or of the kind in it.
+    #[schemars(title = "Events")]
     pub events: u64,
     /// The bytes of `content` of these events as signed, at every storage level.
     pub content_bytes: u64,

@@ -252,9 +252,11 @@ pub struct ProblemDoc {
     /// `/docs/problems#<name>`; the name is stable.
     #[serde(rename = "type")]
     pub kind: String,
+    /// What the type of the error means, for people.
     pub title: String,
     /// The HTTP status of the error; on the CLI the status the same error has in the API.
     pub status: u16,
+    /// What happened here, for people.
     pub detail: String,
     // The fields of a type are absent in a problem of another type.
     /// `not-found`: what does not exist.
@@ -300,8 +302,8 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Option<AvailableDays>")]
     pub available: Option<Option<AvailableDays>>,
-    /// `cut-not-kept`: the number of the SQL recipe of docs/spec/api.md#sql-recipes that gives the number at a cut from
-    /// the record.
+    // docs/spec/api.md#sql-recipes.
+    /// `cut-not-kept`: the number of the SQL recipe that gives the number at a cut from the record.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -309,7 +311,7 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "u8")]
     pub recipe: Option<u8>,
-    /// `cut-not-kept` of a question with no such recipe: the section of its table, `statistics.md#<anchor>`.
+    /// `cut-not-kept` of a question with no such recipe: the section of the documentation about its table.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -446,7 +448,8 @@ pub enum Instead {
     Methods(&'static str),
 }
 
-/// The quota that a refused request used (docs/spec/api.md#errors).
+// docs/spec/api.md#errors.
+/// The quota that a refused request used. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Quota {
@@ -458,7 +461,7 @@ pub enum Quota {
     Global,
 }
 
-/// What a request looked for and did not find.
+/// What a request looked for and did not find. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Sought {
@@ -498,8 +501,9 @@ impl Sought {
     }
 }
 
+// docs/spec/api.md#cut.
 /// The insert days that `as_of` takes for the tables of a question: every day from `from` to `to`, and each of
-/// `month_ends`, the last days of the insert months that are rolled up (docs/spec/api.md#cut).
+/// `month_ends`, the last days of the insert months that are rolled up.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AvailableDays {
     /// `YYYY-MM-DD`, as every day here.
@@ -531,10 +535,13 @@ impl ProblemField {
     }
 }
 
-/// The request budget of docs/spec/api.md#budget.
+// docs/spec/api.md#budget.
+/// What one request may read and how long it may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Budget {
+    /// The most rows that one request may read.
     pub max_rows_to_read: u64,
+    /// The longest time that one request may take, in milliseconds.
     pub max_time_ms: u64,
 }
 
@@ -549,6 +556,7 @@ pub struct Fits {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Estimate {
+    /// The rows that the read would take, an estimate.
     pub rows: u64,
     /// The read path the plan chose.
     pub plan: String,

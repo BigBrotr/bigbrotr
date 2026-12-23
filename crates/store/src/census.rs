@@ -202,7 +202,8 @@ pub struct StoredRound {
     pub row: RoundRow,
 }
 
-/// The rows of `status census` (docs/spec/census.md#reading). The PostgreSQL fields come from one committed state.
+// docs/spec/census.md#reading.
+/// The rows of `status census`. The PostgreSQL fields come from one committed state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CensusStatus {
     /// One item per state, health and network that has relays, in the order of the stored words.

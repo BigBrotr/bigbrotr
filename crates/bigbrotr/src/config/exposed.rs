@@ -32,17 +32,25 @@ pub(crate) struct ExposedDoc {
     pub(crate) proxy: Option<ProxyPlan>,
 }
 
-/// What a reader without a token can take (docs/spec/api.md#budget).
+// docs/spec/api.md#budget.
+/// What a reader without a token can take.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct AnonymousPlan {
+    /// The most rows of one request.
     pub(crate) request_rows: u64,
+    /// The longest time of one request, in seconds.
     pub(crate) request_s: u64,
+    /// The most memory of one request, in bytes.
     pub(crate) request_memory_bytes: u64,
+    /// The rows that one address may read in a minute.
     pub(crate) address_rows_per_minute: u64,
+    /// The requests at once of one address.
     pub(crate) address_requests: usize,
     /// Of all addresses together.
     pub(crate) rows_per_minute: u64,
+    /// The requests at once of all addresses together.
     pub(crate) requests: usize,
+    /// The requests that may wait for a place.
     pub(crate) waiting: usize,
 }
 

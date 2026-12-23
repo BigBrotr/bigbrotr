@@ -363,6 +363,7 @@ where
 pub(crate) struct BlockDoc {
     pub(crate) format: BlockFormat,
     pub(crate) ok: bool,
+    /// The canonical URL that was blocked.
     pub(crate) url: String,
     /// The relay number; null with `dry_run` for a URL that is no relay yet.
     pub(crate) relay_id: Option<u32>,
@@ -379,7 +380,8 @@ pub(crate) struct BlockDoc {
 /// The facts of `bigbrotr.relay/1` that the question of `relay block` prints.
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub(crate) struct BlockPlan {
-    pub(crate) health: d::Health,
+    /// Null while the census does not run.
+    pub(crate) health: Option<d::Health>,
     /// The sockets that collect has open to the relay, live and history.
     pub(crate) sockets: u32,
     /// The events that the relay sent in all its sessions: they stay in the record.
@@ -398,6 +400,7 @@ pub(crate) struct UnblockDoc {
     pub(crate) format: UnblockFormat,
     pub(crate) ok: bool,
     pub(crate) url: String,
+    /// The number of the relay.
     pub(crate) relay_id: u32,
     /// `dormant` after an unblock; the state that the relay kept when it was not `blocked`.
     pub(crate) state: RelayState,
@@ -532,10 +535,10 @@ fn question(doc: &BlockDoc) -> String {
         );
     };
     // The health words are of an active relay only.
-    let state = if doc.was == render::form::word(&RelayState::Active) {
-        format!("{}, {}", doc.was, render::form::word(&plan.health))
-    } else {
-        doc.was.clone()
+    let is_active = doc.was == render::form::word(&RelayState::Active);
+    let state = match plan.health.filter(|_| is_active) {
+        Some(health) => format!("{}, {}", doc.was, render::form::word(&health)),
+        None => doc.was.clone(),
     };
     let sockets = match plan.sockets {
         0 => "collect has no socket to it".to_owned(),

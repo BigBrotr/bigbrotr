@@ -38,7 +38,9 @@ pub struct RelaysDoc {
 /// The registry totals; a relay is a URL, so the distinct addresses stand beside every relay count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RegistryCounts {
+    /// The relays that this installation collects from.
     pub collected: u64,
+    /// The relays of the registry, without the aliases.
     pub known: u64,
     /// Collected relays whose run of refused rounds is shorter than 7 days.
     pub paused: u64,
@@ -46,6 +48,7 @@ pub struct RegistryCounts {
     pub refusing: u64,
     /// Rows of the candidate queue.
     pub candidates: u64,
+    /// The other URLs of a relay that is counted under its own.
     pub aliases: u64,
     pub addresses: AddressCounts,
 }
@@ -53,13 +56,17 @@ pub struct RegistryCounts {
 /// The distinct addresses that the latest `open` of the relays connected to; those in the CDN ranges apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AddressCounts {
+    /// The addresses of the relays that this installation collects from, without those of a CDN.
     pub collected: u64,
+    /// The addresses of these relays in the ranges of a CDN.
     pub collected_cdn: u64,
+    /// The addresses of every relay of the registry, without those of a CDN.
     pub known: u64,
+    /// The addresses of these relays in the ranges of a CDN.
     pub known_cdn: u64,
 }
 
-/// Which relays a list or a count holds.
+/// Which relays a list or a count holds. A closed list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayScope {
@@ -70,7 +77,7 @@ pub enum RelayScope {
     Known,
 }
 
-/// The field whose values `bigbrotr.relay_counts/1` counts the relays by.
+/// The field whose values `bigbrotr.relay_counts/1` counts the relays by. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RelaysBy {
@@ -109,7 +116,9 @@ pub struct RelayCount {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScopeCounts {
+    /// The relays that this installation collects from.
     pub collected: u64,
+    /// The relays of the registry, without the aliases.
     pub known: u64,
 }
 
@@ -121,45 +130,56 @@ pub struct RelayItem {
     pub state: RelayState,
     /// The reason of the latest state change (`validated`, `down-7d`, `refused-30d`, …).
     pub state_reason: String,
-    pub health: Health,
+    /// How the last rounds went; null while the census does not run, with `not_measured` in `missing`.
+    pub health: Option<Health>,
     /// Since when `health` is `down`; null for any other health.
     pub down_since_ms: Option<i64>,
     /// Collect reads the relay now.
     pub collected: bool,
-    /// Null for a relay that is not collected and that collect has no status of.
+    /// What collect asked the relay for; null for a relay that is not collected.
     pub live: Option<LiveSocket>,
     /// Null before the probe.
     pub class: Option<Class>,
-    /// From NIP-11: null before v0.5.
+    /// The software that the relay names; null when it names none.
     pub software: Option<String>,
+    /// The version of the software that the relay names; null when it names none.
     pub version: Option<String>,
     pub declared_nips: Option<Vec<u16>>,
     /// The NIPs whose behaviour this installation saw.
     pub tested_nips: Vec<u16>,
     /// The median `ms` of the `ok` census `open` checks of the last 24 h.
     pub open_p50_ms: Option<u64>,
+    /// When the census checked the relay last, in Unix milliseconds; null before the first check.
+    #[schemars(title = "Last check")]
     pub last_check_ms: Option<i64>,
     /// The reason of the latest check that ran when it is `fail` or `unknown`.
     pub last_check_reason: Option<String>,
-    /// ISO 3166 of the latest `geo` check: null before v0.5, when not measured and in the CDN ranges.
+    /// The country of the address of the latest `geo` check, ISO 3166 alpha-2; null when it is not measured and for an
+    /// address of a CDN.
     pub country: Option<String>,
+    /// The provider when the address is in the ranges of a CDN; null for any other address.
+    #[schemars(title = "CDN")]
     pub cdn: Option<String>,
-    /// Seen by this installation in the last 30 days (v0.4).
+    /// The events of the last 30 days that this installation saw on the relay.
+    #[schemars(title = "Seen 30d")]
     pub events_30d: Option<u64>,
-    /// v0.4.
+    /// The events seen on this relay and on no other in the last complete month; null when they are not counted.
+    #[schemars(title = "On no other")]
     pub seen_on_no_other: Option<SeenOnNoOther>,
-    /// v0.5.
+    /// The events that the relay dropped in the last month that is counted; null when they are not counted.
     pub removals: Option<Removals>,
-    /// Null for a relay that is not collected or was never asked.
+    /// What collect asked the relay for; null for a relay that is not collected.
     pub history: Option<History>,
-    /// v0.10.
+    /// The reach of the relay in the window; null when it is not measured.
     pub reach: Option<Reach>,
     pub missing: Missing,
-    /// Null for a relay with a secret path, for every caller but an `ops` token (docs/spec/api.md#access).
+    // docs/spec/api.md#access.
+    /// Null for a relay with a secret path, for every caller but an `ops` token.
     pub links: Option<SelfLink>,
 }
 
-/// The socket of collect at a relay, from the status that collect writes every 10 s (docs/spec/collect.md#backoff).
+// docs/spec/collect.md#backoff.
+/// The socket of collect at a relay, from the status that collect writes every 10 s.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LiveSocket {
     /// `probe` (also before collect wrote a status), `connected`, `backoff` (it waits after a failure), `refused` (its
@@ -175,8 +195,9 @@ pub struct LiveSocket {
     pub refused_since_ms: Option<i64>,
 }
 
-/// The events of the last complete month seen on this relay and on no other collected relay, with the coverage of
-/// the month (docs/spec/api.md#denominators).
+// docs/spec/api.md#denominators.
+/// The events of the last complete month seen on this relay and on no other collected relay, with the coverage of the
+/// month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SeenOnNoOther {
     /// `YYYY-MM`.
@@ -184,22 +205,27 @@ pub struct SeenOnNoOther {
     /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
     pub as_of: String,
     pub events: u64,
+    /// The part of the events of the month seen on the relay that these are, 0 to 1.
     pub share: f64,
     /// Whether the author declares this relay as a write relay at `created_at`.
     pub declared: YesNoUnknown,
-    /// Null, as the three fields after it, for a month that has no denominators: history does not ask for it
-    /// (docs/spec/api.md#denominators).
+    // docs/spec/api.md#denominators.
+    /// Null, as the three fields after it, for a month that has no denominators: history does not ask for it.
     pub relays_covered: Option<u64>,
     pub relays_collected: Option<u64>,
-    /// Null also when the collected relays have no events in the 3 months before (docs/spec/statistics.md#coverage).
+    // docs/spec/statistics.md#coverage.
+    /// Null also when the collected relays have no events in the 3 months before.
     pub weighted_share: Option<f64>,
     pub low_coverage: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct YesNoUnknown {
+    /// The events whose author declares it.
     pub yes: u64,
+    /// The events whose author does not declare it.
     pub no: u64,
+    /// The events for which no stored list of the author tells.
     pub unknown: u64,
 }
 
@@ -208,10 +234,15 @@ pub struct YesNoUnknown {
 pub struct RemovalFields {
     /// `YYYY-MM` of the audit.
     pub month: String,
+    /// The events that the relay dropped with every older one: they were older than it keeps.
     pub retention: u64,
+    /// The events that the relay dropped after a newer version came.
     pub superseded: u64,
+    /// The events that the relay dropped after a deletion or vanish request.
     pub deleted: u64,
+    /// The events that the relay dropped after their expiration time.
     pub expired: u64,
+    /// The events that the relay dropped for no cause that this installation can show.
     pub unexplained: u64,
     /// The `back` transitions.
     pub back: u64,
@@ -221,11 +252,10 @@ pub struct RemovalFields {
     pub unexplained_share: Option<f64>,
 }
 
-/// The copies that the relay stopped serving in a month, by removal cause, with the `back` transitions and the ids
-/// audited (`relay_removal_month`, docs/spec/statistics.md#relay-removal-month): one object in `relays/1`, `relay/1`
-/// and `stats.relay/1`. [`Removals::new`] computes the share. A document read keeps the share it holds (the examples
-/// of docs/spec/api.md print it rounded); a share with `audited` 0, or none with `audited` above 0, is never built and
-/// never read.
+// docs/spec/statistics.md#relay-removal-month.
+// docs/spec/statistics.md#relay-removal-month.
+/// The events that the relay stopped serving in a month, by cause, those that came `back`, and the ids that were
+/// audited.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "RemovalFields", into = "RemovalFields")]
 pub struct Removals(RemovalFields);
@@ -296,12 +326,19 @@ pub struct History {
 pub struct Reach {
     /// The reachable seconds over the measured ones.
     pub reachable_share: f64,
+    /// The seconds of the window that were judged, reachable or not.
+    #[schemars(title = "Measured time")]
     pub measured_s: u64,
+    /// The seconds of the window that were not judged.
+    #[schemars(title = "Not measured")]
     pub unknown_s: u64,
 }
 
+/// The path of the document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SelfLink {
+    /// The path of the document.
+    #[schemars(title = "This document")]
     #[serde(rename = "self")]
     pub self_: String,
 }
@@ -315,40 +352,42 @@ pub struct RelayDoc {
     pub relay_id: u32,
     pub network: Network,
     pub state: RelayState,
+    /// Why the relay is in its state, as `down-7d`.
     pub state_reason: String,
-    pub health: Health,
+    /// How the last rounds went; null while the census does not run, with `not_measured` in `missing`.
+    pub health: Option<Health>,
+    /// This installation collects events from the relay.
     pub collected: bool,
     pub class: Option<Class>,
     /// The addresses that the relay map counts under this relay.
     pub aliases: Vec<String>,
     /// The URL that differs only in the scheme, when it is a relay of the registry that is not an alias.
     pub twin: Option<String>,
-    /// The target that the registry keeps for this alias (`alias_of`, docs/spec/census.md#alias-row); null unless
-    /// `state` is `alias`.
+    // docs/spec/census.md#alias-row.
+    /// The target that the registry keeps for this alias (`alias_of`); null unless `state` is `alias`.
     pub alias_of: Option<String>,
+    /// How the relay came into the registry.
     pub discovered: Discovered,
     pub refused: Refused,
     pub limited: Limited,
-    /// Null for a relay with no `open` + `read` rounds: an alias, a blocked relay, a relay outside `[collect] relays`
-    /// (docs/spec/census.md#scope). A `down` relay that collect reads keeps it, so the stale rule of
-    /// docs/spec/api.md#conventions has its interval: both intervals are the larger of 900 and the nominal wait after
-    /// the relay's last failed connection, `retry::failure` of the failures of that run and the time from the first of
-    /// them to the last, with no spread (docs/spec/collect.md#backoff). The run is the failed connections of both
-    /// roles in a row, with no answered round between them. An answered reconnect does not change it: the value of the
-    /// run that just ended holds while the relay is `down`, until the census judges that round. `stretched` is false:
-    /// the ladder has no stretch.
+    // docs/spec/census.md#scope.
+    // docs/spec/collect.md#backoff.
+    // docs/spec/census.md#scope, docs/spec/collect.md#backoff: a `down` relay that collect reads keeps its pace, that of the run that ended.
+    /// How often the census asks the relay and why; null for a relay that it does not check.
     pub pace: Option<Pace>,
-    /// Null for a relay that is not collected.
+    /// What collect asked the relay for; null for a relay that is not collected.
     pub live: Option<Live>,
     pub received: Received,
+    /// The firing alerts about the relay.
     pub alerts: Vec<RelayAlert>,
     pub latest: Latest,
+    /// The NIPs that a check of this installation saw at work.
     pub tested_nips: Vec<u16>,
     pub latency: Latency,
-    /// The last 30 closed UTC days; null before v0.5.
+    /// The last 30 closed UTC days.
     pub health_days: Option<Vec<HealthDay>>,
     pub open_success: OpenSuccess,
-    /// Null for a relay that is not collected, and before v0.4.
+    /// What collect asked the relay for; null for a relay that is not collected.
     pub collection: Option<Collection>,
     pub missing: Missing,
     pub links: RelayLinks,
@@ -357,16 +396,22 @@ pub struct RelayDoc {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Discovered {
+    /// When the URL was found first, in Unix milliseconds.
     pub at_ms: i64,
+    /// Where the URL came from: `seed`, `operator`, `directory`, or the kind of source that named it.
     pub source: String,
 }
 
-/// The refusals of the relay in 7 days and the pause in force (docs/spec/census.md#refused).
+// docs/spec/census.md#refused.
+/// The refusals of the relay in 7 days and the pause in force.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Refused {
     pub last: String,
+    /// The refused rounds of the span.
     pub count: u64,
+    /// The last refusal, in Unix milliseconds; null with none.
     pub last_ms: Option<i64>,
+    /// The end of the pause of the host, in Unix milliseconds; null when it is not paused.
     pub paused_until_ms: Option<i64>,
     /// The first refused round of the current run; null when the last round was not refused.
     pub since_ms: Option<i64>,
@@ -380,24 +425,32 @@ pub struct Refused {
 pub struct RefusedAnswer {
     /// Null for a refusal that is no HTTP answer (`CLOSED rate-limited:`, a rate `NOTICE`).
     pub http_status: Option<u16>,
+    /// The `Retry-After` header of the answer; null with none.
     pub retry_after: Option<String>,
+    /// The `Server` header of the answer; null with none.
     pub server: Option<String>,
+    /// The `cf-mitigated` header of the answer; null with none.
+    #[schemars(title = "Cloudflare action")]
     pub cf_mitigated: Option<String>,
+    /// The `Via` header of the answer; null with none.
     pub via: Option<String>,
 }
 
 /// The `limited` rounds of the relay in the window as given; `Limited::try_from` checks them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LimitedRounds {
+    /// The span up to now that is counted, as `24h`.
     pub last: String,
-    /// The rounds whose outcome is `limited` (docs/spec/census.md#health-evidence).
+    // docs/spec/census.md#health-evidence.
+    /// The rounds whose outcome is `limited`.
     pub count: u64,
     /// The answer of the last of them; null with `count` 0.
     pub answer: Option<LimitedAnswer>,
 }
 
-/// The `limited` rounds of the relay in 24 h, with the answer of the last one: the facts of the `limited` line of
-/// docs/spec/census.md#reading. A count with no answer, or an answer with no count, is never built and never read.
+// docs/spec/census.md#reading.
+/// The rounds of the last 24 hours in which the relay answered that this installation asks too much, with the last such
+/// answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "LimitedRounds", into = "LimitedRounds")]
 pub struct Limited(LimitedRounds);
@@ -444,7 +497,8 @@ impl TryFrom<LimitedRounds> for Limited {
     }
 }
 
-/// What the new connection of a `limited` round got, as its `checks` row keeps it (docs/spec/census.md#check-result).
+// docs/spec/census.md#check-result.
+/// What the new connection of a `limited` round got, as its `checks` row keeps it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LimitedAnswer {
     pub reason: CheckReason,
@@ -457,11 +511,12 @@ pub struct LimitedAnswer {
 /// The pace of the relay as given; `Pace::try_from` checks it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaceFields {
-    /// The interval of the `open` + `read` check of this relay.
+    // docs/spec/census.md#pace.
+    /// The interval of the check of this relay and the facts of its host that set it.
     pub interval_s: u32,
-    /// The interval that docs/spec/census.md#cadence gives the relay before the host ceiling: 1800 for an `active`
-    /// relay that is up or flaky, the step of the retry ladder for a `down` one, 86400 for a `dormant` relay and for
-    /// an `active` one that refuses with HTTP 403 for 7 days.
+    // docs/spec/census.md#cadence.
+    /// The interval before the ceiling of the host, in seconds: 1800 for an `active` relay that is up or flaky, a step
+    /// of the retry ladder for a `down` one, 86400 for a `dormant` relay and for one that refuses for 7 days.
     pub base_interval_s: u32,
     /// The host ceiling of the connection budget lengthened the interval.
     pub stretched: bool,
@@ -473,9 +528,9 @@ pub struct PaceFields {
     pub host_ceiling_per_h: u32,
 }
 
-/// The interval of the `open` + `read` check of this relay and the host facts that set it: the facts of the `pace`
-/// line of docs/spec/census.md#reading (docs/spec/census.md#pace, step 2). `stretched` is true exactly when the
-/// interval is longer than the base one; a pace that says otherwise is never built and never read.
+// docs/spec/census.md#pace, step 2.
+// docs/spec/census.md#pace.
+/// The interval of the check of this relay and the facts of its host that set it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "PaceFields", into = "PaceFields")]
 pub struct Pace(PaceFields);
@@ -532,13 +587,16 @@ pub struct Live {
     pub sockets: Sockets,
     /// The open live session; null when none is open.
     pub session: Option<u64>,
+    /// The start of the open live session, in Unix milliseconds; null when none is open.
     pub since_ms: Option<i64>,
 }
 
 /// The live and history subscriptions open to the relay, at most one of each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Sockets {
+    /// The connections with a live subscription that are open.
     pub live: u8,
+    /// The connections for history that are open.
     pub history: u8,
 }
 
@@ -547,7 +605,9 @@ pub struct Sockets {
 pub struct Received {
     /// `found` of its `live` and `req` sessions that ended in the last 24 h.
     pub last_24h: u64,
+    /// The copies since the first session.
     pub total: u64,
+    /// The copies that were not admitted.
     pub rejected: u64,
     /// `found` of its `neg` sessions: ids listed, never sent, so never copies.
     pub announced: Announced,
@@ -555,21 +615,26 @@ pub struct Received {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Announced {
+    /// The ids listed in the last 24 hours.
     pub last_24h: u64,
+    /// The ids listed since the first session.
     pub total: u64,
 }
 
 /// A firing alert whose subject is this relay.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayAlert {
+    /// The name of the alert.
     pub name: String,
     pub since_ms: i64,
+    /// What was measured, for people.
     pub value: String,
 }
 
-/// The latest result of each check type (docs/spec/census.md#reading); null when it never ran (`write` with the probe
-/// off, `net` and `geo` without a database). A check that is not `ok` carries its `reason` and `reason_text`, both
-/// absent after an `ok` (a write `ok` after AUTH keeps the reason `after-auth`).
+// docs/spec/census.md#reading.
+/// The latest result of each check type; null when it never ran (`write` with the probe off, `net` and `geo` without a
+/// database). A check that is not `ok` carries its `reason` and `reason_text`, both absent after an `ok` (a write `ok`
+/// after AUTH keeps the reason `after-auth`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Latest {
     pub open: Option<OpenCheck>,
@@ -577,6 +642,7 @@ pub struct Latest {
     pub write: Option<WriteProbe>,
     pub nip11: Option<Nip11Check>,
     pub ssl: Option<SslCheck>,
+    /// The latest `dns` check; null before the first.
     pub dns: Option<DnsCheck>,
     pub http: Option<HttpCheck>,
     pub net: Option<NetCheck>,
@@ -588,30 +654,39 @@ pub struct Latest {
 pub struct OpenCheck {
     pub at_ms: i64,
     pub status: CheckStatus,
-    /// The reason and its text of a check that is not `ok`; absent after an `ok`.
+    /// The word for what went wrong; absent after an `ok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub reason_text: Option<String>,
+    /// The time from the first step to the open connection, in milliseconds; null when it did not open.
+    #[schemars(title = "Open time")]
     pub ms: Option<u64>,
     /// `v4` or `v6`.
     pub family: Option<String>,
     pub ip: Option<String>,
     /// The provider when the address is in the CDN ranges.
     pub cdn: Option<String>,
+    /// The time of each step of the connection.
     pub phases_ms: Phases,
     /// The TCP outcome of each family.
     pub tcp_v4: Option<String>,
+    /// How a connection over IPv6 went; null when the relay has no IPv6 address.
+    #[schemars(title = "TCP over IPv6")]
     pub tcp_v6: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Phases {
+    /// The time to find the address of the host, in milliseconds.
     pub dns: Option<u64>,
+    /// The time to connect to the address, in milliseconds.
     pub tcp: Option<u64>,
+    /// The time to agree on the encryption, in milliseconds; null without one.
     pub tls: Option<u64>,
+    /// The time from the HTTP request to the open WebSocket, in milliseconds.
     pub upgrade: Option<u64>,
 }
 
@@ -626,14 +701,16 @@ pub struct ReadCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub reason_text: Option<String>,
+    /// The time from the request to the first answer, in milliseconds; null with no answer.
+    #[schemars(title = "Read time")]
     pub ms: Option<u64>,
     /// Events before `EOSE` as the `read` row keeps them (`UInt32`): the census also counts a relay that sends more
     /// than the `limit` of 1.
     pub events: Option<u32>,
 }
 
-/// The three facts of the write probe (docs/spec/census.md#write-probe), each the latest row of its check type; null
-/// when that check has no row yet.
+// docs/spec/census.md#write-probe.
+/// The three facts of the write probe, each the latest row of its check type; null when that check has no row yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WriteProbe {
     /// `retained`: the previous probe event of the slot is still served, with its age.
@@ -664,7 +741,7 @@ pub struct ProbeCheck {
     pub probe_age_s: Option<u32>,
 }
 
-/// The slot of a probe event: `h` is read about 1 h after its write, `d` about 24 h after.
+/// The slot of a probe event: `h` is read about 1 h after its write, `d` about 24 h after. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ProbeSlot {
@@ -672,7 +749,7 @@ pub enum ProbeSlot {
     D,
 }
 
-/// The NIP-11 fields as the relay states them, and the conformance errors of the rules (v0.5).
+/// The NIP-11 fields as the relay states them, and the conformance errors of the rules.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Nip11Check {
     pub at_ms: i64,
@@ -683,19 +760,26 @@ pub struct Nip11Check {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub reason_text: Option<String>,
+    /// The software that the relay names; null when it names none.
     pub software: Option<String>,
+    /// The version of the software that the relay names; null when it names none.
     pub version: Option<String>,
     pub declared_nips: Option<Vec<u16>>,
     pub limitation: Option<Limitation>,
+    /// What the relay says it keeps, by kind; null when it says nothing.
     pub retention: Option<Vec<RetentionEntry>>,
+    /// The rules that the information document breaks; empty when it breaks none.
     pub conformance_errors: Vec<String>,
+    /// The version of the rules that judged the document.
     pub rule_version: u32,
 }
 
-/// `limitation` of NIP-11 with the keys that the relay states and no other: the fields of
-/// docs/spec/census.md#checks that the census extracts; a field with a conformance error is absent, never guessed.
+// docs/spec/census.md#checks.
+/// The limits that the relay states in its information document, and no other key; a field with an error is absent,
+/// never guessed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Limitation {
+    /// The most events that the relay sends for one filter.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -703,6 +787,7 @@ pub struct Limitation {
     )]
     #[schemars(with = "u64")]
     pub max_limit: Option<u64>,
+    /// The largest message, in bytes.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -710,6 +795,7 @@ pub struct Limitation {
     )]
     #[schemars(with = "u64")]
     pub max_message_length: Option<u64>,
+    /// The most open subscriptions of one connection.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -717,6 +803,7 @@ pub struct Limitation {
     )]
     #[schemars(with = "u64")]
     pub max_subscriptions: Option<u64>,
+    /// The most tags of an event.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -724,6 +811,7 @@ pub struct Limitation {
     )]
     #[schemars(with = "u64")]
     pub max_event_tags: Option<u64>,
+    /// The longest content of an event, in characters.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -731,6 +819,8 @@ pub struct Limitation {
     )]
     #[schemars(with = "u64")]
     pub max_content_length: Option<u64>,
+    /// The least proof of work of an event, in bits.
+    #[schemars(title = "Least proof of work")]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -738,6 +828,7 @@ pub struct Limitation {
     )]
     #[schemars(with = "u64")]
     pub min_pow_difficulty: Option<u64>,
+    /// The relay asks for authentication before anything else.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -745,6 +836,7 @@ pub struct Limitation {
     )]
     #[schemars(with = "bool")]
     pub auth_required: Option<bool>,
+    /// The relay asks for a payment.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -752,6 +844,7 @@ pub struct Limitation {
     )]
     #[schemars(with = "bool")]
     pub payment_required: Option<bool>,
+    /// The relay takes events only on some condition.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -759,6 +852,7 @@ pub struct Limitation {
     )]
     #[schemars(with = "bool")]
     pub restricted_writes: Option<bool>,
+    /// How far in the past a `created_at` may be, in seconds.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -766,6 +860,7 @@ pub struct Limitation {
     )]
     #[schemars(with = "u64")]
     pub created_at_lower_limit: Option<u64>,
+    /// How far in the future a `created_at` may be, in seconds.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -775,10 +870,12 @@ pub struct Limitation {
     pub created_at_upper_limit: Option<u64>,
 }
 
-/// One `retention` entry of NIP-11, with the keys the relay states and no other. A stated `null` for `time` or `count`
-/// (no limit, valid by docs/spec/census.md#nip11-rules) stays `null`, and an absent key stays absent.
+// docs/spec/census.md#nip11-rules.
+/// What the relay says it keeps of some kinds, with the keys that it states and no other. A null `time` or `count` is
+/// stated so: no limit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RetentionEntry {
+    /// The kinds that the entry is about; absent for every other kind.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -794,6 +891,7 @@ pub struct RetentionEntry {
     )]
     #[schemars(with = "Option<u64>")]
     pub time: Option<Option<u64>>,
+    /// The most events that the relay keeps for the kinds; null for no limit.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -840,7 +938,11 @@ pub struct DnsCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub reason_text: Option<String>,
+    /// The IPv4 addresses of the host.
+    #[schemars(title = "IPv4 addresses")]
     pub a: Vec<String>,
+    /// The IPv6 addresses of the host.
+    #[schemars(title = "IPv6 addresses")]
     pub aaaa: Vec<String>,
 }
 
@@ -855,7 +957,10 @@ pub struct HttpCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub reason_text: Option<String>,
+    /// The status of the HTTP answer; null with no answer.
+    #[schemars(title = "HTTP status")]
     pub http_status: Option<u16>,
+    /// The `Server` header of the answer; null with none.
     pub server: Option<String>,
 }
 
@@ -871,13 +976,15 @@ pub struct NetCheck {
     #[schemars(with = "String")]
     pub reason_text: Option<String>,
     pub ip: Option<String>,
+    /// The number of the autonomous system of the address; null when it is not known.
     pub asn: Option<u32>,
     /// The AS organisation.
     pub as_org: Option<String>,
     /// The announced prefix, CIDR.
     pub prefix: Option<String>,
-    /// The address is in the CDN ranges: the ASN and the prefix are those of the edge network, not of the relay's
-    /// host (docs/spec/census.md#geo). Null, as every fact of the database, while they are not stored.
+    // docs/spec/census.md#geo.
+    /// The address is in the CDN ranges: the ASN and the prefix are those of the edge network, not of the relay's host.
+    /// Null, as every fact of the database, while they are not stored.
     pub edge: Option<bool>,
 }
 
@@ -903,19 +1010,22 @@ pub struct GeoCheck {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Latency {
     pub last: String,
+    /// The checks that the medians are of.
     pub checks: u64,
     pub open_p50_ms: Option<u64>,
     pub read_p50_ms: Option<u64>,
     pub vantage: Vantage,
 }
 
-/// Where the values are measured from, from the latest `rounds` row (docs/spec/census.md#canary).
+// docs/spec/census.md#canary.
+/// Where the values are measured from, from the latest `rounds` row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Vantage {
     /// The address families whose canary passed.
     pub families: Vec<String>,
-    /// From v0.5.
+    /// The place of this installation as a geohash; null when it is not set.
     pub geohash: Option<String>,
+    /// The number of the autonomous system that this installation connects from; null when it is not known.
     pub asn: Option<u32>,
 }
 
@@ -924,11 +1034,17 @@ pub struct Vantage {
 pub struct HealthDay {
     /// `YYYY-MM-DD`.
     pub day: String,
+    /// The census rounds of the day.
     pub rounds: u32,
+    /// The rounds in which the relay answered.
     pub answered: u32,
+    /// The rounds in which the relay answered that this installation asks too much.
     pub limited: u32,
+    /// The rounds in which the relay could not be reached from this installation.
     pub failed: u32,
+    /// The rounds in which the relay refused this installation.
     pub refused: u32,
+    /// The rounds that say nothing of the relay: this installation had no network itself.
     pub unknown: u32,
     pub open_p50_ms: Option<u64>,
     pub read_p50_ms: Option<u64>,
@@ -938,21 +1054,30 @@ pub struct HealthDay {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OpenSuccess {
     pub last: String,
+    /// The rounds in which the relay was asked.
     pub attempted: u64,
+    /// The rounds in which the relay answered.
     pub ok: u64,
+    /// The rounds in which the relay answered that this installation asks too much.
     pub limited: u64,
+    /// The rounds in which the relay refused this installation.
     pub refused: u64,
+    /// The rounds that say nothing of the relay: this installation had no network itself.
     pub unknown: u64,
 }
 
-/// What the record has of the relay: the statistics tables and, for `history`, the sessions (v0.4).
+/// What the record has of the relay: the statistics tables and, for `history`, the sessions.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Collection {
-    /// Null, as `days`, without provenance and before the first closed insert day.
+    /// The events of the last 30 days that this installation saw on the relay; null, as `days`, without provenance and
+    /// before the first closed insert day.
+    #[schemars(title = "Seen 30d")]
     pub events_30d: Option<u64>,
-    /// Null also for a relay with no event of the month.
+    /// The events seen on this relay and on no other in the last complete month; null also for a relay with no event of
+    /// the month.
+    #[schemars(title = "On no other")]
     pub seen_on_no_other: Option<SeenOnNoOther>,
-    /// v0.5.
+    /// The events that the relay dropped in the last month that is counted; null when they are not counted.
     pub removals: Option<Removals>,
     /// Null for a relay that was never asked.
     pub history: Option<History>,
@@ -962,14 +1087,19 @@ pub struct Collection {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DayEvents {
+    /// A UTC day, `YYYY-MM-DD`.
     pub day: String,
     pub events: u64,
 }
 
+/// The paths of the documents beside this one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayLinks {
+    /// The path of the checks of the relay.
     pub checks: String,
+    /// The path of the versions of its information document.
     pub nip11: String,
+    /// The path of the sessions with the relay.
     pub sessions: String,
 }
 
@@ -984,9 +1114,12 @@ pub struct SessionsDoc {
     pub as_of_ms: i64,
 }
 
-/// One `sessions` row (docs/spec/data.md#sessions).
+// docs/spec/data.md#sessions.
+/// One `sessions` row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionItem {
+    /// The number of the session.
+    #[schemars(title = "Session")]
     pub id: u64,
     pub method: Method,
     pub access: Access,
@@ -995,6 +1128,7 @@ pub struct SessionItem {
     pub started_ms: i64,
     /// Null while the session is open.
     pub ended_ms: Option<i64>,
+    /// The events or the ids that the relay gave in the session.
     pub found: u64,
     /// Ids the relay announced and did not serve.
     pub missing: u64,
@@ -1027,7 +1161,9 @@ pub struct Nip11VersionsDoc {
 pub struct Nip11Version {
     /// SHA-256 of the body.
     pub sha256: String,
+    /// When the relay gave this version first, in Unix milliseconds.
     pub first_fetched_ms: i64,
+    /// When the relay gave this version last, in Unix milliseconds.
     pub last_fetched_ms: i64,
 }
 
@@ -1036,6 +1172,7 @@ pub struct Nip11Version {
 pub struct Nip11VersionDoc {
     pub format: Nip11DocFormat,
     pub relay: String,
+    /// The SHA-256 of the document as the relay gave it, lower-case hex.
     pub sha256: String,
     /// The last time that the relay gave it.
     pub fetched_ms: i64,
@@ -1045,22 +1182,23 @@ pub struct Nip11VersionDoc {
     pub raw: Option<String>,
 }
 
-/// One `checks` row. The fields of one check type have the names of its entry in [`Latest`] and are null on a row of
-/// another type; `ip` is the address of `open`, `net` and `geo`, `cdn` the provider of `open` and `geo`.
+/// One check. The fields of one check type have the names of its entry in `latest` and are null on a row of another
+/// type; `ip` is the address of `open`, `net` and `geo`, `cdn` the provider of `open` and `geo`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckItem {
     #[serde(rename = "type")]
     pub kind: CheckType,
+    /// The number of the census round.
     pub round: u32,
     pub status: CheckStatus,
-    /// The reason and its text of a check that is not `ok`; absent after an `ok`.
+    /// The word for what went wrong; absent after an `ok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub reason_text: Option<String>,
-    /// Null when the check did not reach its end.
+    /// The time that the check took, in milliseconds; null when it did not reach its end.
     pub ms: Option<u64>,
     /// `open`: `v4` or `v6`, the family of the address used; null when it reached no address.
     pub family: Option<String>,
@@ -1069,42 +1207,59 @@ pub struct CheckItem {
     pub cdn: Option<String>,
     /// `open`: a phase not reached is null, never 0.
     pub phases_ms: Option<Phases>,
-    /// `read`: the events before `EOSE` as the row keeps them (`UInt32`): the census also counts a relay that sends
-    /// more than the `limit` of 1.
+    /// `read`: the events that the relay sent before the end of the stored ones.
     pub events: Option<u32>,
-    /// `write`, `stored`, `retained`: the facts of [`ProbeCheck`].
+    /// `write`, `stored`, `retained`: the id of the probe event, lower-case hex.
     pub probe_event: Option<String>,
     pub probe_slot: Option<ProbeSlot>,
+    /// `retained`: the age of the probe event that was asked for, in seconds.
     pub probe_age_s: Option<u32>,
-    /// `nip11`: the facts of [`Nip11Check`].
+    /// `nip11`: the software that the relay names.
     pub software: Option<String>,
+    /// `nip11`: the version of the software that the relay names.
     pub version: Option<String>,
     pub declared_nips: Option<Vec<u16>>,
     pub limitation: Option<Limitation>,
+    /// `nip11`: what the relay says it keeps, by kind.
     pub retention: Option<Vec<RetentionEntry>>,
+    /// `nip11`: the rules that the information document breaks.
     pub conformance_errors: Option<Vec<String>>,
+    /// `nip11`: the version of the rules that judged the document.
     pub rule_version: Option<u32>,
-    /// `http`: the status and `Server` header of the upgrade response.
+    /// `http`: the status of the answer.
     pub http_status: Option<u16>,
+    /// `http`: the `Server` header of the answer.
     pub server: Option<String>,
-    /// `dns`: the sorted answers.
+    /// `dns`: the IPv4 addresses of the host, sorted.
     pub a: Option<Vec<String>>,
+    /// `dns`: the IPv6 addresses of the host.
+    #[schemars(title = "IPv6 addresses")]
     pub aaaa: Option<Vec<String>>,
-    /// `ssl`: the facts of [`SslCheck`].
+    /// `ssl`: the result of the verification; null when the handshake gave none.
     pub verify: Option<String>,
+    /// `ssl`: the end of the certificate, in Unix milliseconds.
+    #[schemars(title = "Certificate ends")]
     pub not_after_ms: Option<i64>,
+    /// `ssl`: who signed the certificate.
     pub issuer: Option<String>,
-    /// `net`: the facts of [`NetCheck`].
+    /// `net`: the number of the autonomous system of the address.
     pub asn: Option<u32>,
+    /// `net`: the organisation that runs the autonomous system of the address.
+    #[schemars(title = "Network operator")]
     pub as_org: Option<String>,
+    /// `net`: the announced address range of the address.
     pub prefix: Option<String>,
+    /// `net`: the address is in the ranges of a CDN, so the values are those of its edge.
     pub edge: Option<bool>,
-    /// `geo`: the facts of [`GeoCheck`].
+    /// `geo`: the country of the address, ISO 3166 alpha-2.
     pub country: Option<String>,
+    /// When the check was made, in Unix milliseconds.
+    #[schemars(title = "Time")]
     pub at_ms: i64,
 }
 
-/// The check types of docs/spec/census.md#checks.
+// docs/spec/census.md#checks.
+/// What a check measures. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckType {

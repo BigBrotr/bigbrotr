@@ -63,8 +63,9 @@ pub struct Lag {
     pub admit_s: f64,
     /// The slower of the locator steps of an epoch (`Ack.locators_ms`).
     pub derived_s: f64,
+    // docs/spec/api.md#res-status.
     /// From receipt to acknowledged write; the age of the oldest live copy with no acknowledged write when that is
-    /// larger (docs/spec/api.md#res-status).
+    /// larger.
     pub live_p95_s: f64,
 }
 
@@ -94,26 +95,38 @@ pub struct History {
 #[schemars(transform = part_schema)]
 pub struct Stages {
     pub sockets: Sockets,
+    /// The hosts and their limits.
     pub hosts: Hosts,
+    /// The memory that is in use.
     pub permits: Permits,
+    /// The check of the events that came.
     pub admission: Admission,
+    /// The search for events that the record holds already.
     pub dedupe: Dedupe,
+    /// The write of the record.
     pub writer: Writer,
+    /// The ids whose body is missing.
     pub wanted: Wanted,
+    /// The write of the lookup tables.
     pub derived: Derived,
 }
 
+/// The connections to relays, and what they receive.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
 pub struct Sockets {
+    /// The connections with a live subscription.
     pub live: u32,
+    /// The bytes that live subscriptions receive in a second.
     pub live_bytes_per_s: f64,
     /// Read pauses of the last 10 min, seconds.
     pub read_pause_s: f64,
     /// Relays with no live socket: the live budget or the per-address cap.
     pub out_of_live: u32,
+    /// The history requests that are open.
     pub history_requests: u32,
+    /// The bytes that history receives in a second.
     pub history_bytes_per_s: f64,
     /// The bytes of every method but live received in the 60 s before the tick (`bb_net_received_bytes_total`):
     /// step 1 of the rule.
@@ -124,9 +137,11 @@ pub struct Sockets {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
 pub struct Hosts {
+    /// The hosts that are paused after a refusal.
     pub paused: u32,
     /// Hosts with a refusal in the last 24 h, of `hosts`.
     pub refusing_24h: u32,
+    /// The hosts of the relays that collect reads.
     pub hosts: u32,
     /// Hosts that hold a due history request at the tick: assigned, kept only by a host pause, the request ceiling
     /// or the connection budget of the host (step 3 of the rule).
@@ -147,8 +162,11 @@ pub struct Permits {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
 pub struct Admission {
+    /// The bytes that wait.
     pub queue_bytes: u64,
+    /// The age of the oldest event that waits, in milliseconds.
     pub oldest_ms: u64,
+    /// The copies received in a second.
     pub received_per_s: f64,
     /// The share of copies that were new events.
     pub new_share: f64,
@@ -163,12 +181,14 @@ pub struct Admission {
 pub struct Dedupe {
     /// Ids in the fallback queue, of `DEDUPE_FALLBACK`.
     pub fallback: u32,
+    /// The age of the oldest id that waits, in milliseconds.
     pub oldest_ms: u64,
     /// The ids that the map holds; null, or no key, before the first read of the map.
     #[serde(default)]
     pub entries: Option<u64>,
-    /// The share of the new events since collect started that lay in no proven range of the map
-    /// (docs/spec/collect.md#proven-ranges); null, or no key, before the first new event.
+    // docs/spec/collect.md#proven-ranges.
+    /// The share of the new events since collect started that lay in no proven range of the map; null, or no key,
+    /// before the first new event.
     #[serde(default)]
     pub unproven_share: Option<f64>,
 }
@@ -177,7 +197,9 @@ pub struct Dedupe {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
 pub struct Writer {
+    /// The months that the open epoch holds.
     pub hot_months: u32,
+    /// The age of the oldest row that waits, in milliseconds.
     pub oldest_ms: u64,
     /// The total of the cold buffers, bytes.
     pub cold_bytes: u64,
@@ -187,7 +209,9 @@ pub struct Writer {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
 pub struct Wanted {
+    /// The age of the oldest id that waits, in milliseconds.
     pub oldest_ms: u64,
+    /// The bodies that are asked for in a second.
     pub fetch_per_s: f64,
 }
 
@@ -197,6 +221,7 @@ pub struct Wanted {
 pub struct Derived {
     /// The locator tables with an epoch in flight (`id_index`, `tags`).
     pub tables: Vec<String>,
+    /// The age of the oldest epoch that waits, in milliseconds.
     pub oldest_ms: u64,
 }
 

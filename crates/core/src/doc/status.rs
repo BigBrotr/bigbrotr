@@ -34,8 +34,9 @@ pub fn every_key_required(schema: &mut Schema) {
     schema.insert("required".to_owned(), serde_json::Value::Array(required));
 }
 
-/// The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL
-/// (docs/spec/flow.md#status), so it works with ClickHouse down.
+// docs/spec/flow.md#status.
+/// The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL, so it works with
+/// ClickHouse down.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct StatusDoc {
@@ -47,6 +48,7 @@ pub struct StatusDoc {
     pub verdict: Verdict,
     /// The parts of the installation that are not set up; they never set the verdict. `[]`: read, and none.
     pub setup: Option<Vec<SetupGap>>,
+    /// The hash of the configuration that the running roles loaded; null when none runs.
     pub config_hash: Option<String>,
     /// The running roles use the configuration of `config_hash`.
     pub config_applied: Option<bool>,
@@ -67,7 +69,8 @@ pub struct StatusDoc {
     pub backup: Option<BackupStatus>,
     pub notify: Option<Delivery>,
     pub heartbeat: Option<Delivery>,
-    /// The firing alerts, evaluated by maintain (v0.3, docs/spec/flow.md#alerts). `[]`: read, and none.
+    // docs/spec/flow.md#alerts.
+    /// The firing alerts, evaluated by maintain. `[]`: read, and none.
     pub alerts: Option<Vec<Alert>>,
     /// The alerts that ended in the last 24 hours. `[]`: read, and none.
     pub alerts_ended: Option<Vec<EndedAlert>>,
@@ -77,7 +80,8 @@ pub struct StatusDoc {
 
 format_word!(StatusFormat, "bigbrotr.status/1");
 
-/// The ten-second answer, by the rule of docs/spec/flow.md#alerts.
+// docs/spec/flow.md#alerts.
+/// Whether all is well, and why not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Verdict {
     pub state: VerdictState,
@@ -86,7 +90,7 @@ pub struct Verdict {
     pub fix: Vec<String>,
 }
 
-/// `fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.
+/// `fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VerdictState {
@@ -98,11 +102,14 @@ pub enum VerdictState {
 /// One part of the installation that is not set up, with the steps that close it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SetupGap {
+    /// The part that is not set up.
     pub id: SetupId,
+    /// How it stands: `none` for a part that was never set, `off` for one that is off.
     pub state: SetupState,
     pub fix: Vec<String>,
 }
 
+/// A part of the installation that can be set up. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SetupId {
@@ -112,10 +119,11 @@ pub enum SetupId {
     Notify,
     /// No `heartbeat_url`.
     Heartbeat,
-    /// No `[rank] seeds` (v0.10).
+    /// No `[rank] seeds`.
     Ranking,
 }
 
+/// How a part that is not set up stands. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SetupState {
@@ -127,7 +135,9 @@ pub enum SetupState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct SchemaVersions {
+    /// The number of the last migration of ClickHouse; null when it was not read.
     pub clickhouse: Option<u32>,
+    /// The number of the last migration of PostgreSQL; null when it was not read.
     pub postgres: Option<u32>,
 }
 
@@ -149,8 +159,9 @@ pub struct Roles {
     pub maintain: Option<MaintainStatus>,
 }
 
-/// `stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription
-/// closed (docs/spec/flow.md#disk).
+// docs/spec/flow.md#disk.
+/// `stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live
+/// subscription closed. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RoleState {
@@ -161,7 +172,8 @@ pub enum RoleState {
     Stale,
 }
 
-/// The `governor` row of collect (docs/spec/flow.md#governor).
+// docs/spec/flow.md#governor.
+/// The `governor` row of collect.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CollectStatus {
     pub state: RoleState,
@@ -171,12 +183,14 @@ pub struct CollectStatus {
     pub ingest: Ingest,
     pub governor: Governor,
     pub history: HistoryLeft,
+    // docs/spec/flow.md#status.
     /// The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history
-    /// bandwidth, or `none` (docs/spec/flow.md#status).
+    /// bandwidth, or `none`.
     pub bottleneck: String,
 }
 
-/// When history ends (docs/spec/deploy.md#history-days).
+// docs/spec/deploy.md#history-days.
+/// When history ends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct HistoryLeft {
@@ -198,15 +212,18 @@ pub struct Seen {
     pub since_ms: i64,
     /// The new events of the current and of the previous UTC day.
     pub events_today: u64,
+    /// The new events of the previous UTC day.
     pub events_yesterday: u64,
 }
 
-/// The bytes received in this calendar month (UTC), live included, against `transfer_per_month`
-/// (docs/spec/flow.md#transfer).
+// docs/spec/flow.md#transfer.
+/// The bytes received in this calendar month (UTC), live included, against `transfer_per_month`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Traffic {
+    /// The bytes received since the start of the month; null when they were not read.
     pub month_bytes: Option<u64>,
+    /// The most bytes of a month: `transfer_per_month`.
     pub cap_bytes: u64,
     /// When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.
     pub cap_reached_ms: Option<i64>,
@@ -228,10 +245,15 @@ pub struct CensusStatus {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct CensusRelays {
+    /// The active relays that answered the last rounds.
     pub up: Option<u32>,
+    /// The active relays that answered only some of the last rounds.
     pub flaky: Option<u32>,
+    /// The active relays that could not be reached from this installation in the last rounds.
     pub down: Option<u32>,
+    /// The active relays with no recent answer to judge.
     pub unknown: Option<u32>,
+    /// The active relays that refuse this installation.
     pub refusing: Option<u32>,
     pub addresses: Option<u32>,
     /// The addresses in the CDN ranges, counted apart.
@@ -244,12 +266,16 @@ pub struct ServeStatus {
     pub state: RoleState,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
+    /// The address and the port that serve listens on.
     pub listen: String,
     pub access_mode: AccessMode,
+    /// The requests since the start of the role.
     pub requests: u64,
 }
 
-/// docs/spec/api.md#access.
+// docs/spec/api.md#access.
+/// Who may read: `private` asks for a token on every request, `public` lets anyone read what is not for operators. A
+/// closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AccessMode {
@@ -263,23 +289,27 @@ pub struct MaintainStatus {
     pub state: RoleState,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
+    /// The next jobs, the first one first.
     pub next: Vec<NextJob>,
-    /// The removal that `keep` has announced (docs/spec/config.md#keep); null while none is announced.
+    // docs/spec/config.md#keep.
+    /// The removal that `keep` has announced; null while none is announced.
     pub keep: Option<KeepNext>,
-    /// Null while search is `disabled` with no stop recorded, and before v0.9.
+    /// The build of the text index; null while the search is off and was not stopped.
     pub text_index: Option<TextIndex>,
-    /// Null with no seeds, and before v0.10.
+    /// The last run of the ranking; null with no seeds.
     pub rank: Option<RankRun>,
     /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
     /// none.
     pub migration: Option<HeavyMigration>,
 }
 
-/// The rewrite of a heavy migration (docs/spec/cli.md#migrate).
+// docs/spec/cli.md#migrate.
+/// The rewrite of a heavy migration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HeavyMigration {
     /// `NNNN_<name>`, the name that `bigbrotr migrate --confirm` takes.
     pub name: String,
+    /// Where the rewrite stands.
     pub state: HeavyState,
     /// The partitions of its tables that hold rows.
     pub partitions: u64,
@@ -291,6 +321,7 @@ pub struct HeavyMigration {
     pub missing_free_bytes: Option<u64>,
 }
 
+/// Where the rewrite stands. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum HeavyState {
@@ -315,11 +346,14 @@ pub struct KeepNext {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NextJob {
+    /// The name of the job.
     pub job: String,
+    /// When it starts, in Unix milliseconds.
     pub at_ms: i64,
 }
 
-/// The build of the text index (docs/spec/config.md#search-guard).
+// docs/spec/config.md#search-guard.
+/// The build of the text index.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TextIndex {
     /// The word of `surfaces.search` of `bigbrotr.meta/1`.
@@ -332,26 +366,35 @@ pub struct TextIndex {
 /// The build stopped for memory.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TextIndexStop {
+    /// Why the build stopped, for people.
     pub reason: String,
+    /// When the build stopped, in Unix milliseconds.
     pub at_ms: i64,
+    /// The memory of ClickHouse in the configuration, in bytes.
     pub clickhouse_share_bytes: u64,
+    /// The part that needs the most memory.
     pub largest_part: LargestPart,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LargestPart {
+    /// The name of the partition.
     pub partition: String,
     pub rows: u64,
+    /// The bytes of the text of its events.
     pub text_bytes: u64,
 }
 
-/// The last run of `rank_runs` (docs/spec/statistics.md#rank).
+// docs/spec/statistics.md#rank.
+/// The last run of `rank_runs`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RankRun {
     pub run: u64,
     /// A day, `YYYY-MM-DD`.
     pub as_of: String,
+    /// The passes that the run made over the graph.
     pub passes: u32,
+    /// The run ended because the scores no longer moved, not at the limit of passes.
     pub converged: bool,
     /// The newest converged run; null when there is none.
     pub in_force: Option<u64>,
@@ -359,20 +402,25 @@ pub struct RankRun {
     pub state: RankSurface,
 }
 
-/// Relay counts by what collect does with them (docs/spec/api.md#res-status).
+// docs/spec/api.md#res-status.
+/// Relay counts by what collect does with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CollectRelays {
     /// An open live subscription and an EOSE received.
     pub live: u32,
     /// No live socket for the memory or the per-address cap: read by the daily `req` revisit.
     pub beyond_live_budget: u32,
+    /// The relays that collect connects to now.
     pub connecting: u32,
+    /// The relays that collect asks again later, after a failed connection.
     pub backoff: u32,
     /// The host is paused after a refusal, in a run of refused rounds shorter than 7 days.
     pub paused: u32,
     /// The run of refused rounds is 7 days or more.
     pub refusing: u32,
+    /// The relays whose history is not done.
     pub history: u32,
+    /// The relays whose history is done.
     pub history_done: u32,
 }
 
@@ -390,7 +438,8 @@ pub struct Ingest {
     pub repeated_bodies_share: f64,
 }
 
-/// The inputs and the output of the governor tick (docs/spec/flow.md#governor).
+// docs/spec/flow.md#governor.
+/// The inputs and the output of the governor tick.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Governor {
@@ -398,11 +447,13 @@ pub struct Governor {
     pub credit_share: Option<f64>,
     /// Null when the last governor tick could not read the engine, as `merge_pool_share`.
     pub parts_max: Option<u32>,
+    /// The part of the merge threads of ClickHouse that work, 0 to 1.
     pub merge_pool_share: Option<f64>,
     /// Ids announced by NIP-77 whose body is still missing.
     pub wanted: u64,
+    // docs/spec/flow.md#status.
     /// The inserts that the engine delayed in the last governor tick. Null when that tick did not measure them: the
-    /// first tick of a governor, or a tick that could not read the counter (docs/spec/flow.md#status).
+    /// first tick of a governor, or a tick that could not read the counter.
     pub delayed_inserts: Option<u64>,
 }
 
@@ -411,14 +462,25 @@ pub struct Governor {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Lag {
+    /// The seconds from the receipt of an event to its admission.
+    #[schemars(title = "Admission")]
     pub admit_s: Option<f64>,
+    /// The seconds that an epoch is open.
+    #[schemars(title = "Epoch")]
     pub epoch_s: Option<f64>,
+    /// The seconds of the write of an epoch.
+    #[schemars(title = "Write")]
     pub chain_s: Option<f64>,
+    /// The seconds until the lookup tables hold an epoch.
+    #[schemars(title = "Lookup tables")]
     pub derived_s: Option<f64>,
+    /// The seconds from the receipt of a live event to its acknowledged write.
+    #[schemars(title = "Live lag, p95")]
     pub live_p95_s: Option<f64>,
 }
 
-/// The data folder's file system and the thresholds of `disk_free_min` (docs/spec/flow.md#disk).
+// docs/spec/flow.md#disk.
+/// The data folder's file system and the thresholds of `disk_free_min`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Disk {
@@ -440,8 +502,11 @@ pub struct Disk {
 /// The cgroup reading and the limit per service: the three services are always present, each with its limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Memory {
+    /// The memory of the role `collect`.
     pub collect: MemoryUse,
+    /// The memory of ClickHouse.
     pub clickhouse: MemoryUse,
+    /// The memory of PostgreSQL.
     pub postgres: MemoryUse,
 }
 
@@ -450,48 +515,64 @@ pub struct Memory {
 pub struct MemoryUse {
     /// Null while the service gave no reading.
     pub used_bytes: Option<u64>,
-    /// The share of `memory` of the service (docs/spec/config.md#shares).
+    // docs/spec/config.md#shares.
+    /// The share of `memory` of the service.
     pub limit_bytes: u64,
 }
 
-/// The backup target, the last good backup and the `backup verify` cycle (docs/spec/deploy.md#backup-verify).
+// docs/spec/deploy.md#backup-verify.
+/// The backup target, the last good backup and the `backup verify` cycle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BackupStatus {
     /// The target kind, `s3` or `file`; null when no target is set.
     pub target: Option<String>,
+    /// The end of the last backup that is complete, in Unix milliseconds; null before the first.
+    #[schemars(title = "Last good backup")]
     pub last_ok_ms: Option<i64>,
+    /// The daily proof of the newest backup.
     pub verify: VerifyCycle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VerifyCycle {
+    /// The partitions of the newest backup that this cycle proved.
     pub cycle_done: u32,
+    /// The partitions of the newest backup.
     pub cycle_total: u32,
+    /// The newest failed proof, in Unix milliseconds; null with none.
     pub last_failure_ms: Option<i64>,
 }
 
-/// One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL
-/// is never printed (docs/spec/deploy.md#monitoring).
+// docs/spec/deploy.md#monitoring.
+/// One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL is
+/// never printed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Delivery {
+    /// The target is set.
     pub on: bool,
+    /// The last delivery that went through, in Unix milliseconds; null before the first.
     pub last_sent_ms: Option<i64>,
+    /// What the last delivery that failed said; null when the last one went through.
     pub last_error: Option<String>,
 }
 
-/// One firing alert or warning of docs/spec/flow.md#alerts.
+// docs/spec/flow.md#alerts.
+/// One firing alert or warning.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Alert {
+    /// The name of the alert.
     pub name: String,
     pub severity: AlertSeverity,
     pub since_ms: i64,
+    /// What was measured, for people.
     pub value: String,
     pub fix: Vec<String>,
-    /// `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.
+    /// The page about the alert.
     pub doc: String,
 }
 
-/// The severity of a rule of docs/spec/flow.md#alerts: a firing `critical` alert makes the verdict `fail`.
+// docs/spec/flow.md#alerts.
+/// How bad it is: a firing `critical` alert makes the verdict `fail`. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AlertSeverity {
@@ -502,8 +583,10 @@ pub enum AlertSeverity {
 /// One alert that ended in the last 24 hours.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EndedAlert {
+    /// The name of the alert.
     pub name: String,
     pub severity: AlertSeverity,
+    /// The time from which it fired, in Unix milliseconds.
     pub since_ms: i64,
     pub ended_ms: i64,
 }

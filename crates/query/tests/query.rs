@@ -794,7 +794,7 @@ async fn relay_list_reads_a_window() {
         .relays(&RelayFilter::default(), 500, None, budget(40_000))
         .await
         .unwrap();
-    let got: Vec<(Health, Option<i64>)> = list
+    let got: Vec<(Option<Health>, Option<i64>)> = list
         .items
         .iter()
         .map(|i| (i.health, i.last_check_ms))
@@ -802,13 +802,13 @@ async fn relay_list_reads_a_window() {
     assert_eq!(
         got,
         [
-            (Health::Up, Some(now - HOUR)),
-            (Health::Up, Some(now - 3 * HOUR))
+            (Some(Health::Up), Some(now - HOUR)),
+            (Some(Health::Up), Some(now - 3 * HOUR))
         ]
     );
     let own = q
         .relay(&url("wss://delivers.example.com"), ANSWER)
         .await
         .unwrap();
-    assert_eq!(own.health, Health::Up);
+    assert_eq!(own.health, Some(Health::Up));
 }

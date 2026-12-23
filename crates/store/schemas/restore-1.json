@@ -6,6 +6,7 @@
   "type": "object",
   "properties": {
     "config": {
+      "title": "Config",
       "description": "The path of `bigbrotr.toml.restored`; `null` when the target holds no `bigbrotr.toml` of the backup.",
       "type": [
         "string",
@@ -13,39 +14,50 @@
       ]
     },
     "days_marked": {
+      "title": "Days marked",
       "description": "The insert days at and after the cut marked for the locators.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "format": {
+      "title": "Format",
+      "description": "The name of the document and its major version.",
       "$ref": "#/$defs/RestoreFormat"
     },
     "id": {
+      "title": "ID",
+      "description": "The id of the backup.",
       "type": "string"
     },
     "ok": {
+      "title": "OK",
       "description": "The sample check found no bad row.",
       "type": "boolean"
     },
     "orphans_removed": {
-      "description": "The rows of `events` removed for want of a restored sighting (docs/spec/data.md#write-chain).",
+      "title": "Orphans removed",
+      "description": "The rows of `events` removed for want of a restored sighting.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "postgres_rows": {
+      "title": "PostgreSQL rows",
+      "description": "The rows of the PostgreSQL tables that were restored.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "postgres_tables": {
+      "title": "PostgreSQL tables",
       "description": "The PostgreSQL tables loaded and their rows.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "publication_off": {
+      "title": "Publication off",
       "description": "The publications that the file of the backup has on and the written one off: `NIP-66`, `NIP-85`.",
       "type": "array",
       "items": {
@@ -53,23 +65,31 @@
       }
     },
     "reconcile": {
+      "title": "Reconcile",
+      "description": "`bigbrotr.reconcile/1`: what one `reconcile` changed.",
       "$ref": "#/$defs/ReconcileDoc"
     },
     "schema_clickhouse": {
+      "title": "Schema ClickHouse",
       "description": "The schema of the backup, which the restored ledgers hold; `migrate` at the next start brings it to this binary.",
       "type": "integer",
       "format": "uint32",
       "minimum": 0
     },
     "schema_postgres": {
+      "title": "Schema PostgreSQL",
+      "description": "The number of the last migration of PostgreSQL in the backup.",
       "type": "integer",
       "format": "uint32",
       "minimum": 0
     },
     "scrub": {
+      "title": "Scrub",
+      "description": "`bigbrotr.scrub/1`.",
       "$ref": "#/$defs/ScrubDoc"
     },
     "statistics_queued": {
+      "title": "Statistics queued",
       "description": "The statistics tables of the backup, whose rebuild from the restored record waits for maintain.",
       "type": "array",
       "items": {
@@ -77,6 +97,7 @@
       }
     },
     "statistics_unknown": {
+      "title": "Statistics unknown",
       "description": "The statistics tables that the backup names and its schema does not have: nothing rebuilds them.",
       "type": "array",
       "items": {
@@ -84,10 +105,12 @@
       }
     },
     "stop": {
+      "title": "Stop",
       "description": "What the plan said of a stop.",
       "$ref": "#/$defs/Stop"
     },
     "tables": {
+      "title": "Tables",
       "description": "Per record table, in the order of the restore: its partitions and the rows of the manifest.",
       "type": "array",
       "items": {
@@ -95,6 +118,8 @@
       }
     },
     "tag": {
+      "title": "Tag",
+      "description": "The tag of the backup; null with none.",
       "type": [
         "string",
         "null"
@@ -127,7 +152,8 @@
       "type": "object",
       "properties": {
         "conflicts": {
-          "description": "The ids of copies not inserted into PostgreSQL: their URL or their host has another id there. No relay row is\nwritten for them.",
+          "title": "Conflicts",
+          "description": "The ids of copies not inserted into PostgreSQL: their URL or their host has another id there. No relay row is written for them.",
           "type": "array",
           "items": {
             "type": "integer",
@@ -136,12 +162,14 @@
           }
         },
         "to_clickhouse": {
+          "title": "To ClickHouse",
           "description": "Registry rows of PostgreSQL that had no copy in the ClickHouse table `relays`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "to_postgres": {
+          "title": "To PostgreSQL",
           "description": "Copies in `relays` that had no registry row in PostgreSQL, inserted with their `id`.",
           "type": "integer",
           "format": "uint64",
@@ -158,12 +186,14 @@
       "type": "object",
       "properties": {
         "checked": {
+          "title": "Checked",
           "description": "The cursors with a position.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "moved_back": {
+          "title": "Moved back",
           "description": "The cursors moved back to what the sessions and W prove.",
           "type": "integer",
           "format": "uint64",
@@ -176,14 +206,16 @@
       ]
     },
     "PublicationOff": {
-      "description": "A publication that waits for the operator (docs/spec/deploy.md#restore).",
+      "description": "A publication that waits for the operator.",
       "type": "object",
       "properties": {
         "name": {
+          "title": "Name",
           "description": "`NIP-66` or `NIP-85`.",
           "type": "string"
         },
         "table": {
+          "title": "Table",
           "description": "The table whose `enabled` turns it on again: `[census.publish]`.",
           "type": "string"
         }
@@ -194,23 +226,31 @@
       ]
     },
     "ReconcileDoc": {
-      "description": "`bigbrotr.reconcile/1`: what one `reconcile` changed (docs/spec/cli.md#short-commands).",
+      "description": "`bigbrotr.reconcile/1`: what one `reconcile` changed.",
       "type": "object",
       "properties": {
         "cursors": {
+          "title": "Cursors",
+          "description": "What was done to the positions of collect.",
           "$ref": "#/$defs/CursorsDone"
         },
         "format": {
+          "title": "Format",
+          "description": "The name of the document and its major version.",
           "$ref": "#/$defs/ReconcileFormat"
         },
         "ok": {
+          "title": "OK",
           "description": "True when every step ran: reconcile repairs what the record proves and reports the rest.",
           "type": "boolean"
         },
         "relays": {
+          "title": "Relays",
+          "description": "The relay rows copied between the engines.",
           "$ref": "#/$defs/Copied"
         },
         "sequences": {
+          "title": "Sequences",
           "description": "The sequences that moved; empty when each was above the record.",
           "type": "array",
           "items": {
@@ -239,22 +279,25 @@
       ]
     },
     "ScrubDoc": {
-      "description": "`bigbrotr.scrub/1` (docs/spec/api.md#documents).",
+      "description": "`bigbrotr.scrub/1`.",
       "type": "object",
       "properties": {
         "bad": {
+          "title": "Bad",
           "description": "The bad rows: `bad_id` + `bad_sig`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "bad_id": {
+          "title": "Bad ID",
           "description": "Rows whose id is not the SHA-256 of their NIP-01 serialization.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "bad_ids": {
+          "title": "Bad IDs",
           "description": "The first 100 bad ids, lower-case hex, in the order read.",
           "type": "array",
           "items": {
@@ -262,26 +305,32 @@
           }
         },
         "bad_sig": {
+          "title": "Bad sig",
           "description": "Rows whose id is right and whose signature fails the Schnorr check.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "checked": {
+          "title": "Checked",
           "description": "The rows checked.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "format": {
+          "title": "Format",
+          "description": "The name of the document and its major version.",
           "$ref": "#/$defs/ScrubFormat"
         },
         "ok": {
+          "title": "OK",
           "description": "No bad row.",
           "type": "boolean"
         },
         "stop": {
-          "description": "Whether a person may stop the run, and what a stop leaves; absent in the sample of a restore (v0.3).",
+          "title": "Stop",
+          "description": "Whether a person may stop the run, and what a stop leaves; absent in the sample of a restore.",
           "anyOf": [
             {
               "$ref": "#/$defs/Stop"
@@ -313,14 +362,19 @@
       "type": "object",
       "properties": {
         "from": {
+          "title": "From",
+          "description": "The next value before.",
           "type": "integer",
           "format": "int64"
         },
         "name": {
+          "title": "Name",
           "description": "`relay`, `host`, `session`, `import` or `rank`.",
           "type": "string"
         },
         "to": {
+          "title": "To",
+          "description": "The next value after.",
           "type": "integer",
           "format": "int64"
         }
@@ -336,10 +390,13 @@
       "type": "object",
       "properties": {
         "detail": {
+          "title": "Detail",
           "description": "What a stop leaves and how to go on, one sentence.",
           "type": "string"
         },
         "state": {
+          "title": "State",
+          "description": "Whether a stop now is safe.",
           "$ref": "#/$defs/StopState"
         }
       },
@@ -349,6 +406,7 @@
       ]
     },
     "StopState": {
+      "description": "Whether a stop now is safe. A closed list.",
       "oneOf": [
         {
           "description": "Ctrl-C or a lost terminal loses no work that cannot go on.",
@@ -366,16 +424,22 @@
       "type": "object",
       "properties": {
         "partitions": {
+          "title": "Partitions",
+          "description": "The partitions that were restored.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "rows": {
+          "title": "Rows",
+          "description": "The rows that were restored.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "table": {
+          "title": "Table",
+          "description": "The name of the table.",
           "type": "string"
         }
       },

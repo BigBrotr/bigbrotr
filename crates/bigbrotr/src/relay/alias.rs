@@ -26,6 +26,7 @@ pub(crate) struct AliasDoc {
     pub(crate) format: AliasFormat,
     pub(crate) ok: bool,
     pub(crate) url: String,
+    /// The number of the relay.
     pub(crate) relay: u32,
     /// `alias` after `--of`, `active` after `--none`.
     pub(crate) state: RelayState,

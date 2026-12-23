@@ -2,30 +2,36 @@
   "$id": "bigbrotr.notify/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "NotifyDoc",
-  "description": "`bigbrotr.notify/1`: one rule that started or ended, or a test by hand (docs/spec/deploy.md#monitoring). A relay\nappears by id and host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).",
+  "description": "`bigbrotr.notify/1`: one rule that started or ended, or a test by hand. A relay appears by id and host only, never with a byte of its URL or of what it sent.",
   "type": "object",
   "properties": {
     "alert": {
+      "title": "Alert",
       "description": "The rule name, e.g. `BackupLate`; `Test` for a test by hand.",
       "type": "string"
     },
     "at": {
-      "description": "When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`, now for a test. A\nreceiver orders the posts of one alert by it.",
+      "title": "At",
+      "description": "When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`, now for a test. A receiver orders the posts of one alert by it.",
       "type": "string"
     },
     "bigbrotr": {
+      "title": "Bigbrotr",
       "description": "The version of the binary.",
       "type": "string"
     },
     "content": {
+      "title": "Content",
       "description": "The line of `text`: the key that a Discord webhook shows.",
       "type": "string"
     },
     "doc": {
-      "description": "`https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.",
+      "title": "Doc",
+      "description": "The page about the alert.",
       "type": "string"
     },
     "fix": {
+      "title": "Fix",
       "description": "The commands of its `fix`.",
       "type": "array",
       "items": {
@@ -33,21 +39,27 @@
       }
     },
     "format": {
+      "title": "Format",
+      "description": "The name of the document and its major version.",
       "$ref": "#/$defs/NotifyFormat"
     },
     "instance": {
-      "description": "`[identity] name`, else `BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host\nname of the container.",
+      "title": "Instance",
+      "description": "`[identity] name`, else `BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host name of the container.",
       "type": "string"
     },
     "says": {
+      "title": "Says",
       "description": "What it says.",
       "type": "string"
     },
     "severity": {
+      "title": "Severity",
       "description": "`critical` or `warn`.",
       "type": "string"
     },
     "since": {
+      "title": "Since",
       "description": "When the rule started firing, RFC 3339 in UTC; not in a test.",
       "type": [
         "string",
@@ -55,17 +67,22 @@
       ]
     },
     "text": {
+      "title": "Text",
       "description": "The alert in one line for a person: the key that a webhook of Slack or Mattermost shows.",
       "type": "string"
     },
     "type": {
+      "title": "Type",
+      "description": "Why the message was sent: an alert fires, an alert ended, or a person tried the target. An open list.",
       "$ref": "#/$defs/Kind"
     },
     "value": {
+      "title": "Value",
       "description": "The value that fired it.",
       "type": "string"
     },
     "verdict": {
+      "title": "Verdict",
       "description": "The verdict of the tick that found the change; `ok` for a test, which reads no status.",
       "$ref": "#/$defs/VerdictState"
     }
@@ -88,7 +105,7 @@
   ],
   "$defs": {
     "Kind": {
-      "description": "`test` comes only from `bigbrotr notify test`.",
+      "description": "Why the message was sent: an alert fires, an alert ended, or a person tried the target. An open list.",
       "type": "string",
       "enum": [
         "firing",
@@ -103,7 +120,7 @@
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.",
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires. A closed list.",
       "type": "string",
       "enum": [
         "ok",

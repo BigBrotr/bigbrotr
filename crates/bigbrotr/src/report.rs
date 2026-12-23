@@ -31,12 +31,16 @@ pub(crate) struct ReportDoc {
     /// `doctor` gave its document and found no problem.
     ok: bool,
     versions: Versions,
+    /// The document of `doctor`; null when it gave none.
     #[schemars(schema_with = "part::<DoctorDoc>")]
     doctor: Value,
+    /// The document of `status`; null when it gave none.
     #[schemars(schema_with = "part::<StatusDoc>")]
     status: Value,
+    /// The document of `status census`; null when it gave none.
     #[schemars(schema_with = "part::<CensusStatusDoc>")]
     status_census: Value,
+    /// The document of `config check`; null when it gave none.
     #[schemars(schema_with = "part::<ConfigCheckDoc>")]
     config_check: Value,
 }
@@ -59,10 +63,13 @@ fn part<T: JsonSchema>(schemas: &mut SchemaGenerator) -> Schema {
 struct Versions {
     /// The version of the binary, `+` and its commit when it is no release.
     bigbrotr: &'static str,
+    /// The version of ClickHouse; null when it was not read.
     clickhouse: Option<String>,
+    /// The version of PostgreSQL; null when it was not read.
     postgres: Option<String>,
     /// The last migration of each engine.
     clickhouse_schema: Option<u64>,
+    /// The last migration of PostgreSQL; null when it was not read.
     postgres_schema: Option<u64>,
 }
 

@@ -82,7 +82,8 @@ const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
 /// `bandwidth = "5MB/s"`.
 const BANDWIDTH: u64 = 5_000_000;
 
-/// `relays`: every relay that the registry holds, or a list (docs/spec/config.md#which-relays).
+// docs/spec/config.md#which-relays.
+/// `relays`: every relay that the registry holds, or a list.
 #[derive(Debug)]
 pub(crate) enum Relays {
     /// At v0.3 and v0.4 the relays of the seed list plus the relays the user adds.
@@ -261,8 +262,8 @@ pub(crate) struct Derived {
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
     pub(crate) collect: Collect,
-    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run
-    /// (docs/spec/config.md#shares).
+    // docs/spec/config.md#shares.
+    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
     pub(crate) need: u64,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
@@ -351,6 +352,7 @@ pub(crate) struct Finding {
     pub(crate) key: String,
     /// 1-based; `null` for a key that is missing.
     pub(crate) line: Option<u32>,
+    /// The column in the line, counted from 1; null when the finding has no place in the file.
     pub(crate) column: Option<u32>,
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
@@ -362,14 +364,18 @@ pub(crate) struct Finding {
     /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`, `access`,
     /// `origin`, `proxy-address`, `surface`.
     pub(crate) rule: String,
+    /// What is wrong and how to repair it.
     pub(crate) message: String,
 }
 
 /// A value used, with its origin: `<file>:<line>`, `default` or `computed: <inputs>`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub(crate) struct Setting {
+    /// The path of the key, as `collect.kinds`.
     pub(crate) key: String,
+    /// The value that is used.
     pub(crate) value: Value,
+    /// Where the value comes from: the file and its line, `default`, or `computed` with its inputs.
     pub(crate) origin: String,
     /// Why collect of this build does not apply the value yet; `null` when it does.
     pub(crate) not_applied: Option<String>,

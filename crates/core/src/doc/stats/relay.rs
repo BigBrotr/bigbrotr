@@ -24,33 +24,35 @@ pub struct StatsRelayDoc {
     /// with removed months the table covers only the months still in the record. The other parts follow the filter. Null
     /// when this installation saw no event on the relay.
     pub since: Option<String>,
-    /// Null, with its word, when an empty list would read as "none exist" and it is not known
-    /// (docs/spec/api.md#res-stats, "An empty answer").
+    // docs/spec/api.md#res-stats, "An empty answer".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub days: Option<Vec<DayEvents>>,
     /// Null as `days`.
     pub kinds: Option<Vec<KindMonth>>,
-    /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut (docs/spec/api.md#cut).
+    // docs/spec/api.md#cut.
+    /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut.
     pub seen_on_no_other: Option<Vec<SeenOnNoOther>>,
-    /// The arrival delay of copies on this relay, measured from this host (`relay_lag`); null before v0.5.
+    /// The arrival delay of copies on this relay, measured from this host; null when it is not counted.
     pub arrival_delay: Option<Vec<ArrivalDelay>>,
-    /// The copies that the relay stopped serving, by removal cause (`relay_removal_month`); null before v0.5.
+    /// The events that the relay stopped serving, by cause; null when they are not counted.
     pub removals: Option<Vec<Removals>>,
     /// The pairs of this relay, `relay` the other one; null as `seen_on_no_other`: `overlap` keeps only its last state.
     pub overlap: Option<Vec<RelayOverlap>>,
     /// The months that `overlap` lacks: the relay is outside the stored set and the direct count did not fit the
     /// budget; `[]` when none.
     pub not_stored: Vec<NotStored>,
-    /// The item of `stats.relay_reach` for this relay with the default read parameters; null before v0.10, and as
-    /// `seen_on_no_other`: `relay_reach` has no insert day.
+    /// The reach of this relay in the window; null when it is not measured, and in an answer whose `as_of` is before
+    /// the current cut.
     pub reach: Option<RelayReach>,
+    // docs/spec/statistics.md#rules, rule 7.
     /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
-    /// month (docs/spec/statistics.md#rules, rule 7), so no number of it is in the answer; `[]` when none.
+    /// month, so no number of it is in the answer; `[]` when none.
     pub not_recorded: Vec<String>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
-    /// The months of the answer that a removal of their source kept as they were (docs/spec/statistics.md#month-kept);
-    /// `[]` when none.
+    // docs/spec/statistics.md#month-kept.
+    /// The months of the answer that a removal of their source kept as they were; `[]` when none.
     pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,
@@ -64,8 +66,11 @@ pub struct StatsRelayDoc {
 pub struct ArrivalDelay {
     /// `YYYY-MM`.
     pub month: String,
+    /// The start of the bucket in milliseconds, included.
     pub from_ms: u64,
+    /// The end of the bucket in milliseconds, not included.
     pub to_ms: u64,
+    /// The events of the bucket.
     pub events: u64,
 }
 
@@ -73,6 +78,7 @@ pub struct ArrivalDelay {
 pub struct KindMonth {
     /// `YYYY-MM`.
     pub month: String,
+    /// The kind number.
     pub kind: u16,
     pub events: u64,
 }
@@ -84,11 +90,16 @@ pub struct RelayOverlap {
     pub month: String,
     /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
     pub as_of: String,
+    /// The URL of the other relay.
     pub relay: String,
+    /// The events that both hold.
     pub shared: u64,
+    /// The shared events as a part of the events of the two relays together.
     pub jaccard: f64,
     /// The containment of this relay in `relay`.
     pub a_in_b: f64,
+    /// The part of the events of `relay` that this relay holds.
+    #[schemars(title = "Of the other relay")]
     pub b_in_a: f64,
     pub form: Form,
 }

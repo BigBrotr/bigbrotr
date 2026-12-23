@@ -13,6 +13,7 @@ use super::{BoxError, Id, get, text_enum};
 use crate::{Error, pg_error};
 
 text_enum! {
+    /// Whether the URL waits for an attempt or has none left. A closed list.
     #[derive(Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "lowercase")]
     #[schemars(rename = "CandidateStatus")]

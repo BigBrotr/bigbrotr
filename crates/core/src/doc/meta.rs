@@ -38,9 +38,11 @@ pub struct MetaDoc {
     pub as_of_ms: i64,
 }
 
+/// The software of this installation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Software {
+    /// The version of the binary.
     pub version: String,
     /// The first 7 digits of the commit of a build that is not a release; null for a release.
     pub commit: Option<String>,
@@ -58,6 +60,7 @@ pub struct CollectPeriod {
     pub provenance: Provenance,
     /// The oldest day that history asks for, `YYYY-MM-DD`; `all`, or `none` with no history.
     pub since: String,
+    /// The networks whose relays collect reads.
     pub networks: Vec<Network>,
     /// The level of each kind rule: `default`, a kind, a range, a class.
     pub levels: BTreeMap<String, String>,
@@ -89,6 +92,7 @@ pub struct ImportRun {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct IdentityWords {
+    /// The name that the operator gave this installation; null when it has none.
     pub name: Option<String>,
     /// The contact in the `User-Agent` that relays see.
     pub contact: Option<String>,
@@ -97,11 +101,17 @@ pub struct IdentityWords {
 /// What this installation measures and serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Surfaces {
+    /// The HTTP API is on.
+    #[schemars(title = "API")]
     pub api: bool,
+    /// The web pages are on.
+    #[schemars(title = "Web pages")]
     pub web: bool,
     pub census: CensusSurface,
     /// The census places relays: `[census] geo_database` or `asn_database` is set.
     pub geo: bool,
+    /// The archive relay is on.
+    #[schemars(title = "Archive relay")]
     pub relay: bool,
     pub search: SearchSurface,
     /// The census signs its measures as NIP-66 events.
@@ -110,7 +120,7 @@ pub struct Surfaces {
     pub rank: RankSurface,
 }
 
-/// `surfaces.census`: what the census measures.
+/// `surfaces.census`: what the census measures. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CensusSurface {
@@ -120,7 +130,7 @@ pub enum CensusSurface {
     Full,
 }
 
-/// `surfaces.search`: the text index.
+/// `surfaces.search`: the text index. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchSurface {
@@ -141,7 +151,7 @@ pub struct CollectionScope {
     pub relays: Option<u64>,
 }
 
-/// A role that asks relays.
+/// A role that asks relays. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CollectionRole {
@@ -149,6 +159,7 @@ pub enum CollectionRole {
     Census,
 }
 
+/// Which relays collect reads: those of the registry, or those that the operator listed. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CollectionOf {
@@ -158,6 +169,7 @@ pub enum CollectionOf {
     List,
 }
 
+/// How far the statistics are.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct StatisticsState {
@@ -165,12 +177,14 @@ pub struct StatisticsState {
     pub complete_to: Option<String>,
 }
 
-/// What one request of this caller may ask (docs/spec/api.md#budget, #pagination).
+// docs/spec/api.md#budget, #pagination.
+/// What one request of this caller may ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CallerLimits {
     pub page: PageLimits,
     /// The values of one list of a filter.
     pub ids: u32,
+    /// The largest body of a request, in bytes.
     pub body_bytes: u64,
     pub budget: BudgetLimits,
     pub quota: QuotaLimits,
@@ -179,16 +193,22 @@ pub struct CallerLimits {
 /// The items of a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PageLimits {
+    /// The items of a page for a request that does not say how many.
     pub default: u16,
+    /// The most items of a page.
     pub max: u16,
 }
 
+/// What one request may read and how long it may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BudgetLimits {
+    /// The most rows that one request may read.
     pub max_rows_to_read: u64,
+    /// The longest time that one request may take, in milliseconds.
     pub max_time_ms: u64,
 }
 
+/// What the caller may read in a minute, and how many requests it may have at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct QuotaLimits {
@@ -199,6 +219,7 @@ pub struct QuotaLimits {
     pub requests_at_once: Option<u32>,
 }
 
+/// What the quota counts. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum QuotaUnit {
@@ -208,11 +229,13 @@ pub enum QuotaUnit {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchAnalyzer {
+    /// The name of the rules that cut a text into words.
     pub name: String,
+    /// The version of these rules.
     pub version: u32,
 }
 
-/// `surfaces.rank`: whether a rank can be read, or the first reason why not.
+/// `surfaces.rank`: whether a rank can be read, or the first reason why not. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum RankSurface {
     /// `[rank] seeds` is empty.
@@ -227,7 +250,7 @@ pub enum RankSurface {
     Ready,
 }
 
-/// `surfaces.nip85`: where the NIP-85 assertions go.
+/// `surfaces.nip85`: where the NIP-85 assertions go. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Nip85Surface {
     /// `[rank.publish] enabled = false`: none is signed.

@@ -462,8 +462,9 @@ impl<'a, P> Hooks<'a, P> {
     }
 }
 
-/// The two marks of a report line (docs/spec/cli.md#output): `✓` and `✗` on a terminal, `ok` and `error:` in a
-/// pipe. The binary knows the terminal and the color, so it gives them.
+// docs/spec/cli.md#output.
+/// The two marks of a report line: `✓` and `✗` on a terminal, `ok` and `error:` in a pipe. The binary knows the
+/// terminal and the color, so it gives them.
 #[derive(Clone, Copy, Debug)]
 pub struct Marks<'a> {
     pub ok: &'a str,

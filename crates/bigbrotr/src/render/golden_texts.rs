@@ -216,6 +216,33 @@ fn relay_list_of_cli_md() {
     );
 }
 
+/// schema::labels_in_one_place. Property: a head of `relay list` is the title of its field in the schema, in capitals;
+/// that of the last column has its month too. Source of truth: the schema of `bigbrotr.relays/1`.
+#[test]
+fn labels_in_one_place() {
+    let schema = bigbrotr_core::doc::schema_of::<RelaysDoc>().to_value();
+    let title = |field: &str| {
+        let title = &schema["$defs"]["RelayItem"]["properties"][field]["title"];
+        title.as_str().unwrap().to_uppercase()
+    };
+    let fields = [
+        "url",
+        "state",
+        "health",
+        "class",
+        "open_p50_ms",
+        "events_30d",
+        "seen_on_no_other",
+    ];
+    let width = 200;
+    let text = relays(&relay_page(true), &Style { width, ..TTY });
+    let heads = text.lines().next().unwrap().split("  ");
+    let heads: Vec<&str> = heads.map(str::trim).filter(|t| !t.is_empty()).collect();
+    let mut want = fields.map(title);
+    want[6].push_str(" 2026-11");
+    assert_eq!(heads, want);
+}
+
 /// render::wider_terminal_adds_columns. Property: `relay list` prints 5, 6 and 7 columns on a terminal of 80, 100 and
 /// 120, with the sentence of each column that it adds, and no line is longer than the width, also with a URL of 200
 /// characters, which is cut where the line would pass the width and whole where it fits. Source of truth:
@@ -619,7 +646,7 @@ fn state_line_of_a_relay() {
             .unwrap();
         lines[..end].join("\n")
     };
-    doc.health = Health::Down;
+    doc.health = Some(Health::Down);
     assert_eq!(
         state(&doc),
         "state       ○ active    unreachable from this installation"

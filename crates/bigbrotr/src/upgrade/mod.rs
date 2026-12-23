@@ -65,6 +65,7 @@ pub(crate) struct UpgradeDoc {
     pub(crate) dry_run: bool,
     /// The file that keeps the old `compose.yaml`.
     pub(crate) kept: Option<String>,
+    /// The file that was changed; null when none was.
     pub(crate) wrote: Option<String>,
     /// The commands to run now, in their order.
     pub(crate) next: Vec<String>,
@@ -78,7 +79,9 @@ pub(crate) enum UpgradeFormat {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct Image {
+    /// The name of the image.
     pub(crate) name: String,
+    /// The version of the image.
     pub(crate) version: String,
     /// Its version in the old `compose.yaml`; `null` when that file has no such image.
     pub(crate) was: Option<String>,
@@ -88,12 +91,15 @@ pub(crate) struct Image {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct PreBackup {
+    /// The tag of the backup.
     pub(crate) tag: String,
     /// The target, with no credentials and no query.
     pub(crate) target: String,
     /// `null` with `dry_run`.
     pub(crate) id: Option<String>,
+    /// The bytes that the backup wrote; null when it did not run.
     pub(crate) bytes_written: Option<u64>,
+    /// The seconds that it took; null when it did not run.
     pub(crate) elapsed_s: Option<u64>,
 }
 

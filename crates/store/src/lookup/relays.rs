@@ -129,7 +129,7 @@ impl RelayFilter {
     fn matches(&self, r: &Registered, i: &RelayItem, hides_paths: bool) -> bool {
         (self.scope == Scope::Known || i.collected)
             && any(&self.state, &i.state)
-            && any(&self.health, &i.health)
+            && (self.health.is_empty() || i.health.is_some_and(|h| self.health.contains(&h)))
             && (self.socket.is_empty()
                 || socket(r, i.collected).is_some_and(|s| self.socket.contains(&s)))
             && self
@@ -304,7 +304,7 @@ pub(super) async fn relay_counts(
     for (id, i) in &found.relays {
         let value = match by {
             RelaysBy::State => Some(token(&i.state)),
-            RelaysBy::Health => Some(token(&i.health)),
+            RelaysBy::Health => i.health.as_ref().map(token),
             RelaysBy::Network => Some(token(&i.network)),
             RelaysBy::Country if i.cdn.is_some() => Some("cdn".to_owned()),
             RelaysBy::Country => i.country.clone(),
@@ -461,20 +461,20 @@ fn socket(r: &Registered, collected: bool) -> Option<Socket> {
 /// v0.5 (`removals`, NIP-11) are `null`, and `country` is for the caller to fill.
 fn item(
     r: &Registered,
-    health: Health,
+    health: Option<Health>,
     facts: Option<&Facts>,
     collect: &Collect,
     collections: Option<&Collections>,
 ) -> RelayItem {
     let collected = r.is_collected(collect);
-    let missing = if collected {
-        Vec::new()
-    } else {
-        ["events_30d", "seen_on_no_other", "removals", "history"]
-            .into_iter()
-            .map(|k| (k.to_owned(), MissingWord::NotCollected))
-            .collect()
-    };
+    let of_census = health
+        .is_none()
+        .then_some(("health", MissingWord::NotMeasured));
+    let of_record = ["events_30d", "seen_on_no_other", "removals", "history"];
+    let of_record = of_record.map(|k| (k, MissingWord::NotCollected));
+    let of_record = of_record.into_iter().filter(|_| !collected);
+    let missing = of_census.into_iter().chain(of_record);
+    let missing = missing.map(|(k, word)| (k.to_owned(), word)).collect();
     let socket = socket(r, collected);
     let mut item = RelayItem {
         url: r.url.clone(),
@@ -482,7 +482,7 @@ fn item(
         state: r.state,
         state_reason: r.state_reason.clone(),
         health,
-        down_since_ms: r.down_since_ms.filter(|_| health == Health::Down),
+        down_since_ms: r.down_since_ms.filter(|_| health == Some(Health::Down)),
         collected,
         live: socket.map(|socket| LiveSocket {
             socket: socket.as_str().to_owned(),

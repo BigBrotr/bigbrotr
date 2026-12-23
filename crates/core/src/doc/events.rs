@@ -39,8 +39,8 @@ pub struct EventItem {
     pub event: EventBody,
     pub level: Stored,
     pub marks: Marks,
-    /// The time `w` of the epoch of its `by_arrival` row; only on a page by arrival, absent on a page by
-    /// `created_at` (docs/spec/api.md#arrival).
+    // docs/spec/api.md#arrival.
+    /// The time `w` of the epoch of its `by_arrival` row; only on a page by arrival, absent on a page by `created_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "i64")]
     pub arrived_ms: Option<i64>,

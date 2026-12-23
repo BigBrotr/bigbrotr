@@ -71,7 +71,8 @@ pub enum Format {
     Rows,
     /// ClickHouse's own Parquet output, into the file.
     Parquet(PathBuf),
-    /// CSV written from the rows, each cell safe for a spreadsheet (docs/spec/security.md#output), into the file.
+    // docs/spec/security.md#output.
+    /// CSV written from the rows, each cell safe for a spreadsheet, into the file.
     Csv(PathBuf),
 }
 
@@ -617,10 +618,9 @@ pub enum Body {
     Estimate(Estimate),
 }
 
-/// `bigbrotr.sql/1`: the rows of one statement, one item per row, its keys the columns in the order of the statement
-/// (docs/spec/cli.md#sql). The list form of a command document, whose `next` is always `null`. The items are printed as
-/// the rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of `--out`
-/// and of `--dry-run`, which have no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.
+// docs/spec/cli.md#sql.
+/// The rows of one statement, one item for each row, whose keys are the columns in the order of the statement; `next`
+/// is always null.
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(transform = next_is_required)]
 pub struct SqlDoc {
@@ -687,7 +687,9 @@ pub enum SqlFormat {
 pub struct Written {
     /// As given to `--out`.
     pub path: String,
+    /// The rows that were written.
     pub rows: u64,
+    /// The bytes that were written.
     pub bytes: u64,
 }
 

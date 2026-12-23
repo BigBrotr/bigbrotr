@@ -76,7 +76,8 @@ const HISTORY_BYTES: u64 = 16 << 20;
 /// The reports of the actor wait in a channel of this many messages; the command reads them all.
 const QUEUE: usize = 64;
 
-/// `bigbrotr.relay.probe/1`: the result of the class probe of one relay (docs/spec/collect.md#class).
+// docs/spec/collect.md#class.
+/// `bigbrotr.relay.probe/1`: the result of the class probe of one relay.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct ProbeDoc {
     pub(crate) format: ProbeFormat,
@@ -86,6 +87,7 @@ pub(crate) struct ProbeDoc {
     pub(crate) url: String,
     /// The relay number; null for a URL that is no relay of the registry.
     pub(crate) relay_id: Option<u32>,
+    /// The network that was tried.
     pub(crate) network: String,
     /// The requests of steps 1 to 4 that went out, in the order they went out.
     pub(crate) steps: Vec<StepDoc>,
@@ -139,7 +141,8 @@ pub(crate) struct StepDoc {
     pub(crate) served: Option<u32>,
 }
 
-/// The step of the class probe (docs/spec/collect.md#class).
+// docs/spec/collect.md#class.
+/// The step of the class probe. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StepName {
@@ -153,7 +156,7 @@ pub(crate) enum StepName {
     Ids,
 }
 
-/// How the answer to a `REQ` ended.
+/// How the answer to a `REQ` ended. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EndWord {

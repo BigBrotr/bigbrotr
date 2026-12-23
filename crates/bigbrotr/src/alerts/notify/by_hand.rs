@@ -47,7 +47,7 @@ struct Tried {
     why: Option<String>,
 }
 
-/// `ok`: the target answered 2xx; `off`: it has no URL.
+/// How the try went: the target took the message, it did not, or no target is set. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum TriedState {

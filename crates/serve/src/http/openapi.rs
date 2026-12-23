@@ -22,10 +22,30 @@ pub(super) fn answer(format: &str) -> Response {
     match name_of(format) {
         Some(name) => {
             let schema = Ref::from_schema_name(name);
-            let content = ContentBuilder::new().schema(Some(schema)).build();
+            let example = example(name).and_then(|text| serde_json::from_str::<Value>(text).ok());
+            let content = ContentBuilder::new().schema(Some(schema)).example(example);
+            let content = content.build();
             answer.content("application/json", content).build()
         }
         None => answer.build(),
+    }
+}
+
+/// An answer with this document: the golden file of its type, which a test holds equal to it.
+fn example(name: &str) -> Option<&'static str> {
+    macro_rules! golden {
+        ($($name:literal)*) => {
+            match name {
+                $($name => Some(include_str!(concat!("../../../core/tests/golden/", $name, "-1.json"))),)*
+                "config" => Some(include_str!("../../../query/tests/golden/config-1.json")),
+                _ => None,
+            }
+        };
+    }
+    golden! {
+        "author" "checks" "count" "coverage" "event" "event_relays" "events" "index" "meta" "nip11" "nip11_doc" "relay"
+        "relay_counts" "relays" "resolve" "sessions" "stats.authors" "stats.delay" "stats.deletions" "stats.events"
+        "stats.overlap" "stats.relay" "stats.replication" "status"
     }
 }
 
@@ -87,6 +107,10 @@ fn refused(kinds: Vec<ProblemType>) -> Response {
         "type",
         ObjectBuilder::new()
             .schema_type(Type::String)
+            .title(Some("Type"))
+            .description(Some(
+                "What went wrong: the types that this status stands for here.",
+            ))
             .enum_values(Some(types)),
     );
     let schema = AllOfBuilder::new()

@@ -6,14 +6,15 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, RelayCountsDoc, RelayDoc,
-    RelayState, RelaysBy, RelaysDoc, SessionsDoc,
+    CheckStatus, ChecksDoc, Health, MissingWord, Nip11VersionsDoc, OpenCheck, RelayCountsDoc,
+    RelayDoc, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
+use bigbrotr_query::missing;
 use bigbrotr_store::lookup::Candidates;
 
 use super::form::{
-    Columns, DOT, Listing, between, clock, count, day, first_items, hour_minute, minute,
+    Columns, DOT, Listing, between, clock, count, day, first_items, heads, hour_minute, minute,
     on_addresses, or_dash, percent, second, secs_ms, thousands, window, word,
 };
 use super::inert::{inert, inert_field, inert_line};
@@ -31,12 +32,12 @@ const NO_OTHER: usize = 6;
 
 /// The mark of a relay: that of its health while it is active, and `◌` while it refuses this installation, which says
 /// nothing about its health; a relay that is not collected has the ring.
-fn mark(state: RelayState, health: Health, refuses: bool) -> Mark {
+fn mark(state: RelayState, health: Option<Health>, refuses: bool) -> Mark {
     match (state, health) {
         (RelayState::Active, _) if refuses => Mark::Dotted,
-        (RelayState::Active, Health::Up) => Mark::Full,
-        (RelayState::Active, Health::Flaky) => Mark::Half,
-        (RelayState::Active, Health::Unknown) => Mark::Dotted,
+        (RelayState::Active, Some(Health::Up)) => Mark::Full,
+        (RelayState::Active, Some(Health::Flaky)) => Mark::Half,
+        (RelayState::Active, None | Some(Health::Unknown)) => Mark::Dotted,
         _ => Mark::Ring,
     }
 }
@@ -52,13 +53,24 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         return s;
     }
     let month = doc.items.iter().find_map(|r| r.seen_on_no_other.as_ref());
-    let no_other = match month {
-        Some(m) if m.low_coverage == Some(true) => {
-            format!("ON NO OTHER {} (low coverage)", inert_line(&m.month))
+    let mut header = heads(
+        "relays",
+        [
+            "url",
+            "state",
+            "health",
+            "class",
+            "open_p50_ms",
+            "events_30d",
+            "seen_on_no_other",
+        ],
+    );
+    if let (Some(no_other), Some(m)) = (header.last_mut(), month) {
+        let _ = write!(no_other, " {}", inert_line(&m.month));
+        if m.low_coverage == Some(true) {
+            no_other.push_str(" (low coverage)");
         }
-        Some(m) => format!("ON NO OTHER {}", inert_line(&m.month)),
-        None => "ON NO OTHER".to_owned(),
-    };
+    }
     let rows: Vec<Vec<String>> = doc
         .items
         .iter()
@@ -71,7 +83,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                 } else {
                     state
                 },
-                word(&r.health),
+                or_dash(r.health.as_ref(), word),
                 or_dash(r.class.as_ref(), word),
                 or_dash(r.open_p50_ms, |ms| {
                     if style.tty {
@@ -96,9 +108,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         })
         .collect();
     let columns = Columns {
-        header: &[
-            "URL", "STATE", "HEALTH", "CLASS", "OPEN P50", "SEEN 30D", &no_other,
-        ],
+        header: &header.each_ref().map(String::as_str),
         right: &[SEEN],
         from: &[(SEEN, 96), (NO_OTHER, 120)],
         cut: Some(0),
@@ -175,7 +185,7 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
         .items
         .iter()
         .map(|r| {
-            let (state, health) = (word(&r.state), word(&r.health));
+            let (state, health) = (word(&r.state), or_dash(r.health.as_ref(), word));
             let socket = r.live.as_ref();
             let refused = socket.and_then(|s| s.refused_since_ms);
             let error = socket.and_then(|s| s.last_error.as_deref());
@@ -199,7 +209,7 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
                 at.map(|ms| format!("{word} since {} UTC", minute(ms)))
             };
             // A socket that is connected again keeps its last error, which says nothing about now.
-            let why = error.filter(|_| r.health == Health::Down || name != "connected");
+            let why = error.filter(|_| r.health == Some(Health::Down) || name != "connected");
             let facts: Vec<String> = [
                 since("down", r.down_since_ms),
                 since("refused", refused),
@@ -423,8 +433,13 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     let beside = match doc.state {
         RelayState::Active => vec![match doc.health {
             _ if refusing => refusal::REFUSES.to_owned(),
-            Health::Down => "unreachable from this installation".to_owned(),
-            h => format!("health {}", word(&h)),
+            Some(Health::Down) => "unreachable from this installation".to_owned(),
+            Some(h) => format!("health {}", word(&h)),
+            None => format!(
+                "health {}: {}",
+                missing::label(MissingWord::NotMeasured),
+                missing::START_CENSUS
+            ),
         }],
         RelayState::Dormant => {
             let mut facts = vec![inert_line(&doc.state_reason)];

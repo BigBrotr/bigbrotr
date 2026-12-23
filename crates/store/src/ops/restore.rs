@@ -140,13 +140,17 @@ pub struct PlanDoc {
     pub stop: Stop,
     /// The id of the backup, which the confirmation takes.
     pub id: String,
+    /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// The schema of the backup.
     pub schema_clickhouse: u32,
+    /// The number of the last migration of PostgreSQL in the backup.
     pub schema_postgres: u32,
     /// The partitions of the record tables, and the bytes that they take in ClickHouse.
     pub partitions: u64,
+    /// The bytes that the restore will write.
     pub bytes: u64,
+    /// The PostgreSQL tables that the restore will fill.
     pub postgres_tables: u64,
     /// The engines that the restore writes into.
     pub engines: doctor::Engines,
@@ -166,19 +170,24 @@ pub struct RestoreDoc {
     pub ok: bool,
     /// What the plan said of a stop.
     pub stop: Stop,
+    /// The id of the backup.
     pub id: String,
+    /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// The schema of the backup, which the restored ledgers hold; `migrate` at the next start brings it to this binary.
     pub schema_clickhouse: u32,
+    /// The number of the last migration of PostgreSQL in the backup.
     pub schema_postgres: u32,
     /// The PostgreSQL tables loaded and their rows.
     pub postgres_tables: u64,
+    /// The rows of the PostgreSQL tables that were restored.
     pub postgres_rows: u64,
     /// Per record table, in the order of the restore: its partitions and the rows of the manifest.
     pub tables: Vec<TableRestored>,
     pub reconcile: ReconcileDoc,
     pub scrub: ScrubDoc,
-    /// The rows of `events` removed for want of a restored sighting (docs/spec/data.md#write-chain).
+    // docs/spec/data.md#write-chain.
+    /// The rows of `events` removed for want of a restored sighting.
     pub orphans_removed: u64,
     /// The insert days at and after the cut marked for the locators.
     pub days_marked: u64,
@@ -192,7 +201,8 @@ pub struct RestoreDoc {
     pub publication_off: Vec<PublicationOff>,
 }
 
-/// A publication that waits for the operator (docs/spec/deploy.md#restore).
+// docs/spec/deploy.md#restore.
+/// A publication that waits for the operator.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PublicationOff {
     /// `NIP-66` or `NIP-85`.
@@ -210,7 +220,9 @@ pub enum RestoreFormat {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct TableRestored {
     pub table: String,
+    /// The partitions that were restored.
     pub partitions: u64,
+    /// The rows that were restored.
     pub rows: u64,
 }
 

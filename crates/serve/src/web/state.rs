@@ -3,21 +3,9 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{Missing, MissingWord};
-use bigbrotr_query::missing::Reason;
+use bigbrotr_query::missing::{Reason, label};
 
 use super::html::Html;
-
-/// The label of a missing word, the same on every page.
-pub fn label(word: MissingWord) -> &'static str {
-    match word {
-        MissingWord::NotRecorded => "not recorded",
-        MissingWord::NotCollected => "not collected",
-        MissingWord::NotAudited => "not audited",
-        MissingWord::NotMeasured => "not measured by this installation",
-        MissingWord::NotKeptPerInsertDay => "not kept per insert day",
-        MissingWord::OverBudget => "over budget",
-    }
-}
 
 #[derive(Template)]
 #[template(
