@@ -465,6 +465,14 @@ impl Store {
         Store::unasked(client, ch, pg).await
     }
 
+    /// The store whose reads end in ClickHouse when their caller stops waiting for them.
+    pub fn ending_dropped_reads(mut self) -> Store {
+        self.ch = self
+            .ch
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1");
+        self
+    }
+
     /// One statement that reads nothing: an error when ClickHouse does not answer now.
     pub async fn clickhouse_answers(&self) -> Result<(), Error> {
         answers(&self.ch).await

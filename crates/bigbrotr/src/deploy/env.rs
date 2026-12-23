@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::Network;
+use bigbrotr_store::Error;
 use bigbrotr_store::applied;
 use bigbrotr_store::migrations::secret::read_secret;
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
@@ -613,7 +614,10 @@ impl Machine {
         let target = |url| {
             Address::parse(url).map_err(|e| {
                 Refusal::new(
-                    e.to_string(),
+                    match e {
+                        Error::BackupRefused { reason, .. } => reason,
+                        other => other.to_string(),
+                    },
                     "correct BIGBROTR_BACKUP_URL in .env: file:///<folder> or s3://<bucket>/<prefix>",
                 )
             })
@@ -1319,7 +1323,8 @@ pub(crate) fn write(
         let toml = file()?;
         if !toml.is_of_this_folder() {
             return Err(Refusal::new(
-                "the file of -c is not the bigbrotr.toml of this folder, from which the files of the services come",
+                "the file of -c is not the bigbrotr.toml of this folder, from which the files of the services come, or it \
+                 was written again during this run",
                 "bigbrotr -c ./bigbrotr.toml config env",
             )
             .into());

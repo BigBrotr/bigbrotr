@@ -125,7 +125,8 @@ async fn stored(clickhouse: &str, postgres: &str, lowered: &Lowered<'_>) -> Resu
     let problem = |e: bigbrotr_store::Error| e.problem().title;
     let store = Store::connect_once(clickhouse, postgres)
         .await
-        .map_err(problem)?;
+        .map_err(problem)?
+        .ending_dropped_reads();
     let plan = prune::apply(&store, action, None, true)
         .await
         .map_err(problem)?;

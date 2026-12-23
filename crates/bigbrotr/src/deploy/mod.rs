@@ -57,11 +57,11 @@ fn write(global: &Global) -> Result<env::Written, Failure> {
         let checked = checked(file);
         env::Toml::of(&checked).ok_or_else(|| {
             Failure::config(
-                format!("{} has an error", file.display()),
-                format!(
-                    "{}; nothing was written",
-                    checked.errors.first().map_or("", |f| f.message.as_str())
-                ),
+                "config env wrote nothing".to_owned(),
+                checked
+                    .errors
+                    .first()
+                    .map_or(String::new(), |f| f.message.clone()),
                 vec![format!(
                     "bigbrotr config check -c {}",
                     bigbrotr_core::shell_word(&file.display().to_string())

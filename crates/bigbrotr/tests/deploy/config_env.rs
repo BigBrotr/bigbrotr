@@ -3,11 +3,13 @@
 //! `config check`, and what Docker Compose and the engines make of the result. The compose.yaml is the
 //! one of the release.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_store::testkit::{TempDb, fresh_name};
 use serde_json::Value;
@@ -754,6 +756,16 @@ fn config_env_refuses_before_it_writes() {
                 i.publish("/run/secrets/../nip66_key");
             },
             "names no key file of its own",
+        ),
+        (
+            "the folder above secrets/ as the key file",
+            |i| i.publish("/run/secrets/.."),
+            "a folder, not a regular file",
+        ),
+        (
+            "the folder secrets/ as the key file",
+            |i| i.publish("/run/secrets/"),
+            "a folder, not a regular file",
         ),
         (
             "the file of another secret as the key file",
@@ -1647,6 +1659,73 @@ fn config_env_reads_the_values_of_compose() {
             Some(data.display().to_string())
         );
     }
+}
+
+// Property (race): while another process writes `bigbrotr.toml` again and again, by a rename and in place with a pause in
+// the middle of a value, a run ends well with the files of one whole version, or refuses with exit 2 and changes no
+// file. Sources of truth: the two versions, written here; the files that each version gives alone.
+#[test]
+fn the_file_changes_during_a_run() {
+    let install = Install::new();
+    let whole = ["11GB", "12GB"].map(|memory| {
+        install.memory(memory);
+        install.config_env();
+        let copy = install.read("deploy/config/bigbrotr.toml");
+        (
+            copy,
+            install.read("deploy/compose.yaml"),
+            block_of(&install),
+        )
+    });
+    let texts = [0, 1].map(|n| whole[n].0.clone());
+    let path = install.path("bigbrotr.toml");
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let stop = Arc::clone(&stop);
+        move || {
+            while !stop.load(Ordering::Relaxed) {
+                for text in &texts {
+                    fs::write(path.with_extension("new"), text).unwrap();
+                    fs::rename(path.with_extension("new"), &path).unwrap();
+                    let half = text.find("GB\"").unwrap();
+                    fs::write(&path, &text[..half]).unwrap();
+                    std::thread::yield_now();
+                    fs::write(&path, text).unwrap();
+                }
+            }
+        }
+    });
+    let mut codes = BTreeSet::new();
+    let mut now = whole[1].clone();
+    // Until both ends were seen, and 40 runs at least.
+    let mut runs = 0;
+    while runs < 40 || (codes.len() < 2 && runs < 400) {
+        let (code, text) = install.run(&["config", "env"]);
+        assert!([0, 2].contains(&code), "{code}: {text}");
+        codes.insert(code);
+        let files = (
+            install.read("deploy/config/bigbrotr.toml"),
+            install.read("deploy/compose.yaml"),
+            block_of(&install),
+        );
+        if code == 0 {
+            assert!(whole.contains(&files), "{files:?}");
+            now = files;
+        } else {
+            assert_eq!(files, now, "{text}");
+        }
+        runs += 1;
+    }
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(codes.contains(&0), "no run ended well");
+}
+
+/// The lines of the block of `.env` that hold the memory limits.
+fn block_of(install: &Install) -> Vec<String> {
+    let env = install.read(".env");
+    let limits = env.lines().filter(|l| l.starts_with("BIGBROTR_MEM_"));
+    limits.map(str::to_owned).collect()
 }
 
 // Property: two runs take turns, and the second reads its inputs after the first has ended: while the lock on deploy/ is

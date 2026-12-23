@@ -94,6 +94,23 @@ async fn no_longer_collected() {
     );
     f.write("bigbrotr.toml", &toml);
     let (changes, _) = check(&mut command(&[]));
+    // A count that the check no longer waits for ends in ClickHouse too: each of its reads has the setting for that.
+    f.db.clickhouse()
+        .query("SYSTEM FLUSH LOGS query_log")
+        .execute()
+        .await
+        .unwrap();
+    let ends_with_its_client: Vec<String> =
+        f.db.clickhouse()
+            .query(
+                "SELECT DISTINCT Settings['cancel_http_readonly_queries_on_client_close'] FROM system.query_log \
+                 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Select' \
+                 AND has(tables, concat(currentDatabase(), '.events'))",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+    assert_eq!(ends_with_its_client, ["1"]);
     let told: Vec<Value> = changes
         .iter()
         .map(|c| json!([c["kinds"], c["stored"]["kinds"], c["stored"]["events"]]))
