@@ -22,22 +22,10 @@ use serde_json::Value;
 const E0: u64 = 1_796_100_000_000;
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
-/// The schema of the document `name`, without its patterns, which the check does not read.
+/// The schema of the document `name`.
 fn schema_of(name: &str) -> Value {
-    fn strip(v: &mut Value) {
-        match v {
-            Value::Object(map) => {
-                map.remove("pattern");
-                map.values_mut().for_each(strip);
-            }
-            Value::Array(list) => list.iter_mut().for_each(strip),
-            _ => {}
-        }
-    }
     let of = DOCUMENTS.iter().find(|d| d.name == name).unwrap();
-    let mut schema = serde_json::to_value((of.schema)()).unwrap();
-    strip(&mut schema);
-    schema
+    serde_json::to_value((of.schema)()).unwrap()
 }
 
 /// The JSON of `doc`, which has to fit the schema of the document `name`.

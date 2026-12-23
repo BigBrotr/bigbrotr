@@ -2,7 +2,8 @@
 -- folder that holds this file.
 --   duckdb -init views.sql
 --   SELECT kind, count(*) AS events FROM bb.event GROUP BY kind ORDER BY events DESC;
--- SCHEMA.md says what each column is, MANIFEST.json what the folder holds.
+-- SCHEMA.md says what each column is, MANIFEST.json what the folder holds. A view of SCHEMA.md that is not in this file
+-- needs what no file of the folder has: the state of the instance, its removals or its URL rules.
 CREATE SCHEMA IF NOT EXISTS bb;
 
 -- One row per event id. content is NULL unless level = 'full'. Here and in bb.sighting each column names its table:
@@ -62,14 +63,19 @@ FROM bb.sighting AS s WHERE s.id = lower(id);
 
 CREATE OR REPLACE MACRO bb.events_of(author, kinds) AS TABLE
 SELECT e.* FROM bb.event AS e
-WHERE e.pubkey = lower(author) AND (len(kinds) = 0 OR list_contains(kinds, e.kind));
+WHERE e.pubkey = lower(author) AND (len(kinds) = 0 OR list_contains(kinds, e.kind))
+ORDER BY e.created_at DESC, e.id;
 
 CREATE OR REPLACE MACRO bb.feed(kind) AS TABLE
-SELECT e.* FROM bb.event AS e WHERE e.kind = kind ORDER BY e.created_at DESC, e.id LIMIT 100;
+SELECT e.* FROM (
+  -- a page that ends inside a second holds the highest ids of it, as on the instance
+  SELECT p.* FROM bb.event AS p WHERE p.kind = kind ORDER BY p.created_at DESC, p.id DESC LIMIT 100) AS e
+ORDER BY e.created_at DESC, e.id;
 
+-- The tags that NIP-01 indexes: a name of one letter, with a value.
 CREATE OR REPLACE MACRO bb.tagged(name, value) AS TABLE
 SELECT e.id, e.kind, e.pubkey, e.created_at FROM bb.event AS e
-WHERE strlen(name) = 1 AND len(list_filter(e.tags, lambda t: t[1] = name AND coalesce(t[2], '') = value)) > 0;
+WHERE regexp_full_match(name, '[A-Za-z]') AND len(list_filter(e.tags, lambda t: t[1] = name AND t[2] = value)) > 0;
 
 -- The statistics and the current state, computed from the events and the sightings of this folder up to its cut: with a
 -- filter, those of the filter. The schema folder holds what these views share.

@@ -13,7 +13,7 @@
 #                                           own, so a slow scrape never delays a credit sample, every 60 s from
 #                                           RUN_START: status/1 (the two ingest shares, disk with `df` of the ClickHouse
 #                                           data folder beside it, history work, `roles.collect.bottleneck`, alerts with
-#                                           their fix, the `status --why credit` text while HistoryCreditZero fires),
+#                                           their fix, the `status history` text while HistoryCreditZero fires),
 #                                           then the history bytes counter of collect (with its time in ms) and the rx
 #                                           bytes of the network namespace of collect; when the 65 minutes end it writes
 #                                           RUN_END (Unix ms)
@@ -36,15 +36,15 @@
 # - the live oracle on the first 5 relays of config/tracer-relays.txt, as v0.1 row 2: it ran >= 3,540 s, 0 missing,
 #   0 found only by another method, covered >= 90%;
 # - no InsertRejected (lib.sh no_insert_rejected: system.query_log and alert_state); each HistoryCreditZero printed
-#   with its `status --why credit` text;
+#   with its `status history` text;
 # - credit settles within 5 min inside 25% (docs/spec/flow.md#credit-settles): in each window of 3,600 s from
-#   RUN_START, each 10 s sample of credit_ratio after the first 300 s of the window lies within +-25% of the median of
-#   those samples; "each" sample: a sample with no credit_ratio, or more than 15 s with no sample (so a 10 s tick with
+#   RUN_START, each 10 s sample of credit_share after the first 300 s of the window lies within +-25% of the median of
+#   those samples; "each" sample: a sample with no credit_share, or more than 15 s with no sample (so a 10 s tick with
 #   no sample) in that part of a window before the end of the credit loop (CREDIT_END, which the start mode writes; at
 #   or before RUN_END), is a missed sample and fails; the script prints each;
 # - free disk above the history guard: in every sample both status/1 `disk.free_bytes` and the free bytes that `df`
 #   gives for the ClickHouse data folder (BIGBROTR_DATA/clickhouse) are above the larger of status/1
-#   `disk.history_stop_bytes` and the guard that the script computes by the rule of docs/spec/flow.md#disk: 5/3 x
+#   `disk.history_guard_bytes` and the guard that the script computes by the rule of docs/spec/flow.md#disk: 5/3 x
 #   `disk_free_min` of `[resources]` in STAGING/bigbrotr.toml; "auto" (also when the key is absent) = max(10 GB,
 #   1.2 x the largest partition of a record table: its own SQL on system.parts in each sample, the query of
 #   docs/spec/data.md#partitions, the bytes on disk of the active parts of each partition of events and sightings); a size
@@ -58,7 +58,7 @@
 #   live; `bandwidth` limits both) are >= 0.9 x `[resources] bandwidth` of STAGING/bigbrotr.toml
 #   (docs/spec/config.md#resources: KB/s, KiB/s, MB/s, MiB/s, GB/s, GiB/s, TB/s; 5MB/s when the key is absent; a
 #   value the script cannot read, or "0" (no limit, so no number to judge), fails with one line), or
-#   `roles.collect.bottleneck` names a stage in both samples: a name of the STAGE column of `status --stages` (sockets,
+#   `roles.collect.bottleneck` names a stage in both samples: a name of the STAGE column of `status collect` (sockets,
 #   hosts, permits, admission, dedupe, writer, chain, engine, wanted, derived); `none`, `bandwidth`, an empty or any
 #   other value names no stage. A window where one sample says work is left (the work ended or came back inside it):
 #   the 90% over the window, or a stage named in that sample. A window with no work left is not judged. A failed
@@ -71,7 +71,7 @@
 #   status/1, else from the rule of docs/spec/flow.md#alerts): each alert_state row that the start mode copied at
 #   RUN_END firing, or with since or resolved_at since RUN_START (so a short one between two samples too; the copy, so
 #   a later firing on staging does not hide it), and each alert name that a status sample recorded; the script prints
-#   each, for its cause in the Close comment; a HistoryCreditZero of the run needs its `status --why credit` text;
+#   each, for its cause in the Close comment; a HistoryCreditZero of the run needs its `status history` text;
 # - reported, no pass value: refusals per software family from the `checks` rows (oracle.py refusal), the shares of
 #   the sessions since RUN_START that are `refused` and `inconsistent` per family, and the broad-filter flags per family.
 # row 11, the census in the run (relay_state_log read in PostgreSQL, its authority: docs/spec/data.md#relays):
@@ -192,16 +192,16 @@ if [ "${1:-}" = start ]; then
       hb=$(history_bytes || true); ht=$(date +%s%3N); rx=$(collect_rx || true)
       echo "$st" | jq -c --argjson t "$t" --arg df "$(ch_free || echo null)" --arg hb "$hb" --arg ht "$ht" --arg rx "$rx" \
           --arg size "$(ch_size || echo null)" --arg part "$(largest_part || echo null)" '{t: $t,
-        free: .disk.free_bytes, df: ($df | tonumber? // null), guard: .disk.history_stop_bytes,
+        free: .disk.free_bytes, df: ($df | tonumber? // null), guard: .disk.history_guard_bytes,
         size: ($size | tonumber? // null), part: ($part | tonumber? // null),
-        dedupe: .roles.collect.ingest.dedupe_hit_ratio, repeated: .roles.collect.ingest.repeated_bodies_ratio,
+        dedupe: .roles.collect.ingest.dedupe_hit_share, repeated: .roles.collect.ingest.repeated_bodies_share,
         history: .roles.collect.relays.history, done: .roles.collect.relays.history_done,
         wanted: .roles.collect.governor.wanted, neck: (.roles.collect.bottleneck // "missing"),
         hb: ($hb | tonumber? // null), ht: ($ht | tonumber? // null), rx: ($rx | tonumber? // null),
         alerts: [.alerts[]? | {name, fix}]}' >> "$RUN_LOG/status.jsonl" 2> /dev/null \
         || echo "{\"t\": $t}" >> "$RUN_LOG/status.jsonl"
       if echo "$st" | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
-        { echo "--- $t"; bbs status --why credit || true; } >> "$RUN_LOG/credit.txt"
+        { echo "--- $t"; bbs status history || true; } >> "$RUN_LOG/credit.txt"
       fi
       sleep $(( t + 60 - $(date +%s) > 0 ? t + 60 - $(date +%s) : 0 ))
     done
@@ -210,7 +210,7 @@ if [ "${1:-}" = start ]; then
   while [ "$(date +%s)" -lt "$end" ]; do
     t=$(date +%s)
     st=$(bbs status --json 2> /dev/null || echo '{}')
-    echo "$st" | jq -r --argjson t "$t" '"\($t)\t\(.roles.collect.governor.credit_ratio // "null")"' >> "$RUN_LOG/credit.tsv" 2> /dev/null \
+    echo "$st" | jq -r --argjson t "$t" '"\($t)\t\(.roles.collect.governor.credit_share // "null")"' >> "$RUN_LOG/credit.tsv" 2> /dev/null \
       || printf '%s\tnull\n' "$t" >> "$RUN_LOG/credit.tsv"
     sleep $(( t + 10 - $(date +%s) > 0 ? t + 10 - $(date +%s) : 0 ))
   done
@@ -312,14 +312,14 @@ while read -r name state since resolved; do
   echo "fired (name its cause in the Close comment): $name, $state, since $since, resolved $resolved · fix ($src): $fix"
 done < "$RUN_LOG/alerts.txt"
 if grep -q '^HistoryCreditZero ' "$RUN_LOG/alerts.txt" && [ ! -s "$RUN_LOG/credit.txt" ]; then
-  acc_fail "HistoryCreditZero fired in the run (alert_state or status/1), but no status sample caught it, so no status --why credit text"
+  acc_fail "HistoryCreditZero fired in the run (alert_state or status/1), but no status sample caught it, so no status history text"
 fi
 if [ -s "$RUN_LOG/credit.txt" ]; then
   echo "HistoryCreditZero fired; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
 fi
 
 # Credit settles (docs/spec/flow.md#credit-settles): judged part of window w = [s0 + 3600 w + 300, s0 + 3600 (w + 1)),
-# cut at CREDIT_END. A missed sample: a line with no credit_ratio, or more than 15 s with no line (a 10 s tick with no
+# cut at CREDIT_END. A missed sample: a line with no credit_share, or more than 15 s with no line (a 10 s tick with no
 # sample) from the start of the judged part, between two lines, or up to its end.
 # The judged parts end at the end of the credit loop (CREDIT_END), never later: RUN_END comes after the one-minute loop.
 test -s "$RUN_LOG/CREDIT_END" || acc_fail "no $RUN_LOG/CREDIT_END: the start mode did not write the end of the credit loop"
@@ -329,7 +329,7 @@ awk -F '\t' -v s="$s0" -v e="$e0" '
                                      return k % 2 ? a[(k + 1) / 2] : (a[k / 2] + a[k / 2 + 1]) / 2 }
   { t = $1 + 0; if (t < s || t >= e) next; w = int((t - s) / 3600); if (t - s - 3600 * w < 300) next
     m[w]++; at[w, m[w]] = t
-    if ($2 == "null" || $2 == "") { printf "missed sample at %d (window %d): no credit_ratio\n", t, w; holes++; next }
+    if ($2 == "null" || $2 == "") { printf "missed sample at %d (window %d): no credit_share\n", t, w; holes++; next }
     n[w]++; v[w, n[w]] = $2 + 0 }
   END { for (w = 0; s + 3600 * w + 300 < e; w++) {
           lo = s + 3600 * w + 300; hi = s + 3600 * (w + 1); if (hi > e) hi = e; p = lo
@@ -379,7 +379,7 @@ else
   [ -n "$bw" ] || acc_fail "bandwidth in $STAGING/bigbrotr.toml cannot be read as a rate (docs/spec/config.md#resources): $bwv"
 fi
 echo "$ACC_NAME: bandwidth $bw B/s"
-# The STAGE column of `status --stages` in docs/spec/flow.md#status.
+# The STAGE column of `status collect` in docs/spec/flow.md#status.
 stages='^(sockets|hosts|permits|admission|dedupe|writer|chain|engine|wanted|derived)$'
 # history.tsv, one line per one-minute sample: t, ht (ms), hb, rx, work left (true, false or x when the sample has
 # not the values of flow.md#status), roles.collect.bottleneck.

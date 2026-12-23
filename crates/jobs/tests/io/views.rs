@@ -2,8 +2,12 @@
 //! tables: on ClickHouse as the user `reader`, and in DuckDB with `views.sql` over the export of the same record. Each
 //! expected answer is a query of this file over the raw record, or rows written here.
 
+use std::path::Path;
+
 use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::ops::{LOCATORS, rebuild};
 
 use crate::fixture::{Dir, command, duckdb, export_at, has_duckdb, rows, sorted};
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, hex32};
@@ -209,14 +213,7 @@ async fn record() -> Rig {
     }
     rig.write(&[Ev::new(1, &author(2), DEC, &id(50), LAST + 1)])
         .await;
-    // the locators, as the chain writes them for every body row
-    for sql in [
-        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
-        "INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4) FROM events",
-        "INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events",
-    ] {
-        rig.ch(sql).await;
-    }
+    locators(&rig).await;
     rig.ch(&format!(
         "INSERT INTO sightings (created_at, id, relay, method, first_seen, ins, kind) \
          VALUES ({}, unhex('{}'), 2, 'req', {}, {}, 1)",
@@ -228,6 +225,16 @@ async fn record() -> Rig {
     .await;
     rig.run(LAST).await;
     rig
+}
+
+/// Fills the locators from the stored events, as `rebuild` does.
+async fn locators(rig: &Rig) {
+    for locator in LOCATORS {
+        let free = DiskFreeMin::Bytes(1);
+        rebuild::run(rig.db.store(), locator, free, &mut |_| {})
+            .await
+            .unwrap();
+    }
 }
 
 /// Runs the months that are due for the monthly tables of the views.
@@ -246,6 +253,11 @@ async fn months(rig: &Rig) {
 
 /// The rows of `sql` on ClickHouse as the user `reader`, sorted. `bb.` is this database.
 async fn read(rig: &Rig, sql: &str) -> Vec<String> {
+    sorted(read_in_order(rig, sql).await)
+}
+
+/// The same rows in the order of the answer.
+async fn read_in_order(rig: &Rig, sql: &str) -> Vec<String> {
     let sql = sql.replace("bb.", &format!("{}.bb_", rig.db.name()));
     let bytes = rig
         .db
@@ -257,7 +269,7 @@ async fn read(rig: &Rig, sql: &str) -> Vec<String> {
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
     let text = String::from_utf8(bytes.to_vec()).unwrap();
-    sorted(text.lines().map(|l| l.replace('\t', " ")).collect())
+    text.lines().map(|l| l.replace('\t', " ")).collect()
 }
 
 /// What the direct queries share: an event with an insert day of the job, a pair of an event and a canonical relay (3 is
@@ -772,12 +784,17 @@ async fn event_marks() {
 
 /// The rows of `columns` of `view` in DuckDB over `folder`, as ClickHouse prints them, in a session with the time zone
 /// `zone`.
-fn duck(folder: &std::path::Path, zone: &str, view: &str, columns: &str) -> Vec<String> {
+fn duck(folder: &Path, zone: &str, view: &str, columns: &str) -> Vec<String> {
+    sorted(duck_in_order(folder, zone, view, columns))
+}
+
+/// The same rows in the order of the answer.
+fn duck_in_order(folder: &Path, zone: &str, view: &str, columns: &str) -> Vec<String> {
     let cells: Vec<String> = columns
         .split(", ")
         .map(|c| format!(r"coalesce(CAST({c} AS VARCHAR), '\N')"))
         .collect();
-    rows(
+    duckdb(
         folder,
         &format!(
             "SET TimeZone = '{zone}'; SELECT concat_ws(' ', {}) FROM bb.{view}",
@@ -838,9 +855,172 @@ async fn views_on_duckdb() {
     );
 }
 
+/// An id with a first half of its own, as an id of the network has: the locators hold its first 8 bytes only.
+fn spread(n: u64) -> String {
+    format!("{:016x}{n:048x}", n.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
+// Property: each of the five lookup views gives the same rows on the instance and as a macro of `views.sql` over the
+// export of the same record. `bb.events_of` and `bb.feed` are newest first, by id inside a second; when the page of
+// `bb.feed` ends inside a second, it holds the highest ids of it. `bb.tagged` knows the tags of NIP-01, a name of one
+// letter with a value: not `["-"]`, not a digit, and `["d"]` is not `["d", ""]`. An id or an author in upper case is
+// the same one, and an unknown one has no row. Source of truth: the events written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lookup_views_same_on_both() {
+    let rig = Rig::new().await;
+    let note = |at: u64, n: u64| {
+        Ev::new(
+            1,
+            &author(1 + u8::try_from(n % 3).unwrap()),
+            at,
+            &spread(n),
+            D,
+        )
+    };
+    let mut events: Vec<Ev> = (2..=150).map(|n| note(DEC, n)).collect();
+    events.extend([
+        note(DEC, 1)
+            .arrives(T + 5)
+            .seen(1, "req", T + 9, D)
+            .seen(3, "req", T + 7, D)
+            .seen(2, "import", T - 9 * DAY, D),
+        note(DEC + 1, 151),
+        note(DEC - 1, 152),
+    ]);
+    let tags: [&[&[&str]]; 8] = [
+        &[&["-"]],
+        &[&["1", "x"]],
+        &[&["d"]],
+        &[&["d", ""]],
+        &[&["t", "x"]],
+        &[&["T", "x"]],
+        &[&["t", "y", "x"], &["t", "x", "z"]],
+        &[&["title", "x"]],
+    ];
+    for (n, tags) in (201..).zip(tags) {
+        let bare = Ev::new(7, &author(1), DEC + 9, &spread(n), D);
+        events.push(tags.iter().fold(bare, |e, tag| e.tag(tag)));
+    }
+    rig.write(&events).await;
+    locators(&rig).await;
+    rig.run(D).await;
+    let dir = Dir::new(&rig.db);
+    let folder = dir.join("whole");
+    let noon = (i64::from(D) + 1) * 86_400_000 + 43_200_000;
+    let done = export_at(&rig.db, command(&folder), noon).await.unwrap();
+    assert_eq!(done.0.unwrap().cut.as_of.to_string(), "2026-12-09");
+    let in_duckdb = has_duckdb();
+
+    let columns = "id, pubkey, kind, created_at, level, content_bytes, insert_day";
+    let row = |e: &Ev| {
+        format!(
+            "{} {} {} {} full 1 2026-12-09",
+            e.id, e.author, e.kind, e.at
+        )
+    };
+    let newest_first = |mut of: Vec<&Ev>| {
+        of.sort_by(|x, y| y.at.cmp(&x.at).then(x.id.cmp(&y.id)));
+        of.into_iter().map(row).collect::<Vec<String>>()
+    };
+    let mut ordered = Vec::new();
+    for kind in [1, 7, 9] {
+        let mut page: Vec<&Ev> = events.iter().filter(|e| e.kind == kind).collect();
+        page.sort_by(|x, y| (y.at, &y.id).cmp(&(x.at, &x.id)));
+        page.truncate(100);
+        ordered.push((format!("feed(kind = {kind})"), newest_first(page)));
+    }
+    for (of, kinds) in [
+        (author(1), vec![]),
+        (author(1).to_uppercase(), vec![7]),
+        (author(2), vec![1, 7]),
+        (author(9), vec![]),
+    ] {
+        let mine = |e: &&Ev| {
+            e.author == of.to_lowercase() && (kinds.is_empty() || kinds.contains(&e.kind))
+        };
+        ordered.push((
+            format!("events_of(author = '{of}', kinds = {kinds:?})"),
+            newest_first(events.iter().filter(mine).collect()),
+        ));
+    }
+    assert_eq!(ordered[0].1.len(), 100);
+    // a parameter is `name = value` on ClickHouse and `name := value` in DuckDB
+    let macro_of = |call: &str| call.replace(" = ", " := ");
+    for (call, want) in ordered {
+        let got = read_in_order(&rig, &format!("SELECT {columns} FROM bb.{call}")).await;
+        assert_eq!(got, want, "{call}");
+        if in_duckdb {
+            let got = duck_in_order(&folder, "UTC", &macro_of(&call), columns);
+            assert_eq!(got, want, "{call} in DuckDB");
+        }
+    }
+
+    let mut calls = Vec::new();
+    for (of, want) in [
+        (spread(1), Some(1)),
+        (spread(150).to_uppercase(), Some(150)),
+        (spread(999), None),
+    ] {
+        let want = want.map(|n| row(events.iter().find(|e| e.id == spread(n)).unwrap()));
+        let call = format!("event_by_id(id = '{of}')");
+        calls.push((call, columns, columns, Vec::from_iter(want)));
+    }
+    let seen = |relay: &str, how: &str, at: u64, delay: &str| {
+        format!("{} {relay} {how} {}000 {delay}", spread(1), at)
+    };
+    let sightings = sorted(vec![
+        seen(
+            A,
+            r"live anon \N",
+            T + 5,
+            &((T + 5 - DEC) * 1_000).to_string(),
+        ),
+        // the older one of the two addresses of A
+        seen(A, r"req anon \N", T + 7, r"\N"),
+        seen(B, "import anon 1", T - 9 * DAY, r"\N"),
+    ]);
+    for (of, want) in [
+        (spread(1), sightings.clone()),
+        (spread(1).to_uppercase(), sightings),
+        (spread(999), vec![]),
+    ] {
+        calls.push((
+            format!("sightings_of(id = '{of}')"),
+            "id, relay, method, access, import_id, toUnixTimestamp64Milli(first_seen), delay_ms",
+            "id, relay, method, access, import_id, epoch_ms(first_seen), delay_ms",
+            want,
+        ));
+    }
+    for (name, value, want) in [
+        ("-", "", vec![]),
+        ("1", "x", vec![]),
+        ("d", "", vec![204]),
+        ("t", "x", vec![205, 207]),
+        ("t", "y", vec![207]),
+        ("T", "x", vec![206]),
+        ("t", "z", vec![]),
+    ] {
+        let columns = "id, kind, pubkey, created_at";
+        let want = want.into_iter().map(|n| {
+            let head = spread(n);
+            format!("{head} 7 {} {}", author(1), DEC + 9)
+        });
+        let call = format!("tagged(name = '{name}', value = '{value}')");
+        calls.push((call, columns, columns, sorted(want.collect())));
+    }
+    for (call, columns, cells, want) in calls {
+        let got = read(&rig, &format!("SELECT {columns} FROM bb.{call}")).await;
+        assert_eq!(got, want, "{call}");
+        if in_duckdb {
+            let got = duck(&folder, "UTC", &macro_of(&call), cells);
+            assert_eq!(got, want, "{call} in DuckDB");
+        }
+    }
+}
+
 /// `bb.coverage` as v0.3 had it, over `sessions`, for the relay of the addresses {of}, one method and one access: the
 /// union of the written windows, each less its own saturated seconds and the removed months. {cut}: the end of the
-/// last insert day of the job.
+/// last insert day of the job, which is `as_of`.
 const FROM_SESSIONS: &str = "\
 WITH removed AS (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m FROM prune_log FINAL
                  WHERE what IN ('months', 'provenance', 'keep')),
@@ -862,12 +1042,13 @@ WITH removed AS (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m FROM p
        FROM windows),
      ends AS (SELECT *, max(b) OVER (ORDER BY a, b ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach FROM pieces),
      numbered AS (SELECT *, sum(a > reach) OVER (ORDER BY a, b ROWS UNBOUNDED PRECEDING) AS w FROM ends)
-SELECT min(a), max(b), uniqExact(id) FROM numbered GROUP BY w";
+SELECT min(a), max(b), uniqExact(id), toDate(toDateTime({cut} - 1, 'UTC')) FROM numbered GROUP BY w";
 
 // Property: `bb.coverage` gives from `coverage_span` the windows and the number of their sessions that v0.3 read from
 // the sessions: windows that overlap or touch are one, also of two addresses of a relay; a saturated second is a hole,
 // but not where another session covered it; an open session, a refused one, the `req` session of a live `REQ`, another
-// method and another access add nothing. A month that is removed is out of the windows from its row in `prune_log` on,
+// method and another access add nothing. `as_of` is the last day on which a session of the relay ended, by any method and
+// access, or a month was removed: also for a method with no session of that day. A month that is removed is out of the windows from its row in `prune_log` on,
 // before the next run of the job and after it. `bb.presence_of` gives the same answers before the first run of the job,
 // when it reads every session, and after it. Source of truth: the query over `sessions` above, the windows and the
 // answers written here.
@@ -975,8 +1156,7 @@ async fn coverage_view_from_spans() {
         ev(1, NOV + 60 * HOUR, 10, D),
     ])
     .await;
-    rig.ch("INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events")
-        .await;
+    locators(&rig).await;
     let presence = async || {
         let mut out = Vec::new();
         for n in [1, 2, 3, 4, 5, 6, 9, 10] {
@@ -992,7 +1172,7 @@ async fn coverage_view_from_spans() {
     let coverage = async |relay: &str, by: &str| {
         let (access, method) = by.split_once(' ').unwrap();
         let of = format!(
-            "SELECT t_from, t_to, sessions FROM bb.coverage(relay = '{relay}', method = '{method}', access = '{access}')"
+            "SELECT t_from, t_to, sessions, as_of FROM bb.coverage(relay = '{relay}', method = '{method}', access = '{access}')"
         );
         read(&rig, &of).await
     };
@@ -1044,7 +1224,7 @@ async fn coverage_view_from_spans() {
     rig.run(LAST).await;
     every(LAST).await;
     assert_eq!(presence().await, answers);
-    let line = |a: u64, b: u64, sessions: u64| format!("{a} {b} {sessions}");
+    let line = |a: u64, b: u64, sessions: u64| format!("{a} {b} {sessions} {AS_OF}");
     let first = [
         line(NOV - 2 * DAY, NOV + HOUR, 2),
         line(NOV + HOUR + 1, NOV + 30 * HOUR, 4),
@@ -1082,6 +1262,7 @@ async fn coverage_view_from_spans() {
     ])
     .await;
     rig.run(LAST + 1).await;
+    let cut: Vec<String> = cut.iter().map(|l| l.replace(AS_OF, "2026-12-11")).collect();
     assert_eq!(coverage(A, "anon req").await, cut);
     every(LAST + 1).await;
 }

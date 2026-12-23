@@ -2,7 +2,8 @@
 -- folder that holds this file.
 --   duckdb -init views.sql
 --   SELECT kind, count(*) AS events FROM bb.event GROUP BY kind ORDER BY events DESC;
--- SCHEMA.md says what each column is, MANIFEST.json what the folder holds.
+-- SCHEMA.md says what each column is, MANIFEST.json what the folder holds. A view of SCHEMA.md that is not in this file
+-- needs what no file of the folder has: the state of the instance, its removals or its URL rules.
 CREATE SCHEMA IF NOT EXISTS bb;
 
 -- One row per event id. content is NULL unless level = 'full'. Here and in bb.sighting each column names its table:

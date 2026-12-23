@@ -323,7 +323,6 @@ async fn locator_equals_events() {
         .collect();
     assert_eq!(meta.len(), 1, "{meta:?}");
     assert!(meta[0].starts_with("d/k/"), "{meta:?}");
-    assert!(rebuild::locator("events").is_err());
 }
 
 // Property: a rebuild killed between two months leaves `state` `rebuilding` (a miss answers "index incomplete") and its

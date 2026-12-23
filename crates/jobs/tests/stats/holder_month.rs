@@ -278,11 +278,12 @@ async fn months_at_the_edges() {
     let holder = table(NAME);
     let due = monthly::due(rig.job(), &session, holder).await.unwrap();
     assert_eq!(due, [MONTH - 1, MONTH]);
-    let ran = monthly::all(rig.job(), &session, holder, ONE)
-        .await
-        .unwrap();
-    let done = |month| (month, Run::Done { as_of: D });
-    assert_eq!(ran, [done(MONTH - 1), done(MONTH)]);
+    let months = monthly::months(rig.job(), &session, holder).await.unwrap();
+    assert_eq!(months, [MONTH - 1, MONTH]);
+    for month in months {
+        let ran = run(&rig, NAME, month, ONE).await.unwrap();
+        assert_eq!(ran, Run::Done { as_of: D }, "{month}");
+    }
 
     let last = "SELECT dim, key, position, events FROM holder_month WHERE month = '2026-11-01' AND position > 999 \
                 ORDER BY dim, position";
