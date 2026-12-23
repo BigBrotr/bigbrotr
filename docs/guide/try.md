@@ -1,0 +1,67 @@
+# Try it small
+
+20 relays and the last 7 days: events come within a minute, and the machine is the smallest one of
+[What it needs](requirements.md). The traffic is about 0.23 TB a month (estimate). It is a whole installation: when you
+like it, you let it grow, and nothing starts again.
+
+## Start
+
+Docker has to be 27 or newer:
+
+<!-- test: run:try -->
+```sh
+docker version --format '{{.Server.Version}}'
+```
+
+An empty folder, one command that writes the installation, one that starts it:
+
+<!-- test: run:try -->
+```sh
+mkdir bigbrotr && cd bigbrotr
+docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
+  ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --relays seeds:20 --since 7d
+docker compose up -d
+```
+
+The first start loads the two databases, about 1 GB. Then look:
+
+<!-- test: run:try -->
+```sh
+./bigbrotr status
+```
+
+The first line is the answer: `ok` with `first start`. The lines below say how many relays answer, how many events are
+stored, and how far history is. [First answers](answers.md) has the commands to try next.
+
+## Let it grow
+
+Open `bigbrotr.toml`. The list `relays` has the 20 relays. For the whole network and all history, put these two lines
+in the place of `relays` and `since`:
+
+```toml
+relays = "discovered"
+since = "all"
+```
+
+`config check` says what the change costs, before anything happens. The second line applies it:
+
+<!-- test: run:try -->
+```sh
+./bigbrotr config check
+./bigbrotr config env && docker compose up -d
+```
+
+What was collected stays. More memory is a third line, `memory` in the table `[resources]`: `config check` names the
+need.
+
+## Leave
+
+Everything is in this folder and in Docker. This stops it and removes both:
+
+<!-- test: run:try -->
+```sh
+docker compose down
+cd .. && rm -r bigbrotr
+```
+
+[Remove an installation](remove.md) has the rest: the images, and what stays outside the host.

@@ -30,6 +30,10 @@ HELP_TIMEOUT = 30
 
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})\s*([^`\s]*)")
 MARKER = re.compile(r"^\s*<!-- test: (\S+) -->\s*$")
+# The marker of a block that an installation runs: the blocks of one name are one session (docs/guide/session.py).
+SESSION = re.compile(r"run:[a-z]+")
+# The image that a page names, and its version.
+IMAGE = re.compile(r"ghcr\.io/bigbrotr/bigbrotr:([0-9A-Za-z.-]+)")
 INLINE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # Raw HTML that could run a script or change what the page loads, and mdBook directives (an include would bring
 # lines that the check never read). A fenced block is shown as text, so only prose is searched.
@@ -160,15 +164,34 @@ def parses(binary, args):
     return (r.stderr.strip().split("\n") or ["exit %d" % r.returncode])[0]
 
 
+def summary_pages(guide):
+    """The pages that SUMMARY.md links, in its order."""
+    return re.findall(r"\]\(\.?/?([^)#\s]+\.md)\)", (guide / "SUMMARY.md").read_text(encoding="utf-8"))
+
+
+def session_commands(guide):
+    """Each command of a block run:<name>, in the order of SUMMARY.md: (name, "page:line" of its block, command)."""
+    out = []
+    for rel in summary_pages(guide):
+        if (guide / rel).is_file():
+            for line_no, lang, body, marker in blocks((guide / rel).read_text(encoding="utf-8")):
+                if marker and SESSION.fullmatch(marker):
+                    out += [(marker, "%s:%d" % (rel, line_no), c) for c in commands(lang, body)]
+    return out
+
+
 def check(guide, root=ROOT, binary=None):
     """The errors of a guide folder: each "file:line: reason". Rules (docs/spec/product.md#smaller-outputs, every
     command shown runs in a test):
     - a block of language sh or console holds commands; the last line before it that is not blank is
-      <!-- test: docs --> (the docs job of pages.yml runs it) or <!-- test: <script> --> (a held-out script that
-      tests/acceptance/run runs, named vX.Y-<name>.sh without its folder, that holds each command line of the block
-      outside a comment line);
+      <!-- test: docs --> (the docs job of pages.yml runs it), <!-- test: run:<name> --> (the same job runs it on an
+      installation, in one session with the other blocks of the name) or <!-- test: <script> --> (a held-out script
+      that tests/acceptance/run runs, named vX.Y-<name>.sh without its folder, that holds each command line of the
+      block outside a comment line);
     - a block of any other language holds no "$ " line, so no command hides in an output block;
     - the prose holds no script, frame, style, form or event attribute, and no mdBook directive;
+    - an image of BigBrotr in a page or in README.md has the version of the workspace;
+    - each command line of README.md is one of a block run:<name> of the guide;
     - with a binary: each bigbrotr command line, and each inline code span that starts with "bigbrotr ", parses with
       that binary, so a page that names a command or a flag that does not exist fails;
     - every page of the book is in SUMMARY.md, so no page is left out of the site."""
@@ -190,7 +213,7 @@ def check(guide, root=ROOT, binary=None):
             lines += [(where, c) for c in cmds]
             if marker is None:
                 errors.append("%s: a command block that names no test: put <!-- test: docs --> or <!-- test: <script> --> before it" % where)
-            elif marker != "docs":
+            elif marker != "docs" and not SESSION.fullmatch(marker):
                 script = test_script(root, marker)
                 if script is None:
                     errors.append("%s: the test script %s is no held-out script: name a file vX.Y-<name>.sh of tests/acceptance/" % (where, marker))
@@ -214,7 +237,20 @@ def check(guide, root=ROOT, binary=None):
                     err = parses(binary, args)
                     if err:
                         errors.append("%s: bigbrotr does not take %r: %s" % (where, c, err))
-    listed = set(re.findall(r"\]\(\.?/?([^)#\s]+\.md)\)", (guide / "SUMMARY.md").read_text(encoding="utf-8")))
+    readme = root / "README.md"
+    if guide == root / "docs/guide" and readme.is_file():
+        run = {squash(c) for _, _, c in session_commands(guide)}
+        for line_no, lang, body, _ in blocks(readme.read_text(encoding="utf-8")):
+            for c in commands(lang, body):
+                if squash(c) not in run:
+                    errors.append("README.md:%d: no block run:<name> of the guide holds the command: %s" % (line_no, c))
+    if (root / "Cargo.toml").is_file():
+        version = workspace_version(root)
+        for page in [*pages(guide), *([readme] if readme.is_file() else [])]:
+            for named in IMAGE.findall(page.read_text(encoding="utf-8")):
+                if named != version:
+                    errors.append("%s: the image of BigBrotr has the version %s, not %s" % (page.name, named, version))
+    listed = set(summary_pages(guide))
     for page in pages(guide):
         rel = page.relative_to(guide).as_posix()
         if rel not in listed and rel != "SUMMARY.md" and rel not in SITE_PAGES:
@@ -621,13 +657,16 @@ def main_check(argv):
     p.add_argument("--bin", help="also parse each bigbrotr command with this binary")
     p.add_argument("--run-image", metavar="IMAGE",
                    help="also run each <!-- test: docs --> block, page by page in a fresh folder, with ./bigbrotr "
-                        "the image IMAGE (docker run)")
-    p.add_argument("--run-bin", metavar="BIN", help="the same with ./bigbrotr this binary")
+                        "the image IMAGE (docker run), then each session <!-- test: run:<name> --> on an installation")
+    p.add_argument("--run-bin", metavar="BIN", help="run the docs blocks with ./bigbrotr this binary, and no session")
     a = p.parse_args(argv)
     guide = Path(a.guide).resolve()
     errors = check(guide, ROOT, Path(a.bin).resolve() if a.bin else None)
     if not errors and (a.run_image or a.run_bin):
         errors = run_docs(guide, a.run_image, Path(a.run_bin).resolve() if a.run_bin else None)
+    if not errors and a.run_image:
+        import session  # beside this file; the build of the site needs none of it
+        errors = session.run(session_commands(guide), a.run_image, ROOT)
     for e in errors:
         print(e, file=sys.stderr)
     if errors:

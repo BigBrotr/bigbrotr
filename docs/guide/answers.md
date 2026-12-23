@@ -1,0 +1,50 @@
+# First answers
+
+What to ask an installation that has just started. Each command reads and changes nothing.
+
+## Which relays are there, and are they up?
+
+<!-- test: run:install -->
+```sh
+./bigbrotr relay list
+```
+
+One line per relay: its state, its health as the checks of this host found it, and how long a connection takes. The end of
+the list has the counts, and names the flags for the relays that wait to be checked and for the second addresses of a relay.
+`--health down` or `--network tor` keeps a part of the list.
+
+## What do I have of one relay?
+
+<!-- test: run:install -->
+```sh
+./bigbrotr relay show wss://seed1.example.net
+```
+
+Take a URL that your `relay list` prints. The first line says whether the relay is up and whether it is read. Below it: how
+much it gave, how much of its history is covered, and the last checks. `--sessions` lists each read of the relay, `--checks`
+each check.
+
+## Where is this event?
+
+`./bigbrotr event note1…` takes an event as a client shows it: `note1…`, `nevent1…`, `naddr1…` or the hex id. It prints the
+event and on how many relays it was seen, first when. Of the other relays it says one of two things, and the difference
+matters: `absent` when a read of that relay covered the time of the event and did not find it, `unknown` when nothing
+proves it ([Has a relay this event?](presence.md)).
+
+In the first minutes the answer can be "index incomplete": the index of the ids is being built, and the same command works
+a little later.
+
+## Anything else
+
+The read-only user of ClickHouse answers any question in SQL:
+
+<!-- test: run:install -->
+```sh
+./bigbrotr sql "SELECT kind, count() AS events FROM bb.event GROUP BY kind ORDER BY events DESC LIMIT 10"
+```
+
+[Questions and views](sql-questions.md) names the view for each question, [SQL recipes](sql-recipes.md) has queries that
+work, and `./bigbrotr export` writes Parquet or JSONL. An AI agent can ask too:
+[Ask with an AI agent](mcp.md).
+
+For a program, each command prints one JSON document with `--json` ([JSON documents](reference/schemas.md)).

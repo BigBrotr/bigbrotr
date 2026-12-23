@@ -1,0 +1,123 @@
+# Set up backup and alerts
+
+A new installation works, and `status` has one line about what it still lacks:
+
+```text
+setup     backup none · notify off · heartbeat off
+```
+
+None of the three is an error. Each takes a few minutes, and the line goes when all are there.
+
+## The backup target { #backup }
+
+A backup holds what no relay gives back: when each event was first seen and where, and the events that relays deleted. It
+goes to a folder on **another disk**, or to an object store.
+
+**A folder on another disk.** Make it once, write it into `.env`, apply it, and make the first backup:
+
+<!-- test: run:install -->
+```sh
+sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/usb/bigbrotr-backups
+sed -i 's|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file:///mnt/usb/bigbrotr-backups|' .env
+./bigbrotr config env
+docker compose up -d
+./bigbrotr backup run
+```
+
+A folder on the disk of the data is refused: it would be lost with the data.
+
+**An object store** (S3 of Amazon, Backblaze, Hetzner, SeaweedFS and others). The line of `.env` names the bucket, and the
+endpoint when it is not Amazon:
+
+```text
+BIGBROTR_BACKUP_URL=s3://my-bucket/bigbrotr?endpoint=https://s3.example.com&region=eu-central-1
+```
+
+Then write the key id and the secret, on one line with a space between them, into the file `secrets/backup_credentials`, and
+go on with `config env` as above. Give this key access to the backup bucket only: ClickHouse keeps it in the data folder.
+
+From now on a backup runs every day by itself ([Backup](backup.md)).
+
+## Messages when something is wrong { #notify }
+
+BigBrotr sends a message when an alert starts and when it ends. The address is a secret, so it is a file. Paste the URL,
+press Enter, then Ctrl-D:
+
+<!-- test: run:install -->
+```sh
+umask 077
+cat > secrets/notify_url
+```
+
+| Receiver | The URL |
+|---|---|
+| Slack | an incoming webhook: `https://hooks.slack.com/services/…` |
+| Mattermost | an incoming webhook: `https://<your server>/hooks/…` |
+| Discord | a webhook of a channel: `https://discord.com/api/webhooks/…` |
+| ntfy | your topic with a template: `https://ntfy.sh/<topic>?template=yes&title=%7B%7B.alert%7D%7D&message=%7B%7B.text%7D%7D` |
+| your own program | any URL: it gets a POST with the JSON document `bigbrotr.notify/1` |
+
+Slack and Mattermost show the key `text` of the document, Discord shows `content`. Both hold the same line: the
+installation, the alert with its value, the first command to type, and the page of the alert. Without the template, ntfy
+shows the whole document.
+
+The form for ntfy was tried on 2026-12-24 with an ntfy server 2.x. The others are those of the documentation of each
+service: `notify test` below shows at once whether yours works.
+
+## Know that the host is down { #heartbeat }
+
+A host that is off sends no message. So BigBrotr calls a second URL every 5 minutes while all is well, and a service
+elsewhere tells you when the calls stop. Any dead-man service works, for example a check of
+[Healthchecks](https://healthchecks.io) (`https://hc-ping.com/<id>`) or a push monitor of Uptime Kuma. Set its period to 5
+minutes and its grace to 10 minutes or more.
+
+<!-- test: run:install -->
+```sh
+umask 077
+cat > secrets/heartbeat_url
+```
+
+## Apply and test { #test }
+
+<!-- test: run:install -->
+```sh
+./bigbrotr config env && docker compose up -d
+./bigbrotr notify test
+```
+
+It sends one test message and one call now, and prints the answer of each address. A wrong URL shows here, not on the day
+of the first alert. No command prints a URL again.
+
+## New passwords { #passwords }
+
+`init` made a password for each user of the two databases, in `secrets/`. Nobody types them, and nobody has to change them.
+After a leak of the folder, make new ones.
+
+**ClickHouse.** Delete the files, and `init --secrets` writes new ones:
+
+<!-- test: run:install -->
+```sh
+rm secrets/ch_admin secrets/ch_collect secrets/ch_census secrets/ch_reader
+./bigbrotr init --secrets
+./bigbrotr config env
+docker compose up -d --force-recreate
+```
+
+**PostgreSQL.** The password also lives in the database, so a new file alone changes nothing, and no role can log in
+until the database has the new one:
+
+<!-- test: run:install -->
+```sh
+rm secrets/pg_bigbrotr
+./bigbrotr init --secrets
+docker compose up -d --force-recreate postgres
+docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -v ON_ERROR_STOP=1 <<'EOF'
+\set pw `cat /run/secrets/pg_bigbrotr`
+ALTER ROLE bigbrotr PASSWORD :'pw';
+EOF
+docker compose up -d --force-recreate
+```
+
+`./bigbrotr status` then has every role `running` again.
+
+Never delete `secrets/identity_key` for this: a new one is a new name on the network.

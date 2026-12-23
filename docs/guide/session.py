@@ -1,0 +1,203 @@
+"""docs/guide/check --run-image: the blocks <!-- test: run:<name> --> of the guide on an installation.
+
+The blocks of one name are one session, in the order of SUMMARY.md: one shell on a terminal, in a folder of its own, as
+an operator types them. The services are those of the release compose.yaml, with the image of the run. No session
+reaches a relay: the seed list of the run holds names that no resolver knows. Standard library only.
+"""
+
+import contextlib
+import http.server
+import json
+import os
+import pty
+import re
+import select
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import guide
+
+# The registry of release.yml: an image has its digest from a push.
+REGISTRY = "registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04"
+# As many names as the smallest installation of the guide takes (seeds:20), each with its share of the events.
+SEEDS = "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\n" + "".join(
+    "wss://seed%d.example.net  # %.3f %.2f\n" % (n, 0.03 * n, 1 + 0.02 * n) for n in range(1, 21))
+# What the operator of a session answers to the questions of init: the best relays of the seed list, 20 of them, every
+# field, 7 days, the memory that they need.
+ANSWERS = ["2", "", "", "7d", ""]
+PROMPT = re.compile(r"\[[^\]\n]*\] $")
+# restore asks for the id of the backup that it names above the question.
+CONFIRM = re.compile(r"Type [^\n]* to confirm: $")
+BACKUP = re.compile(r"\d{4}-\d\d-\d\dT\d{4}Z")
+# A command that reads what a person pastes: cat > secrets/notify_url
+PASTED = re.compile(r"cat > (secrets/\w+)")
+# A hang guard for a whole session, never a wait.
+SESSION_TIMEOUT = 900
+MARK = "\x1e"
+
+
+def docker(*args, text=None):
+    r = subprocess.run(["docker", *args], input=text, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("docker %s: %s" % (" ".join(args[:3]), r.stderr.strip()[-2000:]))
+    return r.stdout.strip()
+
+
+@contextlib.contextmanager
+def release_image(image, root, work):
+    """The name of the image that init of a session runs: IMAGE in the form of a release (deploy/release-images) at a
+    registry of 127.0.0.1, with the seed list of the sessions."""
+    registry = docker("run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY)
+    repository = "%s/bigbrotr" % docker("port", registry, "5000/tcp").split("\n")[0]
+    try:
+        files = work / "image"
+        files.mkdir()
+        (files / "seeds.txt").write_text(SEEDS, encoding="utf-8")
+        docker("build", "--quiet", "--tag", repository + ":guide-runtime", "--file", "-", str(files), text=(
+            "FROM %s\nCOPY seeds.txt /etc/bigbrotr/seeds.txt\nENV BIGBROTR_SEEDS=/etc/bigbrotr/seeds.txt\n" % image))
+        release = work / "release"
+        release.mkdir()
+        subprocess.run([str(root / "crates/bigbrotr/src/deploy/release-images"), repository, "guide",
+                        guide.workspace_version(root), str(release)], check=True, stdout=subprocess.DEVNULL)
+        yield repository + ":guide"
+    finally:
+        subprocess.run(["docker", "rmi", repository + ":guide", repository + ":guide-runtime"], capture_output=True)
+        subprocess.run(["docker", "rm", "--force", registry], capture_output=True)
+
+
+class Receiver:
+    """What notify_url and heartbeat_url name in a session: a listener that containers reach, and what it got."""
+
+    def __enter__(self):
+        got = self.got = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                got.append((self.path, body))
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_POST = do_HEAD = answer
+
+            def log_message(self, *args):
+                pass
+
+        gateway = docker("network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}")
+        self.server = http.server.ThreadingHTTPServer((gateway, 0), Handler)
+        self.url = "http://%s:%d" % self.server.server_address
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def errors(self):
+        """notify test posts a line for a person in `text`, and asks the heartbeat URL once."""
+        posts = [json.loads(body) for path, body in self.got if path == "/notify_url"]
+        lines = [p.get("text") for p in posts if p.get("type") == "test"]
+        out = []
+        if not lines or not all(lines):
+            out.append("notify test: no post of the type test with a text at notify_url: %r" % posts)
+        if not any(path == "/heartbeat_url" for path, _ in self.got):
+            out.append("notify test: no request at heartbeat_url")
+        return out
+
+
+def swapped(command, values):
+    """The command with the values of this run in the place of those that stand on a page for the reader's own."""
+    command = guide.IMAGE.sub(values["image"], command)
+    return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"])
+
+
+def play(blocks, folder, env, receiver):
+    """Runs the blocks, each a ("page:line", lines), in one shell on a terminal; gives the error of the session or
+    None."""
+    script = []
+    for i, (_, lines) in enumerate(blocks):
+        script += ["printf '%s%d%s\\n'" % (MARK, i, MARK), *lines]
+    file = folder.with_suffix(".sh")
+    file.write_text("\n".join(script) + "\n", encoding="utf-8")
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.chdir(folder)
+        os.execvpe("bash", ["bash", "-e", "-o", "pipefail", str(file)], env)
+    said, block, answers, end = "", -1, list(ANSWERS), time.monotonic() + SESSION_TIMEOUT
+    asked = 0  # what is said before it has its answer
+    while time.monotonic() < end:
+        if not select.select([terminal], [], [], 1)[0]:
+            continue
+        try:
+            data = os.read(terminal, 65536)
+        except OSError:  # the shell has ended
+            break
+        if not data:
+            break
+        said += data.decode("utf-8", "replace")
+        here = said.count(MARK) // 2 - 1
+        if here > block:
+            block = here
+            pasted = PASTED.search("\n".join(blocks[block][1]))
+            if pasted:
+                os.write(terminal, ("%s/%s\n\x04" % (receiver.url, Path(pasted.group(1)).name)).encode())
+        new = said[asked:]
+        if CONFIRM.search(new):
+            asked = len(said)
+            os.write(terminal, (BACKUP.findall(new)[-1] + "\n").encode())
+        elif "init" in " ".join(blocks[max(block, 0)][1]).split() and answers and PROMPT.search(new):
+            asked = len(said)
+            os.write(terminal, (answers.pop(0) + "\n").encode())
+    else:
+        os.killpg(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return "%s: no end after %d s: %s" % (blocks[max(block, 0)][0], SESSION_TIMEOUT, said[-2000:])
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGHUP)  # nothing when the shell has ended by itself
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    if os.environ.get("GUIDE_SESSION_LOG"):
+        shutil.copy2(file, os.environ["GUIDE_SESSION_LOG"])
+        with open(os.environ["GUIDE_SESSION_LOG"], "a", encoding="utf-8") as log:
+            log.write(said)
+    if code != 0:
+        return "%s: the block exited %d: %s" % (blocks[max(block, 0)][0], code, said.split(MARK)[-1].strip()[-2000:])
+    return None
+
+
+def run(commands, image, root):
+    """Runs every session of the guide; commands: (name, "page:line", command) in order. Gives the errors."""
+    if not commands:
+        return []
+    errors = []
+    with tempfile.TemporaryDirectory(prefix="guide-session-") as work, \
+            tempfile.TemporaryDirectory(prefix="guide-session-", dir="/dev/shm") as usb, Receiver() as receiver:
+        work = Path(work)
+        with release_image(image, root, work) as own:
+            values = {"image": own, "big": str(work / "big"), "usb": usb}
+            for name in dict.fromkeys(name for name, _, _ in commands):
+                blocks = {}
+                for of, where, command in commands:
+                    if of == name:
+                        blocks.setdefault(where, []).append(swapped(command, values))
+                folder = work / name.replace(":", "-")
+                folder.mkdir()
+                project = "guide-%d-%s" % (os.getpid(), name.partition(":")[2])
+                env = {k: os.environ[k] for k in ("HOME", "PATH", "USER") if k in os.environ}
+                env.update(LANG="C.UTF-8", TERM="xterm", NO_COLOR="1", COMPOSE_PROGRESS="plain",
+                           COMPOSE_PROJECT_NAME=project)
+                try:
+                    error = play(list(blocks.items()), folder, env, receiver)
+                finally:
+                    subprocess.run(["docker", "compose", "-p", project, "down", "--volumes", "--remove-orphans"],
+                                   capture_output=True, cwd=work)
+                if error:
+                    errors.append(error)
+        if not errors and any("notify test" in command for _, _, command in commands):
+            errors = receiver.errors()
+    return errors

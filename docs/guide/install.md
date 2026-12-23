@@ -1,0 +1,72 @@
+# Install
+
+An empty folder, one command that asks four questions, one command that starts it. Read
+[What it needs and what it costs](requirements.md) first: the default is the whole network.
+
+## 1. Check Docker
+
+<!-- test: run:install -->
+```sh
+docker version --format '{{.Server.Version}}'
+```
+
+It has to say 27 or more. An older one stops later, at the start, with an error of the network.
+
+## 2. Write the installation
+
+<!-- test: run:install -->
+```sh
+mkdir bigbrotr && cd bigbrotr
+docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
+  ghcr.io/bigbrotr/bigbrotr:0.1.0 init
+```
+
+`init` asks which relays, what to store, how far back, and how much memory. Enter keeps the default. After each answer it
+says what the answer costs in disk, traffic and memory, and it writes no file before the last one.
+
+- To answer with flags in place of questions: `init --yes`, and for example `--relays seeds:100 --since 180d`. The end of
+  the session prints the line for your answers.
+- To put the data on another disk: `--data /mnt/big/bigbrotr-data`, and `-v /mnt/big:/mnt/big` before `-w`, so that `init`
+  can measure it.
+- `init` never writes over a file. In a folder that is not empty it stops and names what is there.
+
+**Keep a copy of `secrets/identity_key` off this host.** It is the name of your installation on the network, and no backup
+holds it.
+
+## 3. Start it
+
+<!-- test: run:install -->
+```sh
+docker compose up -d
+```
+
+## 4. See that it works
+
+<!-- test: run:install -->
+```sh
+./bigbrotr status
+```
+
+The first line is the verdict. `ok · first start` is right for the first hour. Any other verdict has its reason, and under
+it the command that repairs it.
+
+The commands of this guide start with `./bigbrotr`, in this folder. To type `bigbrotr` in any folder, make a link:
+`sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr`.
+
+## The folder
+
+A file is generated or yours, never both.
+
+| File | What it is | Edit it |
+|---|---|---|
+| `bigbrotr.toml` | what is collected and stored; no command writes it again | yes |
+| `.env` | facts of this machine: the data folder, the user, the backup target | your lines; never the marked block |
+| `secrets/` | the passwords of the databases and the keys, one file each | only to add a file ([Set up](setup.md)) |
+| `compose.yaml` | the services of this release | never |
+| `deploy/` | written by `config env` | never |
+| `data/` | the two databases | never |
+| `compose.override.yaml` | your own changes of a service, when you make them | yes |
+| `README` | what this folder is, for the next person | no |
+
+Next: [First answers](answers.md), then [Set up backup and alerts](setup.md). An installation with no backup target and no
+alerts works, and nobody hears it when it stops.

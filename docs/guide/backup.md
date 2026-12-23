@@ -1,0 +1,55 @@
+# Backup
+
+With a [backup target](setup.md#backup), BigBrotr makes a backup every day and proves a part of an old one every day. You do
+nothing. `./bigbrotr status` says how old the newest is, and the alert `BackupLate` comes after 26 hours without one.
+
+## Look at the backups
+
+<!-- test: run:install -->
+```sh
+./bigbrotr backup list
+```
+
+A backup is complete by itself for a restore, but it copies only what changed: the months that are the same are shared with
+the backups before it. So a daily backup is small, and the first is as large as the data.
+
+## What a backup holds
+
+| In it | Not in it |
+|---|---|
+| every event, with the relays that had it and when it was first seen | the secrets and the keys |
+| the relays, their checks and their history | the lookup tables: they are built again after a restore |
+| `bigbrotr.toml` and your lines of `.env`, as the last `config env` read them | `secrets/`, `compose.override.yaml`, `local/` |
+
+**The key.** `secrets/identity_key` is the name of the installation, and no backup has it. Copy it once to a place that is
+not this host, and that only you can read:
+
+<!-- test: run:install -->
+```sh
+install -m 600 secrets/identity_key /mnt/usb/identity_key
+```
+
+## How long backups stay
+
+35 days, and three stay longer: the newest one at any age, the newest that an upgrade made, and the newest with a tag of
+yours. Before a risky change, make one with a tag:
+
+<!-- test: run:install -->
+```sh
+./bigbrotr backup run --tag before-change
+```
+
+What you delete with `prune` leaves the backups after 35 days, and a tagged backup only when a newer one takes its place.
+
+## Prove one now
+
+<!-- test: run:install -->
+```sh
+./bigbrotr backup verify
+```
+
+It restores one part of the newest backup into an empty place, compares every row count and checks ids and signatures. The
+daily run does the same, one part after the other, until every part is proven. `--all` proves the whole backup now.
+
+A failed proof says which part is damaged. `./bigbrotr backup run` writes that part new and whole. Your data is not
+touched.

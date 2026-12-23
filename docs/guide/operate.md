@@ -1,0 +1,86 @@
+# Operate
+
+An installation needs no daily work. With the [messages](setup.md#notify) on, you come here when one arrives, or when you
+want to change something.
+
+## Three looks
+
+| Command | It answers | Time |
+|---|---|---|
+| `./bigbrotr status` | Now: does each role work, and is something wrong? | under a second |
+| `./bigbrotr doctor` | The record: is it whole, and is it backed up? | seconds |
+| `./bigbrotr config check` | The file: is it right, and what does each value cost? | a second |
+
+<!-- test: run:install -->
+```sh
+./bigbrotr status
+./bigbrotr doctor
+./bigbrotr config check
+```
+
+Each first line is the answer. When something is wrong, the command to type stands under it. `status` has parts for more:
+`./bigbrotr status collect`, `history`, `relays`, `census`, `disk` and `backup`. `-v` shows the numbers behind an answer.
+
+The four roles are `collect` (reads the relays), `census` (checks them), `serve` (API and pages) and `maintain` (backup,
+alerts, repairs). If one ends, Docker starts it again, and the others go on.
+
+## Change what is collected
+
+Edit `bigbrotr.toml`. Each line that starts with `#` shows a default and says what the key does;
+[Configuration keys](reference/configuration.md) lists them all. Then always the same two lines:
+
+<!-- test: run:install -->
+```sh
+./bigbrotr config check
+./bigbrotr config env && docker compose up -d
+```
+
+`config check` changes nothing. The second line restarts only the roles whose keys changed. Collection has a gap of some
+seconds, and history fills it.
+
+The same second line applies a change of `.env` or a new file in `secrets/`.
+
+## Relays
+
+`relays = "discovered"` finds new relays by itself. By hand:
+
+- `./bigbrotr relay add wss://nos.lol` checks a relay now and adds it.
+- `./bigbrotr relay block nos.lol` stops all reads and checks of a relay. What it gave stays. `--dry-run` says what the block
+  ends, and `./bigbrotr relay unblock nos.lol` ends the block.
+- A list of URLs in `relays` collects from those relays and from no other.
+
+## Stop and start
+
+<!-- test: run:install -->
+```sh
+docker compose stop
+docker compose up -d
+```
+
+A stop loses nothing: what the relays got meanwhile, history reads later. Those events have the time of that read as
+their first sighting. After a power loss there is nothing to do: every role checks its own work at the start. A look at
+`./bigbrotr doctor` proves it.
+
+## Logs
+
+<!-- test: run:install -->
+```sh
+docker compose logs --tail 20 collect
+```
+
+Relays that refuse, close or answer nonsense are no errors. They are results, and `./bigbrotr relay show` has them.
+
+## Graphs
+
+[Metrics](reference/metrics.md) of every role are there for Prometheus. The line `COMPOSE_PROFILES=observe` in `.env`
+starts one beside the installation, with the alert rules in it. A Prometheus that you have reads the roles through a port
+that you open in `compose.override.yaml`:
+
+```yaml
+services:
+  collect: {ports: ["127.0.0.1:9464:9464"]}
+  census: {ports: ["127.0.0.1:9465:9465"]}
+  maintain: {ports: ["127.0.0.1:9467:9467"]}
+```
+
+`bb_verdict` is the first line of `status`, and `bb_jobs_alerts_firing` has each alert, so no rules file is needed there.
