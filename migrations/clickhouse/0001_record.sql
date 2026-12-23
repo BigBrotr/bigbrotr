@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS sightings (
   first_seen SimpleAggregateFunction(min, DateTime64(3)) CODEC(ZSTD(3)),
   ins        SimpleAggregateFunction(min, UInt16)        CODEC(ZSTD(1)),
   kind       SimpleAggregateFunction(any, UInt16)        CODEC(ZSTD(1)),
-  INDEX ins_mm ins TYPE minmax GRANULARITY 1
+  INDEX ins_mm ins TYPE minmax GRANULARITY 1,
+  INDEX relay_set relay TYPE set(0) GRANULARITY 1       -- a read of one relay skips the granules without it
 ) ENGINE = AggregatingMergeTree
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))

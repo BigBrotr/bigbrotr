@@ -187,6 +187,45 @@ async fn key_order_reads_little() {
     assert_eq!(reads.len(), 13, "{reads:?}");
 }
 
+// Property: the page of a relay with 3 events, hours apart among those of the other relays, reads the granules that hold
+// them and nothing else, in one statement, under a budget that the range of all the relays does not fit. Source of truth:
+// `system.query_log`, as admin, with the granule of 8,192 rows of the DDL of `sightings` (150,003 rows in one part), and
+// a direct query over `events`.
+#[tokio::test]
+async fn quiet_relay_reads_its_granules() {
+    let db = fixture().await;
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (4, 'wss://quiet.example.com', 'clearnet', 2, now64(3), 'test')",
+    )
+    .await;
+    let quiet = format!(
+        "created_at IN ({T0}, {T0} + 18000, {END}) ORDER BY created_at, id LIMIT 1 BY created_at"
+    );
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, 4, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
+             FROM events WHERE {quiet}"
+        ),
+    )
+    .await;
+    merge(&db, &["sightings"]).await;
+    let q = query(&db).await;
+    let expected = direct(&db, "id IN (SELECT id FROM sightings WHERE relay = 4)").await;
+    assert_eq!(expected.len(), 3);
+    let reads = Reads::from_now(&db).await;
+    let f = filter(r#"{"relay": "wss://quiet.example.com"}"#);
+    let page = q.events(&f, None, budget(100_000)).await.unwrap();
+    assert_eq!(page.page.plan, Plan::RelaySightings.as_str());
+    assert_eq!(ids_of(&page), expected);
+    let reads = reads.of(&db, "sightings").await;
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert!(rows(&reads) <= 3 * 8_192, "{reads:?}");
+}
+
 // Property: a read that the engine sorts takes its newest hour first, also when the whole range fits the budget: every
 // row of a range can match, and the engine reads and sorts each. Source of truth: `system.query_log`, as admin (the
 // hour is a tenth of the 50,000 rows), and a direct query over `events`.
