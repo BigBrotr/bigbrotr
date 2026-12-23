@@ -134,8 +134,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
-  refusals_day   jsonb,                  -- refusals by answer: 429, 403, 503, rate-limited, notice
-  refused_after_success integer NOT NULL DEFAULT 0,  -- refused connections with a success in the last 24 h
+  refusals_day   jsonb,                  -- refusals by answer: 429, 403, 503, rate-limited, notice_rate, notice_limit, notice_slow
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   attempts       integer NOT NULL,

@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
     CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Report, Running,
-    delivery, report_ends, request, stop_signal, write,
+    delivery, report_ends, stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot, Table};
 use crate::auth::{self, Nip42};
@@ -957,7 +957,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         let received = self.ctx.shared.table.metrics().received(s.method);
         socket.ws.get_mut().count(received);
-        if request(&mut socket, slot, msg.encode()).await.is_err() {
+        if self
+            .ctx
+            .request(&mut socket, slot, msg.encode())
+            .await
+            .is_err()
+        {
             return Answer::Unsent;
         }
         if let Some(take) = take {

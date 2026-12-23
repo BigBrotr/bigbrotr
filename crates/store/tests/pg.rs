@@ -8,15 +8,17 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::permit::Pool;
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{EventId, RelayId};
+use bigbrotr_core::{EventId, RelayId, unix_ms};
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as gov, Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::pg::Probe;
-use bigbrotr_store::pg::rows::relay_status::{Refusal, Tick};
+use bigbrotr_store::pg::rows::relay_status::Tick;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State as RoleState};
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::TempDb;
@@ -1250,14 +1252,14 @@ async fn probe_fields_read_and_write() {
         .execute(
             "INSERT INTO relay_status (relay, at, socket, class, probed_at, page, depth_limit, auth_required, \
                refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
-               hour_start, conns_hour, day, conns_day, requests_day, refusals_day, refused_after_success, \
+               hour_start, conns_hour, day, conns_day, requests_day, refusals_day, \
                spot_checks_day, broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
                bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, pinned, wanted, invalid, \
                silence_closes, seen_on_no_other) \
              VALUES ($1, '2026-12-01 00:00:00+00', 'connected', 'live', '1900-01-01 00:00:00+00', -2147483648, \
                9223372036854775807, true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
                'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:00:00+00', 5, \
-               '2026-12-01', 9, 11, '{\"429\": 2}', 1, '{\"absence\": {\"pass\": 3}}', false, 4, \
+               '2026-12-01', 9, 11, '{\"429\": 2}', '{\"absence\": {\"pass\": 3}}', false, 4, \
                '2026-12-03 00:00:00+00', 'boom', 1.5, '2026-12-01 00:00:02+00', 0.25, 12, 13, 14, 15, 16, 17, \
                '{\"sig\": 1}', 18, 0.5)",
             &[&key(full)],
@@ -1365,12 +1367,7 @@ async fn probe_fields_read_and_write() {
     ] {
         assert_eq!(fresh[c], serde_json::Value::Null, "{c}");
     }
-    for c in [
-        "conns_hour",
-        "conns_day",
-        "requests_day",
-        "refused_after_success",
-    ] {
+    for c in ["conns_hour", "conns_day", "requests_day"] {
         assert_eq!(fresh[c], serde_json::json!(0), "{c}");
     }
 
@@ -2548,9 +2545,11 @@ async fn pipe(client: TcpStream, target: (String, u16), fault: Arc<Mutex<Fault>>
     }
 }
 
-/// A part of the text of the one statement of the counts of `relay_status` (a connection, a request, a refusal) and
-/// of no other statement of these tests.
-const COUNT_STATEMENT: &[u8] = b"attempts, hour_start, conns_hour";
+/// A part of the text of each statement that counts in `relay_status`, and of no other statement of these tests: a
+/// connection, the requests and refusals of a role, and those of the tick of collect.
+const COUNT_CONNECTION: &[u8] = b"attempts, hour_start, conns_hour";
+const COUNT_ASKED: &[u8] = b"attempts, day, requests_day";
+const COUNT_TICK: &[u8] = b"seen_on_no_other, day, requests_day";
 
 /// `requests_day` and the `429` refusals of `refusals_day` of the row of `relay`, by SQL.
 async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
@@ -2567,7 +2566,7 @@ async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
 
 // Property: a count whose answer is lost after PostgreSQL committed it is not sent again: the call returns its error,
 // the row counted it once, and the next call counts on a new connection; so for each door that counts, a connection,
-// a request and a refusal. Source of truth: a TCP proxy between the `Coordination` and PostgreSQL that passes the
+// the requests and refusals of a role, and those of the tick of collect. Source of truth: a TCP proxy between the `Coordination` and PostgreSQL that passes the
 // count and closes both sockets once PostgreSQL has answered it whole (`ReadyForQuery`: committed), and the counts by
 // SQL.
 #[tokio::test]
@@ -2586,41 +2585,41 @@ async fn no_second_count() {
     };
     c.count_connection(a, t(DAY_START)).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1));
-    proxy.set(Fault::DropAnswer(COUNT_STATEMENT));
+    proxy.set(Fault::DropAnswer(COUNT_CONNECTION));
     lost(c.count_connection(a, t(DAY_START + 1)).await.unwrap_err());
     assert_eq!(conns(&db, a).await, (2, 2), "the lost answer counted once");
     c.count_connection(a, t(DAY_START + 2)).await.unwrap();
     assert_eq!(conns(&db, a).await, (3, 3));
 
-    c.count_request(a, t(DAY_START + 3)).await.unwrap();
-    proxy.set(Fault::DropAnswer(COUNT_STATEMENT));
-    lost(c.count_request(a, t(DAY_START + 4)).await.unwrap_err());
-    assert_eq!(
-        requests_refusals(&db, a).await,
-        (2, 0),
-        "a lost request counted once"
-    );
-    c.count_request(a, t(DAY_START + 5)).await.unwrap();
-    assert_eq!(requests_refusals(&db, a).await, (3, 0));
+    // One request and one refusal at a time.
+    let asked = |after_s: u64| {
+        let (asks, at) = (Asks::default(), unix_ms(t(DAY_START + after_s)));
+        asks.request(a, at);
+        asks.refusal(a, at, Refusal::Http(429));
+        asks.take()
+    };
+    c.add_asked(t(DAY_START + 3), &asked(3)).await.unwrap();
+    proxy.set(Fault::DropAnswer(COUNT_ASKED));
+    lost(c.add_asked(t(DAY_START + 4), &asked(4)).await.unwrap_err());
+    assert_eq!(requests_refusals(&db, a).await, (2, 2), "counted once");
+    c.add_asked(t(DAY_START + 5), &asked(5)).await.unwrap();
+    assert_eq!(requests_refusals(&db, a).await, (3, 3));
 
-    c.count_refusal(a, t(DAY_START + 6), Refusal::Http429, false)
+    let tick = [Tick::new(key(a))];
+    c.tick_relay_status(t(DAY_START + 6), &tick, &asked(6))
         .await
         .unwrap();
-    proxy.set(Fault::DropAnswer(COUNT_STATEMENT));
+    proxy.set(Fault::DropAnswer(COUNT_TICK));
     lost(
-        c.count_refusal(a, t(DAY_START + 7), Refusal::Http429, false)
+        c.tick_relay_status(t(DAY_START + 7), &tick, &asked(7))
             .await
             .unwrap_err(),
     );
-    assert_eq!(
-        requests_refusals(&db, a).await,
-        (3, 2),
-        "a lost refusal counted once"
-    );
-    c.count_refusal(a, t(DAY_START + 8), Refusal::Http429, false)
+    assert_eq!(requests_refusals(&db, a).await, (5, 5), "counted once");
+    c.tick_relay_status(t(DAY_START + 8), &tick, &asked(8))
         .await
         .unwrap();
-    assert_eq!(requests_refusals(&db, a).await, (3, 3));
+    assert_eq!(requests_refusals(&db, a).await, (6, 6));
     assert_eq!(
         conns(&db, a).await,
         (3, 3),

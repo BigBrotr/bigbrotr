@@ -5,7 +5,6 @@ use bigbrotr_store::coordination::Coordination;
 
 use super::relays::sockets;
 use super::*;
-use crate::collect::rows::Rows;
 
 const DAY: Duration = Duration::from_secs(86_400);
 
@@ -55,7 +54,7 @@ async fn blocked_403_drops_actor() {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let mut rows = Rows::start(
         Coordination::connect(&db.postgres_url()).await.unwrap(),
-        role.table.clone(),
+        (role.table.clone(), role.asks.clone()),
         role.board.clone(),
         Arc::clone(&role.actors),
         role.shares.clone(),

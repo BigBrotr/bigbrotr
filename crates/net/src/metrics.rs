@@ -23,7 +23,7 @@ impl AnswerLabel {
         let answer = match refusal {
             Refusal::Http(status) => status.to_string(),
             Refusal::ClosedRateLimited => "rate-limited".to_owned(),
-            Refusal::Notice => "notice".to_owned(),
+            Refusal::Notice(_) => "notice".to_owned(),
         };
         Self { answer }
     }

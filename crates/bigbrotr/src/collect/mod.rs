@@ -38,6 +38,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -456,7 +457,7 @@ impl Inputs<'_> {
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
         let rows = rows::Rows::start(
             of_rows,
-            shared.table.clone(),
+            (shared.table.clone(), shared.asks.clone()),
             board.clone(),
             Arc::clone(&actors),
             shares.clone(),
@@ -794,6 +795,7 @@ pub(super) fn shared<R>(
         verify: bigbrotr_net::verify::Verify::per_core(),
         samples,
         evidence: true,
+        asks: Asks::default(),
         auth: None,
     }
 }

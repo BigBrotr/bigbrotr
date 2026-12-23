@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::status::{Counted, Rate, Socket as SocketState};
 use super::{
-    Control, Cost, Ctx, Deliveries, FirstAnswer, Report, Running, SlotWait, Stop, request, spread,
+    Control, Cost, Ctx, Deliveries, FirstAnswer, Report, Running, SlotWait, Stop, spread,
     stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
@@ -857,13 +857,19 @@ async fn send(c: &mut Conn, msg: Message) -> Result<(), ()> {
 }
 
 /// The live `REQ` or the recovery `REQ` of `sub`, with its slot: `request` on the live socket.
-async fn req(c: &mut Conn, slot: RequestSlot, sub: &str, filter: Filter) -> Result<(), ()> {
+async fn req<R>(
+    ctx: &Ctx<R>,
+    c: &mut Conn,
+    slot: RequestSlot,
+    sub: &str,
+    filter: Filter,
+) -> Result<(), ()> {
     let text = ClientMsg::Req {
         sub: sub.to_owned(),
         filter,
     }
     .encode();
-    let sent = request(&mut c.socket, slot, text).await;
+    let sent = ctx.request(&mut c.socket, slot, text).await;
     c.broken |= sent.is_err();
     sent
 }

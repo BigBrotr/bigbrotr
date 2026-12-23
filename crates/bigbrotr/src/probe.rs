@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
@@ -63,9 +64,6 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
 const STOP_WAIT: Duration = Duration::from_secs(2);
 /// The budget of new connections counts per UTC clock hour (docs/spec/collect.md#limits).
 const HOUR: Duration = Duration::from_secs(3_600);
-/// An upgrade refused at most this long after a success of the relay is refused after a success
-/// (docs/spec/collect.md#limits, the refusal measure).
-const SUCCESS: Duration = Duration::from_secs(86_400);
 /// The largest `max_event_size` of the file, its default (docs/spec/config.md#event-size): no step fails on an event
 /// that a collect of any file admits.
 const MAX_EVENT_SIZE: u32 = 512 * 1024;
@@ -341,11 +339,7 @@ pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u
         let (probed, sent) = probe(url.clone(), guard, resolver, ids, DEADLINE, interrupted).await;
         let at = SystemTime::now();
         if let Some(row) = row_of {
-            let after_success = before
-                .as_ref()
-                .and_then(|t| t.success_at())
-                .is_some_and(|t| at.duration_since(t).is_ok_and(|age| age <= SUCCESS));
-            sent.count(&budget, row, after_success, at).await;
+            sent.count(&budget, row, at).await;
         }
         let probed = match probed {
             Ok(probed) => probed,
@@ -537,30 +531,21 @@ pub(crate) struct Sent {
 
 impl Sent {
     /// Counts at `at` in the row of `relay` the dials after the first, which `admitted` counted (each new socket of a
-    /// relay that closed the one before), the requests and the refusals; `after_success`: the relay had a success in
-    /// the 24 h before. The probe has ended, so a count that fails is only logged.
-    pub(crate) async fn count(
-        &self,
-        budget: &Coordination,
-        relay: RelayId,
-        after_success: bool,
-        at: SystemTime,
-    ) {
+    /// relay that closed the one before), the requests and the refusals. The probe has ended, so a count that fails is
+    /// only logged.
+    pub(crate) async fn count(&self, budget: &Coordination, relay: RelayId, at: SystemTime) {
         let counted = async {
             for _ in 1..self.dials {
                 budget.count_connection(relay, at).await?;
             }
+            let asks = Asks::default();
             for _ in 0..self.requests {
-                budget.count_request(relay, at).await?;
+                asks.request(relay, unix_ms(at));
             }
             for refusal in &self.refusals {
-                // Only a refused upgrade is a connection refused after a success.
-                let after = after_success && matches!(refusal, Refusal::Http(_));
-                budget
-                    .count_refusal(relay, at, (*refusal).into(), after)
-                    .await?;
+                asks.refusal(relay, unix_ms(at), *refusal);
             }
-            Ok::<_, Error>(())
+            budget.add_asked(at, &asks.take()).await.map(|_| ())
         };
         if let Err(e) = counted.await {
             tracing::warn!(error = %e, "what the probe sent is not counted in the shared budget");
@@ -602,6 +587,7 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         bandwidth: None,
         samples: false,
         evidence: false,
+        asks: Default::default(),
         auth: None,
     };
     let pool = Pool::new(0, HISTORY_BYTES, MESSAGE_POOL);
@@ -714,7 +700,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             let answer = match refusal {
                 Refusal::Http(status) => format!("http {status}"),
                 Refusal::ClosedRateLimited => "CLOSED rate-limited".to_owned(),
-                Refusal::Notice => "a rate NOTICE".to_owned(),
+                Refusal::Notice(_) => "a rate NOTICE".to_owned(),
             };
             let wait =
                 retry_after_s.map_or(String::new(), |s| format!(", and asked to wait {s} s"));
@@ -937,7 +923,7 @@ mod tests {
 
     use bigbrotr_core::Event;
     use bigbrotr_core::RelayId;
-    use bigbrotr_core::refusal::Refusal;
+    use bigbrotr_core::refusal::{RateWord, Refusal};
     use bigbrotr_core::url::canonical;
     use bigbrotr_core::{Class, EventId};
     use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
@@ -1675,7 +1661,7 @@ mod tests {
             dials,
             ..Sent::default()
         };
-        dials(3).count(&c, three, false, until).await;
+        dials(3).count(&c, three, until).await;
         assert_eq!(conns(&db, three).await, 3);
 
         // Two relays of one host: the dials of the one with the higher id count in its own row, so its 13th waits
@@ -1699,7 +1685,7 @@ mod tests {
             })
         );
         assert_eq!((conns(&db, high).await, conns(&db, low).await), (12, 0));
-        dials(2).count(&c, high, false, next).await;
+        dials(2).count(&c, high, next).await;
         assert_eq!((conns(&db, high).await, conns(&db, low).await), (1, 0));
 
         // A URL of no relay on a host that has relays: 12 dials go, in the row of the lowest relay of the host, and
@@ -1733,7 +1719,7 @@ mod tests {
     fn problem_names_only_a_written_count() {
         let url = canonical("wss://relay.test").unwrap();
         let refused = NoClass::Refused {
-            refusal: Refusal::Notice,
+            refusal: Refusal::Notice(RateWord::Rate),
             retry_after_s: None,
         };
         for no in [

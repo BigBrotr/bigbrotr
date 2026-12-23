@@ -19,7 +19,7 @@ use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, sized_at, synthetic, synthetic_at};
-use bigbrotr_replay::{Config, Hostile, Rate, Refusal};
+use bigbrotr_replay::{Config, Hostile, RATE_NOTICE, Rate, Refusal};
 use bigbrotr_store::chain as store_chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::fallback;
@@ -1113,7 +1113,7 @@ impl Role {
         schema.away = away;
         let rows = Rows::start(
             Coordination::connect(pg).await.unwrap(),
-            shared.table.clone(),
+            (shared.table.clone(), shared.asks.clone()),
             board.clone(),
             Arc::clone(&actors),
             shares.clone(),
@@ -2606,7 +2606,7 @@ async fn host_pause_shared() {
     // PostgreSQL refuses connections and ends collect's: the relay of the host c refuses a history request.
     role.spawn(later, &urls[3]);
     role.live(later, Status::Open).await;
-    net.set_hostile(2, Some(Hostile::Refuse(Refusal::Notice)))
+    net.set_hostile(2, Some(Hostile::Refuse(Refusal::Notice(RATE_NOTICE))))
         .unwrap();
     db.allow_connections(false).await;
     db.postgres()
@@ -3116,6 +3116,7 @@ fn config_with(resources: &str) -> config::Derived {
 
 mod alerts;
 mod chain;
+mod counts;
 mod dedupe;
 mod evidence;
 mod hold;

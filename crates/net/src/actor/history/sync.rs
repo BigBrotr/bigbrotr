@@ -26,7 +26,7 @@ use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{Answer, EVENT_BYTES_START, History, Outcomes, Read};
-use crate::actor::{IdOutcome, LocalSet, Report, Running, SAMPLE_MAX, request, stop_signal, write};
+use crate::actor::{IdOutcome, LocalSet, Report, Running, SAMPLE_MAX, stop_signal, write};
 use crate::addr::Table;
 use crate::dial::{Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
@@ -881,7 +881,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             self.keep(socket);
             return Err(Status::NoCredit);
         }
-        request(&mut socket, slot, text)
+        self.ctx
+            .request(&mut socket, slot, text)
             .await
             .map_err(|()| Status::Interrupted)?;
         if let Some(take) = take {

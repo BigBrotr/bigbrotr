@@ -16,11 +16,23 @@ pub enum Refusal {
     /// `CLOSED` with the prefix `rate-limited:`.
     ClosedRateLimited,
     /// A `NOTICE` with a rate word and no other answer to the request.
-    Notice,
+    Notice(RateWord),
 }
 
-/// A `NOTICE` that contains one of these, in any ASCII case, is a refusal.
-const NOTICE_WORDS: [&str; 3] = ["rate", "limit", "slow"];
+/// A word that makes a `NOTICE` a refusal, in any ASCII case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RateWord {
+    Rate,
+    Limit,
+    Slow,
+}
+
+/// Each word as a `NOTICE` writes it: the first of this order that the text contains names the refusal.
+const RATE_WORDS: [(&str, RateWord); 3] = [
+    ("rate", RateWord::Rate),
+    ("limit", RateWord::Limit),
+    ("slow", RateWord::Slow),
+];
 
 impl Refusal {
     /// The class of the HTTP status of a failed upgrade: 429 and 403 always, 503 only with `Retry-After`. Every other
@@ -46,11 +58,26 @@ impl Refusal {
             return None;
         }
         let text = text.as_bytes();
-        let found = NOTICE_WORDS.iter().any(|word| {
+        let found = RATE_WORDS.iter().find(|(word, _)| {
             text.windows(word.len())
                 .any(|w| w.eq_ignore_ascii_case(word.as_bytes()))
         });
-        found.then_some(Refusal::Notice)
+        found.map(|&(_, word)| Refusal::Notice(word))
+    }
+
+    /// The name of the answer in the refusal counters and in the reason of a refused outcome
+    /// (docs/spec/data.md#postgresql, `refusals_day`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Refusal::Http(429) => "429",
+            Refusal::Http(403) => "403",
+            // The class holds one more status (`from_upgrade`).
+            Refusal::Http(_) => "503",
+            Refusal::ClosedRateLimited => "rate-limited",
+            Refusal::Notice(RateWord::Rate) => "notice_rate",
+            Refusal::Notice(RateWord::Limit) => "notice_limit",
+            Refusal::Notice(RateWord::Slow) => "notice_slow",
+        }
     }
 
     /// The part of the relay's own value (`Pause::next`) that a pause obeys: up to 24 h; a `NOTICE` carries none.
@@ -59,7 +86,7 @@ impl Refusal {
             Refusal::Http(_) | Refusal::ClosedRateLimited => {
                 own_value_s.unwrap_or(0).min(OWN_MAX_S)
             }
-            Refusal::Notice => 0,
+            Refusal::Notice(_) => 0,
         }
     }
 }

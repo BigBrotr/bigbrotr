@@ -185,6 +185,13 @@
     "refused": 0,
     "unknown": 3
   },
+  "asked": {
+    "day": "2026-12-09",
+    "connections": 31,
+    "requests": 412,
+    "history_bytes": 17400000,
+    "refusals": {}
+  },
   "collection": {
     "events_30d": 38204117,
     "seen_on_no_other": {

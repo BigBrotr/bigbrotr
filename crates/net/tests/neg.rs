@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
-use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Window};
@@ -3454,7 +3454,7 @@ async fn count_refusal_pauses_host() {
         (
             "notice",
             |_| r#"["NOTICE","Rate limit exceeded"]"#.to_owned(),
-            Some((Refusal::Notice, 60)),
+            Some((Refusal::Notice(RateWord::Rate), 60)),
         ),
         (
             "other notice",
@@ -3519,7 +3519,7 @@ async fn neg_open_notice_refuses() {
         assert_eq!(frames(&tap, "NOTICE", false).len(), 1, "{kind}");
         if kind == "NEG-OPEN" {
             assert_eq!(got.end.status, Status::Refused);
-            assert_eq!(got.refused, [Refusal::Notice]);
+            assert_eq!(got.refused, [Refusal::Notice(RateWord::Rate)]);
             assert_paused(&run, 60);
             logged(&tap, "NEG-CLOSE").await;
         } else {

@@ -77,6 +77,46 @@ fn without_later_lines(text: &str) -> String {
     out
 }
 
+// render::relay_asked_line. Property: `relay show` says what the installation asked of the relay today on one line after
+// `rounds`: the refusals with their answers, the most frequent first, and one of each in the singular; a document whose
+// `asked` is null has no such line and is else the same. Hostile: an answer with a control character is printed inert.
+// Source of truth: docs/spec/cli.md#relay (the row `asked` of the table of lines), the lines written here by hand.
+#[test]
+fn relay_asked_line() {
+    let mut doc: RelayDoc = golden("relay");
+    let text = |doc: &RelayDoc| relay(doc, &TTY);
+    let line = |doc: &RelayDoc| -> String {
+        let text = text(doc);
+        let mut lines = text.lines().skip_while(|l| !l.starts_with("rounds"));
+        lines.nth(1).unwrap().to_owned()
+    };
+    assert_eq!(
+        line(&doc),
+        "asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals"
+    );
+    let with = text(&doc);
+    let asked = doc.asked.as_mut().unwrap();
+    (asked.connections, asked.requests, asked.history_bytes) = (1, 1, 0);
+    asked.refusals = [("429", 2), ("a\u{1b}[31m", 1), ("notice_slow", 1)]
+        .map(|(answer, n)| (answer.to_owned(), n))
+        .into();
+    let said = text(&doc);
+    assert!(
+        said.contains("asked       today: 1 connection · 1 request · 0.0 MB of history"),
+        "{said}"
+    );
+    assert!(said.contains("4 refusals (429 × 2, a"), "{said}");
+    assert!(said.contains("notice_slow × 1)"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    doc.asked = None;
+    let without: String = with
+        .lines()
+        .filter(|l| !l.starts_with("asked"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(text(&doc), without);
+}
+
 #[test]
 fn relay_show_of_api_md() {
     let doc: RelayDoc = golden("relay");

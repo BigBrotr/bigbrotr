@@ -1764,8 +1764,8 @@ mod chain {
 
     // Property: the read of the `Unsure` keys of an epoch runs once, before any body of the epoch, and its answer holds
     // over the attempts of the epoch. As the user `collect` without SELECT on `events`, the one grant it needs, the
-    // attempt fails before any body. An attempt whose `events` step failed after the engine took the rows of one month
-    // is sent again with no second read, so the rows that it left count as no repeat. Source of truth: the key that
+    // attempt fails before any body. An attempt that failed after the engine took its bodies is sent again with no second
+    // read, so the rows that it left count as no repeat. Source of truth: the key that
     // the epoch before stored, `events` by SQL, and `system.query_log`.
     #[tokio::test]
     async fn unsure_read_once_before_any_body() {
@@ -1794,15 +1794,15 @@ mod chain {
         assert!(w.commit(&second).await.is_err());
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
         admin(&db, &format!("GRANT SELECT ON {name}.events TO {collect}")).await;
-        // The insert of 2023-11 lands; the one of 2023-12 is refused.
+        // The bodies land; the next step of the chain is refused.
         admin(
             &db,
-            "ALTER TABLE events ADD CONSTRAINT november CHECK created_at < 1701388800",
+            "ALTER TABLE sightings ADD CONSTRAINT none CHECK relay < 0",
         )
         .await;
         assert!(w.commit(&second).await.is_err());
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 3);
-        admin(&db, "ALTER TABLE events DROP CONSTRAINT november").await;
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
+        admin(&db, "ALTER TABLE sightings DROP CONSTRAINT none").await;
         assert_eq!(w.commit(&second).await.unwrap().repeated, 1);
         assert_eq!(key_reads(&db, 1).await, 1);
     }

@@ -395,19 +395,18 @@ async fn the_ipv4_of_the_canary() {
     }
 }
 
-/// The day counters of `r`: (`conns_day`, `requests_day`, `refusals_day`, `refused_after_success`).
-async fn day(w: &World, r: &Relay) -> (i64, i64, Option<String>, i64) {
-    let row = w
-        .db
-        .postgres()
-        .query_one(
-            "SELECT conns_day::bigint, requests_day::bigint, refusals_day::text, refused_after_success::bigint \
+/// The day counters of `r`: (`conns_day`, `requests_day`, `refusals_day`).
+async fn day(w: &World, r: &Relay) -> (i64, i64, Option<String>) {
+    let row =
+        w.db.postgres()
+            .query_one(
+                "SELECT conns_day::bigint, requests_day::bigint, refusals_day::text \
              FROM relay_status WHERE relay = $1",
-            &[&r.id.0.cast_signed()],
-        )
-        .await
-        .unwrap();
-    (row.get(0), row.get(1), row.get(2), row.get(3))
+                &[&r.id.0.cast_signed()],
+            )
+            .await
+            .unwrap();
+    (row.get(0), row.get(1), row.get(2))
 }
 
 // Property: when the process has used the hour of the relays of a list that the registry does not have, no probe waits
@@ -564,14 +563,14 @@ async fn relays_of_one_host() {
 }
 
 // Property: a canary relay that answers its check and then refuses the upgrade of a probe with 429 has that refusal in
-// its day counters as a check has it: one `429`, refused after a success, with the connection counted and no request.
+// its day counters as a check has it: one `429`, with the connection counted and no request.
 // Source of truth: docs/spec/collect.md#limits ("The refusal measure"); the row read with SQL.
 #[tokio::test]
 async fn a_refused_probe_is_counted() {
     let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
     let (mut w, relays) = listed(&net, 1, &[V4]).await;
     w.start().await;
-    assert_eq!(day(&w, &relays[0]).await, (1, 1, None, 0));
+    assert_eq!(day(&w, &relays[0]).await, (1, 1, None));
     let refuse = Refusal::Upgrade {
         status: 429,
         retry_after_s: None,
@@ -580,7 +579,7 @@ async fn a_refused_probe_is_counted() {
     net.set_hostile(0, Some(Hostile::Refuse(refuse))).unwrap();
     w.judge(T0 + SLICE_MS).await;
     let refused = Some(r#"{"429": 1}"#.to_owned());
-    assert_eq!(day(&w, &relays[0]).await, (2, 1, refused, 1));
+    assert_eq!(day(&w, &relays[0]).await, (2, 1, refused));
     w.stop().await;
 }
 

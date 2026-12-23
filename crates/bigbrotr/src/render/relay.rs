@@ -6,14 +6,14 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
+    Asked, CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_store::lookup::Candidates;
 
 use super::form::{
-    Columns, DOT, Listing, between, clock, count, day, first_items, hour_minute, minute,
-    on_addresses, or_dash, percent, second, secs_ms, thousands, window, word,
+    Columns, DOT, Listing, between, bytes, clock, count, counted, day, first_items, hour_minute,
+    minute, on_addresses, or_dash, percent, second, secs_ms, thousands, window, word,
 };
 use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
@@ -390,6 +390,9 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
             ),
         ]],
     );
+    if let Some(a) = &doc.asked {
+        s.row("asked", &[asked(style, a)]);
+    }
     let mut alerts: Vec<Vec<String>> = doc
         .alerts
         .iter()
@@ -407,6 +410,30 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     }
     s.row("alerts", &alerts);
     s.end()
+}
+
+/// The parts of the line `asked`; the refusals with their answers, the most frequent first.
+fn asked(style: &Style, a: &Asked) -> Vec<String> {
+    let refused: u64 = a.refusals.values().sum();
+    let mut refusals = counted(style, refused, "refusal", "refusals");
+    if refused > 0 {
+        let mut by_answer: Vec<_> = a.refusals.iter().collect();
+        by_answer.sort_by_key(|(answer, n)| (std::cmp::Reverse(**n), *answer));
+        let by_answer: Vec<String> = by_answer
+            .iter()
+            .map(|(answer, n)| format!("{} × {}", inert_line(answer), count(style, **n)))
+            .collect();
+        refusals = format!("{refusals} ({})", by_answer.join(", "));
+    }
+    vec![
+        format!(
+            "today: {}",
+            counted(style, a.connections, "connection", "connections")
+        ),
+        counted(style, a.requests, "request", "requests"),
+        format!("{} of history", bytes(a.history_bytes)),
+        refusals,
+    ]
 }
 
 /// `wss://relay.example.com · relay 204 · clearnet · class nip77`, then the line `state` with its mark. A relay whose

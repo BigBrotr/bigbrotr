@@ -242,6 +242,7 @@ impl<'a> Harness<'a> {
                 bandwidth: None,
                 samples: false,
                 evidence: false,
+                asks: Default::default(),
                 auth: None,
             },
             pool,

@@ -18,7 +18,7 @@ mod addr {
     use std::task::Poll;
     use std::time::Duration;
 
-    use bigbrotr_core::refusal::{Pause, Refusal};
+    use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
@@ -1493,7 +1493,10 @@ mod addr {
                 wait_s: 60
             }
         );
-        assert_eq!(table.refused(&r, Refusal::Notice, None, 0), longer);
+        assert_eq!(
+            table.refused(&r, Refusal::Notice(RateWord::Rate), None, 0),
+            longer
+        );
         assert_eq!(table.paused(&other), Some(longer));
         assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 2);
 

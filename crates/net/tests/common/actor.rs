@@ -597,6 +597,7 @@ fn spawn_shared(
         bandwidth: bandwidth.clone(),
         samples: asks.samples,
         evidence: asks.evidence,
+        asks: Default::default(),
         auth: asks.auth.clone(),
     };
     let url = canonical(&format!("{origin}:{port}")).unwrap();
@@ -721,6 +722,7 @@ impl Run {
             bandwidth: self.bandwidth.clone(),
             samples: self.asks.samples,
             evidence: self.asks.evidence,
+            asks: Default::default(),
             auth: self.asks.auth.clone(),
         };
         let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();

@@ -144,7 +144,7 @@ pub fn reading(open: &Open, read: Option<&Read>) -> Option<Step1> {
             },
             prefix => prefix.label(),
         },
-        ReadEnd::RefusedNotice => return Some(Step1::NoResult),
+        ReadEnd::RefusedNotice(_) => return Some(Step1::NoResult),
         ReadEnd::Silent | ReadEnd::Broken => match challenge {
             Some(auth) => auth,
             None => return Some(Step1::NoResult),
@@ -318,7 +318,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use bigbrotr_core::RelayId;
-    use bigbrotr_core::refusal::Pause;
+    use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
     use bigbrotr_net::dial::Dns;
     use bigbrotr_store::pg::Registered;
     use bigbrotr_store::pg::rows::endpoint::Scheme;
@@ -421,7 +421,14 @@ mod tests {
                 Some(Step1::NoResult),
             ),
             (read(closed(""), 0, false), Some(Step1::NoResult)),
-            (read(ReadEnd::RefusedNotice, 0, true), Some(Step1::NoResult)),
+            (
+                read(
+                    ReadEnd::RefusedNotice(Refusal::Notice(RateWord::Rate)),
+                    0,
+                    true,
+                ),
+                Some(Step1::NoResult),
+            ),
             (read(ReadEnd::Silent, 0, false), Some(Step1::NoResult)),
             (read(ReadEnd::Broken, 0, false), Some(Step1::NoResult)),
             (read(ReadEnd::Paused, 0, false), None),

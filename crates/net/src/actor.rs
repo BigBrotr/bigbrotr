@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::policy::{KindClass, Kinds};
 use bigbrotr_core::refusal::{Pause, Refusal};
@@ -561,6 +562,9 @@ pub struct Shared<R> {
     /// the deliveries of its sockets (`Report::Delivered`): collect's evidence for the census, from v0.3
     /// (docs/spec/collect.md#backoff). `false`: none of the three.
     pub evidence: bool,
+    /// The requests that went out and the refusals, for the day counters of the status rows: collect writes them at its
+    /// tick (docs/spec/flow.md#status).
+    pub asks: Asks,
     /// The key that answers a NIP-42 challenge after the relay refused a read with `auth-required:` or `restricted:`
     /// (docs/spec/collect.md#auth): the identity key with `[collect] auth = "on"`. `None`: no actor ever sends
     /// `AUTH`. With a key, a history window that the relay refused is walked once more as a new session, with the next
@@ -586,6 +590,7 @@ impl<R> Clone for Shared<R> {
             bandwidth: self.bandwidth.clone(),
             samples: self.samples,
             evidence: self.evidence,
+            asks: self.asks.clone(),
             auth: self.auth.clone(),
         }
     }
@@ -1259,6 +1264,7 @@ impl<R> Ctx<R> {
         let now_ms = self.shared.clock.unix_ms();
         let own = refused::own_wait_s(answer, now_ms);
         self.shared.table.refused(&self.url, refusal, own, spread());
+        self.shared.asks.refusal(self.relay, now_ms, refusal);
         self.note(|s| {
             s.outcome = Some(Outcome::Refused(refusal));
             s.outcome_at_ms = Some(now_ms);
@@ -1280,6 +1286,21 @@ impl<R> Ctx<R> {
             retry_after: failed.kept.retry_after.as_deref(),
         };
         self.refused(&answer).await
+    }
+
+    /// Sends one request of the actor: a `REQ`, a `COUNT`, a `NEG-OPEN`, a `REQ` by ids. Every one goes out here and
+    /// nowhere else, and each one that went out counts in the day of the relay (`Shared::asks`). The caller starts its
+    /// silence clock after the send: the wait for the slot is not silence. `Err` as `write`.
+    async fn request(
+        &self,
+        socket: &mut Socket,
+        slot: RequestSlot,
+        text: String,
+    ) -> Result<(), ()> {
+        request(socket, slot, text).await?;
+        let now_ms = self.shared.clock.unix_ms();
+        self.shared.asks.request(self.relay, now_ms);
+        Ok(())
     }
 
     /// The wait for the slot of one live request to the relay under the ceiling of its host (`Table::request`); a
@@ -1401,9 +1422,8 @@ impl<R: Resolve> Ctx<R> {
 /// The wait for the slot of one request (`Table::request`): `Err` with the pause of the host when it runs.
 type SlotWait = Pin<Box<dyn Future<Output = Result<RequestSlot, Pause>> + Send>>;
 
-/// Sends one request of the actor: a `REQ`, a `COUNT`, a `NEG-OPEN`, a `REQ` by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
-/// host gave for it, used up by the send (docs/spec/collect.md#req-walk, rule 6). The caller starts its silence clock
-/// after the send: the wait for the slot is not silence. `Err` as `write`.
+/// Sends one request, only with the slot that the ceiling of its host gave for it, used up by the send
+/// (docs/spec/collect.md#req-walk, rule 6). An actor sends through `Ctx::request`, which counts it. `Err` as `write`.
 pub(super) async fn request(
     socket: &mut Socket,
     _slot: RequestSlot,

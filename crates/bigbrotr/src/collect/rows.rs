@@ -27,6 +27,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -471,6 +472,7 @@ pub(super) struct Seen {
 pub(super) struct Rows {
     coordination: Coordination,
     table: Table,
+    asks: Asks,
     board: Board,
     actors: Actors,
     shares: Shares,
@@ -487,7 +489,7 @@ impl Rows {
     /// no actor dials a paused host, also after a restart. Not read: the first tick takes them.
     pub(super) async fn start(
         coordination: Coordination,
-        table: Table,
+        (table, asks): (Table, Asks),
         board: Board,
         actors: Actors,
         shares: Shares,
@@ -496,6 +498,7 @@ impl Rows {
         let rows = Rows {
             coordination,
             table,
+            asks,
             board,
             actors,
             shares,
@@ -610,9 +613,16 @@ impl Rows {
                 Some(tick(key, rows.get(&key).map(|l| &l.row.tick), s, ours))
             })
             .collect();
-        if let Err(e) = self.coordination.upsert_relay_status(at, &ticks).await {
+        // The counts since the last tick. Those of a relay with no snapshot here wait for the tick that has one.
+        let (asked, later) = (self.asks.take().into_iter())
+            .partition::<HashMap<_, _>, _>(|(relay, _)| snapshots.contains_key(relay));
+        self.asks.give_back(later);
+        let written = self.coordination.tick_relay_status(at, &ticks, &asked);
+        if let Err(e) = written.await {
             tracing::warn!(error = %e, "relay status rows not written; the next tick writes them");
             self.board.put_back(removed);
+            // A write whose answer was lost can be in the rows: then they count this tick twice, never not at all.
+            self.asks.give_back(asked);
         } else {
             // What the runner found while this write ran stays for the next tick.
             self.board.judgements().retain(|relay, after| {
@@ -831,7 +841,10 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         None => (None, None),
         Some(Outcome::Answered) => (Some(relay_status::Outcome::Answered), None),
         Some(Outcome::Failed(r)) => (Some(relay_status::Outcome::Failed), reason(r)),
-        Some(Outcome::Refused(r)) => (Some(relay_status::Outcome::Refused), Some(answer(r))),
+        Some(Outcome::Refused(r)) => (
+            Some(relay_status::Outcome::Refused),
+            Some(r.key().to_owned()),
+        ),
     };
     t.outcome_at = s.outcome_at_ms.and_then(time);
     t.failed_run = i16::try_from(s.failed_run).unwrap_or(i16::MAX);
@@ -871,19 +884,6 @@ fn reason(r: CheckReason) -> Option<String> {
         .and_then(|v| v.as_str().map(str::to_owned))
 }
 
-/// The refused answer, as the keys of `refusals_day` name it.
-fn answer(r: Refusal) -> String {
-    let word = match r {
-        Refusal::Http(429) => relay_status::Refusal::Http429,
-        Refusal::Http(403) => relay_status::Refusal::Http403,
-        Refusal::Http(503) => relay_status::Refusal::Http503,
-        Refusal::Http(status) => return status.to_string(),
-        Refusal::ClosedRateLimited => relay_status::Refusal::RateLimited,
-        Refusal::Notice => relay_status::Refusal::Notice,
-    };
-    word.as_str().to_owned()
-}
-
 fn time(unix_ms: i64) -> Option<SystemTime> {
     u64::try_from(unix_ms)
         .ok()
@@ -904,6 +904,8 @@ fn real(x: f64) -> f32 {
 pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::asks::Asked;
+    use bigbrotr_core::refusal::RateWord;
     use bigbrotr_core::{EventId, Method};
     use bigbrotr_net::addr::TokioClock;
     use bigbrotr_net::metrics::NetMetrics;
@@ -918,7 +920,10 @@ pub(super) mod tests {
         pub(crate) async fn start(db: &TempDb) -> Collecting {
             let rows = Rows::start(
                 Coordination::connect(&db.postgres_url()).await.unwrap(),
-                Table::new(Arc::new(TokioClock::default()), &NetMetrics::default()),
+                (
+                    Table::new(Arc::new(TokioClock::default()), &NetMetrics::default()),
+                    Asks::default(),
+                ),
                 Board::default(),
                 Actors::default(),
                 Shares::default(),
@@ -1015,7 +1020,7 @@ pub(super) mod tests {
         board.add(relay, url.clone(), 1);
         let rows = Rows::start(
             Coordination::connect(&db.postgres_url()).await.unwrap(),
-            table.clone(),
+            (table.clone(), Asks::default()),
             board,
             Actors::default(),
             Shares::default(),
@@ -1092,7 +1097,7 @@ pub(super) mod tests {
     // Property: the outcome of a snapshot goes into the row as its words: a failure by the name of its check reason, a
     // refusal by its answer, as `refusals_day` keys it; the columns of other writers keep the row's values. Source of
     // truth: docs/spec/data.md#postgresql (`outcome_reason`: the check reason of census.md#check-result or the
-    // refused answer; `refusals_day` keys 429, 403, 503, rate-limited, notice) and the reason list of
+    // refused answer; `refusals_day` keys 429, 403, 503, rate-limited, notice_slow) and the reason list of
     // docs/spec/census.md#check-result, by hand.
     #[test]
     fn outcome_words_and_kept_columns() {
@@ -1107,13 +1112,16 @@ pub(super) mod tests {
             (Outcome::Refused(Refusal::Http(429)), "refused", Some("429")),
             (Outcome::Refused(Refusal::Http(403)), "refused", Some("403")),
             (Outcome::Refused(Refusal::Http(503)), "refused", Some("503")),
-            (Outcome::Refused(Refusal::Http(418)), "refused", Some("418")),
             (
                 Outcome::Refused(Refusal::ClosedRateLimited),
                 "refused",
                 Some("rate-limited"),
             ),
-            (Outcome::Refused(Refusal::Notice), "refused", Some("notice")),
+            (
+                Outcome::Refused(Refusal::Notice(RateWord::Slow)),
+                "refused",
+                Some("notice_slow"),
+            ),
         ];
         let mut base = Tick::new(7);
         base.class = Some(relay_status::Class::Nip77);
@@ -1151,6 +1159,62 @@ pub(super) mod tests {
                 )
             );
         }
+    }
+
+    // Property: the counts of the actors are in the row once, whatever the tick does: a tick that PostgreSQL refuses
+    // gives them back and the next one that writes adds them with the later ones; the counts of a relay with no
+    // snapshot wait for the tick that has one. Source of truth: docs/spec/data.md#postgresql (the day counters), and
+    // the counts made here, summed by hand. Restricted: PostgreSQL takes no connection.
+    #[tokio::test]
+    async fn counts_wait_for_a_tick_that_writes() {
+        let db = TempDb::new().await;
+        let mut ids = Vec::new();
+        for url in ["wss://a.example.net", "wss://b.example.net"] {
+            let url = canonical(url).unwrap();
+            ids.push(db.store().relay_id(&url, "operator").await.unwrap());
+        }
+        let collect = Collecting::start(&db).await;
+        let asked = |requests: u32, refused: u32| Asked {
+            day: 20_000,
+            requests,
+            refusals: BTreeMap::from([("429", refused)]),
+        };
+        let add = |requests, refused| {
+            let counts = ids.iter().map(|id| (*id, asked(requests, refused)));
+            collect.0.asks.give_back(counts.collect());
+        };
+        let rows = async || -> Vec<(i32, i32, Option<serde_json::Value>)> {
+            relay_status::list(db.postgres())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|l| (l.row.tick.relay, l.row.requests_day, l.row.refusals_day))
+                .collect()
+        };
+        let s = |n: i64| at(day_ms(20_000, n * 10_000));
+        let relay = |i: usize| i32::try_from(ids[i].0).unwrap();
+
+        add(3, 1);
+        db.allow_connections(false).await;
+        db.postgres()
+            .execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap();
+        collect.tick(&[relay(0)], s(1)).await;
+        assert_eq!(rows().await, []);
+
+        db.allow_connections(true).await;
+        add(2, 1);
+        collect.tick(&[relay(0)], s(2)).await;
+        let first = (relay(0), 5, Some(serde_json::json!({"429": 2})));
+        assert_eq!(rows().await, [first.clone()]);
+        collect.tick(&[relay(0), relay(1)], s(3)).await;
+        let second = (relay(1), 5, Some(serde_json::json!({"429": 2})));
+        assert_eq!(rows().await, [first, second]);
     }
 
     // Property: only a running actor has a share. The tick after the actor of a relay stopped writes its last snapshot
@@ -1312,7 +1376,6 @@ pub(super) mod tests {
                 conns_day: 0,
                 requests_day: 0,
                 refusals_day: None,
-                refused_after_success: 0,
             },
         }
     }

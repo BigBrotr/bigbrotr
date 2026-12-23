@@ -14,10 +14,12 @@
 //! connection; the old one closes once PostgreSQL has answered the queries already sent, and its open transaction is
 //! rolled back then (`pg::Connection::run`).
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
+use bigbrotr_core::asks::Asked;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
@@ -28,7 +30,7 @@ use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::registry;
-use crate::pg::rows::relay_status::{self, HostStatus, Listed, Refusal, RelayStatus, Tick};
+use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
 use crate::pg::rows::role_status::{self, Role, RoleStatus};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
@@ -243,11 +245,26 @@ impl Coordination {
         .await
     }
 
-    /// Writes the tick of collect at `at`: the tick columns of each relay of `ticks` whose values changed
-    /// (docs/spec/flow.md#status). The pause and the counters of a row keep their values. Returns the rows written.
+    /// Writes the tick columns of each relay of `ticks` whose values changed, at `at` (docs/spec/flow.md#status). The
+    /// pause and the counters of a row keep their values. Returns the rows written.
     pub async fn upsert_relay_status(&self, at: SystemTime, ticks: &[Tick]) -> Result<u64, Error> {
         self.run(Again::Always, |c| async move {
             let written = relay_status::upsert_changed(&c, at, ticks).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// The tick of collect: `upsert_relay_status`, and in the same statement what `asked` holds of each relay of
+    /// `ticks`, on top of its day counters. Sent again only as `count_connection` is.
+    pub async fn tick_relay_status(
+        &self,
+        at: SystemTime,
+        ticks: &[Tick],
+        asked: &HashMap<RelayId, Asked>,
+    ) -> Result<u64, Error> {
+        self.run(Again::Unless, |c| async move {
+            let written = relay_status::upsert_counted(&c, at, ticks, asked).await;
             (c, written)
         })
         .await
@@ -296,30 +313,16 @@ impl Coordination {
         .await
     }
 
-    /// Counts one request (`REQ`, `COUNT`, `NEG-OPEN`, a request by ids) to `relay` at `at`, in its day
-    /// (docs/spec/data.md#postgresql, the day counters). Sent again only as `count_connection` is.
-    pub async fn count_request(&self, relay: RelayId, at: SystemTime) -> Result<(), Error> {
-        let key = relay_key(relay)?;
-        self.run(Again::Unless, |c| async move {
-            let counted = relay_status::count_request(&c, key, at).await;
-            (c, counted)
-        })
-        .await
-    }
-
-    /// Counts one refusal by `relay` at `at`, by its `answer`, in its day; `after_success`: the relay had a success in
-    /// the last 24 h (docs/spec/collect.md#limits, the refusal measure). Sent again only as `count_connection` is.
-    pub async fn count_refusal(
+    /// Adds what a process asked of its relays, and how they refused, to the day counters of their rows at `at`, in one
+    /// statement (docs/spec/data.md#postgresql, the day counters). Sent again only as `count_connection` is.
+    pub async fn add_asked(
         &self,
-        relay: RelayId,
         at: SystemTime,
-        answer: Refusal,
-        after_success: bool,
-    ) -> Result<(), Error> {
-        let key = relay_key(relay)?;
+        asked: &HashMap<RelayId, Asked>,
+    ) -> Result<u64, Error> {
         self.run(Again::Unless, |c| async move {
-            let counted = relay_status::count_refusal(&c, key, at, answer, after_success).await;
-            (c, counted)
+            let written = relay_status::add_asked(&c, at, asked).await;
+            (c, written)
         })
         .await
     }

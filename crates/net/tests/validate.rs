@@ -14,7 +14,7 @@ mod validate {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use bigbrotr_core::refusal::{Pause, Refusal};
+    use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{Kind, OTHER_SOCKETS, Table, TokioClock};
@@ -141,7 +141,9 @@ mod validate {
                     headers: Vec::new(),
                 }),
                 Hostile::Refuse(bigbrotr_replay::Refusal::RateLimited { per_minute: 0 }),
-                Hostile::Refuse(bigbrotr_replay::Refusal::Notice),
+                Hostile::Refuse(bigbrotr_replay::Refusal::Notice(
+                    bigbrotr_replay::RATE_NOTICE,
+                )),
             ],
         )
         .await;
@@ -178,7 +180,7 @@ mod validate {
         );
         assert_eq!(
             validate(net.addr(5)).await,
-            Validation::Refused(Refusal::Notice, None)
+            Validation::Refused(Refusal::Notice(RateWord::Rate), None)
         );
 
         assert_eq!(

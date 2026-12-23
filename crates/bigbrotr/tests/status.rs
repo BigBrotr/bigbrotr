@@ -8,7 +8,10 @@ use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::asks::Asks;
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::canonical;
+use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_replay::Rate;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -17,7 +20,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::collect_stop;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job;
-use bigbrotr_store::pg::rows::relay_status::{self, Refusal, Socket, Tick};
+use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -323,7 +326,10 @@ async fn relays_and_backup_parts() {
     relay_status::upsert_changed(pg, now, &[late])
         .await
         .unwrap();
-    relay_status::count_refusal(pg, paused, now, Refusal::Http429, false)
+    let asks = Asks::default();
+    let paused = RelayId(u32::try_from(paused).unwrap());
+    asks.refusal(paused, unix_ms(now), Refusal::Http(429));
+    relay_status::add_asked(pg, now, &asks.take())
         .await
         .unwrap();
     let run = json!({ "by": job::BACKUP_RUN, "id": "2027-05-12T0140Z" });

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, UNIX_EPOCH};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
@@ -45,6 +46,7 @@ use super::super::flow::{self, Acting, Actors, Shares, Steer};
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
 use super::super::relays::Sockets;
+use super::super::rows::Rows;
 use super::*;
 use crate::metrics::SpotLabel;
 
@@ -528,8 +530,9 @@ struct Role {
     /// The relays whose host pause runs at each step, by step, on the clock of that step.
     paused_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
-    /// The table of the actors, the shares of the stage and the cold bytes of the chain, for `Rows`.
+    /// The table and the counts of the actors, the shares of the stage and the cold bytes of the chain, for `Rows`.
     table: Table,
+    asks: Asks,
     shares: flow::Shares,
     cold: watch::Receiver<bigbrotr_store::writer::ColdBytes>,
     /// The permit pool of the actors.
@@ -1058,6 +1061,7 @@ impl Role {
             paused_at,
             actors,
             table: shared.table,
+            asks: shared.asks,
             shares,
             cold,
             credit: pool.credit(),
@@ -1102,19 +1106,23 @@ impl Role {
             .get()
     }
 
-    /// One tick of the relay status rows (`rows::Rows`), which this harness does not run.
-    async fn tick_rows(&self, db: &TempDb) {
+    /// The relay status rows of the role, which this harness does not tick.
+    async fn rows(&self, db: &TempDb) -> Rows {
         let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-        let mut rows = super::super::rows::Rows::start(
+        Rows::start(
             coordination,
-            self.table.clone(),
+            (self.table.clone(), self.asks.clone()),
             self.board.clone(),
             Arc::clone(&self.actors),
             self.shares.clone(),
             self.cold.clone(),
         )
-        .await;
-        rows.tick(SystemTime::now()).await;
+        .await
+    }
+
+    /// One tick of the relay status rows.
+    async fn tick_rows(&self, db: &TempDb) {
+        self.rows(db).await.tick(SystemTime::now()).await;
     }
 
     /// Moves the plan's clock on by `n` steps at once: the plan runs none of them, and its next step reads the clock
@@ -1203,8 +1211,9 @@ impl Role {
         }
     }
 
-    /// The clean stop of the role: the runner, then the actors, then the stage and the chain.
-    async fn stop(self) {
+    /// The clean stop of the role: the runner, then the actors, then the stage and the chain. Returns the last snapshot
+    /// of each actor.
+    async fn stop(self) -> Vec<(RelayId, actor::status::Status)> {
         let Role {
             runner_stop,
             runner,
@@ -1224,14 +1233,16 @@ impl Role {
         for a in actors.values() {
             a.stop(Stop::Clean);
         }
-        for a in actors.into_values() {
-            a.join().await;
+        let mut last = Vec::new();
+        for (relay, a) in actors {
+            last.push((relay, a.join().await));
         }
         for t in tasks {
             t.await.unwrap();
         }
         stage.await.unwrap();
         chain.await.unwrap().unwrap();
+        last
     }
 }
 
@@ -2683,6 +2694,7 @@ async fn broad_flag_after_restart() {
 }
 
 mod asks;
+mod counts;
 mod credit;
 mod endpoints;
 mod failed;

@@ -2,10 +2,11 @@
 //! aliases from the relay map (`bb.relay`), the sessions from `bb.session`, and the census evidence of `evidence`.
 //! An alias address has no measurements: it is never contacted.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
-    Announced, Discovered, Health, HealthDay, Latency, Latest, Limited, LimitedRounds, Live,
+    Announced, Asked, Discovered, Health, HealthDay, Latency, Latest, Limited, LimitedRounds, Live,
     Missing, MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RelayAlert, RelayDoc,
     RelayFormat, RelayLinks, RelayState, RuleError, Sockets, Vantage,
 };
@@ -13,6 +14,7 @@ use bigbrotr_core::pace::{HOST_PER_HOUR, OPEN_READ_S, host_interval_s};
 use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
 use bigbrotr_core::retry;
 use bigbrotr_core::time::Date;
+use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
@@ -22,7 +24,8 @@ use super::evidence::{self, DAY_MS, Facts, Rows, WEEK_MS};
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
 use crate::census::StoredRound;
-use crate::pg::rows::relay_status::Socket;
+use crate::pg::Again;
+use crate::pg::rows::relay_status::{self, Socket};
 use crate::writer::{COLLECT_METHOD, Families};
 use crate::{Error, Store, ch_error};
 
@@ -110,6 +113,7 @@ pub(super) async fn relay(
         latency: measured.latency,
         health_days: measured.health_days,
         open_success: measured.open_success,
+        asked: asked(store, &r, now_ms).await?,
         collection,
         missing: Missing(missing),
         links: RelayLinks {
@@ -553,6 +557,45 @@ async fn health_days(
             })
         })
         .collect()
+}
+
+/// The day counters of the status row of `r` when they are of the UTC day of `now_ms`. An alias has none: an address
+/// that became one keeps the row of its time as a relay.
+async fn asked(store: &Store, r: &Registered, now_ms: i64) -> Result<Option<Asked>, LookupError> {
+    if r.state == RelayState::Alias {
+        return Ok(None);
+    }
+    let id = i32::try_from(r.id).unwrap_or(i32::MAX);
+    let row = store
+        .postgres_run(
+            Again::Always,
+            |c| async move { relay_status::read(c, id).await },
+        )
+        .await?;
+    let today = now_ms.div_euclid(DAY_MS);
+    let Some(row) = row.filter(|s| s.day.map(i64::from) == Some(today)) else {
+        return Ok(None);
+    };
+    // The bytes are those of the day of the last tick of collect; another role can count on a later day.
+    let served = row
+        .tick
+        .served_today
+        .filter(|_| day_of(unix_ms(row.at)) == day_of(now_ms));
+    let refusals: Option<BTreeMap<String, u64>> = row
+        .refusals_day
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| LookupError::Row {
+            view: "relay_status",
+            detail: format!("refusals_day of relay {}: {e}", r.id),
+        })?;
+    Ok(Some(Asked {
+        day: day_of(now_ms).to_string(),
+        connections: u64::try_from(row.conns_day).unwrap_or(0),
+        requests: u64::try_from(row.requests_day).unwrap_or(0),
+        history_bytes: served.map_or(0, |b| u64::try_from(b).unwrap_or(0)),
+        refusals: refusals.unwrap_or_default(),
+    }))
 }
 
 /// The addresses that the relay map counts under `url`, in URL order.

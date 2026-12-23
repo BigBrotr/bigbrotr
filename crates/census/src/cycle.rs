@@ -524,6 +524,7 @@ async fn stretch<R: Resolve + Sync>(
     stop: Pin<&mut impl Future<Output = ()>>,
 ) -> Result<bool, Error> {
     let schema = &held.schema;
+    let net = checks.net();
     let writer = store.writer().await.map_err(Error::Store)?;
     let (acks, mut acked) = watch::channel(None);
     let (rows, rows_rx) = mpsc::channel(1);
@@ -574,7 +575,7 @@ async fn stretch<R: Resolve + Sync>(
                         pause.notify_one();
                     }
                     Some(_) => match schema.announced().await {
-                        Ok(None) => {}
+                        Ok(None) => net.write_asks().await,
                         Ok(Some(_)) => {
                             paused = true;
                             pause.notify_one();
@@ -602,6 +603,7 @@ async fn stretch<R: Resolve + Sync>(
         },
         () = held.lock.lost() => return Err(chain.lost().await),
     };
+    net.write_asks().await;
     // The clean stop, and the pause: the chain commits what it holds once the sender is gone.
     drop(epochs);
     let committed = tokio::select! {

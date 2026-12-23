@@ -238,8 +238,8 @@ pub enum Refusal {
     /// element (NIP-01: the wait in milliseconds, a string) when set; the subscription is not open after it. Every
     /// other request is served.
     RateLimitedIds { retry_ms: Option<u64> },
-    /// Answers every request with a `NOTICE` about its rate, and nothing else.
-    Notice,
+    /// Answers every request with a `NOTICE` of this text, and nothing else.
+    Notice(&'static str),
 }
 
 pub(crate) const RATE_LIMITED: &str = "rate-limited: more than the requests allowed in a minute";
@@ -247,7 +247,8 @@ pub(crate) const RATE_LIMITED_IDS: &str = "rate-limited: too many requests by id
 pub(crate) const RESTRICTED_OLD: &str = "restricted: old events are for members";
 pub(crate) const AUTH_IDS: &str = "auth-required: reads by id are for authenticated users";
 pub(crate) const AUTH_READ: &str = "auth-required: this relay is for members";
-pub(crate) const RATE_NOTICE: &str = "rate limit: slow down";
+/// The text of a `NOTICE` about the rate.
+pub const RATE_NOTICE: &str = "rate limit: slow down";
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 
 /// The answer of a `Refusal::Upgrade`; `None` for a status outside 400 to 599 or a header value that HTTP does not

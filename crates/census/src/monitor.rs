@@ -9,7 +9,7 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
-use bigbrotr_core::refusal::Closed;
+use bigbrotr_core::refusal::{Closed, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::dial::{DialError, Kept, Outcomes, Phases, Tcp};
 use bigbrotr_net::fetch::Fail;
@@ -97,7 +97,7 @@ pub enum ReadEnd {
         params: Option<String>,
     },
     /// A `NOTICE` of the refused class, with no other answer.
-    RefusedNotice,
+    RefusedNotice(Refusal),
     /// No answer and no `NOTICE` before the read timeout.
     Silent,
     /// Before an answer: the socket ended, a frame was no NIP-01 message, the `REQ` was not sent, or only `NOTICE`s
@@ -263,7 +263,7 @@ fn read_row(read: &Read, mut r: CheckRow) -> CheckRow {
             r.reason_text = clean(message);
             failed(Closed::parse(message).reason())
         }
-        ReadEnd::RefusedNotice => {
+        ReadEnd::RefusedNotice(_) => {
             r.reason_text = NOTICE_TEXT.to_owned();
             failed(CheckReason::RateLimited)
         }
@@ -304,11 +304,7 @@ fn tcp(t: Tcp) -> RowTcp {
 /// The refused-class answer of a check and the relay's own wait in it, in seconds (`net::refused`): an upgrade
 /// answer of the `open`, or a `CLOSED` or `NOTICE` of the `read`. `unix_ms`: the time against which a `Retry-After`
 /// date counts. `None`: no answer of the class.
-pub fn refusal(
-    open: &Open,
-    read: Option<&Read>,
-    unix_ms: i64,
-) -> Option<(bigbrotr_core::refusal::Refusal, Option<u32>)> {
+pub fn refusal(open: &Open, read: Option<&Read>, unix_ms: i64) -> Option<(Refusal, Option<u32>)> {
     let answer = match (open.failure, read.map(|r| &r.end)) {
         (Some(DialError::Http(status)), _) => Answer::Upgrade {
             status,
@@ -318,9 +314,7 @@ pub fn refusal(
             message,
             params: params.as_deref(),
         },
-        (None, Some(ReadEnd::RefusedNotice)) => {
-            return Some((bigbrotr_core::refusal::Refusal::Notice, None));
-        }
+        (None, Some(ReadEnd::RefusedNotice(refusal))) => return Some((*refusal, None)),
         _ => return None,
     };
     refused::classify(&answer).map(|r| (r, refused::own_wait_s(&answer, unix_ms)))
@@ -361,9 +355,8 @@ impl Reader {
                 params,
             } if sub == SUB => Some(ReadEnd::Closed { message, params }),
             RelayMsg::Notice { message } => {
-                let class = bigbrotr_core::refusal::Refusal::from_notice(&message, answered);
-                if class.is_some() {
-                    return Some(ReadEnd::RefusedNotice);
+                if let Some(refusal) = Refusal::from_notice(&message, answered) {
+                    return Some(ReadEnd::RefusedNotice(refusal));
                 }
                 self.notice = true;
                 None
@@ -478,8 +471,11 @@ mod tests {
 
     use std::net::Ipv4Addr;
 
+    use bigbrotr_core::refusal::RateWord;
+
     use super::*;
 
+    const SLOW: Refusal = Refusal::Notice(RateWord::Slow);
     const S: Subject = Subject {
         relay: RelayId(7),
         host: 3,
@@ -547,7 +543,7 @@ mod tests {
         );
 
         let (r, end) = frames(&[r#"["NOTICE","slow down please"]"#]);
-        assert_eq!(r.read(end.unwrap()).end, ReadEnd::RefusedNotice);
+        assert_eq!(r.read(end.unwrap()).end, ReadEnd::RefusedNotice(SLOW));
         let (r, end) = frames(&[r#"["NOTICE","hello"]"#]);
         assert!(end.is_none());
         assert_eq!(r.timed_out(), ReadEnd::Broken);
@@ -637,10 +633,7 @@ mod tests {
         );
         assert_eq!(r.via.as_deref(), Some("1.1 proxy"));
         let pause = refusal(&refused, None, S.at_ms).unwrap();
-        assert_eq!(
-            pause,
-            (bigbrotr_core::refusal::Refusal::Http(429), Some(120))
-        );
+        assert_eq!(pause, (Refusal::Http(429), Some(120)));
         let bad_gateway = Open {
             failure: Some(DialError::Http(502)),
             ..Open::default()
@@ -714,7 +707,7 @@ mod tests {
             closed("rate-limited: slow").reason,
             Some(CheckReason::RateLimited)
         );
-        let r = Check::Read(Some(read(ReadEnd::RefusedNotice))).row(S);
+        let r = Check::Read(Some(read(ReadEnd::RefusedNotice(SLOW)))).row(S);
         assert_eq!(
             (r.reason, r.reason_text.as_str()),
             (Some(CheckReason::RateLimited), "NOTICE")
@@ -764,7 +757,7 @@ mod tests {
             (closed("whatever: x"), false, true),
             (ReadEnd::Silent, true, true),
             (closed("rate-limited: slow"), false, false),
-            (ReadEnd::RefusedNotice, false, false),
+            (ReadEnd::RefusedNotice(SLOW), false, false),
             (ReadEnd::Silent, false, false),
             (ReadEnd::Broken, false, false),
             (ReadEnd::Paused, false, false),
