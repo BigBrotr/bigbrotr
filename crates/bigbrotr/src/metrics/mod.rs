@@ -752,8 +752,8 @@ mod tests {
 
     // Property: no registered metric has a label named `relay`, `url` or `host`, and no label value holds a URL or a
     // host: each value is one lower-case word, the name of an alert rule, or the version and the commit of the build.
-    // Every series of this crate but the verdict exists from the start; a family of another crate with a free-text label has one series in the reference registry, so that its
-    // label name shows.
+    // Every series of this crate but the verdict exists from the start; a family of another crate with a free-text label
+    // has one series in the reference registry, so that its label name shows.
     // Source of truth: docs/spec/code.md#metrics ("No per-relay label"); the text exposition of the registry.
     #[test]
     fn no_relay_label() {
