@@ -14,7 +14,7 @@ use crate::rig::{D, Rig};
 const MIN: i64 = 60_000;
 const DAY_MS: i64 = 1_440 * MIN;
 /// The first ms of the UTC day `D`.
-const T0: i64 = D as i64 * DAY_MS;
+const T0: i64 = 20_796 * DAY_MS;
 
 fn time(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())

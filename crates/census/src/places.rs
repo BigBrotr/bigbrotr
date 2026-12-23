@@ -309,10 +309,8 @@ fn fill(info: &mut IpInfoRow, kind: CheckKind, (found, prefix): (Found<'_>, Stri
         .and_then(|c| <[u8; 2]>::try_from(c.as_bytes()).ok())
         .filter(|c| c.iter().all(u8::is_ascii_uppercase));
     if let Some((lat, lon)) = place(&found) {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "Float32 columns: about 1 m on the ground"
-        )]
+        // Float32 columns: about 1 m on the ground.
+        #[allow(clippy::as_conversions, clippy::cast_possible_truncation)]
         let (lat, lon) = (lat as f32, lon as f32);
         (info.lat, info.lon) = (Some(lat), Some(lon));
         info.accuracy_km = value(&found, &["location", "accuracy_radius"]);

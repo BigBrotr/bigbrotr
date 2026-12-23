@@ -1421,7 +1421,7 @@ mod scope {
     #[tokio::test]
     async fn a_list_checks_only_its_relays() {
         assert_eq!(
-            interval(Some(&[0])).await,
+            Box::pin(interval(Some(&[0]))).await,
             [(1, 1, 1), (0, 0, 0), (0, 0, 0)]
         );
     }
@@ -1432,7 +1432,7 @@ mod scope {
     #[tokio::test]
     async fn a_listed_dormant_relay_is_checked_again() {
         assert_eq!(
-            interval(Some(&[2])).await,
+            Box::pin(interval(Some(&[2]))).await,
             [(0, 0, 0), (0, 0, 0), (1, 1, 1)]
         );
     }
@@ -1443,7 +1443,10 @@ mod scope {
     // replay relays counted.
     #[tokio::test]
     async fn discovered_checks_every_relay() {
-        assert_eq!(interval(None).await, [(1, 1, 1), (1, 1, 1), (1, 1, 1)]);
+        assert_eq!(
+            Box::pin(interval(None)).await,
+            [(1, 1, 1), (1, 1, 1), (1, 1, 1)]
+        );
     }
 }
 
