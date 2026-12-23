@@ -2280,8 +2280,7 @@ mod chain {
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
     }
 
-    /// `n` events in each of `months` months from 2023-01-01 plus `shift` seconds on, so an epoch of them sends one
-    /// `events` insert per month. Each start is 31 days after the one before, so with a shift under a day the drift
+    /// `n` events in each of `months` months from 2023-01-01 plus `shift` seconds on. Each start is 31 days after the one before, so with a shift under a day the drift
     /// stays under 28 days and no month is skipped.
     fn months(months: u64, n: usize, shift: u64) -> Vec<Event> {
         (0..months)
@@ -2292,11 +2291,9 @@ mod chain {
     }
 
     // Property: epochs whose bodies span 40 months, committed one after another by one writer with no retry, are each
-    // acknowledged by their first `commit`. The 40 `events` inserts of an epoch carry one chain id and go back to back,
-    // and the server lists an answered insert until a moment after its answer (#1518); with no wait at code 216, the
-    // next insert failed beside that ended insert, `ChainHeld` (the red hosted runs of #1834). The window is wide only
-    // on a loaded server, so on an idle one this test passes without the fix too. Source of truth: the batch rows and
-    // the months of `events`, read by SQL.
+    // acknowledged by their first `commit`: the server lists an answered insert until a moment after its answer (#1518),
+    // and the insert of the next epoch carries the same chain id. Source of truth: the batch rows and the months of
+    // `events`, read by SQL.
     #[tokio::test]
     async fn epochs_of_many_months_acknowledged_at_once() {
         let db = TempDb::without_fsync().await;

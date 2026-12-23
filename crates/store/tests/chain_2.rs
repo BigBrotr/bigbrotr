@@ -2233,86 +2233,87 @@ mod chain {
         }
     }
 
-    // Property: an epoch of 101 partitions that stops between two of its `events` inserts (one per partition)
-    // acknowledges nothing and leaves no sighting without its body; after the restart, the relay serves the same
-    // events again and the record holds each event and each sighting once, each body with the insert day of its first
-    // row. Source of truth: the input list, compared by SQL with the rows FINAL; the order of the partitions, in
-    // which the writer inserts (docs/spec/flow.md#epoch, step 2); docs/spec/data.md#events ("`ins` of a stored id").
+    // chain::months_together. Property: the one INSERT of `events` makes one part for each month, one after the other, so a
+    // kill leaves the parts of some months and no sighting. After any of these cuts nothing is lost and nothing is there
+    // twice, both when the epoch is sent again under its number (an answer that got lost) and when collect starts again:
+    // the start writes the sightings of the bodies that landed, the relay serves every event again, and each body keeps
+    // the insert day of its first row. Every invariant of `doctor` is 0. The cut is made by dropping the parts of the
+    // months that did not land. Source of truth: the input list, compared by SQL with the rows FINAL; docs/spec/data.md#events
+    // ("`ins` of a stored id").
     #[tokio::test]
-    async fn many_months_stopped_between_partitions() {
-        // 2025-01-01 to 2040-01-01: the inserts of the partitions from 202501 on are refused, the ones before them
-        // (0, 1, and 2020 to 2024, in the order of the partition numbers) are written.
-        const REFUSED: (u64, u64) = (1_735_689_600, 2_208_988_800);
+    async fn months_together() {
+        const MONTHS: usize = 4;
+        const DAY_MS: i64 = 86_400_000;
         let db = TempDb::without_fsync().await;
         let relay = relays(&db, 1).await[0];
-        let sent = many_months(&db, 101).await;
-        let written: Vec<(Event, u32)> =
-            sent.iter().filter(|(_, m)| *m < 202_501).cloned().collect();
-        assert_eq!(written.len(), 2 + 60);
-        let add = format!(
-            "ALTER TABLE events ADD CONSTRAINT refused CHECK NOT (created_at >= {} AND created_at < {})",
-            REFUSED.0, REFUSED.1
-        );
-        db.clickhouse().query(&add).execute().await.unwrap();
-        // The epoch as `chain::run` seals it with every month hot: each copy in the open epoch.
-        let epoch = |number: u64, recv0: i64, seal_ms: i64, w_ms: i64| {
-            let mut epoch = testkit::epoch(number);
-            for (i, (e, _)) in sent.iter().enumerate() {
-                let recv = recv0 + i64::try_from(i).unwrap();
-                epoch.push(known_copy(e, relay, recv), Seen::New);
+        let cases: Vec<(usize, bool)> =
+            (0..=MONTHS).flat_map(|n| [(n, false), (n, true)]).collect();
+        // Each case has months of its own, and two days of its own; the tables hold the rows of the cases before it too.
+        let all = many_months(&db, cases.len() * MONTHS).await;
+        for (c, (&(landed, restart), sent)) in cases.iter().zip(all.chunks(MONTHS)).enumerate() {
+            let at = format!("{landed} months landed, restart: {restart}");
+            let before = &all[..c * MONTHS];
+            let with = |rows: &[(Event, u32)]| [before, rows].concat();
+            let later = i64::try_from(c).unwrap() * 2 * DAY_MS;
+            let day = SEAL_DAY + u16::try_from(c).unwrap() * 2;
+            let number = u64::try_from(c).unwrap() * 2 + 1;
+            // The epoch as `chain::run` seals it with every month hot: each copy in the open epoch.
+            let epoch = |number: u64, recv0: i64, seal_ms: i64, w_ms: i64| {
+                let mut epoch = testkit::epoch(number);
+                for (i, (e, _)) in sent.iter().enumerate() {
+                    let recv = recv0 + later + i64::try_from(i).unwrap();
+                    epoch.push(known_copy(e, relay, recv), Seen::New);
+                }
+                testkit::seal(&mut epoch, seal_ms + later, w_ms + later);
+                epoch
+            };
+            let first = epoch(number, RECV0, SEAL_MS, W_MS);
+            db.revoke_insert("sightings").await;
+            assert!(db.writer().await.commit(&first).await.is_err(), "{at}");
+            db.grant_insert("sightings").await;
+            assert_eq!(ids_of(&db, "events").await, sorted_ids(&with(sent)), "{at}");
+            let (there, lost) = sent.split_at(landed);
+            for (_, month) in lost {
+                let drop = format!("ALTER TABLE events DROP PARTITION {month}");
+                db.clickhouse().query(&drop).execute().await.unwrap();
             }
-            testkit::seal(&mut epoch, seal_ms, w_ms);
-            epoch
-        };
-        let mut w = db.writer().await;
-        assert!(w.commit(&epoch(1, RECV0, SEAL_MS, W_MS)).await.is_err());
-        drop(w);
-        assert_eq!(ids_of(&db, "events").await, sorted_ids(&written));
-        assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 0);
-        assert_eq!(sightings_without_event(&db).await, 0);
-        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
-        db.clickhouse()
-            .query("ALTER TABLE events DROP CONSTRAINT refused")
-            .execute()
-            .await
-            .unwrap();
+            assert_eq!(
+                ids_of(&db, "events").await,
+                sorted_ids(&with(there)),
+                "{at}"
+            );
+            assert_eq!(ids_of(&db, "sightings").await, sorted_ids(before), "{at}");
 
-        // The restart, a day later: the cut epoch 1 left its journal row, and no W covers the rows, so the relay serves
-        // each again.
-        let ack = db
-            .writer()
-            .await
-            .commit(&epoch(2, CLOCK0 - 1_000, CLOCK0, CLOCK0))
-            .await
-            .unwrap();
-        assert_eq!((ack.epoch, ack.w_ms), (2, CLOCK0));
-        for table in ["events", "sightings"] {
-            assert_eq!(ids_of(&db, table).await, sorted_ids(&sent), "{table}");
-            assert_eq!(by_kind(&db, table).await, kinds_of(&sent), "{table}");
+            let mut w = db.writer().await;
+            if restart {
+                w.complete_journal().await.unwrap();
+                let sighted = ids_of(&db, "sightings").await;
+                assert_eq!(sighted, sorted_ids(&with(there)), "{at}");
+                // A day later: no W covers the rows, so the relay serves each again.
+                let second = epoch(number + 1, CLOCK0 - 1_000, CLOCK0, CLOCK0);
+                w.commit(&second).await.unwrap();
+            } else {
+                w.commit(&first).await.unwrap();
+            }
+            let now = with(sent);
+            for table in ["events", "sightings"] {
+                assert_eq!(ids_of(&db, table).await, sorted_ids(&now), "{at} {table}");
+                assert_eq!(by_kind(&db, table).await, kinds_of(&now), "{at} {table}");
+            }
+            for (rows, ins) in [(there, day), (lost, day + u16::from(restart))] {
+                let ids: Vec<String> = rows.iter().map(|(e, _)| id_hex(e)).collect();
+                let days: Vec<u16> = db
+                    .clickhouse()
+                    .query("SELECT DISTINCT ins FROM events FINAL WHERE has(?, hex(id))")
+                    .bind(ids)
+                    .fetch_all()
+                    .await
+                    .unwrap();
+                let want: &[u16] = if rows.is_empty() { &[] } else { &[ins] };
+                assert_eq!(days, want, "{at}");
+            }
+            assert_eq!(broken(&db).await, [], "{at}");
         }
-        let day = SEAL_DAY + 1;
-        let ins: Vec<(u16, u64)> = db
-            .clickhouse()
-            .query("SELECT ins, count() FROM events FINAL GROUP BY ins ORDER BY ins")
-            .fetch_all()
-            .await
-            .unwrap();
-        assert_eq!(
-            ins,
-            [
-                (SEAL_DAY, u64::try_from(written.len()).unwrap()),
-                (day, u64::try_from(sent.len() - written.len()).unwrap())
-            ]
-        );
-        assert_eq!(
-            ch_count(
-                &db,
-                &format!("SELECT count() FROM sightings FINAL WHERE ins != {day}")
-            )
-            .await,
-            0
-        );
-        assert_eq!(broken(&db).await, []);
     }
 
     // chain::cold_total_quota_flushes_at_once. Property: hostile relays that send rows of many old months at once fill

@@ -393,6 +393,29 @@ impl Epoch {
         self.retention.insert(r.session.0, RetentionRecord::from(r));
     }
 
+    /// An error for an epoch of which no row may be written: a row of one relay with provenance `off`, or a
+    /// `transitions` or `retention` row with no `ok` final row, both a bug of the producer.
+    fn check(&self) -> Result<(), Error> {
+        if self.provenance == Provenance::Off {
+            let per_relay = [
+                ("sightings", self.sightings.len()),
+                ("samples", self.samples.len()),
+                ("transitions", self.transitions.len()),
+                ("retention", self.retention.len()),
+            ];
+            if let Some(&(table, rows)) = per_relay.iter().find(|(_, rows)| *rows > 0) {
+                return Err(Error::ProvenanceOffRow {
+                    table,
+                    rows: count(rows),
+                });
+            }
+        }
+        match self.unproved() {
+            Some((table, session)) => Err(Error::NoOkFinalRow { table, session }),
+            None => Ok(()),
+        }
+    }
+
     /// The table and the session of a `transitions` or `retention` row whose session has no `ok` final row on the
     /// relay of the row in this epoch.
     fn unproved(&self) -> Option<(&'static str, u64)> {
@@ -772,6 +795,8 @@ struct Written {
     epoch: u64,
     /// Every ClickHouse step is acknowledged: a retry runs the transaction alone.
     all: bool,
+    /// The journal row went in with the number (`Writer::take_number`), and no attempt has run since.
+    journaled: bool,
     /// The rows of each acknowledged step, by table, and of the copies. A retry of the epoch sends no acknowledged
     /// step again, so the plain `MergeTree` table `checks` gets each row once (docs/spec/flow.md#epoch). A skipped
     /// locator counts as acknowledged with no row.
@@ -793,6 +818,7 @@ impl Written {
         Written {
             epoch,
             all: false,
+            journaled: false,
             done: BTreeMap::new(),
             failed: BTreeSet::new(),
             skipped: Vec::new(),
@@ -1105,30 +1131,38 @@ impl Writer {
         self
     }
 
-    /// Takes the number of `epoch`, sealed and not sent yet, on the connection of the collect lock (`open_epoch::take`).
-    /// Its time is in the chain time of the epoch. An error leaves the epoch with no number: nothing of it was sent, and
-    /// the next take first deletes the row that a lost answer can have left.
+    /// Takes the number of `epoch`, sealed and not sent yet, and writes its journal row, in one transaction on the
+    /// connection of the collect lock (`open_epoch::take_with_journal`). Its time is in the chain time of the epoch. An
+    /// error leaves the epoch with no number: nothing of it was sent, and the next take first deletes the rows that a
+    /// lost answer can have left. `CollectLocked` when another writer has a journal row under the number.
     pub(crate) async fn take_number(&mut self, epoch: &mut Epoch) -> Result<(), Error> {
+        epoch.check()?;
         let start = Instant::now();
         let mut connection = self.pg.lock().await;
         let pg = connection.client().await?;
+        let journal = epoch.journal();
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
-        epoch.number = timed(
+        let (number, own) = timed(
             &self.metrics,
             "open_epoch",
-            open_epoch::take(pg, BodyWriter::Collect, epoch.sealed_ms, &[]),
+            open_epoch::take_with_journal(pg, epoch.sealed_ms, journal.as_ref()),
         )
         .await
         .inspect_err(|_| connection.reset())?;
+        if !own {
+            return Err(Error::CollectLocked);
+        }
+        epoch.number = number;
         self.written = Some(Written {
             steps: start.elapsed(),
-            ..Written::new(epoch.number)
+            journaled: true,
+            ..Written::new(number)
         });
         Ok(())
     }
 
     /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> by_arrival ->
-    /// events (one INSERT per month partition) -> sightings, transitions, retention, checks, id_index, tags, by_time
+    /// events (one INSERT) -> sightings, transitions, retention, checks, id_index, tags, by_time
     /// and by_author in parallel -> sessions -> samples, each step acknowledged before the next; then the `batch` row,
     /// the cursors, the repeated rows, the marks of the skipped locators and the delete of the journal row and of the
     /// open number in one PostgreSQL transaction. An insert of those four locators past its deadline, or into a table
@@ -1163,25 +1197,7 @@ impl Writer {
     async fn commit_steps(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let start = Instant::now();
         let m = self.metrics.clone();
-        // A row of one relay with provenance `off` is a bug: no row of the epoch is written and nothing is
-        // acknowledged.
-        if epoch.provenance == Provenance::Off {
-            let per_relay = [
-                ("sightings", epoch.sightings.len()),
-                ("samples", epoch.samples.len()),
-                ("transitions", epoch.transitions.len()),
-                ("retention", epoch.retention.len()),
-            ];
-            if let Some(&(table, rows)) = per_relay.iter().find(|(_, rows)| *rows > 0) {
-                return Err(Error::ProvenanceOffRow {
-                    table,
-                    rows: count(rows),
-                });
-            }
-        }
-        if let Some((table, session)) = epoch.unproved() {
-            return Err(Error::NoOkFinalRow { table, session });
-        }
+        epoch.check()?;
         let mut w = match self.written.take() {
             Some(w) if w.epoch == epoch.number => w,
             _ => Written::new(epoch.number),
@@ -1323,9 +1339,10 @@ impl Writer {
         }
         // Before any row of the epoch: the writer of collect holds the collect lock on its connection now.
         self.pg.lock().await.client().await?;
-        // The journal row goes on the connection of the lock, before any body, at each attempt that sends a row: a
-        // writer that finds the lock taken, or its lock session ended, sends no row of the epoch. The same row again
-        // changes nothing. The copies are skipped by the copied sets.
+        // The journal row goes on the connection of the lock, before any body, at each attempt that sends a row, the
+        // first time with the number: a writer that finds the lock taken, or its lock session ended, sends no row of the
+        // epoch. The same row again changes nothing. The copies are skipped by the copied sets.
+        let journaled = std::mem::take(&mut w.journaled);
         let mut copies = Copies::default();
         let (copied, journal, found) = tokio::join!(
             timed(
@@ -1333,7 +1350,7 @@ impl Writer {
                 "relays",
                 self.copy_registry(epoch.relays(), epoch.hosts(), &mut copies)
             ),
-            timed(m, "journal", self.write_journal(epoch)),
+            maybe(!journaled, timed(m, "journal", self.write_journal(epoch))),
             maybe(!w.asked, self.unsure_found(epoch, m))
         );
         self.copied.extend(&copies.relays);
@@ -1345,7 +1362,7 @@ impl Writer {
             *w.done.entry(table).or_default() += count(n);
         }
         copied?;
-        journal?;
+        journal.unwrap_or(Ok(()))?;
         if let Some(found) = found {
             w.found = found?;
             w.asked = true;
@@ -1644,27 +1661,23 @@ impl Writer {
             .await
     }
 
-    /// Step 2, after `by_arrival`: the bodies, one INSERT per month partition, so each insert makes one part. A row of an
-    /// id in `found` is a copy with the first insert day, for the time of the insert of its month.
+    /// Step 2, after `by_arrival`: the bodies, one INSERT, of which the server makes one part for each month. A kill can
+    /// leave the parts of some months: the attempt that follows, or the next start, sends or asks every body again. A row
+    /// of an id in `found` is a copy with the first insert day, for the time of the insert.
     async fn insert_events(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
-        for (month, rows) in event_months(epoch) {
-            let rows: Vec<Cow<'_, EventRow>> = rows
-                .into_iter()
-                .map(|row| match first_ins(row, found) {
-                    ins if ins == row.ins => Cow::Borrowed(row),
-                    ins => Cow::Owned(EventRow { ins, ..row.clone() }),
-                })
-                .collect();
-            let rows: Vec<&EventRow> = rows.iter().map(Cow::as_ref).collect();
-            self.chain_send(
-                &self.ch,
-                "events",
-                &format!("insert events of partition {month}"),
-                &rows,
-            )
-            .await?;
-        }
-        Ok(count(epoch.bodies.len()))
+        let rows: Vec<Cow<'_, EventRow>> = epoch
+            .bodies
+            .iter()
+            .map(|b| match first_ins(&b.row, found) {
+                ins if ins == b.row.ins => Cow::Borrowed(&b.row),
+                ins => Cow::Owned(EventRow {
+                    ins,
+                    ..b.row.clone()
+                }),
+            })
+            .collect();
+        self.insert_chain("events", rows.iter().map(Cow::as_ref))
+            .await
     }
 
     async fn insert_sightings(&self, epoch: &Epoch) -> Result<u64, Error> {
@@ -1887,8 +1900,7 @@ async fn send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
 /// `ch` for the inserts of a writer of bodies. Each insert is acknowledged after its part is on disk, never from a buffer
 /// (docs/spec/flow.md#epoch). ClickHouse refuses an insert into more than 100 partitions by default, and an epoch has no
 /// bound on its months: one relay can send valid events of every month in one epoch, and the chain would send it again
-/// for ever. The limit saves no part: one insert per partition makes the same parts. `sightings` and `events` have at
-/// most 242 partitions (docs/spec/data.md#partitions).
+/// for ever. `sightings` and `events` have at most 242 partitions (docs/spec/data.md#partitions).
 fn insert_client(ch: clickhouse::Client) -> clickhouse::Client {
     ch.with_setting("async_insert", "0")
         .with_setting("max_partitions_per_insert_block", "0")
@@ -1987,18 +1999,6 @@ async fn registry_rows(
         return Err(Error::NoRelay { relay });
     }
     Ok((new_hosts, new_relays))
-}
-
-/// The body rows by month partition: one INSERT per partition makes one part.
-fn event_months(epoch: &Epoch) -> BTreeMap<u32, Vec<&EventRow>> {
-    let mut months: BTreeMap<u32, Vec<&EventRow>> = BTreeMap::new();
-    for b in &epoch.bodies {
-        months
-            .entry(partition(b.row.created_at))
-            .or_default()
-            .push(&b.row);
-    }
-    months
 }
 
 /// The insert day of `row`: of an id in `found`, the day of its first body (docs/spec/data.md#events, "`ins` of a stored

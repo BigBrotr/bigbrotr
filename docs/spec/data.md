@@ -1105,7 +1105,7 @@ CREATE TABLE open_epoch (                -- v0.4: one row per epoch number that 
 );
 
 CREATE TABLE epoch_journal (             -- v0.2: one row per epoch of collect with a body row or, from v0.3, a sample, written before its bodies and deleted with its acknowledgement (flow.md#epoch); collect only: an import (v0.4) writes none
-  epoch    bigint PRIMARY KEY,           -- the number of the epoch, from v0.4 the one taken in open_epoch; a retry writes the row again
+  epoch    bigint PRIMARY KEY,           -- the number of the epoch, from v0.4 the one taken in open_epoch, in the same transaction; a retry writes the row again
   ins      integer NOT NULL,             -- insert day of the epoch's sightings and samples
   n        integer NOT NULL,             -- sightings in rows
   rows     bytea NOT NULL,               -- n sightings of 87 B: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, first_seen 8 (ms); little-endian
@@ -1414,7 +1414,7 @@ Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`
 <a id="write-chain"></a>
 ## The write chain and the invariants
 
-Every 2 s the writer closes an epoch and writes it in a fixed order: `relays` and `hosts` copies that do not exist yet and, from v0.2, the epoch's `epoch_journal` row; from v0.4 `by_arrival`, then `events`; then `sightings`, the locators (`id_index`, `tags`, `by_time`, `by_author`) and, from v0.5, `transitions` and `retention`, in parallel; then `sessions`; then, from v0.3, `samples`; then one PostgreSQL transaction, which also deletes the journal row. The timing, the permits and the cold partitions are in [flow.md#epoch](flow.md#epoch). The data invariants:
+Every 2 s the writer closes an epoch and writes it in a fixed order: from v0.2 the epoch's `epoch_journal` row, from v0.4 with the number of the epoch; `relays` and `hosts` copies that do not exist yet; from v0.4 `by_arrival`, then `events`; then `sightings`, the locators (`id_index`, `tags`, `by_time`, `by_author`) and, from v0.5, `transitions` and `retention`, in parallel; then `sessions`; then, from v0.3, `samples`; then one PostgreSQL transaction, which also deletes the journal row. The timing, the permits and the cold partitions are in [flow.md#epoch](flow.md#epoch). The data invariants:
 
 | Invariant | Who keeps it | Who checks it |
 |---|---|---|

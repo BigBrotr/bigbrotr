@@ -224,9 +224,9 @@ async fn ack_line_follows_the_transaction() {
     }
 }
 
-// Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one events
-// insert per month partition, each with the rows of its partition only, then sightings and the four locators, then
-// sessions; each starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every INSERT
+// Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one insert of
+// events, which makes one part for each month partition, then sightings and the four locators, then sessions; each
+// starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every INSERT
 // of the user collect in this database) and its part log (the partition and rows of the parts of each INSERT, as the
 // DDL partitions them).
 #[tokio::test]
@@ -234,8 +234,7 @@ async fn chain_order_events_first() {
     let db = TempDb::without_fsync().await;
     let relays = relays(&db, 3).await;
     // synthetic is in 2023-11 (from 1_700_000_000, 2023-11-14); every third event goes to 2023-12 (from
-    // 1_702_000_000, 2023-12-08) with the id of its new content. The months interleave, so a writer that splits
-    // the bodies by arrival and not by month fails.
+    // 1_702_000_000, 2023-12-08) with the id of its new content.
     let mut events = synthetic(120);
     for (e, at) in events.iter_mut().step_by(3).zip(1_702_000_000..) {
         e.created_at = at;
@@ -252,13 +251,13 @@ async fn chain_order_events_first() {
         ))
         .await
         .unwrap();
-    // hosts, relays, by_arrival, two of events, sightings, the four locators, sessions (`TempDb::query_log`).
+    // hosts, relays, by_arrival, events, sightings, the four locators, sessions (`TempDb::query_log`).
     let log: Vec<(String, i64, i64, String)> = db
         .query_log(
             "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
              toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
              WHERE current_database = ? AND endsWith(user, '_collect') AND query_kind = 'Insert' AND type = 'QueryFinish'",
-            11,
+            10,
         )
         .await;
     let of = |t: &str| -> Vec<(i64, i64)> {
@@ -275,9 +274,7 @@ async fn chain_order_events_first() {
             all.iter().map(|x| x.1).max().unwrap(),
         )
     };
-    assert_eq!(of("events").len(), 2, "{log:?}");
-    // Both inserts carry the one chain id of `events`: each part names its partition, so two parts of one partition
-    // each, with the rows of that partition, are one insert per partition.
+    assert_eq!(of("events").len(), 1, "{log:?}");
     let mut parts: Vec<(String, u64, u64)> = db
         .clickhouse()
         .query(
@@ -312,11 +309,7 @@ async fn chain_order_events_first() {
     assert!(by_arrival_step.1 <= events_step.0, "{log:?}");
     assert!(events_step.1 <= parallel.0, "{log:?}");
     assert!(parallel.1 <= sessions_step.0, "{log:?}");
-    assert_eq!(
-        log.len(),
-        11,
-        "one insert per table, two of events: {log:?}"
-    );
+    assert_eq!(log.len(), 10, "one insert per table: {log:?}");
 }
 
 // Property: the same epoch committed twice leaves the record of one commit: equal FINAL counts and rows, and no
