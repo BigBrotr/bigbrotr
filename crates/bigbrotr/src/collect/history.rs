@@ -96,8 +96,8 @@ use bigbrotr_store::coverage::{Held, HistoryEnd, Revisited};
 use bigbrotr_store::dedupe::{self, WindowId};
 use bigbrotr_store::disk::{self, PartitionSize};
 use bigbrotr_store::governor::Neg;
+use bigbrotr_store::pg;
 use bigbrotr_store::pg::rows::wanted;
-use bigbrotr_store::pg::{self, Probe};
 use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream, WantedKeys};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
@@ -122,12 +122,16 @@ use super::stages;
 use crate::config::{self, WantedRows};
 use crate::date::{now_ms, unix_ms, unix_s};
 use crate::metrics::{SpotKind, SpotResult};
+use crate::probe;
 
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
 /// (docs/spec/collect.md#relays, start value).
 pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
 /// The connections of the body fetch, and the most relays that the sweep serves at one time (docs/spec/collect.md#nip77).
 const FETCH_SLOTS: usize = 16;
+/// An id of a refetch loses its rows when none of its relays could be asked for this long
+/// (docs/spec/collect.md#refetch, start value).
+const REFETCH_WAIT: Duration = Duration::from_secs(3_600);
 /// The shortest span of one read of a relay's known ids (`relay_set`): one day of the record.
 const KNOWN_READ_S: u64 = 86_400;
 /// The reads of one `relay_set`, at most: a window longer than this many days is read in this many equal spans.
@@ -160,11 +164,6 @@ pub(super) const REQUEST_SLOW: Duration = Duration::from_secs(60);
 /// NIP-77 sessions in a row that end `interrupted` by the relay: the relay is probed again
 /// (docs/spec/collect.md#class).
 const NEG_ERRORS: u32 = 3;
-/// A relay is probed again this long after its last probe (docs/spec/collect.md#class).
-const PROBE_AGAIN: Duration = Duration::from_secs(7 * 86_400);
-/// Step 4 of the probe asks the newest known id with `created_at` at most this far before now: step 3 asked nothing
-/// newer (docs/spec/collect.md#class).
-const PROBE_BEFORE_S: u64 = 3_600;
 /// The probes that read the ids of their step 4 at once. The read of a relay with no sighting goes through all of
 /// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
 const PROBE_READS: usize = 4;
@@ -334,9 +333,27 @@ struct Sweep {
     later: bool,
     /// So many of them found no place in the pool at the last page: the plan leaves them these at its next step.
     lacks: usize,
+    /// The session of each relay under which the fetch asks the ids of a refetch (`Hub::refetch`).
+    refetches: HashMap<RelayId, SessionId>,
+    /// The ids of a refetch none of whose relays could be asked at the last step with credit, each with the value of
+    /// `credited` at the first such step.
+    unasked: HashMap<EventId, Duration>,
+    /// How long the plan has had credit, step by step, and the time of the last step when it had some: at credit 0
+    /// nothing is asked, so that time is no wait for a relay.
+    credited: Duration,
+    credit_at: Option<SystemTime>,
 }
 
 impl Sweep {
+    /// The time with credit up to the plan step at `now`, which has credit or not.
+    fn credited(&mut self, now: SystemTime, credit: bool) -> Duration {
+        if let Some(at) = self.credit_at {
+            self.credited += now.duration_since(at).unwrap_or_default();
+        }
+        self.credit_at = credit.then_some(now);
+        self.credited
+    }
+
     /// A pass starts before the first row.
     fn begin(&mut self, looks: bool) {
         self.at = Some(None);
@@ -739,6 +756,7 @@ impl Runner {
             self.slow_requests();
             self.sweep(true).await;
         }
+        self.refetch().await;
         self.pump();
         self.drain().await;
     }
@@ -766,12 +784,15 @@ impl Runner {
                 continue;
             }
             asked.late = true;
-            // A copy that waits for the dedupe read is in no map yet.
+            // A copy that waits for the dedupe read is in no map yet. The store holds every id of a refetch.
             let leaving = self.parts.hub.leaving(&asked.req.ids);
+            let stored = self.parts.hub.refetches(asked.req.session);
             let came: HashSet<EventId> = {
                 let map = super::admit::read_map(&self.parts.map);
                 let here = |id: &mut EventId| {
-                    leaving.contains(id) || map.known_id(id).is_some() || map.skipped(id)
+                    leaving.contains(id)
+                        || (!stored && map.known_id(id).is_some())
+                        || map.skipped(id)
                 };
                 asked.req.ids.extract_if(.., here).collect()
             };
@@ -1248,7 +1269,7 @@ impl Runner {
             let p = probes.get(&relay);
             let old = p
                 .and_then(|p| p.probe.probed_at)
-                .is_none_or(|at| now.duration_since(at).is_ok_and(|d| d >= PROBE_AGAIN));
+                .is_none_or(|at| now.duration_since(at).is_ok_and(|d| d >= probe::AGAIN));
             let due = p.and_then(|p| p.probe.class).is_none()
                 || old
                 || self.neg_errors.get(&relay).copied().unwrap_or(0) >= NEG_ERRORS;
@@ -1345,30 +1366,22 @@ impl Runner {
             && (status.socket == Socket::Backoff || self.unreached.waits(relay, at_ms)))
     }
 
-    /// Probes `relay`. Step 4 asks the newest id that the relay gave here with `created_at` at or below `now` − 1 h
-    /// (`Store::newest_id`); of a relay that gave none, ids of the last 24 h that other relays gave
-    /// (`samples::probe_window`). A read that fails probes nothing: the next read of the probes tries again.
+    /// Probes `relay`, with the ids of `probe::step_ids` for step 4. A read of them that fails probes nothing: the
+    /// next read of the probes tries again.
     fn probe(&mut self, relay: RelayId, now: SystemTime) {
         self.probing.insert(relay);
-        let until = unix_s(now).saturating_sub(PROBE_BEFORE_S);
         let (store, actors) = (
             Arc::clone(&self.parts.store),
             Arc::clone(&self.parts.actors),
         );
         let (reads, tx) = (Arc::clone(&self.probe_reads), self.probed_tx.clone());
-        let (window, seed) = (samples::probe_window(until), self.spread.hash_one(relay.0));
+        let seed = self.spread.hash_one(relay.0);
         tokio::spawn(async move {
-            let ids = async {
+            let ids = {
                 let _read = reads.acquire().await;
-                if let Some(id) = store.newest_id(relay, until).await? {
-                    return Ok(vec![id]);
-                }
-                let limit = u32::try_from(samples::SAMPLE).unwrap_or(u32::MAX);
-                let held = store.held_elsewhere(relay, window, limit, seed).await?;
-                let ids = samples::elsewhere(&held, window, seed);
-                Ok::<_, bigbrotr_store::Error>(ids.iter().map(|k| k.id).collect())
+                probe::step_ids(&store, Some(relay), now, seed).await
             };
-            let probed = match ids.await {
+            let probed = match ids {
                 Ok(ids) => {
                     // The actor of now: a registry change can have stopped the one of the step.
                     let result = read_actors(&actors).get(&relay).map(|h| h.probe(ids));
@@ -1415,13 +1428,7 @@ impl Runner {
             return;
         };
         let now = self.now;
-        let probe = Probe {
-            class: Some(p.probe.class),
-            probed_at: Some(now),
-            page: Some(i32::try_from(p.probe.page).unwrap_or(i32::MAX)),
-            auth_required: Some(p.probe.auth_required),
-            broad_filters_refused: broad_filters(&p),
-        };
+        let probe = probe::row(&p, now);
         if let Some(result) = broad_result(&p) {
             self.parts
                 .board
@@ -1701,6 +1708,9 @@ impl Runner {
             if self.fetch.open(*session) > 0 && self.sweep.serves.contains_key(relay) {
                 self.sweep.again.insert(*relay);
             }
+            self.fetch.give_back(*session);
+        }
+        for session in self.sweep.refetches.values() {
             self.fetch.give_back(*session);
         }
         let open = self.windows.iter().map(|w| Assign::Close(w.window));
@@ -3111,12 +3121,7 @@ impl Runner {
         let mut asks = self.asks(&page);
         let relays: BTreeSet<RelayId> = asks.iter().flat_map(|w| &w.holders).copied().collect();
         let mut ways = self.ways(relays.iter().copied());
-        let askable = |relay: &RelayId| {
-            let url = self.parts.board.url(*relay);
-            let late = self.asked.get(relay).is_some_and(|a| a.late);
-            !late && ways.can(*relay) && url.is_some_and(|u| self.parts.table.paused(&u).is_none())
-        };
-        let askable: BTreeSet<RelayId> = relays.into_iter().filter(askable).collect();
+        let askable = self.askable(relays, &ways);
         let busy = self.busy();
         // A relay whose socket is open first: its turn takes no new connection.
         let turn = |r: &RelayId| !self.sweep.turns.contains(r) && !busy.contains(r);
@@ -3176,6 +3181,130 @@ impl Runner {
             self.fetch.sweep(session, relay, &wanted);
         }
         Some(lacks)
+    }
+
+    /// Those of `relays` that can get a body request now.
+    fn askable(&self, relays: BTreeSet<RelayId>, ways: &Ways) -> BTreeSet<RelayId> {
+        let askable = |relay: &RelayId| {
+            let url = self.parts.board.url(*relay);
+            let late = self.asked.get(relay).is_some_and(|a| a.late);
+            !late && ways.can(*relay) && url.is_some_and(|u| self.parts.table.paused(&u).is_none())
+        };
+        relays.into_iter().filter(askable).collect()
+    }
+
+    /// The ids that a refetch wrote into `wanted` (docs/spec/collect.md#refetch), at each plan step with credit: at
+    /// most one request of them a relay, and only on the turns that the sweep leaves and at relays with no other work,
+    /// so no NIP-77 id waits for them. The store holds these ids, so what the map knows says nothing here: the stage
+    /// reads the level of each body (`Hub::refetch`). An id none of whose relays could be asked for `REFETCH_WAIT`
+    /// of the time with credit loses its rows, or a relay that never comes back would hold the job for ever.
+    async fn refetch(&mut self) {
+        let credit = self.credit() > 0;
+        let clock = self.sweep.credited(self.now, credit);
+        if !credit {
+            return;
+        }
+        if self.parts.keys.borrow().waiting > 0 || !self.parts.hub.page(SWEEP_PAGE) {
+            return;
+        }
+        let rows = match self.parts.store.refetch_rows().await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(error = %e, "wanted rows of a refetch not read; read again at the next step");
+                self.parts.hub.leaving(&[]);
+                return;
+            }
+        };
+        let same = |a: &wanted::Wanted, b: &wanted::Wanted| a.key.id == b.key.id;
+        let ids: Vec<EventId> = rows.chunk_by(same).map(|w| EventId(w[0].key.id)).collect();
+        // Also with no row: the hub keeps no id for the page any more.
+        let leaving = self.parts.hub.leaving(&ids);
+        let relay = |w: &wanted::Wanted| u32::try_from(w.key.relay).ok().map(RelayId);
+        let relays: BTreeSet<RelayId> = rows.iter().filter_map(relay).collect();
+        let mut ways = self.ways(relays.iter().copied());
+        let askable = self.askable(relays, &ways);
+        let mut works = self.busy();
+        works.extend(self.running());
+        works.extend(self.sweep.serves.keys());
+        let mut open: BTreeMap<RelayId, usize> = BTreeMap::new();
+        for (relay, session) in &self.sweep.refetches {
+            let n = self.fetch.open(*session);
+            if n > 0 {
+                open.insert(*relay, n);
+            }
+        }
+        let used = self.sweep.serves.len() + open.len();
+        let mut turns = self.sweep_most().saturating_sub(used);
+        let mut by_relay: BTreeMap<RelayId, Vec<Wanted>> = BTreeMap::new();
+        let mut unasked = HashMap::new();
+        let mut lost = Vec::new();
+        for (id, rows) in ids.into_iter().zip(rows.chunk_by(same)) {
+            if leaving.contains(&id) || self.fetch.holds(&id) {
+                continue;
+            }
+            let holders: Vec<RelayId> = rows
+                .iter()
+                .filter_map(relay)
+                .filter(|r| askable.contains(r))
+                .collect();
+            if holders.is_empty() {
+                let since = *self.sweep.unasked.get(&id).unwrap_or(&clock);
+                if clock.saturating_sub(since) >= REFETCH_WAIT {
+                    lost.push(id);
+                } else {
+                    unasked.insert(id, since);
+                }
+                continue;
+            }
+            let has = |r: &&RelayId| open.get(r).is_some_and(|n| *n < fetch::IDS_PER_REQUEST);
+            let relay = match holders.iter().filter(has).min_by_key(|r| open.get(r)) {
+                Some(relay) => *relay,
+                None => {
+                    let takes = |r: &&RelayId| {
+                        turns > 0 && !open.contains_key(r) && !works.contains(r) && ways.take(**r)
+                    };
+                    let Some(relay) = holders.iter().find(takes) else {
+                        continue;
+                    };
+                    turns -= 1;
+                    *relay
+                }
+            };
+            *open.entry(relay).or_default() += 1;
+            let attempts = rows.iter().map(|w| w.attempts).max().unwrap_or(0);
+            by_relay.entry(relay).or_default().push(Wanted {
+                id,
+                holders,
+                attempts: u8::try_from(attempts.max(0)).unwrap_or(fetch::ATTEMPTS),
+            });
+        }
+        self.sweep.unasked = unasked;
+        for (relay, wanted) in by_relay {
+            let session = match self.sweep.refetches.get(&relay) {
+                Some(s) => *s,
+                None => {
+                    let s = self.parts.ids.next().await;
+                    self.parts.hub.refetch(s);
+                    self.sweep.refetches.insert(relay, s);
+                    s
+                }
+            };
+            self.fetch.refetch(session, relay, &wanted);
+        }
+        if !lost.is_empty() {
+            match self.parts.store.drop_refetch(&lost).await {
+                Ok(rows) => {
+                    tracing::info!(
+                        ids = lost.len(),
+                        rows,
+                        "no relay to ask for these ids of a refetch"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "wanted rows of a refetch stay for the next step")
+                }
+            }
+        }
     }
 
     /// The ids of `page` whose bodies the sweep can ask, each with every relay that has a row of it. The rows of the
@@ -3463,7 +3592,7 @@ async fn newest_set(
         t_from: window.t_to,
         t_to: window.t_to,
     };
-    let (mut set, mut length) = (Vec::new(), PROBE_BEFORE_S);
+    let (mut set, mut length) = (Vec::new(), 3_600);
     while part.t_from > window.t_from {
         let from = window.t_from.max(part.t_from.saturating_sub(length));
         let mut ids = if provenance {
@@ -3552,23 +3681,6 @@ async fn session_wanted(
             })
         })
         .collect())
-}
-
-/// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;
-/// `false` when step 3 did not end with an empty `EOSE`, so the relay made no claim that step 4 tests; `None` when
-/// step 3 was empty and step 4 had no id to ask, or step 3 did not go out.
-fn broad_filters(p: &Probed) -> Option<bool> {
-    let mut flag = None;
-    for step in &p.steps {
-        match *step {
-            Step::History { end, events, .. } => {
-                flag = (end != StepEnd::Eose || events > 0).then_some(false);
-            }
-            Step::Ids { .. } => flag = Some(p.probe.broad_filters_refused),
-            Step::Live { .. } | Step::Nip77 { .. } => {}
-        }
-    }
-    flag
 }
 
 /// How step 4 of a probe went, when it asked an id: a relay that serves one after an empty broad answer fails it.

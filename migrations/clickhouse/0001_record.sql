@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS events (
   content_len UInt32               CODEC(ZSTD(3)),   -- bytes of content as received, at every level
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) CODEC(ZSTD(1)),
   ins         UInt16               CODEC(ZSTD(3)),   -- insert day of the first body row of this id
-  ver         UInt32 MATERIALIZED 65536 * toUInt8(level) + (65535 - ins) CODEC(ZSTD(1)),
+  lowered     UInt8 DEFAULT 0      CODEC(ZSTD(1)),   -- 1: a marked event, kept at this level for good
+  ver         UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
+                                  + (65535 - ins) CODEC(ZSTD(1)),
   INDEX ins_mm ins TYPE minmax GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(ver)
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
@@ -258,6 +260,17 @@ CREATE TABLE IF NOT EXISTS prune_keys (
   id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
 SETTINGS storage_policy = 'derived';
+
+-- One row per event that prune --import kept with no sighting, where the insert day and the month say it has one
+CREATE TABLE IF NOT EXISTS prune_kept (
+  ins        UInt16           CODEC(ZSTD(3)),        -- the insert day of its body
+  created_at UInt64           CODEC(Delta, ZSTD(3)),
+  id         FixedString(32)  CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree
+PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
+                     toYYYYMM(toDateTime(least(created_at, 4294967295))))
+ORDER BY (ins, created_at, id)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- One row per import run
 CREATE TABLE IF NOT EXISTS imports (

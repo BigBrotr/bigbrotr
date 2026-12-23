@@ -29,9 +29,9 @@ const DAILY_S: u32 = 86_400;
 /// The census does not run when its heartbeat is older than 3 of its ticks (docs/spec/flow.md#status).
 const CENSUS_STALE_MS: i64 = 30_000;
 /// `SeenOnNoOtherHigh` fires above this share (start value, docs/spec/flow.md#alerts).
-const SEEN_ON_NO_OTHER_HIGH: f32 = 0.25;
+pub const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
 /// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
-const LISTED_DOWN_HOLD_MS: i64 = 300_000;
+pub const LISTED_DOWN_HOLD_S: u64 = 300;
 
 /// The document of the relay of `url` at `now_ms`, for an installation whose collect is `collect`, with the `collection`
 /// of `collections`.
@@ -405,7 +405,10 @@ async fn alerts(
     now_ms: i64,
 ) -> Result<Vec<RelayAlert>, Error> {
     let mut out = Vec::new();
-    if let Some(share) = r.seen_on_no_other.filter(|s| *s > SEEN_ON_NO_OTHER_HIGH) {
+    if let Some(share) = r
+        .seen_on_no_other
+        .filter(|s| f64::from(*s) > SEEN_ON_NO_OTHER_HIGH)
+    {
         // the status row holds the share since its last write
         out.push(RelayAlert {
             name: "SeenOnNoOtherHigh".to_owned(),
@@ -420,7 +423,7 @@ async fn alerts(
     } else {
         None
     };
-    let firing = since.map(|s| s.saturating_add(LISTED_DOWN_HOLD_MS));
+    let firing = since.map(|s| s.saturating_add_unsigned(LISTED_DOWN_HOLD_S * 1000));
     if let Some(firing) = firing.filter(|f| *f <= now_ms) {
         out.push(RelayAlert {
             name: "ListedRelayDown".to_owned(),

@@ -33,7 +33,7 @@ const SETTLED_ENUMS: [(&str, usize); 8] = [
 
 /// SHA-256 of the logical text of the migrated engine, pinned at the v0.2 close. Only the plan pull request that
 /// decides a change of a settled item pins it again (docs/spec/data.md#freeze).
-const LOGICAL_SHA256: &str = "ef395252a47e18dfb808c2ce1de85160d3633038036c5fba1a5eff358fa32c4a";
+const LOGICAL_SHA256: &str = "b010fe7fa0aaec4366ce6f11c72f446b01a22dbee5948c31171d526dab4bc96b";
 
 /// The tables whose partition granularity is settled at the v0.3 close (docs/spec/data.md#partitions).
 const PARTITION_TABLES: [&str; 2] = ["events", "sightings"];
@@ -398,7 +398,7 @@ const V03: [&str; 14] = [
 
 /// The tables of v0.4 beside the statistics and working tables. Source of truth: the release lines of
 /// docs/spec/data.md (#transitions, #small-record, #locators).
-const V04: [&str; 3] = ["by_arrival", "imports", "retention"];
+const V04: [&str; 4] = ["by_arrival", "imports", "prune_kept", "retention"];
 
 /// The tables and the column of v0.5 beside the statistics tables. Source of truth: the release lines of
 /// docs/spec/data.md (#sessions, #transitions, #census-tables, #census-derived).
@@ -791,7 +791,7 @@ fn judge(t: &mut Cases, planted: &[Planted], mut found: Vec<String>) {
 
 /// The PostgreSQL tables of v0.3, the two `relay_status` columns that v0.3 reads and the samples columns of
 /// `epoch_journal`. Source of truth: the release line of docs/spec/data.md#postgresql.
-const V03_PG: [&str; 20] = [
+const V03_PG: [&str; 21] = [
     "alert_state",
     "backup_proof",
     "candidate",
@@ -812,6 +812,7 @@ const V03_PG: [&str; 20] = [
     "relay_status.refused_since",
     "repeats",
     "role_status",
+    "seen",
 ];
 
 /// One table of the schema `public` as the PostgreSQL catalog gives it.
