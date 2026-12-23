@@ -639,10 +639,10 @@ Rules:
   | Code | Error when |
   |---|---|
   | `cors` | the answer has no `Access-Control-Allow-Origin` header (NIP-11: a relay MUST accept CORS requests) |
-  | `type:<field>` | a field has the wrong JSON type: a string for `name`, `description`, `banner`, `icon`, `pubkey`, `self`, `contact`, `software`, `version`, `terms_of_service`, `payments_url`; an array of integers for `supported_nips`; an object for `limitation` and `fees`; in `limitation`, an integer ≥ 0 for each number and a boolean for `auth_required`, `payment_required`, `restricted_writes`. `<field>` is the path, for example `type:limitation.max_limit` |
+  | `type:<field>` | a field has the wrong JSON type: a string for `name`, `description`, `banner`, `icon`, `pubkey`, `self`, `contact`, `software`, `version`, `terms_of_service`, `payments_url`; an array of integers from 0 to 65535 for `supported_nips`; an object for `limitation` and `fees`; in `limitation`, an integer ≥ 0 for each number and a boolean for `auth_required`, `payment_required`, `restricted_writes`. `<field>` is the path, for example `type:limitation.max_limit` |
   | `hex:<field>` | `pubkey` or `self` is a string but not 64 lower-case hex characters |
   | `url:software` | `software` is a string that is not a URL with a scheme (NIP-11: "this MUST be a URL to the project's homepage") |
-  | `legacy:<field>` | a field that an earlier NIP-11 text defined and today's text does not (`privacy_policy`, `posting_policy`, `relay_countries`, `language_tags`, `tags`, `attributes`, `retention`) has the wrong JSON type, or a `retention` entry whose `kinds` is not an array of integers or two-integer ranges, or whose `time` or `count` is neither an integer ≥ 0 nor `null`. It is counted apart and never shown as an error of NIP-11: the relay follows a text that is no longer the NIP (read at `nostr-protocol/nips` `6de9d24`, 2026-12-16) |
+  | `legacy:<field>` | a field that an earlier NIP-11 text defined and today's text does not (`privacy_policy`, `posting_policy`, `relay_countries`, `language_tags`, `tags`, `attributes`, `retention`) has the wrong JSON type, or a `retention` entry whose `kinds` is not an array of integers from 0 to 65535 or two-integer ranges of them, or whose `time` or `count` is neither an integer ≥ 0 nor `null`. It is counted apart and never shown as an error of NIP-11: the relay follows a text that is no longer the NIP (read at `nostr-protocol/nips` `6de9d24`, 2026-12-16) |
 
   A field with a `type:`, `hex:` or `legacy:` error is stored as absent in the extracted fields, never guessed. `url:software` only counts: the field is a string and is kept as the relay states it, for `latest.nip11.software` and for the `s` tag ([nip66.md#layer-1](nip66.md#layer-1)).
 - **Default set.** `open` and `read` from v0.3; `nip11`, `http`, `dns`, `ssl` from v0.5. `net` and `geo` turn on when the user gives the databases. `write`, `stored` and `retained` only with `write_probe = true`.
@@ -1109,7 +1109,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
                "phases_ms": { "dns": 18, "tcp": 61, "tls": 72, "upgrade": 54 }, "tcp_v4": "ok", "tcp_v6": null },
     "read":  { "at_ms": 1796825112000, "status": "ok", "ms": 243, "events": 1 },
     "write": null,
-    "nip11": { "at_ms": 1796824803000, "status": "ok", "software": "strfry", "version": "1.0.4",
+    "nip11": { "at_ms": 1796824803000, "status": "ok", "software": "git+https://github.com/hoytech/strfry.git", "version": "1.0.4",
                "declared_nips": [1, 2, 4, 9, 11, 22, 28, 40, 70, 77],
                "limitation": { "max_limit": 500, "max_message_length": 131072, "auth_required": false },
                "retention": null, "conformance_errors": [], "rule_version": 1 },

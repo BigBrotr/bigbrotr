@@ -21,6 +21,8 @@ pub use event::{Parsed, parse};
 pub use policy::KindPolicy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+/// The one SHA-256 of the workspace, for a crate that hashes what it stores: the NIP-11 documents of the census.
+pub use sha2::{Digest, Sha256};
 pub use time::unix_ms;
 
 /// SHA-256 of the NIP-01 serialization of an event.
