@@ -417,7 +417,8 @@ impl Rig {
         out
     }
 
-    /// Three rows with fixed random values in each table of `others` that is empty.
+    /// Three rows with fixed random values in each table of `others` that is empty. `gone` of `list_span` is the mark of a
+    /// deleted row, which the engine takes as 0 or 1 alone.
     async fn fill_others(&self) {
         for (table, (rows, _)) in self.others().await {
             if rows > 0 {
@@ -427,7 +428,8 @@ impl Rig {
                 .db
                 .clickhouse()
                 .query(
-                    "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', type)), ', ') FROM system.columns \
+                    "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', if(name = 'gone', 'Bool', type))), ', ') \
+                     FROM system.columns \
                      WHERE database = currentDatabase() AND table = ? AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
                 )
                 .bind(&table)

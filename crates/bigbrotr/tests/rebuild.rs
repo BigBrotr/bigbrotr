@@ -828,6 +828,19 @@ async fn statistics_from_the_record() {
     let end = format!("\t{day}\t{}\n", count.first().unwrap());
     assert!(text.ends_with(&end), "{text}");
 
+    // The events of a month hold the causes of their removals, so a monthly table is made from three tables more.
+    const MADE_FROM: [&[&str]; 3] = [
+        &["rebuild", "current", "-q"],
+        &["rebuild", "deletion", "-q"],
+        &["rebuild", "write_relay_span", "-q"],
+    ];
+    for of in MADE_FROM {
+        let out = with_go_ahead(&db, &collect, &["rebuild", "overlap", "--json"]).await;
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert_eq!(json(&out)["fix"][0], format!("bigbrotr rebuild {}", of[1]));
+        let out = with_go_ahead(&db, &collect, of).await;
+        assert_eq!(out.status.code(), Some(0), "{of:?}: {}", stderr(&out));
+    }
     let out = with_go_ahead(&db, &collect, &["rebuild", "overlap", "--json"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let doc = json(&out);
