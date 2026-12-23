@@ -1,5 +1,8 @@
 //! The cursor of a statistics page (docs/spec/api.md#pagination): the key of its last item, the hash of the question and
-//! its filter, and the insert day of page 1, so every page of a walk has one cut.
+//! its filter, and the insert day of page 1, so every page of a walk has one cut. For a table of the monthly job the
+//! hash holds the run of each month too, as a month can be counted again while the newest day stays.
+
+use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{ProblemField, Question};
 use serde::{Deserialize, Serialize};
@@ -19,11 +22,17 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
-    /// The cursor after the item with the key `key` of an answer at the end of the insert day `cut`.
-    pub(super) fn after(question: Question, args: &str, key: &[u32], cut: u16) -> Cursor {
+    /// The cursor after the item with the key `key` of an answer at the end of the insert day `cut`, from the runs
+    /// `runs` of its months.
+    pub(super) fn after(
+        (question, args): (Question, &str),
+        runs: &BTreeMap<u32, u16>,
+        key: &[u32],
+        cut: u16,
+    ) -> Cursor {
         Cursor {
             k: key.to_vec(),
-            f: hash(question, args),
+            f: hash(question, args, runs),
             c: date(cut.into()),
         }
     }
@@ -32,19 +41,24 @@ impl Cursor {
         encode(self)
     }
 
-    /// The key and the insert day of a `next` of this question and filter: `400 cursor-filter-mismatch` for one of
-    /// another, `400 invalid-filter` for a text that is none.
-    pub(super) fn read<const N: usize>(
-        text: &str,
+    /// `400 invalid-filter` for a text that is no cursor.
+    pub(super) fn read(text: &str) -> Result<Cursor, ReadError> {
+        decode(text)
+    }
+
+    /// The key and the insert day of a `next` of this question, filter and runs: `400 cursor-filter-mismatch` for one
+    /// of another, `400 invalid-filter` for one that no page gave.
+    pub(super) fn of<const N: usize>(
+        self,
         question: Question,
         args: &str,
+        runs: &BTreeMap<u32, u16>,
     ) -> Result<([u32; N], u16), ReadError> {
-        let cursor: Cursor = decode(text)?;
-        if cursor.f != hash(question, args) {
+        if self.f != hash(question, args, runs) {
             return Err(ReadError::CursorFilterMismatch);
         }
-        let key = cursor.k.try_into().ok();
-        key.zip(day(&cursor.c)).ok_or_else(not_one)
+        let key = self.k.try_into().ok();
+        key.zip(day(&self.c)).ok_or_else(not_one)
     }
 }
 
@@ -54,9 +68,14 @@ pub(super) fn not_one() -> ReadError {
     invalid(vec![ProblemField::new("cursor", reason)])
 }
 
-fn hash(question: Question, args: &str) -> String {
-    let filter = serde_json::json!([question.word(), args]).to_string();
-    let hash = blake3::hash(filter.as_bytes());
+fn hash(question: Question, args: &str, runs: &BTreeMap<u32, u16>) -> String {
+    let filter = if runs.is_empty() {
+        serde_json::json!([question.word(), args])
+    } else {
+        let runs: Vec<(&u32, &u16)> = runs.iter().collect();
+        serde_json::json!([question.word(), args, runs])
+    };
+    let hash = blake3::hash(filter.to_string().as_bytes());
     hash.to_hex().chars().take(16).collect()
 }
 
@@ -83,13 +102,14 @@ mod tests {
     const KINDS: &str = "--kinds 1";
 
     // Property: a cursor gives its key and its day back to its own question and filter, and is `cursor-filter-mismatch`
-    // for any other, also for the same filter of another question; a text that no page gave is
-    // `invalid-filter`, whatever is wrong in it. Source of truth: docs/spec/api.md#pagination, and the cursor written in
+    // for any other, also for the same filter of another question and after a new run of one month; a text that no page
+    // gave is `invalid-filter`, whatever is wrong in it. Source of truth: docs/spec/api.md#pagination, and the cursor written in
     // the example of docs/spec/api.md#res-stats.
     #[test]
     fn cursor_of_its_filter() {
-        let page = Cursor::after(Question::Events, KINDS, &[20_785, 1], 20_796).text();
-        let read = |text: &str, question, args| Cursor::read::<2>(text, question, args);
+        let none = BTreeMap::new();
+        let page = Cursor::after((Question::Events, KINDS), &none, &[20_785, 1], 20_796).text();
+        let read = |text: &str, question, args| Cursor::read(text)?.of::<2>(question, args, &none);
         assert_eq!(
             read(&page, Question::Events, KINDS).unwrap(),
             ([20_785, 1], 20_796)
@@ -103,7 +123,18 @@ mod tests {
             let other = problem(read(&page, question, args).unwrap_err());
             assert_eq!(other, "/docs/problems#cursor-filter-mismatch");
         }
-        let hash = hash(Question::Events, KINDS);
+        let runs = |day: u16| BTreeMap::from([(202_610, 20_793), (202_611, day)]);
+        let page = Cursor::after((Question::Overlap, ""), &runs(20_796), &[1], 20_796).text();
+        let of = |day| {
+            Cursor::read(&page)
+                .unwrap()
+                .of::<1>(Question::Overlap, "", &runs(day))
+        };
+        assert_eq!(of(20_796).unwrap(), ([1], 20_796));
+        let again = problem(of(20_795).unwrap_err());
+        assert_eq!(again, "/docs/problems#cursor-filter-mismatch");
+
+        let hash = hash(Question::Events, KINDS, &none);
         let wire = |k: &str, c: &str, more: &str| {
             let json = format!(r#"{{"k":{k},"f":"{hash}","c":"{c}"{more}}}"#);
             crate::cursor::b64url(json.as_bytes())

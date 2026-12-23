@@ -102,6 +102,8 @@ pub struct RelayItem {
 pub struct SeenOnNoOther {
     /// `YYYY-MM`.
     pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
+    pub as_of: String,
     pub events: u64,
     pub share: f64,
     /// Whether the author declares this relay as a write relay at `created_at`.

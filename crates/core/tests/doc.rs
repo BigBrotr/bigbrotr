@@ -2223,8 +2223,9 @@ fn quoted_value(text: &str, key: &str) -> String {
 }
 
 /// Property: `Cut::cite` writes the one `cite` format of api.md#cut, character for character, with and without
-/// `canon_removed`; the command ends with `--as-of <as_of>` only for a question kept per insert day; the slot of a
-/// v0.8 question is its `params` as `name value` pairs, or `params none`.
+/// `canon_removed`; the command ends with `--as-of <as_of>` only for a question kept per insert day; months that were
+/// counted on more than one day have the first and the last one; the slot of a v0.8 question is its `params` as
+/// `name value` pairs, or `params none`.
 /// Source of truth: the example cut and its `cite` line in the text of api.md#cut, the two `cite` lines of
 /// cli.md#stats, the template `map <canon>[ (removed months <canon_removed>)]` and the table of the denominator slot
 /// of api.md#cut.
@@ -2241,6 +2242,7 @@ fn cite_format() {
         question: Question::Replication(CountBy::SeenAtAnyTime),
         filter: "2026-11, kinds 1",
         args: "--month 2026-11 --kinds 1",
+        oldest_run: None,
         denominator: Denominator::Covered {
             covered: 1301,
             collected: 1482,
@@ -2266,6 +2268,7 @@ fn cite_format() {
         question: Question::Events,
         filter: "2026-11-28..2026-11-30, kinds 1",
         args: "--period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
+        oldest_run: None,
         denominator: Denominator::Covered {
             covered: 1294,
             collected: 1482,
@@ -2320,6 +2323,7 @@ fn cite_format() {
         question: Question::Overlap,
         filter: "",
         args: "",
+        oldest_run: None,
         denominator: Denominator::None,
     };
     assert_eq!(
@@ -2329,6 +2333,16 @@ fn cite_format() {
              e67d23e7820c · schema 8 · denominator none · bigbrotr stats overlap",
             cut.source
         )
+    );
+    let runs = cut.cite(&Cited {
+        oldest_run: Some("2026-11-08"),
+        ..overlap
+    });
+    let days = between(&text, "their days are `", "`");
+    assert_eq!(days, "as of insert days 2026-11-08 to 2026-12-09");
+    assert!(
+        runs.contains(&format!(" · overlap · {days} · map 14 · ")),
+        "{runs}"
     );
     let two = Cut {
         imports: vec![1, 301],
@@ -2383,6 +2397,7 @@ fn cite_format() {
             question: Question::SpotChecks,
             filter: "",
             args: "",
+            oldest_run: None,
             denominator: Denominator::Params(&min_answers),
         })
         .ends_with(" · schema 8 · min_answers 20 · bigbrotr stats spot-checks --as-of 2026-12-09")
@@ -2398,6 +2413,7 @@ fn cite_format() {
                 question: Question::Authors,
                 filter: "2026-10..2026-11, period month",
                 args: "--period month --since 2026-10 --until 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Covered {
                     covered: 1294,
                     collected: 1482,
@@ -2410,6 +2426,7 @@ fn cite_format() {
                 question: Question::Delay,
                 filter: "2026-11, kinds 1",
                 args: "--month 2026-11 --kinds 1",
+                oldest_run: None,
                 denominator: Denominator::None,
             },
         ),
@@ -2419,6 +2436,7 @@ fn cite_format() {
                 question: Question::Deletions,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::None,
             },
         ),
@@ -2428,6 +2446,7 @@ fn cite_format() {
                 question: Question::Overlap,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::None,
             },
         ),
@@ -2437,6 +2456,7 @@ fn cite_format() {
                 question: Question::Relay,
                 filter: "wss://relay.example.com 2026-10..2026-11",
                 args: "wss://relay.example.com --since 2026-10 --until 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Covered {
                     covered: 1294,
                     collected: 1482,
@@ -2449,6 +2469,7 @@ fn cite_format() {
                 question: Question::ArrivalSpread,
                 filter: "2026-10..2026-11, kinds 1",
                 args: "--since 2026-10 --until 2026-11 --kinds 1",
+                oldest_run: None,
                 denominator: Denominator::Params(&none),
             },
         ),
@@ -2458,6 +2479,7 @@ fn cite_format() {
                 question: Question::SpotChecks,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Params(&min_answers),
             },
         ),
@@ -2467,6 +2489,7 @@ fn cite_format() {
                 question: Question::DeletionCompliance,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Params(&none),
             },
         ),
@@ -2476,6 +2499,7 @@ fn cite_format() {
                 question: Question::NoHolderLeft,
                 filter: "2026-09..2026-11",
                 args: "--since 2026-09 --until 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Params(&none),
             },
         ),
@@ -2485,6 +2509,7 @@ fn cite_format() {
                 question: Question::SelectiveAbsence,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Params(&shares),
             },
         ),
@@ -2494,6 +2519,7 @@ fn cite_format() {
                 question: Question::RelayReach,
                 filter: "2026-11-10..2026-12-09",
                 args: "--days 30 --min-checks 5 --network clearnet",
+                oldest_run: None,
                 denominator: Denominator::Params(&clearnet),
             },
         ),
@@ -2503,6 +2529,7 @@ fn cite_format() {
                 question: Question::Zaps,
                 filter: "2026-11, target_type p",
                 args: "--month 2026-11 --target-type p",
+                oldest_run: None,
                 denominator: Denominator::Params(&none),
             },
         ),
@@ -2577,6 +2604,7 @@ mod cut {
                     question,
                     filter: "2026-11",
                     args: "--month 2026-11",
+                    oldest_run: None,
                     denominator: Denominator::None,
                 });
                 let rest = line
@@ -2931,6 +2959,7 @@ fn unknown_is_never_zero() {
             question: Question::Deletions,
             filter: "2026-11",
             args: "--month 2026-11",
+            oldest_run: None,
             denominator: Denominator::None,
         },
         &["/targets", "/marked"],
@@ -2942,6 +2971,7 @@ fn unknown_is_never_zero() {
             question: Question::Relay,
             filter: "wss://relay.example.com 2026-10..2026-11",
             args: "wss://relay.example.com --since 2026-10 --until 2026-11",
+            oldest_run: None,
             denominator: Denominator::None,
         },
         &["/seen_on_no_other", "/overlap"],
@@ -4351,6 +4381,7 @@ fn replication_numbers_from_the_histogram() {
     let of = |histogram: &[(u32, u64)]| {
         Replication::of(
             "2026-11".to_owned(),
+            "2026-12-09".to_owned(),
             1,
             &histogram.iter().copied().collect(),
         )
@@ -4389,7 +4420,13 @@ fn replication_numbers_from_the_histogram() {
         .map(|b| (b.relays_max, b.events))
         .collect();
     assert_eq!(
-        Replication::of(item.month.clone(), item.kind, &histogram).as_ref(),
+        Replication::of(
+            item.month.clone(),
+            item.as_of.clone(),
+            item.kind,
+            &histogram
+        )
+        .as_ref(),
         Some(item)
     );
 }

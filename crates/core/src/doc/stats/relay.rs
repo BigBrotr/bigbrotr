@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::overlap::Form;
+use super::overlap::{Form, NotStored};
 use super::relay_reach::RelayReach;
 use super::{NoParams, RelayMeaning};
 use crate::doc::{Citation, Complete, DayEvents, KeptMonth, Missing, Removals, SeenOnNoOther};
@@ -36,9 +36,15 @@ pub struct StatsRelayDoc {
     pub removals: Option<Vec<Removals>>,
     /// The pairs of this relay, `relay` the other one; null as `seen_on_no_other`: `overlap` keeps only its last state.
     pub overlap: Option<Vec<RelayOverlap>>,
+    /// The months that `overlap` lacks: the relay is outside the stored set and the direct count did not fit the
+    /// budget; `[]` when none.
+    pub not_stored: Vec<NotStored>,
     /// The item of `stats.relay_reach` for this relay with the default read parameters; null before v0.10, and as
     /// `seen_on_no_other`: `relay_reach` has no insert day.
     pub reach: Option<RelayReach>,
+    /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
+    /// month (docs/spec/statistics.md#rules, rule 7), so no number of it is in the answer; `[]` when none.
+    pub not_recorded: Vec<String>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
@@ -75,6 +81,8 @@ pub struct KindMonth {
 pub struct RelayOverlap {
     /// `YYYY-MM`.
     pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
+    pub as_of: String,
     pub relay: String,
     pub shared: u64,
     pub jaccard: f64,

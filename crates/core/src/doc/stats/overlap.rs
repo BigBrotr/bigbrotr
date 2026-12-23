@@ -16,8 +16,12 @@ pub struct OverlapDoc {
     pub meaning: OverlapMeaning,
     pub params: OverlapParams,
     pub groups: ContentGroups,
-    /// The months of the filter in which the pair `a`, `b` is outside the stored set; `[]` without `a` and `b`.
+    /// The months of the filter with no item because a relay that was asked for is outside the stored set: of the pair
+    /// `a`, `b`, and of one relay when the direct count did not fit the budget. `[]` when none.
     pub not_stored: Vec<NotStored>,
+    /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
+    /// month (docs/spec/statistics.md#rules, rule 7), so no number of it is in the answer; `[]` when none.
+    pub not_recorded: Vec<String>,
     /// Null, with its word, when an empty list would read as "none exist" and it is not known
     /// (docs/spec/api.md#res-stats, "An empty answer").
     pub items: Option<Vec<OverlapPair>>,
@@ -47,6 +51,9 @@ pub struct OverlapParams {
 pub struct OverlapPair {
     /// `YYYY-MM`.
     pub month: String,
+    /// The last insert day in the numbers of the month, its content groups included, `YYYY-MM-DD`: that of the run
+    /// that counted it.
+    pub as_of: String,
     pub relay_a: String,
     pub relay_b: String,
     /// The events that both hold.
@@ -91,7 +98,8 @@ pub struct MonthGroups {
     pub joined: Vec<Vec<String>>,
 }
 
-/// A month whose pair is outside the stored set, and the SQL recipe that counts it from the record.
+/// A month with a relay outside the stored set and no count, and the SQL recipe that counts a pair of it from the
+/// record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NotStored {
     /// `YYYY-MM`.

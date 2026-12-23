@@ -1,6 +1,6 @@
 //! `stats overlap`: the pairs of relays that hold the same events, from `overlap`, which keeps the 1,000 relays with the
-//! most events of each month. For a relay outside them the pairs are counted from the sightings of the month. The
-//! content groups are those of the statement of the monthly job, with the thresholds of the request.
+//! most events of each month. For a relay outside them the pairs are counted from the sightings of the month, when that
+//! fits the budget. The content groups are those of the statement of the monthly job, with the thresholds of the request.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -15,21 +15,27 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use super::ask::{Filter, Paging, Range, first_day, month_name, next_month};
 use super::cursor::not_one;
 use super::frame::{Frame, Reads, Start, Tables, bad, canonical, kept_months};
+use super::relay::is_collected;
 use crate::denominator::month_of;
+use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
 const TABLES: Tables = Tables {
     needed: &["overlap"],
     daily: &[],
     monthly: &[],
+    by_run: true,
+    sightings: true,
 };
 
 /// The recipe of docs/spec/api.md#sql-recipes that counts one pair from the record.
 const RECIPE: u32 = 13;
 
-/// The content groups of a month take most of the time of an answer: 0.8 s for 1,000 relays, measured, whatever the
-/// items of the page.
+/// The content groups of a month take most of the time of an answer, whatever the items of the page: up to 1.05 s for
+/// 1,000 relays with this many months at once, measured.
 const MONTHS_AT_ONCE: usize = 4;
+/// The months of a page at most, so that its groups fit the time of a request. A start value: one year.
+const MONTHS: usize = 12;
 
 /// The groups of a month, one row for each relay of its stored set.
 const CONTENT_GROUPS: &str = include_str!("../../../jobs/sql/content_groups.sql");
@@ -70,6 +76,8 @@ impl Default for OverlapAsk {
 /// A pair of one month: the two relays, the events that they share, and those of each.
 pub(super) struct Pair {
     pub(super) month: u32,
+    /// The insert day of the run that counted the month.
+    pub(super) as_of: u16,
     a: (u32, String),
     pub(super) b: (u32, String),
     pub(super) shared: u64,
@@ -84,7 +92,7 @@ pub(super) struct Pair {
 impl Pair {
     /// `None` when one of the two has no event: no share is known.
     fn new(
-        month: u32,
+        (month, as_of): (u32, u16),
         (a, b): ((u32, String), (u32, String)),
         [shared, events_a, events_b]: [u64; 3],
         form: Form,
@@ -92,6 +100,7 @@ impl Pair {
         let union = events_a.checked_add(events_b)?.checked_sub(shared)?;
         Some(Pair {
             month,
+            as_of,
             a,
             b,
             shared,
@@ -121,57 +130,48 @@ pub async fn overlap(
     }
     let r = Reads::new(q, budget);
     let start = Start::Page(ask.as_of, page);
-    let frame: Frame<3> = Frame::open(r, Question::Overlap, filter(ask), &TABLES, start).await?;
-    let limit = frame.limit;
-    let months = ask.range.months(frame.day);
-    let mut not_stored = Vec::new();
-    let mut found = match (&ask.pair, &ask.relay) {
+    let asked = (filter(ask), &ask.range);
+    let mut frame: Frame<3> = Frame::open(r, Question::Overlap, asked, &TABLES, start).await?;
+    let end = End {
+        pairs: frame.limit,
+        months: MONTHS,
+    };
+    let (mut found, mut not_stored) = match (&ask.pair, &ask.relay) {
         (Some((a, b)), _) => {
             let (a, b) = (canonical(r, a).await?, canonical(r, b).await?);
             if a.0 == b.0 {
                 return Err(bad("relay_b", "the same relay as relay_a"));
             }
-            let after = frame.key.map(|[month, _, _]| month);
-            let from = after.map_or(months.0, |month| months.0.max(next_month(month)));
-            let to = months.1.min(month_of(frame.day));
-            let since = ask.range.since.is_some();
-            let of_pair = one_pair(r, a, b, (from, to), since || after.is_some()).await?;
-            let mut items = Vec::new();
-            for (month, pair) in of_pair {
-                match pair {
-                    Some(pair) => items.push(pair),
-                    None => not_stored.push(month),
-                }
-                if items.len() > limit {
-                    break;
-                }
-            }
-            if items.len() > limit {
-                // the months after the last item of the page are those of the next one
-                let last = items[limit - 1].month;
-                not_stored.retain(|month| *month < last);
-            }
-            items
+            one_pair(r, (a, b), &frame, ask.range.since.is_some()).await?
         }
         (None, relay) => {
             let relay = match relay {
                 Some(url) => Some(canonical(r, url).await?),
                 None => None,
             };
-            pairs(r, relay.as_ref(), months, frame.key, limit + 1).await?
+            let found = pairs(r, relay.as_ref(), &frame.runs, frame.key, end).await?;
+            if let Some((id, _)) = relay.filter(|_| found.0.is_empty()) {
+                frame.is_collected = is_collected(r, id).await?;
+            }
+            found
         }
     };
-    let has_next = found.len() > limit;
-    found.truncate(limit);
-    let next = found.last().filter(|_| has_next);
-    let next = next.map(|p| frame.next([p.month, p.a.0, p.b.0]));
+    let has_next = end.is_passed(&found);
+    found.truncate(end.of(&found));
+    let mut next = None;
+    if let Some(last) = found.last().filter(|_| has_next) {
+        // the months after the last item of the page are those of the next one
+        not_stored.retain(|month| *month < last.month);
+        next = Some(frame.next([last.month, last.a.0, last.b.0]));
+    }
 
-    let of_page: BTreeSet<u32> = found.iter().map(|p| p.month).collect();
-    let months = stream::iter(&of_page).map(|month| groups(r, *month, ask));
+    let of_page: BTreeMap<u32, u16> = found.iter().map(|p| (p.month, p.as_of)).collect();
+    let months = stream::iter(of_page.keys()).map(|month| groups(r, *month, ask));
     let months: Vec<MonthGroups> = months.buffered(MONTHS_AT_ONCE).try_collect().await?;
-    let kept = frame.kept("overlap", &runs(r, &of_page).await?);
+    let kept = frame.kept("overlap", &of_page);
     let items = found.into_iter().map(|p| OverlapPair {
         month: month_name(p.month),
+        as_of: date(p.as_of.into()),
         jaccard: p.jaccard,
         a_in_b: p.a_in_b,
         b_in_a: p.b_in_a,
@@ -197,17 +197,12 @@ pub async fn overlap(
             months,
         },
         items: if not_stored.is_empty() {
-            frame.known(q, items, ("items", &[], true), &mut missing)
+            frame.known(q, items, ("items", &[]), &mut missing)
         } else {
             Some(items)
         },
-        not_stored: not_stored
-            .into_iter()
-            .map(|month| NotStored {
-                month: month_name(month),
-                recipe: RECIPE,
-            })
-            .collect(),
+        not_stored: of_not_stored(not_stored),
+        not_recorded: frame.months_not_recorded(),
         missing,
         complete: frame.complete(),
         kept: kept_months(kept),
@@ -217,6 +212,43 @@ pub async fn overlap(
             plan: "stats.overlap".to_owned(),
         },
     })
+}
+
+/// `not_stored` of a document.
+pub(super) fn of_not_stored(months: Vec<u32>) -> Vec<NotStored> {
+    let month = |month| NotStored {
+        month: month_name(month),
+        recipe: RECIPE,
+    };
+    months.into_iter().map(month).collect()
+}
+
+/// Where a list of pairs ends.
+#[derive(Clone, Copy)]
+pub(super) struct End {
+    pairs: usize,
+    months: usize,
+}
+
+impl End {
+    pub(super) const NONE: End = End {
+        pairs: usize::MAX,
+        months: usize::MAX,
+    };
+
+    /// How many of `found` come before the end.
+    fn of(self, found: &[Pair]) -> usize {
+        let mut months = BTreeSet::new();
+        let is_before = |p: &&Pair| {
+            months.insert(p.month);
+            months.len() <= self.months
+        };
+        found.iter().take(self.pairs).take_while(is_before).count()
+    }
+
+    fn is_passed(self, found: &[Pair]) -> bool {
+        self.of(found) < found.len()
+    }
 }
 
 fn filter(ask: &OverlapAsk) -> Filter {
@@ -244,25 +276,23 @@ fn filter(ask: &OverlapAsk) -> Filter {
     filter
 }
 
-/// The first `limit` pairs of the months `from` to `to` after the item with the key `after`; `relay`: only its pairs,
-/// with it first.
+/// The pairs of the stored months `runs` after the item with the key `after`, up to the first one after `end`; `relay`:
+/// only its pairs, with it first. Beside them the months in which it is outside the stored set and its count did not
+/// fit: the direct counts of an answer have half of its time, so the stored months keep theirs.
 pub(super) async fn pairs(
     r: Reads<'_>,
     relay: Option<&(u32, String)>,
-    (from, to): (u32, u32),
+    runs: &BTreeMap<u32, u16>,
     after: Option<[u32; 3]>,
-    limit: usize,
-) -> Result<Vec<Pair>, ReadError> {
-    let from = after.map_or(from, |[month, _, _]| from.max(month));
-    let sql = format!(
-        "SELECT month FROM bigbrotr.overlap WHERE month BETWEEN {from} AND {to} GROUP BY month ORDER BY month"
-    );
-    let stored: Vec<u32> = r.rows("months of overlap", &sql, &[]).await?;
+    end: End,
+) -> Result<(Vec<Pair>, Vec<u32>), ReadError> {
+    let from = after.map_or(0, |[month, _, _]| month);
+    let stored: Vec<u32> = runs.range(from..).map(|(month, _)| *month).collect();
     // The months in which the relay is outside the stored set, and has an event.
     let mut outside = BTreeSet::new();
-    if let Some((id, _)) = relay {
+    if let (Some((id, _)), Some(last)) = (relay, stored.last()) {
         let sql = format!(
-            "SELECT DISTINCT month FROM bigbrotr.relay_kind_month WHERE relay = {id} AND month BETWEEN {from} AND {to} \
+            "SELECT DISTINCT month FROM bigbrotr.relay_kind_month WHERE relay = {id} AND month BETWEEN {from} AND {last} \
              AND n > 0 AND month NOT IN (SELECT month FROM bigbrotr.overlap WHERE r1 = {id} AND r2 = {id})"
         );
         let months: Vec<u32> = r.rows("months outside overlap", &sql, &[]).await?;
@@ -276,22 +306,33 @@ pub(super) async fn pairs(
         }
         None => None,
     };
-    let mut found = Vec::new();
+    let part = Reads {
+        rest: r.rest.half(),
+        ..r
+    };
+    let (mut found, mut not_counted) = (Vec::new(), Vec::new());
     for month in stored {
         let after = after.as_ref().filter(|(m, _, _)| *m == month);
         let after = after.map_or(("", ""), |(_, a, b)| (a.as_str(), b.as_str()));
-        let left = limit - found.len();
+        // one more than the page: it says that more follow
+        let left = end.pairs.saturating_sub(found.len()).saturating_add(1);
         found.extend(match relay {
             Some(relay) if outside.contains(&month) => {
-                direct(r, relay, month, after.1, left).await?
+                match direct(part, relay, month, after.1, left).await {
+                    Err(ReadError::QueryTooBroad { .. }) => {
+                        not_counted.push(month);
+                        continue;
+                    }
+                    pairs => pairs?,
+                }
             }
             relay => of_month(r, relay.map(|(id, _)| *id), month, after, left).await?,
         });
-        if found.len() >= limit {
+        if end.is_passed(&found) {
             break;
         }
     }
-    Ok(found)
+    Ok((found, not_counted))
 }
 
 /// The stored pairs of `month`, of `relay` alone when there is one, after the pair of the URLs `after`.
@@ -311,22 +352,22 @@ async fn of_month(
         None => (String::new(), "ua.url < ub.url".to_owned()),
     };
     let sql = format!(
-        "WITH pairs AS (SELECT r1, r2, sum(n) AS events FROM bigbrotr.overlap WHERE month = {month}{rows} \
+        "WITH pairs AS (SELECT r1, r2, sum(n) AS events, max(as_of) AS run FROM bigbrotr.overlap WHERE month = {month}{rows} \
                         GROUP BY r1, r2), \
               alone AS (SELECT r1 AS relay, events FROM pairs WHERE r1 = r2), \
               urls AS (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) \
-         SELECT p.r1, ua.url, p.r2, ub.url, p.events, a.events, b.events FROM pairs AS p \
+         SELECT p.run, p.r1, ua.url, p.r2, ub.url, p.events, a.events, b.events FROM pairs AS p \
          INNER JOIN alone AS a ON a.relay = p.r1 INNER JOIN alone AS b ON b.relay = p.r2 \
          INNER JOIN urls AS ua ON ua.id = p.r1 INNER JOIN urls AS ub ON ub.id = p.r2 \
          WHERE p.r1 != p.r2 AND {item} AND (ua.url, ub.url) > ({{a:String}}, {{b:String}}) \
          ORDER BY ua.url, ub.url LIMIT {limit}"
     );
     let params = [("a", after.0), ("b", after.1)];
-    let rows: Vec<(u32, String, u32, String, u64, u64, u64)> =
+    let rows: Vec<(u16, u32, String, u32, String, u64, u64, u64)> =
         r.rows("pairs of overlap", &sql, &params).await?;
-    let pair = |(a, url_a, b, url_b, shared, of_a, of_b)| {
+    let pair = |(run, a, url_a, b, url_b, shared, of_a, of_b)| {
         let relays = ((a, url_a), (b, url_b));
-        Pair::new(month, relays, [shared, of_a, of_b], Form::Table)
+        Pair::new((month, run), relays, [shared, of_a, of_b], Form::Table)
     };
     Ok(rows.into_iter().filter_map(pair).collect())
 }
@@ -354,7 +395,7 @@ async fn direct(
                   AND (canon = {id} OR canon IN (SELECT relay FROM stored)) \
                 GROUP BY created_at, id HAVING has(relays, {id})), \
               shared AS (SELECT arrayJoin(relays) AS relay, count() AS events FROM held GROUP BY relay) \
-         SELECT s.relay, u.url, s.events, assumeNotNull((SELECT any(events) FROM shared WHERE relay = {id})), b.events \
+         SELECT b.as_of, s.relay, u.url, s.events, assumeNotNull((SELECT any(events) FROM shared WHERE relay = {id})), b.events \
          FROM shared AS s INNER JOIN stored AS b ON b.relay = s.relay \
          INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS u \
                  ON u.id = s.relay \
@@ -362,52 +403,56 @@ async fn direct(
         from = second(month),
         to = second(next_month(month)),
     );
-    let rows: Vec<(u32, String, u64, u64, u64)> = r
+    let rows: Vec<(u16, u32, String, u64, u64, u64)> = r
         .rows("pairs of one relay", &sql, &[("after", after)])
         .await?;
-    let pair = |(b, url, shared, of_a, of_b)| {
+    let pair = |(run, b, url, shared, of_a, of_b)| {
         let relays = (relay.clone(), (b, url));
-        Pair::new(month, relays, [shared, of_a, of_b], Form::Direct)
+        Pair::new((month, run), relays, [shared, of_a, of_b], Form::Direct)
     };
     Ok(rows.into_iter().filter_map(pair).collect())
 }
 
-/// Each month from `from` to `to` with the stored pair of `a` and `b`, or none when one of them is outside its stored
-/// set. With no `is_bounded` start the first month is the first one with a stored set.
+/// The stored pairs of `a` and `b` in the months of `frame` after its key, the oldest first, and the recorded months in
+/// which one of the two is outside the stored set, or that have none. With no `since` the first month is the first one
+/// with a stored set.
 async fn one_pair(
     r: Reads<'_>,
-    a: (u32, String),
-    b: (u32, String),
-    (from, to): (u32, u32),
-    is_bounded: bool,
-) -> Result<BTreeMap<u32, Option<Pair>>, ReadError> {
+    (a, b): ((u32, String), (u32, String)),
+    frame: &Frame<3>,
+    since: bool,
+) -> Result<(Vec<Pair>, Vec<u32>), ReadError> {
     let (ia, ib) = (a.0, b.0);
-    let first = if is_bounded {
-        from
-    } else {
-        let sql = "SELECT month FROM bigbrotr.overlap WHERE month >= 197001 GROUP BY month ORDER BY month LIMIT 1";
-        let first: Vec<u32> = r.rows("first month of overlap", sql, &[]).await?;
-        first.first().copied().unwrap_or(next_month(to))
+    let to = frame.months.1.min(month_of(frame.newest));
+    let first = frame.runs.keys().next().copied();
+    let from = match frame.key {
+        Some([month, _, _]) => frame.months.0.max(next_month(month)),
+        None if since => frame.months.0,
+        None => first.unwrap_or(next_month(to)),
     };
     let sql = format!(
         "SELECT month, sumIf(n, r1 = {ia} AND r2 = {ib}), sumIf(n, r1 = {ia} AND r2 = {ia}) AS of_a, \
-                sumIf(n, r1 = {ib} AND r2 = {ib}) AS of_b \
+                sumIf(n, r1 = {ib} AND r2 = {ib}) AS of_b, max(as_of) \
          FROM bigbrotr.overlap WHERE r1 IN ({ia}, {ib}) AND r2 IN ({ia}, {ib}) AND month BETWEEN {from} AND {to} \
-         GROUP BY month HAVING of_a > 0 AND of_b > 0"
+         GROUP BY month HAVING of_a > 0 AND of_b > 0 ORDER BY month"
     );
-    let rows: Vec<(u32, u64, u64, u64)> = r.rows("one pair of overlap", &sql, &[]).await?;
-    let mut found = BTreeMap::new();
-    let mut month = first;
+    let rows: Vec<(u32, u64, u64, u64, u16)> = r.rows("one pair of overlap", &sql, &[]).await?;
+    let pair = |(month, shared, of_a, of_b, run)| {
+        let relays = (a.clone(), b.clone());
+        Pair::new((month, run), relays, [shared, of_a, of_b], Form::Table)
+    };
+    let mut found: Vec<Pair> = rows.into_iter().filter_map(pair).collect();
+    found.retain(|p| !frame.not_recorded.contains(&p.month));
+    let stored: BTreeSet<u32> = found.iter().map(|p| p.month).collect();
+    let mut not_stored = Vec::new();
+    let mut month = from;
     while month <= to {
-        found.insert(month, None);
+        if !stored.contains(&month) && !frame.not_recorded.contains(&month) {
+            not_stored.push(month);
+        }
         month = next_month(month);
     }
-    for (month, shared, of_a, of_b) in rows {
-        let relays = (a.clone(), b.clone());
-        let pair = Pair::new(month, relays, [shared, of_a, of_b], Form::Table);
-        found.insert(month, pair);
-    }
-    Ok(found)
+    Ok((found, not_stored))
 }
 
 /// The content groups of `month` with the thresholds of `ask`.
@@ -432,23 +477,6 @@ async fn groups(r: Reads<'_>, month: u32, ask: &OverlapAsk) -> Result<MonthGroup
         distinct_content_groups: u64::try_from(groups.len()).unwrap_or(u64::MAX),
         joined: groups.into_iter().filter(|g| g.len() > 1).collect(),
     })
-}
-
-/// The insert day of the run of each of `months`.
-pub(super) async fn runs(
-    r: Reads<'_>,
-    months: &BTreeSet<u32>,
-) -> Result<BTreeMap<u32, u16>, ReadError> {
-    if months.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let months: Vec<String> = months.iter().map(u32::to_string).collect();
-    let sql = format!(
-        "SELECT month, max(as_of) FROM bigbrotr.overlap WHERE month IN ({}) AND r1 = r2 GROUP BY month",
-        months.join(", ")
-    );
-    let runs: Vec<(u32, u16)> = r.rows("runs of overlap", &sql, &[]).await?;
-    Ok(runs.into_iter().collect())
 }
 
 /// The URLs of the relays with these registry numbers.

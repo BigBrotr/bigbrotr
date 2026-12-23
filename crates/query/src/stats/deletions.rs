@@ -18,6 +18,8 @@ const TABLES: Tables = Tables {
     needed: &["kind_day"],
     daily: &["deletion", "current"],
     monthly: &[],
+    by_run: false,
+    sightings: false,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -41,7 +43,8 @@ pub async fn deletions(
 
     let r = Reads::new(q, budget);
     let start = Start::Page(ask.as_of, page);
-    let frame: Frame<2> = Frame::open(r, Question::Deletions, filter, &TABLES, start).await?;
+    let asked = (filter, &ask.range);
+    let frame: Frame<2> = Frame::open(r, Question::Deletions, asked, &TABLES, start).await?;
     let days = ask.range.days(frame.day);
     let which = Which::Page(frame.key, frame.limit + 1);
     let mut found = per_kind(r, "toStartOfMonth(day)", days, &KINDS, frame.day, which).await?;
@@ -83,7 +86,7 @@ pub async fn deletions(
         params: NoParams {},
         targets: targets.flatten(),
         marked: marked.flatten(),
-        items: frame.known(q, items.collect(), ("items", &KINDS, false), &mut missing),
+        items: frame.known(q, items.collect(), ("items", &KINDS), &mut missing),
         missing,
         complete: frame.complete(),
         citation: frame.citation(Denominator::None),

@@ -14,22 +14,30 @@ use bigbrotr_store::migrations;
 use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, first_day, month_name, next_month};
+use super::ask::{Filter, Paging, Range, first_day, month_name, next_month};
 use super::cursor::Cursor;
-use crate::denominator::{self, month, month_kindless};
+use crate::denominator::{self, month, month_kindless, month_of};
 use crate::doors::{USE_SQL, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
 use crate::{Budget, Query, ReadError, Rest};
 
 /// The tables that count no relay: the version of the relay map says nothing of them.
-const NO_RELAY: [&str; 5] = [
+const NO_RELAY: [&str; 6] = [
     "active_authors",
     "author_dist",
     "current",
     "deletion",
     "kind_day",
+    "seen_day",
 ];
+
+/// The tables that say which insert days wrote an event of a month: `kind_day` has every month, and `seen_day`, which
+/// has one row for all months before 2020 and one for all from 2040 on, the exact insert day after a roll-up too.
+const WRITTEN: [&str; 2] = ["kind_day", "seen_day"];
+
+/// Insert days, the first and the last one.
+type Days = (u16, u16);
 
 /// The reads of one request.
 #[derive(Clone, Copy)]
@@ -67,6 +75,10 @@ pub(super) struct Tables {
     pub(super) daily: &'static [&'static str],
     /// Those that the job of a month fills: they are of the day of their run, and never hold the cut back.
     pub(super) monthly: &'static [&'static str],
+    /// The one needed table is of the job of a month: each month of the answer has the insert day of its own run.
+    pub(super) by_run: bool,
+    /// The numbers come from sightings, so a month that is not recorded has none.
+    pub(super) sightings: bool,
 }
 
 /// A row of `derived_state`.
@@ -87,8 +99,6 @@ struct Installation {
     /// The import runs that began up to that day.
     imports: Vec<u16>,
     config_hash: String,
-    /// Collect ran with provenance `off` in some period up to that day.
-    is_unrecorded: bool,
 }
 
 /// Where an answer starts.
@@ -103,16 +113,22 @@ pub(super) struct Frame<const N: usize> {
     filter: Filter,
     /// The last insert day of the answer.
     pub(super) day: u16,
+    /// The first and the last month of the filter, YYYYMM.
+    pub(super) months: (u32, u32),
+    /// `Tables::by_run`: the recorded months that the table holds, each with the insert day of its run.
+    pub(super) runs: BTreeMap<u32, u16>,
+    /// `Tables::sightings`: the months of the filter that are not recorded.
+    pub(super) not_recorded: BTreeSet<u32>,
+    /// False when the answer is about one relay that collect does not read now.
+    pub(super) is_collected: bool,
     /// The key that the page starts after.
     pub(super) key: Option<[u32; N]>,
     /// The items of a page at most.
     pub(super) limit: usize,
-    /// The newest day that can be asked for.
-    newest: u16,
+    /// The last insert day that the tables have.
+    pub(super) newest: u16,
     states: BTreeMap<String, State>,
     cut: Cut,
-    /// Collect ran with provenance `off` in some period up to `day`.
-    is_unrecorded: bool,
 }
 
 impl<const N: usize> Frame<N> {
@@ -120,7 +136,7 @@ impl<const N: usize> Frame<N> {
     pub(super) async fn open(
         r: Reads<'_>,
         question: Question,
-        filter: Filter,
+        (filter, range): (Filter, &Range),
         tables: &Tables,
         start: Start<'_>,
     ) -> Result<Frame<N>, ReadError> {
@@ -128,28 +144,57 @@ impl<const N: usize> Frame<N> {
             Start::Object(as_of) => (as_of, 1, None),
             Start::Page(as_of, page) => (as_of, rows(page.limit)?, page.after),
         };
-        let cursor = after.map(|text| Cursor::read::<N>(text, question, &filter.args()));
-        let (key, page) = cursor.transpose()?.unzip();
+        let cursor = after.map(Cursor::read).transpose()?;
         if let Some(day) = as_of
             && !question.per_insert_day()
         {
             return Err(not_kept(question, day, None));
         }
-        let states = states(r, tables).await?;
+        let off = if tables.sightings {
+            unrecorded_days(r).await?
+        } else {
+            Vec::new()
+        };
+        let written = written(&off);
+        let states = states(r, &[tables.needed, tables.daily, tables.monthly, written]).await?;
         let done = |table: &&str| states.get(*table).map_or(0, |s| s.done_ins);
-        if let Some(table) = tables.needed.iter().find(|t| done(t) == 0) {
+        let mut needed = tables.needed.iter().chain(written);
+        if let Some(table) = needed.find(|t| done(t) == 0) {
             return Err(ReadError::NoStatistics { table });
         }
         // A question that keeps only its last state has the day of its own table, whatever the days of the others.
-        let daily = tables.daily.iter().filter(|_| question.per_insert_day());
-        let days = tables.needed.iter().chain(daily).map(done);
+        let others = tables.daily.iter().chain(written);
+        let others = others.filter(|_| question.per_insert_day());
+        let days = tables.needed.iter().chain(others).map(done);
         let newest = days.filter(|day| *day > 0).min().unwrap_or_default();
+
+        let mut runs = BTreeMap::new();
+        let mut not_recorded = BTreeSet::new();
+        if tables.by_run {
+            let months = range.months(newest);
+            runs = self::runs(r, tables.needed[0], months).await?;
+            // a run has the events of its month up to its own day
+            let first_off = first_off(r, &off, months, newest).await?;
+            let is_off = |(m, day): &(&u32, &u16)| **day <= *runs.get(m).unwrap_or(&newest);
+            not_recorded.extend(first_off.iter().filter(is_off).map(|(month, _)| *month));
+            runs.retain(|month, _| !not_recorded.contains(month));
+        }
+        let newest_run = runs.values().max().copied();
+        let current = newest_run.unwrap_or(newest);
+        if let Some(table) = written
+            .iter()
+            .find(|t| newest_run.is_some_and(|run| run > done(t)))
+        {
+            return Err(ReadError::NoStatistics { table });
+        }
+        let cursor = cursor.map(|c| c.of::<N>(question, &filter.args(), &runs));
+        let (key, page) = cursor.transpose()?.unzip();
         let day = match (page, as_of) {
             (Some(page), Some(day)) if page != day => return Err(ReadError::CursorFilterMismatch),
-            (Some(page), _) if page > newest || !question.per_insert_day() && page != newest => {
+            (Some(page), _) if page > current || !question.per_insert_day() && page != current => {
                 return Err(ReadError::CursorFilterMismatch);
             }
-            (Some(day), _) | (None, Some(day)) if day != newest => {
+            (Some(day), _) | (None, Some(day)) if day != current => {
                 let first = first_kept(r).await?.unwrap_or(newest);
                 if !(first..=newest).contains(&day) {
                     let available = AvailableDays {
@@ -161,19 +206,26 @@ impl<const N: usize> Frame<N> {
                 }
                 day
             }
-            _ => newest,
+            _ => current,
         };
-        let (cut, is_unrecorded) = cut(r, day, &states).await?;
+        let months = range.months(if tables.by_run { newest } else { day });
+        if !tables.by_run {
+            not_recorded.extend(first_off(r, &off, months, day).await?.into_keys());
+        }
+        let cut = cut(r, day, &states).await?;
         Ok(Frame {
             question,
             filter,
             day,
+            months,
+            runs,
+            not_recorded,
+            is_collected: true,
             key,
             limit,
             newest,
             states,
             cut,
-            is_unrecorded,
         })
     }
 
@@ -196,22 +248,22 @@ impl<const N: usize> Frame<N> {
     }
 
     /// `items`, or `None` with its word in `missing` when the empty list would read as "none exist" and that is not
-    /// known. `kinds`: those that were asked for, none for all; `sightings`: whether the numbers come from them.
+    /// known. `kinds`: those that were asked for, none for all.
     pub(super) fn known<T>(
         &self,
         q: &Query,
         items: Vec<T>,
-        (field, kinds, sightings): (&str, &[u16], bool),
+        (field, kinds): (&str, &[u16]),
         missing: &mut Missing,
     ) -> Option<Vec<T>> {
         let is_skipped = |k: &u16| q.kinds.level(Kind(*k)) == Level::Skip;
         let is_never_stored = !kinds.is_empty() && kinds.iter().all(is_skipped);
         let word = if !items.is_empty() {
             None
-        } else if is_never_stored || !q.collect.runs {
+        } else if is_never_stored || !q.collect.runs || !self.is_collected {
             Some(MissingWord::NotCollected)
         } else {
-            (sightings && self.is_unrecorded).then_some(MissingWord::NotRecorded)
+            (!self.not_recorded.is_empty()).then_some(MissingWord::NotRecorded)
         };
         match word {
             Some(word) => {
@@ -220,6 +272,20 @@ impl<const N: usize> Frame<N> {
             }
             None => Some(items),
         }
+    }
+
+    /// The condition that leaves out the months that are not recorded; `month` is an expression of YYYYMM.
+    pub(super) fn recorded(&self, month: &str) -> String {
+        if self.not_recorded.is_empty() {
+            return String::new();
+        }
+        let months: Vec<String> = self.not_recorded.iter().map(u32::to_string).collect();
+        format!(" AND {month} NOT IN ({})", months.join(", "))
+    }
+
+    /// `not_recorded` of a document.
+    pub(super) fn months_not_recorded(&self) -> Vec<String> {
+        self.not_recorded.iter().map(|m| month_name(*m)).collect()
     }
 
     /// Of the months `runs` of an answer, each with the insert day of its rows in `table`, those that the job keeps as
@@ -244,10 +310,13 @@ impl<const N: usize> Frame<N> {
     }
 
     pub(super) fn citation(self, denominator: Denominator<'_>) -> Citation {
+        let oldest = self.runs.values().min().filter(|day| **day < self.day);
+        let oldest = oldest.map(|day| date((*day).into()));
         let cite = self.cut.cite(&Cited {
             question: self.question,
             filter: &self.filter.words(),
             args: &self.filter.args(),
+            oldest_run: oldest.as_deref(),
             denominator,
         });
         Citation {
@@ -258,7 +327,8 @@ impl<const N: usize> Frame<N> {
 
     /// The cursor after the item with the key `key`.
     pub(super) fn next(&self, key: [u32; N]) -> String {
-        Cursor::after(self.question, &self.filter.args(), &key, self.day).text()
+        let of = (self.question, self.filter.args());
+        Cursor::after((of.0, &of.1), &self.runs, &key, self.day).text()
     }
 
     /// Whether the page is a part of the answer: then a read finds the last period of the whole answer, which the
@@ -288,8 +358,9 @@ fn not_kept(question: Question, day: u16, available: Option<AvailableDays>) -> R
     }
 }
 
-async fn states(r: Reads<'_>, tables: &Tables) -> Result<BTreeMap<String, State>, ReadError> {
-    let names = [tables.needed, tables.daily, tables.monthly].concat();
+/// The rows of `derived_state` of the tables `names`.
+async fn states(r: Reads<'_>, names: &[&[&str]]) -> Result<BTreeMap<String, State>, ReadError> {
+    let names = names.concat();
     let sql = format!(
         "SELECT toString(tbl) AS tbl, done_ins, canon, canon_removed, kept_months, \
          toBool(state = 'rebuilding') AS is_rebuilding, \
@@ -298,6 +369,104 @@ async fn states(r: Reads<'_>, tables: &Tables) -> Result<BTreeMap<String, State>
     );
     let states: Vec<State> = r.rows("state of the statistics", &sql, &[]).await?;
     Ok(states.into_iter().map(|s| (s.tbl.clone(), s)).collect())
+}
+
+/// The last insert day of the daily table `table`, and whether each month of the last `days` days up to it is
+/// recorded.
+pub(super) async fn newest(
+    r: Reads<'_>,
+    table: &'static str,
+    days: u16,
+) -> Result<(u16, bool), ReadError> {
+    let off = unrecorded_days(r).await?;
+    let tables = [&[table][..], written(&off)].concat();
+    let states = states(r, &[&tables]).await?;
+    let mut day = u16::MAX;
+    for table in tables {
+        match states.get(table).map_or(0, |s| s.done_ins) {
+            0 => return Err(ReadError::NoStatistics { table }),
+            done => day = day.min(done),
+        }
+    }
+    let months = (month_of(day.saturating_sub(days - 1)), month_of(day));
+    let is_recorded = first_off(r, &off, months, day).await?.is_empty();
+    Ok((day, is_recorded))
+}
+
+/// The recorded months from `from` to `to` that `table`, one of the job of a month, holds, each with the insert day of
+/// its run. A run replaces its month whole, so one row of a part has the day of all.
+pub(super) async fn runs(
+    r: Reads<'_>,
+    table: &str,
+    (from, to): (u32, u32),
+) -> Result<BTreeMap<u32, u16>, ReadError> {
+    let sql = format!(
+        "SELECT month, max(as_of) FROM bigbrotr.{table} \
+         WHERE month BETWEEN {from} AND {to} AND _part_offset = 0 GROUP BY month"
+    );
+    let runs: Vec<(u32, u16)> = r.rows("runs of a monthly table", &sql, &[]).await?;
+    Ok(runs.into_iter().collect())
+}
+
+/// The insert days on which collect ran without provenance at some instant (docs/spec/api.md#res-event).
+async fn unrecorded_days(r: Reads<'_>) -> Result<Vec<Days>, ReadError> {
+    let sql = "SELECT toUnixTimestamp64Milli(at) AS ms, toBool(provenance = 'off') AS is_off \
+               FROM bigbrotr.config_log ORDER BY ms";
+    let starts: Vec<(i64, bool)> = r.rows("periods of provenance", sql, &[]).await?;
+    Ok(days_off(&starts))
+}
+
+/// The days that hold some instant of a period with provenance `off`; `starts`: when each period begins, and whether
+/// it is one. The last period has no end.
+fn days_off(starts: &[(i64, bool)]) -> Vec<Days> {
+    let day = |ms: i64| u16::try_from(ms.max(0) / 86_400_000).unwrap_or(u16::MAX);
+    let ends = starts.iter().skip(1).map(|(next, _)| day(next - 1));
+    let mut days: Vec<Days> = Vec::new();
+    for ((start, is_off), end) in starts.iter().zip(ends.chain([u16::MAX])) {
+        if !is_off {
+            continue;
+        }
+        // a period of no length still has its instant
+        let (first, last) = (day(*start), end.max(day(*start)));
+        match days.last_mut() {
+            Some((_, before)) if first <= before.saturating_add(1) => *before = last.max(*before),
+            _ => days.push((first, last)),
+        }
+    }
+    days
+}
+
+/// The tables that a question over sightings needs too when collect ran without provenance on the days `off`.
+fn written(off: &[Days]) -> &'static [&'static str] {
+    if off.is_empty() { &[] } else { &WRITTEN }
+}
+
+/// Of the months from `from` to `to` each with an event that was first written up to the insert day `day` on one of
+/// the days `off`, with the first such day: without provenance the event has no sighting, so the month is not recorded
+/// (docs/spec/statistics.md#rules, rule 7).
+async fn first_off(
+    r: Reads<'_>,
+    off: &[Days],
+    (from, to): (u32, u32),
+    day: u16,
+) -> Result<BTreeMap<u32, u16>, ReadError> {
+    if off.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let off = off
+        .iter()
+        .map(|(first, last)| format!("ins BETWEEN {first} AND {last}"));
+    let sql = format!(
+        "SELECT k.month, toUInt16(o.first) FROM (\
+           SELECT DISTINCT toYYYYMM(day) AS month, \
+                  multiIf(month < 202001, toDate(0), month >= 204001, toDate('2040-01-01'), toStartOfMonth(day)) AS seen \
+           FROM bigbrotr.kind_day WHERE n > 0 AND ins <= {day} AND toYYYYMM(day) BETWEEN {from} AND {to}) AS k \
+         INNER JOIN (SELECT month, min(ins) AS first FROM bigbrotr.seen_day \
+                     WHERE events > 0 AND ins <= {day} AND ({off}) GROUP BY month) AS o ON o.month = k.seen",
+        off = off.collect::<Vec<_>>().join(" OR ")
+    );
+    let months: Vec<(u32, u16)> = r.rows("months not recorded", &sql, &[]).await?;
+    Ok(months.into_iter().collect())
 }
 
 /// The first insert day that can be asked for: the first one of the installation, or the first day after the newest
@@ -315,30 +484,24 @@ async fn first_kept(r: Reads<'_>) -> Result<Option<u16>, ReadError> {
     Ok((first > 0).then_some(kept))
 }
 
-/// The cut at the end of the insert day `day`, and whether a period up to it had provenance `off`.
-async fn cut(
-    r: Reads<'_>,
-    day: u16,
-    states: &BTreeMap<String, State>,
-) -> Result<(Cut, bool), ReadError> {
+/// The cut at the end of the insert day `day`.
+async fn cut(r: Reads<'_>, day: u16, states: &BTreeMap<String, State>) -> Result<Cut, ReadError> {
     let end = format!("toDateTime64({}, 3, 'UTC')", (u32::from(day) + 1) * 86_400);
     let sql = format!(
         "SELECT (SELECT arraySort(groupArray(id)) FROM bigbrotr.imports FINAL WHERE started < {end}) AS imports, \
-         substring(argMax(lower(hex(c.config_hash)), at), 1, 12) AS config_hash, \
-         toBool(countIf(provenance = 'off') > 0) AS is_unrecorded \
+         substring(argMax(lower(hex(c.config_hash)), at), 1, 12) AS config_hash \
          FROM bigbrotr.config_log AS c WHERE at < {end}"
     );
     let found: Vec<Installation> = r.rows("cut of the answer", &sql, &[]).await?;
     let Installation {
         imports,
         config_hash,
-        is_unrecorded,
     } = found.into_iter().next().unwrap_or_default();
     let done = || states.values().filter(|s| s.done_ins > 0);
     let of_relays = done().filter(|s| !NO_RELAY.contains(&s.tbl.as_str()));
     let canon = of_relays.map(|s| s.canon).min();
     let schema = migrations::list(Engine::ClickHouse).last();
-    let cut = Cut {
+    Ok(Cut {
         as_of: date(day.into()),
         source: r.q.source.clone(),
         canon: canon.or(done().map(|s| s.canon).min()).unwrap_or_default(),
@@ -351,8 +514,7 @@ async fn cut(
         },
         schema: schema.map_or(0, |m| m.version),
         software: env!("CARGO_PKG_VERSION").to_owned(),
-    };
-    Ok((cut, is_unrecorded))
+    })
 }
 
 /// The coverage of the months `page` of a page, and what the `cite` line says of the month `last` of the answer.
@@ -435,4 +597,39 @@ pub(super) async fn canonical(
 /// The refusal of one parameter of a question.
 pub(super) fn bad(field: &str, reason: &str) -> ReadError {
     invalid(vec![ProblemField::new(field, reason.to_owned())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a day is without provenance when a period with `off` holds some instant of it, the day of each switch
+    // included; a restart with the same value cuts no period, the last period goes on, and a period that starts at
+    // midnight has nothing of the day before. Source of truth: docs/spec/api.md#res-event, "Provenance `off`".
+    #[test]
+    fn days_without_provenance() {
+        const DAY: i64 = 86_400_000;
+        let at = |day: i64, ms: i64| day * DAY + ms;
+        let days = |starts: &[(i64, bool)]| days_off(starts);
+        assert_eq!(days(&[]), []);
+        assert_eq!(days(&[(at(10, 5), false), (at(12, 0), false)]), []);
+        assert_eq!(days(&[(at(10, 5), true)]), [(10, u16::MAX)]);
+        assert_eq!(
+            days(&[(at(10, 5), true), (at(12, 0), false), (at(20, 1), false)]),
+            [(10, 11)]
+        );
+        assert_eq!(days(&[(at(10, 5), true), (at(12, 1), false)]), [(10, 12)]);
+        assert_eq!(
+            days(&[
+                (at(10, 5), true),
+                (at(12, 1), true),
+                (at(14, 1), false),
+                (at(20, 1), true),
+                (at(20, 9), false)
+            ]),
+            [(10, 14), (20, 20)]
+        );
+        assert_eq!(days(&[(at(10, 0), true), (at(10, 0), false)]), [(10, 10)]);
+        assert_eq!(days(&[(-5, true), (at(70_000, 0), false)]), [(0, u16::MAX)]);
+    }
 }

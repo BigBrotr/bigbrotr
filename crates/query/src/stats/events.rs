@@ -15,6 +15,8 @@ const TABLES: Tables = Tables {
     needed: &["kind_day"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
+    by_run: false,
+    sightings: false,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -58,7 +60,8 @@ pub async fn events(
 
     let r = Reads::new(q, budget);
     let start_of = Start::Page(ask.as_of, page);
-    let frame: Frame<2> = Frame::open(r, Question::Events, filter, &TABLES, start_of).await?;
+    let asked = (filter, &ask.range);
+    let frame: Frame<2> = Frame::open(r, Question::Events, asked, &TABLES, start_of).await?;
     let days = ask.range.days(frame.day);
     let which = Which::Page(frame.key, frame.limit + 1);
     let mut found = per_kind(r, start, days, &kinds, frame.day, which).await?;
@@ -86,7 +89,7 @@ pub async fn events(
         format: StatsEventsFormat::V1,
         meaning: EventsMeaning::Sentence,
         params: PeriodParams { period },
-        items: frame.known(q, items.collect(), ("items", &kinds, false), &mut missing),
+        items: frame.known(q, items.collect(), ("items", &kinds), &mut missing),
         coverage,
         missing,
         complete: frame.complete(),

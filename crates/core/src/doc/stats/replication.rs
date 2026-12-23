@@ -19,6 +19,9 @@ pub struct ReplicationDoc {
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     pub count_by: CountBy,
+    /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
+    /// month (docs/spec/statistics.md#rules, rule 7), so no number of it is in the answer; `[]` when none.
+    pub not_recorded: Vec<String>,
     /// Null, with its word, when an empty list would read as "none exist" and it is not known
     /// (docs/spec/api.md#res-stats, "An empty answer").
     pub items: Option<Vec<Replication>>,
@@ -42,6 +45,9 @@ pub struct ReplicationDoc {
 pub struct Replication {
     /// `YYYY-MM`.
     pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the cut, or with another `count_by` that
+    /// of the run that counted it.
+    pub as_of: String,
     pub kind: u16,
     /// The total of the histogram.
     pub events: u64,
@@ -67,8 +73,14 @@ pub struct RelaysBucket {
 }
 
 impl Replication {
-    /// The item of a month (`YYYY-MM`) and kind from its histogram, `(relays, events)`; `None` with no event.
-    pub fn of(month: String, kind: u16, histogram: &BTreeMap<u32, u64>) -> Option<Replication> {
+    /// The item of a month (`YYYY-MM`) and kind from its histogram, `(relays, events)`, as of an insert day
+    /// (`YYYY-MM-DD`); `None` with no event.
+    pub fn of(
+        month: String,
+        as_of: String,
+        kind: u16,
+        histogram: &BTreeMap<u32, u64>,
+    ) -> Option<Replication> {
         let buckets: Vec<RelaysBucket> = histogram
             .iter()
             .filter(|(_, events)| **events > 0)
@@ -96,6 +108,7 @@ impl Replication {
         let one_relay = histogram.get(&1).copied().unwrap_or_default();
         Some(Replication {
             month,
+            as_of,
             kind,
             events,
             relays_mean: share(sum(&on_a_relay)?, events)?,

@@ -22,9 +22,11 @@
     ]
   },
   "not_stored": [],
+  "not_recorded": [],
   "items": [
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay_a": "wss://relay.example.com",
       "relay_b": "wss://relay.example.net",
       "shared": 30881204,

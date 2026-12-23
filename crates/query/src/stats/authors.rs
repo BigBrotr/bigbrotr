@@ -16,6 +16,8 @@ const TABLES: Tables = Tables {
     needed: &["active_authors"],
     daily: &["coverage_month", "relay_day"],
     monthly: &["author_dist"],
+    by_run: false,
+    sightings: false,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -50,7 +52,8 @@ pub async fn authors(
 
     let r = Reads::new(q, budget);
     let start = Start::Page(ask.as_of, page);
-    let frame: Frame<1> = Frame::open(r, Question::Authors, filter, &TABLES, start).await?;
+    let asked = (filter, &ask.range);
+    let frame: Frame<1> = Frame::open(r, Question::Authors, asked, &TABLES, start).await?;
     let (from, to) = ask.range.days(frame.day);
     let read = async |key: String, order: &str, limit: usize| {
         let sql = format!(
@@ -94,7 +97,7 @@ pub async fn authors(
         meaning: AuthorsMeaning::Sentence,
         params: PeriodParams { period },
         gift_wrap_keys,
-        items: frame.known(q, items.collect(), ("items", &[], false), &mut missing),
+        items: frame.known(q, items.collect(), ("items", &[]), &mut missing),
         coverage,
         missing,
         complete: frame.complete(),

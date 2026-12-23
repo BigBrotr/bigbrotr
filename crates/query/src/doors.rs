@@ -169,6 +169,16 @@ impl Rest {
         }
     }
 
+    /// The first half of the time that is left, for reads that an answer can do without.
+    pub(crate) fn half(self) -> Rest {
+        let now = Instant::now();
+        let left = self.ends.saturating_duration_since(now);
+        Rest {
+            budget: self.budget,
+            ends: now + left / 2,
+        }
+    }
+
     /// What `reads` gives, or `Limit::Time` at the end of the time, also for its reads of PostgreSQL; with none left it
     /// does not start.
     pub(crate) async fn within<T>(
