@@ -13,7 +13,7 @@ mod overlap;
 mod relay;
 mod replication;
 
-pub use ask::{Paging, Range, When};
+pub use ask::{Paging, Range, When, insert_day};
 pub use authors::{AuthorsAsk, authors};
 pub(crate) use collection::collections;
 pub use deletions::{DeletionsAsk, deletions};

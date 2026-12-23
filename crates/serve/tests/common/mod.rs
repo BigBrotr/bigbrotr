@@ -4,12 +4,16 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Extension, Router};
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::Source;
 use bigbrotr_core::policy::KindPolicy;
-use bigbrotr_query::{Collect, Query, Relays};
-use bigbrotr_serve::http::{self, App, Routes};
+use bigbrotr_query::config::{
+    CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemorySplit, Threshold, TrafficPlan,
+};
+use bigbrotr_query::status::Limits;
+use bigbrotr_query::{Collect, Installation, Query, Relays};
+use bigbrotr_serve::http::{self, App, Caller, Routes};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::TempDb;
@@ -27,7 +31,8 @@ pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
     query(db, db.store_as("bigbrotr").await).await
 }
 
-async fn query(db: &TempDb, store: Store) -> Arc<App> {
+/// The query core over `store`.
+pub(crate) async fn query(db: &TempDb, store: Store) -> Arc<App> {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: true,
@@ -41,14 +46,98 @@ async fn query(db: &TempDb, store: Store) -> Arc<App> {
     let query = Query::new(store, coordination, collect, kinds, source)
         .await
         .unwrap();
-    Arc::new(App { query })
+    Arc::new(App {
+        query: Arc::new(query),
+        installation: installation(&db.postgres_url()).await,
+    })
 }
 
-/// Serves `api` and `web` until the runtime of the test ends.
+/// What a serve says of itself, over a connection of its own to PostgreSQL at `url`.
+pub(crate) async fn installation(url: &str) -> Installation {
+    let limits = Limits {
+        bandwidth: None,
+        live_pool: 16_000_000,
+        cold_quota: 200_000_000,
+        transfer_per_month: None,
+        new_connections_per_second: 20,
+        collect_memory: 2_000_000_000,
+        clickhouse_memory: 5_000_000_000,
+        postgres_memory: 300_000_000,
+        collects: true,
+        rules: &[],
+    };
+    let coordination = Coordination::connect(url).await.unwrap();
+    Installation::new(coordination, limits, loaded())
+}
+
+/// A loaded file with one key.
+fn loaded() -> Loaded {
+    let threshold = Threshold::Bytes(10_000_000_000);
+    Loaded {
+        values: vec![KeyValue {
+            key: "collect.since".to_owned(),
+            value: "all".into(),
+        }],
+        memory: MemorySplit {
+            memory_bytes: 11_000_000_000,
+            fixed_bytes: 2_147_483_648,
+            tor_bytes: 0,
+            clickhouse_bytes: 5_000_000_000,
+            collect_bytes: 2_000_000_000,
+            serve_bytes: 600_000_000,
+            postgres_bytes: 300_000_000,
+        },
+        collect: CollectPlan {
+            discovered: true,
+            relays: 20,
+            need_bytes: 10_000_000_000,
+            seeds_date: "2026-12-01".to_owned(),
+            sockets: 40,
+            live: 20,
+            history_pool: 20,
+            socket_room: 800,
+            history_floor: 20,
+            socket_bytes: 589_824,
+            message_pool_bytes: 67_108_864,
+            events_per_day: 1_000_000,
+            dedupe_map_bytes: 380_000_000,
+            working_memory_bytes: 500_000_000,
+            pool_floor_bytes: 200_000_000,
+            live_pool_bytes: 16_000_000,
+            history_cap_bytes: 100_000_000,
+            cold_total_bytes: 100_000_000,
+            cold_per_relay_bytes: 12_500_000,
+            max_event_size_bytes: 262_144,
+            message_limit_bytes: 263_168,
+        },
+        disk: DiskPlan {
+            refuse: threshold,
+            collection_stop: threshold,
+            history_stop: threshold,
+            alert: threshold,
+        },
+        traffic: TrafficPlan {
+            bandwidth_bytes_per_s: None,
+            transfer_per_month_bytes: None,
+            live_month_bytes: 1_000_000_000,
+        },
+        filters: FilterPlan {
+            live_kinds: None,
+            history_kinds: None,
+            live_only: Vec::new(),
+            live: "all kinds".to_owned(),
+            history: "all kinds".to_owned(),
+        },
+        history_from: "all".to_owned(),
+    }
+}
+
+/// Serves `api` and `web` to the operator until the runtime of the test ends.
 pub(crate) async fn start(app: Arc<App>, api: Routes, web: Router<Arc<App>>) -> SocketAddr {
+    let operator = Caller::operator(Arc::clone(&app.query));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = http::router(app, Some(api), web);
+    let router = http::router(app, Some(api), web).layer(Extension(operator));
     tokio::spawn(http::serve(listener, router, std::future::pending()));
     addr
 }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use axum::Router;
 
-use http::{App, Routes};
+use http::App;
 use settings::Surface;
 
 /// `bigbrotr serve`, the role. It takes no argument besides the global options (docs/spec/cli.md#short-commands).
@@ -23,13 +23,13 @@ pub enum ServeCmd {
     Serve,
 }
 
-/// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others. No route here
-/// reads the record: a route that does joins with the check of the caller's token (docs/spec/api.md#access).
+/// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others. A route that
+/// reads takes a `Caller`, and no layer here names one yet: each answers `401 token-required` (docs/spec/api.md#access).
 pub fn router(app: Arc<App>, surfaces: &[Surface]) -> Router {
     let on = |surface| surfaces.contains(&surface);
     http::router(
         app,
-        on(Surface::Api).then(Routes::default),
+        on(Surface::Api).then(http::api),
         if on(Surface::Web) {
             web::router()
         } else {

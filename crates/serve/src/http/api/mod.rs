@@ -1,0 +1,43 @@
+//! The resources of `/v1` (docs/spec/api.md#resources). A handler takes its parameters, asks the query core one
+//! question and gives its document: no fact and no field comes from here.
+
+mod authors;
+mod coverage;
+mod events;
+mod installation;
+mod relays;
+mod stats;
+
+use std::time::SystemTime;
+
+use bigbrotr_core::time::{self, Axis, End, Time};
+use bigbrotr_core::unix_ms;
+
+use super::{Document, Problem, Routes};
+
+/// The answer of a handler; `?` turns an error of the query core into its problem.
+type Answer<T> = Result<Document<T>, Problem>;
+
+/// Every route of the API that this build serves.
+pub fn api() -> Routes {
+    let routes = events::routes(Routes::default());
+    let routes = relays::routes(routes);
+    let routes = authors::routes(routes);
+    let routes = coverage::routes(routes);
+    let routes = stats::routes(routes);
+    installation::routes(routes)
+}
+
+/// A time value on this installation's clock, in milliseconds (docs/spec/api.md#time-values).
+fn clock(text: &str, end: End) -> Result<Time, String> {
+    time::parse(text, Axis::Clock, end)
+}
+
+/// The parameter `at`: one instant.
+fn instant(text: &str) -> Result<Time, String> {
+    clock(text, End::First)
+}
+
+fn now_ms() -> i64 {
+    unix_ms(SystemTime::now())
+}

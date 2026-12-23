@@ -1,8 +1,10 @@
 //! The HTTP surface (docs/spec/api.md): one router, and the rules that every route shares. A route is one handler that
-//! asks the query core one question. The rest is here once: the parameters (`params`), the path of a relay
-//! (`relay_path`), the document and its `etag` (`document`), the errors (`problem`), the headers and the log (`front`),
-//! the listener and its limits (`conn`).
+//! asks the query core one question (`api`). The rest is here once: who asks (`caller`), the parameters (`params`), the
+//! path of a relay (`relay_path`), the document and its `etag` (`document`), the errors (`problem`), the headers and the
+//! log (`front`), the listener and its limits (`conn`).
 
+mod api;
+mod caller;
 mod conn;
 mod document;
 mod front;
@@ -17,9 +19,11 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::middleware::from_fn;
-use bigbrotr_query::Query;
+use bigbrotr_query::{Installation, Query};
 use tokio::net::TcpListener;
 
+pub use api::api;
+pub use caller::Caller;
 pub use document::Document;
 pub use front::Relay;
 pub use params::Asked;
@@ -29,7 +33,9 @@ pub use routes::Routes;
 
 /// What the handlers share, as their axum state `State<Arc<App>>`.
 pub struct App {
-    pub query: Query,
+    pub query: Arc<Query>,
+    /// What the operator resources read with ClickHouse down.
+    pub installation: Installation,
 }
 
 /// The surfaces as one service: the routes of the API, the pages, and the front layer around both. With no `api`, no

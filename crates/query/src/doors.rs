@@ -8,6 +8,7 @@ use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, ProblemField, RelayDoc, RelaysDoc, SessionsDoc, Sought,
 };
+use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{
@@ -85,6 +86,7 @@ impl Query {
         budget: Budget,
     ) -> Result<ChecksDoc, ReadError> {
         let limit = rows(limit)?;
+        in_order(filter.since, filter.until, after)?;
         let door = self.door(Rest::of(budget));
         lookup::checks(door, url, filter, limit, after, Wall.now_ms())
             .await
@@ -105,6 +107,7 @@ impl Query {
         budget: Budget,
     ) -> Result<SessionsDoc, ReadError> {
         let limit = rows(limit)?;
+        in_order(filter.since, filter.until, after)?;
         let door = self.door(Rest::of(budget));
         lookup::sessions(door, url, filter, limit, after, Wall.now_ms())
             .await
@@ -261,6 +264,26 @@ pub(crate) fn rows(limit: u16) -> Result<usize, ReadError> {
             "limit",
             format!("not a number from 1 to {MAX_LIMIT}"),
         )]))
+    }
+}
+
+/// Refuses a range on this installation's clock that ends before it begins (docs/spec/api.md#time-values). Page 1 alone:
+/// a later page has the bounds of its cursor, and a span back from its own time could pass `until`.
+fn in_order(
+    since: Option<Time>,
+    until: Option<Time>,
+    after: Option<&str>,
+) -> Result<(), ReadError> {
+    let now_ms = Wall.now_ms();
+    let at = |t: Time| t.resolve(Axis::Clock, now_ms);
+    match since.zip(until) {
+        Some((since, until)) if after.is_none() && at(since) > at(until) => {
+            Err(invalid(vec![ProblemField::new(
+                "since",
+                "after until".to_owned(),
+            )]))
+        }
+        _ => Ok(()),
     }
 }
 

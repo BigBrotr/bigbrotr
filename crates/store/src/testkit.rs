@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -392,8 +393,28 @@ impl TempDb {
     /// A store as `store_as(user)` makes it, whose PostgreSQL connections take the URL `pg_url` of this database: with
     /// a name of its own for its backends, or through a proxy.
     pub async fn store_on(&self, user: &str, pg_url: &str) -> Store {
+        self.store_at(self.clickhouse_url_as(user), pg_url).await
+    }
+
+    /// A store as `store_as(user)` makes it, whose ClickHouse connections go to `proxy`, an address that hands them on
+    /// to `clickhouse_addr`.
+    pub async fn store_through(&self, user: &str, proxy: SocketAddr) -> Store {
+        let ch = ClickHouseUrl {
+            origin: format!("http://{proxy}"),
+            host: proxy.ip().to_string(),
+            ..self.clickhouse_url_as(user)
+        };
+        self.store_at(ch, &self.postgres_url()).await
+    }
+
+    /// `host:port` of ClickHouse.
+    pub fn clickhouse_addr(&self) -> &str {
+        let origin = &self.ch_admin.origin;
+        origin.strip_prefix("http://").unwrap_or(origin)
+    }
+
+    async fn store_at(&self, ch: ClickHouseUrl, pg_url: &str) -> Store {
         let pg = pg_url.parse().expect("a PostgreSQL URL");
-        let ch = self.clickhouse_url_as(user);
         // Boxed: this future is part of the future of a test.
         let store = Box::pin(async {
             match self.holds {
@@ -402,7 +423,7 @@ impl TempDb {
             }
         })
         .await;
-        store.unwrap_or_else(|e| panic!("store of {} as {user}: {e}", self.name))
+        store.unwrap_or_else(|e| panic!("store of {} as {}: {e}", self.name, ch.user))
     }
 
     /// The reader of this test, for `clickhouse_as` and `store_as`: the user `<database>_reader`, made at the first

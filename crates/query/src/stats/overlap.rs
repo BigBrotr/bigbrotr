@@ -168,7 +168,9 @@ pub async fn overlap(
     }
 
     let of_page: BTreeMap<u32, u16> = found.iter().map(|p| (p.month, p.as_of)).collect();
-    let months = stream::iter(of_page.keys()).map(|month| groups(r, *month, ask));
+    // By value: with a borrowed month the future of an answer is not `Send`, and no HTTP handler could hold it.
+    let months: Vec<u32> = of_page.keys().copied().collect();
+    let months = stream::iter(months).map(|month| groups(r, month, ask));
     let months: Vec<MonthGroups> = months.buffered(MONTHS_AT_ONCE).try_collect().await?;
     let kept = frame.kept("overlap", &of_page);
     let items = found.into_iter().map(|p| OverlapPair {

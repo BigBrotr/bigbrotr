@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
+use bigbrotr_query::Installation;
 use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::tokens::Token;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::governor::TICK;
 use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
@@ -21,7 +23,7 @@ use crate::cli::{Class, Failure, Global, Out, Role};
 use crate::collect::schema;
 use crate::config::seeds::Seeds;
 use crate::config::serve::{NO_PROXY, public_without_proxy};
-use crate::config::{self, Config, Service};
+use crate::config::{self, Config, Service, Start};
 use crate::deploy::env;
 use crate::host::{Signals, Stopped, cause};
 use crate::{open, read};
@@ -41,8 +43,8 @@ const STOP_WAIT: Duration = Duration::from_secs(8);
 /// that is none, before any engine is reached; 1 when an engine does not answer or the address is taken.
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
-    let config = match config::start(&global.config, Service::Serve, seeds, out) {
-        Ok(start) => start.config,
+    let start = match config::start(&global.config, Service::Serve, seeds, out) {
+        Ok(start) => start,
         Err(code) => return code,
     };
     let env = |name: &str| std::env::var(name).ok();
@@ -60,7 +62,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     crate::metrics::serving(Role::Serve, out, |_| {
-        match runtime.block_on(run(&config, &tokens, addr, (&ch, &pg))) {
+        match runtime.block_on(run(&start, &tokens, addr, (&ch, &pg))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(failure) => failure.print(out),
@@ -70,11 +72,12 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
 
 /// The run on the engines at the URLs `ch` and `pg`, to its clean stop.
 async fn run(
-    config: &Config,
+    start: &Start,
     tokens: &[Token],
     addr: SocketAddr,
     (ch, pg): (&str, &str),
 ) -> Result<Stopped, Failure> {
+    let config = &start.config;
     let mut signals = Signals::new()
         .map_err(|e| Failure::internal("the signal handlers do not start".into(), e.to_string()))?;
     let store = Store::connect(ch, pg)
@@ -84,10 +87,10 @@ async fn run(
         lock = schema(&store, ROLE) => lock.map_err(|e| Failure::store(&e))?,
         how = signals.next() => return Ok(how),
     };
+    let query = read::open(ch, pg, config).await;
     let app = App {
-        query: read::open(ch, pg, config)
-            .await
-            .map_err(|e| Failure::read(&e))?,
+        query: Arc::new(query.map_err(|e| Failure::read(&e))?),
+        installation: installation(start, pg).await?,
     };
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
@@ -124,6 +127,22 @@ async fn run(
     }
     tracing::info!("serve stopped");
     Ok(how)
+}
+
+/// What the operator resources say of this serve, over a connection of its own to PostgreSQL.
+async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> {
+    let derived = start.derived.as_ref().ok_or_else(|| {
+        Failure::internal(
+            "serve has no derived values".into(),
+            "its rows of the key table name relays and memory".into(),
+        )
+    })?;
+    let coordination = Coordination::connect(pg).await;
+    Ok(Installation::new(
+        coordination.map_err(|e| Failure::store(&e))?,
+        derived.limits(),
+        config::loaded(&start.config, derived),
+    ))
 }
 
 /// What serves, for whom, and what stands open. A name of a token is no secret; its secret is in no line.

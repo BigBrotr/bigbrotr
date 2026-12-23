@@ -180,13 +180,13 @@ async fn relay_path_vs_subresource() {
     assert_eq!(stored.len(), 6, "{stored:?}");
 
     let api = Routes::default()
-        .add(__path_relay, relay)
-        .add(__path_sessions, sessions)
-        .add(__path_checks, checks)
-        .add(__path_docs, docs)
-        .add(__path_version, version)
-        .add(__path_counts, counts)
-        .add(__path_stats, stats);
+        .public(__path_relay, relay)
+        .public(__path_sessions, sessions)
+        .public(__path_checks, checks)
+        .public(__path_docs, docs)
+        .public(__path_version, version)
+        .public(__path_counts, counts)
+        .public(__path_stats, stats);
     // the web form of a relay page: the same path, no sub-resource (docs/spec/web.md#pages)
     let web = Router::new().route(
         "/relays/{relay}",
@@ -301,10 +301,10 @@ async fn problem_types() {
     let db = TempDb::new().await;
     events(&db).await;
     let api = Routes::default()
-        .add(__path_problem, problem)
-        .add(__path_broad, broad)
-        .add(__path_list, list)
-        .add(__path_event, event);
+        .public(__path_problem, problem)
+        .public(__path_broad, broad)
+        .public(__path_list, list)
+        .public(__path_event, event);
     let addr = start(app(&db).await, api, Router::new()).await;
 
     let long = "é".repeat(300);
@@ -426,7 +426,9 @@ async fn etag_304() {
         )
     }
     let db = TempDb::unmigrated().await;
-    let api = Routes::default().add(__path_doc, doc).add(__path_cut, cut);
+    let api = Routes::default()
+        .public(__path_doc, doc)
+        .public(__path_cut, cut);
     let addr = start(bare(&db).await, api, Router::new()).await;
 
     let first = get(addr, "/v1/probe/doc?fact=a&at=1796000000000").await;
@@ -525,8 +527,8 @@ async fn log_has_route_template() {
     let log = log();
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_missing, missing)
-        .add(__path_echo, echo);
+        .public(__path_missing, missing)
+        .public(__path_echo, echo);
     let web = Router::new().route("/login", axum::routing::get(async || "a page"));
     let addr = start(bare(&db).await, api, web).await;
 
@@ -637,7 +639,7 @@ async fn get_and_post_ask_the_same() {
     events(&db).await;
     let addr = start(
         app(&db).await,
-        Routes::default().add(__path_list, list),
+        Routes::default().public(__path_list, list),
         Router::new(),
     )
     .await;
@@ -685,7 +687,7 @@ async fn hostile_requests() {
     let db = TempDb::unmigrated().await;
     let addr = start(
         bare(&db).await,
-        Routes::default().add(__path_echo, echo),
+        Routes::default().public(__path_echo, echo),
         Router::new(),
     )
     .await;
@@ -820,10 +822,10 @@ async fn errors_of_the_router() {
     }
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_name, name)
-        .add(__path_number, number)
-        .add(__path_fault, fault)
-        .add(__path_conflict, conflict);
+        .public(__path_name, name)
+        .public(__path_number, number)
+        .public(__path_fault, fault)
+        .public(__path_conflict, conflict);
     let addr = start(bare(&db).await, api, Router::new()).await;
 
     assert_eq!(
@@ -888,9 +890,9 @@ async fn slow_clients_end() {
     }
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_large, large)
-        .add(__path_long, long)
-        .add(__path_echo, echo);
+        .public(__path_large, large)
+        .public(__path_long, long)
+        .public(__path_echo, echo);
     let addr = start(bare(&db).await, api, Router::new()).await;
     tokio::time::pause();
     let started = tokio::time::Instant::now();
@@ -1018,8 +1020,8 @@ async fn stop_after_the_answers() {
 async fn openapi_names_the_routes() {
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_event, event)
-        .add(__path_list, list);
+        .public(__path_event, event)
+        .public(__path_list, list);
     let web = Router::new().route("/page", axum::routing::get(async || "a page"));
     let addr = start(bare(&db).await, api, web).await;
     let answer = get(addr, "/openapi.json").await;

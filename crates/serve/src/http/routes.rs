@@ -12,7 +12,7 @@ use utoipa::openapi::{InfoBuilder, OpenApi};
 use super::App;
 use super::document::Document;
 
-/// The routes of `/v1` and their description. A resource joins with one `add`.
+/// The routes of `/v1` and their description.
 #[derive(Default)]
 pub struct Routes {
     router: Router<Arc<App>>,
@@ -20,9 +20,30 @@ pub struct Routes {
 }
 
 impl Routes {
-    /// Serves `handler` at the path and the method of its annotation: `add(__path_event, event)` for a handler
-    /// `event` under `#[utoipa::path(get, path = "/v1/events/{id}")]`.
-    pub fn add<P, H, T>(mut self, _: P, handler: H) -> Routes
+    /// Serves `handler`, a resource of every caller, at the path and the method of its annotation:
+    /// `public(__path_event, event)` for a handler `event` under `#[utoipa::path(get, path = "/v1/events/{id}")]`.
+    #[must_use]
+    pub fn public<P, H, T>(self, path: P, handler: H) -> Routes
+    where
+        P: utoipa::Path,
+        H: Handler<T, Arc<App>>,
+        T: 'static,
+    {
+        self.mount(path, handler)
+    }
+
+    /// Serves `handler`, an operator resource (docs/spec/api.md#access).
+    #[must_use]
+    pub fn ops<P, H, T>(self, path: P, handler: H) -> Routes
+    where
+        P: utoipa::Path,
+        H: Handler<T, Arc<App>>,
+        T: 'static,
+    {
+        self.mount(path, handler)
+    }
+
+    fn mount<P, H, T>(mut self, _: P, handler: H) -> Routes
     where
         P: utoipa::Path,
         H: Handler<T, Arc<App>>,

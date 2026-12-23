@@ -1,14 +1,21 @@
 //! The parameters of a request (docs/spec/api.md#query-encoding). A filter has one parser, that of the
-//! query core: `Filter::of_parameters` for a `GET`, `Filter::parse` for the JSON body of a `POST`.
+//! query core: `Filter::of_parameters` for a `GET`, `Filter::parse` for the JSON body of a `POST`. A route that asks no
+//! filter takes `Params`.
 
 use std::time::{Duration, SystemTime};
 
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{FromRequest, Request};
+use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
 use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::unix_ms;
+use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::{Cursor, Filter, ReadError};
+use serde::de::value::{Error as WordError, StrDeserializer};
+use serde::de::{DeserializeOwned, IntoDeserializer};
 
 use super::problem::Problem;
 
@@ -53,8 +60,172 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
     }
 }
 
+/// The parameters of a route that asks no filter. A handler takes each one by its name, then calls `done`: a name that
+/// it did not take and each value that was refused are `400 invalid-filter`, all of them in one answer.
+pub struct Params {
+    pairs: Vec<(String, String)>,
+    errors: Vec<ProblemField>,
+}
+
+impl<S: Sync> FromRequestParts<S> for Params {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Params, Problem> {
+        Ok(Params {
+            pairs: pairs(parts.uri.query().unwrap_or_default())?,
+            errors: Vec::new(),
+        })
+    }
+}
+
+impl Params {
+    /// The value of `name` as `read` reads it. The reason of a refusal never holds the value.
+    pub fn one<T>(
+        &mut self,
+        name: &str,
+        read: impl FnOnce(&str) -> Result<T, String>,
+    ) -> Option<T> {
+        let values = self.take(name);
+        let value = match values.as_slice() {
+            [] => return None,
+            [value] => read(value),
+            _ => Err("given twice".to_owned()),
+        };
+        self.kept(name, value)
+    }
+
+    /// The values of the list `name`: with commas, repeated, or both. An empty list is the parameter left out.
+    pub fn list<T>(&mut self, name: &str, read: impl Fn(&str) -> Result<T, String>) -> Vec<T> {
+        let values = self.take(name);
+        let values = values.iter().flat_map(|v| v.split(',')).map(read).collect();
+        self.kept(name, values).unwrap_or_default()
+    }
+
+    /// `since` and `until`, or `month` in place of both; `read` gives each end of a value.
+    pub fn range<T>(
+        &mut self,
+        read: impl Fn(&str, End) -> Result<T, String>,
+    ) -> (Option<T>, Option<T>) {
+        self.apart("month", &["since", "until"]);
+        let month = self.one("month", |text| {
+            Date::parse_month(text).ok_or("not a month 2026-11")?;
+            Ok((read(text, End::First)?, read(text, End::Last)?))
+        });
+        let since = self.one("since", |text| read(text, End::First));
+        let until = self.one("until", |text| read(text, End::Last));
+        match month {
+            Some((first, last)) => (Some(first), Some(last)),
+            None => (since, until),
+        }
+    }
+
+    /// Refuses `name` for its place, whatever its value.
+    pub fn refuse(&mut self, name: &str, reason: &str) {
+        self.errors.push(ProblemField::new(name, reason.to_owned()));
+    }
+
+    /// Refuses each of `others` that stands beside `name`.
+    pub fn apart(&mut self, name: &str, others: &[&str]) {
+        let given = |name: &str| self.pairs.iter().any(|(n, _)| n == name);
+        if given(name) {
+            let beside: Vec<&str> = others.iter().copied().filter(|o| given(o)).collect();
+            for other in beside {
+                self.refuse(other, &format!("not beside {name}"));
+            }
+        }
+    }
+
+    /// `limit` and `cursor`.
+    pub fn page(&mut self) -> Page {
+        let limit = self.one("limit", |text| {
+            let digits = text.bytes().all(|b| b.is_ascii_digit());
+            let limit = text.parse().ok().filter(|n| digits && *n <= MAX_LIMIT);
+            limit.ok_or_else(|| format!("not a number from 1 to {MAX_LIMIT}"))
+        });
+        Page {
+            limit: limit.unwrap_or(DEFAULT_LIMIT),
+            cursor: self.one("cursor", |text| Ok(text.to_owned())),
+        }
+    }
+
+    /// Ends the reading of the parameters: the refusal of every one that was not taken or not read.
+    pub fn done(self) -> Result<(), Problem> {
+        let Params { pairs, mut errors } = self;
+        for (name, _) in pairs {
+            if !errors.iter().any(|e| e.field == name) {
+                errors.push(ProblemField::new(
+                    &name,
+                    "not a parameter of this route".to_owned(),
+                ));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ReadError::InvalidFilter { errors }.into())
+        }
+    }
+
+    fn take(&mut self, name: &str) -> Vec<String> {
+        let taken = self.pairs.extract_if(.., |(n, _)| n == name);
+        taken.map(|(_, value)| value).collect()
+    }
+
+    fn kept<T>(&mut self, name: &str, value: Result<T, String>) -> Option<T> {
+        value
+            .map_err(|reason| self.errors.push(ProblemField::new(name, reason)))
+            .ok()
+    }
+}
+
+/// The page that a list is asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub limit: u16,
+    cursor: Option<String>,
+}
+
+impl Page {
+    /// The `next` of the page before.
+    pub fn after(&self) -> Option<&str> {
+        self.cursor.as_deref()
+    }
+}
+
+/// A part of the path that is not in the form of its route is `400 invalid-filter` on the name of its place.
+pub fn part<T>(
+    name: &str,
+    text: &str,
+    read: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, Problem> {
+    read(text).map_err(|reason| refused(name, &reason).into())
+}
+
+/// A word of a closed set, as the documents write it.
+pub fn word<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+    let words: StrDeserializer<'_, WordError> = text.into_deserializer();
+    T::deserialize(words).map_err(|e| {
+        // serde names the value before the words that it takes: only these are for the reader.
+        let e = e.to_string();
+        let words = e.rsplit_once("expected ").map_or("a word", |(_, w)| w);
+        format!("not {}", words.replace('`', ""))
+    })
+}
+
+/// A number of `T`, written with digits alone.
+pub fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+    let digits = text.bytes().all(|b| b.is_ascii_digit());
+    let number = text.parse().ok().filter(|_| digits);
+    number.ok_or_else(|| "not a whole number in its range".to_owned())
+}
+
+/// A relay URL, canonical or as a person writes it.
+pub fn relay(text: &str) -> Result<RelayUrl, String> {
+    canonical(text).map_err(|e| format!("not a relay URL: {e}"))
+}
+
 /// `400 invalid-filter` on one parameter.
-fn refused(field: &str, reason: &str) -> ReadError {
+pub(super) fn refused(field: &str, reason: &str) -> ReadError {
     ReadError::InvalidFilter {
         errors: vec![ProblemField::new(field, reason.to_owned())],
     }

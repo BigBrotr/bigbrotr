@@ -338,7 +338,9 @@ async fn serve_starts_and_stops() {
         if document == 200 {
             assert!(serde_json::from_str::<Value>(&body).unwrap()["openapi"].is_string());
         }
-        assert_eq!(page(addr, "/v1/events").0, 404);
+        // No request has a caller yet, the one from this computer included.
+        let data = if document == 200 { 401 } else { 404 };
+        assert_eq!(page(addr, "/v1/events").0, data);
         assert_eq!(get(listening(&role).await, "/readyz").await.unwrap().0, 200);
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         assert_eq!(
