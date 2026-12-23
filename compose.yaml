@@ -36,7 +36,9 @@ services:
       CLICKHOUSE_DB: bigbrotr         # the database of the tracer
     # In memory, as PostgreSQL: the databases of tests live for minutes, and the disk was most of the time of a test.
     # A stop of the container empties it; every test makes its own database.
-    tmpfs: ["/var/lib/clickhouse:size=8g", "/var/log/clickhouse-server:size=256m"]
+    # The size is a ceiling, no memory is set aside: the product stops collection below 13.3 GB free, so the ceiling is
+    # far above that. mem_limit is the real bound: it counts what the files hold.
+    tmpfs: ["/var/lib/clickhouse:size=64g", "/var/log/clickhouse-server:size=256m"]
     configs:
       - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
       - {source: clickhouse-backups, target: /etc/clickhouse-server/config.d/backups.xml}
@@ -67,7 +69,8 @@ services:
     # failed tests at the 5 s epoch transaction limit. The durability of PostgreSQL is proven on staging and in the
     # crash drill, which run the release settings (deploy/), never this file.
     command: ["postgres", "-c", "max_connections=500", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
-    mem_limit: 4g   # 1 GB for the server and the data in memory
+    # For the server and the data in memory.
+    mem_limit: 4g
     # Healthy when the server takes TCP connections, as migrate and collect reach it. On a new volume the entrypoint
     # first runs a server on its socket only, stops it, then starts the real one; a check on the socket passes on that
     # first server, so up --wait could return before the real one listens. As bigbrotr: a check as root logs a failed
