@@ -97,6 +97,7 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[1],
     files::TABLES[2],
     files::TABLES[3],
+    files::TABLES[4],
 ];
 
 const TERMINAL: Style = Style {
@@ -398,7 +399,10 @@ fn enter_at_every_question() {
 
     let hash = crate::config::hash(text_of("bigbrotr.toml").as_bytes());
     let again = crate::deploy::env::write(crate::deploy::env::Run::Again, || {
-        Ok((hash.clone(), 11 * GB))
+        Ok((
+            hash.clone(),
+            (11 * GB, crate::config::Split::of(11 * GB, false)),
+        ))
     });
     assert_eq!(again.unwrap().files, Vec::<String>::new());
 }

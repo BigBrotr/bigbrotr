@@ -16,7 +16,7 @@ use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::{Action, Class, Confirm, Failure, Global, KeyCmd, Out, Style};
+use crate::cli::{Action, Class, Confirm, Failure, Global, KeyCmd, NewKey, Out, Style};
 use crate::date::{Date, unix_ms};
 use crate::render::form::DOT;
 
@@ -325,6 +325,45 @@ pub(crate) enum ImportFormat {
     V1,
 }
 
+/// A key file that a value of `bigbrotr.toml` can need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyFile {
+    Identity,
+    Probe,
+}
+
+impl KeyFile {
+    /// As `bigbrotr key new` takes it.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            KeyFile::Identity => "identity",
+            KeyFile::Probe => "probe",
+        }
+    }
+
+    /// The variable that names the file to a role.
+    pub(crate) fn variable(self) -> &'static str {
+        match self {
+            KeyFile::Identity => "BIGBROTR_IDENTITY_KEY_FILE",
+            KeyFile::Probe => "BIGBROTR_PROBE_KEY_FILE",
+        }
+    }
+}
+
+/// Whether this installation has the key file: the one that its variable names, else the one that `bigbrotr key new`
+/// writes. `env` reads a variable.
+pub(crate) fn exists(file: KeyFile, env: impl Fn(&str) -> Option<String>) -> bool {
+    let set = |name: &str| env(name).filter(|value| !value.trim().is_empty());
+    let path = set(file.variable()).map_or_else(
+        || {
+            let folder = set("BIGBROTR_SECRETS_DIR").unwrap_or_else(|| "/run/secrets".to_owned());
+            Path::new(&folder).join(format!("{}_key", file.word()))
+        },
+        PathBuf::from,
+    );
+    path.is_file()
+}
+
 /// `bigbrotr key …`: on the files of `BIGBROTR_SECRETS_DIR`, the `secrets/` folder of the install folder in the `cli`
 /// service (docs/spec/deploy.md#cli-secrets).
 pub(crate) fn command(cmd: KeyCmd, global: &Global, out: &Out) -> u8 {
@@ -333,6 +372,9 @@ pub(crate) fn command(cmd: KeyCmd, global: &Global, out: &Out) -> u8 {
         .join("identity_key");
     let done = match cmd {
         KeyCmd::Show => show(&identity, out),
+        KeyCmd::New {
+            key: NewKey::Probe, ..
+        } => Err(Failure::unbuilt("key new probe")),
         KeyCmd::New { confirm, .. } => new(&identity, confirm.as_deref(), global, out),
         KeyCmd::Import { file, .. } => import(&identity, &file, global, out),
     };

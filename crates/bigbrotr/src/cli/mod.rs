@@ -22,7 +22,7 @@ pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
-    EventArgs, InitArgs, KeyCmd, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
+    EventArgs, InitArgs, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
     RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
@@ -218,6 +218,9 @@ pub(crate) enum RelayCmd {
     Check {
         /// A URL, a host (read as wss://) or a relay number
         relay: String,
+        /// Store the checks as a round (docs/spec/census.md#checks)
+        #[arg(long)]
+        store: bool,
     },
     /// Queue one history window of one relay as a job that collect runs (docs/spec/collect.md#nip77)
     Sync(RelaySyncArgs),

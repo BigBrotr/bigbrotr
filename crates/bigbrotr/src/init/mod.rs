@@ -391,7 +391,7 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
     }
     // `memory` is a whole number of GB, so the list has to fit in the whole ones that are there.
     let whole = available / crate::config::GB * crate::config::GB;
-    let narrower = best_list(host.seeds, draft.config.bandwidth, whole)
+    let narrower = best_list(host.seeds, draft.config.bandwidth, whole, false)
         .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < draft.derived.load.relays))
         .map(|(n, need)| {
             let numbers = format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));

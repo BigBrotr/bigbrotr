@@ -4,9 +4,11 @@
 //! run the same code on the keys of their rows of the one table (`keys`, `role`).
 
 pub(crate) mod build;
+mod census;
 mod derived;
 pub(crate) mod estimate;
 pub(crate) mod filters;
+mod identity;
 mod keys;
 pub(crate) mod kinds;
 mod phase_two;
@@ -31,17 +33,20 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::date::Date;
+use crate::key::KeyFile;
+pub(crate) use census::{Census, Directory, Publish};
 #[cfg(test)]
 pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
     CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR,
-    SOCKET, Split, WORKING_MEMORY, best_list, census_gap,
+    SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload};
 use filters::Filters;
+pub(crate) use identity::{Identity, identity};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
 pub(crate) use role::{Start, for_role, start};
@@ -82,9 +87,11 @@ pub(crate) struct Config {
     /// `default` and `[collect.kinds]`.
     pub(crate) kinds: Kinds,
     pub(crate) max_event_size: u64,
+    /// `auth = "on"`: a relay that refuses a read gets the identity key (docs/spec/config.md#auth).
+    pub(crate) auth: bool,
     pub(crate) identity: Identity,
-    /// `[census] canary`; empty: the pool of the census (docs/spec/census.md#canary).
-    pub(crate) canary: Vec<RelayUrl>,
+    pub(crate) census: Census,
+    pub(crate) publish: Publish,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
     pub(crate) memory: Option<u64>,
     pub(crate) disk_free_min: DiskFreeMin,
@@ -97,14 +104,6 @@ pub(crate) struct Config {
     pub(crate) new_connections_per_second: usize,
 }
 
-/// `[identity]`: who runs this installation. An empty text is a key that is not set, as in the file of `init`.
-#[derive(Debug, Default)]
-pub(crate) struct Identity {
-    pub(crate) name: Option<String>,
-    /// An SPDX identifier: what an export folder says about the observations of this installation.
-    pub(crate) licence: Option<String>,
-}
-
 impl Default for Config {
     fn default() -> Config {
         Config {
@@ -115,8 +114,10 @@ impl Default for Config {
             provenance: true,
             kinds: Kinds::default(),
             max_event_size: MAX_EVENT_SIZE,
+            auth: false,
             identity: Identity::default(),
-            canary: Vec::new(),
+            census: Census::default(),
+            publish: Publish::default(),
             memory: None,
             disk_free_min: DiskFreeMin::Auto,
             bandwidth: Some(BANDWIDTH),
@@ -124,6 +125,19 @@ impl Default for Config {
             connections: Connections::Auto,
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
         }
+    }
+}
+
+impl Config {
+    /// The Tor proxy runs: `"tor"` is in `networks`.
+    pub(crate) fn tor(&self) -> bool {
+        self.networks.contains(&Network::Tor)
+    }
+
+    /// Some kind is stored. With every kind `skip` collect does not run, and the census measures the relays of
+    /// `relays` (docs/spec/config.md#questions).
+    pub(crate) fn collects(&self) -> bool {
+        self.kinds.kept().next().is_some()
     }
 }
 
@@ -227,7 +241,7 @@ pub(crate) struct Derived {
 
 impl Derived {
     fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
-        let split = Split::of(memory);
+        let split = Split::of(memory, config.tor());
         let load = match &config.relays {
             Relays::Discovered => Load::discovered(seeds),
             Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
@@ -247,6 +261,7 @@ impl Derived {
             need: derived::need(
                 derived::sockets_of_need(load.relays, config.bandwidth),
                 load.events_per_day,
+                config.tor(),
             ),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
@@ -272,11 +287,12 @@ pub(crate) struct Finding {
     pub(crate) column: Option<u32>,
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
-    /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
+    /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
     /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
-    /// `keep-floor`, `since-keep`, `keep-size`.
+    /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
+    /// `publish-relays`, `key-file`, `vantage`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -305,9 +321,26 @@ pub(crate) struct Checked {
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code (encrypted content not stored).
     pub(crate) notes: Vec<String>,
+    /// The key files that the values need, each with the error of an installation that does not have it.
+    needs: Vec<(KeyFile, Finding)>,
     pub(crate) valid: Option<(Config, Derived)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
+}
+
+impl Checked {
+    /// Makes an error of each key file that the values need and `present` does not find
+    /// (docs/spec/config.md#errors).
+    pub(crate) fn key_files(&mut self, present: impl Fn(KeyFile) -> bool) {
+        for (file, error) in std::mem::take(&mut self.needs) {
+            if !present(file) {
+                self.errors.push(error);
+                self.valid = None;
+                self.values.clear();
+            }
+        }
+        self.errors = File::sorted(std::mem::take(&mut self.errors));
+    }
 }
 
 /// The rule of the error of a path with no file.
@@ -393,11 +426,6 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
     digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
-/// The `User-Agent` that relays see (docs/spec/config.md#identity): no operator contact before `[identity] contact`.
-pub(crate) fn relays_see() -> String {
-    format!("{}, no operator contact", bigbrotr_net::USER_AGENT)
-}
-
 struct File {
     /// The file name, as an origin names it (`bigbrotr.toml:9`).
     name: String,
@@ -406,6 +434,7 @@ struct File {
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
     notes: Vec<String>,
+    needs: Vec<(KeyFile, Finding)>,
     /// The byte offset of the value of each key written in the file: an origin names its line, a finding about
     /// the value its line and column.
     origins: HashMap<String, Origin>,
@@ -438,10 +467,6 @@ impl Origin {
     }
 }
 
-/// The most characters of `[identity] name`.
-const NAME_MAX: usize = 64;
-/// One identifier a line, after the line that names the list.
-const LICENCES: &str = include_str!("licences.txt");
 const KINDS_KEYS: &[&str] = &["encrypted", "regular", "replaceable", "addressable"];
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
@@ -463,6 +488,16 @@ fn holds_alert_target(value: &DeValue<'_>) -> bool {
     }
 }
 
+/// Whether a text of the value is or holds a secret key in its `nsec1…` form, at any depth.
+fn holds_secret_key(value: &DeValue<'_>) -> bool {
+    match value {
+        DeValue::String(s) => s.to_ascii_lowercase().contains("nsec1"),
+        DeValue::Array(a) => a.iter().any(|v| holds_secret_key(v.get_ref())),
+        DeValue::Table(t) => t.iter().any(|(_, v)| holds_secret_key(v.get_ref())),
+        _ => false,
+    }
+}
+
 impl File {
     /// An empty file.
     fn new(name: String, today: Date, service: Option<Service>) -> File {
@@ -473,6 +508,7 @@ impl File {
             errors: Vec::new(),
             warnings: Vec::new(),
             notes: Vec::new(),
+            needs: Vec::new(),
             origins: HashMap::new(),
             today,
             service,
@@ -531,6 +567,7 @@ impl File {
         config: &Config,
         seeds: Option<Result<Seeds, String>>,
     ) -> Option<Derived> {
+        self.outward(config);
         if !self.reads(&["collect.relays"]) {
             return None;
         }
@@ -577,6 +614,7 @@ impl File {
             errors: File::sorted(self.errors),
             warnings: File::sorted(self.warnings),
             notes: self.notes,
+            needs: self.needs,
             valid,
         }
     }
@@ -637,6 +675,9 @@ impl File {
         if holds_alert_target(item.get_ref()) {
             return "(a value with an alert target, not shown)".to_owned();
         }
+        if holds_secret_key(item.get_ref()) {
+            return "(a value with a secret key, not shown)".to_owned();
+        }
         let text = self.text.get(item.span()).unwrap_or("").trim();
         let Some((login, host)) = text.rsplit_once('@') else {
             return text.to_owned();
@@ -657,7 +698,7 @@ impl File {
         for (key, item) in root.iter() {
             match key.get_ref().as_ref() {
                 "alerts" => {} // alert_targets reported it
-                name if tables.contains(&name) => {
+                name if tables.contains(&name) && !name.contains('.') => {
                     if let Some(table) = self.table(name, item) {
                         self.keys(name, table, &mut config);
                     }
@@ -683,75 +724,28 @@ impl File {
         Some(config)
     }
 
-    fn identity_name(&mut self, item: &Item<'_>) -> Option<String> {
-        let at = item.span().start;
-        let DeValue::String(name) = item.get_ref() else {
-            let message = format!(
-                "name = {}: wrong type; write the name in quotes",
-                self.written(item)
-            );
-            self.error_at("identity.name", at, "type", message);
-            return None;
-        };
-        let length = name.chars().count();
-        if length > NAME_MAX {
-            let message = format!(
-                "name has {length} characters; the most is {NAME_MAX}, as it stands in every line that cites a \
-                 number; write a shorter one"
-            );
-            self.error_at("identity.name", at, "identity-name", message);
-        } else if name.chars().any(char::is_control) {
-            let message = "name holds a line break or another control character; it stands in every line that cites a \
-                           number; write one line of text"
-                .to_owned();
-            self.error_at("identity.name", at, "identity-name", message);
-        }
-        Some(name.trim().to_owned()).filter(|n| !n.is_empty())
-    }
-
-    fn licence(&mut self, item: &Item<'_>) -> Option<String> {
-        let written = self.written(item);
-        let at = item.span().start;
-        let DeValue::String(id) = item.get_ref() else {
-            let message =
-                format!("licence = {written}: wrong type; write an SPDX identifier in quotes");
-            self.error_at("identity.licence", at, "type", message);
-            return None;
-        };
-        if id.is_empty() {
-            return None;
-        }
-        let mut list = LICENCES.lines().skip(1);
-        match list.find(|known| known.eq_ignore_ascii_case(id)) {
-            Some(known) if known == id.as_ref() => Some(known.to_owned()),
-            Some(known) => {
-                let message = format!("licence = {written}: did you mean \"{known}\"?");
-                self.error_at("identity.licence", at, "licence", message);
-                None
-            }
-            None => {
-                let message = format!(
-                    "licence = {written} is no SPDX identifier (https://spdx.org/licenses/); write one, for example \
-                     \"CC0-1.0\" or \"CC-BY-4.0\", or remove the line"
-                );
-                self.error_at("identity.licence", at, "licence", message);
-                None
-            }
-        }
-    }
-
     /// Takes each key of `table`, a table of `keys::KEYS`. The value of a key that the service does not read is not
     /// looked at.
     fn keys(&mut self, table: &str, values: &Table<'_>, config: &mut Config) {
         for (key, item) in values.iter() {
             let name = key.get_ref().as_ref();
+            let path = format!("{table}.{name}");
+            if keys::tables().contains(&path.as_str()) {
+                if let Some(inner) = self.table(&path, item) {
+                    self.keys(&path, inner, config);
+                }
+                continue;
+            }
             let Some(row) = keys::find(table, name) else {
                 self.other_key(table, name, key.span().start, item, &keys::names(table));
                 continue;
             };
-            if self.reads(&[&row.path()]) {
-                let origin = Origin::of(item, &self.text);
-                self.origins.insert(row.path(), origin);
+            if self.reads(&[&path]) {
+                if holds_secret_key(item.get_ref()) {
+                    self.secret_key(&path, item);
+                    continue;
+                }
+                self.origins.insert(path, Origin::of(item, &self.text));
                 (row.read)(self, item, config);
             }
         }
@@ -915,10 +909,10 @@ impl File {
                 continue;
             };
             match url::canonical(text) {
-                Ok(u) if u.network() != Network::Clearnet => {
+                Ok(u) if !matches!(u.network(), Network::Clearnet | Network::Tor) => {
                     let message = format!(
-                        "{short}[{i}] = {written}: network {} is read from v0.5; this binary ({RELEASE}) contacts \
-                         only clearnet relays; remove it",
+                        "{short}[{i}] = {written}: network {} comes with a later release; the networks are \
+                         clearnet and tor; remove it",
                         u.network()
                     );
                     self.error_at(&entry_key, at, "later-release", message);
@@ -975,12 +969,27 @@ impl File {
             let at = entry.span().start;
             match entry.get_ref() {
                 // A network written twice is one network, so it does not change the file of a role.
-                DeValue::String(s) if s == "clearnet" && out.contains(&Network::Clearnet) => {}
-                DeValue::String(s) if s == "clearnet" => out.push(Network::Clearnet),
-                DeValue::String(s) if s == "tor" => self.later(&key, at, "v0.5"),
+                DeValue::String(s) if s == "clearnet" || s == "tor" => {
+                    let network = if s == "tor" {
+                        Network::Tor
+                    } else {
+                        Network::Clearnet
+                    };
+                    if !out.contains(&network) {
+                        out.push(network);
+                    }
+                }
+                DeValue::String(s) if s == "i2p" || s == "loki" => {
+                    let message = format!(
+                        "networks[{i}] = {}: this network comes with a later release; write \"clearnet\", \"tor\" \
+                         or both",
+                        self.written(entry)
+                    );
+                    self.error_at(&key, at, "later-release", message);
+                }
                 _ => {
                     let message = format!(
-                        "networks[{i}] = {}: unknown network; the networks are \"clearnet\" and, from v0.5, \"tor\"",
+                        "networks[{i}] = {}: unknown network; the networks are \"clearnet\" and \"tor\"",
                         self.written(entry)
                     );
                     self.error_at(&key, at, "type", message);
@@ -1154,18 +1163,6 @@ impl File {
                 return None;
             }
         };
-        if kinds.kept().next().is_none() {
-            let f = self.finding(
-                "collect.default",
-                self.at("collect.default"),
-                "all-skip",
-                "every kind is skip, so nothing is stored; an installation that only measures relays is read from \
-                 v0.5; keep at least one kind, for example \"0\" = \"full\" in [collect.kinds]"
-                    .into(),
-            );
-            self.errors.push(f);
-            return None;
-        }
         Some(kinds)
     }
 
@@ -1715,7 +1712,7 @@ pub(crate) mod tests {
     fn cold_per_relay_is_a_part_of_the_total() {
         let of = |memory: u64, relays: u64, events: u64| {
             Collect::of(
-                Split::of(memory).collect,
+                Split::of(memory, false).collect,
                 relays,
                 events,
                 Some(BANDWIDTH),
@@ -1756,7 +1753,7 @@ pub(crate) mod tests {
             let relays = first(inputs[1]) as u64;
             let bandwidth = (first(inputs[2]) * 1e6) as u64;
             let events = (first(inputs[3]) * 1e6) as u64;
-            let split = Split::of(memory);
+            let split = Split::of(memory, false);
             let c = Collect::of(
                 split.collect,
                 relays,
@@ -1828,7 +1825,7 @@ pub(crate) mod tests {
                 Some(share) => (first(share) * 30_000.0).round() as u64,
                 None => (first(rate) * 1e6) as u64,
             };
-            let split = Split::of(memory);
+            let split = Split::of(memory, false);
             let c = Collect::of(
                 split.collect,
                 relays,
@@ -1859,7 +1856,7 @@ pub(crate) mod tests {
         assert_eq!(checked, 8, "the worked cases of config.md#shares");
 
         // A cap takes from the history pool first, down to the floor, then from live.
-        let split = Split::of(24 * GB);
+        let split = Split::of(24 * GB, false);
         let cap = |n| {
             let c = Collect::of(
                 split.collect,

@@ -39,7 +39,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::policy::{PolicyError, Selector};
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Kind, KindPolicy, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
@@ -127,11 +127,19 @@ impl From<Error> for Ended {
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let seeds = Seeds::load();
-    let Start { config, derived } = match config::start(path, Service::Collect, seeds.clone(), out)
-    {
+    let Start {
+        mut config,
+        derived,
+    } = match config::start(path, Service::Collect, seeds.clone(), out) {
         Ok(start) => start,
         Err(code) => return code,
     };
+    if !config.collects() {
+        tracing::info!("collect does not run: every kind is skip in [collect]");
+        return 0;
+    }
+    // The guard of this build has no Tor proxy (#756): a Tor relay would only fail at each dial.
+    config.networks.retain(|n| *n == Network::Clearnet);
     // The start refuses every rule set that core's resolver refuses, and collect reads `relays` and `memory`, so the
     // `else` never runs.
     let (Ok(policy), Some(derived)) = (policy(&config.kinds), derived) else {
@@ -186,7 +194,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     match runtime.block_on(run(
         &ch,
         &pg,
-        urls,
+        (urls, &config.identity),
         admitting,
         (&derived, config.disk_free_min),
         (setup, tally, logged(&config, since)),
@@ -237,6 +245,7 @@ struct Inputs<'a> {
     ch: &'a str,
     pg: &'a str,
     urls: Vec<RelayUrl>,
+    identity: &'a config::Identity,
     admitting: (Limits, Arc<KindPolicy>),
     pools: Pools,
     setup: history::Setup,
@@ -249,7 +258,7 @@ struct Inputs<'a> {
 async fn run(
     ch: &str,
     pg: &str,
-    urls: Vec<RelayUrl>,
+    (urls, identity): (Vec<RelayUrl>, &config::Identity),
     (limits, policy): (Limits, KindPolicy),
     (derived, disk_free_min): (&config::Derived, config::DiskFreeMin),
     (setup, tally, logged): (history::Setup, stages::Tally, ConfigStart),
@@ -269,6 +278,7 @@ async fn run(
         ch,
         pg,
         urls,
+        identity,
         admitting: (limits, Arc::new(policy)),
         pools,
         setup,
@@ -338,7 +348,7 @@ impl Inputs<'_> {
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
         let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
-        let guard = Guard::default().with_engines(engines);
+        let guard = self.identity.guard(engines);
         let shared = shared(
             Arc::clone(&self.resolver),
             guard.clone(),
@@ -1663,6 +1673,7 @@ mod tests {
             ch: &ch,
             pg: &pg,
             urls: Vec::new(),
+            identity: &config::Identity::default(),
             admitting: (Limits::start(512 * 1024), Arc::clone(&kinds)),
             pools: (
                 flow::pools(&derived, &handles.core),

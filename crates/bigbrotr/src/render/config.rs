@@ -134,7 +134,7 @@ fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         let (of, key) = match v.key.strip_prefix("collect.kinds.") {
             Some(rule) => ("collect.kinds", rule),
             None if v.key == "ephemeral kinds" => ("collect.kinds", "ephemeral"),
-            None => v.key.split_once('.').unwrap_or(("", &v.key)),
+            None => v.key.rsplit_once('.').unwrap_or(("", &v.key)),
         };
         if of != table {
             table = of;
@@ -200,7 +200,9 @@ fn value_text(v: &Setting, relays: &str, style: &Style) -> (String, Vec<String>)
         ("census.canary", Value::Array(list)) if list.is_empty() => {
             "none → a pool of 9 active relays, 3 per probe".to_owned()
         }
-        ("census.canary", Value::Array(list)) if style.tty => first_items("relay", &texts(list)),
+        ("census.canary" | "census.publish.relays", Value::Array(list)) if style.tty => {
+            first_items("relay", &texts(list))
+        }
         (_, Value::Array(list)) => texts(list).join(if style.tty { ", " } else { "," }),
         // The day that a duration means today.
         ("collect.since", Value::String(day)) if *day != v.written => {
@@ -248,7 +250,11 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     if let Some(f) = &doc.filters {
         summary(s, style, "filters", &filter_lines(f));
     }
-    let see = doc.relays_see.replacen(", ", ",\n", 1);
+    // After the software and its page comes who runs the installation, on a line of its own.
+    let see = match doc.relays_see.split_once("; ") {
+        Some((software, contact)) => format!("{software};\n{contact}"),
+        None => doc.relays_see.replacen(", ", ",\n", 1),
+    };
     summary(s, style, "relays see", &lines(&see));
     if style.tty {
         shares(s, doc, style);
@@ -371,6 +377,11 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     ) else {
         return;
     };
+    let tor = if m.tor_bytes > 0 {
+        format!("{DOT}tor {}", gb(m.tor_bytes))
+    } else {
+        String::new()
+    };
     let written = |key: &str| {
         let value = doc.values.iter().find(|v| v.key == key);
         value.map_or("", |v| v.written.as_str())
@@ -384,10 +395,10 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             gb(m.serve_bytes),
         ),
         format!(
-            "postgres {}{DOT}fixed first: census {}{DOT}maintain {}",
+            "postgres {}{DOT}fixed first: census {}{DOT}maintain {}{tor}",
             gb(m.postgres_bytes),
             gb(GIB),
-            gb(m.fixed_bytes - GIB),
+            gb(m.fixed_bytes - m.tor_bytes - GIB),
         ),
     ];
     summary(s, style, "memory", &memory);
@@ -578,6 +589,7 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
     };
     for (k, v) in [
         ("memory.fixed_bytes", m.fixed_bytes),
+        ("memory.tor_bytes", m.tor_bytes),
         ("memory.clickhouse_bytes", m.clickhouse_bytes),
         ("memory.collect_bytes", m.collect_bytes),
         ("memory.serve_bytes", m.serve_bytes),

@@ -7,7 +7,7 @@ use bigbrotr_core::Level;
 use bigbrotr_core::url::RelayUrl;
 
 use super::kinds::{self, Rule};
-use super::{Config, Connections, DiskFreeMin, File, Item, Quantity, Relays, size};
+use super::{Config, Connections, Directory, DiskFreeMin, File, Item, Quantity, Relays, size};
 
 /// A service that runs on keys of the file. `serve` joins with its release (v0.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "networks",
-        readers: &[Collect, Census],
+        readers: &[Collect, Census, Maintain, Migrate],
         read: |file, item, config| {
             if let Some(networks) = file.networks(item) {
                 config.networks = networks;
@@ -105,7 +105,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "default",
-        readers: &[Collect],
+        readers: &[Collect, Census],
         read: |file, item, config| {
             if let Some(level) = file.level("collect.default", "default", item) {
                 config.kinds.default.level = level;
@@ -117,7 +117,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "kinds",
-        readers: &[Collect],
+        readers: &[Collect, Census],
         read: |file, item, config| {
             if let Some(rules) = file.table("collect.kinds", item) {
                 file.kind_rules(rules, &mut config.kinds);
@@ -137,11 +137,36 @@ pub(crate) const KEYS: &[Key] = &[
         write: |c| Some(string(&size::text(c.max_event_size))),
     },
     Key {
+        table: "collect",
+        name: "auth",
+        readers: &[Collect],
+        read: |file, item, config| {
+            if let Some(auth) = file.auth(item) {
+                config.auth = auth;
+            }
+        },
+        write: |c| Some(string(if c.auth { "on" } else { "off" })),
+    },
+    Key {
         table: "identity",
         name: "name",
-        readers: &[Maintain],
+        readers: &[Collect, Census, Maintain],
         read: |file, item, config| config.identity.name = file.identity_name(item),
         write: |c| c.identity.name.as_deref().map(string),
+    },
+    Key {
+        table: "identity",
+        name: "contact",
+        readers: &[Collect, Census, Maintain],
+        read: |file, item, config| config.identity.contact = file.contact(item),
+        write: |c| c.identity.contact.as_deref().map(string),
+    },
+    Key {
+        table: "identity",
+        name: "nip05",
+        readers: &[Collect, Census, Maintain],
+        read: |file, item, config| config.identity.nip05 = file.nip05(item),
+        write: |c| c.identity.nip05.as_deref().map(string),
     },
     Key {
         table: "identity",
@@ -239,10 +264,112 @@ pub(crate) const KEYS: &[Key] = &[
         readers: &[Census],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("census.canary", item, false) {
-                config.canary = list.unwrap_or_default();
+                config.census.canary = list.unwrap_or_default();
             }
         },
-        write: |c| Some(urls(&c.canary)),
+        write: |c| Some(urls(&c.census.canary)),
+    },
+    Key {
+        table: "census",
+        name: "directories",
+        readers: &[Census],
+        read: |file, item, config| {
+            if let Some(directories) = file.directories(item) {
+                config.census.directories = directories;
+            }
+        },
+        write: |c| Some(directories(&c.census.directories)),
+    },
+    Key {
+        table: "census",
+        name: "write_probe",
+        readers: &[Census],
+        read: |file, item, config| {
+            if let Some(flag) = file.flag("census.write_probe", item) {
+                config.census.write_probe = flag;
+            }
+        },
+        write: |c| Some(c.census.write_probe.to_string()),
+    },
+    Key {
+        table: "census",
+        name: "geo_database",
+        readers: &[Census],
+        read: |file, item, config| {
+            config.census.geo_database = file.database("census.geo_database", item);
+        },
+        write: |c| Some(string(c.census.geo_database.as_deref().unwrap_or(""))),
+    },
+    Key {
+        table: "census",
+        name: "asn_database",
+        readers: &[Census],
+        read: |file, item, config| {
+            config.census.asn_database = file.database("census.asn_database", item);
+        },
+        write: |c| Some(string(c.census.asn_database.as_deref().unwrap_or(""))),
+    },
+    Key {
+        table: "census",
+        name: "geohash_precision",
+        readers: &[Census],
+        read: |file, item, config| {
+            if let Some(digits) = file.geohash_precision(item) {
+                config.census.geohash_precision = digits;
+            }
+        },
+        write: |c| Some(c.census.geohash_precision.to_string()),
+    },
+    Key {
+        table: "census.publish",
+        name: "enabled",
+        readers: &[Census],
+        read: |file, item, config| {
+            if let Some(flag) = file.flag("census.publish.enabled", item) {
+                config.publish.enabled = flag;
+            }
+        },
+        write: |c| Some(c.publish.enabled.to_string()),
+    },
+    Key {
+        table: "census.publish",
+        name: "relays",
+        readers: &[Census],
+        read: |file, item, config| {
+            if let Some(list) = file.relay_list("census.publish.relays", item, false) {
+                config.publish.relays = list.unwrap_or_default();
+            }
+        },
+        write: |c| Some(urls(&c.publish.relays)),
+    },
+    Key {
+        table: "census.publish",
+        name: "key_file",
+        readers: &[Census],
+        read: |file, item, config| config.publish.key_file = file.key_file(item),
+        write: |c| Some(string(c.publish.key_file.as_deref().unwrap_or(""))),
+    },
+    Key {
+        table: "census.publish",
+        name: "extended",
+        readers: &[Census],
+        read: |file, item, config| {
+            if let Some(flag) = file.flag("census.publish.extended", item) {
+                config.publish.extended = flag;
+            }
+        },
+        write: |c| Some(c.publish.extended.to_string()),
+    },
+    Key {
+        table: "census.publish",
+        name: "vantage",
+        readers: &[Census],
+        read: |file, item, config| {
+            if let Some(vantage) = file.vantage(item) {
+                config.publish.vantage = vantage;
+            }
+        },
+        write: |c| Some(string(c.publish.vantage.text())),
     },
 ];
 
@@ -251,15 +378,6 @@ pub(crate) const KEYS: &[Key] = &[
 /// writes it with commented keys only.
 pub(super) const LATER: &[(&str, &str)] = &[
     ("collect.marked", "v0.5"),
-    ("collect.auth", "v0.5"),
-    ("census.directories", "v0.5"),
-    ("census.write_probe", "v0.5"),
-    ("census.geo_database", "v0.5"),
-    ("census.asn_database", "v0.5"),
-    ("census.geohash_precision", "v0.5"),
-    ("[census.publish]", "v0.5"),
-    ("identity.contact", "v0.5"),
-    ("identity.nip05", "v0.5"),
     ("[rank]", "v0.10"),
     ("[serve]", "v0.6"),
     ("[search]", "v0.9"),
@@ -284,7 +402,10 @@ pub(super) fn names(table: &str) -> Vec<&'static str> {
         let (t, name) = path.trim_matches(['[', ']']).split_once('.')?;
         (t == table).then_some(name)
     });
-    now.chain(later).collect()
+    let inner = tables()
+        .into_iter()
+        .filter_map(|t| t.strip_prefix(table)?.strip_prefix('.'));
+    now.chain(inner).chain(later).collect()
 }
 
 /// The default of the key at `path` as the file writes it, with no quotes; `None` for a path that is no key of `KEYS`
@@ -321,6 +442,18 @@ fn list<'a>(items: impl Iterator<Item = &'a str>) -> String {
 
 fn urls(relays: &[RelayUrl]) -> String {
     list(relays.iter().map(RelayUrl::as_str))
+}
+
+/// `[census] directories` as a list of inline tables.
+fn directories(list: &[Directory]) -> String {
+    let entry = |d: &Directory| {
+        let [name, url, path] = [&d.name, &d.url, &d.path].map(|text| string(text));
+        format!("{{ name = {name}, url = {url}, path = {path} }}")
+    };
+    format!(
+        "[{}]",
+        list.iter().map(entry).collect::<Vec<_>>().join(", ")
+    )
 }
 
 /// `[collect.kinds]` as an inline table, so that every key is one line under the header of its table: the numbers and

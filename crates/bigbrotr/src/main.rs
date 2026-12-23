@@ -155,7 +155,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         } => collect::health(out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
         Command::Health { role: Role::Census } => census::health(out),
-        Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
+        Command::Relay(RelayCmd::Check { relay, store }) => {
+            probe::command(&relay, store, global, out)
+        }
         Command::Status(args) => status::command(args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
@@ -197,6 +199,7 @@ fn config_check(
     kinds: &[u16],
 ) -> ConfigCheckDoc {
     let mut checked = config::check(path, date::Date::today(), seeds);
+    checked.key_files(|file| key::exists(file, &env));
     let around = around::compare(&mut checked, &env, root);
     let (setup, secret_files) = config::setup_gaps(env);
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
@@ -317,8 +320,9 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
     let path = &global.config;
     let errors = match config::for_role(path, Service::Migrate, date::Date::today(), None) {
         Ok(start) => {
+            let tor = start.config.tor();
             return start.config.memory.map(|memory| Machine {
-                clickhouse_share: config::Split::of(memory).clickhouse,
+                clickhouse_share: config::Split::of(memory, tor).clickhouse,
                 cores: std::thread::available_parallelism()
                     .map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX)),
             });
@@ -463,19 +467,20 @@ fn checked_file(
     let checked = config::check(&global.config, date::Date::today(), seeds);
     match checked.valid {
         Some(file) => Ok(file),
-        None => Err(Failure::config(
-            format!("{} has an error, so {without}", global.config.display()),
-            checked
-                .errors
-                .first()
-                .map_or_else(String::new, |f| f.message.clone()),
-            vec![format!(
-                "bigbrotr config check -c {}",
-                global.config.display()
-            )],
-        )
-        .print(out)),
+        None => Err(file_error(global, &checked.errors, without).print(out)),
     }
+}
+
+/// The failure of a command that a file with `errors` stops; `without`: what it cannot do.
+fn file_error(global: &Global, errors: &[config::Finding], without: &str) -> Failure {
+    let file = global.config.display();
+    Failure::config(
+        format!("{file} has an error, so {without}"),
+        errors
+            .first()
+            .map_or_else(String::new, |f| f.message.clone()),
+        vec![format!("bigbrotr config check -c {file}")],
+    )
 }
 
 /// The engine URLs from the environment; `Err` is the exit code after the problem is printed.

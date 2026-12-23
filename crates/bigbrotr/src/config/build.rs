@@ -6,6 +6,20 @@
 /// `config check` says.
 pub(super) fn not_applied(key: &str) -> Option<&'static str> {
     match key {
+        "collect.networks" => Some("collect and census open clearnet relays only (#756, #753)"),
+        "collect.auth" => Some("collect answers no AUTH challenge (#756)"),
+        "identity.nip05" => Some("the census of this build publishes nothing (#751)"),
+        "census.directories" => Some("the census of this build reads no directory (#749)"),
+        "census.write_probe" => Some("the census of this build writes no probe (#738)"),
+        "census.geo_database" | "census.asn_database" => {
+            Some("the census of this build checks no country and no network (#729)")
+        }
+        "census.geohash_precision"
+        | "census.publish.enabled"
+        | "census.publish.relays"
+        | "census.publish.key_file"
+        | "census.publish.extended"
+        | "census.publish.vantage" => Some("the census of this build publishes nothing (#751)"),
         "collect.keep" => Some("maintain of this build removes no month (#2001)"),
         "identity.licence" => Some("the export of this build names no licence (#2397)"),
         _ => None,

@@ -77,12 +77,16 @@ impl From<Refusal> for Failure {
     }
 }
 
+/// `memory` of `bigbrotr.toml` and its parts.
+pub(crate) type Shares = (u64, Split);
+
 /// What a run reads, each file once.
 struct Input {
     env: DotEnv,
     /// The hash of `bigbrotr.toml`, as `config check` prints it.
     toml: String,
     memory: u64,
+    split: Split,
     /// The SHA-256 of the password in `secrets/ch_admin`, in hex.
     admin: String,
     /// The npub of `secrets/identity_key`; `None`: no key file.
@@ -178,9 +182,10 @@ fn of_this_folder(toml: &str) -> bool {
     fs::read("bigbrotr.toml").map_or(true, |bytes| crate::config::hash(&bytes) == toml)
 }
 
-/// The state of the install folder that the working folder is, for the file with the hash `toml` and `memory`. `None`:
+/// The state of the install folder that the working folder is, for the file with the hash `toml` and the shares
+/// `memory`. `None`:
 /// it is none, because it has no `.env` that sets `BIGBROTR_DATA`, or the file checked is another one than its own.
-pub(crate) fn installed(toml: &str, memory: u64) -> Option<Result<Installed, Refusal>> {
+pub(crate) fn installed(toml: &str, memory: Shares) -> Option<Result<Installed, Refusal>> {
     (is_install_folder() && of_this_folder(toml)).then(|| compare(&plan(read(toml, memory)?)?))
 }
 
@@ -286,7 +291,7 @@ fn followed(path: &Path) -> Option<PathBuf> {
 }
 
 /// One read of each input of the working folder.
-fn read(toml: &str, memory: u64) -> Result<Input, Refusal> {
+fn read(toml: &str, (memory, split): Shares) -> Result<Input, Refusal> {
     let env = match fs::metadata(ENV).and_then(|m| {
         if m.is_file() {
             fs::read_to_string(ENV)
@@ -352,6 +357,7 @@ fn read(toml: &str, memory: u64) -> Result<Input, Refusal> {
         env,
         toml: toml.to_owned(),
         memory,
+        split,
         admin: hex(line.as_bytes()),
         npub,
         notify: there("notify_url"),
@@ -573,7 +579,7 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
     if input.own_compose {
         let _ = write!(files, ":{OVERRIDE}");
     }
-    let split = Split::of(input.memory);
+    let split = input.split;
     let limit = |service: &str, bytes: u64| format!("{LIMIT}{service}={bytes}");
     // An alert target counts by its name: its content is a credential, and maintain reads it by itself.
     let secrets = hash(&format!(
@@ -857,10 +863,10 @@ pub(crate) enum Run {
 }
 
 /// `config env`: every check first, then the folders, the files of `deploy/`, and the block of `.env` last. `file` reads
-/// and checks `bigbrotr.toml` and gives its hash and its `memory`: under the lock, as every other read.
+/// and checks `bigbrotr.toml` and gives its hash and its shares: under the lock, as every other read.
 pub(crate) fn write(
     run: Run,
-    file: impl Fn() -> Result<(String, u64), Failure>,
+    file: impl Fn() -> Result<(String, Shares), Failure>,
 ) -> Result<Written, Failure> {
     let ready = || -> Result<(Plan, PathBuf, Written), Failure> {
         let (toml, memory) = file()?;

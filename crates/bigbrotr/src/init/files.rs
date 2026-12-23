@@ -48,10 +48,25 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
             "provenance",
             "default",
             "max_event_size",
+            "auth",
         ],
     ),
-    ("identity", &["name", "licence"]),
-    ("census", &["canary"]),
+    ("identity", &["name", "contact", "nip05", "licence"]),
+    (
+        "census",
+        &[
+            "canary",
+            "write_probe",
+            "directories",
+            "geo_database",
+            "asn_database",
+            "geohash_precision",
+        ],
+    ),
+    (
+        "census.publish",
+        &["enabled", "relays", "key_file", "extended", "vantage"],
+    ),
     (
         "resources",
         &[
@@ -87,8 +102,11 @@ pub(super) fn plan(
     })
 }
 
-/// `text` with the comment `why` from the column of the comments on.
+/// `text` with the comment `why`, when there is one, from the column of the comments on.
 fn commented(text: &str, why: &str) -> String {
+    if why.is_empty() {
+        return format!("{text}\n");
+    }
     format!(
         "{text:<width$}# {why}\n",
         width = COMMENT.max(text.len() + 1)
@@ -266,8 +284,29 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             ),
         },
         "collect.max_event_size" => of_default("a larger event is rejected and counted"),
+        "collect.auth" => {
+            of_default("\"on\": answer NIP-42 with the identity key when a relay refuses a read")
+        }
         "identity.name" => {
             of_default("who runs this installation; nobody is named unless you write it")
+        }
+        "identity.contact" => {
+            of_default("https:, mailto: or nostr:npub1…; added to the User-Agent relays see")
+        }
+        "census.write_probe" => {
+            of_default("test writes with the probe key; first: bigbrotr key new probe")
+        }
+        "census.directories" => of_default("external relay lists as a discovery source"),
+        "census.geo_database" => of_default("your own MaxMind country file; empty: no geo check"),
+        "census.asn_database" => of_default("your own MaxMind ASN file; empty: no net check"),
+        "census.geohash_precision" => of_default("a cell of about 39 × 20 km"),
+        "census.publish.enabled" => {
+            of_default("publish NIP-66 with the identity key; pushed to relays below")
+        }
+        "census.publish.key_file" => of_default("empty: the identity key (bigbrotr key show)"),
+        "census.publish.extended" => of_default("also publish the extended facts as extra tags"),
+        "census.publish.vantage" => {
+            of_default("g of the 10166: from your egress address; \"u0\" by hand; \"\" for none")
         }
         "identity.licence" => of_default(
             "SPDX licence of your observations in an export folder (\"CC0-1.0\"); empty: none stated",
@@ -581,9 +620,9 @@ fn install(
     // `config env` makes it; it is the last step, so a folder that is not there now is of this run.
     made.tree(Path::new("deploy"));
     let hash = config::hash(files.toml.as_bytes());
-    let memory = draft.derived.memory;
+    let shares = (draft.derived.memory, draft.derived.split);
     let deployed =
-        env::write(env::Run::First, || Ok((hash.clone(), memory))).map_err(|mut f| {
+        env::write(env::Run::First, || Ok((hash.clone(), shares))).map_err(|mut f| {
             f.problem.detail = f.problem.detail.replace(env::KEPT, TAKEN);
             f
         })?;

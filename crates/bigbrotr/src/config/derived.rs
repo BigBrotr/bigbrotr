@@ -12,6 +12,8 @@ use super::size::{GB, GIB, KIB, MIB};
 // The constants of docs/spec/config.md#shares and #constants (start values).
 pub(crate) const CENSUS: u64 = GIB;
 pub(crate) const MAINTAIN: u64 = GIB;
+/// The Tor proxy, which runs with `"tor"` in `networks` (start value).
+pub(crate) const TOR: u64 = GIB / 4;
 /// Shares of what the helper roles leave, in percent: ClickHouse, collect, serve, PostgreSQL.
 const SHARES: [u64; 4] = [62, 28, 7, 3];
 /// R: 2 × SO_RCVBUF 128 KiB + 128 KiB read + 128 KiB message + 64 KiB.
@@ -171,8 +173,9 @@ pub(crate) struct Split {
 }
 
 impl Split {
-    pub(crate) fn of(memory: u64) -> Split {
-        let fixed = CENSUS + MAINTAIN;
+    /// The shares of `memory`; `tor`: the Tor proxy runs.
+    pub(crate) fn of(memory: u64, tor: bool) -> Split {
+        let fixed = helpers(tor);
         let rest = memory.saturating_sub(fixed);
         let [clickhouse, collect, serve, postgres] = SHARES.map(|p| mul_div(rest, p, 100));
         Split {
@@ -333,6 +336,11 @@ fn map(events_per_day: u64) -> u64 {
         .saturating_mul(MAP_ENTRY)
 }
 
+/// What comes off `memory` before the shares: one part for each helper that runs.
+fn helpers(tor: bool) -> u64 {
+    CENSUS + MAINTAIN + if tor { TOR } else { 0 }
+}
+
 /// What the collect share holds besides the sockets.
 pub(crate) fn fixed_parts(map_bytes: u64) -> u64 {
     MESSAGE_POOL + map_bytes + WORKING_MEMORY + POOL_FLOOR
@@ -351,21 +359,22 @@ pub(crate) fn room_for(share: u64, events_per_day: u64) -> u64 {
 /// The memory whose collect share holds `sockets` and the fixed parts at `events_per_day`: the share is 28% of what
 /// the helper roles leave (docs/spec/config.md#shares, "computed need").
 /// Above `u64::MAX` it saturates: no `memory` holds it.
-pub(crate) fn need(sockets: u64, events_per_day: u64) -> u64 {
-    u64::try_from(need_wide(sockets, events_per_day)).unwrap_or(u64::MAX)
+pub(crate) fn need(sockets: u64, events_per_day: u64, tor: bool) -> u64 {
+    u64::try_from(need_wide(sockets, events_per_day, tor)).unwrap_or(u64::MAX)
 }
 
 /// `need` in u128: `sockets × R × 100` passes `u64::MAX` at about 3.1e11 sockets (review of #1076).
-fn need_wide(sockets: u64, events_per_day: u64) -> u128 {
+fn need_wide(sockets: u64, events_per_day: u64, tor: bool) -> u128 {
     let share =
         u128::from(sockets) * u128::from(SOCKET) + u128::from(fixed_parts(map(events_per_day)));
-    (share * 100).div_ceil(u128::from(SHARES[1])) + u128::from(CENSUS + MAINTAIN)
+    (share * 100).div_ceil(u128::from(SHARES[1])) + u128::from(helpers(tor))
 }
 
 /// `need` in whole GB, rounded up: the `memory` that a fix names; `None` when that many GB is above `u64::MAX` bytes,
 /// so no `memory` value holds it.
-pub(crate) fn memory_for(sockets: u64, events_per_day: u64) -> Option<u64> {
-    let gb = u64::try_from(need_wide(sockets, events_per_day).div_ceil(u128::from(GB))).ok()?;
+pub(crate) fn memory_for(sockets: u64, events_per_day: u64, tor: bool) -> Option<u64> {
+    let gb =
+        u64::try_from(need_wide(sockets, events_per_day, tor).div_ceil(u128::from(GB))).ok()?;
     gb.checked_mul(GB).map(|_| gb)
 }
 
@@ -379,10 +388,12 @@ pub(crate) fn best_list(
     seeds: &Seeds,
     bandwidth: Option<u64>,
     memory: u64,
+    tor: bool,
 ) -> Option<(usize, u64)> {
     (1..=seeds.lines.len()).rev().find_map(|n| {
         let load = Load::first_lines(seeds, n);
-        let need = need(sockets_of_need(load.relays, bandwidth), load.events_per_day);
+        let sockets = sockets_of_need(load.relays, bandwidth);
+        let need = need(sockets, load.events_per_day, tor);
         (need <= memory).then_some((n, need))
     })
 }
@@ -408,7 +419,7 @@ mod tests {
             (16, 2_308_752, 461_750),
             (64, 5_000_000, 1_000_000),
         ] {
-            let rows = WantedRows::of(Split::of(gb * GB).postgres);
+            let rows = WantedRows::of(Split::of(gb * GB, false).postgres);
             assert_eq!(rows, WantedRows { total, per_relay }, "{gb} GB");
             assert!(4 * rows.per_relay < rows.total, "{gb} GB");
         }

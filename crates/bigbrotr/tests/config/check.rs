@@ -18,6 +18,9 @@ use crate::doc::ConfigCheckDoc;
 #[path = "../common/seed_list.rs"]
 pub(super) mod seed_list;
 
+#[path = "outward.rs"]
+mod outward;
+
 /// The host of a run: the seed list and the setup variables of docs/spec/config.md#setup-gaps that are set.
 struct Host<'a> {
     /// `BIGBROTR_SEEDS`; `None`: the fixture at `rate` events a day.
@@ -498,9 +501,11 @@ fn example_file_passes_with_origins() {
         ("collect.provenance", "default".to_owned()),
         ("collect.default", "default".to_owned()),
         ("collect.max_event_size", "default".to_owned()),
+        ("collect.auth", "default".to_owned()),
         ("collect.kinds.encrypted", "default".to_owned()),
         ("ephemeral kinds", "default".to_owned()),
         ("census.canary", "default".to_owned()),
+        ("census.publish.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
         (
             "resources.connections",
@@ -1339,18 +1344,6 @@ fn identity_keys_of_v04() {
             "licence = [\"CC0-1.0\"]".into(),
             "type",
             "in quotes",
-        ),
-        (
-            "contact",
-            "contact = \"https://example.org\"".into(),
-            "later-release",
-            "v0.5",
-        ),
-        (
-            "nip05",
-            "nip05 = \"ops@example.org\"".into(),
-            "later-release",
-            "v0.5",
         ),
         (
             "license",
@@ -2635,15 +2628,6 @@ fn errors_v03() {
             "collect.kinds.\"1000-2000\"",
         ),
         (
-            "every kind skip",
-            format!(
-                "[collect]\n{relays}default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n{res}"
-            ),
-            "all-skip",
-            3,
-            "collect.default",
-        ),
-        (
             "below the smallest memory",
             format!("[collect]\n{relays}[resources]\nmemory = \"5GB\"\n"),
             "smallest-memory",
@@ -2674,18 +2658,11 @@ fn errors_v03() {
             "alerts",
         ),
         (
-            "later network",
-            collect("networks = [\"clearnet\", \"tor\"]\n"),
-            "later-release",
-            3,
-            "collect.networks[1]",
-        ),
-        (
             "later key",
-            collect("auth = \"on\"\n"),
+            collect("marked = \"lean\"\n"),
             "later-release",
             3,
-            "auth in [collect]",
+            "marked in [collect]",
         ),
         (
             "later table",
@@ -2693,20 +2670,6 @@ fn errors_v03() {
             "later-release",
             5,
             "[serve]",
-        ),
-        (
-            "later identity key",
-            format!("[collect]\n{relays}{res}[identity]\ncontact = \"mailto:ops@example.org\"\n"),
-            "later-release",
-            6,
-            "contact in [identity]",
-        ),
-        (
-            "later census key",
-            format!("[collect]\n{relays}{res}[census]\nwrite_probe = true\n"),
-            "later-release",
-            6,
-            "write_probe in [census]",
         ),
     ];
     let fixes = ["write", "remove", "split", "did you mean", "keep", "list"];

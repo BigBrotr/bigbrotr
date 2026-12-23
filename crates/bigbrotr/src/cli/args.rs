@@ -312,6 +312,7 @@ pub(crate) enum Sort {
     Url,
     OpenP50Ms,
     LastCheckMs,
+    UnexplainedShare,
 }
 
 /// The check types of v0.3: `open` and `read`; the others are v0.5.
@@ -321,7 +322,7 @@ pub(crate) enum CheckType {
     Read,
 }
 
-/// `key show` · `key new identity` · `key import identity <file>` (docs/spec/cli.md#key).
+/// `key show` · `key new identity|probe` · `key import identity <file>` (docs/spec/cli.md#key).
 #[derive(Subcommand, Debug)]
 pub(crate) enum KeyCmd {
     /// The keys of this installation: npubs and files, never a secret
@@ -330,7 +331,7 @@ pub(crate) enum KeyCmd {
     New {
         /// The key
         #[arg(value_enum)]
-        key: KeyName,
+        key: NewKey,
         /// The key name, in a script: --confirm=identity
         #[arg(long, value_name = "KEY")]
         confirm: Option<String>,
@@ -339,15 +340,24 @@ pub(crate) enum KeyCmd {
     Import {
         /// The key
         #[arg(value_enum)]
-        key: KeyName,
+        key: ImportKey,
         /// The key file
         file: PathBuf,
     },
 }
 
-/// The keys of v0.3: `probe` is v0.5, `nip85` v0.10.
+/// The keys that `key new` makes: `nip85` is v0.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum KeyName {
+pub(crate) enum NewKey {
+    /// The one name of the installation
+    Identity,
+    /// The key of the test writes of [census] write_probe
+    Probe,
+}
+
+/// The one key that another installation can hold already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ImportKey {
     Identity,
 }
 

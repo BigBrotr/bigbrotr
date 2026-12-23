@@ -223,8 +223,10 @@ pub(crate) enum ConfigCheckFormat {
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct MemorySplit {
     pub(crate) memory_bytes: u64,
-    /// census and maintain, 1 GiB each.
+    /// census and maintain, 1 GiB each, and the Tor proxy.
     pub(crate) fixed_bytes: u64,
+    /// The part of the Tor proxy in it: 256 MiB with `"tor"` in `networks`, else 0.
+    pub(crate) tor_bytes: u64,
     pub(crate) clickhouse_bytes: u64,
     pub(crate) collect_bytes: u64,
     pub(crate) serve_bytes: u64,
@@ -454,12 +456,17 @@ impl ConfigCheckDoc {
             live: d.filters.live_text(),
             history: d.filters.history_text(),
         });
+        let relays_see = read.map_or_else(
+            || config::Identity::default().relays_see(),
+            |(c, _)| c.identity.relays_see(),
+        );
         let plans = read.map(|(c, d)| {
             let k = &d.collect;
             (
                 MemorySplit {
                     memory_bytes: d.memory,
                     fixed_bytes: d.split.fixed,
+                    tor_bytes: if c.tor() { config::TOR } else { 0 },
                     clickhouse_bytes: d.split.clickhouse,
                     collect_bytes: d.split.collect,
                     serve_bytes: d.split.serve,
@@ -518,7 +525,7 @@ impl ConfigCheckDoc {
             estimate,
             filters,
             kinds,
-            relays_see: config::relays_see(),
+            relays_see,
             setup,
             files,
             errors: checked.errors,
