@@ -142,12 +142,12 @@ impl Reads<'_> {
         // A search is counted month by month, and takes the granules of its matches twice: for their keys, then for the
         // events of these keys as they are now.
         let by_words = path.main == Table::Text;
-        let (slicer, times) = if by_words {
-            (Slicer::of_months as fn(_, _, _) -> _, 2)
+        let most = self.budget.max_rows_to_read;
+        let (mut slicer, times) = if by_words {
+            (Slicer::of_months(f.since, now(), most), 2)
         } else {
-            (Slicer::of_count as fn(_, _, _) -> _, 1)
+            (Slicer::of_count(f.since, now(), most), 1)
         };
-        let mut slicer: Slicer = slicer(f.since, now(), self.budget.max_rows_to_read);
         let cost = |rows: &[Option<u64>]| sum(rows).map(|rows| rows.saturating_mul(times));
         let whole = slicer.whole(f.until);
         let rows = self.rows_of(&source, f, &whole).await?;
