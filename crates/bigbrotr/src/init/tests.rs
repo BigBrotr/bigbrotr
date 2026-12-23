@@ -959,8 +959,9 @@ fn relays_flag_names_relay() {
     assert!(both.is_err());
 }
 
-/// Property: the secret path of a relay is in the list of `bigbrotr.toml`, which only its owner can read, and in no
-/// other line, file, document or command. Source of truth: docs/spec/cli.md#init, and the public
+/// Property: the secret path of a relay is in the list of `bigbrotr.toml`, in the files that `config env` takes from it
+/// (the copy for a backup, and the services that read the list), which only their owner can read, and in no other line,
+/// file, document or command. Source of truth: docs/spec/cli.md#init, docs/spec/deploy.md#compose, and the public
 /// form of such a URL in docs/spec/data.md#export; the path is written here.
 #[test]
 fn secret_path_is_only_in_the_list() {
@@ -990,7 +991,9 @@ fn secret_path_is_only_in_the_list() {
         assert_eq!(doc.same, None);
         for (name, (bytes, mode)) in files() {
             let holds = String::from_utf8_lossy(&bytes).matches(path).count();
-            let list = name == "bigbrotr.toml";
+            let of = |service: &str| name.starts_with(&format!("deploy/roles/{service}."));
+            let list = name.ends_with("bigbrotr.toml")
+                || ["collect", "census", "maintain"].into_iter().any(of);
             assert_eq!(holds, usize::from(list), "{name}");
             assert!(!list || mode == 0o600, "{mode:o}");
         }

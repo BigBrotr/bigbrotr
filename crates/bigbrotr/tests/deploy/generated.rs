@@ -611,7 +611,9 @@ fn the_cli_reads_the_owner_at_the_mount_of_the_target() {
         let compose = fs::read_to_string(dir.join("deploy/compose.yaml")).unwrap();
         let source = format!("source: \"{folder}\", target: \"/backups\"");
         assert_eq!(compose.matches(&source).count(), 4, "{compose}");
-        assert_eq!(compose.matches("source: ").count(), 4, "{compose}");
+        // The other mounts are those of the installation's own files, below `deploy/`.
+        let own = compose.matches("source: ./deploy/").count();
+        assert_eq!(compose.matches("source: ").count(), 4 + own, "{compose}");
 
         assert_eq!(fs::metadata(&of_root).unwrap().uid(), 0);
         let fix = format!("sudo chown -R {uid}:");

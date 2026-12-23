@@ -51,7 +51,7 @@ use filters::Filters;
 pub(crate) use identity::{Identity, identity};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
-pub(crate) use role::{Given, Start, role_file, role_hash, start};
+pub(crate) use role::{Given, Start, for_role, refused, role_file, role_hash, start};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};

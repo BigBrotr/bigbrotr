@@ -49,24 +49,35 @@ pub(crate) fn start(
     out: &Out,
 ) -> Result<Start, u8> {
     for_role(path, service, crate::date::today(), seeds).map_err(|errors| {
-        let fix = if errors.iter().any(|f| f.rule == NO_FILE) {
-            "bigbrotr config env && docker compose up -d"
-        } else {
+        if !no_file(&errors) {
             tracing::error!(errors = errors.len(), file = %path.display(), "configuration invalid");
-            "bigbrotr config check"
-        };
-        let messages: Vec<&str> = errors.iter().map(|f| f.message.as_str()).collect();
-        for message in &messages {
-            tracing::error!("{message}");
         }
-        tracing::info!("not started; run: {fix}");
+        for error in &errors {
+            tracing::error!("{}", error.message);
+        }
+        let problem = refused(path, &errors).problem;
+        tracing::info!("not started; run: {}", problem.fix.join(" "));
         if out.json() {
-            let title = format!("{} is not valid", path.display());
-            let failure = Failure::config(title, messages.join("; "), vec![fix.to_owned()]);
-            crate::cli::usage_doc(&failure.problem);
+            crate::cli::usage_doc(&problem);
         }
         2
     })
+}
+
+/// The problem of a service whose file `path` has `errors`: exit 2.
+pub(crate) fn refused(path: &Path, errors: &[Finding]) -> Failure {
+    let messages: Vec<&str> = errors.iter().map(|f| f.message.as_str()).collect();
+    let fix = if no_file(errors) {
+        "bigbrotr config env && docker compose up -d"
+    } else {
+        "bigbrotr config check"
+    };
+    let title = format!("{} is not valid", path.display());
+    Failure::config(title, messages.join("; "), vec![fix.to_owned()])
+}
+
+fn no_file(errors: &[Finding]) -> bool {
+    errors.iter().any(|f| f.rule == NO_FILE)
 }
 
 /// The file of `service`: the keys of its rows that are not at their default, in the order of the table. Equal values

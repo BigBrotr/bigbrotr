@@ -345,7 +345,10 @@ fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>
     if !matches!(cmd, StoreCmd::Migrate(m) if !m.dry_run) {
         return Ok(None);
     }
-    let config = config::start(&global.config, Service::Migrate, None, out)?.config;
+    let (file, today) = (&global.config, date::today());
+    let config = config::for_role(file, Service::Migrate, today, None)
+        .map_err(|errors| config::refused(file, &errors).print(out))?
+        .config;
     Ok(config.memory.map(|memory| Machine {
         clickhouse_share: config::Split::of(memory, config.tor()).clickhouse,
         cores: std::thread::available_parallelism()

@@ -294,7 +294,7 @@ impl Release {
         self.bigbrotr(&["config", "env"]);
     }
 
-    fn container(&self, service: &str) -> String {
+    pub(super) fn container(&self, service: &str) -> String {
         let out = self.compose(&["ps", "--all", "--quiet", service]);
         let id = text(&out, service).trim().to_owned();
         assert!(!id.is_empty(), "no container of {service}");
@@ -880,8 +880,8 @@ async fn move_data_folder() {
 }
 
 /// The bucket of the object store of a test, and the key of the S3 server of compose.yaml.
-const BUCKET: &str = "bb-release";
-const KEY: &str = "bigbrotr-test bigbrotr-test-secret";
+pub(super) const BUCKET: &str = "bb-release";
+pub(super) const KEY: &str = "bigbrotr-test bigbrotr-test-secret";
 
 /// A stack with the S3 server of compose.yaml (docs/spec/deploy.md#test-s3) as a service on its network, its bucket and
 /// `secrets/backup_credentials`; the backup target is a folder of that bucket. `flags`, `relays` and `more`: of
