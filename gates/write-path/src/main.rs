@@ -892,6 +892,7 @@ fn session(
         tls: true,
         status,
         compared: 0,
+        missing_known: 0,
     }
 }
 

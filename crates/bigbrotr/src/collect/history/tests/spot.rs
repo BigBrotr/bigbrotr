@@ -612,6 +612,67 @@ async fn walk_missing_known_id_gone_is_ok() {
     assert!(sightings_by(&db, g, "req").await.is_disjoint(&gone));
 }
 
+// spot::missing_known_counts_all. Property: the final row of a walk counts every missing known id of its stretch, of
+// which the check asks 20. W (class paged) holds 10 events of 2023-11; the record holds those, 57 other events of the
+// month and one of each restricted kind as `live` sightings of W, which has none of the 61: it misses 57, as no absence
+// of a restricted kind counts. A second paged relay P has all that the record holds of it, and its row says 0. Oracles:
+// `samples` and `sessions FINAL`, read with SQL of these tests; docs/spec/collect.md#spot-checks ("`missing_known`").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_known_counts_all() {
+    let db = TempDb::new().await;
+    let events = synthetic(10);
+    let gone = synthetic_at(57, SYNTHETIC_BASE + 86_400);
+    let restricted = of_kinds(&[4, 78, 1059, 30078], SYNTHETIC_BASE - 3_600);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged, ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let [w, p] = [relays[0].0, relays[1].0];
+    let held: Vec<(&Event, RelayId)> = (events.iter().chain(&gone).chain(&restricted))
+        .map(|e| (e, w))
+        .chain(events.iter().map(|e| (e, p)))
+        .collect();
+    sightings_by_writer_as(&db, &held, Method::Live).await;
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    for relay in [w, p] {
+        role.until("the walk of 2023-11 closed", || async {
+            !asked_november(&db, relay, "req").await.is_empty()
+        })
+        .await;
+    }
+    role.stop().await;
+
+    let gone = ids(&gone.iter().collect::<Vec<_>>());
+    for (relay, missing, asked) in [(w, 57, 20), (p, 0, 0)] {
+        let (session, status, missing_known): (u64, String, u64) = db
+            .clickhouse()
+            .query(
+                "SELECT id, toString(status), missing_known FROM sessions FINAL WHERE relay = ? AND method = 'req' \
+                 AND t_from = ? AND t_to = ?",
+            )
+            .bind(relay.0)
+            .bind(NOV_1)
+            .bind(DEC_1)
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!((status.as_str(), missing_known), ("ok", missing));
+        let known: Vec<EventId> = (samples_of(&db, relay).await.iter())
+            .filter(|s| s.session == session && s.claim == "known")
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(known.len(), asked);
+        assert!(known.iter().all(|id| gone.contains(id)));
+    }
+}
+
 // spot::restricted_never_sampled, anonymous sessions. Property: no id of a kind of the restricted set (4, 78, 1059,
 // 30078) is put into a sample, a relay that keeps them from an anonymous reader still ends its sessions `ok`, and no
 // absence is claimed for them. Two `Hostile::AuthorOnly` relays, one NIP-77 and one paged, hold 6 events of 2023-11 and
@@ -1273,6 +1334,7 @@ async fn depth_limit_outlives_a_later_failure() {
             tls: false,
             status,
             compared: 0,
+            missing_known: 0,
         });
     }
     let mut writer = db.writer().await;

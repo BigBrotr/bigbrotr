@@ -1128,8 +1128,10 @@ fn sent(chain: &mut mpsc::Receiver<Item>, w: &mut i64) -> Vec<(u64, Change)> {
 
 // Property: the rows of the spot checks of a session go to the chain just before its final row, in the order of the
 // checks, so the chain puts them in the epoch of that row; none goes before W covers the end. An id whose request did
-// not go out, which the actor does not report, has none. Race: an end that waits for W. Source of truth:
-// docs/spec/data.md#samples ("Rules") and the items that this test reads off the chain's channel.
+// not go out, which the actor does not report, has none. The final row has the sum of the missing known ids of its
+// stretches. Race: an end that waits for W; a count that comes after the end of the session. Source of truth:
+// docs/spec/data.md#samples ("Rules"), docs/spec/collect.md#spot-checks ("`missing_known`") and the items that this
+// test reads off the chain's channel.
 #[tokio::test]
 async fn samples_before_final() {
     let map: SharedMap = Arc::default();
@@ -1159,7 +1161,8 @@ async fn samples_before_final() {
             vec![(2, IdOutcome::Served)],
         ),
     ];
-    for (asked, came) in checks {
+    for ((asked, came), missing) in checks.into_iter().zip([40, 17]) {
+        hub.missing_known(session, missing);
         hub.sampled(session, Sampled(asked));
         let ids = came.into_iter().map(|(i, outcome)| CheckedId {
             id: events[i].id,
@@ -1174,6 +1177,7 @@ async fn samples_before_final() {
     }
     s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
     hub.end(session, Vec::new(), Vec::new());
+    hub.missing_known(session, 5);
     s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
     let mut rows = || {
         let mut rows = Vec::new();
@@ -1191,7 +1195,9 @@ async fn samples_before_final() {
                         s.claim, s.outcome, s.asked_at_ms
                     ));
                 }
-                Item::Session(r, _) if r.status != Status::Open => rows.push("final".to_owned()),
+                Item::Session(r, _) if r.status != Status::Open => {
+                    rows.push(format!("final {}", r.missing_known));
+                }
                 _ => {}
             }
         }
@@ -1206,7 +1212,7 @@ async fn samples_before_final() {
             "0 Known NotServed 2000",
             "1 Elsewhere NotCheckable 2001",
             "2 Known Served 2002",
-            "final"
+            "final 57"
         ]
     );
 }

@@ -206,6 +206,8 @@ struct HubState {
     /// The top of the highest stretch of each history session whose ids were not read for its spot check
     /// (`Hub::unproved`), until its end takes it.
     unproved: HashMap<SessionId, u64>,
+    /// The missing known ids of the stretches of each walk so far (`Hub::missing_known`), until its final row takes them.
+    missing_known: HashMap<SessionId, u64>,
     /// The ids of the last spot check of each session that waits for its result (`Hub::sampled`).
     sampled: HashMap<SessionId, Sampled>,
 }
@@ -430,6 +432,15 @@ impl Hub {
         if s.sessions.contains(&session) {
             let t = s.unproved.entry(session).or_default();
             *t = top.max(*t);
+        }
+    }
+
+    /// A stretch of the walk of `session` has `count` missing known ids. Said before the check is answered, as
+    /// `unproved`, so also when no request of the check goes out.
+    pub(super) fn missing_known(&self, session: SessionId, count: u64) {
+        let mut s = self.state();
+        if s.sessions.contains(&session) && count > 0 {
+            *s.missing_known.entry(session).or_default() += count;
         }
     }
 
@@ -2048,6 +2059,7 @@ impl Stage {
             tls: self.tls(o.relay),
             status: Status::Open,
             compared: 0,
+            missing_known: 0,
         })
     }
 
@@ -2064,6 +2076,8 @@ impl Stage {
         if let Some(o) = open {
             add_counts(&mut rejected, &o.fetched);
         }
+        let missing_known =
+            (self.hub.as_ref()).and_then(|h| h.state().missing_known.remove(&e.session));
         Some(SessionRow {
             id: e.session,
             relay: e.relay,
@@ -2086,6 +2100,7 @@ impl Stage {
             tls: self.tls(e.relay),
             status: e.status,
             compared: 0,
+            missing_known: missing_known.unwrap_or(0),
         })
     }
 

@@ -1924,6 +1924,7 @@ async fn body_fetch_order() {
             tls: false,
             status: Status::Interrupted,
             compared: 0,
+            missing_known: 0,
         });
     }
     testkit::seal(&mut epoch, start_ms, start_ms);
@@ -2604,6 +2605,7 @@ mod asks;
 mod credit;
 mod endpoints;
 mod failed;
+#[path = "../../../tests/collect/front.rs"]
 mod front;
 mod line;
 mod months;

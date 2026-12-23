@@ -118,6 +118,7 @@ impl Rig {
                 tls: true,
                 status: Status::Ok,
                 compared: 0,
+                missing_known: 0,
             });
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);

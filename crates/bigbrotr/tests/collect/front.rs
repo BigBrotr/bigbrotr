@@ -1,15 +1,16 @@
 //! A WebSocket front of a replay relay for what no replay mode does: the test reads each text message of the role on its
-//! way to the relay and changes it, answers it or closes the socket.
+//! way to the relay and changes it, answers it or closes the socket. The unit tests of `collect::history` use it by
+//! `#[path]`: it opens a socket, and in `src` only the dial does (`bigbrotr-net::dial only_dial_opens_sockets`). The
+//! tap of the net tests reads WebSockets by two crates that this one does not depend on.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-
-use super::*;
+use tokio::sync::mpsc;
 
 /// What a front makes of a text message of the role.
-pub(super) enum Up {
+pub(crate) enum Up {
     /// This text goes to the relay.
     Pass(String),
     /// Nothing goes to the relay: the role gets this text.
@@ -20,11 +21,11 @@ pub(super) enum Up {
 
 /// The port of a WebSocket front of the relay at `relay`: each text message of the role goes through `up`, every other
 /// frame of both passes as it is. It ends a socket when its other side ends, and refuses one while the relay is down.
-pub(super) async fn front(
+pub(crate) async fn front(
     relay: SocketAddr,
     up: impl Fn(&str) -> Up + Clone + Send + Sync + 'static,
 ) -> u16 {
-    let listener = TcpListener::bind((LOOPBACK, 0)).await.unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((role, _)) = listener.accept().await {
@@ -40,12 +41,12 @@ pub(super) async fn front(
 }
 
 /// `text` is a request by id. Not every text with the hex of an id is one: a small `NEG-MSG` lists its ids.
-pub(super) fn by_id(text: &str) -> bool {
+pub(crate) fn by_id(text: &str) -> bool {
     text.starts_with(r#"["REQ""#) && text.contains(r#""ids":["#)
 }
 
 /// The `CLOSED` with `why` to the request `text`.
-pub(super) fn closed(text: &str, why: &str) -> Up {
+pub(crate) fn closed(text: &str, why: &str) -> Up {
     let sub = text.split('"').nth(3).unwrap();
     Up::Answer(format!(r#"["CLOSED","{sub}","{why}"]"#))
 }

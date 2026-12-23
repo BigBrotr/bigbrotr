@@ -176,6 +176,7 @@ fn closed(
         tls: false,
         status,
         compared: 0,
+        missing_known: 0,
     }
 }
 

@@ -245,15 +245,16 @@ impl Stretch {
     }
 }
 
-/// The sample of the missing known ids of the stretch of a walk (docs/spec/collect.md#spot-checks): the ids of
-/// `known`, the ids that the relay gave this installation with their `created_at`, that the walk claims to have read
-/// and did not return, and whose kind `kind_of` names.
+/// How many missing known ids the stretch of a walk has, and the sample of them (docs/spec/collect.md#spot-checks): the
+/// ids of `known`, the ids that the relay gave this installation with their `created_at`, that the walk claims to have
+/// read and did not return, and whose kind `kind_of` names. One of a kind of the restricted set is in neither: its
+/// absence says nothing, and the count is of the ids that the sample is drawn from.
 pub(super) fn missing_known(
     known: &[(u64, EventId)],
     stretch: &Stretch,
     kind_of: impl Fn(&EventId) -> Option<Kind>,
     seed: u64,
-) -> Vec<Known> {
+) -> (u64, Vec<Known>) {
     let returned = |id: &EventId| match &stretch.named {
         Named::Returned(ids) => ids.contains_key(id),
         Named::Announced(_) => false,
@@ -263,14 +264,15 @@ pub(super) fn missing_known(
         .filter(|(_, id)| !returned(id))
         .filter_map(|(at, id)| {
             let kind = kind_of(id)?;
-            stretch.claims(*at, kind).then_some(Known {
+            (!kind.is_restricted() && stretch.claims(*at, kind)).then_some(Known {
                 id: *id,
                 kind,
                 created_at: *at,
             })
         })
         .collect();
-    samples::random(&missing, seed)
+    let count = u64::try_from(missing.len()).unwrap_or(u64::MAX);
+    (count, samples::random(&missing, seed))
 }
 
 /// The ids that one check asks, by their claim.
@@ -403,9 +405,10 @@ mod tests {
 
     // Property: the missing known ids of a stretch are the known ids in it, outside its saturated seconds, of an asked
     // kind outside the restricted set and the skipped kinds and of a known kind, created at least 1 h before the
-    // session started, that the walk did not return; all of them when there are 20 or fewer, else 20 of them.
+    // session started, that the walk did not return: the count is of all of them, the sample all of them when there are
+    // 20 or fewer, else 20 of them.
     // Source of truth: docs/spec/collect.md#spot-checks (the row "REQ walk", "at most 20, random; all if fewer", "Only
-    // settled ids"),
+    // settled ids", "the count of all missing known ids of its stretches, of which the check samples at most 20"),
     // #req-walk (a saturated second claims nothing), #restricted (rule 1); the cases written out here.
     #[test]
     fn missing_known_case_table() {
@@ -438,12 +441,13 @@ mod tests {
             skipped: Vec::new(),
             named: returned(&[142, 143, 199]),
         };
-        let mut got = ids(&missing_known(&known, &stretch, kind_of, 3));
+        let (count, sample) = missing_known(&known, &stretch, kind_of, 3);
+        let mut got = ids(&sample);
         got.sort();
         let want: Vec<EventId> = [140, 144, 145, 146, 147, 148, 149, 153, 154, 156, 157]
             .map(id)
             .to_vec();
-        assert_eq!(got, want);
+        assert_eq!((count, got), (11, want));
 
         let whole = |kinds| Stretch {
             window: w,
@@ -453,9 +457,15 @@ mod tests {
             skipped: Vec::new(),
             named: returned(&[]),
         };
-        assert!(missing_known(&known, &whole(Some(vec![7])), kind_of, 3).is_empty());
-        let mut got = ids(&missing_known(&known, &whole(Some(vec![1, 4])), kind_of, 3));
-        assert_eq!(got.len(), 20);
+        let none = (0, Vec::new());
+        assert_eq!(
+            missing_known(&known, &whole(Some(vec![7])), kind_of, 3),
+            none
+        );
+        let (count, sample) = missing_known(&known, &whole(Some(vec![1, 4])), kind_of, 3);
+        let mut got = ids(&sample);
+        // 100 ids, less those of kinds 4 and 1059 and the one of no known kind.
+        assert_eq!((count, got.len()), (97, 20));
         got.retain(|i| *i == id(150));
         assert!(
             got.is_empty(),
@@ -463,14 +473,15 @@ mod tests {
         );
         let mut whole = whole(None);
         whole.skipped = vec![(1, 3)];
-        assert!(
-            missing_known(&known, &whole, kind_of, 3).is_empty(),
+        assert_eq!(
+            missing_known(&known, &whole, kind_of, 3),
+            none,
             "a skipped kind, though the walk asked every kind"
         );
         whole.skipped = vec![(0, 0), (2, 9)];
-        let got = missing_known(&known, &whole, kind_of, 3);
+        let (count, got) = missing_known(&known, &whole, kind_of, 3);
         let set: HashSet<EventId> = ids(&got).into_iter().collect();
-        assert_eq!((got.len(), set.len()), (20, 20));
+        assert_eq!((count, got.len(), set.len()), (97, 20, 20));
         assert!(set.iter().all(|i| {
             let n = u32::from_be_bytes(i.0[..4].try_into().unwrap());
             (100..200).contains(&n) && ![150, 151, 152].contains(&n)

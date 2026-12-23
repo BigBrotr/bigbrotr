@@ -2843,7 +2843,9 @@ impl Checker {
             let of_relay = relay_set(&self.store, window, check.relay).await?;
             let map = super::admit::read_map(&self.map);
             let kind_of = |id: &EventId| Some(map.known_id(id)?.kind());
-            known = spot::missing_known(&of_relay, &check.stretch, kind_of, seed);
+            let missing;
+            (missing, known) = spot::missing_known(&of_relay, &check.stretch, kind_of, seed);
+            self.hub.missing_known(check.session, missing);
         }
         let pool = self.elsewhere(check, window, seed).await?;
         let elsewhere = samples::elsewhere(&pool, window, seed);
@@ -2976,7 +2978,9 @@ async fn newest_set(
     while part.t_from > window.t_from {
         let from = window.t_from.max(part.t_from.saturating_sub(length));
         let mut ids = if provenance {
-            dedupe::relay_ids(store, from, part.t_from, relay).await?
+            dedupe::relay_ids(store, from, part.t_from, relay)
+                .await?
+                .held
         } else {
             let read = dedupe::Window::read(store, from, part.t_from, &[relay], false).await?;
             let mut map = dedupe::Map::new();
