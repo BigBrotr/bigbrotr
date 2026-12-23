@@ -43,11 +43,11 @@ use tokio::time::MissedTickBehavior;
 
 use super::evidence::Evidence;
 use super::flow::Shares;
-use super::memory::{self, Account, Charge};
+use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
 use super::scheduler::fetch;
-use super::scheduler::unserved::{self, Tallies, Tally};
+use super::scheduler::unserved::{Tallies, Tally};
 use super::spot::{Came, Claims, Named, Sampled, Stretch, Verdict};
 use super::stages::{self, Decided};
 
@@ -198,6 +198,8 @@ struct HubState {
     /// acknowledged epoch whose W is above it holds that delete (`Stage::confirm`).
     deleting: HashMap<RelayId, i64>,
     sessions: HashSet<SessionId>,
+    /// Those of the runner that their actor has not begun: no `SessionOpen` of them came.
+    queued: HashSet<SessionId>,
     tallies: Tallies,
     endings: HashMap<SessionId, Ending>,
     /// The void `wanted` rows of each NIP-77 session that failed its checks, with its relay, in id order, until the
@@ -265,9 +267,33 @@ impl Hub {
     pub(super) fn run(&self, session: SessionId, relay: RelayId, neg: bool) {
         let mut s = self.state();
         s.sessions.insert(session);
+        s.queued.insert(session);
         if neg {
-            s.tallies.start(session, relay, self.account.charge());
+            s.tallies
+                .start(session, relay, self.account.charge(Lists::Neg));
         }
+    }
+
+    /// The runner runs `session`: its reports go to the runner.
+    fn runs(&self, session: SessionId) -> bool {
+        self.state().sessions.contains(&session)
+    }
+
+    /// The actor of `session` begins it.
+    fn begins(&self, session: SessionId) {
+        self.state().queued.remove(&session);
+    }
+
+    /// No actor has begun `session`.
+    pub(super) fn queued(&self, session: SessionId) -> bool {
+        self.state().queued.contains(&session)
+    }
+
+    /// The ids that the NIP-77 session `session` may still want, by the memory of history
+    /// (docs/spec/flow.md#history-memory).
+    fn for_wanted(&self, session: SessionId) -> u64 {
+        let own = self.state().tallies.bytes(session);
+        self.account.for_wanted(own)
     }
 
     /// `session` is the sweep session of a relay: its fetch reports go to the runner, and each body that comes on it
@@ -310,6 +336,7 @@ impl Hub {
     pub(super) fn end(&self, session: SessionId, cursors: Vec<CursorMove>, bodies: Vec<Body>) {
         let mut s = self.state();
         s.sessions.remove(&session);
+        s.queued.remove(&session);
         s.tallies.take(session);
         if !cursors.is_empty() || !bodies.is_empty() {
             s.endings.insert(session, Ending { cursors, bodies });
@@ -320,11 +347,6 @@ impl Hub {
     /// (`Stage::delivery`).
     pub(super) fn ending(&self, session: SessionId) -> bool {
         self.state().endings.contains_key(&session)
-    }
-
-    /// The runner runs `session`: its reports go to the runner.
-    fn runs(&self, session: SessionId) -> bool {
-        self.state().sessions.contains(&session)
     }
 
     /// The Tally of the NEG session `session`, which leaves the hub: the runner ends the session with it. Its rows are
@@ -1119,7 +1141,12 @@ impl Stage {
                 open.asked = Asked::parse(&o.filter);
                 open.started_ms = o.started_ms;
                 if let Some(hub) = &self.hub {
-                    open.charge = hub.account().charge();
+                    let of = match o.method {
+                        Method::Neg => Lists::Neg,
+                        _ => Lists::Walks,
+                    };
+                    open.charge = hub.account().charge(of);
+                    hub.begins(o.session);
                 }
                 if o.method == Method::Req && runner {
                     open.walked = Some(Vec::new());
@@ -1292,9 +1319,8 @@ impl Stage {
         } else {
             max.saturating_sub((open.rows + open.lined).max(self.lined))
         };
-        // Nor more than the memory of history holds (docs/spec/flow.md#history-memory).
         let room = match &self.hub {
-            Some(hub) => room.min(hub.account().for_lists() / unserved::WANTED_BYTES),
+            Some(hub) => room.min(hub.for_wanted(session)),
             None => room,
         };
         let room = usize::try_from(room).unwrap_or(usize::MAX);
@@ -1490,10 +1516,13 @@ impl Stage {
     /// first, so a body of one of them gives no sighting, now or until the runner has deleted the rows (`Hub::void`).
     /// The second end of a session of the runner, its final row, finds the verdict taken.
     async fn verdict(&mut self, e: &SessionEnd) -> Result<(), Closed> {
-        let Some((verdict, ended)) = self.claims(e.session).and_then(|c| c.verdict(e.status))
-        else {
+        let Some(open) = self.sessions.get_mut(&e.session) else {
             return Ok(());
         };
+        let Some((verdict, ended)) = open.claims.as_mut().and_then(|c| c.verdict(e.status)) else {
+            return Ok(());
+        };
+        open.weigh();
         if verdict == Verdict::Failed
             && let Some(hub) = &self.hub
         {
@@ -1543,16 +1572,15 @@ impl Stage {
         self.hub.as_ref().map(|h| h.voided(ids)).unwrap_or_default()
     }
 
-    /// The claims of the NIP-77 session of `relay` that wanted `id` and waits for its end; of two, the one that
-    /// started first.
-    fn waiting(&mut self, relay: RelayId, id: &EventId) -> Option<&mut Claims> {
+    /// The NIP-77 session of `relay` that wanted `id` and waits for its end; of two, the one that started first.
+    fn waiting(&mut self, relay: RelayId, id: &EventId) -> Option<&mut Open> {
         let hub = self.hub.as_ref()?;
         self.sessions
             .iter_mut()
             .filter(|(s, o)| o.relay == relay && hub.open_in(**s, id))
-            .filter_map(|(s, o)| Some((*s, o.claims.as_mut().filter(|c| c.waits())?)))
-            .min_by_key(|(s, _)| *s)
-            .map(|(_, c)| c)
+            .filter(|(_, o)| o.claims.as_ref().is_some_and(Claims::waits))
+            .min_by_key(|(s, _)| **s)
+            .map(|(_, o)| o)
     }
 
     /// Gives `t` to the runner when it runs `session`; else nothing goes anywhere.
@@ -1997,8 +2025,11 @@ impl Stage {
                     // It has the body too: a `neg` copy for the seen-on-no-other share, as a need id whose body is
                     // known.
                     self.shares.copy(relay, &b.id, Method::Neg, None, now);
-                    if let Some(claims) = self.waiting(relay, &b.id) {
-                        claims.hold(known);
+                    if let Some(open) = self.waiting(relay, &b.id) {
+                        if let Some(claims) = open.claims.as_mut() {
+                            claims.hold(known);
+                        }
+                        open.weigh();
                         continue;
                     }
                     items.push(Item::Announced {

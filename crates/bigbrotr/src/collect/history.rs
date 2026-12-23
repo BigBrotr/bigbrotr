@@ -100,7 +100,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use super::admit::{Body, Hub, SharedMap, SpotCheck, Toward};
 use super::flow::{Acting, Actors, Shares, read_actors};
-use super::memory::{self, Charge, ENTRY};
+use super::memory::{self, Charge, ENTRY, Lists};
 use super::relays::{self, Candidate, Placement, Reason, Sockets, Standing};
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Request, Wanted};
@@ -216,7 +216,7 @@ pub(super) struct Room {
     pub(super) arrival: u64,
     /// Half of what is left, for the open windows.
     pub(super) windows: u64,
-    /// The other half, for the lists of the running sessions (`memory::Account`).
+    /// The other half, for the lists of the sessions (`memory::Account`).
     pub(super) sessions: u64,
 }
 
@@ -226,7 +226,9 @@ impl Room {
             .rest
             .saturating_sub(share.live_bytes)
             .saturating_sub(share.history_cap)
-            .saturating_sub(share.cold_total);
+            .saturating_sub(share.cold_total)
+            // The need and have ids of the reconciliations, which the actors keep (docs/spec/flow.md#history-memory).
+            .saturating_sub(share.rest / 8);
         Room {
             arrival: share.map_bytes,
             windows: left - left / 2,
@@ -367,8 +369,8 @@ struct Run {
     /// The end the actor reported, once it did: the session then waits on its wanted ids, since `waits_ms`.
     ended: Option<SessionEnd>,
     waits_ms: i64,
-    /// Its local set, or what a walk takes at its start (`memory::WALK`).
-    _charge: Charge,
+    /// What it takes at its start: `memory::WALK`, or `memory::FIRST` with its local set until its actor ends.
+    charge: Charge,
     /// A request of its own relay did not go out, or its actor reported its end `interrupted`.
     own_close: bool,
     /// The registry or the stop of collect ended it.
@@ -421,6 +423,8 @@ pub(super) struct Runner {
     waits: BTreeMap<u64, Wait>,
     /// The plan clock when a range was last cut (`plan::floor`).
     cut: u64,
+    /// The methods whose sessions found no memory at the last step.
+    lacks: HashSet<Class>,
     runs: BTreeMap<SessionId, Run>,
     fetch: Fetch,
     /// The open body request of each relay.
@@ -490,6 +494,7 @@ impl Runner {
             windows: Vec::new(),
             waits: BTreeMap::new(),
             cut: 0,
+            lacks: HashSet::new(),
             runs: BTreeMap::new(),
             fetch: Fetch::default(),
             asked: HashMap::new(),
@@ -888,8 +893,18 @@ impl Runner {
     }
 
     /// The stopped actor of `relay` has ended, and the stage has taken its reports: the actor that the last read of the
-    /// registry wants starts. An error leaves the relay without one until the next read.
+    /// registry wants starts. An error leaves the relay without one until the next read. The sessions that waited in the
+    /// queue of the actor went with it, unasked: they have no row and no end to come. The end of one that it began can
+    /// still wait in the stage.
     async fn actor_ended(&mut self, relay: RelayId) {
+        let hub = &self.parts.hub;
+        self.runs.retain(|session, run| {
+            let lost = run.relay == relay && hub.queued(*session);
+            if lost {
+                hub.end(*session, Vec::new(), Vec::new());
+            }
+            !lost
+        });
         let Some(Ending {
             next: Some((url, live)),
         }) = self.ending.remove(&relay)
@@ -1390,23 +1405,25 @@ impl Runner {
                 .turn(r, &inputs, u64::try_from(now_ms).unwrap_or(0));
         }
         inputs.relays = relays;
-        let mut full = false;
+        let mut lacks = HashSet::new();
         for step in self.windows_of(&mut inputs).await? {
             if let Assign::History {
                 relay,
                 window,
                 class,
             } = step
+                // The sets of the sessions come in the order of the plan: one that does not fit is not passed by a
+                // smaller one, or a large relay would never have its turn. A walk takes the same bytes at each relay.
+                && !lacks.contains(&class)
             {
                 let of = inputs.relays.iter().find(|r| r.id == relay);
                 let of = of.map_or(class, |r| r.class);
-                // The sets of the sessions come in the order of the plan: one that does not fit is not passed by a
-                // smaller one, or a large relay would never have its turn. A walk takes the same bytes at each relay.
-                if !(full && class == Class::Nip77) {
-                    full |= !self.start(relay, window, class, of).await?;
+                if !self.start(relay, window, class, of).await? {
+                    lacks.insert(class);
                 }
             }
         }
+        self.lacks = lacks;
         Ok(())
     }
 
@@ -1759,15 +1776,30 @@ impl Runner {
             None
         };
         let account = self.parts.hub.account();
-        let bytes = match &local {
-            Some(set) => count(set.len()).saturating_mul(memory::LOCAL_ID),
-            None => memory::WALK,
+        let (bytes, starts, of_lists) = match &local {
+            Some(set) => {
+                let bytes = count(set.len())
+                    .saturating_mul(memory::LOCAL_ID)
+                    .saturating_add(memory::FIRST);
+                let mut runs = self.runs.values();
+                let alone = !runs.any(|r| r.class == Class::Nip77 && r.ended.is_none());
+                (bytes, account.neg_starts(bytes, alone), Lists::Neg)
+            }
+            None => (memory::WALK, account.walk_starts(), Lists::Walks),
         };
-        if !account.starts(bytes) {
-            tracing::debug!(relay = relay.0, bytes, "history session waits for memory");
+        if !starts {
+            if !self.lacks.contains(&class) {
+                tracing::info!(
+                    relay = relay.0,
+                    ?class,
+                    bytes,
+                    held = account.lists(of_lists),
+                    "history waits for memory of its sessions"
+                );
+            }
             return Ok(false);
         }
-        let mut charge = account.charge();
+        let mut charge = account.charge(of_lists);
         charge.set(bytes);
         let session = self.parts.ids.next().await;
         self.parts.hub.run(session, relay, class == Class::Nip77);
@@ -1799,7 +1831,7 @@ impl Runner {
                 skipped: BTreeMap::new(),
                 ended: None,
                 waits_ms: 0,
-                _charge: charge,
+                charge,
                 own_close: false,
                 stopped: false,
                 delete: None,
@@ -1854,6 +1886,10 @@ impl Runner {
         };
         if e.status == Status::Interrupted && !run.stopped {
             run.own_close = true;
+        }
+        if run.class == Class::Nip77 {
+            // The local set went with the reconciliation; the session can wait on its bodies for days.
+            run.charge.set(memory::FIRST);
         }
         let session = e.session;
         let void = self.parts.hub.void_rows(session);

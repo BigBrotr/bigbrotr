@@ -41,7 +41,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use super::super::StoreIds;
 use super::super::admit::{self, Admission, Hub};
 use super::super::flow::{self, Acting, Actors, Shares, Steer};
-use super::super::memory::Account;
+use super::super::memory::{Account, Lists};
 use super::super::metrics;
 use super::super::relays::Sockets;
 use super::*;
@@ -465,6 +465,7 @@ type SeenMonths = Arc<Mutex<Vec<BTreeSet<u32>>>>;
 
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
+    account: Account,
     acks: watch::Receiver<Option<Ack>>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`).
     keys: watch::Receiver<bigbrotr_store::writer::WantedKeys>,
@@ -581,7 +582,8 @@ impl Role {
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
         let (hub, toward, checks) = Hub::new();
-        let hub = hub.with_account(Account::new(wiring.room));
+        let account = Account::new(wiring.room);
+        let hub = hub.with_account(account.clone());
         let shares = flow::Shares::default();
         let spot_checks = Family::<SpotLabel, Counter>::default();
         let (neg_tx, neg) = watch::channel(if wiring.wanted_max.is_some() {
@@ -978,6 +980,7 @@ impl Role {
         });
         let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(pages));
         Role {
+            account,
             acks,
             keys: waiting,
             hot,

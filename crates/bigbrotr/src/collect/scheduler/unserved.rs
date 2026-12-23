@@ -15,7 +15,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, RelayId, SessionId, Window};
 use prometheus_client::metrics::counter::Counter;
 
-use crate::collect::memory::Charge;
+use crate::collect::memory::{Charge, FIRST};
 
 /// What a wanted id of a running session takes in RAM (docs/spec/flow.md#history-memory): while it is open or failed, its
 /// slot here and its places in the body fetch (`fetch::Fetch`: the entry with its three sets, the set of its session,
@@ -80,11 +80,15 @@ impl Tally {
         });
     }
 
-    /// Its charge follows its ids.
-    fn weigh(&mut self) {
+    /// What its ids take in RAM.
+    fn bytes(&self) -> u64 {
         let open = u64::try_from(self.ids.len()).unwrap_or(u64::MAX);
-        self.charge
-            .set(open * OPEN_BYTES + self.named * NAMED_BYTES);
+        open * OPEN_BYTES + self.named * NAMED_BYTES
+    }
+
+    /// Its charge follows its ids. The runner charged the first ones at the start of the session (`FIRST`).
+    fn weigh(&mut self) {
+        self.charge.set(self.bytes().saturating_sub(FIRST));
     }
 
     /// `id` is wanted and has neither failed nor been sighted.
@@ -186,6 +190,11 @@ impl Tallies {
         if self.of.insert(session, (relay, tally)).is_none() {
             self.by_relay.entry(relay).or_default().push(session);
         }
+    }
+
+    /// What the wanted ids of `session` take in RAM.
+    pub(crate) fn bytes(&self, session: SessionId) -> u64 {
+        self.of.get(&session).map_or(0, |(_, t)| t.bytes())
     }
 
     /// `session` is an open NEG session.
