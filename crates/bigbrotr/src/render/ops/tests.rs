@@ -132,7 +132,7 @@ fn not_applied() -> Value {
     let mut doc = healthy();
     doc["config"]["config_applied"] = false.into();
     doc["config"]["generated_current"] = false.into();
-    let left = "not applied: collect, census, serve, maintain · generated files stale";
+    let left = "not applied: collect, census, maintain · generated files stale";
     let fix = bigbrotr_store::ops::apply_steps();
     doc["findings"] =
         json!([{ "key": "config", "severity": "warning", "detail": left, "fix": fix }]);
