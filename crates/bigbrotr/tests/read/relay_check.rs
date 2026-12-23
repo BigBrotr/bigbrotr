@@ -1,6 +1,8 @@
 //! `bigbrotr relay check` against replay relays: its steps, its broad-filters flag, what it writes and what it counts
 //! (docs/spec/collect.md#class, #limits).
 
+use std::time::Duration;
+
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_replay::{Class, Config, Handle, Hostile, Rate, Refusal, Server};
@@ -75,10 +77,26 @@ async fn row(db: &TempDb, relay: i32) -> Value {
         .unwrap()
 }
 
+/// What `run` gives. With `closes`, relay 0 of `net` ends each `REQ` that stays open with a `CLOSED` until then.
+async fn closing<T>(net: &Handle, closes: bool, run: impl Future<Output = T>) -> T {
+    let mut run = std::pin::pin!(run);
+    loop {
+        tokio::select! {
+            got = &mut run => return got,
+            () = tokio::time::sleep(Duration::from_millis(5)), if closes => {
+                net.notice(0, "note \u{1b}[31mof a stranger");
+                net.closed(0, "error: \u{1b}[31mof a stranger");
+            }
+        }
+    }
+}
+
 // Property: on a replay relay of each class the text of a terminal has one line for each step that went out, with its
 // mark and its request, and the class line of the example with the class before; `--json` holds the same steps with
-// their results. An escape sequence that the relay sends reaches neither. Source of truth: the class each relay
-// plays and its corpus, against the steps of docs/spec/collect.md#class, and the requests that the relay parsed.
+// their results. A relay that sends no `EOSE` and ends each `REQ` with a `CLOSED` that holds an escape sequence, after
+// a `NOTICE` with one, gets the same lines, and no byte of its texts reaches either. Source of truth: the class each
+// relay plays and its corpus, against the steps of docs/spec/collect.md#class, the requests that the relay parsed, and
+// the texts written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn steps_printed() {
     let db = record::database().await;
@@ -87,17 +105,27 @@ async fn steps_printed() {
         (
             old(5),
             Class::Nip77(Default::default()),
+            None,
             "nip77",
             [true, true, true],
         ),
-        (old(5), Class::Paged, "paged", [true, false, true]),
-        (Vec::new(), Class::Paged, "live", [true, false, false]),
+        (old(5), Class::Paged, None, "paged", [true, false, true]),
+        (Vec::new(), Class::Paged, None, "live", [true, false, false]),
+        (
+            old(5),
+            Class::Nip77(Default::default()),
+            Some(Hostile::NoEose),
+            "nip77",
+            [false, true, true],
+        ),
     ];
-    for (corpus, class, word, passed) in cases {
+    for (corpus, class, hostile, word, passed) in cases {
+        let closes = hostile.is_some();
         let created_at = corpus.iter().map(|e| e.created_at).max();
-        let net = relay(corpus, class, None).await;
+        let net = relay(corpus, class, hostile).await;
         let (url, env) = command_env(&db, &net, word, &[]).await;
-        let doc = check(&url, &env, 0).await;
+        let doc = closing(&net, closes, check(&url, &env, 0)).await;
+        assert!(!doc.to_string().contains("stranger"), "{doc}");
         assert_eq!(doc["class"], word, "{doc}");
         assert_eq!((&doc["was"], &doc["stored"]), (&Value::Null, &json!(false)));
         let steps = doc["steps"].as_array().unwrap();
@@ -109,17 +137,20 @@ async fn steps_printed() {
         assert!(steps.iter().all(|s| s["ms"].is_u64()), "{doc}");
 
         let (args, set) = (url.clone(), env.clone());
-        let (code, shown) = tokio::task::spawn_blocking(move || {
+        let on_terminal = tokio::task::spawn_blocking(move || {
             terminal::run(&["relay", "check", &args], "", |script| {
                 script
                     .envs(set)
                     .env("NO_COLOR", "1")
                     .env("LC_ALL", "C.UTF-8");
             })
-        })
-        .await
-        .unwrap();
+        });
+        let (code, shown) = closing(&net, closes, on_terminal).await.unwrap();
         assert_eq!(code, Some(0), "{shown}");
+        assert!(
+            !shown.contains('\u{1b}') && !shown.contains("stranger"),
+            "{shown:?}"
+        );
         let mark = |ok: bool| if ok { '✓' } else { '✗' };
         for (label, asked, ok) in [
             ("live    ", "REQ {\"limit\":0} → ", passed[0]),

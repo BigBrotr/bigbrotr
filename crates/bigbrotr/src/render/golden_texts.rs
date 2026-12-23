@@ -5,6 +5,8 @@
 //! space, as docs/spec/cli.md#first-screen asks; the texts of `relay` and `event` line by line with each run of spaces
 //! as one, and `table_columns` below checks the look of the tables.
 
+use std::num::NonZeroU64;
+
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, EventRelaysDoc, RelayDoc, RelaysDoc, SessionsDoc, StatusDoc,
 };
@@ -296,6 +298,33 @@ fn event_of_cli_md() {
         .map(|l| format!("{l}\n"))
         .collect();
     assert_content(&event(&doc, &page, &TTY), &v03);
+}
+
+/// The address line of the coordinate in docs/spec/cli.md#event: the current version with the number of the stored
+/// ones; with no other version it names no older one, and a replaced version says so.
+#[test]
+fn event_of_a_coordinate() {
+    let (mut doc, page) = attic_event();
+    doc.event.kind = 30_023;
+    doc.event.tags = Some(vec![vec!["d".into(), "attic-log".into()]]);
+    let mut address = |versions: u64, replaced: bool| {
+        doc.versions = NonZeroU64::new(versions);
+        doc.marks.replaced = replaced;
+        let text = event(&doc, &page, &TTY);
+        text.lines()
+            .find(|l| l.starts_with("address "))
+            .unwrap_or_else(|| panic!("{text}"))
+            .to_owned()
+    };
+    let example = output(
+        "cli.md",
+        "event",
+        "$ ./bigbrotr event 30023:52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1:attic-log",
+    );
+    let line = address(3, false);
+    assert!(example.lines().any(|l| l == line), "{line}\n{example}");
+    assert!(address(1, false).ends_with(" · current version, the only one stored"));
+    assert!(address(3, true).ends_with(" · replaced by a newer version"));
 }
 
 /// The event of docs/spec/api.md#res-event with a page of its relays: its presence line holds the

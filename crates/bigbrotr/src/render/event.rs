@@ -3,6 +3,7 @@
 //! for. The content, the tags and every relay URL are stranger text: each passes `inert`, cut to a line.
 
 use std::fmt::Write;
+use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     EventDoc, EventRelay, EventRelaysDoc, Presence, Proof, Provenance, RelaySighting,
@@ -12,7 +13,8 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{Access, Kind, Method, PubKey};
 
 use super::form::{
-    DASH, DOT, Listing, count, day, labelled, milli, minute, second, secs_ms, span, table, word,
+    DASH, DOT, Listing, count, day, labelled, milli, minute, second, secs_ms, span, table,
+    thousands, word,
 };
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
 use crate::cli::Style;
@@ -43,10 +45,14 @@ pub(crate) fn event(doc: &EventDoc, page: &EventRelaysDoc, style: &Style) -> Str
     let line = |s: &mut String, label: &str, text: &str| labelled(s, style, LABEL, label, text);
     line(&mut s, "id", &inert_line(&e.id));
     if let Some(address) = address(e.kind, &e.pubkey, e.tags.as_deref()) {
-        let version = if doc.marks.replaced {
-            "replaced by a newer version"
-        } else {
-            "current version (older ones: --json, marks.replaced)"
+        let stored = doc.versions.map_or(1, NonZeroU64::get);
+        let version = match (doc.marks.replaced, stored) {
+            (true, _) => "replaced by a newer version".to_owned(),
+            (false, 1) => "current version, the only one stored".to_owned(),
+            (false, n) => format!(
+                "current version of {} (older ones: --json, marks.replaced)",
+                thousands(n)
+            ),
         };
         line(&mut s, "address", &format!("{address}{sep}{version}"));
     }
