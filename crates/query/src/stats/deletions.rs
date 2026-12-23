@@ -56,9 +56,7 @@ pub async fn deletions(
     let periods = Periods::of(&levels);
     let unknown = KINDS.iter().find(|k| !q.has_tags(**k, &periods));
     let unknown = unknown.map(|k| q.not_known(*k));
-    let is_of_the_cut = |table| frame.done(table) == Some(frame.day);
-    let of_deletion = frame.left_out("deletion", is_of_the_cut("deletion"));
-    let of_current = frame.left_out("current", is_of_the_cut("current"));
+    let (of_deletion, of_current) = (frame.left_out("deletion"), frame.left_out("current"));
     let (no_targets, no_marked) = (
         unknown.or(of_deletion),
         unknown.or(of_deletion).or(of_current),

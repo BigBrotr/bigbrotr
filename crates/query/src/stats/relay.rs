@@ -80,7 +80,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
 
     let mut kept = BTreeSet::new();
     let mut denominator = Denominator::None;
-    let word = frame.left_out("seen_only_here", frame.is_newest());
+    let word = frame.left_out("seen_only_here");
     let seen_on_no_other = if let Some(word) = word {
         missing.0.push(("seen_on_no_other".to_owned(), word));
         None
@@ -93,7 +93,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         frame.known(q, items, ("seen_on_no_other", &[], true), &mut missing)
     };
     // the last read, as the direct count can take all that is left of the budget
-    let word = frame.left_out("overlap", frame.is_newest());
+    let word = frame.left_out("overlap");
     let (overlap, word) = within_budget(word, async {
         let pairs = pairs(r, Some(&relay), months, None, usize::from(u16::MAX) * 16).await?;
         let of: BTreeSet<u32> = pairs.iter().map(|p| p.month).collect();

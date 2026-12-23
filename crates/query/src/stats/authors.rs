@@ -2,8 +2,8 @@
 //! apart, from `author_dist`.
 
 use bigbrotr_core::doc::{
-    AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, Missing, MissingWord, Period,
-    PeriodParams, Question, StatsPage,
+    AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, Missing, Period, PeriodParams,
+    Question, StatsPage,
 };
 
 use super::ask::{Filter, Paging, Range};
@@ -77,14 +77,13 @@ pub async fn authors(
     let (coverage, denominator) = of_months(r, months, last, frame.day).await?;
 
     let mut missing = Missing::default();
-    let gift_wrap_keys = if frame.done("author_dist").is_some() {
+    let gift_wrap_keys = if let Some(word) = frame.left_out("author_dist") {
+        missing.0.push(("gift_wrap_keys".to_owned(), word));
+        None
+    } else {
         let sql = "SELECT sum(authors) FROM bigbrotr.author_dist WHERE metric = 'gift_wrap_keys'";
         let keys: Vec<u64> = r.rows("keys of gift wraps", sql, &[]).await?;
         keys.first().copied()
-    } else {
-        let word = MissingWord::NotMeasured;
-        missing.0.push(("gift_wrap_keys".to_owned(), word));
-        None
     };
     let items = found.into_iter().map(|(start, authors)| AuthorsPerPeriod {
         start: date(start.into()),

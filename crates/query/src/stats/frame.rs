@@ -150,7 +150,7 @@ impl<const N: usize> Frame<N> {
                 return Err(ReadError::CursorFilterMismatch);
             }
             (Some(day), _) | (None, Some(day)) if day != newest => {
-                let first = first_kept(r).await?;
+                let first = first_kept(r).await?.unwrap_or(newest);
                 if !(first..=newest).contains(&day) {
                     let available = AvailableDays {
                         from: date(first.into()),
@@ -178,25 +178,20 @@ impl<const N: usize> Frame<N> {
     }
 
     /// The last insert day of `table`; `None` before its first one.
-    pub(super) fn done(&self, table: &str) -> Option<u16> {
+    fn done(&self, table: &str) -> Option<u16> {
         self.states
             .get(table)
             .map(|s| s.done_ins)
             .filter(|day| *day > 0)
     }
 
-    /// Whether the answer is at the newest cut.
-    pub(super) fn is_newest(&self) -> bool {
-        self.day == self.newest
-    }
-
-    /// Why a part from `table`, which keeps only its last state, is not in the answer; `None` when that state is of the
-    /// cut.
-    pub(super) fn left_out(&self, table: &str, is_of_the_cut: bool) -> Option<MissingWord> {
+    /// Why a part from `table`, which keeps only its last state, is not in the answer; `None` when it is: at the newest
+    /// cut, unless the table is a day ahead of the others.
+    pub(super) fn left_out(&self, table: &str) -> Option<MissingWord> {
         match self.done(table) {
             None => Some(MissingWord::NotMeasured),
-            Some(_) if !is_of_the_cut => Some(MissingWord::NotKeptPerInsertDay),
-            Some(_) => None,
+            Some(day) if day <= self.day && self.day == self.newest => None,
+            Some(_) => Some(MissingWord::NotKeptPerInsertDay),
         }
     }
 
@@ -236,7 +231,9 @@ impl<const N: usize> Frame<N> {
     }
 
     pub(super) fn complete(&self) -> Complete {
-        let rebuilding = self.states.values().filter(|s| s.is_rebuilding);
+        // a table with no complete day has no good state, and its part of the answer is null
+        let rebuilding = self.states.values();
+        let rebuilding = rebuilding.filter(|s| s.is_rebuilding && s.done_ins > 0);
         Complete {
             complete_to: date(self.newest.into()),
             rebuilding: rebuilding.min_by_key(|s| s.done_ins).map(|s| Rebuilding {
@@ -304,17 +301,18 @@ async fn states(r: Reads<'_>, tables: &Tables) -> Result<BTreeMap<String, State>
 }
 
 /// The first insert day that can be asked for: the first one of the installation, or the first day after the newest
-/// month that `keep` removed.
-async fn first_kept(r: Reads<'_>) -> Result<u16, ReadError> {
+/// month that `keep` removed. `None` while the installation has no event.
+async fn first_kept(r: Reads<'_>) -> Result<Option<u16>, ReadError> {
     let sql = "SELECT toUInt16(min(ins)), toUInt32(ifNull((SELECT max(arrayMax(JSONExtract(arg, 'Array(UInt32)'))) \
                FROM bigbrotr.prune_log FINAL WHERE what = 'keep'), 0)) FROM bigbrotr.kind_day";
     let found: Vec<(u16, u32)> = r.rows("first insert day", sql, &[]).await?;
     let (first, removed) = found.first().copied().unwrap_or_default();
-    Ok(if removed == 0 {
+    let kept = if removed == 0 {
         first
     } else {
         first.max(first_day(next_month(removed)))
-    })
+    };
+    Ok((first > 0).then_some(kept))
 }
 
 /// The cut at the end of the insert day `day`, and whether a period up to it had provenance `off`.
