@@ -13,11 +13,13 @@ use bigbrotr_jobs::io::Error;
 use bigbrotr_jobs::io::export::{ExportCmd, Run, Said};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::stats::run::Job;
-use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::Hooks;
-use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month};
+use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, PruneDoc};
+use bigbrotr_store::ops::rebuild::{self, Step};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::{Error as StoreError, Store};
 use clap::Parser;
 
 use crate::fixture::{
@@ -1646,57 +1648,85 @@ async fn a_prune_has_not_ended() {
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), [2]);
 }
 
-// Property: beside a prune that waits for room the refusal tells a way on that works. A start of maintain does not
-// finish that prune, and the same prune, run again, says that it has no room; with room it finishes the first one, and
-// the export is complete. Source of truth: the prune of the store, with the engine refusal raised after its step 2, and
-// the counts of the kind in the fixture.
+// Property: beside a prune whose row waits, the refusal tells a way on that works, for each of the two causes: no room,
+// and an `id_index` that hides the event of `--id`. A start of maintain does not finish the row; the same prune, run
+// again, says what it waits for; with that there it finishes the row, and the export is complete. Source of truth: the
+// prune and the rebuild of the store, stopped between two steps, and the fixture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prune_waits_for_room() {
+async fn a_prune_waits() {
     let db = fixture::record().await;
     let dir = Dir::new(&db);
-    let out = dir.join("out");
     let room = async |refuse: u64| {
         let set = format!(
             "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {refuse}"
         );
         exec(&db, &set).await;
     };
-    let notes = || Action::Kinds {
+    let index = async |hooks| {
+        let mut months = |_: &_| {};
+        let room = DiskFreeMin::Bytes(1);
+        let run = rebuild::run_with(db.store(), Locator::IdIndex, room, &mut months, hooks);
+        Box::pin(run).await.unwrap();
+    };
+    index(Hooks::default()).await;
+    let mut kept = fixture::events();
+    kept.retain(|e| e.ins <= CUT && e.event.kind.0 != 1);
+    let one = kept.pop().unwrap();
+
+    let notes = Action::Kinds {
         list: KindList::parse("1").unwrap(),
         to: None,
         before: None,
         stores: vec![Level::Skip],
     };
     let fills = Hooks::awaiting(2, room(u64::MAX / 2));
-    prune::apply_with(db.store(), notes(), fills)
+    prune::apply_with(db.store(), notes.clone(), fills)
         .await
         .unwrap_err();
+    let kind = "prune 1 (kind {\"kinds\":[1]})";
+    let StoreError::PruneNoRoom { fix, .. } = held_by(&db, &dir, &notes, kind).await else {
+        panic!("another cause than the room");
+    };
+    assert!(fix.starts_with("free space first"), "{fix}");
+    room(0).await;
+    assert_eq!(again(&db, &notes).await.unwrap().finished, [1]);
+
+    let event = Action::Id(one.event.id);
+    let empties = Hooks::awaiting(0, index(Hooks::killed(Step::Truncated)));
+    prune::apply_with(db.store(), event.clone(), empties)
+        .await
+        .unwrap_err();
+    let id = format!("prune 2 (id [\"{}\"])", one.id());
+    let StoreError::PruneIndexIncomplete { fix, .. } = held_by(&db, &dir, &event, &id).await else {
+        panic!("another cause than the index");
+    };
+    assert!(fix.starts_with("bigbrotr rebuild id_index"), "{fix}");
+    index(Hooks::default()).await;
+    assert_eq!(again(&db, &event).await.unwrap().finished, [2]);
+
+    let out = dir.join("after");
+    let manifest = export(&db, command(&out)).await.unwrap().0.unwrap();
+    assert_eq!(manifest.tables["events"].rows, count(kept.len()));
+}
+
+/// The same prune again, confirmed, as a person runs it.
+async fn again(db: &TempDb, action: &Action) -> Result<PruneDoc, StoreError> {
+    let name = action.name();
+    prune::apply(db.store(), action.clone(), Some(&name), false).await
+}
+
+/// An export is refused beside the waiting row `name` of `action`, which a start of maintain leaves there; gives what
+/// the same prune says.
+async fn held_by(db: &TempDb, dir: &Dir, action: &Action, name: &str) -> StoreError {
     assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
-    let (code, text) = refusal(export(&db, command(&out)).await);
+    let out = dir.join("held");
+    let (code, text) = refusal(export(db, command(&out)).await);
     assert_eq!(code, 1);
-    assert!(
-        text.starts_with("prune 1 (kind {\"kinds\":[1]}) has not ended"),
-        "{text}"
-    );
+    assert!(text.starts_with(&format!("{name} has not ended")), "{text}");
     let says = "One that waits for room or for id_index goes on only when that is there: the same prune, run again, \
                 says what it waits for and what to do. Then run: bigbrotr export";
-    assert!(text.contains(says), "{text}");
-    let again = prune::apply(db.store(), notes(), Some("1"), false).await;
-    let again = again.unwrap_err();
-    assert!(
-        matches!(&again, bigbrotr_store::Error::PruneNoRoom { fix, .. } if fix.contains("free space first")),
-        "{again}"
-    );
-
-    room(0).await;
-    let done = prune::apply(db.store(), notes(), Some("1"), false).await;
-    assert_eq!(done.unwrap().finished, [1]);
-    let manifest = export(&db, command(&out)).await.unwrap().0.unwrap();
-    let kept = fixture::events()
-        .iter()
-        .filter(|e| e.ins <= CUT && e.event.kind.0 != 1)
-        .count();
-    assert_eq!(manifest.tables["events"].rows, count(kept));
+    assert!(text.contains(says) && !out.exists(), "{text}");
+    again(db, action).await.unwrap_err()
 }
 
 // Property: an export goes on beside a prune that writes no row, because the file still collects the month or because
