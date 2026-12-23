@@ -888,10 +888,10 @@ async fn window_read_takes_each_id_once() {
 // Property: a load after a restart leaves out of the local set of a relay the ids that the relay lost and has not given
 // again, and names exactly those as removed. Lost: a `gone` row with no later `back`, or a `created_at` in the range
 // `[t_from, t_min)` of a horizon. Not lost: an id below the start of the audited window, one at `t_min`, one that came
-// back, one that the relay gave after the removal, by a method that had not given it before, a kind of the restricted
-// set below a horizon, and an id that another relay lost. An id that only an import gave is in no list. The read of one
-// relay gives the same lists, also for a part of the window. Source of truth: the lists below, made by hand from
-// docs/spec/data.md#presence.
+// back, one that the relay gave after the removal or in the same millisecond, by a method that had not given it before,
+// a kind of the restricted set below a horizon, and an id that another relay lost. A `back` in the millisecond of a
+// removal is not after it. An id that only an import gave is in no list. The read of one relay gives the same lists,
+// also for a part of the window. Source of truth: the lists below, made by hand from docs/spec/data.md#presence.
 #[tokio::test]
 async fn local_set_excludes_removed() {
     const FROM: u64 = 1_796_688_000;
@@ -951,6 +951,12 @@ async fn local_set_excludes_removed() {
     // Announced for the first time after the audit; and the same method again, in a part that is not merged.
     sighting(6, 1, "neg", 0, T[1] + 1).await;
     sighting(7, 1, "req", 0, T[1] + 1).await;
+    // In the millisecond of a removal: a `back`, a first sighting below the horizon, one of an id with a `gone` row.
+    transition(8, 1, T[1], "back").await;
+    sighting(9, 1, "live", 0, T[1]).await;
+    sighting(17, 1, "req", 0, T[0]).await;
+    transition(17, 1, T[1], "gone").await;
+    sighting(17, 1, "live", 0, T[1]).await;
     transition(12, 1, T[1], "gone").await;
     transition(13, 1, T[1], "gone").await;
     transition(13, 1, T[2], "back").await;
@@ -963,8 +969,8 @@ async fn local_set_excludes_removed() {
     let lists = [
         (
             RelayId(1),
-            keys(&[0, 1, 3, 4, 5, 6, 10, 11, 13, 15]),
-            keys(&[2, 7, 8, 9, 12, 14]),
+            keys(&[0, 1, 3, 4, 5, 6, 9, 10, 11, 13, 15, 17]),
+            keys(&[2, 7, 8, 12, 14]),
         ),
         (RelayId(2), keys(&(0..15).collect::<Vec<u8>>()), keys(&[15])),
     ];

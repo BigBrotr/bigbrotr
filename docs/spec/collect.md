@@ -813,7 +813,7 @@ The status values, with their stored numbers ([data.md#sessions](data.md#session
 |---|---|
 | `served` | a `live`, `req` or `import` sighting (E, R) with first seen ≤ T, and no removal in force |
 | `announced` | only `neg` sightings (E, R) with first seen ≤ T, and no removal in force |
-| `absent` | `kind(E)` outside the [restricted set](#restricted), and: a removal in force, that is, a gone record of an `ok` audit or walk session with the same access that neither a `back` nor a later sighting undoes (from v0.5); or a closed history session with the same access, ended ≤ T, whose written window covers `created_at(E)`, without E, that did not skip `kind(E)` (statuses `ok`, `saturated` outside its second, or the written stretch of `interrupted`, `refused`, `no_credit`) |
+| `absent` | `kind(E)` outside the [restricted set](#restricted), and: a removal in force, a `gone` row or a horizon of an `ok` audit or walk session with the same access (from v0.5); or a closed history session with the same access, ended ≤ T, whose written window covers `created_at(E)`, without E, that did not skip `kind(E)` (statuses `ok`, `saturated` outside its second, or the written stretch of `interrupted`, `refused`, `no_credit`) |
 | `unknown` | every other case; a window removed by `prune` or `keep` answers `unknown` with the reason `removed` |
 
 An absence count always says for which access it holds. Absence is never claimed for a kind of the [restricted set](#restricted), in any session: the answer is `unknown` with the reason `restricted_kind`. With `provenance = "off"`, presence answers "not recorded". Imported data writes no sessions, so its absence stays unknown.

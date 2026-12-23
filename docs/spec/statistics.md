@@ -1395,7 +1395,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 Built by the monthly job ([#monthly](#monthly)) from the same slices, beside `replication`, which counts "relays seen holding at any time" ([#replication](#replication)). Per event of month M:
 
-- `held_at_last_audit`: the canonical relays that were seen holding it, less the relays with a removal of it in force ([data.md#presence](data.md#presence)): a `gone` transition, or a `retention` row whose range holds `created_at`, with neither a `back` nor a sighting of it on that relay after it. A horizon has no effect on a kind of the `restricted` set ([collect.md#restricted](collect.md#restricted)). A relay that was never audited counts as holding. Release v0.5, with the audit.
+- `held_at_last_audit`: the canonical relays that were seen holding it, less the relays with a removal of it in force ([data.md#presence](data.md#presence)). A horizon has no effect on a kind of the `restricted` set ([collect.md#restricted](collect.md#restricted)). A relay that was never audited counts as holding. Release v0.5, with the audit.
 - `content_groups`: the distinct content groups among the relays seen holding it, with the default parameters of [#overlap](#overlap) and the `overlap` rows of M; a relay outside the 1,000 of `overlap` is a group of one. Release v0.4.
 
 The job runs this per slice after `overlap` of M is in place ([#monthly](#monthly)). The content groups are those of the query of [#overlap](#overlap) for M with the start values (`{group_containment}` = 0.99, `{group_min_shared}` = 10,000). It counts every kind, as `replication` does. The groups are not stored: a run computes them once from the `overlap` rows of M and gives them to each slice as two arrays, `{relays}` and `{groups}`: the relays that are not the lowest one of their group, and that lowest one for each.
@@ -2089,8 +2089,8 @@ For each valid deletion request and each relay R that held a target before the r
 | Class | Latest evidence on R after `t_req` + 1 h (`t_req`: the first sighting of the request on R) |
 |---|---|
 | `still_served` | a spot check of claim `deleted_target` served the target ([collect.md#spot-checks](collect.md#spot-checks)) |
-| `still_announced` | an `ok` audit of R whose window holds the target wrote no loss for it, or a `back` row: the target is still in R's NIP-77 set |
-| `removed` | the check was not served, or a `gone` row or a horizon of R covers the target; and no sighting of the target on R comes after it, because R then holds the target again ([data.md#presence](data.md#presence)) |
+| `still_announced` | a `back` row, or an `ok` audit of R whose window holds the target and that ended with no removal of it in force ([data.md#presence](data.md#presence)): the target is still in R's NIP-77 set |
+| `removed` | the check was not served; a `gone` row or a horizon of R covers the target; or an `ok` audit whose window holds the target ended with a removal of it in force: the audit did not find it again, and it writes no second row. None of the three counts when a sighting of the target on R is at or after it: R then gave the target again |
 | unknown | no evidence; also every target of a kind in the `restricted` set, which no check samples and no audit marks gone |
 
 ```sql
@@ -2122,15 +2122,26 @@ WITH
                   dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) AS r, min(s.first_seen) AS t_req
            FROM targets AS t INNER JOIN bigbrotr.sightings AS s ON s.created_at = t.req_ca AND s.id = t.req_id
            WHERE s.src = 0 GROUP BY created_at, id, r),
+  seen AS (SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r,
+                  min(first_seen) AS at                                            -- the first time of each method
+           FROM bigbrotr.sightings WHERE src = 0 AND (created_at, id) IN (SELECT created_at, id FROM targets)
+           GROUP BY created_at, id, relay, method),
   held AS (SELECT t.created_at AS created_at, t.id AS id, t.kind AS kind, t.r AS r, t.t_req AS t_req, s.ls AS ls
            FROM told AS t
-           INNER JOIN (SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r,
-                              min(f) AS fs, max(f) AS ls   -- ls: the latest first time of a method
-                       FROM (SELECT created_at, id, relay, min(first_seen) AS f
-                             FROM bigbrotr.sightings WHERE src = 0 AND (created_at, id) IN (SELECT created_at, id FROM targets)
-                             GROUP BY created_at, id, relay, method)
-                       GROUP BY created_at, id, r) AS s ON s.created_at = t.created_at AND s.id = t.id AND s.r = t.r
+           INNER JOIN (SELECT created_at, id, r, min(at) AS fs, max(at) AS ls FROM seen GROUP BY created_at, id, r) AS s
+             ON s.created_at = t.created_at AND s.id = t.id AND s.r = t.r
            WHERE s.fs < t.t_req),
+  -- p: 2 a sighting, 1 a removal, 0 a back; a removal is in force at T when the last mark up to T, by (at, p), has p = 1
+  marks AS (SELECT created_at, id, r, at, 2 AS p FROM seen
+            UNION ALL
+            SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay),
+                   at, if(state = 'gone', 1, 0)
+            FROM bigbrotr.transitions FINAL WHERE (created_at, id) IN (SELECT created_at, id FROM targets)
+            UNION ALL
+            SELECT h1.created_at, h1.id, h1.r, rt.at, 1
+            FROM held AS h1 INNER JOIN bigbrotr.retention AS rt
+              ON dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(rt.relay), rt.relay) = h1.r
+            WHERE h1.created_at >= rt.t_from AND h1.created_at < rt.t_min),
   ev AS (SELECT h.created_at, h.id, h.r, x.at AS at, x.v AS v
          FROM held AS h
          INNER JOIN (
@@ -2138,28 +2149,18 @@ WITH
                   asked_at AS at, if(outcome = 'served', 'served', 'removed') AS v
            FROM bigbrotr.samples FINAL WHERE claim = 'deleted_target' AND outcome != 'not_checkable'
            UNION ALL
-           SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay),
-                  at, if(state = 'gone', 'removed', 'announced')
-           FROM bigbrotr.transitions FINAL
+           SELECT created_at, id, r, at, if(p = 1, 'removed', 'announced') FROM marks WHERE p < 2
            UNION ALL
-           SELECT h2.created_at, h2.id, h2.r, rt.at, 'removed'
-           FROM held AS h2 INNER JOIN bigbrotr.retention AS rt
-             ON dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(rt.relay), rt.relay) = h2.r
-           WHERE h2.created_at >= rt.t_from AND h2.created_at < rt.t_min
-           UNION ALL
-           SELECT h3.created_at, h3.id, h3.r, a.ended, 'announced'
-           FROM held AS h3
+           SELECT h2.created_at, h2.id, h2.r, a.ended, if(max((m.at, m.p)).2 = 1, 'removed', 'announced')
+           FROM held AS h2
            INNER JOIN (SELECT * FROM bigbrotr.sessions FINAL WHERE method = 'neg' AND status = 'ok' AND compared > 0) AS a
-             ON dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.relay), a.relay) = h3.r
-           LEFT JOIN (SELECT created_at, id, session FROM bigbrotr.transitions FINAL WHERE state = 'gone') AS g
-             ON g.created_at = h3.created_at AND g.id = h3.id AND g.session = a.id
-           LEFT JOIN bigbrotr.retention AS rt2 ON rt2.session = a.id
-           WHERE h3.created_at >= a.t_from AND h3.created_at < a.t_to
-             AND g.session = 0                                                     -- no gone row of this audit for the target
-             AND NOT (h3.created_at >= rt2.t_from AND h3.created_at < rt2.t_min)   -- and no horizon of this audit over it
+             ON dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.relay), a.relay) = h2.r
+           INNER JOIN marks AS m ON m.created_at = h2.created_at AND m.id = h2.id AND m.r = h2.r
+           WHERE h2.created_at >= a.t_from AND h2.created_at < a.t_to AND m.at <= a.ended
+           GROUP BY h2.created_at, h2.id, h2.r, a.id, a.ended
          ) AS x ON x.created_at = h.created_at AND x.id = h.id AND x.r = h.r
          WHERE x.at > h.t_req + toIntervalSecond(3600) AND h.kind NOT IN (4, 1059, 78, 30078)
-           AND (x.v != 'removed' OR x.at > h.ls))                                  -- a sighting after a removal undoes it
+           AND (x.v != 'removed' OR x.at > h.ls))                                  -- no sighting at or after it
 SELECT {m}, h.r, h.kind, count(), countIf(c = 'served'), countIf(c = 'announced'), countIf(c = 'removed'), {d}
 FROM held AS h
 LEFT JOIN (SELECT created_at, id, r, argMax(v, (at, v = 'removed')) AS c FROM ev GROUP BY created_at, id, r) AS l
@@ -2167,14 +2168,14 @@ LEFT JOIN (SELECT created_at, id, r, argMax(v, (at, v = 'removed')) AS c FROM ev
 GROUP BY h.r, h.kind;
 ```
 
-The read publishes, per relay and month, `still_served`, `still_announced` and `removed` with `told` as the denominator and unknown beside them. On a NIP-77 relay without an id check the answer is "still announced", never "still serves". Questions: q-30. Needs: `lean` or `full` for kinds 5 and 62, provenance `all`, from v0.5 the audit for `still_announced`. Test: `deletion_compliance_equals_direct` (a fixture with a relay that never had the request, a relay that served the target to the id check, a relay with a `gone` row, a relay with a `gone` row and then a sighting by another method (not `removed`), a relay whose horizon covers the target, and a kind 1059 target that stays unknown).
+The read publishes, per relay and month, `still_served`, `still_announced` and `removed` with `told` as the denominator and unknown beside them. On a NIP-77 relay without an id check the answer is "still announced", never "still serves". Questions: q-30. Needs: `lean` or `full` for kinds 5 and 62, provenance `all`, from v0.5 the audit for `still_announced`. Test: `deletion_compliance_equals_direct` (a fixture with a relay that never had the request, a relay that served the target to the id check, a relay with a `gone` row, one with a `gone` row and one with a horizon over the target, each followed by an `ok` audit with no row (`removed`), a relay with a `gone` row and then a sighting by another method (not `removed`), and a kind 1059 target that stays unknown).
 
 Release: v0.8
 
 <a id="no-holder-left"></a>
 ### no_holder_left
 
-"No audited holder still has it": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there. A holder is a canonical relay with a sighting of the event, from any source, no pseudo relay. An event counts in `none_left` only when every holder had an `ok` audit whose window holds the event after the first sighting there, and on every holder a removal of cause `unexplained` (the removal causes of this file) is in force: neither a `back` nor a sighting of the event there comes after it ([data.md#presence](data.md#presence)). An event with a holder that was never audited is `not_audited` (unknown); an event with a removal of any other cause in force on a holder (retention, superseded, deleted, expired) is `caused` and out of the set. It does not say that the event is gone from Nostr: relays outside this installation may hold it.
+"No audited holder still has it": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there. A holder is a canonical relay with a sighting of the event, from any source, no pseudo relay. An event counts in `none_left` only when every holder had an `ok` audit whose window holds the event after the first sighting there, and on every holder a removal of cause `unexplained` (the removal causes of this file) is in force ([data.md#presence](data.md#presence)). An event with a holder that was never audited is `not_audited` (unknown); an event with a removal of any other cause in force on a holder (retention, superseded, deleted, expired) is `caused` and out of the set. It does not say that the event is gone from Nostr: relays outside this installation may hold it.
 
 ```sql
 CREATE TABLE bigbrotr.no_holder_left (
@@ -2217,7 +2218,7 @@ WITH
           GROUP BY created_at, id, r),
   per_holder AS (SELECT h.created_at AS created_at, h.id AS id, h.kind AS kind, h.r AS r,
                         (h.created_at, h.id, h.r) IN (SELECT created_at, id, r FROM aud) AS audited,
-                        argMax(l.cause, l.at) AS last_cause      -- '' after a back row or a sighting after the loss, or with no loss
+                        argMax(l.cause, (l.at, l.cause != '')) AS last_cause   -- the cause of the removal in force; '' for none
                  FROM holders AS h
                  LEFT JOIN losses AS l ON l.created_at = h.created_at AND l.id = h.id AND l.r = h.r AND l.at > h.ls
                  GROUP BY created_at, id, kind, r)
@@ -2246,7 +2247,7 @@ Release: v0.8
 4. An `ok` `req` or `neg` session on R holds `created_at(E)` in its written window, does not skip the kind, and ended at least 1 h after the first sighting of E anywhere, so that E existed when R was asked.
 5. R's current NIP-11 document states none of `limitation.payment_required`, `limitation.restricted_writes`, a `limitation.min_pow_difficulty` above 0, or a `limitation.max_content_length` below `content_len(E)`. A relay that states one of the first three is reported apart, under its stated limit; an event above a stated size limit is out.
 
-**Missing.** An expected event is `refused_or_never` when R has no sighting of it at all, inside the window of condition 4; `removed` when R served it before and a removal of it by an audit of R, of cause `unexplained`, is in force ([data.md#presence](data.md#presence)): neither a `back` nor a sighting of it on R comes after it. `removed` counts only on relays with an `ok` audit that covers the event, and its denominator is `audited`, the expected events inside such an audit. A removal of cause `retention` in force on R takes the event out of the set.
+**Missing.** An expected event is `refused_or_never` when R has no sighting of it at all, inside the window of condition 4; `removed` when R served it before and a removal of it by an audit of R, of cause `unexplained`, is in force ([data.md#presence](data.md#presence)). `removed` counts only on relays with an `ok` audit that covers the event, and its denominator is `audited`, the expected events inside such an audit. A removal of cause `retention` in force on R takes the event out of the set.
 
 **Selective.** The read publishes, per relay and month: the missing share `(refused_or_never + removed) / expected` per kind, and the (author, kind) cells with at least 20 expected events on at least 5 distinct `created_at` days whose missing share is at least 0.9 while the (relay, kind) share is below 0.1. Twenty events on one day are one failure of one client, so the day count is part of the cell.
 
