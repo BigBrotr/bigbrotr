@@ -540,10 +540,10 @@ fn statistics_keys_in_order() {
         "selective_absence",
     ];
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
-        ("replication", &["count_by"][..]),
+        ("replication", &["count_by", "not_recorded"][..]),
         ("authors", &["gift_wrap_keys"]),
         ("deletions", &["targets", "marked"]),
-        ("overlap", &["groups", "not_stored"]),
+        ("overlap", &["groups", "not_stored", "not_recorded"]),
         (
             "relay",
             &[
@@ -555,7 +555,9 @@ fn statistics_keys_in_order() {
                 "arrival_delay",
                 "removals",
                 "overlap",
+                "not_stored",
                 "reach",
+                "not_recorded",
             ],
         ),
         ("selective_absence", &["authors", "explanations"]),
