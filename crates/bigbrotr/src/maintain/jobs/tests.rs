@@ -317,7 +317,8 @@ static MARKS: AtomicU64 = AtomicU64::new(0);
 // maintain::no_heavy_step_without_go_ahead. Property: with a backup, its verify, a compaction and a scrub due, no heavy
 // statement of maintain reaches the engine while a collect runs and its `governor` row is missing, is 31 s old, or
 // gives `pause` or `stop`; the relay map and the part snapshot, which need no go-ahead, are written. With a fresh
-// go-ahead each due job runs once, one after the other, and no two heavy statements overlap. Source of truth:
+// go-ahead each due job runs once, one after the other, and no two heavy statements overlap. The daily backup has no
+// tag, so it does not take the place of a tagged one in the kept set (docs/spec/deploy.md#backup). Source of truth:
 // docs/spec/flow.md#give-up-order (step 3) and #governor (a row older than 30 s), `system.query_log` of the engine.
 #[tokio::test]
 async fn no_heavy_step_without_go_ahead() {
@@ -368,6 +369,12 @@ async fn no_heavy_step_without_go_ahead() {
     for pair in heavy.windows(2) {
         assert!(pair[0].2 <= pair[1].1, "two at once: {pair:?}");
     }
+    let ids = s3.target.children("backups").await.unwrap();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let manifest = format!("backups/{}/BACKUP.json", ids[0]);
+    let manifest = s3.target.get(&manifest).await.unwrap().unwrap();
+    let manifest: Value = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(manifest["tag"], Value::Null);
     s3.clean().await;
 }
 
@@ -579,7 +586,7 @@ async fn a_wrong_row_raises_scrub_failed() {
     admin(&db, 0).await;
     events(&db, JANUARY, 3).await;
     let mut m = working(&db, no_target()).await;
-    let (started, after) = until_idle(&mut m, NOW).await;
+    let (_, after) = until_idle(&mut m, NOW).await;
     let fires = async || {
         let row = stored_row(&db, "ScrubFailed").await;
         assert_eq!(row.state, alert_state::State::Firing);

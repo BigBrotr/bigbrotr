@@ -555,7 +555,8 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
         Work::DayChecks => day_checks(store, now, config.clickhouse_share).await,
         Work::Backup => {
             let cmd = OpsCmd::Backup(BackupCmd::Run {
-                tag: Some("daily".to_owned()),
+                // The expiry keeps one backup with a tag of the user at any age: a tag here would take its place.
+                tag: None,
                 facts: with.facts.clone(),
             });
             Box::pin(cmd.run(store)).await?;
@@ -574,9 +575,13 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                     tracing::info!(backup = doc.backup, "the verify step passed");
                     Ok(End::Done)
                 }
-                // The proof has its row: `BackupVerifyFailed` fires on it.
+                // A failed proof has its row, on which `BackupVerifyFailed` fires; a missing config file has none.
                 Ended::Done(doc) => {
-                    tracing::error!(backup = doc.backup, "the verify step failed");
+                    tracing::error!(
+                        backup = doc.backup,
+                        config_missing = ?doc.config_missing,
+                        "the verify step failed"
+                    );
                     Ok(End::Done)
                 }
                 Ended::Waits { wait, .. } => {

@@ -588,7 +588,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 `BACKUP.json` (`bigbrotr.backup/1`) names, for every record and statistics table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count of that piece; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. The keys:
 
 ```json
-{ "format": "bigbrotr.backup/1", "id": "2027-02-02T0300Z", "tag": "daily", "bigbrotr": "0.3.0",
+{ "format": "bigbrotr.backup/1", "id": "2027-02-02T0300Z", "tag": null, "bigbrotr": "0.3.0",
   "schema": { "clickhouse": 14, "postgres": 9 }, "epoch": { "last_acked": 1801537190031, "insert_day": "2027-02-02" },
   "schema_files": { "clickhouse": ["9f2c…", "…"], "postgres": ["41d0…", "…"] },
   "database": "bigbrotr", "bytes_written": 612004118,

@@ -75,7 +75,7 @@ What a surface does when something stops:
 |---|---|---|---|
 | `relay_map`: the relay map ([data.md#canonical](data.md#canonical)) | daily | no | no |
 | `day_checks`: the invariant checks of the oldest closed insert day with none, one day a run ([data.md#write-chain](data.md#write-chain)) | from 00:15 UTC, every 5 min; at once while another day waits | yes | yes |
-| `backup`: the daily backup and its expiry, with a target ([deploy.md#backup](deploy.md#backup)) | daily | yes | yes |
+| `backup`: the daily backup and its expiry, when there is a target; it has no tag, so it never takes the place of a tagged backup that the expiry keeps ([deploy.md#backup](deploy.md#backup)) | daily | yes | yes |
 | `backup_verify`: one verify step, once there is a backup ([deploy.md#backup-verify](deploy.md#backup-verify)) | daily | yes | yes |
 | `compaction`: the rewrites on harm and the part snapshot ([data.md#compaction](data.md#compaction)) | daily | yes | no: it asks before each rewrite, and writes the snapshot also in a pause |
 | `scrub`: a sample of 100,000 rows | daily | yes | yes |
