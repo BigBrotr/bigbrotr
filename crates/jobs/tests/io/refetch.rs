@@ -123,8 +123,8 @@ async fn record(rig: &Rig) {
 // Property: a dry run prints one line for each kind, with the events of the kind that are stored below the level and
 // that no mark lowered, and those of them that no active relay holds, and writes nothing. A copy of a row counts once,
 // and an event with a full row does not. A range names the kinds with an event only, in its order; a kind named alone
-// is there with none. `--since` leaves the older events out. The word `--kind` is refused with the exit code 2. Source of
-// truth: a direct count of the test on `events` and `sightings`, and the rows that it wrote.
+// is there with none. `--since` leaves the older events out. The word `--kind` is refused with the exit code 2. Source
+// of truth: a direct count of the test on `events` and `sightings`, and the rows that it wrote.
 #[tokio::test]
 async fn dry_run_writes_nothing() {
     let rig = raised().await;
@@ -249,12 +249,12 @@ async fn refusals_start_nothing() {
     assert_eq!(pg(&rig, JOBS).await, one);
 }
 
-// Property: the job of a kind writes one row for each event and each active relay that holds it, at most eight an event,
-// those that saw it last; it reads the kind page by page over all its months, each event once, and writes no page while
-// its rows are above the room; a second maintain that starts in the middle goes on from the last page. It ends when no
-// row is left, and the next kind starts after it, in the order typed. Its `job` row then says what is left below the
-// level. The kind has 5,000 events of two months with one author and one time each, so the pages cut among equal keys;
-// ten relays hold each. Source of truth: the events and sightings of this test, by its SQL.
+// Property: the job of a kind writes one row for each event and each active relay that holds it, at most eight an
+// event, those that saw it last; it reads the kind page by page over all its months, each event once, and writes no
+// page while its rows are above the room; a second maintain that starts in the middle goes on from the last page. It
+// ends when no row is left, and the next kind starts after it, in the order typed. Its `job` row then says what is left
+// below the level. The kind has 5,000 events of two months with one author and one time each, so the pages cut among
+// equal keys; ten relays hold each. Source of truth: the events and sightings of this test, by its SQL.
 #[tokio::test]
 async fn pages_go_out_in_the_room_of_the_job() {
     let rig = Rig::new().await;
@@ -348,8 +348,8 @@ async fn pages_go_out_in_the_room_of_the_job() {
     assert_eq!(step(&rig).await, Step::Idle);
 }
 
-// Property: a cancel ends the jobs of the kinds of its list, or all, the waiting ones too, and deletes their rows and no
-// other: the row of a NIP-77 id stays, as does a refetch that is not in the list. With none open it says so. Race: a
+// Property: a cancel ends the jobs of the kinds of its list, or all, the waiting ones too, and deletes their rows and
+// no other: the row of a NIP-77 id stays, as does a refetch that is not in the list. With none open it says so. Race: a
 // cancel beside the step that writes a page leaves no row, whichever is first. Source of truth: `job` and `wanted`.
 #[tokio::test]
 async fn cancel_leaves_no_row() {

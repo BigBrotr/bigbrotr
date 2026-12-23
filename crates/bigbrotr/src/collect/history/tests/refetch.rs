@@ -115,12 +115,12 @@ async fn refetch_only(db: &TempDb, relays: &[(RelayId, RelayUrl)]) -> Role {
 }
 
 // Property: every event of the raised kind that a relay still serves is `full` with its content and its first insert
-// day, and counts as no new event: the rows of the record are as many, and none has the insert day of now; each counts in
-// `late` of a rebuild that is done, the others not. The others
-// stay as they are: two that no relay serves any more (counted not served, and in no session's `missing`), one that only
-// an import brought (no holder), one that a mark lowered (no row), one of a kind that is not in the list. History
-// runs beside it and loads the window, so the ids are known to the map. Kind 30078 has no stored event and ends too.
-// Source of truth: the events given to the three replay relays, and the rows that this test wrote.
+// day, and counts as no new event: the rows of the record are as many, and none has the insert day of now; each counts
+// in `late` of a rebuild that is done, the others not. The others stay as they are: two that no relay serves any more
+// (counted not served, and in no session's `missing`), one that only an import brought (no holder), one that a mark
+// lowered (no row), one of a kind that is not in the list. History runs beside it and loads the window, so the ids are
+// known to the map. Kind 30078 has no stored event and ends too. Source of truth: the events given to the three replay
+// relays, and the rows that this test wrote.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn raise_then_refetch() {
     let db = TempDb::new().await;
@@ -401,9 +401,9 @@ fn replay(relays: usize) -> Config {
     }
 }
 
-// Property: an event that a prune removed after its row was written stays removed: its body writes no event row, and its
-// `wanted` row goes. One that a mark lowered meanwhile stays lowered. Race: both come between the page of maintain and
-// the request of collect. Source of truth: the rows that this test deleted and lowered.
+// Property: an event that a prune removed after its row was written stays removed: its body writes no event row, and
+// its `wanted` row goes. One that a mark lowered meanwhile stays lowered. Race: both come between the page of maintain
+// and the request of collect. Source of truth: the rows that this test deleted and lowered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_prune_beside_it_brings_nothing_back() {
     let db = TempDb::new().await;

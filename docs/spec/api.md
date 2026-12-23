@@ -358,6 +358,7 @@ Rules:
 | `bigbrotr.export.plan/1` | `bigbrotr export --dry-run` | `stop` | [cli.md#export](cli.md#export) |
 | `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
 | `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import_id`, `events`, `sightings`, `relays`, `conflicts`, `manifest`, `stop` | [cli.md#import](cli.md#import) |
+| `bigbrotr.refetch/1` | `bigbrotr refetch` (v0.5) | `action`, `since`, `kinds` | [cli.md#refetch](cli.md#refetch) |
 | `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.restore.plan/1` | `bigbrotr restore --dry-run` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |

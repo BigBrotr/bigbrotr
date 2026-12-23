@@ -1,5 +1,5 @@
-//! `bigbrotr export`, `import` and `refetch` (docs/spec/cli.md#export, #import, #refetch): what the commands of `crates/jobs` take
-//! from the file of `-c`, the engines, Ctrl-C and the printed result.
+//! `bigbrotr export`, `import` and `refetch` (docs/spec/cli.md#export, #import, #refetch): what the commands of
+//! `crates/jobs` take from the file of `-c`, the engines, Ctrl-C and the printed result.
 
 use std::ffi::OsString;
 use std::fmt::Display;

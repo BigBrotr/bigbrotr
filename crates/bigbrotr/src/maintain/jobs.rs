@@ -129,11 +129,11 @@ impl Job {
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
 /// behind at most; then the backup, before the jobs that can run for hours, and its verify after it. The marked days,
 /// seconds each, are before the whole rebuilds, so the marks of a whole locator wait for no more than the run of
-/// `locators` that goes on. `keep` waits for the go-ahead itself, but not under a disk guard, which only a removal ends:
-/// so it never waits behind a heavy job that the guard holds. The rewrite of a heavy migration is the last heavy one: it
-/// runs one partition at a time for hours or days, and each other job that is due goes before the next one. `refetch` is
-/// last, as it is due again at the tick after each step: before the others it would take the start of every tick from
-/// them.
+/// `locators` that goes on. `keep` waits for the go-ahead itself, but not under a disk guard, which only a removal
+/// ends: so it never waits behind a heavy job that the guard holds. The rewrite of a heavy migration is the last heavy
+/// one: it runs one partition at a time for hours or days, and each other job that is due goes before the next one.
+/// `refetch` is last, as it is due again at the tick after each step: before the others it would take the start of
+/// every tick from them.
 pub(crate) const TABLE: [Job; 14] = [
     Job {
         heavy: false,

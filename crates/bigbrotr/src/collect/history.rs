@@ -128,8 +128,8 @@ use crate::metrics::{SpotKind, SpotResult};
 pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
 /// The connections of the body fetch, and the most relays that the sweep serves at one time (docs/spec/collect.md#nip77).
 const FETCH_SLOTS: usize = 16;
-/// An id of a refetch loses its rows when none of its relays could be asked for this long (docs/spec/collect.md#refetch,
-/// start value).
+/// An id of a refetch loses its rows when none of its relays could be asked for this long
+/// (docs/spec/collect.md#refetch, start value).
 const REFETCH_WAIT: Duration = Duration::from_secs(3_600);
 /// The shortest span of one read of a relay's known ids (`relay_set`): one day of the record.
 const KNOWN_READ_S: u64 = 86_400;
@@ -3197,11 +3197,11 @@ impl Runner {
         relays.into_iter().filter(askable).collect()
     }
 
-    /// The ids that a refetch wrote into `wanted` (docs/spec/collect.md#refetch), at each plan step with credit: at most
-    /// one request of them a relay, and only on the turns that the sweep leaves and at relays with no other work, so
-    /// no NIP-77 id waits for them. The store holds these ids, so what the map knows says nothing here: the stage reads
-    /// the level of each body (`Hub::refetch`). An id none of whose relays could be asked for `REFETCH_WAIT` loses its
-    /// rows, or a relay that never comes back would hold the job for ever.
+    /// The ids that a refetch wrote into `wanted` (docs/spec/collect.md#refetch), at each plan step with credit: at
+    /// most one request of them a relay, and only on the turns that the sweep leaves and at relays with no other work,
+    /// so no NIP-77 id waits for them. The store holds these ids, so what the map knows says nothing here: the stage
+    /// reads the level of each body (`Hub::refetch`). An id none of whose relays could be asked for `REFETCH_WAIT`
+    /// loses its rows, or a relay that never comes back would hold the job for ever.
     async fn refetch(&mut self) {
         if self.credit() == 0 {
             self.sweep.unasked.clear();

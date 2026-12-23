@@ -321,8 +321,9 @@ impl Store {
     /// `LIMIT`, so a page costs its own rows at any size of the table; a row present at two reads comes once, in its
     /// place, whatever is added or deleted between them. A row of a refetch (`refetch_rows` reads these) is skipped,
     /// and so is a row whose id is not 32 bytes (no door writes one), which is no wanted id: here, never in the
-    /// statement, where a test of them makes PostgreSQL scan and sort the whole table for each page (#1931). The next statement reads on after the last row read, kept or not, so such
-    /// rows neither end a page early nor hold the pages back.
+    /// statement, where a test of them makes PostgreSQL scan and sort the whole table for each page (#1931). The next
+    /// statement reads on after the last row read, kept or not, so such rows neither end a page early nor hold the
+    /// pages back.
     pub async fn wanted_after(
         &self,
         after: Option<wanted::Key>,

@@ -1,7 +1,7 @@
 //! `bigbrotr refetch` (docs/spec/cli.md#refetch, docs/spec/collect.md#refetch): the events of a kind that are stored
-//! below the level of the file are asked again of the relays that served them. The command prints its plan and queues one
-//! job a kind; `maintain` runs `step` at its ticks, which writes the ids and their relays into `wanted`, page by page, as
-//! the pages before drain; collect asks them and writes the richer rows.
+//! below the level of the file are asked again of the relays that served them. The command prints its plan and queues
+//! one job a kind; `maintain` runs `step` at its ticks, which writes the ids and their relays into `wanted`, page by
+//! page, as the pages before drain; collect asks them and writes the richer rows.
 //!
 //! The job row is all that a refetch keeps: a page and its position commit together, so a stop at any moment loses and
 //! repeats none, and a cancel, which ends the row and deletes its `wanted` rows in one transaction, waits for a page on
@@ -441,7 +441,8 @@ async fn active(session: &Session) -> Result<Vec<u32>, crate::Error> {
         .collect())
 }
 
-/// Queues one job for each of `plans`, in their order, or none: a kind with a refetch that waits or runs refuses them all.
+/// Queues one job for each of `plans`, in their order, or none: a kind with a refetch that waits or runs refuses them
+/// all.
 async fn queue(session: &Session, plans: &[KindPlan], since: u64) -> Result<(), Error> {
     session.lock(LOCK).await?;
     let names: Vec<String> = plans
@@ -522,8 +523,8 @@ struct Holders {
     relays: Vec<u32>,
 }
 
-/// One step of the oldest refetch: it starts it, writes pages while the job has room in `wanted`, and ends it once every
-/// page is written and no row of it is left.
+/// One step of the oldest refetch: it starts it, writes pages while the job has room in `wanted`, and ends it once
+/// every page is written and no row of it is left.
 pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
     let mut session = Session::open(job).await?;
     let at = "read the refetches";

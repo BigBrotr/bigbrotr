@@ -151,8 +151,8 @@ struct Body {
     id: EventId,
     server: Option<RelayId>,
     at_ms: i64,
-    /// A refetch asked it (`Hub::refetch`): only the rows of a refetch go, with no `neg` sighting, as no relay announced
-    /// the id in one of them.
+    /// A refetch asked it (`Hub::refetch`): only the rows of a refetch go, with no `neg` sighting, as no relay
+    /// announced the id in one of them.
     refetch: bool,
 }
 

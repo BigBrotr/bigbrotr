@@ -1,8 +1,8 @@
 //! `wanted`: the NIP-77 ids that a relay announced and whose body is missing, the pending sightings on disk
 //! (docs/spec/collect.md#nip77), and the stored ids that a refetch asks again for a richer body, each with the id of
-//! its job (docs/spec/collect.md#refetch). Of the first at most 1,000,000 rows per relay: the history plan reads `count_relay` and gives a
-//! relay at its cap no NIP-77 credit; after 3 failed attempts an id leaves and counts in the session's `missing`.
-//! `wanted_count` holds their number beside the table (docs/spec/data.md#wanted-count).
+//! its job (docs/spec/collect.md#refetch). Of the first at most 1,000,000 rows per relay: the history plan reads
+//! `count_relay` and gives a relay at its cap no NIP-77 credit; after 3 failed attempts an id leaves and counts in the
+//! session's `missing`. `wanted_count` holds their number beside the table (docs/spec/data.md#wanted-count).
 
 use std::time::SystemTime;
 
@@ -124,12 +124,12 @@ pub async fn set_attempts(c: &impl GenericClient, rows: &[(Key, i16)]) -> Result
     Ok(())
 }
 
-/// Counts the NIP-77 rows of `wanted` themselves and writes `wanted_count` new: one read of the whole table, so only at the
-/// first tick of a governor. The triggers of `wanted` keep the counts right through a rollback, a restart and a crash;
-/// a restore does not: it loads the rows and the counts, and its load of the rows counts them once more. One message
-/// without `BEGIN` is one transaction, and an error leaves none open. In one snapshot: the count of a statement that
-/// commits after the snapshot is neither deleted nor counted here, so it stays beside the new ones; a `fold` at the
-/// same time makes this an error (40001), which changes nothing.
+/// Counts the NIP-77 rows of `wanted` themselves and writes `wanted_count` new: one read of the whole table, so only at
+/// the first tick of a governor. The triggers of `wanted` keep the counts right through a rollback, a restart and a
+/// crash; a restore does not: it loads the rows and the counts, and its load of the rows counts them once more. One
+/// message without `BEGIN` is one transaction, and an error leaves none open. In one snapshot: the count of a statement
+/// that commits after the snapshot is neither deleted nor counted here, so it stays beside the new ones; a `fold` at
+/// the same time makes this an error (40001), which changes nothing.
 pub async fn recount(c: &impl GenericClient) -> Result<(), Error> {
     c.batch_execute(
         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; \
