@@ -179,7 +179,8 @@ async fn written_once() {
     let failed: Vec<_> = report.failed.iter().map(|f| (f.table, f.day)).collect();
     assert_eq!(failed, [("headline_log", D)]);
     assert!(rig.read(LOG).await.is_empty());
-    rig.ch("ALTER TABLE headline_log DROP CONSTRAINT held").await;
+    rig.ch("ALTER TABLE headline_log DROP CONSTRAINT held")
+        .await;
     // The next run comes with the next day closed: the rows of D are written before a table starts D + 1.
     let report = job(&rig, D + 1).await;
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -187,7 +188,9 @@ async fn written_once() {
     let mut before_the_months = second_cut();
     before_the_months.retain(|row| {
         let name = row.split(' ').nth(1).unwrap();
-        first_cut("").iter().any(|r| r.contains(&format!(" {name} ")))
+        first_cut("")
+            .iter()
+            .any(|r| r.contains(&format!(" {name} ")))
     });
     assert_eq!(log_of(&rig, "2026-12-10").await, before_the_months);
     quiet(&rig, D + 1).await;
@@ -278,11 +281,17 @@ async fn no_table_no_row() {
     months(&rig).await;
     rig.checkpoint("holder_month", D, "rebuilding").await;
     job(&rig, D + 1).await;
-    let gone = ["authors_new_month", "relays_month", "relays_half", "relays_90"];
+    let gone = [
+        "authors_new_month",
+        "relays_month",
+        "relays_half",
+        "relays_90",
+    ];
     let second = without(second_cut(), &[&of_active[..], &gone].concat());
     assert_eq!(log_of(&rig, "2026-12-10").await, second);
 
-    rig.ch("ALTER TABLE active_authors DROP CONSTRAINT held").await;
+    rig.ch("ALTER TABLE active_authors DROP CONSTRAINT held")
+        .await;
     rig.checkpoint("holder_month", D, "ok").await;
     let report = job(&rig, D + 1).await;
     assert_eq!(report.days.len(), 2);

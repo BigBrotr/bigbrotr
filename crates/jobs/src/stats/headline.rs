@@ -164,7 +164,10 @@ mod tests {
     fn a_select_per_name() {
         let spec = include_str!("../../../../docs/spec/statistics.md");
         let section = spec.split("### headline_log").nth(1).unwrap();
-        let rows = section.split("\n\n").find(|p| p.starts_with("| Name")).unwrap();
+        let rows = section
+            .split("\n\n")
+            .find(|p| p.starts_with("| Name"))
+            .unwrap();
         let mut listed = Vec::new();
         for row in rows.lines().skip(2).filter(|r| !r.contains("(v0.5)")) {
             let cells: Vec<&str> = row.split(" | ").collect();
@@ -180,7 +183,11 @@ mod tests {
         for (name, table) in ours {
             let (_, from) = listed.iter().find(|(n, _)| *n == name).unwrap();
             assert!(from.contains(&format!("`{table}`")), "{name}: {from}");
-            assert_eq!(text.matches(&format!("'{name}'")).count(), 1, "{name}");
+            assert_eq!(
+                text.matches(&format!("'{name}' AS name")).count(),
+                1,
+                "{name}"
+            );
         }
         assert_eq!(text.matches(" AS name").count(), listed.len());
     }
