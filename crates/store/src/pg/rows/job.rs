@@ -6,7 +6,7 @@
 //! (docs/spec/flow.md#alerts), and `crates/bigbrotr` holds no PostgreSQL client (docs/spec/code.md#dependency-rules,
 //! rule 7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
@@ -506,41 +506,58 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
     })
 }
 
-/// How far the raises and the imports have come, by their `done` job rows, times in Unix milliseconds.
+/// How far the raises and the imports have come, by the newest `done` row of each job, times in Unix milliseconds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Raises {
-    /// The start of the newest refetch of a kind, where it left no event of the kind at `meta`
+    /// The start of the refetch of a kind, where it left no event of the kind at `meta`
     /// (docs/spec/collect.md#refetch).
     pub served: BTreeMap<u16, i64>,
+    /// The kinds of `served` whose tags `deletion` can have: its last rebuild started after the end of the refetch.
+    pub in_deletion: BTreeSet<u16>,
     /// The end of an import run; one that runs or has stopped is not here.
     pub ended: BTreeMap<u16, i64>,
 }
 
-async fn raises(c: &impl GenericClient, names: &[String]) -> Result<Raises, Error> {
+const REBUILD_OF_DELETION: &str = "rebuild:deletion";
+
+async fn raises(c: &impl GenericClient, kinds: &[u16], imports: &[u16]) -> Result<Raises, Error> {
     let at = "read the ends of the raises and of the imports";
+    let names: Vec<String> = kinds
+        .iter()
+        .map(|kind| format!("refetch:{kind}"))
+        .chain(imports.iter().map(|run| format!("import:{run}")))
+        .chain([REBUILD_OF_DELETION.to_owned()])
+        .collect();
     let rows = c
         .query(
-            "SELECT DISTINCT ON (name) name, started, ended, \
-               coalesce(checkpoint -> 'end' ? 'left' AND NOT checkpoint -> 'end' -> 'left' ? 'meta', false) \
-             FROM job WHERE name = ANY($1) AND state = 'done' ORDER BY name, id DESC",
-            &[&names],
+            "WITH ends AS (SELECT DISTINCT ON (name) name, started, ended, checkpoint -> 'end' -> 'left' AS left_at \
+               FROM job WHERE name = ANY($1) AND state = 'done' ORDER BY name, id DESC) \
+             SELECT name, started, ended, coalesce(NOT left_at ? 'meta', false), \
+               coalesce(ended < (SELECT started FROM ends WHERE name = $2), false) \
+             FROM ends WHERE started IS NOT NULL AND ended IS NOT NULL AND name <> $2",
+            &[&names, &REBUILD_OF_DELETION],
         )
         .await
         .map_err(pg_error(at))?;
     let mut raises = Raises::default();
     for row in rows {
         let name: String = get(&row, 0, at)?;
-        let started: Option<SystemTime> = get(&row, 1, at)?;
-        let ended: Option<SystemTime> = get(&row, 2, at)?;
-        let (of, time) = match name.split_once(':') {
-            Some(("import", run)) => (run, ended.map(|t| (&mut raises.ended, t))),
-            Some(("refetch", kind)) if get(&row, 3, at)? => {
-                (kind, started.map(|t| (&mut raises.served, t)))
+        let (started, ended): (SystemTime, SystemTime) = (get(&row, 1, at)?, get(&row, 2, at)?);
+        let (is_served, is_rebuilt): (bool, bool) = (get(&row, 3, at)?, get(&row, 4, at)?);
+        match name
+            .split_once(':')
+            .and_then(|(job, n)| Some((job, n.parse().ok()?)))
+        {
+            Some(("import", run)) => {
+                raises.ended.insert(run, unix_ms(ended));
             }
-            _ => continue,
-        };
-        if let (Ok(n), Some((times, t))) = (of.parse(), time) {
-            times.insert(n, unix_ms(t));
+            Some(("refetch", kind)) if is_served => {
+                raises.served.insert(kind, unix_ms(started));
+                if is_rebuilt {
+                    raises.in_deletion.insert(kind);
+                }
+            }
+            _ => {}
         }
     }
     Ok(raises)
@@ -561,13 +578,10 @@ impl Coordination {
         Ok(day.and_then(|day| u16::try_from(day.as_u64()?).ok()))
     }
 
-    /// What the `done` rows of `refetch:<kind>` and `import:<run>` say of the kinds `kinds` and of the runs `imports`.
+    /// What the job rows say of the kinds `kinds` and of the import runs `imports`.
     pub async fn raises(&self, kinds: &[u16], imports: &[u16]) -> Result<Raises, Error> {
-        let names = kinds.iter().map(|kind| format!("refetch:{kind}"));
-        let names = names.chain(imports.iter().map(|run| format!("import:{run}")));
-        let names: &Vec<String> = &names.collect();
         self.run(Again::Always, |c| async move {
-            let raises = raises(&c, names).await;
+            let raises = raises(&c, kinds, imports).await;
             (c, raises)
         })
         .await

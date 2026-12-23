@@ -84,10 +84,12 @@ impl Periods {
         )
     }
 
-    /// Whether the record can hold a row of `kind` with no tags, or at levels that this build does not read: no raise that
-    /// is served started after the end of each writer of such rows.
+    /// Whether what a value of `kind` reads can lack the tags of a row, as at levels that this build does not read: no
+    /// raise that is served started after the end of each writer of such rows. The marks read `deletion`, which has the
+    /// tags of a raised request only from its next rebuild on (docs/spec/statistics.md#level-raise).
     fn left_out_tags(&self, kind: u16) -> bool {
-        let served = self.raises.served.get(&kind);
+        let is_read = CITING.contains(&kind) || self.raises.in_deletion.contains(&kind);
+        let served = self.raises.served.get(&kind).filter(|_| is_read);
         self.writers.iter().any(|writer| {
             let end = match &writer.end {
                 End::At(ms) => Some(ms),
