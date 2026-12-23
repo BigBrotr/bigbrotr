@@ -1,5 +1,6 @@
 //! Rule 7 of docs/spec/code.md#dependency-rules inside this crate: analytics SQL lives in `crates/jobs/sql/`, never
-//! inline in Rust. The rules between crates: `crates/bigbrotr/tests/layers.rs`.
+//! inline in Rust; and the text of the files there that a slice fills. The rules between crates:
+//! `crates/bigbrotr/tests/layers.rs`.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used)]
@@ -78,4 +79,59 @@ fn no_inline_group_by_in_jobs() {
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(passes, Vec::<String>::new());
     assert_eq!(finds, [1, 1, 1, 1]);
+}
+
+/// The `.sql` files of `dir` in which a range of `created_at` stands with no range of ids: a cut second would write the
+/// rows of the whole second in each part. `count_rows.sql` fills nothing.
+fn ranges_without_ids(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        if !name.ends_with(".sql") || name == "count_rows.sql" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let ends = |end: &str| text.matches(end).count();
+        if ends("{b:UInt64}") > ends("{j:String}") {
+            found.push(name);
+        }
+    }
+    found.sort();
+    found
+}
+
+// Property: each range of `created_at` that a file of `crates/jobs/sql/` reads names a range of ids too. The scan finds a
+// planted file with no ids, and one with the ids on one of its two reads; it passes a file with both ranges, a file with
+// no slice, and `count_rows.sql`. Source of truth: docs/spec/statistics.md#slice-cut, and the files planted here.
+#[test]
+fn sliced_files_name_the_ids() {
+    let sql = Path::new(env!("CARGO_MANIFEST_DIR")).join("sql");
+    assert!(sql.join("day_pairs.sql").exists());
+    assert_eq!(ranges_without_ids(&sql), Vec::<String>::new());
+
+    let root = std::env::temp_dir().join(format!("jobs-ids-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let time = "created_at BETWEEN {a:UInt64} AND {b:UInt64}";
+    let ids = "id BETWEEN unhex({i:String}) AND unhex({j:String})";
+    for (name, text) in [
+        (
+            "both.sql",
+            format!("SELECT 1 FROM t WHERE {time} AND {ids}"),
+        ),
+        ("count_rows.sql", format!("SELECT 1 FROM t WHERE {time}")),
+        ("no_slice.sql", "SELECT 1 FROM t".to_owned()),
+        ("none.sql", format!("SELECT 1 FROM t WHERE {time}")),
+        (
+            "one_of_two.sql",
+            format!(
+                "SELECT 1 FROM t WHERE {time} AND {ids} AND id IN (SELECT id FROM u WHERE {time})"
+            ),
+        ),
+    ] {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    let found = ranges_without_ids(&root);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(found, ["none.sql", "one_of_two.sql"]);
 }
