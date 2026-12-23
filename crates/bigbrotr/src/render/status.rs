@@ -645,10 +645,10 @@ fn alerts(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     list(s, "warnings", doc.warnings.as_deref().unwrap_or_default());
 }
 
-/// `on · last alert sent 09:12 UTC · heartbeat on`, and each target that takes no post on a line of its own, with the
-/// time since when: `last_sent_ms` beside an error (docs/spec/api.md#res-status). Never a URL
-/// (docs/spec/deploy.md#monitoring). The heartbeat stops while the verdict is `fail`. No line with both off: `setup`
-/// says it.
+/// `on · last alert sent 09:12 UTC · heartbeat on`, and each target that takes no post on a line of its own, with
+/// `last_sent_ms` (docs/spec/api.md#res-status): `since` when the alert fails, but `at` the last request of the
+/// heartbeat, which is not retried. Never a URL (docs/spec/deploy.md#monitoring). The heartbeat stops while the
+/// verdict is `fail`. No line with both off: `setup` says it.
 fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     if ![&doc.notify, &doc.heartbeat]
         .into_iter()
@@ -664,7 +664,7 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let mut failed = Vec::new();
     if let Some(d) = running(&doc.notify) {
         if d.last_error.is_some() {
-            failed.push(("last alert", d));
+            failed.push(("last alert", "since", d));
         } else if let Some(t) = d.last_sent_ms {
             facts.push(format!("last alert sent {}", instant(t, doc.as_of_ms)));
         }
@@ -685,15 +685,15 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     failed.extend(
         beats
             .filter(|d| d.last_error.is_some())
-            .map(|d| ("last heartbeat", d)),
+            .map(|d| ("last heartbeat", "at", d)),
     );
     let groups: Vec<Vec<String>> = std::iter::once(facts)
-        .chain(failed.into_iter().map(|(what, d)| {
-            let since = d.last_sent_ms.map_or_else(String::new, |t| {
-                format!(" since {}", instant(t, doc.as_of_ms))
+        .chain(failed.into_iter().map(|(what, word, d)| {
+            let time = d.last_sent_ms.map_or_else(String::new, |t| {
+                format!(" {word} {}", instant(t, doc.as_of_ms))
             });
             vec![format!(
-                "{} {what} failed{since}: {}",
+                "{} {what} failed{time}: {}",
                 style.fail(),
                 inert_line(&d.last_error.unwrap_or_default())
             )]

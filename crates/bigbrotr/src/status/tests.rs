@@ -1225,7 +1225,7 @@ async fn alert_targets() {
         );
         assert_eq!(
             notify_line(&v).as_deref(),
-            Some("off\theartbeat on\terror: last heartbeat failed since 08:53 UTC: HTTP 500")
+            Some("off\theartbeat on\terror: last heartbeat failed at 08:53 UTC: HTTP 500")
         );
     }
 
