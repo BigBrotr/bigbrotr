@@ -305,7 +305,7 @@ async fn step_at(runner: &mut Runner, clock: u64, relays: &[(u32, u64)], running
         class: Class::Paged,
         cursor: Some(cursor),
         served: u64::from(id),
-        wanted: 0,
+        room: true,
         depth_limit: None,
         covered: Vec::new(),
         broad_filters: false,
@@ -327,7 +327,6 @@ async fn step_at(runner: &mut Runner, clock: u64, relays: &[(u32, u64)], running
         credit: CREDIT,
         ways: Ways::free(100),
         nip77: true,
-        wanted_start: 1_000_000,
         memory: runner.memory_left(),
         floor: plan::floor(runner.setup.room.windows, runner.cut, clock),
         density: Vec::new(),
@@ -371,9 +370,9 @@ async fn whole_range_is_no_cut() {
 
 // room::idle_window_gives_way. Property: while a range that a relay needs waits for memory, an idle window that no relay
 // of the step needs closes in that step, not 10 min after its last session, and the range opens in the same step. One
-// that a ready relay still needs stays, also when it is idle (else the two would load each other away), and so does one
-// whose session waits for its final row. Race: the session that ran in the window ends between two steps, while the range
-// waits already. Source of truth: docs/spec/collect.md#scheduler (rule 2); the halves of 2023-11 by hand.
+// that a ready relay still needs stays, also when it is idle (else the two would load each other away). Race: the session
+// that ran in the window ends between two steps, while the range waits already. Source of truth:
+// docs/spec/collect.md#scheduler (rule 2); the halves of 2023-11 by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_window_gives_way() {
     let db = TempDb::new().await;
@@ -384,16 +383,12 @@ async fn idle_window_gives_way() {
     let (upper, lower) = ((NOV_16, DEC_1), (NOV_1, NOV_16));
     let busy = [RelayId(999)];
     let still = (1, DEC_1 - 5 * DAY);
-    for (case, after, running, ending, relays, want) in [
-        ("the first", 0, &[][..], false, &[(1, DEC_1)][..], upper),
-        ("it runs", 30, &busy[..], false, &[(2, NOV_16)], upper),
-        ("its final row waits", 60, &[], true, &[(2, NOV_16)], upper),
-        ("needed", 90, &[], false, &[(2, NOV_16), still], upper),
-        ("idle", 120, &[], false, &[(2, NOV_16)], lower),
+    for (case, after, running, relays, want) in [
+        ("the first", 0, &[][..], &[(1, DEC_1)][..], upper),
+        ("it runs", 30, &busy[..], &[(2, NOV_16)], upper),
+        ("needed", 90, &[], &[(2, NOV_16), still], upper),
+        ("idle", 120, &[], &[(2, NOV_16)], lower),
     ] {
-        for w in &mut runner.windows {
-            w.ending = ending.then_some(SessionId(1)).into_iter().collect();
-        }
         step_at(&mut runner, START_S + after, relays, running).await;
         let open = runner.windows.iter();
         let open: Vec<_> = open.map(|w| (w.window.t_from, w.window.t_to)).collect();
@@ -435,14 +430,14 @@ async fn whole_month_when_it_fits() {
     assert!(less.0.len() > 1, "{:?}", less.0);
 }
 
-// room::window_stays_for_the_final_row. Property: a window with no running session stays open while the final row of
-// one of its sessions waits, however long the plan's clock goes on, and closes after it: so the bodies that came for
-// the session give their other announcers the `neg` sightings, and no `wanted` row of them stays. R announces 10
-// events; the relay of the last sighting, which the role does not run, announced one of them too. Race: the epoch of
-// the bodies is acknowledged before the session ends, so only the window holds their ids. Sources of truth:
-// docs/spec/collect.md#dedupe-map and #nip77; `wanted` and `sightings`, read with SQL of this test.
+// room::window_closes_before_the_final_row. Property: a window with no running session closes after its idle time also
+// while the final row of one of its sessions waits, so its ids hold the memory no longer; and the bodies that came for
+// the session have given their other announcers the `neg` sightings by then, and no `wanted` row of them stays. R
+// announces 10 events; the relay of the last sighting, which the role does not run, announced one of them too. Race:
+// the final row is held, and the window closes before it. Sources of truth: docs/spec/collect.md#dedupe-map and
+// #nip77; `wanted`, `sessions` and `sightings`, read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn window_stays_for_the_final_row() {
+async fn window_closes_before_the_final_row() {
     let db = TempDb::new().await;
     let events = synthetic(10);
     let (_net, relays) = two_relays(&db, &events).await;
@@ -452,65 +447,41 @@ async fn window_stays_for_the_final_row() {
         .relay_id(&canonical("wss://other.replay.test").unwrap(), "operator")
         .await
         .unwrap();
-    let wiring = Wiring {
-        hold_from: vec![(r, Trigger::Fetched)],
-        ..Wiring::default()
-    };
-    let mut role = Role::start_with(&db, &relays[1..], NOV_1, wiring).await;
+    let mut role = Role::start(&db, &relays[1..], NOV_1).await;
+    role.hold_neg_end.send_replace(true);
     let tapped = Arc::clone(&role.tapped);
-    let ids = hex_ids(&events);
-    role.until("the bodies written, the end of their request held", || {
-        let held = !tapped.lock().unwrap().held_from.is_empty();
-        let (db, ids) = (&db, &ids);
-        async move { held && sighted(db, r).await == *ids }
+    role.until("the NEG end held, its rows written", || async {
+        tapped.lock().unwrap().held.len() == 1 && wanted_rows(&db, r).await == 10
     })
     .await;
-    db.postgres()
-        .execute(
-            "INSERT INTO wanted (id, relay, at) VALUES ($1, $2, now())",
-            &[&events[0].id.0.as_slice(), &i32::try_from(other.0).unwrap()],
-        )
+    // Only now: the sweep deletes a row that no relay of the role announced.
+    db.store()
+        .want(other, SystemTime::now(), &[events[0].id])
         .await
         .unwrap();
-    let acked = |role: &Role| role.acks.borrow().as_ref().map_or(0, |a| a.epoch);
-    // The sightings can be read before their epoch is acknowledged: two epochs later it is, and the stage knows it.
-    let written = acked(&role);
-    while acked(&role) < written + 3 {
-        role.acks.changed().await.unwrap();
-    }
-
     role.hold_finals.send_replace(true);
     role.release(r);
-    let ended = || tapped.lock().unwrap().ended.len();
-    role.until("the session of 2023-11 ended, its final row held", || {
-        let reached = ended() == 2;
-        async move { reached }
-    })
-    .await;
-    steps_on(&mut role, 5).await;
-    let november = || {
+    role.until("the window closed", || async {
         let mut log = windows(&tapped);
         log.retain(|(_, from, _)| *from < DEC_1);
-        log
-    };
-    assert_eq!(november(), [(true, NOV_1, DEC_1)]);
-
-    role.hold_finals.send_replace(false);
+        log == [(true, NOV_1, DEC_1), (false, NOV_1, DEC_1)]
+    })
+    .await;
+    assert!(november_neg(&db, r).await.is_none(), "its final row waits");
     role.until("no `wanted` row left", || async {
         wanted_rows(&db, r).await + wanted_rows(&db, other).await == 0
     })
     .await;
-    role.until("the window closed", || {
-        let log = november();
-        async move { log == [(true, NOV_1, DEC_1), (false, NOV_1, DEC_1)] }
+    assert_eq!(
+        sightings_of(&db, &events[0].id).await,
+        BTreeSet::from([(r.0, "req".to_owned()), (other.0, "neg".to_owned())])
+    );
+    role.hold_finals.send_replace(false);
+    role.until("the final row", || async {
+        november_neg(&db, r).await.is_some()
     })
     .await;
     role.stop().await;
-    let of_first = sightings_of(&db, &events[0].id).await;
-    assert_eq!(
-        of_first,
-        BTreeSet::from([(r.0, "req".to_owned()), (other.0, "neg".to_owned())])
-    );
 }
 
 // scheduler::full_second_stops_no_other_relay. Property: hostile: one second of 2023-11 has more ids than the memory

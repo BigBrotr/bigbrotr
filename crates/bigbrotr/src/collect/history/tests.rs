@@ -186,6 +186,10 @@ struct Wiring {
     step_s: u64,
     /// The real time between two steps.
     every: Duration,
+    /// `Setup::visit` and `Setup::slow`, on the plan's clock. It runs far ahead of the relays, so by default neither
+    /// ends anything.
+    visit: Duration,
+    slow: Duration,
     /// The host names that do not resolve.
     down: BTreeSet<String>,
     /// `Tapped::hold_fetched` from before the runner starts.
@@ -277,6 +281,8 @@ impl Default for Wiring {
         Wiring {
             step_s: STEP_S,
             every: Duration::from_millis(200),
+            visit: Duration::MAX,
+            slow: Duration::MAX,
             down: BTreeSet::new(),
             hold_fetched: None,
             hold_from: Vec::new(),
@@ -481,6 +487,8 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
+    /// The `wanted` keys to delete that the stage sent toward the chain, those that `hold_chain` holds too.
+    deletes: Arc<std::sync::atomic::AtomicUsize>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
     hold_neg_end: watch::Sender<bool>,
     /// While true, no final row of the runner reaches the stage: each waits after its entry in `Tapped::ended`.
@@ -554,6 +562,8 @@ impl Role {
         let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
         let (hold_chain, mut held) = watch::channel(false);
         // The items wait here while the test holds the chain: the stage never waits on them.
+        let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sent = Arc::clone(&deletes);
         let forward = tokio::spawn(async move {
             let mut queue = std::collections::VecDeque::new();
             let mut open = true;
@@ -570,7 +580,12 @@ impl Role {
                 }
                 tokio::select! {
                     i = items_rx.recv(), if open => match i {
-                        Some(i) => queue.push_back(i),
+                        Some(i) => {
+                            if let Item::Cursor(c) = &i {
+                                sent.fetch_add(c.wanted.len(), Ordering::SeqCst);
+                            }
+                            queue.push_back(i);
+                        }
                         None => open = false,
                     },
                     _ = held.changed() => {}
@@ -598,7 +613,7 @@ impl Role {
             want,
             announcers,
             bounds: admit::Bounds {
-                per_relay: wiring.wanted.per_relay,
+                rows: wiring.wanted,
                 neg: neg.clone(),
             },
             metrics: metrics::register(&mut registry),
@@ -973,6 +988,8 @@ impl Role {
                 provenance: true,
                 kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,
+                visit: wiring.visit,
+                slow: wiring.slow,
                 clock: plan_clock,
                 room: wiring.room,
                 wanted: wiring.wanted,
@@ -996,6 +1013,7 @@ impl Role {
             board: stage_board,
             spot_checks,
             hold_chain,
+            deletes,
             hold_neg_end,
             hold_finals,
             release,
@@ -1080,6 +1098,31 @@ impl Role {
             steps.load(Ordering::SeqCst) > before
         })
         .await;
+    }
+
+    /// `step`, then the next epoch: time for the work that the step gave out.
+    async fn step_and_epoch(&mut self) {
+        self.step().await;
+        let acks = self.acks.clone();
+        let w = acks.borrow().map(|a| a.w_ms);
+        self.until("an epoch", || async { acks.borrow().map(|a| a.w_ms) > w })
+            .await;
+    }
+
+    /// `step`, once a message of each of `relays` came on its history socket after this call: the relays answer from the
+    /// step before to this one.
+    async fn step_with_bytes(&mut self, relays: &[RelayId]) {
+        let actors = Arc::clone(&self.actors);
+        let bytes = |relay: &RelayId| {
+            let status = read_actors(&actors).get(relay).map(|a| a.status());
+            status.map(|s| (s.day, s.served_today))
+        };
+        let before: Vec<_> = relays.iter().map(bytes).collect();
+        self.until("a message of each relay", || async {
+            relays.iter().zip(&before).all(|(r, b)| bytes(r) != *b)
+        })
+        .await;
+        self.step().await;
     }
 
     /// The plan's clock, in Unix seconds, from the read of step `n` (1 is the first read) until the next read.
@@ -1871,11 +1914,12 @@ async fn wanted_survives_crash() {
 // `found`.
 // Four NIP-77 replay relays hold the 10 events of 2023-11 in their sets, none of them stored: A1 and A2 serve them, B
 // (`Hostile::AdvertisePopular`) serves none, C serves them and also announces one made-up id that no `REQ` gets
-// (`Hostile::Advertise`). A1 and C served 1 GiB in the last 24 h of the plan's clock (a session row of the test),
-// A2 none, so the order by relay id alone would pick A1. The tap holds the end of each NEG session until every
-// relay has its 10 `wanted` rows (C 11), then gives B's first: B's fetch asks B, then A2, while A1 and C keep their
-// sightings and rows until their ends. Hostile: B announces what it never serves. Race: four sessions hold the same
-// ids, and one fetch serves all of them. Oracles: the request log of
+// (`Hostile::Advertise`). A1 and A2 walk no history (`Class::Live`) and have the rows of an earlier session, as a
+// relay in a session gets no request. A1 and C served 1 GiB in the last 24 h of the plan's clock (a session row of the
+// test), A2 none, so the order by relay id alone would pick A1. The tap holds the end of the NEG sessions of B and C
+// until every relay has its 10 `wanted` rows (C 11), then gives B's first: B's fetch asks B, then A2, while C keeps
+// its sightings and rows until its end. Hostile: B announces what it never serves. Race: two sessions and the rows of
+// two more relays hold the same ids, and one fetch serves all of them. Oracles: the request log of
 // each replay relay, `sightings`, the `wanted` rows and `sessions FINAL`, read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn body_fetch_order() {
@@ -1929,6 +1973,9 @@ async fn body_fetch_order() {
     writer.commit(&epoch).await.unwrap();
     drop(writer);
 
+    for relay in [a1, a2] {
+        asks::write_class(&db, relay, Class::Live).await;
+    }
     let mut role = Role::start(&db, &relays, NOV_1).await;
     role.hold_neg_end.send_replace(true);
     let tapped = Arc::clone(&role.tapped);
@@ -1937,7 +1984,7 @@ async fn body_fetch_order() {
         async move { pg_count(db, "SELECT count(*) FROM wanted WHERE relay = $1", relay).await }
     };
     role.until(
-        "the wanted rows of each relay, each NEG end held",
+        "the wanted rows of B and C, their NEG ends held",
         || async {
             let held: BTreeSet<RelayId> = tapped
                 .lock()
@@ -1946,14 +1993,14 @@ async fn body_fetch_order() {
                 .iter()
                 .map(|e| e.relay)
                 .collect();
-            wanted(a1).await == 10
-                && wanted(a2).await == 10
-                && wanted(b).await == 10
-                && wanted(c).await == 11
-                && held.len() == 4
+            wanted(b).await == 10 && wanted(c).await == 11 && held.len() == 2
         },
     )
     .await;
+    // Not before: the sweep leaves them to the sessions that name the same ids.
+    for relay in [a1, a2] {
+        sweep::want(&db, relay, &events).await;
+    }
     let corpus: BTreeSet<EventId> = events.iter().map(|e| e.id).collect();
     let made_up = made_up(&tapped, &events);
     assert_eq!(made_up.len(), 1, "{made_up:?}");
@@ -1966,12 +2013,16 @@ async fn body_fetch_order() {
             && wanted(b).await == 0
     })
     .await;
-    // A2 served each body and B announced it; A1 and C wait for their ends, with their rows.
+    // A2 served each body, A1 and B announced it; C waits for its end, with its rows.
     for id in &corpus {
-        let want = BTreeSet::from([(a2.0, "req".to_owned()), (b.0, "neg".to_owned())]);
+        let want = BTreeSet::from([
+            (a1.0, "neg".to_owned()),
+            (a2.0, "req".to_owned()),
+            (b.0, "neg".to_owned()),
+        ]);
         assert_eq!(sightings_of(&db, id).await, want, "{}", hex::encode(id.0));
     }
-    assert_eq!((wanted(a1).await, wanted(c).await), (10, 11));
+    assert_eq!((wanted(a1).await, wanted(c).await), (0, 11));
     let (_, found, missing, _) = november_neg(&db, b).await.unwrap();
     assert_eq!((found, missing), (10, 0));
     // B was asked first, then A2: never A1, with more bytes served and the lower id, nor C.
@@ -2008,13 +2059,6 @@ async fn body_fetch_order() {
     assert_eq!(made_up_asked, [0, 0, 0, 3]);
     assert!(sightings_of(&db, &made_up).await.is_empty());
 
-    role.release(a1);
-    role.release(a2);
-    role.until("A1 and A2 cover 2023-11", || async {
-        november_neg(&db, a1).await.is_some_and(|(s, ..)| s == "ok")
-            && november_neg(&db, a2).await.is_some_and(|(s, ..)| s == "ok")
-    })
-    .await;
     role.stop().await;
     assert_eq!(
         pg_count(
@@ -2612,3 +2656,4 @@ mod retry;
 mod room;
 mod spot;
 mod stages;
+mod sweep;

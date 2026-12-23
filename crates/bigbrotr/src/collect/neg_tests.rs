@@ -338,10 +338,10 @@ impl<'a> Harness<'a> {
                         session: s,
                         missed,
                         unsent,
-                        refused,
                         ..
                     } if s == session => {
-                        self.fetch.report(request.no, &missed, &unsent, refused);
+                        let why = fetch::End::Interrupted;
+                        self.fetch.report(request.no, &missed, &unsent, why);
                         break;
                     }
                     other => self.flow.pass(other).await,
@@ -560,7 +560,7 @@ async fn unserved_id_covers_window() {
             class: Class::Nip77,
             cursor: None,
             served: 0,
-            wanted: 0,
+            room: true,
             depth_limit: None,
             covered,
             broad_filters: false,
@@ -573,7 +573,6 @@ async fn unserved_id_covers_window() {
         credit: 1,
         ways: Ways::free(1),
         nip77: true,
-        wanted_start: 1_000_000,
         memory: u64::MAX,
         floor: 0,
         density: Vec::new(),

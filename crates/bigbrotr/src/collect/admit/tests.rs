@@ -344,19 +344,18 @@ fn unread_check_covers_nothing_across_a_stop() {
     assert!(hub.state().unproved.is_empty());
 }
 
-// Property: what the history runner attaches to a final row goes to the chain after that row, in this order: the
-// `neg` sighting of each relay that announced a body and did not serve it, then the delete of the body's `wanted`
-// rows of every announcer, then the cursor move. So no cursor and no delete is in an epoch before the row that
-// proves it, and an epoch sealed between them leaves an announcer its row or its sighting, never neither. A body
-// that the map does not hold never reached the chain: it gets no sighting and its rows stay. The announcers are
-// the `wanted` rows when the final row goes, so a row written after the runner asked for the body counts too.
-// Source of truth: docs/spec/collect.md#nip77 ("When a body arrives, in the same epoch: the relay that served it
-// gets a `req` sighting, every other relay that announced it gets a `neg` sighting, and its wanted rows are
-// deleted"), docs/spec/flow.md#move-order (a cursor move follows its final row), and the items this test reads
-// off the chain's channel. With provenance `off` the same items go but the `neg` sightings, which the chain of that
-// provenance refuses (docs/spec/config.md#provenance: "no relay link of any kind").
+// Property: the rows of a body that a request of a waiting NEG session brought go at the end of that request, long
+// before the final row, in this order: its copy, the `neg` sighting of each relay that announced it and did not serve
+// it, then the delete of its `wanted` rows of every announcer. So an epoch sealed between them leaves an announcer its
+// row or its sighting, never neither. The cursor move that the runner attaches to the final row goes after that row, so
+// no cursor is in an epoch before the row that proves it. A body that the map does not hold has no sighting in the
+// chain: its rows stay. The announcers are the `wanted` rows when the body came, so a row written after the runner
+// asked for the body counts too. Source of truth: docs/spec/collect.md#nip77 ("When a body arrives"),
+// docs/spec/flow.md#move-order (a cursor move follows its final row), and the items this test reads off the chain's
+// channel. With provenance `off` the same items go but the `neg` sightings, which the chain of that provenance refuses
+// (docs/spec/config.md#provenance: "no relay link of any kind").
 #[tokio::test]
-async fn runner_rows_follow_their_final_row() {
+async fn rows_go_with_their_request() {
     for provenance in [true, false] {
         runner_rows_with(provenance).await;
     }
@@ -375,8 +374,8 @@ async fn runner_rows_with(provenance: bool) {
     write_map(&map).enter(&known, 1, Hold::Arrival);
     let (hub, mut toward, _) = Hub::new();
     let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
-    // The `wanted` rows as the stage reads them when the row goes: C wrote its row of the first body after the
-    // runner asked for it, and the runner's own list of holders is gone from `Body`.
+    // The `wanted` rows as the stage reads them once the body came: C wrote its row of the first body after the runner
+    // asked for it.
     let rows = [(events[0].id, vec![a, b, c]), (events[1].id, vec![a, b])];
     let asked = Arc::new(Mutex::new(Vec::new()));
     let announcers: Announcers = {
@@ -442,17 +441,24 @@ async fn runner_rows_with(provenance: bool) {
         pinned: Change::Keep,
         wanted: Vec::new(),
     };
-    let served = Body {
-        id: events[0].id,
-        server: b,
-        at_ms: now - 4_500,
+    hub.known(vec![events[1].id], now - 4_500);
+    actor
+        .send(copy(&events[0], b, 7, Method::Req, now - 4_500))
+        .await
+        .unwrap();
+    let fetched = Report::Fetched {
+        session: SessionId(7),
+        relay: b,
+        missed: Vec::new(),
+        unsent: Vec::new(),
+        refused: false,
+        budget: false,
+        rejected: BTreeMap::new(),
+        violation: false,
     };
-    let lost = Body {
-        id: events[1].id,
-        server: b,
-        at_ms: now - 4_500,
-    };
-    hub.end(SessionId(7), vec![at.clone()], vec![served, lost]);
+    actor.send(fetched).await.unwrap();
+    assert!(matches!(toward.recv().await, Some(Toward::Fetched { .. })));
+    hub.end(SessionId(7), vec![at.clone()]);
     actor.send(ended()).await.unwrap();
     stopping.send(()).unwrap();
     drop(actor);
@@ -462,11 +468,8 @@ async fn runner_rows_with(provenance: bool) {
     }
     stage.await.unwrap();
 
-    let row = seen
-        .iter()
-        .position(|i| matches!(i, Item::Session(r, _) if r.id == SessionId(7) && r.status != Status::Open))
-        .unwrap_or_else(|| panic!("no final row: {seen:?}"));
-    let after: Vec<String> = seen[row + 1..]
+    let x = hex::encode(events[0].id.0);
+    let order: Vec<String> = seen
         .iter()
         .filter_map(|i| match i {
             Item::Announced {
@@ -486,31 +489,32 @@ async fn runner_rows_with(provenance: bool) {
                     .map(|id| hex::encode(id.0))
                     .collect::<Vec<_>>()
             )),
-            Item::Copy(..) | Item::Session(..) => Some(format!("{i:?}")),
+            Item::Copy(c, ..) => Some(format!(
+                "copy {} {}",
+                c.relay().0,
+                hex::encode(c.event().id.0)
+            )),
+            Item::Session(r, _) if r.status == Status::Open => None,
+            Item::Session(r, _) => Some(format!("row {}", r.id.0)),
             Item::Watermark(_) | Item::Check(_) | Item::Sample(_) => None,
         })
         .collect();
-    let x = hex::encode(events[0].id.0);
     let t = now - 4_500;
     let mut want = vec![
+        format!("copy 2 {x}"),
         format!("neg 1 {x} {t}"),
         format!("neg 3 {x} {t}"),
         format!("move 1 Keep [\"{x}\"]"),
         format!("move 2 Keep [\"{x}\"]"),
         format!("move 3 Keep [\"{x}\"]"),
+        "row 7".to_owned(),
         "move 1 Set(5) []".to_owned(),
     ];
     if !provenance {
         want.retain(|i| !i.starts_with("neg "));
     }
-    assert_eq!(after, want, "provenance {provenance}");
-    assert!(
-        !seen[..row]
-            .iter()
-            .any(|i| matches!(i, Item::Cursor(_) | Item::Announced { .. })),
-        "{seen:?}"
-    );
-    // The rows are read once, when the final row goes, and only of the body that the map holds.
+    assert_eq!(order, want, "provenance {provenance}");
+    // The rows are read once, and only of the body that the map holds.
     assert_eq!(*asked.lock().unwrap(), [vec![events[0].id]]);
 }
 
@@ -613,7 +617,9 @@ fn neg_end(n: u64, relay: RelayId, status: Status) -> Report {
 
 /// `bodies` came: the stage reads their announcers and sends their rows.
 async fn come(s: &mut Stage, bodies: Vec<Body>) {
-    s.rows(|_| (bodies, Vec::new()));
+    let hub = s.hub.clone().unwrap();
+    hub.state().leaves(bodies.iter().map(|b| &b.id));
+    s.rows(bodies, Vec::new());
     assert!(s.line_out().await.is_ok());
 }
 
@@ -644,7 +650,7 @@ fn seen(chain: &mut mpsc::Receiver<Item>, events: &[Event]) -> Vec<String> {
 fn body_of(e: &Event, server: RelayId) -> Body {
     Body {
         id: e.id,
-        server,
+        server: Some(server),
         at_ms: now_ms(),
     }
 }
@@ -705,7 +711,7 @@ async fn arrival_waits_for_samples() {
     // The rows are deleted: the runner takes D's Tally and sends D's final row, past W.
     assert!(hub.tally(SessionId(8)).is_some());
     assert_eq!(hub.void_rows(SessionId(8)), None);
-    hub.end(SessionId(8), Vec::new(), Vec::new());
+    hub.end(SessionId(8), Vec::new());
     s.w_ms = i64::MAX;
     assert!(s.report(neg_end(8, d, Status::Violation)).await.is_ok());
     assert!(!s.sessions.contains_key(&SessionId(8)));
@@ -782,45 +788,40 @@ async fn void_ends_while_announcers_are_read() {
     );
 }
 
-// Property: a session is ending from the runner's end of it until the stage has taken the map's names of its bodies,
-// which their sightings need; the read of their announcers finds it ended, so a slow PostgreSQL keeps no window open,
-// and the bodies whose window closed meanwhile still get their sightings. The end of another session changes nothing.
-// Race: the window closes while the read runs. Source of truth: docs/spec/collect.md#dedupe-map ("The ids of a closed
-// window"); the items this test reads off the chain's channel.
+// Property: a body keeps the name that its sightings need although the map drops its id: the stage takes the names of
+// the bodies that wait for a batch before the map drops ids, and those of a batch before the read of its announcers. So
+// no window stays open for its bodies, and each still gives its announcer the sighting. Race: the tick that drops both
+// ids while their batch waits; the map loses them while PostgreSQL is read. Source of truth:
+// docs/spec/collect.md#dedupe-map (an id leaves 48 h after its copy); the items this test reads off the chain's
+// channel.
 #[tokio::test]
-async fn ending_until_its_bodies_are_named() {
+async fn bodies_named_before_the_map_drops_them() {
     let events = synthetic(2);
     let map: SharedMap = Arc::default();
-    let both = |hub: &Hub| [7, 8].map(|n| hub.ending(SessionId(n)));
-    let reads: Arc<std::sync::Mutex<Vec<[bool; 2]>>> = Arc::default();
+    let (a, f) = (RelayId(1), RelayId(3));
     let at_read = {
-        let (reads, map) = (Arc::clone(&reads), Arc::clone(&map));
-        move |hub: &Hub| {
-            reads.lock().unwrap().push(both(hub));
-            *write_map(&map) = Map::default();
-        }
+        let map = Arc::clone(&map);
+        move |_: &Hub| *write_map(&map) = Map::default()
     };
-    let (a, d, f) = (RelayId(1), RelayId(2), RelayId(3));
     let (mut s, mut chain, hub, _toward) = hub_stage_read(&map, vec![f], at_read);
-    known(&map, &events);
     neg_session(&mut s, &hub, 7, a).await;
-    neg_session(&mut s, &hub, 8, d).await;
-    assert_eq!(both(&hub), [false, false], "they run");
-    hub.end(SessionId(7), Vec::new(), vec![body_of(&events[0], a)]);
-    hub.end(SessionId(8), Vec::new(), vec![body_of(&events[1], d)]);
-    assert_eq!(both(&hub), [true, true], "their final rows wait");
-    s.w_ms = i64::MAX;
-    assert!(s.report(neg_end(7, a, Status::Ok)).await.is_ok());
-    assert_eq!(both(&hub), [false, true]);
+    let now = now_ms();
+    for e in &events {
+        let Report::Copy { copy: c, .. } = copy(e, a, 7, Method::Req, now) else {
+            panic!("no copy");
+        };
+        write_map(&map).enter(&c, 1, Hold::Arrival);
+        assert!(s.report(copy(e, a, 7, Method::Req, now)).await.is_ok());
+    }
+    write_map(&map).confirm(1);
+    assert_eq!(s.line.len(), 0, "the two wait for a batch");
+    assert!(s.tick(now + 49 * 3_600_000).await.is_ok());
+    let held = |e: &Event| read_map(&map).known_id(&e.id).is_some();
+    assert!(!events.iter().any(held), "the map dropped both");
     assert!(s.line_out().await.is_ok());
-    known(&map, &events[1..]);
-    assert!(s.report(neg_end(8, d, Status::Ok)).await.is_ok());
-    assert_eq!(both(&hub), [false, false]);
-    assert!(s.line_out().await.is_ok());
-    assert_eq!(*reads.lock().unwrap(), [[false, true], [false, false]]);
     assert_eq!(
         seen(&mut chain, &events),
-        ["neg 3 0", "move 3 [0]", "neg 3 1", "move 3 [1]"]
+        ["neg 3 0", "neg 3 1", "move 3 [0, 1]"]
     );
 }
 
@@ -1675,10 +1676,10 @@ async fn no_other_counts_dropped_and_needed_copies() {
     for (e, share, sighted) in [(waits, 0.25, 0), (over, 0.0, 1)] {
         let body = Body {
             id: e.id,
-            server: a,
+            server: Some(a),
             at_ms: now,
         };
-        let delivery = s.delivery(|_| (vec![body], Vec::new())).unwrap();
+        let delivery = s.delivery(vec![body], Vec::new()).unwrap();
         let items = s.bodies(delivery, rows.to_vec());
         assert_eq!(of_a(), [share; 2], "the body that another relay announced");
         let sightings = items.iter().filter(|i| matches!(i, Item::Announced { .. }));
@@ -2870,7 +2871,7 @@ mod dedupe {
         let queue = run.metrics.fallback_queue.clone();
         run.until("the copy in the held read", || async { queue.get() == 1 })
             .await;
-        hub.end(SessionId(3), Vec::new(), Vec::new());
+        hub.end(SessionId(3), Vec::new());
         gate.add_permits(16);
         run.until("the body written", || async {
             count(&db, "SELECT count() FROM events").await == 1

@@ -871,6 +871,8 @@ pub(super) async fn runner_alone(
             provenance: true,
             kinds: None,
             every: Duration::from_millis(200),
+            visit: Duration::MAX,
+            slow: Duration::MAX,
             clock: Arc::new(std::time::SystemTime::now),
             room: ROOM,
             wanted: WantedRows::of(u64::MAX),

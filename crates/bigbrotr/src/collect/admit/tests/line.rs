@@ -112,7 +112,10 @@ async fn need_ids_past_the_room_are_not_kept() {
     let (mut s, _chain, hub, _toward) = hub_stage(&map, Vec::new());
     let (neg, governor) = watch::channel(Neg::MayStart);
     s.bounds = Bounds {
-        per_relay: 10,
+        rows: WantedRows {
+            total: 50,
+            per_relay: 10,
+        },
         neg: governor,
     };
     // `want` adds every id of a list.
@@ -129,13 +132,19 @@ async fn need_ids_past_the_room_are_not_kept() {
     need_of(&mut s, 7, &[held[0].id]).await;
     assert_eq!(judged(&hub, 7), (Status::Ok, true), "exactly at the cap");
 
-    // One id more than the room, which the rows on disk filled.
+    // One id more than the room, which the rows on disk filled. The runner counted 6 again, as rows left.
+    s.board.wanted(a, 6);
     neg_session(&mut s, &hub, 8, a).await;
     need_of(&mut s, 8, &ids(1, 5)).await;
     assert!(s.line_out().await.is_ok());
     need_of(&mut s, 8, &ids(5, 6)).await;
     assert_eq!(lined(&s), []);
     assert_eq!(judged(&hub, 8), (Status::NoCredit, false));
+
+    // The rows of the last session count for the next one of A, before the runner counts them.
+    neg_session(&mut s, &hub, 12, a).await;
+    need_of(&mut s, 12, &ids(6, 7)).await;
+    assert_eq!(judged(&hub, 12), (Status::NoCredit, false));
 
     // The governor holds during a session of B.
     neg_session(&mut s, &hub, 9, b).await;
@@ -147,7 +156,8 @@ async fn need_ids_past_the_room_are_not_kept() {
     assert_eq!(lined(&s), [(9, 2), (9, 1)]);
     assert_eq!(judged(&hub, 9), (Status::NoCredit, false));
 
-    // PostgreSQL takes nothing: the 3 ids that wait and 7 of C fill the line for D too.
+    // PostgreSQL takes nothing: the 3 ids that wait and 7 of C fill the line for D too. 7 is also the cap of C: a fifth
+    // of the 37 rows that the 10 of A and the 3 of B leave.
     let (c, d) = (RelayId(3), RelayId(4));
     neg_session(&mut s, &hub, 10, c).await;
     neg_session(&mut s, &hub, 11, d).await;
@@ -160,14 +170,15 @@ async fn need_ids_past_the_room_are_not_kept() {
 
 // Property: the bodies that come while PostgreSQL is slow share the reads of their announcers, 500 ids to a read, and
 // each still gets its rows, in the order in which the bodies came. Race: 1,200 bodies come before the first read
-// starts. Source of truth: 1,200 = 500 + 500 + 200; the size of a batch of docs/spec/collect.md#sweep; the items this
-// test reads off the chain's channel.
+// starts. They count as waiting until the chain has their deletes, so the sweep reads no page (`Hub::page`), and the
+// sweep leaves their rows until an epoch holds the deletes. Source of truth: 1,200 = 500 + 500 + 200; the size of a
+// batch of docs/spec/collect.md#sweep; the items this test reads off the chain's channel.
 #[tokio::test]
 async fn waiting_bodies_share_a_read() {
     let events = synthetic(1_200);
     let map: SharedMap = Arc::default();
     let (f, server) = (RelayId(3), RelayId(9));
-    let (mut s, mut chain, _hub, _toward) = hub_stage(&map, vec![f]);
+    let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![f]);
     let (items, mut all) = mpsc::unbounded_channel();
     let drain = tokio::spawn(async move {
         while let Some(i) = chain.recv().await {
@@ -182,12 +193,18 @@ async fn waiting_bodies_share_a_read() {
     });
     known(&map, &events);
     for e in &events {
-        s.rows(|_| (vec![body_of(e, server)], Vec::new()));
+        hub.state().leaves(std::iter::once(&e.id));
+        s.rows(vec![body_of(e, server)], Vec::new());
     }
+    assert!(!hub.page(1_200), "1,200 wait");
+    assert!(hub.page(1_201));
     assert!(s.line_out().await.is_ok());
     drop(s);
     drain.await.unwrap();
     assert_eq!(*reads.lock().unwrap(), [500, 500, 200]);
+    assert!(hub.page(1), "none waits");
+    let ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
+    assert_eq!(hub.leaving(&ids).len(), 1_200, "no epoch holds the deletes");
     let mut announced = Vec::new();
     while let Some(i) = all.recv().await {
         if let Item::Announced { id, relay, .. } = i {
