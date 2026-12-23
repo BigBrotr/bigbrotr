@@ -14,10 +14,10 @@ use crate::config::Changes;
 use crate::doc::MigrateDoc;
 
 /// With `--dry-run` the schema of each engine now and after, one line per pending migration, the keys that the release
-/// changes, the backup, the rewrites, then what runs at start; else one line per migration applied, the backup, the rewrites, then the result. A pipe or
-/// a file gets the same lines, with the words of the symbols and bare counts: `migrate --dry-run > plan.txt` is a plan
-/// to read, and the upgrade check of docs/EXIT.md#v0.3 (row 3) reads its lines from such a file. `-q` leaves out the
-/// lines of the migrations applied.
+/// changes, the backup, the rewrites, then what runs at start; else one line per migration applied, the backup, the
+/// rewrites, then the result. A pipe or a file gets the same lines, with the words of the symbols and bare counts:
+/// `migrate --dry-run > plan.txt` is a plan to read, and the upgrade check of docs/EXIT.md#v0.3 (row 3) reads its lines
+/// from such a file. `-q` leaves out the lines of the migrations applied.
 pub(crate) fn migrate(whole: &MigrateDoc, style: &Style) -> String {
     let doc = &whole.store;
     let mut s = String::new();
