@@ -587,8 +587,8 @@ async fn cite_repeats() {
         assert_eq!(again["complete_to"], "2026-12-10", "{command}");
         again["complete_to"] = json!("2026-12-09");
         let mut first = answer.clone();
-        for part in ["targets", "marked", "seen_on_no_other", "overlap"] {
-            if first.get(part).is_some_and(|v| !v.is_null()) {
+        for part in ["targets", "marked", "since", "seen_on_no_other", "overlap"] {
+            if first.get(part).is_some() {
                 assert_eq!(again["missing"][part], "not_kept_per_insert_day");
                 assert_eq!(again[part], Value::Null);
                 first[part] = Value::Null;
@@ -1331,7 +1331,7 @@ async fn one_table_a_day_behind() {
     let word = "not_kept_per_insert_day";
     assert_eq!(
         doc["missing"],
-        json!({"seen_on_no_other": word, "overlap": word})
+        json!({"since": word, "seen_on_no_other": word, "overlap": word})
     );
 }
 
@@ -1638,7 +1638,7 @@ async fn before_the_first_day() {
     let relay = whole(&db, &q, "relay wss://b.example.com").await;
     assert_eq!(
         relay["missing"],
-        json!({"seen_on_no_other": not, "overlap": not})
+        json!({"since": not, "seen_on_no_other": not, "overlap": not})
     );
 
     assert_eq!(events["rebuilding"], Value::Null);

@@ -46,11 +46,16 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     let frame: Frame<0> = Frame::open(r, Question::Relay, filter, &TABLES, start).await?;
     let mut missing = Missing::default();
 
-    let since = since(r, *id).await?;
-    if since.is_none() && !is_collected(r, *id).await? {
-        let word = MissingWord::NotCollected;
-        missing.0.push(("since".to_owned(), word));
-    }
+    let (since, word) = match frame.left_out("relay_span") {
+        Some(word) => (None, Some(word)),
+        None => match since(r, *id).await? {
+            None if !is_collected(r, *id).await? => (None, Some(MissingWord::NotCollected)),
+            since => (since, None),
+        },
+    };
+    missing
+        .0
+        .extend(word.map(|word| ("since".to_owned(), word)));
     let (from, to) = ask.range.days(frame.day);
     let sql = format!(
         "SELECT toUInt16(day), sum(n) AS events FROM bigbrotr.relay_day FINAL WHERE relay = {id} AND ins <= {} \
@@ -95,7 +100,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     // the last read, as the direct count can take all that is left of the budget
     let word = frame.left_out("overlap");
     let (overlap, word) = within_budget(word, async {
-        let pairs = pairs(r, Some(&relay), months, None, usize::from(u16::MAX) * 16).await?;
+        let pairs = pairs(r, Some(&relay), months, None, usize::MAX).await?;
         let of: BTreeSet<u32> = pairs.iter().map(|p| p.month).collect();
         Ok((pairs, runs(r, &of).await?))
     })
