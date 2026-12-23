@@ -10,8 +10,8 @@ use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs
 use crate::cli::Style;
 
 /// One row per event, by arrival with the time at which it arrived here; `--quiet` prints the ids alone. A page of a
-/// filter with ids or coordinates ends with how many of them are not stored: `--json` names them.
-pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> String {
+/// filter with ids or coordinates ends with how many of them are not stored: `--json` names them. `limit`: of the page.
+pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     let items = doc.items.as_deref().unwrap_or_default();
     if style.quiet {
@@ -56,7 +56,7 @@ pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> S
             "{DASH}  no kind of this filter is stored ({})",
             skipped(&doc.skipped_kinds)
         );
-    } else if let Some(short) = short(doc) {
+    } else if let Some(short) = short(doc, limit) {
         let _ = writeln!(s, "{short}");
     } else if listing.first() && doc.page.next.is_some() {
         let _ = writeln!(s, "no events in this part of the walk; it goes on");
@@ -83,12 +83,12 @@ pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> S
     s
 }
 
-/// What a page says that its budget ended before it was full; `None` for any other page.
-pub(crate) fn short(doc: &EventsDoc) -> Option<String> {
-    let last = doc.items.iter().flatten().last();
-    let is_short = |to: &u64| last.is_none_or(|i| i.event.created_at > *to);
-    let to = second(secs_ms(doc.read_to.filter(is_short)?));
-    let read = if last.is_none() { "no events" } else { "read" };
+/// What a page says that its budget ended before it had `limit` events; `None` for any other page.
+pub(crate) fn short(doc: &EventsDoc, limit: u16) -> Option<String> {
+    let n = doc.items.as_ref().map_or(0, Vec::len);
+    let to = doc.read_to.filter(|_| n < usize::from(limit))?;
+    let to = second(secs_ms(to));
+    let read = if n == 0 { "no events" } else { "read" };
     Some(format!(
         "{read} down to {to}, where the budget of the request ended; the walk goes on"
     ))
@@ -196,7 +196,7 @@ mod tests {
     // truth: docs/spec/cli.md#author-coverage-query (`not found`) and docs/spec/api.md#res-events (null `items`).
     #[test]
     fn what_a_page_says() {
-        let show = |doc: &EventsDoc, style: &Style| events(doc, style, &mut Listing::default());
+        let show = |doc: &EventsDoc, style: &Style| events(doc, 2, style, &mut Listing::default());
         let cursor = "x".repeat(300);
         let doc = page(
             json!([item("e1", "gm")]),
@@ -223,7 +223,8 @@ mod tests {
         assert_eq!(show(&doc, &quiet), "e1\n");
 
         assert_eq!(show(&page(json!([]), &[], None), &TTY), "no events\n");
-        // The budget ended the page: also when it has an event, and not when its last event is where it stopped.
+        // The budget ended the page: also when it has an event, and when its last event is where it stopped; not when it
+        // has as many as it was asked for.
         let ended = |doc: EventsDoc, to: u64| EventsDoc {
             read_to: Some(to),
             ..doc
@@ -235,7 +236,9 @@ mod tests {
         let where_ended = "down to 2026-11-28 14:03:11, where the budget of the request ended; the walk goes on\n";
         assert_eq!(none, format!("no events {where_ended}next: --cursor abc\n"));
         let one = page(json!([item("e1", "gm")]), &[], Some("abc"));
-        assert_eq!(super::short(&ended(one.clone(), 1_795_874_591)), None);
+        assert_eq!(super::short(&ended(one.clone(), 1_795_874_591), 1), None);
+        let there = super::short(&ended(one.clone(), 1_795_874_591), 2);
+        assert_eq!(there, Some(format!("read {}", where_ended.trim_end())));
         let some = show(&ended(one, 1_795_874_590), &TTY);
         assert!(
             some.contains("\nread down to 2026-11-28 14:03:10, where"),

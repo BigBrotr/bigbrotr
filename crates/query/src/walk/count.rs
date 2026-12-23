@@ -4,10 +4,11 @@
 //! that are over the budget are in `kind_day`.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::{CountBasis, CountGroup, Cut, DayCount, GroupBy, KindCount};
 
-use super::estimate::{fits, sum};
+use super::estimate::sum;
 use super::{Id, Reads, SET, Source, Start, fix, now};
 use crate::error::date;
 use crate::filter::Filter;
@@ -21,6 +22,12 @@ const GROUPS: usize = 5_000;
 /// The most rows of one statement: the engine holds each key in memory, about 120 bytes (measured: 28.8 GB for 241 M
 /// keys, docs/spec/data.md#exact-counts), and an anonymous query has 1 GB at most.
 const HELD: u64 = 4_000_000;
+/// The rows that a count reads in a second, before it has read any (measured: 4 M keys of `by_time` take 0.9 s with the 4
+/// threads of `reader`, at a load of 80 on 28 cores).
+const PACE: u64 = 4_000_000;
+/// The fewest rows of a statement whose time says how fast the next ones read: a shorter one is mostly its way to the
+/// engine and back.
+const TIMED: u64 = HELD / 4;
 /// The day after 9999-12-31, in days since 1970-01-01: a later date has no four digits, so all of them are one group.
 const NO_DATE: u64 = 2_932_897;
 
@@ -141,28 +148,45 @@ impl Reads<'_> {
         let mut slicer = Slicer::of_count(f.since, now(), self.budget.max_rows_to_read);
         let whole = slicer.whole(f.until);
         let rows = self.rows_of(&source, f, &whole).await?;
-        if !fits(&rows, |rows| self.has_room(rows)) {
+        let Some(all) = sum(&rows).filter(|rows| self.has_room(*rows)) else {
             if let Some(counted) = self.of_statistics(f, by).await? {
                 return Ok(counted);
             }
-            let sum = sum(&rows);
-            let since = self.since_that_fits(&source, f, &slicer, whole).await?;
-            return Err(self.over(sum, fix(f)).with_fits(since));
-        }
-        self.spent += sum(&rows).unwrap_or(0);
+            let most = in_time(PACE, Duration::from_secs(1), self.budget.max_time);
+            let since = self.since_of(&source, f, &slicer, whole, most).await?;
+            return Err(self.over(sum(&rows), fix(f)).with_fits(since));
+        };
+        self.spent += all;
 
         // the estimate of the whole range is in the budget: those of its slices only say how many keys a statement holds
         let mut left = Some((whole, rows));
+        let (mut read, mut pace) = (0u64, None);
         while let Some((mut slice, mut rows)) = left {
+            // The pace of the last statement says whether the rest ends in time: a refusal now, not when the time has
+            // ended.
+            if let Some((n, took)) = pace
+                && in_time(n, took, self.remaining(f)?) < all.saturating_sub(read)
+            {
+                if let Some(counted) = self.of_statistics(f, by).await? {
+                    return Ok(counted);
+                }
+                let most = in_time(n, took, self.budget.max_time) / 2;
+                let since = self.since_of(&source, f, &slicer, whole, most).await?;
+                let cause = TooBroad::OverBudget(self.rows(all));
+                return Err(self.too_broad(cause, fix(f)).with_fits(since));
+            }
             while !is_held(&rows) {
                 let Some(half) = slicer.halved(&slice) else {
-                    return Err(self.over(sum(&rows), fix(f)));
+                    // A set costs a granule of each part for each author, however short the slice: the bodies decide.
+                    return self.of_bodies(f, None, Groups::new(by)).await;
                 };
                 slice = half;
                 rows = self.rows_of(&source, f, &slice).await?;
             }
+            let n = sum(&rows).unwrap_or(0);
             // with an estimate of 0 no granule can hold a row
-            if sum(&rows).is_none_or(|rows| rows > 0) {
+            if n > 0 {
+                let start = Instant::now();
                 let sql = keys(&path, &source, &groups, &slice);
                 for (key, n) in self.fetch::<(u64, u64)>(&sql, f).await? {
                     groups.add(key, n);
@@ -170,6 +194,8 @@ impl Reads<'_> {
                 if groups.is_too_many() {
                     return Err(self.too_broad(TooBroad::Groups, vec![by_fewer(by)]));
                 }
+                read = read.saturating_add(n);
+                pace = (n >= TIMED).then(|| (n, start.elapsed())).or(pace);
             }
             slicer.take(&slice, 0);
             left = match slicer.below(&slice) {
@@ -268,6 +294,12 @@ impl Reads<'_> {
     }
 }
 
+/// The rows that a read which took `took` for `rows` reads in `time`.
+fn in_time(rows: u64, took: Duration, time: Duration) -> u64 {
+    let rows = u128::from(rows) * time.as_micros() / took.as_micros().max(1);
+    u64::try_from(rows).unwrap_or(u64::MAX)
+}
+
 /// Whether the memory of one query holds the keys of the main table and the rows of each set.
 fn is_held(rows: &[Option<u64>]) -> bool {
     let most = |i| if i == 0 { HELD } else { SET };
@@ -314,6 +346,18 @@ fn by_fewer(by: Option<GroupBy>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: a count goes on while its pace so far reads the rest in the time left, and a refused one names a range
+    // that the same pace reads. Source of truth: the rule of three, by hand.
+    #[test]
+    fn pace_of_a_count() {
+        let ms = Duration::from_millis;
+        assert_eq!(in_time(4_000_000, ms(900), ms(9_000)), 40_000_000);
+        assert_eq!(in_time(PACE, ms(1_000), ms(10_000)), 40_000_000);
+        assert_eq!(in_time(7, ms(0), ms(1)), 7_000);
+        assert_eq!(in_time(u64::MAX, ms(1), ms(10)), u64::MAX);
+        assert_eq!(in_time(5, ms(1), ms(0)), 0);
+    }
 
     // Property: a month starts at its first day, leap years and the last month of the calendar too, and what is dated
     // after 9999-12-31 is one group with no date, the last one. Source of truth: the calendar, by hand.
