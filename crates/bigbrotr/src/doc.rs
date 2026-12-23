@@ -41,6 +41,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::init::SecretsDoc),
         },
         Document {
+            name: "report",
+            major: 1,
+            schema: || schemars::schema_for!(crate::report::ReportDoc),
+        },
+        Document {
             name: "relay.probe",
             major: 1,
             schema: || schemars::schema_for!(crate::probe::ProbeDoc),

@@ -1,9 +1,10 @@
 //! The 10 s tick of maintain (docs/spec/code.md#roles): the schema lock and a `migrate` that announces itself, the
 //! repair check after an unclean stop (docs/spec/data.md#unclean-stop, steps 1 and 2), the release of the epoch numbers
 //! of the writers that have stopped (docs/spec/flow.md#epoch-number, rule 3), the alert rules and where they go
-//! (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), the start of a due job
-//! (`jobs`), and the status row of maintain. Each step that fails is logged and tried again at the next tick: one failed
-//! read never stops the others. The clock is the caller's, so a test drives the tick over any span of time.
+//! (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), how far the jobs
+//! are behind (`lag`), the start of a due job (`jobs`), and the status row of maintain. Each step that fails is logged
+//! and tried again at the next tick: one failed read never stops the others. The clock is the caller's, so a test
+//! drives the tick over any span of time.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant, SystemTime};
@@ -24,6 +25,7 @@ use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
+use crate::maintain::lag::Lag;
 use crate::status::{self, BACKUP_TARGET, MIGRATION, SETUP, STALE_MS, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
@@ -64,6 +66,7 @@ pub(crate) struct Maintain<'a> {
     pub(crate) lock_wait: Duration,
     /// The end of the last tick that both engines answered, Unix ms, which the readiness reads from the status row.
     pub(crate) answered_ms: Option<i64>,
+    pub(crate) lag: Lag,
     pub(crate) jobs: Jobs,
 }
 
@@ -179,6 +182,12 @@ impl Maintain<'_> {
             Err(e) => {
                 tracing::warn!(error = %e, "the engine refusal was not written; the next tick writes it")
             }
+        }
+        let lag = self
+            .lag
+            .read(self.store, &self.coordination, self.target.is_some(), now);
+        if let Err(e) = lag.await {
+            tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
         }
         self.jobs.start(self.store, now).await;
     }

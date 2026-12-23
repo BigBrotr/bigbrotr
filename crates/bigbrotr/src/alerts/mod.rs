@@ -314,7 +314,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.repeated_bodies.is_some(),
         says: "the dedupe map leaks: memory or a bug",
-        fix: "`bigbrotr status collect` (dedupe line); report it with the output of `bigbrotr doctor`",
+        fix: "`bigbrotr status collect` (dedupe line); report it with `bigbrotr doctor --report`",
     },
     Rule {
         name: "DiskLow",
@@ -499,7 +499,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.record_parts_broken.is_some(),
         says: "the engine set record rows aside; a record row cannot be rebuilt",
-        fix: "delete nothing; `bigbrotr doctor --json` into an issue; if the rows matter, restore into a new data folder \
+        fix: "delete nothing; `bigbrotr doctor --report` into an issue; if the rows matter, restore into a new data folder \
               ([deploy.md#restore](deploy.md#restore))",
     },
     Rule {

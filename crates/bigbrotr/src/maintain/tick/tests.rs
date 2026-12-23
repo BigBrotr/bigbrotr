@@ -64,6 +64,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
         answered_ms: None,
+        lag: Lag::default(),
         jobs: Jobs::new(
             &[],
             admin(db).await,

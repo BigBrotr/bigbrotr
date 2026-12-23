@@ -1486,6 +1486,10 @@ The record of what this installation showed: the DDL and the rule of the table a
 
 **When a row is written.** The job writes the rows of day *d* at the end of the job of day *d*, before any table starts day *d* + 1. A name is written only while each table that it reads stands at exactly *d*: a table of the day job has `done_ins = d`; a monthly or whole table has had its newest run that is due at *d*. Else the name has no row for *d*, and none is written later: several tables keep only their last state, so a value read after the pass of *d* + 1 would be the value of another cut, in a table that no rebuild corrects. A day that the job passed with a table behind has no row for the names of that table. After a restore the days after the backup have no row: the log says what was shown.
 
+The tables of the coverage (`coverage_month`, `relay_kind_month`, `replication`) are among those that a name with a coverage reads. Of a table that is computed per month, the runs of the two months of the name count: a run that waits for an older month holds back no row. The first closed day of a month ends before the runs of the month end begin, so on it the names of the monthly and the whole tables have no row.
+
+The rows of a day are one `INSERT`. The job row `headline` holds the newest day that began, and whether its rows are missing: a run that stopped after the last table of day *d* leaves *d* open, and the next run writes its rows before a table starts *d* + 1. An `INSERT` that fails is a failed step as any other: it holds back no table, and it is tried again until a table starts *d* + 1.
+
 | Name | Period | Value | From |
 |---|---|---|---|
 | `events_total`, `content_bytes_total`, `events_on_relays_total` | all time (`start` = 1970-01-01 in the table, NULL in `bb.headline_log`) | the sums of `seen_day` up to the cut | `seen_day` |
@@ -1498,7 +1502,7 @@ The record of what this installation showed: the DDL and the rule of the table a
 | `one_relay_share`, `relays_p50` | the same | of kind 1: the share of the events seen on one relay, and the median relays per event | `replication` |
 | `relays_answered` (v0.5) | the last ended census day and the day before | relays with an answered round | `relay_census_day` |
 
-Two rows of one (`name`, `start`) at two cuts give the revision of a past period; two rows of one (`insert_day`, `name`) give the change against the period before. A change is read only between two ended periods of one grain, and with the coverage of both. A value that rests on the entity tables (`authors_total` and its two neighbours) covers the months still in the record after a `prune` or `keep` ([#rebuild](#rebuild), step 5): its row keeps the oldest kept month in `start`. About 45 rows per insert day (estimate).
+Two rows of one (`name`, `start`) at two cuts give the revision of a past period; two rows of one (`insert_day`, `name`) give the change against the period before. A change is read only between two ended periods of one grain, and with the coverage of both. The last ended day of the cut *d* is *d* itself; the last ended week and month are those before the ones of *d*, as for a run of the month end ([#monthly](#monthly)). A period of which the view has no row, as the one before the first day of an installation, and a value that is NULL have no row. The coverage is the kind-less one of the month in which the period starts, 0 for a value of all time. A value that rests on the entity tables (`authors_total` and its two neighbours) covers the months still in the record after a `prune` or `keep` and a rebuild of `author_kind` ([#rebuild](#rebuild), step 5): from then on its row has the oldest month that `author_kind` counts in `start`. At most 30 rows per insert day.
 
 Questions: q-108 (the change, the revision). Needs: the tables it reads. Not measured.
 

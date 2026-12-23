@@ -42,6 +42,7 @@ use bigbrotr_core::doc::Document;
 use url::ClickHouseUrl;
 
 pub use migrations::MigrateDoc;
+pub use url::engine_names;
 
 /// The two engines. The name is the folder of its migrations and the word of every message about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

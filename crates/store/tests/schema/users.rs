@@ -574,6 +574,7 @@ async fn collect_runs_doctor() {
         let report = OpsCmd::Doctor {
             full,
             strict: false,
+            report: false,
             facts: Default::default(),
         }
         .run(&collect)
