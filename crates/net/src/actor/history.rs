@@ -34,7 +34,7 @@ use super::{
     CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Report, Running,
     delivery, report_ends, request, stop_signal, write,
 };
-use crate::addr::{Kind, RequestSlot, Table};
+use crate::addr::{Kind, Reach, RequestSlot, Table};
 use crate::auth::{self, Nip42};
 use crate::bandwidth::Take;
 use crate::dial::{DialError, Resolve, Socket};
@@ -1134,9 +1134,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// Sends `r` for the session `s` on the history socket, dialled when there is none (`open`), after its first take from
     /// the bandwidth budget, the bytes that `reserve` holds for its answer, and with the slot of the host ceiling. A
     /// socket that the work found open can be one that the relay closed: when this send fails, or the relay closes
-    /// before its first frame (`again`), the request goes out once more, on a new connection. `Err`: nothing went out;
-    /// as `open`, and `Paused` for a pause that began while the request waited for its slot (the socket stays), `Unsent`
-    /// when the send failed, `Lost` at `stop`.
+    /// before its first frame (`again`), the request goes out once more, on a new connection of this hour (`redials`).
+    /// `Err`: nothing went out; as `open`, and `Paused` for a pause that began while the request waited for its slot (the
+    /// socket stays), `Unsent` when the send failed, `Lost` at `stop`.
     async fn send(
         &mut self,
         mut r: Request,
@@ -1174,8 +1174,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             match request(&mut socket, slot, text).await {
                 Ok(()) => {}
-                Err(()) if stood => continue,
-                Err(()) => return Err(Answer::Unsent),
+                Err(()) => {
+                    // Its place returns before `redials` reads the table.
+                    drop(socket);
+                    if stood && self.redials() {
+                        continue;
+                    }
+                    return Err(Answer::Unsent);
+                }
             }
             if let Some(take) = take {
                 socket.ws.get_mut().allow(take);
@@ -1190,9 +1196,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(socket)
     }
 
+    /// A request that found its socket closed goes out again only on a connection of this hour: the wait for the next one
+    /// would hold the session, its window and its month till then (docs/spec/collect.md#history-reach).
+    fn redials(&self) -> bool {
+        self.ctx.shared.table.reach(&self.ctx.url) != Reach::Wait
+    }
+
     /// The relay closed `socket`. When the request that waits on it went out on a socket that stood without work, and no
     /// frame came since, the relay had closed it before: the request goes out once more, on a new connection that takes
-    /// the place of `socket`. `None`: it is out again. `Some`: the read that this close is.
+    /// the place of `socket`, when the hour has one left (`redials`). `None`: it is out again. `Some`: the read that this
+    /// close is.
     async fn again(
         &mut self,
         socket: &mut Socket,
@@ -1207,6 +1220,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         // The dial can wait for the place.
         socket.leave();
+        if !self.redials() {
+            return Some(Read::Unsent(Answer::Unsent));
+        }
         match self.send(r, s, reserve).await {
             Ok(new) => {
                 *socket = new;
@@ -1241,9 +1257,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .await;
         self.unheard = None;
         // The first read after its first request: here the actor knows that the request did not go into a closed socket.
+        // A stop that comes first says nothing of the relay.
         if let Some(s) = s
             && s.unasked
             && s.sent.is_some()
+            && !matches!(read, Read::Stopped)
         {
             s.unasked = false;
             self.ctx.report(Report::Asked { session: s.id }).await;

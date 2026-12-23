@@ -868,6 +868,42 @@ mod history_dial {
         }
     }
 
+    /// Restricted: the relay closes the idle history socket at the first request of the next work, and it has no new
+    /// connection left in the hour: the work ends at once, unsent, and holds its session, its window and its month for no
+    /// next hour. Source of truth: docs/spec/collect.md#history-reach ("Work that would wait for the next hour is not
+    /// given"); the clock of the test and the upgrades that the relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn closed_idle_socket_waits_for_no_hour() {
+        for work in Work::ALL {
+            let mut s = Setup::new().await;
+            work.give(&s);
+            assert_eq!(ended(&mut s.run).await, work.served(), "{work:?}");
+            settle(&s.run).await;
+            s.run.asked.clear();
+            let at = s.run.clock.unix_ms();
+            let hour = at - at.rem_euclid(3_600_000);
+            s.run
+                .table
+                .others(&s.run.url, hour, CONNECTIONS_PER_RELAY, 0);
+            s.close.store(1, Ordering::SeqCst);
+            work.give(&s);
+            let end = ended(&mut s.run).await;
+            let waited = s.run.clock.unix_ms() - at;
+            let unsent = match work {
+                Work::Walk | Work::Sync => Ended::Session(Status::Interrupted),
+                Work::Fetch => Ended::Fetched {
+                    missed: 0,
+                    unsent: EVENTS,
+                    refused: false,
+                    budget: false,
+                },
+            };
+            assert_eq!((end, s.upgrades()), (unsent, 1), "{work:?}, {waited} ms");
+            assert!(waited < 60_000, "{work:?} waited {waited} ms");
+            assert!(s.run.asked.is_empty(), "{work:?}");
+        }
+    }
+
     /// Property: a history session whose request cannot go out says so (`SessionEnd::asked`), and collect hears of no
     /// request of it (`Report::Asked`), so it gets no row: the relay is down before the first request, or the socket that
     /// the work found open closes at it and the relay is gone. Source of truth: docs/spec/collect.md#sessions; the frames
@@ -908,6 +944,33 @@ mod history_dial {
                 assert_eq!(sent, usize::from(stood), "{what}");
                 assert_eq!(s.run.table.history_sockets(), 0, "{what}");
             }
+        }
+    }
+
+    /// Race: collect stops after the first request of a session went out and before the relay answers. The session says
+    /// nothing of the relay, so it gets no row (`SessionEnd::asked`). Source of truth: docs/spec/collect.md#asked; the
+    /// request that the relay of the test reads and leaves unanswered.
+    #[tokio::test(start_paused = true)]
+    async fn stop_before_the_answer_gives_no_row() {
+        for class in [Class::Paged, Class::Nip77] {
+            let raw = Raw::bind().await;
+            let run = spawn_probe(raw.addr);
+            let local = (class == Class::Nip77).then(|| LocalSet::from(Vec::new()));
+            run.actor.history(window(), class, SESSION, local);
+            let mut conn = raw.accept().await;
+            assert!(
+                matches!(conn.next().await, Some(Message::Text(_))),
+                "{class:?}"
+            );
+            let rest = run.stop(Stop::Clean).await;
+            let ends: Vec<_> = rest
+                .iter()
+                .filter_map(|r| match r {
+                    Report::SessionEnd(e) => Some((e.status, e.asked, e.messages)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ends, [(Status::Interrupted, false, 0)], "{class:?}");
         }
     }
 

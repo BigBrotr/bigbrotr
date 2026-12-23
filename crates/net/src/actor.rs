@@ -137,7 +137,7 @@ pub struct SessionOpen {
     /// The history session whose window this one asks once more after AUTH (`Shared::auth`): the relay refused that
     /// one, and its end came before. `None` for every other session.
     pub retries: Option<SessionId>,
-    /// A request of the session went out. A history session opens before that, and has no row until its
+    /// The session has its row from here on. A history session opens before its first request, and has none until its
     /// `Report::Asked`.
     pub asked: bool,
 }
@@ -174,8 +174,7 @@ pub struct SessionEnd {
     /// `neg`: up to 100 ids announced and never served.
     pub unserved: Vec<EventId>,
     pub status: Status,
-    /// A request of the session went out to the relay: with none it says nothing of the relay
-    /// (docs/spec/collect.md#sessions).
+    /// The session had its `Report::Asked`: without it, it says nothing of the relay (docs/spec/collect.md#sessions).
     pub asked: bool,
     /// The start of the relay's oldest live gap that no recovery answered, as this end leaves it: `Some` for a live
     /// session or a live recovery, with `None` inside when the relay has no such gap; `None` for every other session,
@@ -339,8 +338,8 @@ pub enum Report {
     /// of its socket, the history part at the end of a work item. Two reports of one relay and bucket add up.
     Delivered(Delivered),
     SessionOpen(SessionOpen),
-    /// The first request of a history session went out, and the relay did not close the socket before it read it: the
-    /// session has a row from now on.
+    /// The first request of a history session went out, and an answer or its silence came, no stop: the session has a row
+    /// from now on.
     Asked {
         session: SessionId,
     },
