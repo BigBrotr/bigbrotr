@@ -6,11 +6,12 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::{EventsDoc, ProblemDoc};
+use bigbrotr_core::doc::{CountBasis, EventsDoc, GroupBy, ProblemDoc};
 use bigbrotr_query::search::analyzer::v1;
 use bigbrotr_query::{Budget, Cursor, Query, ReadError};
 use bigbrotr_store::testkit::TempDb;
 use common::{ANSWER, T0, filter, run};
+use serde_json::json;
 
 /// A line of `data/analyzer-v1.jsonl`, written by hand from the Unicode data.
 #[derive(serde::Deserialize)]
@@ -309,7 +310,7 @@ async fn grammar() {
             let matched = item.matched.unwrap();
             assert_eq!((matched.phrase, matched.terms), (*phrase, *terms), "{text}");
         }
-        let counted = q.count(&f, ANSWER).await.unwrap();
+        let counted = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(counted.count, Some(count(&found)), "{text}");
     }
     for text in ["", "  ", "\"\"", "!!! —", "language:en"] {
@@ -407,15 +408,53 @@ async fn rank_full_candidates() {
     while got.len() < 970 {
         let cursor = Cursor::parse(&next.unwrap()).unwrap();
         let page = q.events(&long, Some(&cursor), ANSWER).await.unwrap();
-        assert_eq!(page.matching, Some(10_000));
+        assert_eq!((page.matching, page.read_to), (Some(10_000), None));
         got.extend(common::ids_of(&page));
         next = page.page.next;
     }
     assert_eq!(got, ranked[..970]);
 }
 
+// Property: where the marks of a page of a search do not fit its budget, the page ends after the first items whose marks
+// do, and the pages together are the whole ranking, each item once with its marks. Source of truth: the same search under
+// a budget that fits it.
+#[tokio::test]
+async fn search_marks_inside_the_budget() {
+    let texts = "arrayMap(n -> if(n % 3 = 0, 'gm', 'gm all'), range(60))";
+    let (db, q) = searching(texts).await;
+    // a request for each second event among 800,000 others
+    for sql in [
+        "INSERT INTO deletion SELECT 'e', unhex(hex(id)), pubkey, '', created_at FROM events WHERE created_at % 2 = 0",
+        "INSERT INTO deletion SELECT 'e', SHA256(toString(number)), SHA256('b'), '', 5 FROM numbers(800000)",
+    ] {
+        run(&db, sql).await;
+    }
+    run(&db, "OPTIMIZE TABLE deletion FINAL").await;
+    let f = filter(r#"{"search": "gm", "limit": 60}"#);
+    let whole = q.events(&f, None, ANSWER).await.unwrap();
+    assert_eq!(whole.page.next, None);
+    let whole = whole.items.unwrap();
+    assert_eq!(whole.len(), 60);
+
+    let small = Budget {
+        max_rows_to_read: 100_000,
+        ..ANSWER
+    };
+    let (mut got, mut after) = (Vec::new(), None);
+    loop {
+        let page = q.events(&f, after.as_ref(), small).await.unwrap();
+        assert_eq!((page.matching, page.read_to), (Some(60), None));
+        let items = page.items.unwrap();
+        assert!((1..60).contains(&items.len()), "{}", items.len());
+        got.extend(items);
+        let Some(next) = page.page.next else { break };
+        after = Some(Cursor::parse(&next).unwrap());
+    }
+    assert_eq!(got, whole);
+}
+
 // Property: every other field of the filter narrows a search, a relay and a coordinate too, and the ids that no event has
-// are `not_found`. Source of truth: the rows written here.
+// are `not_found`; the count of a search has its groups. Source of truth: the rows written here.
 #[tokio::test]
 async fn search_with_fields() {
     let (db, q) = searching("['nothing']").await;
@@ -473,6 +512,39 @@ async fn search_with_fields() {
         let absent = absent.or((!f.coordinates.is_empty()).then(Vec::new));
         assert_eq!(page.not_found, absent, "{fields}");
     }
+    for (fields, by, items) in [
+        (
+            "",
+            GroupBy::Kind,
+            json!([{"kind": 1, "count": 3}, {"kind": 30023, "count": 1}]),
+        ),
+        (
+            r#", "relay": "wss://r1.example.com""#,
+            GroupBy::Kind,
+            json!([{"kind": 1, "count": 1}, {"kind": 30023, "count": 1}]),
+        ),
+        (
+            r#", "kinds": [1]"#,
+            GroupBy::Day,
+            json!([{"start": "2026-11-30", "count": 3}]),
+        ),
+        (
+            "",
+            GroupBy::Month,
+            json!([{"start": "2026-11-01", "count": 4}]),
+        ),
+        (r#", "kinds": [7]"#, GroupBy::Kind, json!([])),
+    ] {
+        let f = filter(&format!(r#"{{"search": "nostr"{fields}}}"#));
+        let counted = q.count(&f, Some(by), ANSWER).await.unwrap();
+        let sum = items.as_array().unwrap().iter();
+        let sum = sum.map(|i| i["count"].as_u64().unwrap()).sum();
+        assert_eq!(counted.count, Some(sum), "{fields} {by:?}");
+        assert_eq!(counted.basis, CountBasis::DistinctIds);
+        assert_eq!(counted.plan, "search");
+        let got = serde_json::to_value(counted.items).unwrap();
+        assert_eq!(got, items, "{fields} {by:?}");
+    }
     let refused = refusal(
         q.events(
             &filter(r#"{"search": "gm", "sort": "arrived_ms"}"#),
@@ -517,7 +589,7 @@ async fn refusal_over_budget() {
     );
 
     assert_eq!(
-        q.count(&filter(r#"{"search": "some"}"#), ANSWER)
+        q.count(&filter(r#"{"search": "some"}"#), None, ANSWER)
             .await
             .unwrap()
             .count,
@@ -555,7 +627,7 @@ async fn states() {
         (422, "/docs/problems#search-unavailable")
     );
     maintain_says(&db, "null").await;
-    let refused = q.count(&f, ANSWER).await;
+    let refused = q.count(&f, None, ANSWER).await;
     assert_eq!(refused.as_ref().err().map(ReadError::exit_code), Some(2));
     assert_eq!(refusal(refused), off);
 

@@ -166,6 +166,10 @@ async fn query_flags_equal_filter() {
         assert_eq!(walked.len(), 4);
         assert_eq!(document(&[form, &["--count"]].concat(), &env)["count"], 4);
         assert_eq!(pages::printed(&[form, &["--count"]].concat(), &env), "4\n");
+        let by_kind = [form, &["--count", "--by", "kind"]].concat();
+        let groups = serde_json::json!([{ "kind": 1, "count": 4 }]);
+        assert_eq!(document(&by_kind, &env)["items"], groups);
+        assert_eq!(pages::printed(&by_kind, &env), "1\t4\n");
     }
 
     for (name, value) in [

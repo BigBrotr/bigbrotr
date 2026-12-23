@@ -11,7 +11,7 @@ use super::{Body, FINAL, Item, Loc, Member, Read, Reads, exact, fix, join, prefi
 use crate::cursor::Key;
 use crate::filter::Filter;
 use crate::search::analyzer::v1;
-use crate::{ReadError, TooBroad};
+use crate::{Plan, ReadError, TooBroad};
 
 /// Without the index a search is wrong (docs/spec/api.md#search); the exact mode reads the row that replaced a candidate.
 const RANK: &str =
@@ -52,7 +52,7 @@ impl Reads<'_> {
         } = self.ranked(f, page, limit + 1).await?;
         let more = rows.len() > limit;
         rows.truncate(limit);
-        let next = match rows.last() {
+        let mut next = match rows.last() {
             Some((place, at, id, ..)) if more => Some(Key {
                 place: *place,
                 at: !at,
@@ -83,7 +83,15 @@ impl Reads<'_> {
         let shown: HashSet<&str> = rows.iter().map(|(_, b)| b.id()).collect();
         let absent = self.absent(f, &shown).await?;
         let of: Vec<&Body> = rows.iter().map(|(_, b)| b).collect();
-        let marks = self.marks(f, &of, limit).await?;
+        let marks = self.marks(f, &of).await?;
+        if marks.len() < rows.len()
+            && let Some((place, last)) = marks.len().checked_sub(1).and_then(|i| rows.get(i))
+        {
+            next = Some(Key {
+                place: *place,
+                ..last.key()?
+            });
+        }
         let terms = self.question.as_ref().map_or(0, |q| q.tokens.len());
         let terms = u32::try_from(terms).unwrap_or(u32::MAX);
         let items = rows.into_iter().zip(marks).map(|((place, body), marks)| {
@@ -100,12 +108,24 @@ impl Reads<'_> {
             items,
             next,
             matching: Some(matching),
+            plan: Plan::Search,
         })
     }
 
-    /// The number of the events that the search of `f` matches.
-    pub(super) async fn matching(&mut self, f: &Filter) -> Result<u64, ReadError> {
-        Ok(self.ranked(f, None, 1).await?.matching)
+    /// How many events the search of `f` matches in each group: `key` in SQL, from the columns `created_at` and `kind`,
+    /// and the most groups.
+    pub(super) async fn matching(
+        &mut self,
+        f: &Filter,
+        (key, most): (&str, usize),
+    ) -> Result<Vec<(u64, u64)>, ReadError> {
+        let cond = self.candidates(f).await?;
+        let sql = format!(
+            "SELECT {key} AS g, count() {} GROUP BY g ORDER BY g LIMIT {most} {FINAL}, {RANK}",
+            matches(&cond)
+        );
+        self.estimate(&sql, f).await?;
+        self.fetch(&sql, f).await
     }
 
     /// How many events the search of `f` matches, and the best `n` of them after `page`.
@@ -115,6 +135,14 @@ impl Reads<'_> {
         page: Option<Key>,
         n: usize,
     ) -> Result<Ranking, ReadError> {
+        let sql = rank(&self.candidates(f).await?, page, n);
+        self.estimate(&sql, f).await?;
+        let ranking = self.fetch::<Ranking>(&sql, f).await?.pop();
+        Ok(ranking.unwrap_or_default())
+    }
+
+    /// The condition of the candidates of `f`, which are no more than the caller may rank.
+    async fn candidates(&mut self, f: &Filter) -> Result<String, ReadError> {
         if f.relay.is_some() {
             self.relay = self.relay_addresses(f).await?;
         }
@@ -123,17 +151,13 @@ impl Reads<'_> {
         }
         let fields = self.fields(f);
         self.within_cap(f, &fields).await?;
-        let cond = match self.seen(f, &fields) {
+        Ok(match self.seen(f, &fields) {
             None => fields,
             Some(seen) => {
                 self.estimate(&seen, f).await?;
                 format!("{fields} AND (e.created_at, e.id) IN ({seen})")
             }
-        };
-        let sql = rank(&cond, page, n);
-        self.estimate(&sql, f).await?;
-        let ranking = self.fetch::<Ranking>(&sql, f).await?.pop();
-        Ok(ranking.unwrap_or_default())
+        })
     }
 
     /// The conditions of `f` on a candidate, but for its relay.
@@ -149,7 +173,7 @@ impl Reads<'_> {
         };
         let mut cond = HOLDS.to_owned();
         if others != Filter::default() {
-            cond.push_str(&format!(" AND {}", exact(&others, None, self.plan)));
+            cond.push_str(&format!(" AND {}", exact(&others, None)));
         }
         if !f.authors.is_empty() {
             // a set, which the key of `events` reads, and no literals: a statement can hold this condition twice
@@ -230,14 +254,22 @@ fn rank(cond: &str, page: Option<Key>, n: usize) -> String {
         },
     );
     format!(
-        "SELECT count() AS matching, groupArraySortedIf({n})((place, turned, hexed, kind, pubkey), {after}) AS top FROM \
-         (SELECT concat(' ', arrayStringConcat(tokens({words}, 'splitByNonAlpha'), ' '), ' ') AS spaced, \
+        "SELECT count() AS matching, groupArraySortedIf({n})((place, turned, hexed, kind, pubkey), {after}) AS top {} \
+         {FINAL}, {RANK}",
+        matches(cond)
+    )
+}
+
+/// The events with `cond` that hold the phrases of the search, each once, as it is now.
+fn matches(cond: &str) -> String {
+    format!(
+        "FROM (SELECT concat(' ', arrayStringConcat(tokens({words}, 'splitByNonAlpha'), ' '), ' ') AS spaced, \
          {normal} AS normal, \
          multiIf(spaced = {{whole:String}}, {WHOLE}, position(spaced, {{whole:String}}) > 0, {PHRASE}, {OTHER}) \
-         AS place, bitNot(e.created_at) AS turned, lower(hex(e.id)) AS hexed, e.kind AS kind, \
-         lower(hex(e.pubkey)) AS pubkey FROM bigbrotr.events AS e FINAL WHERE {cond}) \
+         AS place, e.created_at AS created_at, bitNot(e.created_at) AS turned, lower(hex(e.id)) AS hexed, \
+         e.kind AS kind, lower(hex(e.pubkey)) AS pubkey FROM bigbrotr.events AS e FINAL WHERE {cond}) \
          WHERE arrayAll(p -> position(spaced, p) > 0, {{phrases:Array(String)}}) \
-         AND arrayAll(r -> position(normal, r) > 0, {{runs:Array(String)}}) {FINAL}, {RANK}",
+         AND arrayAll(r -> position(normal, r) > 0, {{runs:Array(String)}})",
         words = *v1::SQL,
         normal = v1::NORMAL_SQL,
     )

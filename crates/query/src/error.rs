@@ -37,6 +37,8 @@ pub enum TooBroad {
     /// ClickHouse counted a read over the row limit of the user: it refused to estimate the read, or stopped a lookup
     /// (`None`), or it stopped the read, after reads of this estimate.
     RowLimit(Option<Estimate>),
+    /// The count has more groups than a document holds.
+    Groups,
     /// The time of the request ended, after reads of this estimate; `None` for a lookup, which has no estimate.
     Time(Option<Estimate>),
     /// A read took more than the memory of one query of its ClickHouse user, after reads of this estimate; `None` for a
@@ -47,7 +49,7 @@ pub enum TooBroad {
 impl TooBroad {
     fn estimate(&self) -> Option<Estimate> {
         match *self {
-            TooBroad::NoPath => None,
+            TooBroad::NoPath | TooBroad::Groups => None,
             TooBroad::Candidates { candidates, .. } => Some(Estimate {
                 rows: candidates,
                 plan: Plan::Search,
@@ -84,6 +86,7 @@ impl fmt::Display for TooBroad {
             TooBroad::RowLimit(_) => {
                 f.write_str("ClickHouse counted more rows for one read than its row limit")
             }
+            TooBroad::Groups => f.write_str("the count has more than 5000 groups"),
             TooBroad::Memory(_) => f.write_str(
                 "one read took more memory than ClickHouse gives one query of this user",
             ),
@@ -135,6 +138,8 @@ pub enum ReadError {
         budget: Option<Budget>,
         cause: TooBroad,
         fix: Vec<String>,
+        /// The oldest `since` with which the request would be inside the budget, when an estimate says one.
+        fits: Option<u64>,
     },
     /// `503 index-incomplete`: a miss in a `locator` that can lack rows, or a list read through it then: the record may
     /// hold what the locator misses.
@@ -156,6 +161,14 @@ pub enum ReadError {
 }
 
 impl ReadError {
+    /// The refusal with the `since` that an estimate finds inside the budget.
+    pub(crate) fn with_fits(mut self, since: Option<u64>) -> ReadError {
+        if let ReadError::QueryTooBroad { fits, .. } = &mut self {
+            *fits = since;
+        }
+        self
+    }
+
     /// The document of the error, without `request_id`, which the HTTP adapter adds.
     pub fn problem(&self) -> ProblemDoc {
         match self {
@@ -221,7 +234,12 @@ impl ReadError {
                 "the cursor was made for a page of another filter".to_owned(),
                 vec!["start again without a cursor".to_owned()],
             ),
-            ReadError::QueryTooBroad { budget, cause, fix } => {
+            ReadError::QueryTooBroad {
+                budget,
+                cause,
+                fix,
+                fits,
+            } => {
                 let limits = budget.map_or_else(
                     || {
                         "a scan has the limits of SQL: 600 s and the memory of one query in the profile bb_reader"
@@ -253,6 +271,10 @@ impl ReadError {
                         plan: e.plan.as_str().to_owned(),
                         candidates,
                     }),
+                    fits: Some(fits.map(|since| doc::Fits {
+                        since,
+                        estimate: true,
+                    })),
                     ..ProblemDoc::new(
                         ProblemType::QueryTooBroad,
                         "The filter needs more than one request budget".to_owned(),
@@ -469,6 +491,7 @@ mod tests {
             budget: Some(Budget::OPERATOR),
             cause: TooBroad::NoPath,
             fix: vec!["add authors".to_owned()],
+            fits: None,
         }
         .problem();
         for (doc, name) in [
@@ -604,6 +627,7 @@ mod tests {
                 budget: Some(Budget::OPERATOR),
                 cause,
                 fix: Vec::new(),
+                fits: None,
             }
             .problem();
             assert_eq!(problem.detail, format!("{why}; {budget}"), "{cause:?}");
@@ -618,6 +642,7 @@ mod tests {
                 max: 25_000,
             },
             fix: Vec::new(),
+            fits: None,
         }
         .problem();
         assert_eq!(

@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.restore/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "RestoreDoc",
   "description": "`bigbrotr.restore/1`.",
@@ -98,6 +99,7 @@
     "ok",
     "stop",
     "id",
+    "tag",
     "schema_clickhouse",
     "schema_postgres",
     "postgres_tables",
@@ -108,7 +110,8 @@
     "orphans_removed",
     "days_marked",
     "statistics_queued",
-    "statistics_unknown"
+    "statistics_unknown",
+    "config"
   ],
   "$defs": {
     "Copied": {

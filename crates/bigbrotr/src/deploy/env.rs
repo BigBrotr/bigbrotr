@@ -30,7 +30,7 @@ const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
 const FILES: &str = "COMPOSE_FILE";
 /// The public part of the identity key, the name that the read commands give to this installation.
-const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
+pub(crate) const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 const LIMIT: &str = "BIGBROTR_MEM_";
 const GENERATED: &str = "BIGBROTR_GENERATED";
 /// The identity key of the installation, from the install folder.

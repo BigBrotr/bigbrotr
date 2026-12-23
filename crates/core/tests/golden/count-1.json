@@ -1,7 +1,7 @@
 {
   "format": "bigbrotr.count/1",
   "count": 409,
-  "basis": "distinct_ids",
+  "basis": "locator",
   "skipped_kinds": [],
   "missing": {},
   "plan": "tags",

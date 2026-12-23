@@ -22,8 +22,8 @@ mod windows;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, Missing, MissingWord, Page,
-    ProblemField, Sought, Source,
+    CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, GroupBy, Missing, MissingWord,
+    Page, ProblemField, Sought, Source,
 };
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::{Kind, Level};
@@ -44,7 +44,7 @@ pub use cursor::Cursor;
 pub use doors::Rest;
 pub use error::{Estimate, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
-pub use plan::Plan;
+pub use plan::{Path, Plan};
 
 use filter::invalid;
 use search::Question;
@@ -104,18 +104,29 @@ impl Query {
         })
     }
 
-    /// The page of the events of `f` after the cursor `after`, by the first path that `f` allows
-    /// (docs/spec/api.md#res-events), refused with `422 query-too-broad` when its estimate is over `budget`. A page by
-    /// arrival with `items` has a `next`, but at the end of a walk that `arrived_until` ends (docs/spec/api.md#arrival). A
-    /// page of a filter with `ids` or `coordinates`
-    /// says which of them are `not_found`.
+    /// The page of the events of `f` after the cursor `after`, by the cheapest path that `f` allows
+    /// (docs/spec/api.md#res-events). Where `budget` ends before the page is full, the page has what was found and a
+    /// `next`; it is refused with `422 query-too-broad` only when its position could not move. A page by arrival with
+    /// `items` has a `next`, but at the end of a walk that `arrived_until` ends (docs/spec/api.md#arrival). A page of a
+    /// filter with `ids` or `coordinates` says which of them are `not_found`.
     pub async fn events(
         &self,
         f: &Filter,
         after: Option<&Cursor>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
-        let (plan, page, f) = &self.admit(f, after)?;
+        self.events_by(f, after, None, budget).await
+    }
+
+    /// `events` by one of `plan::paths`, or by the cheapest: the page is the same on each.
+    pub async fn events_by(
+        &self,
+        f: &Filter,
+        after: Option<&Cursor>,
+        path: Option<Path>,
+        budget: Budget,
+    ) -> Result<EventsDoc, ReadError> {
+        let (fixed, page, f) = &self.admit(f, after)?;
         let question = self.question(f).await?;
         let mut doc = EventsDoc {
             format: EventsFormat::V1,
@@ -124,9 +135,10 @@ impl Query {
             skipped_kinds: self.skipped(f),
             not_found: None,
             missing: Missing::default(),
+            read_to: None,
             page: Page {
                 next: None,
-                plan: plan.as_str().to_owned(),
+                plan: first_plan(*fixed, f).as_str().to_owned(),
                 as_of_ms: self.as_of().await?,
             },
         };
@@ -134,12 +146,17 @@ impl Query {
             doc.missing = not_collected("items");
             return Ok(doc);
         }
-        let reads = walk::Reads::new(self, *plan, budget, question);
-        let page = match plan {
-            Plan::Arrival => reads.by_arrival(f, *page).await?,
-            Plan::Search => reads.by_rank(f, *page).await?,
-            _ => reads.by_created_at(f, *page).await?,
+        let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
+        let page = match fixed {
+            Some(Plan::Arrival) => reads.by_arrival(f, *page).await?,
+            Some(Plan::Search) => reads.by_rank(f, *page).await?,
+            _ => reads.by_created_at(f, *page, path).await?,
         };
+        // the other two orders have no `created_at` down to which a page is whole
+        if !matches!(page.plan, Plan::Arrival | Plan::Search) {
+            doc.read_to = page.next.map(|key| key.at);
+        }
+        doc.page.plan = page.plan.as_str().to_owned();
         doc.matching = page.matching;
         doc.not_found = page.not_found;
         doc.missing = self.unknown_marks(&page.items);
@@ -148,20 +165,39 @@ impl Query {
         Ok(doc)
     }
 
-    /// The exact count of the distinct events of `f` (docs/spec/api.md#counts), by the path of `events`; refused with
+    /// The exact count of the distinct events of `f`, and of each group of `by` (docs/spec/api.md#counts); refused with
     /// `422 query-too-broad` when it cannot be exact inside `budget`. A count has no order: `sort` and `limit` say
     /// nothing here, and the bounds of a walk by arrival are refused.
-    pub async fn count(&self, f: &Filter, budget: Budget) -> Result<CountDoc, ReadError> {
+    pub async fn count(
+        &self,
+        f: &Filter,
+        by: Option<GroupBy>,
+        budget: Budget,
+    ) -> Result<CountDoc, ReadError> {
+        self.count_by(f, by, None, budget).await
+    }
+
+    /// `count` by one of `plan::paths`, or by the cheapest: the number is the same on each.
+    pub async fn count_by(
+        &self,
+        f: &Filter,
+        by: Option<GroupBy>,
+        path: Option<Path>,
+        budget: Budget,
+    ) -> Result<CountDoc, ReadError> {
         let f = &Filter {
             sort: EventSort::CreatedAt,
             ..f.clone()
         };
-        let (plan, _, _) = self.admit(f, None)?;
+        let (fixed, _, _) = self.admit(f, None)?;
         let question = self.question(f).await?;
+        let plan = first_plan(fixed, f);
         let mut doc = CountDoc {
             format: CountFormat::V1,
             count: None,
             basis: CountBasis::DistinctIds,
+            by,
+            items: None,
             complete_to: None,
             cut: None,
             skipped_kinds: self.skipped(f),
@@ -172,25 +208,30 @@ impl Query {
         if is_never_stored(f, &doc.skipped_kinds) {
             doc.missing = not_collected("count");
         } else {
-            let mut reads = walk::Reads::new(self, plan, budget, question);
-            doc.count = Some(reads.count(f).await?);
+            let reads = walk::Reads::new(self, plan, budget, question);
+            let counted = reads.count(f, by, path).await?;
+            doc.count = Some(counted.count);
+            doc.basis = counted.basis;
+            doc.items = counted.items;
+            doc.plan = counted.plan.as_str().to_owned();
+            (doc.complete_to, doc.cut) = counted.cut.unzip();
         }
         Ok(doc)
     }
 
-    /// The plan of `f`, the position of `after`, and `f` with the window of its page 1: the checks that hold before any
-    /// read.
+    /// The one plan of `f` when it has one, the position of `after`, and `f` with the window of its page 1: the checks
+    /// that hold before any read.
     fn admit(
         &self,
         f: &Filter,
         after: Option<&Cursor>,
-    ) -> Result<(Plan, Option<cursor::Key>, Filter), ReadError> {
+    ) -> Result<(Option<Plan>, Option<cursor::Key>, Filter), ReadError> {
         let page = after.map(|c| c.key(f)).transpose()?;
         let f = after.map_or_else(|| f.clone(), |c| c.window(f));
         f.check()?;
         match walk::refused(&f) {
             Some(e) => Err(e),
-            None => Ok((plan::choose(&f), page, f)),
+            None => Ok((plan::fixed(&f), page, f)),
         }
     }
 
@@ -225,6 +266,24 @@ impl Query {
         Ok(self.coordination.lock().await.look(locator).await?)
     }
 
+    /// Whether one of `locators` can still have the rows of events that a prune removed: until maintain has rebuilt it
+    /// (docs/spec/data.md#prune).
+    async fn has_removed(&self, locators: &[Locator]) -> Result<bool, ReadError> {
+        if locators.is_empty() {
+            return Ok(false);
+        }
+        // a prune queues the rebuilds after its deletes, before the end of its row
+        let sql = "SELECT count() > 0 FROM bigbrotr.prune_log FINAL WHERE state = 'running'";
+        let is_running = self.store.clickhouse().query(&self.target.statement(sql));
+        let is_running: bool = is_running.fetch_one().await.map_err(|source| {
+            ReadError::Store(bigbrotr_store::Error::ClickHouse {
+                at: "read the running prunes".to_owned(),
+                source,
+            })
+        })?;
+        Ok(is_running || self.coordination.lock().await.is_queued(locators).await?)
+    }
+
     /// `sql` as the user of the core, with the limits of its request (docs/spec/api.md#budget): the time `left`, and the
     /// `rows` that a read may take, none for an estimate, which reads none. `log` names it in the query log.
     fn statement(
@@ -255,6 +314,14 @@ impl Query {
     async fn missed(&self, before: &Look) -> Result<(), ReadError> {
         Ok(before.proves_miss(&self.look(before.locator).await?)?)
     }
+}
+
+/// The plan of a request before its path is chosen.
+fn first_plan(fixed: Option<Plan>, f: &Filter) -> Plan {
+    fixed.unwrap_or_else(|| {
+        let first = plan::paths(f).into_iter().next();
+        first.map_or(Plan::ByTime, |path| path.main.plan())
+    })
 }
 
 /// Whether every kind that `f` asks for is `skipped`: an empty answer would read as "none exist".

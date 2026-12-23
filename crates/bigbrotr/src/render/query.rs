@@ -3,10 +3,10 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CountBasis, CountDoc, EventsDoc};
+use bigbrotr_core::doc::{CountBasis, CountDoc, CountGroup, EventsDoc, GroupBy};
 
 use super::event::content;
-use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, word};
+use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, table, word};
 use crate::cli::Style;
 
 /// One row per event, by arrival with the time at which it arrived here; `--quiet` prints the ids alone. A page of a
@@ -56,6 +56,8 @@ pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> S
             "{DASH}  no kind of this filter is stored ({})",
             skipped(&doc.skipped_kinds)
         );
+    } else if let Some(short) = short(doc) {
+        let _ = writeln!(s, "{short}");
     } else if listing.first() && doc.page.next.is_some() {
         let _ = writeln!(s, "no events in this part of the walk; it goes on");
     } else if listing.first() {
@@ -81,25 +83,68 @@ pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> S
     s
 }
 
-/// The number, and on a terminal what it counts.
+/// What a page says that its budget ended before it was full; `None` for any other page.
+pub(crate) fn short(doc: &EventsDoc) -> Option<String> {
+    let last = doc.items.iter().flatten().last();
+    let is_short = |to: &u64| last.is_none_or(|i| i.event.created_at > *to);
+    let to = second(secs_ms(doc.read_to.filter(is_short)?));
+    let read = if last.is_none() { "no events" } else { "read" };
+    Some(format!(
+        "{read} down to {to}, where the budget of the request ended; the walk goes on"
+    ))
+}
+
+/// The number, and on a terminal what it counts. With `--by` one row per group; a pipe and `--quiet` have the rows alone.
 pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
     let n = or_dash(doc.count, |n| number(style, n));
+    let groups = doc.items.iter().flatten();
+    let rows: Vec<Vec<String>> = groups.map(|group| group_cells(group, style)).collect();
+    let mut s = String::new();
+    if !rows.is_empty() {
+        let is_of_kinds = matches!(doc.by, Some(GroupBy::Kind));
+        let columns = Columns {
+            header: &[if is_of_kinds { "KIND" } else { "FROM (UTC)" }, "EVENTS"],
+            right: if is_of_kinds { &[0, 1] } else { &[1] },
+            from: &[],
+            cut: None,
+        };
+        table(&mut s, style, "", &columns, &rows);
+    }
     if !style.tty || style.quiet {
-        return format!("{n}\n");
+        return if doc.by.is_some() && doc.count.is_some() {
+            s
+        } else {
+            format!("{n}\n")
+        };
     }
     let what = match (doc.count, doc.basis) {
         (None, _) => format!(
             "no kind of this filter is stored ({})",
             skipped(&doc.skipped_kinds)
         ),
-        (_, CountBasis::DistinctIds) => "events, each id once".to_owned(),
-        (_, CountBasis::Statistics) => "events, from the statistics".to_owned(),
+        (_, CountBasis::DistinctIds | CountBasis::Locator) => "events, each id once".to_owned(),
+        (_, CountBasis::Statistics) => format!(
+            "events that arrived up to {}, from the statistics",
+            or_dash(doc.complete_to.as_deref(), str::to_owned)
+        ),
     };
-    let mut s = format!("{n}  {what}\n");
+    let _ = writeln!(s, "{n}  {what}");
     if doc.count.is_some() && !doc.skipped_kinds.is_empty() {
         let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
     }
     s
+}
+
+/// The first day or the kind of a group, and its events.
+fn group_cells(group: &CountGroup, style: &Style) -> Vec<String> {
+    let (of, count) = match group {
+        CountGroup::Day(day) => {
+            let after = || "after 9999".to_owned();
+            (day.start.clone().unwrap_or_else(after), day.count)
+        }
+        CountGroup::Kind(kind) => (kind.kind.to_string(), kind.count),
+    };
+    vec![of, number(style, count)]
 }
 
 /// `kind 4, 1059`: the kinds that `[collect.kinds]` stores at `skip`.
@@ -178,6 +223,24 @@ mod tests {
         assert_eq!(show(&doc, &quiet), "e1\n");
 
         assert_eq!(show(&page(json!([]), &[], None), &TTY), "no events\n");
+        // The budget ended the page: also when it has an event, and not when its last event is where it stopped.
+        let ended = |doc: EventsDoc, to: u64| EventsDoc {
+            read_to: Some(to),
+            ..doc
+        };
+        let none = show(
+            &ended(page(json!([]), &[], Some("abc")), 1_795_874_591),
+            &TTY,
+        );
+        let where_ended = "down to 2026-11-28 14:03:11, where the budget of the request ended; the walk goes on\n";
+        assert_eq!(none, format!("no events {where_ended}next: --cursor abc\n"));
+        let one = page(json!([item("e1", "gm")]), &[], Some("abc"));
+        assert_eq!(super::short(&ended(one.clone(), 1_795_874_591)), None);
+        let some = show(&ended(one, 1_795_874_590), &TTY);
+        assert!(
+            some.contains("\nread down to 2026-11-28 14:03:10, where"),
+            "{some}"
+        );
         // A walk by arrival can find none in a page and more in the next one.
         let walks = show(&page(json!([]), &[], Some("abc")), &TTY);
         let goes_on = "no events in this part of the walk; it goes on\nnext: --cursor abc\n";
@@ -203,5 +266,34 @@ mod tests {
         let some = count(&doc(Some(12), &[4]), &TTY);
         assert_eq!(some, "12  events, each id once\nnot stored: kind 4\n");
         assert!(count(&doc(None, &[4]), &TTY).starts_with("—  no kind"));
+    }
+
+    // Property: `--by` prints a row for each group, on a terminal under a header and with the whole number after them, in
+    // a pipe and with `--quiet` the rows alone; the group after the year 9999 has words for its date; a number from the
+    // statistics says up to which day it is complete. Source of truth: docs/spec/api.md#counts and docs/spec/cli.md
+    // #output.
+    #[test]
+    fn a_count_of_groups() {
+        let doc = |by: &str, items: serde_json::Value| -> CountDoc {
+            serde_json::from_value(json!({
+                "format": "bigbrotr.count/1", "count": 1_234, "basis": "statistics", "by": by, "items": items,
+                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "missing": {}, "plan": "kind_day",
+                "as_of_ms": 1,
+            }))
+            .unwrap()
+        };
+        let days = doc(
+            "day",
+            json!([{ "start": "2026-11-01", "count": 1_230 }, { "start": null, "count": 4 }]),
+        );
+        let pipe = Style { tty: false, ..TTY };
+        assert_eq!(count(&days, &pipe), "2026-11-01\t1230\nafter 9999\t4\n");
+        let text = count(&days, &TTY);
+        assert!(text.starts_with("FROM (UTC)"), "{text}");
+        let whole = "1,234  events that arrived up to 2026-12-09, from the statistics\n";
+        assert!(text.ends_with(whole), "{text}");
+        let kinds = doc("kind", json!([{ "kind": 7, "count": 1_234 }]));
+        assert_eq!(count(&kinds, &pipe), "7\t1234\n");
+        assert_eq!(count(&doc("kind", json!([])), &pipe), "");
     }
 }

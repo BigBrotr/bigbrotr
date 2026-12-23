@@ -295,7 +295,9 @@ async fn problem_types() {
             max_rows_to_read: 1,
             ..ANSWER
         };
-        Ok(Document(app.query.count(&asked.filter, budget).await?))
+        Ok(Document(
+            app.query.count(&asked.filter, None, budget).await?,
+        ))
     }
 
     let db = TempDb::new().await;
