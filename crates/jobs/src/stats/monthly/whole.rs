@@ -45,6 +45,17 @@ pub const TABLES: [Table; 2] = [
     },
 ];
 
+impl Table {
+    /// The month whose events a row counts, as a partition value of the record; `None`: a row has no such time.
+    pub(in crate::stats) fn month(self) -> Option<&'static str> {
+        match self.chunks {
+            // An author is `left` in the month after the one of its events.
+            Chunks::Hash(_) => Some("toYYYYMM(if(key = 'left', addMonths(month, -1), month))"),
+            Chunks::Byte(_) => None,
+        }
+    }
+}
+
 /// Whether a month ended since the last run of `table`, or it never ran. Never while the table is rebuilt or has no
 /// `derived` row, which a rebuild makes, nor while a table that it reads is not whole.
 pub async fn due(session: &Session, table: Table) -> Result<bool, Error> {
