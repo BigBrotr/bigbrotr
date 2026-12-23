@@ -4,7 +4,9 @@ These documents describe one version of BigBrotr: the version in the label at th
 reference pages are generated from the binary of that version when the site is built, so they always match it.
 
 - [Command line](reference/commands.md): every command and its flags.
-- [Configuration keys](reference/configuration.md): every key of `bigbrotr.toml`, its value and where it comes from.
+- [Configuration keys](reference/configuration.md): every key of `bigbrotr.toml`, its type, its default and the
+  services that a change restarts.
+- [Alerts](alerts.md): every alert, when it fires and what to do first.
 - [Metrics](reference/metrics.md): every metric that the roles export.
 - [JSON documents](reference/schemas.md): the JSON Schema of the `--json` output of each command.
 - [Questions and views](sql-questions.md): which `bb.*` view answers which question, and how fast.

@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::Client;
 
 use crate::fixture::{
-    self, CUT, Dir, NOON, NOV, SECRET, Stored, close_day, command, exec, export, put_events,
+    self, CUT, Dir, NOON, NOV, OCT, SECRET, Stored, close_day, command, exec, export, put_events,
     put_sightings, stored,
 };
 use crate::section;
@@ -1521,6 +1521,100 @@ async fn goes_on_after_a_stop() {
         (5, 1, None)
     );
     assert!(!here.file("rejects/5.jsonl").exists());
+}
+
+// Property: the `imports` row of a run names each kind of which the run stores an event at `meta`, before the first
+// such event is in the record. A stop between two blocks leaves the name there, and the run that goes on keeps it to
+// its end. A run with no row at `meta` names none, also when its source has one that the record holds in full.
+// `--again` adds the kinds that it stores at `meta` then, and what is not known of a run from before this list stays
+// unknown. Source of truth: docs/spec/data.md#import-meta-kinds, the levels of the rows written here, and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn meta_kinds_before_rows() {
+    let of = |at, kind| stored(1, at, kind, &[], "text", CUT);
+    let here = Here::new().await;
+    let at_meta =
+        "SELECT toString(arraySort(groupUniqArray(kind))) FROM events FINAL WHERE level = 'meta'";
+    let named = async |n: u16| {
+        let row = "SELECT concat(toString(arraySort(meta_kinds)), if(toUnixTimestamp64Milli(ended) = 0, '', ' ended'))";
+        here.ch(&format!("{row} FROM imports FINAL WHERE id = {n}"))
+            .await
+    };
+
+    // The first block, a file of October, waits for its number, which it takes before its first row: its kind is there,
+    // and no event. The kind of the next block comes with that block.
+    let (_first, first) = folder_of(&[
+        (of(OCT, 7).at_meta(&[]), 1),
+        (of(NOV, 6), 1),
+        (of(NOV + 1, 1).at_meta(&[]), 1),
+    ])
+    .await;
+    let (holder, watcher) = tokio::join!(session(&here.db), session(&here.db));
+    let mut is_held = false;
+    let mut said = |line: &Said<'_>| {
+        if matches!(line, Said::Progress { .. }) && !is_held {
+            is_held = true;
+            let held = hold(&holder, "open_epoch");
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(held));
+        }
+    };
+    let policy = KindPolicy::all(Level::Full);
+    let import = Box::pin(here.run_as(here.cmd(&first, None), &policy, &mut said));
+    let looked = async {
+        waiting(&watcher, "open_epoch").await;
+        let events = here.ch("SELECT toString(count()) FROM events").await;
+        let seen = (named(1).await, events);
+        holder.batch_execute("COMMIT").await.unwrap();
+        seen
+    };
+    let (report, seen) = tokio::join!(import, looked);
+    assert_eq!(seen, (vec!["[7]".to_owned()], vec!["0".to_owned()]));
+    assert_eq!(report.unwrap().0.import_id, 1);
+    assert_eq!(named(1).await, ["[1,7] ended"]);
+    assert_eq!(here.ch(at_meta).await, ["[1,7]"]);
+
+    let (_second, second) =
+        folder_of(&[(of(NOV + 2, 5).at_meta(&[]), 1), (of(NOV + 3, 6), 1)]).await;
+    assert!(here.stopped_at(2, here.cmd(&second, None)).await.is_none());
+    assert_eq!(here.ch(at_meta).await, ["[1,5,7]"]);
+    assert_eq!(named(2).await, ["[5]"]);
+    let (report, _) = here.import(&second, None).await.unwrap();
+    assert_eq!((report.import_id, report.events.new), (2, 2));
+    assert_eq!(named(2).await, ["[5] ended"]);
+
+    // the event of the folder at `meta` is in the record in full
+    let dump = here.file("dump.jsonl");
+    write_dump(&dump, &[line(&of(NOV + 4, 6)), line(&of(NOV + 5, 7))]);
+    here.import(&dump, Some("dump")).await.unwrap();
+    let (_third, third) = folder_of(&[(of(NOV + 4, 6).at_meta(&[]), 1)]).await;
+    let (report, _) = here.import(&third, None).await.unwrap();
+    assert_eq!((report.events.known, report.import_id), (1, 4));
+    for n in [3, 4] {
+        assert_eq!(named(n).await, ["[] ended"], "import {n}");
+    }
+
+    let again = async || {
+        exec(&here.db, "TRUNCATE TABLE events").await;
+        let again = ImportCmd {
+            again: true,
+            ..here.cmd(&dump, Some("dump"))
+        };
+        let kinds = [(Selector::Kind(Kind(7)), Level::Meta)];
+        let policy = KindPolicy::new(&kinds, Level::Full).unwrap();
+        here.run_as(again, &policy, &mut |_| {}).await.unwrap();
+        named(3).await
+    };
+    assert_eq!(again().await, ["[7] ended"]);
+    let columns = "id, job, source, format, relay, alias_map, started, ended, events, sightings, \
+                   not_verifiable, rejected";
+    exec(
+        &here.db,
+        &format!(
+            "INSERT INTO imports ({columns}) SELECT {columns} FROM imports FINAL WHERE id = 3"
+        ),
+    )
+    .await;
+    assert_eq!(named(3).await, ["[NULL] ended"]);
+    assert_eq!(again().await, ["[7,NULL] ended"]);
 }
 
 // Property: a run of `--again` that was stopped goes on as any other: the same command reads the rows after the last

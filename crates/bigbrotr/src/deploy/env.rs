@@ -26,9 +26,10 @@ use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
 use crate::cli::{Class, Failure};
 use crate::config::{
-    BACKUP_URL, CENSUS, Checked, Config, Cpus, GB, Given, INSTANCE, KEY_USES, MAINTAIN, Service,
-    Split, role_file, role_hash,
+    BACKUP_URL, CENSUS, Checked, Config, Cpus, GB, Given, INSTANCE, Service, Split, role_file,
+    role_hash,
 };
+use crate::key::{KeyFile, MOUNTED};
 
 const ENV: &str = ".env";
 const DEPLOY: &str = "deploy";
@@ -46,11 +47,13 @@ const FILES: &str = "COMPOSE_FILE";
 /// The public part of the identity key, the name that the read commands give to this installation.
 const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 const LIMIT: &str = "BIGBROTR_MEM_";
+/// The lines of the operator that put Caddy in front of serve (docs/spec/deploy.md#compose-override).
+const PROFILES: &str = "COMPOSE_PROFILES";
+const DOMAIN: &str = "BIGBROTR_DOMAIN";
+const PROXY: &str = "proxy";
 const GENERATED: &str = "BIGBROTR_GENERATED";
 /// The identity key of the installation, from the install folder.
 pub(crate) const IDENTITY: &str = "secrets/identity_key";
-/// Where Compose mounts a secret.
-const SECRETS_MOUNTED: &str = "/run/secrets";
 /// The files of `secrets/` that have a use of their own (docs/spec/deploy.md#secrets).
 const OWN_SECRETS: [&str; 14] = [
     "ch_admin",
@@ -118,6 +121,8 @@ pub(crate) struct Toml {
     pub(crate) config: Config,
     memory: u64,
     split: Split,
+    /// The key files that its values need, each with the role that signs with it.
+    keys: Vec<(&'static str, KeyFile)>,
 }
 
 impl Toml {
@@ -129,6 +134,7 @@ impl Toml {
             config: config.clone(),
             memory: derived.memory,
             split: derived.split,
+            keys: checked.needs.all.iter().map(|n| (n.role, n.file)).collect(),
         })
     }
 
@@ -301,6 +307,43 @@ pub(crate) fn variable(name: &str) -> Option<String> {
         Some(env) => env.ok()?.get(name).ok().map(str::to_owned),
         None => std::env::var(name).ok(),
     }
+}
+
+/// The keys that the operator set in the `.env` of the working folder, with their values; empty when it cannot be read.
+pub(crate) fn set_here() -> Vec<(String, String)> {
+    let env = fs::read_to_string(ENV)
+        .ok()
+        .and_then(|text| DotEnv::parse(text).ok());
+    let env = env.unwrap_or_default();
+    env.set().map(|(k, v)| (k.into(), v.into())).collect()
+}
+
+/// The value of `key`, a line of yours: in the `.env` of the install folder that the working folder is, else in the
+/// environment, as a service has it. `None` for an empty one, and for one that only the shell of Compose knows, which
+/// `config check` refuses.
+fn line(key: &str) -> Option<String> {
+    let value = match lines_here() {
+        Some(env) => env.ok()?.get(key).ok()?.to_owned(),
+        None => std::env::var(key).ok()?,
+    };
+    Some(value.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// The profile `proxy` puts Caddy, and with it TLS, in front of serve.
+pub(crate) fn proxied() -> bool {
+    line(PROFILES).is_some_and(|profiles| profile_on(&profiles, PROXY))
+}
+
+/// The public name of the installation, while Caddy answers on it.
+pub(crate) fn public_name() -> Option<String> {
+    line(DOMAIN).filter(|_| proxied())
+}
+
+/// Whether `COMPOSE_PROFILES`, as Compose splits it, turns on `profile`.
+fn profile_on(profiles: &str, profile: &str) -> bool {
+    profiles
+        .split(',')
+        .any(|p| p.trim() == profile || p.trim() == "*")
 }
 
 fn compare(plan: &Plan) -> Result<Installed, Refusal> {
@@ -566,9 +609,16 @@ impl Machine {
         };
         let backup = Some(backup_url.as_str()).filter(|url| !url.is_empty());
         let backup = backup.map(target).transpose()?;
-        let observe = value("COMPOSE_PROFILES")?
-            .split(',')
-            .any(|p| matches!(p.trim(), "observe" | "*"));
+        let profiles = value(PROFILES)?;
+        if profile_on(profiles, PROXY) && value(DOMAIN)?.trim().is_empty() {
+            return Err(Refusal::new(
+                format!("{PROFILES} of .env turns on {PROXY}, and {DOMAIN} is empty"),
+                format!(
+                    "write the public name of this installation in .env: {DOMAIN}=bigbrotr.example.org"
+                ),
+            ));
+        }
+        let observe = profile_on(profiles, "observe");
         Ok(Machine {
             data: data.to_owned(),
             uid: id("BIGBROTR_UID")?,
@@ -659,7 +709,9 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         ));
     }
     let databases = databases(&input.toml.config, &machine)?;
-    let publish_key = publish_key(&input.toml.config)?;
+    let publish = &input.toml.config.publish;
+    let publish_key = publish.key_file.as_deref().filter(|_| publish.enabled);
+    let publish_key = publish_key.map(publish_key_name).transpose()?;
     let added = Added::of(&input, &machine, cores, &databases, publish_key.as_deref());
     let mut files: Vec<Planned> = added
         .roles
@@ -759,7 +811,7 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         limit("POSTGRES", split.postgres),
         limit("COLLECT", split.collect),
         limit("CENSUS", CENSUS),
-        limit("MAINTAIN", MAINTAIN),
+        limit("MAINTAIN", split.maintain),
         limit("SERVE", split.serve),
     ];
     lines.extend(input.npub.as_ref().map(|npub| format!("{NPUB}={npub}")));
@@ -865,7 +917,7 @@ impl Keys {
     fn secret(&mut self, name: &str, variable: &str) {
         self.secrets.push(name.to_owned());
         self.environment
-            .push(format!("{variable}: {SECRETS_MOUNTED}/{name}"));
+            .push(format!("{variable}: {MOUNTED}/{name}"));
     }
 }
 
@@ -929,40 +981,29 @@ fn databases(config: &Config, machine: &Machine) -> Result<Vec<(String, bool)>, 
 
 /// The file of `secrets/` that `[census.publish] key_file` names, as the census reads it. A path of another place, and
 /// the file of another secret, are refused: the census would not see the first, and must not have the second.
-fn publish_key(config: &Config) -> Result<Option<String>, Refusal> {
-    let publish = &config.publish;
-    let Some(path) = publish.key_file.as_ref().filter(|_| publish.enabled) else {
-        return Ok(None);
-    };
+fn publish_key_name(path: &str) -> Result<String, Refusal> {
     let name = Path::new(path)
-        .strip_prefix(SECRETS_MOUNTED)
+        .strip_prefix(MOUNTED)
         .ok()
         .and_then(Path::to_str)
         .filter(|name| {
             name.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         })
-        .filter(|name| name.bytes().any(|b| b != b'.') && !OWN_SECRETS.contains(name));
-    let Some(name) = name else {
-        return Err(Refusal::new(
+        .filter(|name| !OWN_SECRETS.contains(name));
+    name.map(str::to_owned).ok_or_else(|| {
+        Refusal::new(
             format!(
                 "[census.publish] key_file = {} names no key file of its own in secrets/, the one folder of keys \
                  that the census can read",
-                serde_json::Value::from(path.as_str())
+                serde_json::Value::from(path)
             ),
             format!(
                 "put the key into secrets/ under a name of its own, for example nip66_key, and write key_file = \
-                 \"{SECRETS_MOUNTED}/nip66_key\""
+                 \"{MOUNTED}/nip66_key\""
             ),
-        ));
-    };
-    if !Path::new("secrets").join(name).is_file() {
-        return Err(Refusal::new(
-            format!("[census.publish] key_file names secrets/{name}, which is missing"),
-            format!("write secrets/{name}, mode 0600, one line: the nsec, or the key in hex"),
-        ));
-    }
-    Ok(Some(name.to_owned()))
+        )
+    })
 }
 
 /// What `deploy/compose.yaml` adds to the release `compose.yaml`: all that depends on the installation and is no memory
@@ -1014,17 +1055,6 @@ impl Added {
                 service.secrets.push("backup_credentials".to_owned());
             }
         }
-        for used in KEY_USES.iter().filter(|u| (u.on)(config)) {
-            let service = match used.service {
-                Service::Migrate => &mut migrate,
-                Service::Collect => &mut collect,
-                Service::Census => &mut census,
-                Service::Maintain => &mut maintain,
-            };
-            service.secret(used.file.name(), used.file.variable());
-        }
-        // The census reads its path from its own file, so it needs no variable.
-        census.secrets.extend(publish_key.map(str::to_owned));
         let mut targets = Vec::new();
         for (on, secret, variable) in [
             (input.notify, "notify_url", NOTIFY_FILE),
@@ -1041,16 +1071,20 @@ impl Added {
             instance: Some(&machine.instance),
             secrets: &targets,
         };
-        let roles = Service::ALL.map(|service| (service, role_hash(config, service, &given)));
-        for (service, hash) in &roles {
-            let keys = match service {
-                Service::Migrate => &mut migrate,
-                Service::Collect => &mut collect,
-                Service::Census => &mut census,
-                Service::Maintain => &mut maintain,
-            };
-            keys.volumes
+        let roles = Service::INSTALLED.map(|s| (s, role_hash(config, s, &given)));
+        let of_roles = [&mut migrate, &mut collect, &mut census, &mut maintain];
+        for ((service, hash), added) in roles.iter().zip(of_roles) {
+            added
+                .volumes
                 .push(format!("{{<<: *file, source: ./{}}}", path(*service, hash)));
+            let keys = input.toml.keys.iter();
+            for (_, key) in keys.filter(|(role, _)| *role == service.name()) {
+                match key.made() {
+                    Some((variable, name)) => added.secret(name, variable),
+                    // The role reads its path from its own file, so it needs no variable.
+                    None => added.secrets.extend(publish_key.map(str::to_owned)),
+                }
+            }
         }
         maintain.volumes.push(format!(
             "{{<<: *file, source: ./{COPIES}, target: {COPIES_MOUNTED}}}"

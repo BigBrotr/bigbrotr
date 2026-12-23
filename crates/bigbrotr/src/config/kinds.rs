@@ -19,6 +19,14 @@ pub(crate) enum Left {
     Default,
 }
 
+/// The left sides of `[collect.kinds]` that are a name (`Left::key`). The others are numbers: a kind or a range.
+pub(super) const NAMED: [Left; 4] = [
+    Left::Encrypted,
+    Left::Class(KindClass::Regular),
+    Left::Class(KindClass::Replaceable),
+    Left::Class(KindClass::Addressable),
+];
+
 impl Left {
     /// The key as the file writes it: `"7"`, `"30000-30099"`, `encrypted`, `replaceable`.
     pub(crate) fn key(self) -> String {

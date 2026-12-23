@@ -1,6 +1,12 @@
 //! The marks of a level raise and the rebuild that each brings (docs/spec/statistics.md#level-raise).
 
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::verify::{Admitted, admit};
+use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::stats::rebuild;
+use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::testkit;
 
 use crate::overlap::monthly_rows;
 use crate::rig::{D, Ev, ONE, Rig, T, after, hex32};
@@ -280,4 +286,114 @@ async fn late_rebuild_after_7_days() {
     assert_eq!(got.len(), 2, "{got:?}");
     assert_eq!(got, fresh.read(rows).await);
     assert!(trigger().await.is_none());
+}
+
+// Property: with no mark of a raise, the end of a refetch of kind 5 or 62 has `deletion` built again at the next check,
+// once, with the targets of the request that is richer now. A refetch that runs or was cancelled, and one of another
+// kind, bring no rebuild. Source of truth: docs/spec/statistics.md#level-raise, rule 5, and the requests written here.
+#[tokio::test]
+async fn deletion_follows_a_refetch() {
+    let rig = crate::rebuild::rig().await;
+    let request = |n: u64, kind: u16| Ev::new(kind, &hex32(1, n), T, &hex32(2, n), D);
+    let (deletion, vanish) = (request(1, 5), request(2, 62));
+    rig.write(&[deletion.clone().level("meta"), vanish.clone().level("meta")])
+        .await;
+    rig.run(D).await;
+    let refetch = async |kind: u16, state: &str| {
+        rig.pg(&format!(
+            "INSERT INTO job (name, state, started, ended) VALUES ('refetch:{kind}', '{state}', now(), \
+             CASE '{state}' WHEN 'running' THEN NULL ELSE now() END)"
+        ))
+        .await;
+    };
+    let trigger = async || rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
+    let targets = async || {
+        rig.read("SELECT concat(tk, ':', scope, ':', lower(hex(target))) FROM deletion ORDER BY tk")
+            .await
+    };
+    rig.write(&[deletion.tag(&["e", &hex32(3, 3)])]).await;
+    for (kind, state) in [(7, "done"), (5, "failed"), (5, "running")] {
+        refetch(kind, state).await;
+        assert!(trigger().await.is_none(), "{kind} {state}");
+    }
+    refetch(5, "done").await;
+    assert!(trigger().await.unwrap().failed.is_empty());
+    let deleted = format!("e::{}", hex32(3, 3));
+    // a vanish with no relay tag marks nothing
+    let vanished = |scope: &str| format!("v:{scope}:{}", hex32(1, 2));
+    assert_eq!(targets().await, [deleted.clone(), vanished("none")]);
+    assert!(trigger().await.is_none());
+
+    rig.write(&[vanish.tag(&["relay", "ALL_RELAYS"])]).await;
+    refetch(62, "done").await;
+    assert!(trigger().await.is_some());
+    assert_eq!(targets().await, [deleted, vanished("")]);
+    assert!(trigger().await.is_none());
+}
+
+/// The live copy of `e` that relay 1 served at `recv_ms`, kept at `level`.
+fn live(e: &Event, recv_ms: i64, level: Level) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
+    let received = Received {
+        relay: RelayId(1),
+        session: SessionId(1),
+        method: Method::Live,
+        raw: raw.into(),
+        recv_ms,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+    };
+    admit(&received, &KindPolicy::all(level), 1 << 20, |_| None).unwrap()
+}
+
+// Property: an event stored at `lean` whose `Unsure` copy at `full` comes on the next insert day is new on its first day
+// only: after the merge that keeps the richer row, each counting table of the day job has on the second day the one
+// event that is new.
+// Source of truth: docs/spec/statistics.md#new, and the two epochs that the test commits with the writer of collect.
+#[tokio::test]
+async fn richer_unsure_copy_is_not_new() {
+    let rig = Rig::new().await;
+    let mut ev = synthetic(20);
+    ev.retain(|e| e.kind.0 == 1);
+    let mut writer = rig.db.writer().await;
+    let days = [
+        (D, vec![(&ev[0], Level::Lean, Seen::New)]),
+        (
+            D + 1,
+            vec![
+                (&ev[0], Level::Full, Seen::Unsure),
+                (&ev[1], Level::Full, Seen::New),
+            ],
+        ),
+    ];
+    for (number, (day, copies)) in (1..).zip(days) {
+        let noon = i64::from(day) * 86_400_000 + 43_200_000;
+        let mut epoch = testkit::epoch(number);
+        for (e, level, seen) in copies {
+            epoch.push(live(e, noon - 1_000, level), seen);
+        }
+        testkit::seal(&mut epoch, noon, noon);
+        writer.commit(&epoch).await.unwrap();
+        rig.ch("OPTIMIZE TABLE events FINAL").await;
+        rig.pg("UPDATE collect_stop SET clean = true").await;
+        rig.run(day).await;
+    }
+    let stored = "SELECT level, ins FROM events FINAL ORDER BY ins";
+    assert_eq!(
+        rig.read(stored).await,
+        [format!("full {D}"), format!("full {}", D + 1)]
+    );
+    for counts in [
+        "sum(n) FROM kind_day FINAL",
+        "sum(events) FROM facet_month FINAL WHERE facet = 'level'",
+        "sum(posts + replies) FROM author_counts FINAL",
+    ] {
+        let counts = format!("SELECT ins, {counts} GROUP BY ins ORDER BY ins");
+        assert_eq!(
+            rig.read(&counts).await,
+            [format!("{D} 1"), format!("{} 1", D + 1)],
+            "{counts}"
+        );
+    }
+    assert_eq!(rig.read("SELECT sum(n) FROM author_kind").await, ["2"]);
 }

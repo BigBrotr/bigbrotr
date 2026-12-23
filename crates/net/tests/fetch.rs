@@ -575,6 +575,57 @@ mod fetch {
         assert_eq!(history_reqs(&net), [ids(&corpus), ids(&corpus[2..])]);
     }
 
+    /// Property: a fetch gives collect each body that it asked of a kind at `skip`, an ephemeral one too
+    /// (docs/spec/collect.md#dedupe-map, fill rule 4), under the policy that skips no other kind; one that comes before
+    /// the relay refuses the request goes too. Hostile: an ephemeral event that nobody asked is counted and goes
+    /// nowhere, so a relay cannot fill the dedupe map with them. Source of truth: the frames that the test gives the tap.
+    #[tokio::test(start_paused = true)]
+    async fn asked_ephemeral_bodies_reported() {
+        let signed = |at: u64, kind: u16| {
+            let key = &fixtures::keys()[0];
+            let at = fixtures::SYNTHETIC_BASE + at;
+            fixtures::signed(key, at, Kind(kind), Vec::new(), String::new())
+        };
+        let (asked, note, other) = (signed(1, 20_001), signed(2, 1), signed(3, 20_001));
+        let corpus = [asked.clone(), note.clone()];
+        for refused in [false, true] {
+            let bodies: Vec<String> = [&asked, &other, &note][..if refused { 2 } else { 3 }]
+                .iter()
+                .map(|e| String::from_utf8(e.to_json()).unwrap())
+                .collect();
+            let play = Play {
+                up: Box::new(move |text| {
+                    if !text.contains(r#""ids":"#) {
+                        return Up::Pass(text.to_owned());
+                    }
+                    let sub = text.split('"').nth(3).unwrap();
+                    let mut answer: Vec<String> = bodies
+                        .iter()
+                        .map(|e| format!(r#"["EVENT","{sub}",{e}]"#))
+                        .collect();
+                    answer.push(if refused {
+                        format!(r#"["CLOSED","{sub}","rate-limited: slow down"]"#)
+                    } else {
+                        format!(r#"["EOSE","{sub}"]"#)
+                    });
+                    Up::Later(answer.into_iter().map(|a| (Duration::ZERO, a)).collect())
+                }),
+                ..Play::pass()
+            };
+            let net = replay(config(corpus.to_vec(), 1, Vec::new())).await;
+            let tap = Tap::play(net.addr(0), play).await;
+            let policy = KindPolicy::new(&[], Level::Full).unwrap();
+            let mut run = spawn_admitting(tap.addr, policy, Arc::new(|_| None));
+            assert_eq!(run.open().await.method, Method::Live);
+            run.actor.fetch(ids(&corpus), SESSION);
+            let (copies, got) = fetched(&mut run).await;
+            assert_eq!(copies, if refused { vec![] } else { vec![note.id] });
+            assert_eq!(got.skipped, [asked.id]);
+            assert_eq!(got.rejected, BTreeMap::from([("skipped".into(), 2)]));
+            assert_eq!(got.refused, refused);
+        }
+    }
+
     /// Hostile: a relay that gives one body per answer cannot hold the fetch longer than it gives bodies. One new body
     /// per answer: 20 ids take 20 requests, each for the ids left. The same body again: it is none of the ids left, so
     /// the second answer is the last, and they are `missed`. Source of truth: the `REQ`s in the log of the tap.

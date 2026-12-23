@@ -17,7 +17,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::collect_stop;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job;
-use bigbrotr_store::pg::rows::relay_status::{self, Refusal, Socket, Tick};
+use bigbrotr_store::pg::rows::relay_status::{self, LiveFilter, Refusal, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -120,6 +120,7 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
     let tick = Tick {
         socket: Socket::Connected,
         live_rate: Some(412.0),
+        live_filter: Some(LiveFilter::Public),
         seen_on_no_other: Some(0.31),
         ..Tick::new(i32::try_from(id).unwrap())
     };
@@ -428,6 +429,108 @@ async fn relays_and_backup_parts() {
     }
 }
 
+// Property: with a file in which every kind is `skip`, a missing `governor` row names maintain, which writes it, and a
+// relay with no row of collect, or with one of an earlier file, names what measures it. With the row, `status` answers with no collect and the verdict
+// `ok`, and `status backup` and `status relays` answer too; the rows that a collect of an earlier file left (a relay in
+// the revisit, one in backoff) are no work of now, and a paused host stays. Each document is valid under its schema.
+// Source of truth: docs/spec/cli.md#status ("Where every kind of the file is `skip`"), docs/spec/flow.md#governor, and
+// the rows written here.
+#[tokio::test]
+async fn an_installation_with_no_collect() {
+    let db = TempDb::postgres_only().await;
+    let now = SystemTime::now();
+    let (pg, url) = (db.postgres(), db.postgres_url());
+    let env = [("BIGBROTR_POSTGRES_URL", url.as_str())];
+    let path = format!("{}/{}-monitor.toml", env!("CARGO_TARGET_TMPDIR"), db.name());
+    let file = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
+                [resources]\nmemory = \"8GB\"\n";
+    std::fs::write(&path, file).unwrap();
+    let run = |args: &[&str]| with_file(&path, args, &env);
+    let refused = |args: &[&str]| -> Value {
+        let out = run(&[args, &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["type"], "/docs/problems#no-status");
+        doc
+    };
+    for part in [
+        &["status"][..],
+        &["status", "backup"],
+        &["status", "relays"],
+    ] {
+        let doc = refused(part);
+        assert_eq!(doc["title"], "maintain has written no status row yet");
+        assert_eq!(doc["fix"], json!(["docker compose up -d maintain"]));
+    }
+
+    let mut ticks = Vec::new();
+    for (url, socket) in [
+        ("wss://small.example.net", Socket::Revisit),
+        ("wss://down.example.net", Socket::Backoff),
+        ("wss://paused.example.net", Socket::Refused),
+        ("wss://added.example.net/$(x)", Socket::Probe),
+    ] {
+        let url = canonical(url).unwrap();
+        let id = db.store().relay_id(&url, "operator").await.unwrap().0;
+        ticks.push(Tick {
+            socket,
+            ..Tick::new(i32::try_from(id).unwrap())
+        });
+    }
+    relay_status::upsert_changed(pg, now, &ticks[..3])
+        .await
+        .unwrap();
+    let sql = "SELECT host FROM relay WHERE id = $1";
+    let host = pg.query_one(sql, &[&ticks[2].relay]).await.unwrap().get(0);
+    let end = now + Duration::from_secs(7_200);
+    relay_status::pause_host(pg, host, now, end, 60)
+        .await
+        .unwrap();
+    let title = "no collect runs, so this relay has no status";
+    let left = refused(&["status", "relay", "wss://small.example.net"]);
+    assert_eq!(left["title"], title, "a row of an earlier collect");
+    let doc = refused(&["status", "relay", "wss://added.example.net/$(x)"]);
+    assert_eq!(doc["title"], title);
+    let show = "bigbrotr relay show 'wss://added.example.net/$(x)'";
+    assert_eq!(doc["fix"], json!([show]));
+
+    row::upsert(pg, &unread_row(now, None)).await.unwrap();
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
+    pg.execute("DELETE FROM alert_state WHERE alert = 'BackupLate'", &[])
+        .await
+        .unwrap();
+    let document = |args: &[&str], name: &str| -> Value {
+        let doc = stdout(&run(&[args, &["--json"]].concat()));
+        let schema = stdout(&bigbrotr(&["schema", "json", name], &[]));
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        let schema: Value = serde_json::from_str(&schema).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{name}: {errors:#?}\n{doc:#}");
+        doc
+    };
+    let doc = document(&["status"], "status");
+    assert_eq!(
+        (&doc["verdict"]["state"], &doc["collects"]),
+        (&json!("ok"), &json!(false)),
+        "{doc:#}"
+    );
+    assert_eq!(doc["roles"]["collect"], Value::Null);
+    assert_eq!(
+        document(&["status", "backup"], "status.backup")["target"],
+        "s3"
+    );
+    let doc = document(&["status", "relays"], "status.relays");
+    assert_eq!((&doc["revisit"], &doc["backoff"]), (&json!([]), &json!([])));
+    assert_eq!(doc["paused"][0]["host"], "paused.example.net");
+    let text = stdout(&run(&["status", "relays"]));
+    let head = "collect\tdoes not run: every kind is skip\npaused\tpaused.example.net\t";
+    assert!(text.starts_with(head), "{text}");
+    let text = stdout(&run(&["status"]));
+    assert!(!text.contains("collect\t"), "{text}");
+    std::fs::remove_file(&path).unwrap();
+}
+
 // Property: each part of `status` prints its own document, `bigbrotr.status.<part>/1`, valid under the schema that
 // `schema json status.<part>` prints, and `status` prints the values of the same rows as the parts: the governor and
 // the free space of the first screen are those of `status collect`, `status history` and `status disk`. Source of
@@ -563,6 +666,7 @@ async fn works_without_clickhouse() {
             )
         );
         assert_eq!(doc["seen_on_no_other"], json!(0.31), "{doc}");
+        assert_eq!(doc["live_filter"], json!("public"), "{doc}");
     }
     // The counts of the census checks are in ClickHouse: that part alone says that the engine does not answer.
     let env = [

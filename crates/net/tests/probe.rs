@@ -1457,7 +1457,7 @@ async fn nip77_frames_follow_the_probe() {
             w,
             Class::Nip77,
             SessionId(session),
-            Some(bigbrotr_net::actor::LocalSet(local.clone())),
+            Some(bigbrotr_net::actor::LocalSet::from(local.clone())),
         );
     };
 

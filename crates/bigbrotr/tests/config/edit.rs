@@ -95,6 +95,7 @@ fn change_block_renders() {
     let around = Around {
         relays: None,
         keep: None,
+        rank: None,
     };
     let install = Some((files, applied, changes));
     let mut doc = ConfigCheckDoc::new(

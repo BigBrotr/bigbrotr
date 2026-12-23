@@ -67,11 +67,11 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
 }
 
 /// The query core on the engines `ch` and `pg`, as the user of the URL.
-async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, ReadError> {
+pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, ReadError> {
     let store = Store::connect(ch, pg).await?;
     let coordination = Coordination::connect(pg).await?;
-    let collect = crate::relay::collect(&config.relays);
-    // No page of events and no count of them names the installation.
+    let collect = crate::relay::collect(config);
+    // No page of events, no count of them and no route of serve names the installation.
     let source = Source {
         name: None,
         npub: None,

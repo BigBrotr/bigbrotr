@@ -2555,8 +2555,8 @@ mod actor {
 
     /// #2150: each copy of a kind at `skip` that a relay stores goes to collect as `Report::Skipped`, with the event as
     /// the relay sent it and the permit of its bytes, so that collect holds its id 48 h as skipped
-    /// (docs/spec/collect.md#dedupe-map, fill rule 4); an ephemeral copy at `skip` never does, as no NIP-77 set lists
-    /// one. The window holds R, of kind 7 at `skip`, P, of kind 20001 at `skip`, and N, of kind 1 at `full`. Restricted:
+    /// (docs/spec/collect.md#dedupe-map, fill rule 4); an ephemeral copy of a walk never does, as they come at about
+    /// 31 M a day. The window holds R, of kind 7 at `skip`, P, of kind 20001 at `skip`, and N, of kind 1 at `full`. Restricted:
     /// a policy whose only kind at `skip` is ephemeral reports no copy at all, and parses no copy again. Hostile: R2 has
     /// the id of N under kind 7 (a forged id): it goes to collect as the relay sent it, as the id is not checked here,
     /// and `Map::skip` computes it (`admit::tests::skipped_forged_id_not_held`). Source of truth: the events signed by

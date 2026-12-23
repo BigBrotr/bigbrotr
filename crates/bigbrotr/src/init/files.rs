@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::{Kind, Level};
+use bigbrotr_serve::tokens::{self, Scope};
 use bigbrotr_store::migrations::users::USERS;
 
 use super::Host;
@@ -67,6 +68,8 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
         "census.publish",
         &["enabled", "relays", "key_file", "extended", "vantage"],
     ),
+    ("rank", &["seeds"]),
+    ("rank.publish", &["enabled", "relays"]),
     (
         "resources",
         &[
@@ -79,6 +82,10 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
             "new_connections_per_second",
             "quiet_hour",
         ],
+    ),
+    (
+        "serve",
+        &["access", "allowed_origins", "trusted_proxies", "surfaces"],
     ),
 ];
 
@@ -138,7 +145,7 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     };
     let mut said = vec![
         format!("relays {relays}"),
-        format!("store {}", level_name(answers.store)),
+        format!("store {}", answers.store_name()),
     ];
     if !answers.kinds.is_empty() {
         said.push(format!("kinds {}", kind_list(&answers.kinds)));
@@ -237,6 +244,7 @@ fn relays(answers: &Answers, draft: &Draft, host: &Host<'_>, why: &str) -> Strin
 /// Why a key has its value, or its default.
 fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     let derived = &draft.derived;
+    let collects = draft.config.collects();
     let of_default = |own: &str| own.to_owned();
     match path {
         "collect.relays" => match &answers.which {
@@ -260,12 +268,12 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 "oldest created_at that history asks for: \"all\", a duration, a date, \"none\"",
             ),
             (Since::None, _) => of_default("live only: no history"),
-            (_, Ok(disk)) => format!(
+            (_, Ok(disk)) if collects => format!(
                 "history about {} once, then about {} a month (estimate)",
                 disk_size(disk.history),
                 disk_size(disk.month)
             ),
-            (_, Err(_)) => of_default("the oldest created_at that history asks for"),
+            _ => of_default("the oldest created_at that history asks for"),
         },
         "collect.keep" => of_default(if proposed_keep(draft, host).is_some() {
             "this disk is full in less than 3 months; with this line the oldest whole months go above the size"
@@ -274,11 +282,16 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         }),
         "collect.provenance" => {
             let saves = match &derived.estimate {
-                Ok(e) => format!("saves about {} B per event", e.per_event.sightings()),
-                Err(_) => "saves disk".to_owned(),
+                Ok(e) if collects => {
+                    format!("saves about {} B per event", e.per_event.sightings())
+                }
+                _ => "saves disk".to_owned(),
             };
             let off = if answers.provenance { "\"off\": " } else { "" };
             format!("{off}no sightings; {saves}, NIP-77 history costs more")
+        }
+        "collect.default" if !collects => {
+            of_default("store no event: collect does not run, and the census measures the relays")
         }
         "collect.default" => match draft.config.kinds.default.level {
             Level::Skip => of_default("only the kinds below; relays are asked only for them"),
@@ -314,6 +327,15 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "census.publish.vantage" => {
             of_default("g of the 10166: from your egress address; \"u0\" by hand; \"\" for none")
         }
+        "rank.seeds" => of_default(
+            "npub1… or hex keys whose point of view the ranking takes; empty: no ranking",
+        ),
+        "rank.publish.enabled" => {
+            of_default("sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85")
+        }
+        "rank.publish.relays" => {
+            of_default("push them here; empty: served only by the relay interface")
+        }
         "identity.licence" => of_default(
             "SPDX licence of your observations in an export folder (\"CC0-1.0\"); empty: none stated",
         ),
@@ -338,6 +360,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             of_default("max(10 GB, 1.2 × the largest partition); history stops at × 5/3")
         }
         "resources.bandwidth" => of_default("history and audit only; live is never limited"),
+        "resources.transfer_per_month" if !collects => {
+            of_default("\"0\" = no limit; collect does not run, so nothing counts")
+        }
         "resources.transfer_per_month" => {
             let live = if derived.load.known {
                 format!(
@@ -348,6 +373,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 "unknown until 24 h of collection".to_owned()
             };
             format!("\"0\" = no limit; live alone is {live}")
+        }
+        "resources.connections" if !collects => {
+            of_default("the sockets of collect, which does not run")
         }
         "resources.connections" => {
             let collect = &derived.collect;
@@ -367,6 +395,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         }
         "resources.quiet_hour" => of_default(
             "the daily backup and checks start here; + the offset of this machine from UTC",
+        ),
+        "serve.access" => of_default(
+            "every request needs a token (bigbrotr open); \"public\": anonymous reads of pages and /v1",
         ),
         _ => String::new(),
     }
@@ -527,8 +558,9 @@ Files:
                   ./bigbrotr config env && docker compose up -d
   .env            facts of this machine: the data folder, the user, the
                   backup target; the marked block is generated
-  secrets/        the engine passwords and identity_key, mode 0600; keep a
-                  copy of identity_key off this host: no backup holds it
+  secrets/        the engine passwords, identity_key, and the token and the
+                  cookie key of serve, mode 0600; keep a copy of identity_key
+                  off this host: no backup holds it
   compose.yaml    the services of this release; never edit it
   deploy/         generated by bigbrotr config env; never edit it
   data/           the databases, or the folder that BIGBROTR_DATA names
@@ -549,16 +581,17 @@ Documentation of this version: https://bigbrotr.com/docs/{release}/
     )
 }
 
-/// The name of each secret file that `init` writes, but the identity key.
-pub(super) fn passwords() -> impl Iterator<Item = String> {
+/// The name of each secret file that `init` writes: a password per engine user, the files of serve and the identity key.
+pub(super) fn secrets() -> impl Iterator<Item = String> {
     ["admin"]
         .into_iter()
         .chain(USERS)
         .map(|user| format!("ch_{user}"))
-        .chain(["pg_bigbrotr".to_owned()])
+        .chain(["pg_bigbrotr", TOKENS, "serve_cookie_key", IDENTITY].map(str::to_owned))
 }
 
 pub(super) const IDENTITY: &str = "identity_key";
+const TOKENS: &str = "serve_tokens";
 
 /// The files of `init` that are in the working folder, as a person names them.
 pub(super) fn found(data: &str) -> Vec<String> {
@@ -641,7 +674,7 @@ fn install(
     toml: &env::Toml,
 ) -> Result<Installed, Failure> {
     made.folder(Path::new("secrets"), 0o700)?;
-    for name in passwords().chain([IDENTITY.to_owned()]) {
+    for name in secrets() {
         made.file(&Path::new("secrets").join(&name), &secret(&name)?, SECRET)?;
     }
     made.file(Path::new("compose.yaml"), compose, PUBLIC)?;
@@ -666,16 +699,17 @@ fn install(
     })
 }
 
-/// The content of a new secret file: a password of 32 random bytes in hex, or a new key.
+/// The content of a new secret file: a new identity key, the token `ops`, or 32 random bytes in hex.
 fn secret(name: &str) -> Result<Vec<u8>, Failure> {
-    let made = if name == IDENTITY {
-        crate::key::new_file()
-    } else {
-        crate::key::random::<32>().map(|bytes| {
+    let made = match name {
+        IDENTITY => crate::key::new_file(),
+        TOKENS => crate::key::random::<24>()
+            .map(|bytes| tokens::line(tokens::OPS, &bytes, Scope::Ops).into_bytes()),
+        _ => crate::key::random::<32>().map(|bytes| {
             let mut line: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
             line.push('\n');
             line.into_bytes()
-        })
+        }),
     };
     made.map_err(|e| {
         Failure::internal(
@@ -702,7 +736,7 @@ fn make_secrets(made: &mut Made) -> Result<Vec<String>, Failure> {
         made.folder(folder, 0o700)?;
     }
     let mut written = Vec::new();
-    for name in passwords().chain([IDENTITY.to_owned()]) {
+    for name in secrets() {
         let path = folder.join(&name);
         // Also a link to a file that is not there: the operator put it, and nothing says that it stays so.
         if fs::symlink_metadata(&path).is_ok() {

@@ -34,6 +34,21 @@ pub(crate) fn derived() -> Derived {
     derived_of(std::path::Path::new(path))
 }
 
+/// The limits that maintain starts with on the file of `init --store nothing`: collect does not run.
+pub(crate) fn monitor_only() -> Derived {
+    let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
+                [resources]\nmemory = \"6GB\"\n";
+    let (process, thread) = (std::process::id(), std::thread::current().id());
+    let name = format!("bigbrotr-monitor-only-{process}-{thread:?}.toml");
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, text).unwrap();
+    let today = Date::parse_day("2027-01-21").unwrap();
+    let seeds = config::check_tests::fixture(3_000_000);
+    let start = config::for_role(&path, config::Service::Maintain, today, Some(Ok(seeds)));
+    std::fs::remove_file(&path).unwrap();
+    start.unwrap().derived.unwrap()
+}
+
 /// `derived` of the file at `path`.
 pub(crate) fn derived_of(path: &std::path::Path) -> Derived {
     let seeds = config::seeds::parse(
@@ -750,7 +765,7 @@ async fn renders_from_document() {
         let stages = text::collect(&v.collect_part(), &TTY);
         assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
     }
-    let doc = relay(&url, &relay_url, d.collect.cold_per_relay)
+    let doc = relay(&url, &relay_url, d.collect.cold_per_relay, true)
         .await
         .ok()
         .unwrap();
@@ -768,14 +783,20 @@ async fn renders_from_document() {
         assert!(out.contains("bad\\u{0007}sig 2"), "{out}");
     }
     assert!(matches!(
-        relay(&url, &canonical("wss://no.such.example.org").unwrap(), 1).await,
+        relay(
+            &url,
+            &canonical("wss://no.such.example.org").unwrap(),
+            1,
+            true
+        )
+        .await,
         Err(Failed::NoRelay(_))
     ));
     let added = canonical("wss://added.example.org").unwrap();
     db.store().relay_id(&added, "operator").await.unwrap();
     assert!(matches!(
-        relay(&url, &added, 1).await,
-        Err(Failed::NoRelayRow(u)) if u == added.as_str()
+        relay(&url, &added, 1, true).await,
+        Err(Failed::NoRelayRow { url, collects: true }) if url == added.as_str()
     ));
 }
 
@@ -1124,7 +1145,7 @@ fn collect_part_without_entries() {
     ] {
         let out = text::collect(&view(entries).unwrap().collect_part(), &PIPE);
         let line = out.lines().find(|l| l.starts_with("dedupe")).unwrap();
-        assert!(line.ends_with(&format!("\t{want}")), "{line}");
+        assert!(line.split('\t').any(|cell| cell == want), "{line}");
     }
     for entries in [json!("24"), json!(-1), json!(24.0)] {
         let refused = view(Some(entries.clone()));

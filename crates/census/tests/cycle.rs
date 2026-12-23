@@ -19,8 +19,10 @@ use std::time::{Duration, Instant, SystemTime};
 use bigbrotr_census::Error;
 use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
+use bigbrotr_census::discover;
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::metrics::CensusMetrics;
+use bigbrotr_census::places::Places;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health};
 use bigbrotr_core::relay_state::CheckReason;
@@ -237,6 +239,8 @@ impl Run {
                 held,
                 &net,
                 Some(&listed),
+                Places::default(),
+                discover::Options::default(),
                 canary,
                 &run,
                 &of_run,
@@ -537,12 +541,12 @@ async fn lost_lock_ends_the_run() {
     again.stop().await.unwrap();
 }
 
-// Property: a lost lock ends a run at once also while a read of the registry counts waits, and the rounds do not wait
-// for that read: the first round opens, its checks ended, while the read waits on a table lock that the test holds to
-// its end, and the run ends with `LockLost` when the session of its lock ends. The clock never moves and the read has
-// no timer, so a run that waited for the read would never end. The lock is on `candidate`, which the counts read and
-// no check of a round reads. Source of truth: `LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE` (the PostgreSQL manual,
-// "Table-level Locks": it conflicts with every read of the table), the lock on `candidate` that `pg_locks` shows as
+// Property: a lost lock ends a run at once also while the read of the registry counts and the discovery pass wait, and
+// the rounds wait for neither: the first round opens, its checks ended, while both wait on a table lock that the test
+// holds to its end, and the run ends with `LockLost` when the session of its lock ends. The clock never moves and the
+// two have no timer, so a run that waited for one would never end. The lock is on `candidate`, which the counts and
+// discovery read and no check of a round reads. Source of truth: `LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE` (the PostgreSQL manual,
+// "Table-level Locks": it conflicts with every read of the table), the two locks on `candidate` that `pg_locks` shows as
 // not granted, and `pg_terminate_backend` of the pid that holds the census key.
 #[tokio::test]
 async fn lost_lock_ends_a_read_of_the_counts() {
@@ -564,9 +568,12 @@ async fn lost_lock_ends_a_read_of_the_counts() {
         .await
         .unwrap()
         .get::<_, i64>(0)
-        != 1
+        != 2
     {
-        assert!(first.elapsed() < DEADLINE, "no read waits on candidate");
+        assert!(
+            first.elapsed() < DEADLINE,
+            "the two reads do not wait on candidate"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     end_lock_session(&db).await;
@@ -898,12 +905,13 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// Every census row of `checks`: (relay, round, type, status, at), by relay, round and type (`open`, `read`, `nip11`).
+/// The census rows of the checks `open`, `read` and `nip11` of a relay: (relay, round, type, status, at), by relay, round
+/// and type.
 async fn census_rows(db: &TempDb) -> Vec<(u32, u32, String, String, i64)> {
     db.clickhouse()
         .query(
             "SELECT relay, round, toString(type), toString(status), toUnixTimestamp64Milli(at) FROM checks \
-             WHERE method < 128 ORDER BY relay, round, type",
+             WHERE method < 128 AND type IN ('open', 'read', 'nip11') ORDER BY relay, round, type",
         )
         .fetch_all()
         .await

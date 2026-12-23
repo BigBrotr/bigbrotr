@@ -598,6 +598,7 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         // Room for the largest set of a window (`neg::SET_MAX`): this is the one reconciliation of the process.
         lists: ListRoom::of_rest(1 << 30),
         policy: Arc::new(KindPolicy::all(Level::Full)),
+        live_lists: None,
         fingerprints: Arc::new(|_| None),
         verify: bigbrotr_net::verify::Verify::per_core(),
         bandwidth: None,
@@ -940,10 +941,10 @@ mod tests {
     use bigbrotr_core::RelayId;
     use bigbrotr_core::refusal::Refusal;
     use bigbrotr_core::url::canonical;
-    use bigbrotr_core::{Class, EventId};
+    use bigbrotr_core::{Class, EventId, Kind};
     use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
-    use bigbrotr_replay::fixtures::synthetic_at;
+    use bigbrotr_replay::fixtures::{self, synthetic_at};
     use bigbrotr_replay::{
         Class as ReplayClass, Config, Hostile, Over, Rate, Refusal as Mode, Server,
     };
@@ -951,7 +952,8 @@ mod tests {
     use bigbrotr_store::testkit::TempDb;
     use tokio::time::Instant;
 
-    use super::{DEADLINE, NoClass, ProbeDoc, Sent, admitted, document, guarded, probe};
+    use super::{DEADLINE, NoClass, ProbeDoc, Sent, admitted, document, guarded, probe, step_ids};
+    use crate::collect::history::tests::sightings_by_writer;
 
     /// Every name has `ip`: the replay relays listen on loopback, which the URL rules refuse as a literal.
     struct At(IpAddr);
@@ -1273,6 +1275,45 @@ mod tests {
             (got.class, got.broad_filters_refused),
             (Class::Live, Some(true))
         );
+    }
+
+    // Property: a relay that gave this installation only replaceable and addressable events, and that answers every broad
+    // filter with an empty EOSE and serves by id, is flagged `broad filters refused`: step 4 asks the newest event that it
+    // gave, whatever its kind, and not an id of another relay, which it does not hold. Not flagged, it would get live
+    // sessions and walks that claim what it never sent. Source of truth: the replay mode `EmptyAnswer`, the ids of its
+    // corpus and docs/spec/collect.md#class, step 4 ("the newest known id of that relay").
+    #[tokio::test]
+    async fn broad_filters_refused_with_versions_only() {
+        let db = TempDb::new().await;
+        let (other, key) = (old(3), &fixtures::keys()[0]);
+        let start = other[0].created_at;
+        let versions: Vec<Event> = (start..)
+            .zip([0, 3, 10_002, 30_023])
+            .map(|(at, k)| fixtures::signed(key, at, Kind(k), Vec::new(), String::new()))
+            .collect();
+        let mut relays = Vec::new();
+        for url in ["wss://own.example.org", "wss://other.example.org"] {
+            let url = canonical(url).unwrap();
+            relays.push(db.store().relay_id(&url, "operator").await.unwrap());
+        }
+        let of_own = versions.iter().map(|e| (e, relays[0]));
+        let of_other = other.iter().map(|e| (e, relays[1]));
+        let copies: Vec<(&Event, RelayId)> = of_own.chain(of_other).collect();
+        sightings_by_writer(&db, &copies).await;
+        let store = db.store_as("collect").await;
+        let ids = step_ids(&store, Some(relays[0]), SystemTime::now(), 7)
+            .await
+            .unwrap();
+        let newest = versions[3].id;
+
+        let hostile = Some(Hostile::EmptyAnswer);
+        let net = relay(versions, hostile, ReplayClass::Paged, Rate::off()).await;
+        let got = run(&net, ids.clone()).await.unwrap();
+        assert_eq!(
+            (got.class, got.broad_filters_refused),
+            (Class::Live, Some(true))
+        );
+        assert_eq!(ids, [newest]);
     }
 
     // Property: a hostile relay gives a class or a probe with no class, never a panic, and the probe ends inside

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_census::catch_all::Tester;
+use bigbrotr_census::alias::Tester;
 use bigbrotr_census::checks::{Checked, Checks, Net};
 use bigbrotr_census::{cycle, validate};
 use bigbrotr_core::RelayId;
@@ -95,7 +95,8 @@ impl Census {
     /// One validation pass at `ms`, and its tally.
     async fn pass_at(&self, ms: i64) -> validate::Tally {
         self.clock.set(ms);
-        validate::pass(&self.net, &self.store, &self.lock, &self.clock)
+        let tester = Tester::new(&self.net);
+        validate::pass(&tester, &self.store, &self.lock, &self.clock)
             .await
             .unwrap()
     }
@@ -313,7 +314,12 @@ async fn attempt_ladder() {
     }
     assert_eq!(
         candidate(&db, &failing).await,
-        Some((5, None, Some("http 502".into()), "expired".into()))
+        Some((
+            5,
+            Some(T0 + 10_080 * MIN + 30 * 1_440 * MIN),
+            Some("http 502".into()),
+            "expired".into()
+        ))
     );
     census.pass_at(T0 + 60 * 1_440 * MIN).await;
     assert_eq!(tries(), 5, "an expired candidate was tried");
@@ -605,14 +611,14 @@ async fn budget_shared() {
         let coordination = &coordination;
         async move { coordination.host(h, at(T0 + 2)).await.unwrap().conns_hour }
     };
-    assert_eq!((hour(host_ids[0]).await, hour(host_ids[1]).await), (2, 60));
+    // The attempt, and the alias test against `/known`: each upgrade and each `GET` is a connection.
+    let dials = |i: usize| net.counters(i).http.len();
+    assert!(dials(0) > 1);
     assert_eq!(
-        (
-            net.counters(0).upgrades.len(),
-            net.counters(1).upgrades.len()
-        ),
-        (1, 0)
+        (hour(host_ids[0]).await, hour(host_ids[1]).await),
+        (1 + i64::try_from(dials(0)).unwrap(), 60)
     );
+    assert_eq!(dials(1), 0);
     assert_eq!(
         relay(&db, &full[0]).await,
         Some(("active".into(), "unknown".into(), 1))
@@ -658,8 +664,9 @@ async fn lock_lost_mid_attempt() {
         // The answer that passes step 2 comes after the loss.
         net.closed(0, "auth-required: members only");
     };
+    let tester = Tester::new(&census.net);
     let (passed, ()) = tokio::join!(
-        validate::pass(&census.net, &census.store, &census.lock, &census.clock),
+        validate::pass(&tester, &census.store, &census.lock, &census.clock),
         lose
     );
     assert!(passed.is_err(), "a pass wrote on a lost lock");
@@ -854,8 +861,9 @@ async fn seeds_paced() {
         });
         upgraded == eoses && sleeping + upgraded >= SEEDS
     });
+    let tester = Tester::new(&net);
     let tally = tokio::select! {
-        tally = validate::pass(&net, &store, &lock, paused.turns.as_ref()) => tally.unwrap(),
+        tally = validate::pass(&tester, &store, &lock, paused.turns.as_ref()) => tally.unwrap(),
         () = drive => unreachable!(),
     };
     let mut upgrades: Vec<i64> = nets
@@ -895,8 +903,8 @@ enum Host {
     TwoPorts,
     /// One listener: the relays `/d` and `/e`, so step 1 of the alias test is due on their endpoint; no candidate.
     Step1,
-    /// As `OnePort`, with the relay at its hourly ceiling of 12 connections: its check is late, with no connection. The
-    /// validation pass starts once the round has ended.
+    /// As `TwoPorts`, with the relay at its hourly ceiling of 12 connections: its check is late, with no connection.
+    /// The validation pass starts once the round has ended.
     RelayFull,
 }
 
@@ -907,7 +915,7 @@ enum Host {
 /// candidates that passed, or the catch-all endpoints.
 async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
     let db = TempDb::new().await;
-    let shared = matches!(host, Host::OnePort | Host::Step1 | Host::RelayFull);
+    let shared = matches!(host, Host::OnePort | Host::Step1);
     let ports = if shared {
         vec![vec![(At::Exact("/d".into()), 0), (At::Default, 1)]]
     } else {
@@ -969,7 +977,7 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
     let turns = paused.turns.as_ref();
     let round = Box::pin(checks.round(&store, turns, T0, T0 + 5 * MIN));
     let validated = Box::pin(async {
-        let tally = validate::pass(&dialer, &store, &lock, turns).await;
+        let tally = validate::pass(&tester, &store, &lock, turns).await;
         tally.unwrap().passed
     });
     let both = async {
@@ -977,7 +985,8 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
             Host::OnePort | Host::TwoPorts => tokio::join!(round, validated),
             Host::RelayFull => (round.await, validated.await),
             Host::Step1 => {
-                let (round, tested) = tokio::join!(round, Box::pin(tester.pass(&store, turns)));
+                let (round, tested) =
+                    tokio::join!(round, Box::pin(tester.pass(&store, &lock, turns)));
                 tested.unwrap();
                 let written = catch_all_hosts(&db).await.len();
                 (round, u64::try_from(written).unwrap())
@@ -1015,7 +1024,7 @@ fn opens(checked: &Checked) -> Vec<(RelayId, CheckStatus, Option<CheckReason>, u
 
 // Property: two census connections to one host from two passes that run at once, the check of a relay in a round and
 // the validation attempt of a candidate or the test of step 1 of the alias test, start at least `HOST_GAP` (1 s) apart,
-// whichever comes first: on one listener, and on two listeners of the host at two ports (a host that spreads its relays
+// but the two of one comparison, whichever comes first: on one listener, and on two listeners of the host at two ports (a host that spreads its relays
 // over ports gets no more starts). With a gap inside each pass only, the second would start one pace turn (200 ms)
 // after the first. Each reaches its relay: the checks are `ok`, the candidate passes, the endpoint is catch-all. Source
 // of truth: docs/spec/census.md#pace, rule 2 ("at least 1 s between two connection starts", host names compared after
@@ -1023,13 +1032,16 @@ fn opens(checked: &Checked) -> Vec<(RelayId, CheckStatus, Option<CheckReason>, u
 // paused clock.
 #[tokio::test]
 async fn one_host_gap_across_passes() {
-    for (host, checks) in [(Host::OnePort, 1), (Host::TwoPorts, 1), (Host::Step1, 2)] {
+    for (host, checks, comparisons) in [
+        (Host::OnePort, 1, 1),
+        (Host::TwoPorts, 1, 0),
+        (Host::Step1, 2, 1),
+    ] {
         let (starts, opens, second) = two_passes(host).await;
-        assert_eq!(starts.len(), checks + 1, "{starts:?}");
-        assert!(
-            starts.windows(2).all(|w| w[1] - w[0] >= 1_000),
-            "{starts:?}"
-        );
+        // The two connections of a comparison of the alias test share a turn.
+        let close = starts.windows(2).filter(|w| w[1] - w[0] < 1_000).count();
+        assert_eq!(close, comparisons, "{starts:?}");
+        assert!(starts.len() > checks, "{starts:?}");
         assert_eq!((opens, second), (vec![CheckStatus::Ok; checks], 1));
     }
 }
@@ -1152,8 +1164,9 @@ async fn no_gap_on_an_overlay_host() {
         coordination,
         Duration::from_millis(200),
     );
+    let tester = Tester::new(&net);
     let tally = tokio::select! {
-        tally = validate::pass(&net, &store, &lock, paused.turns.as_ref()) => tally.unwrap(),
+        tally = validate::pass(&tester, &store, &lock, paused.turns.as_ref()) => tally.unwrap(),
         () = paused.drive(|_| true) => unreachable!(),
     };
     let ended = paused.turns.ms();
@@ -1349,7 +1362,7 @@ async fn budget_read_in_the_turn() {
                     // Boxed: the four on one stack are more than a test thread has.
                     tokio::join!(
                         Box::pin(checks.round(&census.store, &census.clock, start, hour + 3 * MIN)),
-                        Box::pin(tester.pass(&census.store, &census.clock)),
+                        Box::pin(tester.pass(&census.store, &census.lock, &census.clock)),
                         Box::pin(validate::attempt(&census.net, one, start)),
                         Box::pin(validate::attempt(&census.net, two, start)),
                     )
@@ -1531,7 +1544,8 @@ async fn a_full_host_stops_no_pass() {
         .unwrap();
     let upgrades = || net.counters(0).upgrades.len() + net.counters(1).upgrades.len();
 
-    let tally = Box::pin(validate::pass(&dialer, &store, &lock, &clock)).await;
+    let tester = Tester::new(&dialer);
+    let tally = Box::pin(validate::pass(&tester, &store, &lock, &clock)).await;
     assert_eq!(
         tally.unwrap(),
         validate::Tally {
@@ -1649,7 +1663,8 @@ async fn no_dial_waits_for_the_next_hour() {
         two.map(|r| (r, CheckStatus::Ok, None, 0))
     );
     let tester = Tester::new(&dialer);
-    Box::pin(tester.pass(&store, &clock)).await.unwrap();
+    let lock = store.census_lock().await.unwrap();
+    Box::pin(tester.pass(&store, &lock, &clock)).await.unwrap();
     assert_eq!(catch_all_hosts(&db).await, ["two.test"]);
     assert_eq!(attempt("one.test", "/c", T0).await, late);
     let first = table_clock.now();

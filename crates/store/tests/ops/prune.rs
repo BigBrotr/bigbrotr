@@ -2077,7 +2077,7 @@ async fn imported(db: &TempDb, run: NonZeroU16, block: Block) {
 async fn imports_row(db: &TempDb, run: NonZeroU16) {
     let row = format!(
         "INSERT INTO imports SELECT {run}, 1, 'jsonl:{run}', 'jsonl', 0, '', toDateTime64('2026-12-12 10:00:00', 3, 'UTC'), \
-         toDateTime64('2026-12-12 11:00:00', 3, 'UTC'), 0, 0, 0, 0"
+         toDateTime64('2026-12-12 11:00:00', 3, 'UTC'), 0, 0, 0, 0, []"
     );
     db.clickhouse().query(&row).execute().await.unwrap();
 }
@@ -2196,7 +2196,7 @@ async fn import_removes_one_run() {
         forms_logged(&db).await,
         [(
             "import".into(),
-            "{\"import\":2}".into(),
+            "{\"import\":2,\"meta\":[]}".into(),
             logged,
             "done".into(),
             3
@@ -2986,7 +2986,7 @@ async fn end_pause_holder(db: &TempDb) {
 /// (docs/spec/collect.md#dedupe).
 async fn judge(store: &Store, map: &mut Map, e: &Event, relay: RelayId) -> (Admitted, Seen) {
     let a = copy(e, relay, W_MS + 3_000);
-    let seen = match map.lookup(&e.id) {
+    let seen = match map.lookup(&e.id, e.created_at) {
         Seen::Unsure if resolve(store, &[Key::of(e)]).await.unwrap().is_empty() => {
             map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival)
         }

@@ -12,36 +12,40 @@ use serde_json::{Value, json};
 use super::stack::{Release, docker, text};
 use super::until;
 
-/// The two lines of `init --store nothing` (docs/spec/config.md#questions), and every value that needs a key file or the
-/// proxy.
-const MONITOR_ONLY: &str = "\
-[collect]
-relays = [\"wss://relay.example.com\"]
-networks = [\"clearnet\", \"tor\"]
-auth = \"on\"
-default = \"skip\"
+/// Edits of the file of `init --store nothing`: every value that needs a key file or the proxy. The table of a key that
+/// stands in two tables is with it.
+const KEYS_AND_TOR: [(&str, &str); 5] = [
+    (
+        "# networks = [\"clearnet\"]",
+        "networks = [\"clearnet\", \"tor\"]",
+    ),
+    ("# auth = \"off\"", "auth = \"on\""),
+    ("# write_probe = false", "write_probe = true"),
+    (
+        "[census.publish]\n# enabled = false",
+        "[census.publish]\nrelays = [\"wss://monitor.example.com\"]\nenabled = true",
+    ),
+    ("# vantage = \"auto\"", "vantage = \"\""),
+];
 
-[collect.kinds]
-encrypted = \"skip\"
-
-[resources]
-memory = \"7GB\"
-
-[census]
-write_probe = true
-
-[census.publish]
-enabled = true
-relays = [\"wss://monitor.example.com\"]
-vantage = \"\"
-";
+/// Writes `bigbrotr.toml` again with each of `edits`, and runs `config env`.
+fn edit(release: &Release, edits: &[(&str, &str)]) {
+    let path = release.dir.join("bigbrotr.toml");
+    let mut toml = fs::read_to_string(&path).unwrap();
+    for (from, to) in edits {
+        assert_eq!(toml.matches(from).count(), 1, "{from}:\n{toml}");
+        toml = toml.replace(from, to);
+    }
+    fs::write(&path, toml).unwrap();
+    release.bigbrotr(&["config", "env"]);
+}
 
 fn running(release: &Release) -> BTreeSet<String> {
     let out = text(&release.compose(&["ps", "--services"]), "ps");
     out.lines().map(str::to_owned).collect()
 }
 
-/// Property: with a file that stores no event `docker compose up -d --wait` of an operator that is not root starts
+/// Property: with the file of `init --yes --store nothing` `docker compose up -d --wait` of an operator that is not root starts
 /// census and maintain and no collect; the census writes its first round, `config check` and `doctor` find no error,
 /// and `status` compares no collect. Source of truth: docs/spec/deploy.md#services, docs/spec/census.md#scope.
 fn monitor_only_stack(release: &Release) {
@@ -114,11 +118,11 @@ fn keys(release: &Release, service: &str) -> (BTreeSet<String>, BTreeSet<String>
 /// the file, and no other container has it. Source of truth: docs/spec/security.md#secrets, `docker inspect`.
 fn key_secrets_by_role(release: &Release) {
     // Events are stored again, so collect runs.
-    let toml = MONITOR_ONLY
-        .replace("default = \"skip\"\n", "")
-        .replace("[collect.kinds]\nencrypted = \"skip\"\n\n", "");
-    fs::write(release.dir.join("bigbrotr.toml"), toml).unwrap();
-    release.bigbrotr(&["config", "env"]);
+    let stored = [
+        ("\ndefault = \"skip\"", "\ndefault = \"full\""),
+        ("\nencrypted = \"skip\"", "\nencrypted = \"lean\""),
+    ];
+    edit(release, &stored);
     text(&release.compose(&["up", "-d"]), "up");
     assert!(running(release).contains("collect"));
     let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
@@ -150,13 +154,12 @@ fn key_secrets_by_role(release: &Release) {
 #[test]
 fn services_follow_the_configuration() {
     let release = Release::beside_services(
-        &["--relay", "wss://relay.example.com"],
+        &["--relay", "wss://relay.example.com", "--store", "nothing"],
         &[],
         &json!({"networks": {"default": {"internal": true}}}),
     );
-    fs::write(release.dir.join("bigbrotr.toml"), MONITOR_ONLY).unwrap();
     release.secret("probe_key", &"7".repeat(64));
-    release.bigbrotr(&["config", "env"]);
+    edit(&release, &KEYS_AND_TOR);
     release.wait_for(&["maintain", "tor"]);
     text(&release.compose(&["up", "-d"]), "up");
     let mut cases = Cases::default();

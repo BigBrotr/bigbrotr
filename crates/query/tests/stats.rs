@@ -143,10 +143,11 @@ async fn world() -> TempDb {
     insert(
         &db,
         "imports",
-        "id, job, source, format, started, ended",
+        // a run writes `meta_kinds` with its row, `[]` while it has stored no event at `meta`
+        "id, job, source, format, started, ended, meta_kinds",
         &[
-            &format!("3, 1, 'jsonl:one', 'jsonl', {0}, {0}", at(FIRST)),
-            &format!("7, 2, 'jsonl:two', 'jsonl', {0}, {0}", at(D + 1) + 60),
+            &format!("3, 1, 'jsonl:one', 'jsonl', {0}, {0}, []", at(FIRST)),
+            &format!("7, 2, 'jsonl:two', 'jsonl', {0}, {0}, []", at(D + 1) + 60),
         ],
     )
     .await;
@@ -1818,6 +1819,20 @@ async fn targets_and_marked() {
         let q = query_storing(&db, kinds).await;
         unknown(&whole(&db, &q, "deletions").await, word);
     }
+    // an import at `meta` of a kind that marks no event, then of one that does
+    for (run, kinds, is_known) in [(8, "[7, 1984]", true), (9, "[62]", false)] {
+        let row = format!("{run}, {kinds}");
+        insert(&db, "imports", "id, meta_kinds", &[&row]).await;
+        let doc = whole(&db, &q, "deletions").await;
+        if is_known {
+            assert_eq!((&doc["marked"], &doc["missing"]), (&marked, &json!({})));
+            assert!(doc["targets"].is_object());
+        } else {
+            unknown(&doc, "not_measured");
+        }
+    }
+    // no import at `meta` is left, so the period alone holds them
+    run(&db, "TRUNCATE TABLE imports").await;
     insert(
         &db,
         "config_log",
@@ -2216,9 +2231,9 @@ async fn cut_after_an_import_went() {
     insert(
         &db,
         "imports",
-        "id, job, source, format, started, ended",
+        "id, job, source, format, started, ended, meta_kinds",
         &[&format!(
-            "4, 3, 'jsonl:wrong', 'jsonl', {started}, {started}"
+            "4, 3, 'jsonl:wrong', 'jsonl', {started}, {started}, []"
         )],
     )
     .await;

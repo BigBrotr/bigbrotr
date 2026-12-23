@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod page;
 pub mod progress;
 pub mod prune;
+mod publication;
 pub mod rebuild;
 pub mod reconcile;
 pub mod repair;
@@ -76,6 +77,9 @@ pub struct Facts {
     pub config: Option<Checked>,
     /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
     pub file: Option<applied::File>,
+    /// Serve answers without a token and nothing stands in front of it (docs/spec/security.md#public-mode), as the app
+    /// reads it from the file and `.env`: a warning of `doctor`.
+    pub public_without_proxy: bool,
     /// The open setup gaps as the app reads them (docs/spec/deploy.md#setup-gaps), for the `setup` line of `doctor`;
     /// `None`: the app did not read them.
     pub setup: Option<Vec<SetupGap>>,
@@ -104,6 +108,7 @@ impl Default for Facts {
         Facts {
             config: None,
             file: None,
+            public_without_proxy: false,
             setup: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
@@ -201,6 +206,11 @@ pub enum OpsCmd {
         /// Exit 3 when a warning is found, as on a problem
         #[arg(long)]
         strict: bool,
+        /// Print one JSON document for a bug report: doctor, status, status census and config check, with no secret and
+        /// no relay URL
+        // The binary makes it: the documents of the other commands are not of this crate.
+        #[arg(long)]
+        report: bool,
         #[arg(skip)]
         facts: Facts,
     },
@@ -326,6 +336,7 @@ impl OpsCmd {
             OpsCmd::Doctor {
                 full,
                 strict,
+                report: _,
                 facts,
             } => {
                 let stop = full.then(Stop::read_only);

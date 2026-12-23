@@ -4,6 +4,7 @@
 
 mod health;
 mod jobs;
+pub(crate) mod lag;
 mod tick;
 
 use std::time::{Duration, SystemTime};
@@ -21,6 +22,7 @@ use crate::config;
 use crate::host::{Signals, Stopped, starts};
 use crate::login::User;
 use jobs::Jobs;
+use lag::Lag;
 use tick::Maintain;
 
 pub(crate) use health::readiness;
@@ -58,8 +60,9 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         config,
         derived,
         loaded,
+        ..
     } = match config::start(&global.config, config::Service::Maintain, seeds, out) {
-        Ok(start) => start,
+        Ok((start, _)) => start,
         Err(code) => return code,
     };
     // maintain reads `relays` and `memory`, so the `else` never runs.
@@ -82,7 +85,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        match runtime.block_on(run(&config, derived, (&ch, &pg), courier, (since, loaded))) {
+        let given = (courier, handles.lag);
+        match runtime.block_on(run(&config, derived, (&ch, &pg), given, (since, loaded))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(Ended::Store(e)) => Failure::store(&e).print(out),
@@ -112,7 +116,7 @@ async fn run(
     config: &config::Config,
     derived: config::Derived,
     (ch, pg): (&str, &str),
-    courier: Courier,
+    (courier, lag): (Courier, Lag),
     (since, loaded): (SystemTime, String),
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;
@@ -156,6 +160,7 @@ async fn run(
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
         answered_ms: None,
+        lag,
         jobs: Jobs::new(
             &jobs::TABLE,
             own,

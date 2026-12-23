@@ -84,6 +84,14 @@ impl DotEnv {
         }
     }
 
+    /// Each key that a line of the operator sets, with its value; none whose value only Compose can know.
+    pub(super) fn set(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.lines.iter().filter_map(|line| match &line.value {
+            Value::Text(text) => Some((line.key.as_str(), text.as_str())),
+            Value::OfTheShell => None,
+        })
+    }
+
     /// The first line of the operator that sets a key of the block: its number and its key.
     pub(super) fn sets(&self, of_the_block: impl Fn(&str) -> bool) -> Option<(usize, &str)> {
         let line = self.lines.iter().find(|l| of_the_block(&l.key))?;

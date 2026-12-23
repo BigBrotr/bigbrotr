@@ -1537,6 +1537,7 @@ fn status_keeps_the_keys_of_v02() {
         "setup[].id",
         "config_applied",
         "generated_current",
+        "collects",
         "config_fix",
         "roles.collect.config_applied",
         "roles.collect.bottleneck",

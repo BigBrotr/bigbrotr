@@ -13,47 +13,11 @@ use super::{Config, Derived, File, Finding, NO_FILE};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::cli::{Failure, Out};
 use crate::date::Date;
-use crate::key::KeyFile;
+use crate::key::{Keys, Needs};
 
 /// The two lines of `.env` that a service can have as a variable.
 pub(crate) const BACKUP_URL: &str = "BIGBROTR_BACKUP_URL";
 pub(crate) const INSTANCE: &str = "BIGBROTR_INSTANCE";
-
-/// One use of a key file: the service that reads it, and the value of `bigbrotr.toml` that needs it. The check of the
-/// file (docs/spec/config.md#errors) and the mounts of `config env` read this one table.
-pub(crate) struct KeyUse {
-    pub(crate) file: KeyFile,
-    pub(crate) service: Service,
-    /// The path of the key that has the value, and the value as an error names it.
-    pub(super) key: &'static str,
-    pub(super) what: &'static str,
-    pub(crate) on: fn(&Config) -> bool,
-}
-
-/// Which service gets which key file (docs/spec/security.md#secrets).
-pub(crate) const KEY_USES: [KeyUse; 3] = [
-    KeyUse {
-        file: KeyFile::Identity,
-        service: Service::Collect,
-        key: "collect.auth",
-        what: "auth = \"on\"",
-        on: |c| c.auth,
-    },
-    KeyUse {
-        file: KeyFile::Identity,
-        service: Service::Census,
-        key: "census.publish.enabled",
-        what: "enabled = true in [census.publish]",
-        on: |c| c.publish.enabled && c.publish.key_file.is_none(),
-    },
-    KeyUse {
-        file: KeyFile::Probe,
-        service: Service::Census,
-        key: "census.write_probe",
-        what: "write_probe = true",
-        on: |c| c.census.write_probe,
-    },
-];
 
 /// What a service starts from.
 #[derive(Debug)]
@@ -65,6 +29,8 @@ pub(crate) struct Start {
     /// `role_hash` of what this process has: `config`, the lines of its environment and the alert targets that it was
     /// given. A role writes it into its status row at each tick (`bigbrotr_store::applied::LOADED`).
     pub(crate) loaded: String,
+    /// The keys that its values need.
+    pub(crate) needs: Needs,
 }
 
 /// Reads for `service` the file at `path`, its own file or a whole `bigbrotr.toml`: both give the same start. The
@@ -80,15 +46,19 @@ pub(crate) fn for_role(
     let start = file.config().map(|config| {
         let derived = file.derived(&config, seeds);
         let loaded = loaded(&config, service);
-        Start {
+        (config, derived, loaded)
+    });
+    // Serve reads the values that need a key, to show them, and signs with none.
+    file.needs.all.retain(|need| need.role == service.name());
+    match start {
+        Some((config, derived, loaded)) if file.errors.is_empty() => Ok(Start {
             config,
             derived,
             loaded,
-        }
-    });
-    start
-        .filter(|_| file.errors.is_empty())
-        .ok_or_else(|| File::sorted(file.errors))
+            needs: file.needs,
+        }),
+        _ => Err(File::sorted(file.errors)),
+    }
 }
 
 fn loaded(config: &Config, service: Service) -> String {
@@ -108,15 +78,21 @@ fn loaded(config: &Config, service: Service) -> String {
     role_hash(config, service, &given)
 }
 
-/// `for_role` at the start of a role. `Err` is the exit code of a role that does not start, 2, after its log lines
-/// (docs/spec/config.md#errors); with `--json` a problem document goes to stdout too.
+/// `for_role` at the start of a role, with the keys that the role signs with, each logged by its npub. `Err` is the exit
+/// code of a role that does not start, 2, after its log lines (docs/spec/config.md#errors); with `--json` a problem
+/// document goes to stdout too.
 pub(crate) fn start(
     path: &Path,
     service: Service,
     seeds: Option<Result<Seeds, String>>,
     out: &Out,
-) -> Result<Start, u8> {
-    for_role(path, service, crate::date::today(), seeds).map_err(|errors| {
+) -> Result<(Start, Keys), u8> {
+    let started = for_role(path, service, crate::date::today(), seeds).and_then(|start| {
+        let keys = start.needs.of_role(crate::env)?;
+        keys.log();
+        Ok((start, keys))
+    });
+    started.map_err(|errors| {
         if !no_file(&errors) {
             tracing::error!(errors = errors.len(), file = %path.display(), "configuration invalid");
         }
@@ -154,7 +130,7 @@ pub(crate) fn role_file(config: &Config, service: Service) -> String {
     let default = Config::default();
     let mut text = String::new();
     let mut table = "";
-    for key in KEYS.iter().filter(|k| k.readers.contains(&service)) {
+    for key in KEYS.iter().filter(|k| k.read_by(service)) {
         let value = (key.write)(config);
         let Some(written) = value.as_ref().filter(|_| value != (key.write)(&default)) else {
             continue;
@@ -185,7 +161,7 @@ pub(crate) struct Given<'a> {
 /// refuse is the word `refused`, whatever it says.
 pub(crate) fn role_hash(config: &Config, service: Service, given: &Given<'_>) -> String {
     let (backup, instance, secrets): (bool, bool, &[&str]) = match service {
-        Service::Collect | Service::Census => (false, false, &[]),
+        Service::Collect | Service::Census | Service::Serve => (false, false, &[]),
         Service::Migrate => (true, false, &[]),
         Service::Maintain => (true, true, &["notify_url", "heartbeat_url"]),
     };

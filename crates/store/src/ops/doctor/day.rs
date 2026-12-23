@@ -255,7 +255,7 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 ///
 /// The mark and the imports are read before the `batch` rows: a writer that starts after them writes rows of its own
 /// seal days only, which are after every closed day, and a `batch` row read later is only newer.
-pub(super) async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
+pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
     let clean = store.collect_clean().await?;
     let live = store.live_imports(None).await?;
     let live: Vec<String> = live
@@ -325,6 +325,16 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
         }
     };
     Ok((from..=last_closed(store, today).await?).collect())
+}
+
+/// Whether the insert day `day` is closed at `today`. A day with a stored check was closed, so it stays closed for a
+/// writer that starts again after it.
+pub async fn is_closed(store: &Store, day: Day, today: Day) -> Result<bool, Error> {
+    if day >= today {
+        return Ok(false);
+    }
+    let checked = invariant_day::last_whole(store.postgres(), Day::MAX).await?;
+    Ok(checked >= Some(day) || last_closed(store, today).await? >= day)
 }
 
 /// Runs the two checks of the closed day `d` and writes one `invariant_day` row each, with the time it took; a check

@@ -226,7 +226,8 @@ services:
     mem_limit: ${BIGBROTR_MEM_SERVE:?run bigbrotr config env}
     secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
     environment: {<<: *bbenv, BIGBROTR_LISTEN: "0.0.0.0:7070", BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens,
-                  BIGBROTR_EDGE_SUBNET: "172.31.255.0/28"}   # trust rule: security.md#public-mode
+                  BIGBROTR_EDGE_SUBNET: "172.31.255.0/28",   # trust rule: security.md#public-mode
+                  COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"}   # its start warns of public mode without a proxy
     networks: [default, edge]
     ports: ["127.0.0.1:7070:7070"]                          # this computer only
     healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
@@ -629,7 +630,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 
 | What | How | When |
 |---|---|---|
-| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention`, `prune_kept` and `headline_log` from v0.4, `transitions` from v0.5) and the statistics tables, `rank_runs` included | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
+| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention`, `prune_kept` and `headline_log` from v0.4, `transitions` from v0.5, `rank_runs` and `rank` from v0.10); the other statistics tables are built again after a restore ([statistics.md#rebuild](statistics.md#rebuild)) | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
 | PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table but `part_snapshot` itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `part_snapshot` | not copied: it holds block numbers of this ClickHouse, and `RESTORE` gives each part new ones; maintain writes it again each day ([data.md#postgresql](data.md#postgresql)) | — |
 | `bigbrotr.toml` and your lines of `.env` | copied as the last `config env` read them: the two files of `deploy/config/` ([The copy for the backup](#install-files)) | with each backup |
@@ -648,7 +649,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 <target>/backups/<backup id>/BACKUP.json             written last: if it is there, the backup is complete
 ```
 
-`BACKUP.json` (`bigbrotr.backup/1`) names, for every record and statistics table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count of that piece; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. The keys:
+`BACKUP.json` (`bigbrotr.backup/1`) names, for every record table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count of that piece; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. The keys:
 
 ```json
 { "format": "bigbrotr.backup/1", "id": "2027-02-02T0300Z", "tag": null, "bigbrotr": "0.3.0",
@@ -668,7 +669,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 
 Which piece is the base of a new increment: the piece that the newest complete manifest names for that partition, never the newest folder at the target. An interrupted backup leaves a piece without its `.backup` file, and ClickHouse refuses such a piece as a base (`BACKUP_NOT_FOUND`, measured), so a base read from the folders would make every later backup of that partition fail. A partition gets a new base piece when its chain reaches 30 pieces (start value), so a restore reads a bounded chain, when a failed verify marked its chain bad ([Backup verify](#backup-verify)), and from v0.5 when `maintain` compacted it since the start of the backup of the newest complete manifest (`repeats.compacted_at`, [data.md#compaction](data.md#compaction)). The manifest format is settled at the tag `0.1.0` and frozen at v1.0, the first release whose backups a user keeps.
 
-Why a new base after a compaction: a compaction is what takes the rows of a prune, and the old rows of lowered events, off the disk ([data.md#marked-gone](data.md#marked-gone)). An increment on the old chain would keep the old pieces, with those rows, for as long as the month is quiet. With a new base every backup that needs them began before the end of the compaction, so expiry removes them 35 days after it. The cost is at most one copy of the partition at the target, and an increment is close to it: after a rewrite that changed 400 of 400,000 rows it wrote 12.9 MB, the base 14.5 MB, because it shares only the column files that did not change (measured, ClickHouse 26.8.59.11). The largest case is a first `prune --marked`: it rewrites every month that holds a marked event, which is almost every month, so the backups after its compactions write each of those months whole while the old pieces wait for their 35 days. For that time the target needs room for up to one more copy of `events`. The time of the parts (`modification_time`) cannot tell a rewrite: a lightweight delete gives every part of the partition a new one (measured).
+Why a new base after a compaction: a compaction is what takes the rows of a prune, and the old rows of lowered events, off the disk ([data.md#marked-gone](data.md#marked-gone)). An increment on the old chain would keep the old pieces, with those rows, for as long as the month is quiet. With a new base every backup that needs them began before the end of the compaction, so expiry removes them 35 days after it. The cost is at most one copy of the partition at the target, and an increment is close to it: after a rewrite that changed 400 of 400,000 rows it wrote 12.9 MB, the base 14.5 MB, because it shares only the column files that did not change (measured, ClickHouse 26.8.59.11). The largest case is `prune --marked`: maintain then rewrites every month in which it lowered an event, which is almost every month, so the backups after its compactions write each of those months whole while the old pieces wait for their 35 days. For that time the target needs room for up to one more copy of `events`, for each run of the last 35 days ([config.md#marked](config.md#marked) gives the interval of a timer). The time of the parts (`modification_time`) cannot tell a rewrite: a lightweight delete gives every part of the partition a new one (measured).
 
 ```sql
 -- what maintain runs, per table and changed partition (file:// target; an s3:// target names S3(bb_backup, '<path>'))
@@ -694,7 +695,7 @@ A partition is copied when it changed since the backup of the newest complete ma
 2. The needed pieces: the union of every piece and every chain member that a kept manifest names.
 3. Delete the manifests outside the kept set first, then every piece outside the needed set, the pieces that no manifest names included.
 
-A piece is deleted only when no kept backup needs it, so an old month that receives no rows keeps its one base piece for as long as any kept backup names it. A crash between two steps leaves extra pieces, never a kept manifest without its pieces; the next run deletes them. The two tagged backups keep what a later prune or `[collect] marked` took out of the record, at any age: a new backup with a tag of the same sort (`backup run --tag <name>`) takes the place of the older one.
+A piece is deleted only when no kept backup needs it, so an old month that receives no rows keeps its one base piece for as long as any kept backup names it. A crash between two steps leaves extra pieces, never a kept manifest without its pieces; the next run deletes them. The two tagged backups keep what a later prune took out of the record, at any age: a new backup with a tag of the same sort (`backup run --tag <name>`) takes the place of the older one.
 
 Tests: `backup::new_base_after_compaction` (v0.5). `backup_expiry_keeps_bases`: 40 simulated days with one partition unchanged since day 1, and one partition dropped by `prune --before` on day 20; on day 36 and day 40 every kept backup restores, partition by partition; no manifest after day 20 names the dropped partition, and its pieces are gone once no kept manifest names it. `backup_after_killed_piece`: a backup killed in the middle of a piece; the next backup chains on the piece of the newest complete manifest and passes; expiry deletes the unnamed piece; a restore of the new backup passes. `backup_lock_single_writer`: `backup run` started during maintain's backup waits, then exits 1 with the holder's name. `backup::failed_run_keeps_the_newest`: one backup 36 days old with no tag; a run that fails after its expiry leaves it complete at the target, and the next run that passes chains on it and then removes it.
 
@@ -742,9 +743,9 @@ Release: v0.3 (the daily step, proven on a small data set); v1.0 (a whole cycle 
 
 The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back.
 
-**A restore brings back what was removed after the backup.** The record is as the backup holds it, so the rows of each later `prune` are there again, `prune --marked` included: `restore` ends with a line that says so, and the operator runs those prunes again. What `[collect] marked` lowered needs no command: the day job goes on from the `done_ins` that the backup holds for the step `marked` and lowers the days after it, and a request that collect fetches again lowers its events when that day closes ([data.md#marked-level](data.md#marked-level)).
+**A restore brings back what was removed after the backup.** The record is as the backup holds it, so the rows of each later `prune` are there again, `prune --marked` included: `restore` ends with a line that says so, and the operator runs those prunes again.
 
-After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: `bigbrotr.toml.restored` holds `[census.publish] enabled = false` and, from v0.10, `[rank.publish] enabled = false`, each with a comment line that names the restore ([security.md#secrets](security.md#secrets)).
+After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: a table `[census.publish]` or `[rank.publish]` that the backup has with `enabled = true` is in `bigbrotr.toml.restored` with `enabled = false`, below a comment line that names the restore; nothing else of the file changes ([security.md#secrets](security.md#secrets)).
 
 **Rollback on the same host** (after an upgrade that went wrong). The live data stays untouched until the rollback is proven:
 
@@ -835,7 +836,7 @@ Nothing to type. An acknowledged epoch is on disk (fsync of the record), and the
 - `doctor` reports ClickHouse's detached parts: a part that ClickHouse moved aside at start as broken or unexpected is a problem with its table and partition.
 - `migrate` makes the SQL users again. ClickHouse 26.8 writes the file of a user, a settings profile or a workload with no fsync, so a power loss can leave such a file empty or older while the ledger names its migration as applied; the password step rewrites the file of each user at every start. At each start the user step drops a user whose file ClickHouse cannot read (code 515: no statement on that user works until then), runs again each statement of the applied ClickHouse files that makes a user, a grant, a revoke, a settings profile, the CPU resource or a workload, then sets each password ([Secrets](#secrets)). Test: `schema::users::earlier_objects_take_the_file`, its case `user_step_repairs_after_a_power_loss`. Not covered yet (#2038): an empty file of a settings profile stops ClickHouse at start (code 515, exit 3), before `migrate` can run.
 
-The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with `doctor --json`; if the rows matter, restore into a new data folder as in the rollback steps of [Restore](#restore).
+The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with the file of `doctor --report`; if the rows matter, restore into a new data folder as in the rollback steps of [Restore](#restore).
 
 Release: v0.3
 
@@ -891,7 +892,7 @@ setup     backup none · notify off · heartbeat off
 | Endpoint | Meaning |
 |---|---|
 | `/healthz` | the process is alive: 200 while it answers |
-| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s; maintain: a tick that both engines answered ended in the last 30 s); else 503 with the reason |
+| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s; maintain: a tick that both engines answered ended in the last 30 s; serve: both engines answer and hold their schema); else 503 with the reason |
 | `/metrics` | Prometheus metrics, names `bb_<part>_…` after the part of the product that each measures ([code.md#metrics](code.md#metrics)), no per-relay label |
 | `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
 
@@ -914,7 +915,7 @@ The peer address is never a security boundary: inside a container, a remote clie
 To make the pages public, with HTTPS from Caddy:
 
 1. In `.env`: `BIGBROTR_DOMAIN=bigbrotr.example.org` and `COMPOSE_PROFILES=proxy`. The name must point to the host, and ports 80 and 443 must reach it. `config check` exits 2 when the profile is on and the domain is empty.
-2. In `bigbrotr.toml`: `[serve] access = "public"`; `bigbrotr config check`. Its block `exposed` says what an anonymous reader gets and what needs a token, the limits that protect the machine, and what is left of an event marked deleted, vanished or expired ([config.md#config-check](config.md#config-check)): read it before step 3.
+2. In `bigbrotr.toml`: `[serve] access = "public"`; `bigbrotr config check`. Its block `exposed` says what an anonymous reader gets and what needs a token, the limits that protect the machine, and that an event marked deleted, vanished or expired is served as it is stored, with the command that takes its content out ([config.md#config-check](config.md#config-check)): read it before step 3.
 3. `bigbrotr config env`, then `docker compose up -d`. Caddy gets the certificate by itself and forwards to serve over the `edge` network.
 4. Check from another network: `curl -sI https://bigbrotr.example.org/` gives 200, and `curl -s https://bigbrotr.example.org/v1/status` gives 401.
 
@@ -966,7 +967,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | A relay gives no events | `bigbrotr relay show <url>` | AUTH required, paused (rate limit) or refuses this installation (class `refused`), unreachable from this installation (`down`) | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
 | Search off by itself | `TextIndexStopped`; `status`: "text index stopped: not enough memory" | the largest part of `events` holds more text than the ClickHouse share can index ([config.md#search-guard](config.md#search-guard)) | raise `memory` to the row of [config.md#search-cost](config.md#search-cost), or set `[search] enabled = false`; then `bigbrotr config env && docker compose up -d`, which restarts maintain |
 | Search by id: "index incomplete" | `DerivedLag` | locators rebuilding after a restore or a power loss | wait for maintain; the answer is not "not found" by design |
-| `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `bigbrotr reconcile`, then `bigbrotr scrub`; open an issue with `doctor --json` |
+| `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `bigbrotr reconcile`, then `bigbrotr scrub`; open an issue with the file of `doctor --report` |
 
 Release: v0.3
 

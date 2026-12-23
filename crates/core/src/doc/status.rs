@@ -57,6 +57,9 @@ pub struct StatusDoc {
     /// The one way to apply the files; `[]`: nothing to do (docs/spec/config.md#reload).
     pub config_fix: Option<Vec<String>>,
     pub schema: SchemaVersions,
+    /// The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is
+    /// null because none is to run.
+    pub collects: bool,
     pub roles: Roles,
     /// What collect has written since the first start; null before the first acknowledged epoch.
     pub seen: Option<Seen>,

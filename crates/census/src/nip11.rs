@@ -46,6 +46,7 @@ impl std::error::Error for Bad {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Doc {
     facts: Facts,
+    lists: Lists,
     /// The rule that each field breaks, by the path of the field.
     broken: BTreeMap<Cow<'static, str>, Rule>,
     norm: [u8; 32],
@@ -69,6 +70,16 @@ pub struct Facts {
     pub retention: Option<Vec<RetentionEntry>>,
 }
 
+/// The lists of texts that only the NIP-66 events carry (docs/spec/nip66.md#layer-1, #extended), each as the relay
+/// states it and empty when it states none, or one against a rule. No relay document holds them, so `docs.facts` does
+/// not either: `nip66` reads them from the stored body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lists {
+    pub tags: Vec<String>,
+    pub language_tags: Vec<String>,
+    pub attributes: Vec<String>,
+}
+
 /// The kind of a conformance error, the first word of its code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rule {
@@ -90,7 +101,7 @@ impl Rule {
 }
 
 /// The texts that no part of the product reads: only their type is judged, and nothing of them is kept. So it is with
-/// `KEYS`, `LISTS` and `fees`.
+/// `KEYS`, `relay_countries` and `fees`.
 const TEXTS: [(&str, Rule); 9] = [
     ("name", Rule::Type),
     ("description", Rule::Type),
@@ -104,8 +115,6 @@ const TEXTS: [(&str, Rule); 9] = [
 ];
 /// The public keys of a document: the operator's and the relay's own.
 const KEYS: [&str; 2] = ["pubkey", "self"];
-/// The lists of texts of an earlier NIP-11.
-const LISTS: [&str; 4] = ["relay_countries", "language_tags", "tags", "attributes"];
 
 /// Reads the body of an answer.
 pub fn parse(body: &str) -> Result<Doc, Bad> {
@@ -131,6 +140,11 @@ pub fn doc_norm(doc: &Doc) -> [u8; 32] {
 /// The fields of `doc`.
 pub fn extract(doc: Doc) -> Facts {
     doc.facts
+}
+
+/// The lists of `doc`.
+pub fn lists(doc: &Doc) -> &Lists {
+    &doc.lists
 }
 
 impl Facts {
@@ -200,6 +214,7 @@ impl<'de> Deserialize<'de> for Doc {
                 use Rule::{Legacy, Type};
                 let mut doc = Doc {
                     facts: Facts::default(),
+                    lists: Lists::default(),
                     broken: BTreeMap::new(),
                     norm: [0; 32],
                 };
@@ -212,11 +227,23 @@ impl<'de> Deserialize<'de> for Doc {
                         doc.key(field, map.next_value()?);
                         continue;
                     }
-                    if let Some(field) = LISTS.iter().find(|f| **f == key) {
-                        doc.typed::<Vec<Text>>(field, Legacy, map.next_value()?);
-                        continue;
-                    }
                     match &*key {
+                        // Texts of an earlier NIP-11, like the three lists after them.
+                        "relay_countries" => {
+                            doc.typed::<Vec<Text>>("relay_countries", Legacy, map.next_value()?);
+                        }
+                        "tags" => {
+                            let list = doc.typed("tags", Legacy, map.next_value()?);
+                            doc.lists.tags = list.unwrap_or_default();
+                        }
+                        "language_tags" => {
+                            let list = doc.typed("language_tags", Legacy, map.next_value()?);
+                            doc.lists.language_tags = list.unwrap_or_default();
+                        }
+                        "attributes" => {
+                            let list = doc.typed("attributes", Legacy, map.next_value()?);
+                            doc.lists.attributes = list.unwrap_or_default();
+                        }
                         "fees" => {
                             doc.typed::<Object>("fees", Type, map.next_value()?);
                         }
@@ -694,6 +721,15 @@ mod tests {
         );
         let doc = doc(&body);
         assert_eq!(conformance(&doc, true), Vec::<String>::new());
+        let texts = |list: &[&str]| list.iter().map(|&t| t.to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            lists(&doc),
+            &Lists {
+                tags: texts(&["bitcoin"]),
+                language_tags: texts(&["en", "en-419"]),
+                attributes: texts(&["Search"]),
+            }
+        );
         assert_eq!(
             extract(doc),
             Facts {

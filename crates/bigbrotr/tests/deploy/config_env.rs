@@ -475,8 +475,12 @@ fn scale_and_keys_of_each_service() {
     const MEMORY: &str = "[resources]\nmemory = \"11GB\"\ncores = 2\n";
     const PUBLISH: &str = "[census.publish]\nenabled = true\nrelays = [\"wss://monitor.example.com\"]\nvantage = \"\"\n";
     let install = Install::new();
-    for name in ["identity_key", "probe_key", "nip66_key"] {
-        install.secret(name, &"7".repeat(64));
+    for (name, digit) in [
+        ("identity_key", "5"),
+        ("probe_key", "6"),
+        ("nip66_key", "7"),
+    ] {
+        install.secret(name, &digit.repeat(64));
     }
     install.config_env();
     let identity = ("identity_key", "BIGBROTR_IDENTITY_KEY_FILE");
@@ -735,23 +739,32 @@ fn config_env_refuses_before_it_writes() {
         ),
         (
             "a key file of another place",
-            |i| i.publish("/home/me/nip66_key"),
-            "[census.publish] key_file = \"/home/me/nip66_key\" names no key file of its own",
+            |i| {
+                i.secret("../nip66_key", &"7".repeat(64));
+                i.publish(i.path("nip66_key").to_str().unwrap());
+            },
+            "nip66_key\" names no key file of its own",
         ),
         (
             "a key file above secrets/",
-            |i| i.publish("/run/secrets/../nip66_key"),
+            |i| {
+                i.secret("../nip66_key", &"7".repeat(64));
+                i.publish("/run/secrets/../nip66_key");
+            },
             "names no key file of its own",
         ),
         (
             "the file of another secret as the key file",
-            |i| i.publish("/run/secrets/ch_admin"),
+            |i| {
+                i.secret("serve_cookie_key", &"7".repeat(64));
+                i.publish("/run/secrets/serve_cookie_key");
+            },
             "names no key file of its own",
         ),
         (
             "a key file that is missing",
             |i| i.publish("/run/secrets/nip66_key"),
-            "names secrets/nip66_key, which is missing",
+            "there is no file secrets/nip66_key",
         ),
         (
             "no identity key for a publication",
@@ -1037,6 +1050,42 @@ fn config_env_with_no_right_to_write() {
     assert!(!text.contains("generated files stale"), "{text}");
 }
 
+// Property: the profile that puts Caddy in front of serve needs the name that Caddy asks a certificate for: with none,
+// `config check` and `config env` exit 2 with both variables and nothing is written; with one, or with another profile,
+// they run. Source of truth: the row of docs/spec/config.md#errors.
+#[test]
+fn proxy_needs_domain() {
+    let install = Install::new();
+    for (lines, refused) in [
+        ("COMPOSE_PROFILES=proxy\n", true),
+        ("COMPOSE_PROFILES=proxy\nBIGBROTR_DOMAIN=\n", true),
+        (
+            "COMPOSE_PROFILES='observe, proxy'\nBIGBROTR_DOMAIN=' '\n",
+            true,
+        ),
+        ("COMPOSE_PROFILES=*\n", true),
+        (
+            "COMPOSE_PROFILES=proxy\nBIGBROTR_DOMAIN=nostr.example.org\n",
+            false,
+        ),
+        ("COMPOSE_PROFILES=observe\n", false),
+        ("BIGBROTR_DOMAIN=nostr.example.org\n", false),
+    ] {
+        install.set_env(lines);
+        let before = install.tree();
+        for args in [&["config", "check"][..], &["config", "env"]] {
+            let (code, text) = install.run(args);
+            let named = text.contains("COMPOSE_PROFILES") && text.contains("BIGBROTR_DOMAIN=");
+            assert_eq!(
+                (code == 2, named),
+                (refused, refused),
+                "{lines}{args:?}: {code} {text}"
+            );
+        }
+        assert_eq!(install.tree() == before, refused, "{lines}");
+    }
+}
+
 // Property: every bind folder that is missing is made with the owner of `.env`, mode 0700: the data folders, that of
 // Prometheus with its profile on, and the folder of a `file://` target; the folder of your own Prometheus rules too, so
 // that Docker does not make it as root. A bind folder of another uid ends config env, config check and doctor with
@@ -1049,7 +1098,7 @@ fn config_env_bind_folders() {
     assert_ne!(uid, 0, "the case of a user that is not root");
     let backups = install.dir.with_file_name("disk").join("backups");
     install.set_env(&format!(
-        "COMPOSE_PROFILES=proxy,observe\nBIGBROTR_BACKUP_URL='file://{}'\n",
+        "COMPOSE_PROFILES=proxy,observe\nBIGBROTR_DOMAIN=nostr.example.org\nBIGBROTR_BACKUP_URL='file://{}'\n",
         backups.display()
     ));
     let doc = install.config_env();

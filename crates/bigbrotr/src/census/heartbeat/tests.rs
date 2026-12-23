@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use bigbrotr_census::canary::Canary;
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
+use bigbrotr_census::discover::Options;
 use bigbrotr_census::installation::Installation;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_net::addr::TokioClock;
@@ -164,6 +165,8 @@ async fn a_tick_refused_or_hung_ends_no_round() {
             held,
             &net,
             Some(&[]),
+            bigbrotr_census::places::Places::default(),
+            Options::default(),
             // It has no relay to ask: the rounds are `unknown`, and stored as any other.
             Canary::new(&[], &[], Box::new(|| Ok(NoName))),
             &of_run,

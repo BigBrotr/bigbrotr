@@ -80,16 +80,19 @@ mod history_dial {
                 Work::Walk => s.run.actor.history(window(), Class::Paged, SESSION, None),
                 Work::Fetch => s.run.actor.fetch(s.ids.clone(), SESSION),
                 Work::Sync => {
-                    let local = (0..LOCAL_IDS)
+                    let local: Vec<_> = (0..LOCAL_IDS)
                         .map(|i| {
                             let mut id = [0xab; 32];
                             id[..8].copy_from_slice(&i.to_be_bytes());
                             (SYNTHETIC_BASE + i % 10, EventId(id))
                         })
                         .collect();
-                    s.run
-                        .actor
-                        .history(window(), Class::Nip77, SESSION, Some(LocalSet(local)));
+                    s.run.actor.history(
+                        window(),
+                        Class::Nip77,
+                        SESSION,
+                        Some(LocalSet::from(local)),
+                    );
                 }
             }
         }

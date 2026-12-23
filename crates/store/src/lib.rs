@@ -3,8 +3,9 @@
 //! The sub-lanes have their own entry points, so they never edit this file: `migrations` and `pg::rows` (lane
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
+pub mod alias;
 pub mod applied;
-mod calendar;
+pub mod calendar;
 pub mod canon;
 pub mod census;
 pub mod census_reads;
@@ -13,15 +14,19 @@ pub mod config_log;
 pub mod coordination;
 pub mod coverage;
 pub mod dedupe;
+pub mod discover;
 pub mod disk;
+pub mod evidence;
 pub mod governor;
 pub mod interrupt;
+mod kind_lists;
 pub mod locator;
 pub mod lookup;
 pub mod metrics;
 pub mod migrations;
 pub mod ops;
 pub mod pg;
+pub mod rank;
 pub mod registry;
 pub mod sql;
 #[cfg(feature = "testkit")]
@@ -38,6 +43,7 @@ use bigbrotr_core::doc::Document;
 use url::ClickHouseUrl;
 
 pub use migrations::MigrateDoc;
+pub use url::engine_names;
 
 /// The two engines. The name is the folder of its migrations and the word of every message about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -623,15 +629,12 @@ impl StoreCmd {
         }
     }
 
-    /// The document types of the database commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract).
+    /// The document types of the database commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract), but
+    /// `migrate`: the binary completes that document with its part on the configuration file.
     pub fn documents() -> Vec<Document> {
-        let migrate = Document {
-            name: "migrate",
-            major: 1,
-            schema: || schemars::schema_for!(MigrateDoc),
-        };
-        std::iter::once(migrate)
-            .chain(ops::OpsCmd::DOCUMENTS.iter().copied())
+        ops::OpsCmd::DOCUMENTS
+            .iter()
+            .copied()
             .chain([sql::DOCUMENT, lookup::CANDIDATES])
             .collect()
     }
