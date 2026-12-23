@@ -272,7 +272,7 @@ jobs:
     if: needs.changed.outputs.release != 'false'
     runs-on: ubuntu-latest
     # Above the sum of the limits of its steps, so that a step that hangs fails the job. The slowest run seen: 602 s.
-    timeout-minutes: 28
+    timeout-minutes: 34
     env:
       IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}
     steps:
@@ -300,7 +300,7 @@ jobs:
           shared-key: workspace-${{ steps.profile.outputs.key }}
           save-if: false
       - name: Beside the image build, the test binary of the release tests and the engines of the loopback check
-        timeout-minutes: 8                    # 47 s with a warm cache; a new Cargo.toml has none: a cold build
+        timeout-minutes: 14                   # 47 s with a warm cache; a cold build takes about 10 min beside the image
         run: |
           docker compose up -d --wait clickhouse postgres > "$RUNNER_TEMP/engines.log" 2>&1 &
           engines=$!
