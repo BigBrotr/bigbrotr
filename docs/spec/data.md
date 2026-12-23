@@ -259,7 +259,7 @@ CREATE TABLE bigbrotr.kinds (               -- the rows of config/kinds.tsv, one
 SETTINGS storage_policy = 'derived';
 ```
 
-`migrate` writes the table from the file of its build at every run but `--dry-run`, under its lock, with nothing pending too: after it the table holds exactly the kinds of the file. A run that finds them there writes nothing; else the new rows take the place of the old ones in one statement (`EXCHANGE TABLES`), so no reader finds a part of the list. `restore` writes it the same way, so the backup does not hold it. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-month](statistics.md#author-volume-month)).
+`migrate` writes the table from the file of its build at every run but `--dry-run`, under its lock, with nothing pending too: after it the table holds exactly the kinds of the file. A run that finds them there writes nothing; else the new rows take the place of the old ones in one statement (`EXCHANGE TABLES`), so no reader finds a part of the list. `restore` writes it the same way, so the backup does not hold it. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-rerun](statistics.md#author-volume-rerun)).
 
 Release: v0.4
 
@@ -1116,7 +1116,7 @@ CREATE UNIQUE INDEX job_queued ON job (name) WHERE state = 'queued';  -- one que
 CREATE TABLE derived (                   -- one row per derived table: the checkpoint
   tbl      text PRIMARY KEY,
   done_ins integer NOT NULL,             -- last insert day done
-  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; nothing reads it
+  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; a run of a whole table reads it before and after (statistics.md#monthly-whole)
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)

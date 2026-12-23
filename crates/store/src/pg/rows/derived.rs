@@ -22,7 +22,8 @@ pub struct Derived {
     pub tbl: String,
     /// The last insert day done.
     pub done_ins: i32,
-    /// The rebuild number; nothing reads it.
+    /// The rebuild number. The run of a whole table of the month end sees by it that a table that it reads was rebuilt
+    /// between two of its chunks.
     pub epoch: i32,
     /// The relay map version the table was built with.
     pub canon: i32,
