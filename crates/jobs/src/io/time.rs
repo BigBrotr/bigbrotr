@@ -1,6 +1,8 @@
 //! The UTC days of a folder, and the times that `--since` and `--until` take (docs/spec/api.md#time-values).
 
 pub(super) const DAY_S: u64 = 86_400;
+/// The first second of the year 10000, whose days have no `YYYY-MM-DD`.
+const YEAR_10000: u64 = 253_402_300_800;
 
 /// `YYYY-MM-DD` of a day number, days since 1970-01-01 (H. Hinnant, "chrono-Compatible Low-Level Date Algorithms").
 pub(super) fn date(days: u64) -> String {
@@ -10,7 +12,6 @@ pub(super) fn date(days: u64) -> String {
 
 /// Seconds of `created_at` in the form that `seconds` reads: an instant, or the number itself above the year 9999.
 pub(super) fn instant(at: u64) -> String {
-    const YEAR_10000: u64 = 253_402_300_800;
     if at >= YEAR_10000 {
         return at.to_string();
     }
@@ -60,6 +61,26 @@ pub(super) fn seconds(text: &str, now: u64) -> Option<(u64, u64)> {
     (back > 0).then_some((at, at))
 }
 
+/// The first and the last second of `YYYY-MM`.
+pub(super) fn month_ends(text: &str) -> Option<(u64, u64)> {
+    month(text)?;
+    seconds(text, 0)
+}
+
+/// Whether `from` is the first second of a day and `to` the last one of a day that `date` can write.
+pub(super) fn whole_days(from: u64, to: u64) -> bool {
+    from.is_multiple_of(DAY_S) && to % DAY_S == DAY_S - 1 && to < YEAR_10000
+}
+
+/// `YYYY-MM` when `from` and `to` are its first and its last second.
+pub(super) fn month_of(from: u64, to: u64) -> Option<String> {
+    if !whole_days(from, to) {
+        return None;
+    }
+    let month = date(from / DAY_S).get(..7)?.to_owned();
+    (month_ends(&month) == Some((from, to))).then_some(month)
+}
+
 /// The day number of the first day of `YYYY-MM`.
 fn month(text: &str) -> Option<u64> {
     let (y, m) = text.split_once('-')?;
@@ -103,7 +124,7 @@ fn digits(text: &str, n: usize) -> Option<u64> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{date, day, instant, seconds};
+    use super::{date, day, instant, month_ends, month_of, seconds};
 
     // Property: each form of docs/spec/api.md#time-values gives the first and the last second that it names, a leap
     // day and a month of 28 to 31 days among them, and any other text is refused. Source of truth: `date -u -d` of
@@ -148,6 +169,27 @@ mod tests {
             "999999d",
         ] {
             assert_eq!(seconds(text, now), None, "{text:?}");
+        }
+    }
+
+    // Property: a month has its first and its last second, February of a leap year too, and only these two ends give
+    // the month back; a text that is another form of a time is no month. Source of truth: `date -u -d` of coreutils.
+    #[test]
+    fn a_month_is_both_ends() {
+        for (text, from, to) in [
+            ("1970-01", 0, 2_678_399),
+            ("2027-02", 1_801_440_000, 1_803_859_199),
+            ("2028-02", 1_832_976_000, 1_835_481_599),
+            ("2027-05", 1_809_129_600, 1_811_807_999),
+        ] {
+            assert_eq!(month_ends(text), Some((from, to)), "{text}");
+            assert_eq!(month_of(from, to).as_deref(), Some(text));
+            for (from, to) in [(from + 1, to), (from, to - 1), (from, to + 86_400)] {
+                assert_eq!(month_of(from, to), None, "{text}");
+            }
+        }
+        for text in ["2027-5", "2027-13", "2027-05-01", "30d", "0", ""] {
+            assert_eq!(month_ends(text), None, "{text:?}");
         }
     }
 

@@ -11,6 +11,7 @@ use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, Target, sta
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
+use crate::statistics::{V08, V010};
 use crate::users::admin;
 
 /// The error of `sql` as `reader` in `db`, or `None` when it runs.
@@ -87,6 +88,17 @@ async fn reader_cannot_write() {
                 db.clickhouse_password()
             ),
         )])
+        .chain(
+            V08.into_iter()
+                .chain(V010)
+                .chain(["absence_pairs"])
+                .map(move |t| {
+                    (
+                        u,
+                        format!("INSERT INTO bigbrotr.{t} SELECT * FROM bigbrotr.{t}"),
+                    )
+                }),
+        )
     }) {
         let e = run_as(&db, user, &sql).await;
         assert!(

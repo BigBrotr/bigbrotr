@@ -23,6 +23,55 @@ SELECT start, authors FROM bb.active_authors WHERE period = 'month' ORDER BY sta
 | authors | UInt64 | Authors with an event whose created_at is in the period, exact. Not a sum of shorter periods. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
 
+## bb.arrival_spread
+
+Statistics view.
+
+Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.
+
+Answers: How far apart did the live arrivals of one event on several relays come?
+
+Cost: ms: a few rows per month, kind and band.
+
+```sql
+SELECT k_band, from_ms, to_ms, sum(events) AS events FROM bb.arrival_spread WHERE month = '2026-11-01' AND kind = 1 GROUP BY k_band, from_ms, to_ms ORDER BY k_band, from_ms
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day. |
+| kind | UInt16 | Event kind. |
+| k_band | UInt8 | Band of the relays with a live arrival, by its lower bound: 2, 3 (3-4), 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more). The spread grows with it: never add two bands. |
+| from_ms | UInt64 | Start of the bucket of the spread, included, milliseconds. |
+| to_ms | UInt64 | End of the bucket, excluded. |
+| events | UInt64 | Events of the bucket. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+
+## bb.author_counts
+
+Statistics view.
+
+What the record counts for each key: its notes and replies, the reactions and reports of others, its reports. A kind stored at meta counts only in first_created_at.
+
+Answers: How many notes and replies did a key sign, and how many reactions and reports did it get?
+
+Cost: seconds on a large record: a filter on a key reads every row; bigbrotr.author_counts is sorted by pubkey.
+
+```sql
+SELECT notes, replies, reactions_recd, reports_recd, reports_sent, first_created_at, as_of FROM bb.author_counts WHERE pubkey = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| pubkey | String | The key, lower-case hex. |
+| notes | UInt64 | Kind 1 events of the key, the replies too. |
+| replies | UInt64 | Of them, the replies: an e tag whose marker is not mention. |
+| reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
+| reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
+| reports_sent | UInt64 | Kind 1984 events of the key. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, kind 1059 left out; NULL when none is stored. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+
 ## bb.author_day
 
 Statistics view.
@@ -251,6 +300,32 @@ SELECT asked, count() AS requests FROM bb.deletion GROUP BY asked ORDER BY asked
 | created_at | UInt64 | The newest created_at of such a request: a coordinate and a vanish mark the events up to it. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
+## bb.deletion_compliance
+
+Statistics view.
+
+What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here.
+
+Answers: What did the relays that received a deletion request do with its targets?
+
+Cost: ms: one row per month, relay and kind.
+
+```sql
+SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM bb.deletion_compliance WHERE month = '2026-11-01' ORDER BY told DESC
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at of the target, UTC, as its first day; 1970-01-01: every month before 2020. |
+| relay | String | The canonical relay, by the relay map of the run. |
+| kind | UInt16 | Kind of the target. |
+| told | UInt64 | Targets that the relay held before the deletion request reached it: the denominator of the four below, which add up to it. |
+| still_served | UInt64 | Targets that it served to a spot check after the request. |
+| still_announced | UInt64 | Targets that an audit after the request found in its NIP-77 set. |
+| removed | UInt64 | Targets that it no longer has. |
+| unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. Every target of a restricted kind is here. |
+| as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
+
 ## bb.derived_state
 
 Scan view.
@@ -396,6 +471,31 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
 | vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
 
+## bb.follow_span
+
+Statistics view.
+
+Which list of an author named which key, and from when to when. Only the lists that this installation stored: the follows before a list that it missed hold longer here. A row with t_to = t_from never held.
+
+Answers: Who followed a key, and from when to when?
+
+Cost: seconds on a large record: a filter on a key reads every row; bigbrotr.follow_span is sorted by target.
+
+```sql
+SELECT count() AS followers FROM bb.follow_span WHERE followed = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742' AND t_to IS NULL
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| followed | Nullable(String) | The followed key, lower-case hex; NULL: the row of the list itself, one per list, also of an empty one. |
+| follower | String | The author of the list, lower-case hex. |
+| t_from | UInt64 | created_at of the list, Unix seconds. |
+| t_to | Nullable(UInt64) | created_at of the next list of the follower; NULL: this is the newest. |
+| list_id | String | Id of the list, a kind 3 event, lower-case hex. |
+| insert_day | Date | The UTC day the list entered. |
+| tags_known | Bool | false: the list is stored at meta, so its follows are not known. |
+| as_of | Nullable(Date) | The last insert day in the table, UTC. |
+
 ## bb.follows
 
 Statistics view.
@@ -439,6 +539,34 @@ SELECT view, parameters, answers, cost FROM bb.help
 | cost | String | What a read costs; slow: with the columns to filter by. |
 | example | String | A query that runs. |
 
+## bb.id_checks
+
+Statistics view.
+
+What a relay did with the ids that spot checks asked it, per month: two rates that never add, because the two claims select different ids. The ids of a deletion request are in bb.deletion_compliance.
+
+Answers: Does a relay give the ids that it lists, and those that it leaves out?
+
+Cost: ms: a few rows per relay and month.
+
+```sql
+SELECT relay, announced_not_served_share, announced_served + announced_not_served AS answers FROM bb.id_checks WHERE month = '2026-11-01' AND answers >= 20 ORDER BY announced_not_served_share DESC
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The canonical relay (relay map). |
+| month | Date | Month in which the ids were asked, UTC, as its first day. |
+| announced_served | UInt64 | Ids that the relay listed in its NIP-77 set and gave. |
+| announced_not_served | UInt64 | Ids that it listed and did not give. |
+| announced_not_checkable | UInt64 | Ids that it listed, with no answer that says either. |
+| announced_not_served_share | Nullable(Float64) | announced_not_served over announced_served + announced_not_served, 0 to 1; NULL when both are 0. |
+| claimed_absent_served | UInt64 | Ids that its set or its answers left out, and that it gave when asked by id. |
+| claimed_absent_not_served | UInt64 | Ids left out that it did not give: the expected outcome. |
+| claimed_absent_not_checkable | UInt64 | Ids left out, with no answer that says either. |
+| claimed_absent_served_share | Nullable(Float64) | claimed_absent_served over claimed_absent_served + claimed_absent_not_served, 0 to 1; NULL when both are 0. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+
 ## bb.kind_day
 
 Statistics view.
@@ -460,6 +588,50 @@ SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GRO
 | events | UInt64 | Distinct events seen. |
 | content_bytes | UInt64 | Bytes of their content as received. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
+
+## bb.mutes
+
+Statistics view.
+
+The keys that the current public mute list of an author names (kind 10000). The encrypted part of a list is never read.
+
+Answers: Who mutes a key in public?
+
+Cost: ms: the public mutes of the current lists.
+
+```sql
+SELECT count() AS muted_by FROM bb.mutes WHERE muted = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| muted | String | The muted key, lower-case hex. |
+| muter | String | The author of the mute list, lower-case hex. |
+| as_of | Nullable(Date) | The last insert day in the table, UTC. |
+
+## bb.no_holder_left
+
+Statistics view.
+
+Events that no audited holder still has, per month and kind. A relay that this installation does not read may still have them.
+
+Answers: How many events does no audited holder still have?
+
+Cost: ms: one row per month and kind.
+
+```sql
+SELECT month, events, none_left, caused, not_audited FROM bb.no_holder_left WHERE kind = 1 ORDER BY month
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020. |
+| kind | UInt16 | Event kind. |
+| events | UInt64 | Events that at least one relay was seen holding: the denominator of the three below. |
+| none_left | UInt64 | Events that no holder still has, each holder audited, with no known cause for the loss. |
+| caused | UInt64 | Events that a holder lost for a cause: its retention, a newer version, a deletion request or the expiration. |
+| not_audited | UInt64 | Events with a holder that no audit covered: unknown. |
+| as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.overlap
 
@@ -535,6 +707,87 @@ SELECT presence, reason, count() AS relays FROM bb.presence_of(id = '9d2dc522bf3
 | absent_as_of | Nullable(DateTime64(3)) | For absent: the end of the session that proves it; else NULL. |
 | cause | Nullable(String) | The removal cause of a removal proof (from v0.5); else NULL. |
 | proof | String | The evidence as JSON, as in bb.presence. |
+
+## bb.rank
+
+Statistics view.
+
+The keys of the newest run of the ranking that converged, from the point of view of its seeds. Every run: bb.rank_runs.
+
+Answers: Which keys are closest to the seeds of this installation?
+
+Cost: under 1 s: one row per key of the newest converged run.
+
+```sql
+SELECT pubkey, position, rank, score, followers, run, as_of FROM bb.rank WHERE position <= 20 ORDER BY position
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| pubkey | String | The key, lower-case hex. |
+| position | UInt32 | Place of the key by its score, from 1; equal scores by key. |
+| rank | UInt8 | The scaled rank: 100 the closest key to the seeds, 0 no closer than a key picked at random. |
+| score | Float64 | Score of the key; the scores of a run sum to 1. |
+| followers | UInt32 | Followers of the key in the graph of the run. |
+| notes | UInt64 | The next six are those of bb.author_counts at the cut: kind 1 events of the key, the replies too. |
+| replies | UInt64 | Of them, the replies. |
+| reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
+| reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
+| reports_sent | UInt64 | Kind 1984 events of the key. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key; NULL when none is stored. |
+| run | UInt32 | The run, and with the columns after it what bb.rank_runs says of it. |
+| as_of | Nullable(Date) | The cut of the graph and of the counts: the last insert day in them, UTC. |
+| started | DateTime64(3) | Start of the computation, UTC milliseconds. |
+| ended | DateTime64(3) | End of the computation, UTC milliseconds. |
+| seeds | Array(String) | The keys whose opinion the rank is, lower-case hex, in order. |
+| seeds_hash | String | SHA-256 of the seeds one after the other as bytes, lower-case hex. |
+| algorithm | UInt16 | Version of the computation. |
+| nodes | UInt32 | Keys in the graph. |
+| listed | UInt32 | Keys with a follow list whose follows are known. |
+| dangling | UInt32 | Keys that follow nobody. |
+| edges | UInt64 | Follows in the graph. |
+| aged_lists | UInt32 | Follow lists older than 365 days at the cut. |
+| passes | UInt16 | Passes of the computation. |
+| l1 | Float64 | Change of the scores in the last pass. |
+| converged | Bool | true: a run that did not converge ranks no key. |
+| floor | UInt32 | Keys with a score above 1 / nodes. |
+| max_score | Float64 | The largest score. |
+| service_key | Nullable(String) | NIP-85 service key that publishes the run, lower-case hex; NULL: publication was off. |
+
+## bb.rank_runs
+
+Statistics view.
+
+Every computation of the ranking, with its seeds, its cut and its graph, also those that did not converge. A rank is an opinion of its seeds: cite both with it.
+
+Answers: From which seeds and which graph was each ranking computed, and did it converge?
+
+Cost: ms: one row per run.
+
+```sql
+SELECT run, as_of, length(seeds) AS seeds, nodes, edges, passes, converged FROM bb.rank_runs ORDER BY run DESC LIMIT 10
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| run | UInt32 | Number of the run; a larger one is newer. |
+| as_of | Nullable(Date) | The cut of the graph: the last insert day in it, UTC. |
+| started | DateTime64(3) | Start of the computation, UTC milliseconds. |
+| ended | DateTime64(3) | End of the computation, UTC milliseconds. |
+| seeds | Array(String) | The keys that the ranking starts from, lower-case hex, in order. |
+| seeds_hash | String | SHA-256 of the seeds one after the other as bytes, lower-case hex. |
+| algorithm | UInt16 | Version of the computation. |
+| nodes | UInt32 | Keys in the graph: each key of a follow, and the seeds. |
+| listed | UInt32 | Keys with a follow list whose follows are known. |
+| dangling | UInt32 | Keys that follow nobody. |
+| edges | UInt64 | Follows in the graph. |
+| aged_lists | UInt32 | Follow lists older than 365 days at the cut. |
+| passes | UInt16 | Passes of the computation. |
+| l1 | Float64 | Change of the scores in the last pass. |
+| converged | Bool | false: the run stopped at its limit of passes and ranked no key. |
+| floor | UInt32 | Keys with a score above 1 / nodes. |
+| max_score | Float64 | The largest score. |
+| service_key | Nullable(String) | NIP-85 service key that publishes the run, lower-case hex; NULL: publication was off. |
 
 ## bb.relay
 
@@ -813,6 +1066,60 @@ SELECT relay, declared, events FROM bb.seen_on_no_other WHERE month = '2026-11-0
 | low_coverage | Nullable(Bool) | The share of the relays or the weighted share is below 0.8: do not compare this month with another. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
+## bb.selective_absence
+
+Statistics view.
+
+Events that a relay was expected to hold and does not, per month and kind. It does not say why: the client may not have sent them, the relay may admit writes per author, or a removal can have a cause that no event records.
+
+Answers: Which share of the events that a relay was expected to hold is missing on it?
+
+Cost: ms: one row per month, relay and kind.
+
+```sql
+SELECT relay, kind, expected, missing_share FROM bb.selective_absence WHERE month = '2026-11-01' ORDER BY expected DESC
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020. |
+| relay | String | The canonical relay, by the relay map of the run. |
+| kind | UInt16 | Event kind. |
+| expected | UInt64 | Events that the relay was expected to hold: the denominator of missing_share. |
+| refused_or_never | UInt64 | Expected events that it never served. |
+| removed | UInt64 | Expected events that it served before and an audit found gone, with no known cause. |
+| audited | UInt64 | Expected events inside an audit of the relay: the denominator of removed. |
+| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0. |
+| as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
+
+## bb.selective_absence_author
+
+Statistics view.
+
+The same per author, for the authors with 20 expected events or more on 5 days or more. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.
+
+Answers: Which authors miss most of their events on a relay?
+
+Cost: ms: the authors with 20 expected events or more on a relay in a month.
+
+```sql
+SELECT relay, author, kind, expected, days, missing_share FROM bb.selective_absence_author WHERE month = '2026-11-01' AND missing_share >= 0.9 ORDER BY relay, author, kind
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020. |
+| relay | String | The canonical relay, by the relay map of the run. |
+| author | String | Public key of the author, lower-case hex. |
+| kind | UInt16 | Event kind. |
+| expected | UInt64 | Events of the author that the relay was expected to hold: 20 or more. |
+| days | UInt16 | Distinct created_at days of the expected events: 5 or more. |
+| refused_or_never | UInt64 | Expected events that it never served. |
+| removed | UInt64 | Expected events that it served before and an audit found gone, with no known cause. |
+| audited | UInt64 | Expected events inside an audit of the relay: the denominator of removed. |
+| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0. |
+| as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
+
 ## bb.session
 
 Scan view.
@@ -973,3 +1280,55 @@ SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.write_relay_span WHERE t
 | list_id | String | Event id of the kind 10002, lower-case hex. |
 | tags_known | Bool | false: the list is stored at level meta, so its relays are not known. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
+
+## bb.zap_month
+
+Statistics view.
+
+Receipt amounts (unverified): what kind 9735 zap receipts state, per month and receiver, zapped event or stated sender. A receipt is a claim of its publisher.
+
+Answers: Which amounts do the zap receipts of a key or an event state? No amount is verified.
+
+Cost: under 1 s: one row per month, type and target.
+
+```sql
+SELECT target, receipts, msat, p50_msat FROM bb.zap_month WHERE month = '2026-11-01' AND target_type = 'p' ORDER BY receipts DESC, target LIMIT 50
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at of the receipts, UTC, as its first day. |
+| target_type | Enum8('p' = 1, 'e' = 2, 'P' = 3) | What target is: p the receiver, e the zapped event, P the stated sender. A receipt has a row under each that it names: never add two types. |
+| target | String | The key or the event id, lower-case hex. |
+| receipts | UInt64 | Receipts that count: a valid amount, a request that matches, an invoice not seen before, and none of the classes below. |
+| msat | UInt64 | The sum of the amounts that they state, millisatoshi. |
+| p50_msat | Nullable(UInt64) | Median of these amounts (nearest rank); NULL when no receipt counts. |
+| invalid | UInt64 | Receipts with no valid amount or with a request that does not match. |
+| repeated | UInt64 | Receipts of an invoice that counted before. |
+| implausible | UInt64 | Receipts above 1,000,000 sats. |
+| self_count | UInt64 | Receipts whose stated sender is the receiver. |
+| self_msat | UInt64 | The sum of their amounts, in no other sum. |
+| receiver_signed_count | UInt64 | Receipts that the receiver signed. |
+| receiver_signed_msat | UInt64 | The sum of their amounts, in no other sum. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+
+## bb.zap_signer_month
+
+Statistics view.
+
+The zap receipts that count, by the key that signed them: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.
+
+Answers: Which servers signed the zap receipts of a month?
+
+Cost: ms: one row per month and signer.
+
+```sql
+SELECT signer, receipts FROM bb.zap_signer_month WHERE month = '2026-11-01' ORDER BY receipts DESC LIMIT 10
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at of the receipts, UTC, as its first day. |
+| signer | String | The key that signed the receipts, lower-case hex. |
+| receipts | UInt64 | Receipts of the signer that count, as in bb.zap_month. |
+| as_of | Nullable(Date) | The last insert day in the counts, UTC. |

@@ -174,8 +174,8 @@ pub async fn take_candidate(
 
 /// Inserts the `relay` row of `url` on `host`, in `state` with health `unknown` since `at`, with the discovery columns
 /// of `d` and `norm_version` 1, the URL rules v1 of `core::url` (docs/spec/census.md#url-rules). Returns its id. The
-/// caller holds the URL lock and found no relay of the URL; `None` when a writer without that lock (an import, a
-/// reconcile) wrote a row of the URL meanwhile: the insert waits for its commit and then leaves that row as it is.
+/// caller holds the URL lock and found no relay of the URL; `None` when a writer without that lock (a restore)
+/// wrote a row of the URL meanwhile: the insert waits for its commit and then leaves that row as it is.
 pub async fn insert_relay(
     c: &impl GenericClient,
     url: &RelayUrl,

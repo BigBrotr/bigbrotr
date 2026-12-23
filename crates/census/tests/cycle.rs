@@ -381,12 +381,12 @@ fn relay_series(registry: &Registry) -> Vec<(String, String, u64)> {
     series
 }
 
-/// `SELECT state, health, count(*) FROM relay GROUP BY 1, 2`, sorted.
+/// The relays by state and health, sorted; the placeholder relays of imports are no relays (docs/spec/census.md#sources).
 async fn registry_counts(db: &TempDb) -> Vec<(String, String, u64)> {
     let mut counts: Vec<(String, String, u64)> = db
         .postgres()
         .query(
-            "SELECT state, health, count(*) FROM relay GROUP BY 1, 2",
+            "SELECT state, health, count(*) FROM relay WHERE network <> 'import' GROUP BY 1, 2",
             &[],
         )
         .await
@@ -610,9 +610,10 @@ async fn next_fields(fields: &mut watch::Receiver<Map<String, Value>>) -> Value 
 // and a pair that has no relay any more has no series; and the fields of `roles.census` are each time equal to the SQL
 // of this test over the registry: the `active` relays by health, a relay that refuses for 7 days or more in
 // `refusing` in place of its health word (one ms less: still its word), the distinct addresses of their newest `open`
-// with the CDN apart, and the newest check. No relay of another state and no import pseudo relay counts. An empty
-// registry gives 0 in each count and no check, which is a value that was read; before the first read the fields are
-// empty. With the keys that the row has as columns they are `roles.census` of the document. Source of truth:
+// with the CDN apart, and the newest check. No relay of another state counts there, and the placeholder relay of an
+// import (docs/spec/census.md#sources) neither there nor in the metric. An empty registry gives 0 in each count and no
+// check, which is a value that was read; before the first read the fields are empty. With the keys that the row has as
+// columns they are `roles.census` of the document. Source of truth:
 // the census rows of docs/spec/flow.md#metrics, docs/spec/api.md#res-status (`roles.census`),
 // docs/spec/census.md#refusals (the table) and #reading (addresses); the SQL of `registry_counts` and `role_relays`,
 // and the counts, addresses and times written here.
@@ -733,7 +734,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         series(&[
             ("active", "down", 1),
             ("active", "flaky", 1),
-            ("active", "unknown", 2),
+            ("active", "unknown", 1),
             ("active", "up", 4),
             ("alias", "up", 1),
             ("blocked", "up", 1),
@@ -776,7 +777,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         series(&[
             ("active", "down", 2),
             ("active", "flaky", 1),
-            ("active", "unknown", 2),
+            ("active", "unknown", 1),
             ("active", "up", 2),
             ("blocked", "up", 3),
             ("dormant", "down", 1),

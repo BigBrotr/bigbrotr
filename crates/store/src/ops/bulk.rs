@@ -3,14 +3,15 @@
 //! the record in bulk carries a query id of its record database (`Ids`): the `BACKUP` of each piece and the `RESTORE`s
 //! that count its rows, the `RESTORE`s and the `CHECK TABLE` of a verify step, the inserts of a rebuild and of the
 //! repair of a marked day, the reads of a scrub, the reads of the check of a closed insert day (`doctor::check_day`),
-//! and each statement of `crates/jobs` (`Store::job_query`, the bulk door). The `OPTIMIZE`s of compaction have their
-//! ids of docs/spec/data.md#compaction (`compact::query_ids`). The engine goes on with a statement whose client went (a
-//! killed maintain), so only an id finds each one.
+//! and each statement of `crates/jobs` (`Store::job_query` and `Store::job_insert`, the bulk door). The `OPTIMIZE`s of
+//! compaction have their ids of docs/spec/data.md#compaction (`compact::query_ids`). The engine goes on with a statement
+//! whose client went (a killed maintain), so only an id finds each one.
 
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use clickhouse::insert_formatted::InsertFormatted;
 use clickhouse::query::Query;
 
 use super::compact;
@@ -49,9 +50,14 @@ impl Ids {
 
     /// `query` with a new id of `kind`.
     pub(crate) fn tag(&self, query: Query, kind: &str) -> Query {
+        query.with_setting("query_id", self.next(kind))
+    }
+
+    /// A new id of `kind`.
+    fn next(&self, kind: &str) -> String {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = RandomState::new().hash_one(NEXT.fetch_add(1, Ordering::Relaxed));
-        query.with_setting("query_id", format!("{}{kind}.{n:016x}", self.prefix()))
+        format!("{}{kind}.{n:016x}", self.prefix())
     }
 }
 
@@ -65,6 +71,20 @@ impl Store {
     /// database of its user, whose name the store does not know without a query, so such a store is refused as a
     /// configuration error (exit 2).
     pub fn job_query(&self, sql: &str, kind: &str) -> Result<Query, Error> {
+        Ok(self.job_ids(kind)?.tag(self.clickhouse().query(sql), kind))
+    }
+
+    /// The bulk door for the bytes of a file: `sql` is an `INSERT INTO … FORMAT <name>`, and the caller sends the bytes.
+    /// The id, the `kind` and the refusals are those of `job_query`.
+    pub fn job_insert(&self, sql: &str, kind: &str) -> Result<InsertFormatted, Error> {
+        let id = self.job_ids(kind)?.next(kind);
+        Ok(self
+            .clickhouse()
+            .insert_formatted_with(sql)
+            .with_setting("query_id", id))
+    }
+
+    fn job_ids(&self, kind: &str) -> Result<Ids, Error> {
         if kind.is_empty()
             || !kind
                 .bytes()
@@ -84,7 +104,7 @@ impl Store {
                 reason: "it names no database, which the id of a job statement names (http://host:8123/bigbrotr)",
             });
         };
-        Ok(Ids::new(database).tag(self.clickhouse().query(sql), kind))
+        Ok(Ids::new(database))
     }
 }
 

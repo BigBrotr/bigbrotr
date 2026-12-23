@@ -583,6 +583,41 @@ async fn job_query_from_outside() {
     assert_eq!(stored, own);
 }
 
+// Property: the bytes of a file that a caller sends through `Store::job_insert` are the rows of the table, and the
+// insert runs with a bulk id of its kind; a kind that no id can hold is refused. Source of truth: the numbers sent, and
+// `system.query_log` as the admin user.
+#[tokio::test]
+async fn job_insert_of_a_file() {
+    let db = TempDb::new().await;
+    tables(&db).await;
+    let mut insert = db
+        .store()
+        .job_insert("INSERT INTO dst FORMAT CSV", "import.rows")
+        .unwrap();
+    for part in ["7\n1", "1\n", "13\n"] {
+        insert.send(part.into()).await.unwrap();
+    }
+    insert.end().await.unwrap();
+    let stored: Vec<u64> = db
+        .clickhouse()
+        .query("SELECT n FROM dst ORDER BY n")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(stored, [7, 11, 13]);
+    let logged = finished(&db, "INSERT INTO dst", 1).await;
+    let [(id, written)] = &logged[..] else {
+        panic!("{logged:?}")
+    };
+    assert!(bulk_id_of(&db, "import.rows", id), "{id}");
+    assert_eq!(*written, 3);
+    assert!(
+        db.store()
+            .job_insert("INSERT INTO dst FORMAT CSV", "a b")
+            .is_err()
+    );
+}
+
 // Property (#2137): a `SELECT` through `Store::job_query` returns the rows that the test's own read of the same table
 // gives, in the same order, and runs with a bulk id of its kind. Source of truth: the read of the test's client, and
 // `system.query_log` as the admin user.
