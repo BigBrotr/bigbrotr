@@ -14,7 +14,11 @@ pg() { docker compose exec -T --interactive=false postgres psql -qU bigbrotr -c 
 trap 'ch "DROP DATABASE IF EXISTS $db SYNC"; pg "DROP DATABASE IF EXISTS $db"' EXIT
 ch "CREATE DATABASE $db"
 pg "CREATE DATABASE $db"
-docker run --rm --network "$(docker compose config --format json | jq -r .name)_default" \
+# The user step of migrate reads the secret files of compose.yaml: owned by its uid, mode 0600 (loopback-check does the
+# same).
+chmod 600 config/dev-secrets/ch_*
+docker run --rm --network "$(docker compose config --format json | jq -r .name)_default" --user "$(id -u):$(id -g)" \
+  -v "$PWD/config/dev-secrets:/run/secrets:ro" \
   -e BIGBROTR_CLICKHOUSE_URL="http://bigbrotr:bigbrotr@clickhouse:8123/$db" \
   -e BIGBROTR_POSTGRES_URL="postgres://bigbrotr:bigbrotr@postgres:5432/$db" "$image" migrate
 files=(migrations/clickhouse/[0-9]*.sql)
