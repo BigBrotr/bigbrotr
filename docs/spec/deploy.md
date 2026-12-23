@@ -44,7 +44,7 @@ What it needs and what it costs, before the first command (the numbers of [cli.m
 |---|---|---|
 | Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 11 GB of memory available to BigBrotr, and an SSD for the disk row |
 | Memory for BigBrotr | 6 GB | 11 GB |
-| Disk | about 148 GB once, then about 25 GB a month | about 673 GB once, then about 44 GB a month |
+| Disk | about 149 GB once, then about 25 GB a month | about 673 GB once, then about 44 GB a month |
 | Traffic | about 0.23 TB a month | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
 
@@ -107,11 +107,12 @@ BIGBROTR_MEM_COLLECT=2478704578
 BIGBROTR_MEM_CENSUS=1073741824
 BIGBROTR_MEM_MAINTAIN=1073741824
 BIGBROTR_MEM_SERVE=619676144
+BIGBROTR_IDENTITY_NPUB=npub1lycg5qvjtcp3qjf5f7zl382j9x6nrjz9sdhenvyxq8c3808qxmus6vq6j2
 BIGBROTR_GENERATED=0.5.0 toml:5e1d07c2 env:9a41c3d0 secrets:3b07e911
 # <<< bigbrotr config env
 ```
 
-`config env` reads `bigbrotr.toml`, your lines of `.env` and the names of the files in `secrets/`, then writes `deploy/` and the marked block, creates the bind folders ([Where the data lives](#data-folder)), and touches nothing else. It never reads the content of a secret file, with two exceptions. It writes the SHA-256 of `secrets/ch_admin` into `deploy/clickhouse/users.d` as `password_sha256_hex`, because ClickHouse refuses to change a user that a configuration file defines (`ACCESS_STORAGE_READONLY`, measured on 26.8.59.11). From v0.4 it writes the public part of `secrets/identity_key` into the marked block as `BIGBROTR_IDENTITY_NPUB`, the name that the read commands and serve give to the installation ([config.md#identity](config.md#identity)). The block records the version and the hashes of its inputs, the SHA-256 of `ch_admin` and, from v0.4, the public part of `identity_key` among them. `config check`, `status` and `doctor` compare them with the current files and the binary: after an edit of `bigbrotr.toml`, of `BIGBROTR_BACKUP_URL`, `BIGBROTR_INSTANCE` or `COMPOSE_PROFILES`, after a new `ch_admin` or, from v0.4, another `identity_key`, or after adding or removing an alert target file, they say `generated files stale` until `config env` has run. That is one half. The other is whether each role runs the result: a role whose keys, lines of `.env` or secret files changed is named `not applied` until `docker compose up -d` has made it again, also after `config env` alone. Both have the one fix, `bigbrotr config env && docker compose up -d` ([config.md#reload](config.md#reload)). Built today: `config check` says it; #2415 adds `status` and `doctor`.
+`config env` reads `bigbrotr.toml`, your lines of `.env` and the names of the files in `secrets/`, then writes `deploy/` and the marked block, creates the bind folders ([Where the data lives](#data-folder)), and touches nothing else. It never reads the content of a secret file, with two exceptions. It writes the SHA-256 of `secrets/ch_admin` into `deploy/clickhouse/users.d` as `password_sha256_hex`, because ClickHouse refuses to change a user that a configuration file defines (`ACCESS_STORAGE_READONLY`, measured on 26.8.59.11). It writes the public part of `secrets/identity_key` into the marked block as `BIGBROTR_IDENTITY_NPUB`, the name that the read commands and serve give to the installation ([config.md#identity](config.md#identity)). The block records the version and the hashes of its inputs, the SHA-256 of `ch_admin` and the public part of `identity_key` among them. `config check`, `status` and `doctor` compare them with the current files and the binary: after an edit of `bigbrotr.toml`, of `BIGBROTR_BACKUP_URL`, `BIGBROTR_INSTANCE` or `COMPOSE_PROFILES`, after a new `ch_admin` or another `identity_key`, or after adding or removing an alert target file, they say `generated files stale` until `config env` has run. That is one half. The other is whether each role runs the result: a role whose keys, lines of `.env` or secret files changed is named `not applied` until `docker compose up -d` has made it again, also after `config env` alone. Both have the one fix, `bigbrotr config env && docker compose up -d` ([config.md#reload](config.md#reload)). Built today: `config check` says it; #2415 adds `status` and `doctor`.
 
 <a id="env-file"></a>**How `config env` reads and writes `.env`.** It reads a value as Docker Compose does: the quotes, a comment after ` #`, the last of two lines with one key (test: `config_env::config_env_reads_the_values_of_compose`, against `docker compose config`). It writes the block with the line ends of the file, keeps the mode of the file, and follows a link to it. When every file is current it writes none. It refuses the following with exit 2 before it writes anything; the message names the line by its number or its key, never by its text:
 
@@ -242,6 +243,7 @@ services:
     environment:
       <<: *bbenv
       BIGBROTR_SECRETS_DIR: /work/secrets   # every engine password, from secrets/ (#secrets)
+      BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"      # no identity key: empty
       BIGBROTR_BACKUP_CREDENTIALS_FILE: /work/secrets/backup_credentials
       BIGBROTR_NOTIFY_URL_FILE: /work/secrets/notify_url         # a file that is not there: that target is off
       BIGBROTR_HEARTBEAT_URL_FILE: /work/secrets/heartbeat_url
@@ -358,7 +360,7 @@ How a role finds a secret. The engine passwords and the cookie key are files wit
 |---|---|---|---|---|
 | `ch_admin` | migrate, maintain, cli; `config env` writes its SHA-256 into `deploy/clickhouse/users.d` | `init` | no: a new one takes effect after `config env` (ClickHouse reads the new `users.d` by itself) | v0.3 |
 | `ch_collect`, `ch_census`, `ch_reader` | migrate (all), each role its own, cli (all: it logs in as `reader`, and `restore` sets each password) | `init` | no: `migrate` sets the password of each SQL user from its file at every start | v0.3 |
-| `ch_reader_public` | migrate, serve (anonymous requests in `public` mode), cli (`restore` sets its password) | `init`, or `config env` at the upgrade to v0.6 (missing secret files are written as `init --secrets` does) | no, as above | v0.6 |
+| `ch_reader_public` | migrate, serve (anonymous requests in `public` mode, from v0.6), cli (`restore` sets its password) | `init` | no, as above | v0.3 |
 | `pg_bigbrotr` | every role | `init` | no, but a new one on an existing data folder needs one command (below) | v0.3 |
 | `identity_key` | collect when `[collect] auth = "on"`; census when NIP-66 publishing is on (both from v0.5) | `init` (from v0.3), or `config env` at the upgrade for an installation without one; `key new identity`, `key import identity` | **yes**: it is the installation's name on the network; never in a backup | v0.3 |
 | `probe_key` | census, only when the write probe is on | `key new probe`, when the operator turns the probe on | yes, if relays allow-listed it | v0.5 |
@@ -514,7 +516,7 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | `--store lean` | same | 368 B | 34 GB | 515 GB | 2.2 TB | 11 GB |
 | `--store meta` | same | 204 B | 19 GB | 286 GB | 2.2 TB | 11 GB |
 | `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 7 GB |
-| `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 10.8 + 116.6 + 15 = 424 B | 25 GB | 148 GB (180 days) | 0.23 TB | 6 GB |
+| `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 11 + 117 + 15 = 425 B | 25 GB | 149 GB (180 days) | 0.23 TB | 6 GB |
 | the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 15 GB |
 
 Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.9 B per copy (67 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).

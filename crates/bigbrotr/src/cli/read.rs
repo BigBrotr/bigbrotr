@@ -129,7 +129,7 @@ fn parse_arrived_since(text: &str) -> Result<ArrivedSince, String> {
     parse_arrived(text).map(ArrivedSince::At)
 }
 
-/// `stats <question>`: the questions of v0.4, and `delay`, whose table comes with v0.5.
+/// `stats <question>`.
 #[derive(Subcommand, Debug)]
 pub(crate) enum StatsCmd {
     /// How many events, per day or month and kind
@@ -150,7 +150,8 @@ pub(crate) enum StatsCmd {
         asked: Asked,
         #[command(flatten)]
         kinds: Kinds,
-        /// What is counted per event: the relays seen holding it at any time, or the distinct content groups
+        /// What is counted per event: the relays seen holding it at any time, those that held it at their last audit, or
+        /// the distinct content groups
         #[arg(long, value_enum, default_value_t = CountBy::SeenAtAnyTime)]
         count_by: CountBy,
         #[command(flatten)]
@@ -166,7 +167,7 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         page: Page,
     },
-    /// How long after its created_at an event first arrives (from v0.5)
+    /// How long after its created_at an event first arrives
     Delay {
         #[command(flatten)]
         asked: Asked,
@@ -264,11 +265,12 @@ pub(crate) enum Period {
     Month,
 }
 
-/// The counts of v0.4; `held_at_last_audit` is v0.5.
+/// What `stats replication` counts per event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub(crate) enum CountBy {
     SeenAtAnyTime,
+    HeldAtLastAudit,
     ContentGroups,
 }
 
@@ -276,6 +278,7 @@ impl From<CountBy> for Counted {
     fn from(count_by: CountBy) -> Counted {
         match count_by {
             CountBy::SeenAtAnyTime => Counted::SeenAtAnyTime,
+            CountBy::HeldAtLastAudit => Counted::HeldAtLastAudit,
             CountBy::ContentGroups => Counted::ContentGroups,
         }
     }
