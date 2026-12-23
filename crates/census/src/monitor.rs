@@ -6,12 +6,13 @@
 //! Every text of a relay is read for its type, its subscription and its prefix. Only the message of a `CLOSED` is
 //! stored, in `reason_text`, with its URLs and addresses replaced; no text of a relay is logged.
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv6Addr};
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
-use bigbrotr_core::refusal::Closed;
+use bigbrotr_core::refusal::{Closed, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
+use bigbrotr_core::{RelayId, parse};
 use bigbrotr_net::dial::{DialError, Kept, Outcomes, Phases, Tcp};
 use bigbrotr_net::fetch::Fail;
 use bigbrotr_net::msg::RelayMsg;
@@ -439,39 +440,82 @@ fn tcp(t: Tcp) -> RowTcp {
 /// The refused-class answer of a check and the relay's own wait in it, in seconds (`net::refused`): an upgrade
 /// answer of the `open`, or a `CLOSED` or `NOTICE` of the `read`. `unix_ms`: the time against which a `Retry-After`
 /// date counts. `None`: no answer of the class.
-pub fn refusal(
-    open: &Open,
-    read: Option<&Read>,
-    unix_ms: i64,
-) -> Option<(bigbrotr_core::refusal::Refusal, Option<u32>)> {
-    let answer = match (open.failure, read.map(|r| &r.end)) {
-        (Some(DialError::Http(status)), _) => Answer::Upgrade {
-            status,
-            retry_after: open.kept.retry_after.as_deref(),
-        },
-        (None, Some(ReadEnd::Closed { message, params })) => Answer::Closed {
-            message,
-            params: params.as_deref(),
-        },
-        (None, Some(ReadEnd::RefusedNotice)) => {
-            return Some((bigbrotr_core::refusal::Refusal::Notice, None));
-        }
-        _ => return None,
-    };
-    refused::classify(&answer).map(|r| (r, refused::own_wait_s(&answer, unix_ms)))
+pub fn refusal(open: &Open, read: Option<&Read>, unix_ms: i64) -> Option<(Refusal, Option<u32>)> {
+    match (open.failure, read) {
+        (Some(DialError::Http(status)), _) => refused_answer(
+            &Answer::Upgrade {
+                status,
+                retry_after: open.kept.retry_after.as_deref(),
+            },
+            unix_ms,
+        ),
+        (None, Some(read)) => read_refusal(read, unix_ms),
+        _ => None,
+    }
+}
+
+/// As `refusal`, of the answer to a `REQ` alone.
+pub fn read_refusal(read: &Read, unix_ms: i64) -> Option<(Refusal, Option<u32>)> {
+    match &read.end {
+        ReadEnd::Closed { message, params } => refused_answer(
+            &Answer::Closed {
+                message,
+                params: params.as_deref(),
+            },
+            unix_ms,
+        ),
+        ReadEnd::RefusedNotice => Some((Refusal::Notice, None)),
+        _ => None,
+    }
+}
+
+fn refused_answer(answer: &Answer<'_>, unix_ms: i64) -> Option<(Refusal, Option<u32>)> {
+    refused::classify(answer).map(|r| (r, refused::own_wait_s(answer, unix_ms)))
 }
 
 /// The read of the answer to `["REQ", SUB, {"limit":1}]`, one text frame at a time. A frame of another subscription
 /// is read past; an `AUTH` challenge is noted and not answered (the census reads as an anonymous client).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Reader {
+    sub: &'static str,
+    /// The ids of the first `keep` events of `sub`.
+    ids: BTreeSet<[u8; 32]>,
+    keep: u32,
     events: u32,
     first_ms: Option<u32>,
     auth_challenge: bool,
     notice: bool,
 }
 
+impl Default for Reader {
+    fn default() -> Reader {
+        Reader::keeping(SUB, 0)
+    }
+}
+
 impl Reader {
+    /// The read of the answer to a `REQ` of `sub`, which keeps the ids of its first `keep` events (`into_ids`).
+    pub fn keeping(sub: &'static str, keep: u32) -> Reader {
+        Reader {
+            sub,
+            ids: BTreeSet::new(),
+            keep,
+            events: 0,
+            first_ms: None,
+            auth_challenge: false,
+            notice: false,
+        }
+    }
+
+    pub fn sub(&self) -> &'static str {
+        self.sub
+    }
+
+    /// The ids that it kept: relay data, as the relay wrote them.
+    pub fn into_ids(self) -> BTreeSet<[u8; 32]> {
+        self.ids
+    }
+
     /// One text frame that came `ms` after the `REQ`; `Some` when it ends the read.
     pub fn frame(&mut self, raw: &[u8], ms: u32) -> Option<ReadEnd> {
         let answered = self.events > 0;
@@ -479,24 +523,29 @@ impl Reader {
             return Some(self.broken());
         };
         match msg {
-            RelayMsg::Event { sub, .. } if sub == SUB => {
+            RelayMsg::Event { sub, event } if sub == self.sub => {
+                if self.events < self.keep
+                    && let Ok(p) = parse(event)
+                {
+                    self.ids.insert(p.event.id.0);
+                }
                 self.events = self.events.saturating_add(1);
                 self.first_ms.get_or_insert(ms);
                 None
             }
-            RelayMsg::Eose { sub } if sub == SUB => {
+            RelayMsg::Eose { sub } if sub == self.sub => {
                 self.first_ms.get_or_insert(ms);
                 Some(ReadEnd::Eose)
             }
             // A `CLOSED` after an `EVENT` ends a read that has its answer.
-            RelayMsg::Closed { sub, .. } if sub == SUB && answered => Some(ReadEnd::Event),
+            RelayMsg::Closed { sub, .. } if sub == self.sub && answered => Some(ReadEnd::Event),
             RelayMsg::Closed {
                 sub,
                 message,
                 params,
-            } if sub == SUB => Some(ReadEnd::Closed { message, params }),
+            } if sub == self.sub => Some(ReadEnd::Closed { message, params }),
             RelayMsg::Notice { message } => {
-                let class = bigbrotr_core::refusal::Refusal::from_notice(&message, answered);
+                let class = Refusal::from_notice(&message, answered);
                 if class.is_some() {
                     return Some(ReadEnd::RefusedNotice);
                 }
@@ -536,7 +585,7 @@ impl Reader {
     }
 
     /// The `Read` that ended with `end`.
-    pub fn read(self, end: ReadEnd) -> Read {
+    pub fn read(&self, end: ReadEnd) -> Read {
         Read {
             ms: matches!(end, ReadEnd::Eose | ReadEnd::Event)
                 .then_some(self.first_ms)
@@ -695,6 +744,35 @@ mod tests {
         assert_eq!(r.broken(), ReadEnd::Event);
     }
 
+    // Property: a read that keeps ids holds those of its first events and no more than it was asked to keep, from a
+    // relay that sends past the `limit` of its `REQ`; an event of another subscription and one that is no event add
+    // none. Source of truth: the `limit` 50 of step 3 of docs/spec/census.md#alias-test; the ids of the events sent.
+    #[test]
+    fn kept_ids_are_bounded() {
+        let events = bigbrotr_replay::fixtures::synthetic(60);
+        let frame = |sub: &str, json: &[u8]| {
+            let json = std::str::from_utf8(json).unwrap();
+            format!(r#"["EVENT","{sub}",{json}]"#)
+        };
+        let mut r = Reader::keeping(SUB, 50);
+        assert!(
+            r.frame(frame("other", &events[59].to_json()).as_bytes(), 0)
+                .is_none()
+        );
+        for e in &events {
+            assert!(r.frame(frame(SUB, &e.to_json()).as_bytes(), 0).is_none());
+        }
+        let first: BTreeSet<[u8; 32]> = events[..50].iter().map(|e| e.id.0).collect();
+        assert_eq!((first.len(), r.events), (50, 60));
+        assert_eq!(r.into_ids(), first);
+        let mut r = Reader::keeping(SUB, 50);
+        assert!(
+            r.frame(frame(SUB, br#"{"id":"00"}"#).as_bytes(), 0)
+                .is_none()
+        );
+        assert_eq!(r.into_ids(), BTreeSet::new());
+    }
+
     // Property: the rows of a dial and a read carry the fields of docs/spec/census.md#check-result: an `ok` open with
     // its phases, family, mapped address, family outcomes, CDN and host sockets; a failed upgrade with its status and
     // kept headers; a local fault `unknown` `monitor`; a paused check `skip` `monitor`; a read `skip` `dependency`
@@ -773,10 +851,7 @@ mod tests {
         );
         assert_eq!(r.via.as_deref(), Some("1.1 proxy"));
         let pause = refusal(&refused, None, S.at_ms).unwrap();
-        assert_eq!(
-            pause,
-            (bigbrotr_core::refusal::Refusal::Http(429), Some(120))
-        );
+        assert_eq!(pause, (Refusal::Http(429), Some(120)));
         let bad_gateway = Open {
             failure: Some(DialError::Http(502)),
             ..Open::default()

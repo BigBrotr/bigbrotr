@@ -1,7 +1,7 @@
 //! One walk per catch-all endpoint (docs/spec/collect.md#one-walk): the paths of one replay relay that answers on every
 //! path, each a relay of the registry, and the `endpoint` row that step 1 of the census leaves for them.
 
-use bigbrotr_census::catch_all::Tester;
+use bigbrotr_census::alias::Tester;
 use bigbrotr_store::coordination::Coordination;
 
 use super::asks::{steps_on, write_class};
@@ -39,8 +39,11 @@ async fn catch_all_host(
     (net, relays)
 }
 
-/// Step 1 of the alias test as the census runs it, on the replay relays of `db`.
+/// Step 1 of the alias test as the census runs it, on the replay relays of `db`. Their own tests are not due, as those
+/// of paths that a test left `active`: these paths give one answer, and a verdict would make them aliases.
 async fn step_1(db: &TempDb) {
+    let decided = "UPDATE relay SET alias_method = 'live-v1', alias_at = now(), recheck_at = now() + interval '30 days'";
+    db.postgres().execute(decided, &[]).await.unwrap();
     let clock: Arc<dyn NetClock> = Arc::new(TokioClock::default());
     let net = bigbrotr_census::checks::Net::new(
         Guard::default(),
@@ -53,7 +56,9 @@ async fn step_1(db: &TempDb) {
         Duration::from_millis(200),
     );
     let census = db.store_as("census").await;
-    Tester::new(&net).pass(&census, &chain::Wall).await.unwrap();
+    let lock = census.census_lock().await.unwrap();
+    let tester = Tester::new(&net);
+    tester.pass(&census, &lock, &chain::Wall).await.unwrap();
     assert_eq!(catch_all(db).await, [Some(true)]);
 }
 

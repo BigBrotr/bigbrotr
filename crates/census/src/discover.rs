@@ -659,7 +659,8 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         loop {
             let to = get.url().relay().clone();
             let turn = net.host_turn(&to, HOST_GAP).await;
-            let held = validate::budget(net, &to, system_time(net.clock.unix_ms())).await;
+            let at = system_time(net.clock.unix_ms());
+            let held = validate::budget(net, &to, at).await;
             let step = match held {
                 Budget::Dial => {
                     let step = Box::pin(get.step(&net.guard, &net.resolver, &net.table));

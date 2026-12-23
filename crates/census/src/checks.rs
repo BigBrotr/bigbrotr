@@ -48,7 +48,7 @@ use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_net::addr::{
     CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Part,
-    Table,
+    RequestSlot, Table,
 };
 use bigbrotr_net::dial::{self, DialError, Guard, Kept, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step};
@@ -100,7 +100,7 @@ pub const GET_GAP: Duration = Duration::from_secs(20);
 /// many relays redirect would hold the round for the turns of all of them.
 const REDIRECT_MS: i64 = 120_000;
 /// The close frame at the end waits this long at most: a relay that reads nothing does not hold the check.
-const CLOSE_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The send of the `REQ` waits this long at most.
 pub(crate) const SEND_WAIT: Duration = Duration::from_secs(10);
 const HOUR_MS: i64 = 3_600_000;
@@ -108,8 +108,7 @@ const HOUR_MS: i64 = 3_600_000;
 /// (docs/spec/collect.md#limits, the refusal measure).
 const SUCCESS_MS: i64 = 86_400_000;
 
-/// What the checks of a round, the probes of the canary, the validation attempts and step 1 of the alias test
-/// (`catch_all`) dial with: the one guard, resolver and per-address table of the process, its clock (the waits between
+/// What the checks of a round, the probes of the canary, the validation attempts and the alias tests dial with: the one guard, resolver and per-address table of the process, its clock (the waits between
 /// two starts on a host), the coordination rows of the shared budget, and the turns of the hosts (`Net::turn`), which
 /// all the passes of the run share.
 pub struct Net<R> {
@@ -119,20 +118,27 @@ pub struct Net<R> {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) coordination: Coordination,
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
+    /// The hosts of the relays whose NIP-11 document changed in a stored round since the alias tests took them: their
+    /// tests move forward (docs/spec/census.md#alias-retest).
+    pub(crate) changed: Mutex<HashSet<u32>>,
+    /// The comparisons of the alias test that open their two sockets now: one fewer than the sockets of the census on
+    /// an address. As many as the sockets could each hold one and wait for the other without end.
+    pub(crate) pairs: Semaphore,
 }
 
-/// The turn of a host for one open of the census, to `url`: no other open of the census to the host starts while it is
-/// held, nor `HOST_GAP` after its open ends. A turn with no open leaves no gap.
+/// The turn of a host for one open of the census, to `urls`, one URL or the two of a comparison of the alias test: no
+/// other open of the census to the host starts while it is held, nor `HOST_GAP` after its open ends. A turn with no
+/// open leaves no gap.
 pub(crate) struct Turn {
     last: tokio::sync::OwnedMutexGuard<Option<Duration>>,
     clock: Arc<dyn Clock>,
     table: Table,
-    url: RelayUrl,
+    urls: Vec<RelayUrl>,
     opened: bool,
 }
 
 impl Turn {
-    /// Runs `open`, the one open of the turn, whose dial is to the URL of the turn, and ends the turn with it. `None`:
+    /// Runs `open`, the one open of the turn, whose dials are to the URLs of the turn, and ends the turn with it. `None`:
     /// the dial came to wait for the next hour (`Table::holding`). The table of the process has no new connection left
     /// for the URL or for its host in this hour, which the budget rows do not always say: no row counts a dial to a
     /// host with no relay. The open ends there, with no connection, and the turn leaves no gap: a dial that waited in
@@ -144,7 +150,7 @@ impl Turn {
         // The table marks the wait in the poll in which the dial comes to it.
         let done = poll_fn(|cx| match open.as_mut().poll(cx) {
             Poll::Ready(done) => Poll::Ready(Some(done)),
-            Poll::Pending if self.table.holding(&self.url) => Poll::Ready(None),
+            Poll::Pending if self.urls.iter().any(|u| self.table.holding(u)) => Poll::Ready(None),
             Poll::Pending => Poll::Pending,
         })
         .await;
@@ -189,6 +195,8 @@ impl<R> Net<R> {
             clock,
             coordination,
             turns: std::sync::Mutex::default(),
+            changed: Mutex::default(),
+            pairs: Semaphore::new(Part::CENSUS.other_sockets - 1),
         }
     }
 
@@ -202,6 +210,20 @@ impl<R> Net<R> {
             self.table.request_room(url).await;
             let turn = self.host_turn(url, HOST_GAP).await;
             if self.table.request_room(url).now_or_never().is_some() {
+                return turn;
+            }
+        }
+    }
+
+    /// As `turn`, for the two URLs of a comparison of the alias test, on one host: room for the two requests that go
+    /// out together, and one turn for the two opens.
+    pub(crate) async fn pair_turn(&self, urls: [&RelayUrl; 2]) -> Turn {
+        let [url, other] = urls;
+        loop {
+            self.table.requests_room(url, 2).await;
+            let mut turn = self.host_turn(url, HOST_GAP).await;
+            if self.table.requests_room(url, 2).now_or_never().is_some() {
+                turn.urls.push(other.clone());
                 return turn;
             }
         }
@@ -235,7 +257,7 @@ impl<R> Net<R> {
             last,
             clock: Arc::clone(&self.clock),
             table: self.table.clone(),
-            url: url.clone(),
+            urls: vec![url.clone()],
             opened: false,
         }
     }
@@ -268,6 +290,8 @@ pub struct Seen {
     pub nip11: Vec<(RelayId, bool)>,
     /// The version of each document (`Checks::settle`).
     pub versions: Vec<(RelayId, DocVersion)>,
+    /// The hosts of the relays whose document is another version than before (`Checks::settle`).
+    pub changed: Vec<u32>,
     /// Each check of the 6 h cadence that took its turn, with its time (`Checks::settle`).
     pub periodic: Vec<(Periodic, i64)>,
     /// Each address that has its `net` or its `geo` row now (`Checks::settle`).
@@ -612,6 +636,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let settled = self.documents.settle(store, documents).await?;
         checked.rows.extend(settled.rows);
         checked.seen.versions = settled.versions;
+        checked.seen.changed = settled.changed;
         let looked = self
             .places
             .look(store, &self.net.table, &checked.rows)
@@ -683,6 +708,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             }
         }
         self.documents.stored(seen.versions);
+        let changed = &self.net.changed;
+        changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(seen.changed);
         self.periodic.extend(seen.periodic);
         self.places.stored(seen.addresses);
         self.dormant_checked.extend(seen.dormant);
@@ -1168,7 +1198,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
 
 impl<R: Resolve + Sync> Net<R> {
     /// The `open` on a fresh connection to `url`, in the `turn` of its host, and, when it opened, the `read` on its
-    /// socket: the check of a relay, and the random path of step 1 of the alias test (`catch_all`); and whether the
+    /// socket: the check of a relay, and the random path of step 1 of the alias test (`alias`); and whether the
     /// `REQ` of the read went out. The turn ends with the open: the read holds no other open back. `host_sockets` goes
     /// into the `open` row only. `None`: no connection, as the dial would wait for the next hour (`Turn::open`).
     pub(crate) async fn open_read(
@@ -1242,7 +1272,7 @@ impl<R: Resolve + Sync> Net<R> {
 }
 
 /// The NIP-11 document of an answer, with its body (docs/spec/census.md#checks, row `nip11`).
-fn document(fetched: Result<Fetched, Fail>) -> Result<(Document, String), NoDocument> {
+pub(crate) fn document(fetched: Result<Fetched, Fail>) -> Result<(Document, String), NoDocument> {
     let answer = fetched.map_err(NoDocument::Fetch)?;
     let cors = answer.headers.contains_key("access-control-allow-origin");
     let body = String::from_utf8(answer.body).map_err(|_| NoDocument::Body(Bad::Json))?;
@@ -1258,16 +1288,28 @@ fn document(fetched: Result<Fetched, Fail>) -> Result<(Document, String), NoDocu
 /// `["REQ", SUB, {"limit":1}]` with a request slot of the host, then its answer until `READ_TIMEOUT` after the send;
 /// and whether the `REQ` went out.
 async fn read(socket: &mut Socket, table: &Table, url: &RelayUrl) -> (Read, bool) {
-    let reader = Reader::default();
+    let mut reader = Reader::default();
     let Ok(slot) = table.request(url).await else {
         return (reader.read(ReadEnd::Paused), false);
     };
+    let filter = Filter {
+        limit: Some(1),
+        ..Filter::default()
+    };
+    ask(socket, slot, filter, &mut reader).await
+}
+
+/// The `REQ` of `filter` with the request `slot`, then its answer until `READ_TIMEOUT` after the send, through `reader`;
+/// and whether the `REQ` went out.
+pub(crate) async fn ask(
+    socket: &mut Socket,
+    slot: RequestSlot,
+    filter: Filter,
+    reader: &mut Reader,
+) -> (Read, bool) {
     let req = ClientMsg::Req {
-        sub: monitor::SUB.to_owned(),
-        filter: Filter {
-            limit: Some(1),
-            ..Filter::default()
-        },
+        sub: reader.sub().to_owned(),
+        filter,
     };
     let sent = tokio::time::timeout(SEND_WAIT, socket.ws.send(Message::text(req.encode()))).await;
     drop(slot);
@@ -1276,7 +1318,6 @@ async fn read(socket: &mut Socket, table: &Table, url: &RelayUrl) -> (Read, bool
     }
     let start = Instant::now();
     let deadline = start + READ_TIMEOUT;
-    let mut reader = reader;
     loop {
         let end = match tokio::time::timeout_at(deadline, socket.ws.next()).await {
             Ok(Some(Ok(Message::Text(text)))) => {

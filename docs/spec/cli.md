@@ -804,7 +804,7 @@ TIME (UTC)        TYPE  ROUND  STATUS  MS  REASON
 next: --cursor eyJrIjpbMTc5NjgxMjQwMzAwMF0sImYiOiI3ZDNlMmE5MGM0YjFmNjU4In0
 ```
 
-`relay add` creates a candidate (`source = operator`) and makes its first validation attempt at once ([census.md#validation](census.md#validation)). A candidate that passes enters the registry as `active` or as `alias`. With a list in `[collect] relays`, collect does not read the registry for new relays, so the command prints the line to add to the file. Exit 3 when at least one URL was rejected.
+`relay add` creates a candidate (`source = operator`) and makes its first validation attempt at once ([census.md#validation](census.md#validation)). A candidate that passes enters the registry as `active`; the next pass of the census makes its [alias test](census.md#alias-test), which can turn it into an `alias`. With a list in `[collect] relays`, collect does not read the registry for new relays, so the command prints the line to add to the file. Exit 3 when at least one URL was rejected.
 
 ```
 $ ./bigbrotr relay add 'wss://Relay.Example.org/' wss://nos.lol https://relay.example.com

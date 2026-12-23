@@ -3,12 +3,13 @@
 //!
 //! The binary joins `CensusCmd` into its command tree with one flatten line (docs/spec/code.md#workspace). The loop
 //! of rounds is `cycle`; the checks of a round are `checks`, their rows `monitor`; the probe of this host's own network
-//! is `canary`, the judgement of a round `judge`, its way to the store `epochs`; step 1 of the alias test is
-//! `catch_all`; `discover` finds the URLs of new relays; a NIP-11 document is read by `nip11`, and `documents` chooses the versions of it that are stored; a
-//! certificate is read by `certificates`, and `places` looks the addresses up in the databases of the user; the
+//! is `canary`, the judgement of a round `judge`, its way to the store `epochs`; the alias test is `alias`, and its
+//! step 1 `catch_all`; `discover` finds the URLs of new relays; a NIP-11 document is read by `nip11`, and `documents`
+//! chooses the versions of it that are stored; a certificate is read by `certificates`, and `places` looks the addresses up in the databases of the user; the
 //! document of `status census` is `status`, the lines of a relay that refuses `refusal`; the `bb_census_*` metrics are
 //! `metrics`; the NIP-66 events are built by `nip66`. `installation` is the value that keeps two installations apart.
 
+pub mod alias;
 pub mod canary;
 pub mod catch_all;
 pub mod certificates;

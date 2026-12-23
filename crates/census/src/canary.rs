@@ -35,7 +35,7 @@ use bigbrotr_store::writer::{CheckKind, CheckRow, Families, Tcp};
 use futures_util::future::join_all;
 
 use crate::Error;
-use crate::checks::{Checks, Net, Turn, full, system_time};
+use crate::checks::{Checks, Net, Turn, system_time};
 use crate::cycle::SLICE_MS;
 use crate::installation::{Installation, PROBE_DELAY_MAX_MS};
 use crate::monitor::{self, Check, Open, Read, Subject};
@@ -611,10 +611,7 @@ async fn allowed<R>(
         (_, RelayLookup::Row(s)) => Some(s),
         _ => None,
     };
-    // `budget` counts the dial, and does not know the ceiling of the relay.
-    if full(status.as_deref(), at_ms, 0)
-        || validate::budget(net, url, system_time(at_ms)).await != Budget::Dial
-    {
+    if validate::budget(net, url, system_time(at_ms)).await != Budget::Dial {
         return Ok(None);
     }
     Ok(Some(Allowed {

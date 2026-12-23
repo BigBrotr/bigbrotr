@@ -46,6 +46,11 @@ pub struct CensusLock {
 }
 
 impl CensusLock {
+    /// The session of the lock, for a write of `alias`.
+    pub(crate) async fn session(&self) -> tokio::sync::MutexGuard<'_, Client> {
+        self.pg.lock().await
+    }
+
     /// Settles when the session of the lock has ended (a terminated backend, a PostgreSQL restart): another census can
     /// hold the lock from then on, so the census exits 1.
     pub async fn lost(&self) {

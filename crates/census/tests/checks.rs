@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_census::catch_all::Tester;
+use bigbrotr_census::alias::Tester;
 use bigbrotr_census::checks::{Checked, Checks, Net, Seen};
 use bigbrotr_census::cycle::Held;
 use bigbrotr_census::epochs::Epochs;
@@ -1601,7 +1601,8 @@ mod pace {
     enum Opens {
         /// The checks of one round: one due relay on each host.
         Checks,
-        /// One pass of step 1 of the alias test: two `active` relays in the root of each host, so one due endpoint.
+        /// One pass of the alias tests: two `active` relays in the root of each host, so one due endpoint. An empty
+        /// `CLOSED` is no result of step 1, so each test ends with its first connection.
         Step1,
     }
 
@@ -1654,10 +1655,18 @@ mod pace {
                     checked.rows.iter().filter(ok).count()
                 }
                 Opens::Step1 => {
-                    Tester::new(&dialer).pass(&store, &clock).await.unwrap();
-                    catch_all_rows(&db).await
+                    let lock = store.census_lock().await.unwrap();
+                    let tester = Tester::new(&dialer);
+                    tester.pass(&store, &lock, &clock).await.unwrap();
+                    let tests = "SELECT count() FROM alias_tests WHERE step = 'random-path' AND catch_all IS NULL";
+                    let rows: u64 = db.clickhouse().query(tests).fetch_one().await.unwrap();
+                    usize::try_from(rows).unwrap()
                 }
             }
+        };
+        let message = match opens {
+            Opens::Checks => "error: the test ends the read",
+            Opens::Step1 => "",
         };
         // The instant just before the test ended the read of each relay, on the clock of the upgrades of replay.
         let mut ended: Vec<Option<Tick>> = vec![None; RELAYS];
@@ -1682,7 +1691,7 @@ mod pace {
                 if dialing && (waiting.len() >= wave || asked == RELAYS) {
                     for i in waiting {
                         ended[i] = Some(Tick::now());
-                        net.closed(i, "error: the test ends the read");
+                        net.closed(i, message);
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1808,12 +1817,13 @@ mod pace {
         assert_eq!(first_times(&seen), [0, 1_000, 60_000, 0, 1_000, 60_000]);
     }
 
-    // Property: the tests of step 1 of the alias test take their requests under the same ceiling: three due endpoints
-    // of one host (its root, `/v1` and `/v2`, each with two `active` relays), tested 1 s apart, get their `REQ`s at 0,
-    // 1 s and 60 s, each at the instant of its upgrade, and each gets its row. Source of truth: the census column of
-    // docs/spec/collect.md#limits (requests 2 a minute), docs/spec/census.md#pace rule 2 (1 s between two starts on a
-    // host); the upgrades and `REQ`s that the replay relay counted, read at each time of a clock that moves only while
-    // the census waits on it, and the rows read with SQL.
+    // Property: the alias tests take their requests under the same ceiling: of two due endpoints of one host (its root
+    // and `/v1`), the first gets the `REQ` of its random path at 0 and the two of its comparison together once the
+    // minute has room for both, and the second the `REQ` of its random path a minute after those; each `REQ` goes out at
+    // the instant of its upgrade, and each endpoint gets its row. Source of truth: the census column of
+    // docs/spec/collect.md#limits (requests 2 a minute), step 3 of docs/spec/census.md#alias-test (both `REQ`s at the
+    // same moment); the upgrades and `REQ`s that the replay relay counted, read at each time of a clock that moves only
+    // while the census waits on it, and the rows read with SQL.
     #[tokio::test]
     async fn step_1_takes_the_census_ceiling() {
         let db = TempDb::new().await;
@@ -1823,7 +1833,7 @@ mod pace {
             .0
             .insert("one.test".into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
         let port = net.addr(0).port();
-        for path in ["/a", "/b", "/v1/a", "/v1/b", "/v2/a", "/v2/b"] {
+        for path in ["/a", "/v1/a"] {
             let url = format!("ws://one.test:{port}{path}");
             relay(&db, &url, "active", "up").await;
         }
@@ -1831,19 +1841,25 @@ mod pace {
         let dialer = net_on(&db, clock.clone(), hosts, CdnRanges::default()).await;
         let tester = Tester::new(&dialer);
         let store = db.store_as("census").await;
+        let lock = store.census_lock().await.unwrap();
         let census_clock = Manual::new(T0);
-        // Whether the first, second and third upgrade have come, then the same of the `REQ`s.
+        // Whether each of the first four upgrades has come, then the same of the `REQ`s.
         let came = || {
             let counters = net.counters(0);
-            let nth = |got: usize| (1..=3).map(move |n| usize::from(got >= n));
+            let nth = |got: usize| (1..=4).map(move |n| usize::from(got >= n));
             nth(counters.upgrades.len())
                 .chain(nth(counters.reqs.len()))
                 .collect()
         };
-        let (passed, seen) = clock.run(tester.pass(&store, &census_clock), came).await;
+        let (passed, seen) = clock
+            .run(tester.pass(&store, &lock, &census_clock), came)
+            .await;
         passed.unwrap();
-        assert_eq!(first_times(&seen), [0, 1_000, 60_000, 0, 1_000, 60_000]);
-        assert_eq!(net.counters(0).upgrades.len(), 3);
-        assert_eq!(catch_all_rows(&db).await, 3);
+        let at = first_times(&seen);
+        assert_eq!(at[..4], at[4..]);
+        assert!(at[0] == 0 && at[1] == at[2], "{at:?}");
+        assert!((60_000..61_000).contains(&at[1]), "{at:?}");
+        assert!((120_000..122_000).contains(&at[3]), "{at:?}");
+        assert_eq!(catch_all_rows(&db).await, 2);
     }
 }
