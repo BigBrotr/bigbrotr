@@ -39,10 +39,10 @@ pub(crate) struct Last {
 }
 
 impl Last {
-    /// Of `relay` with its last `revisit`; `history`: it still has a window to ask it. A session of history inside the windows of the live recoveries does not count:
-    /// it would put the revisit off at each reconnection. After a revisit that covered nothing, the next one asks up to
-    /// the clock again; but what such a one asked below the top is the rest of the one before, and stays the rest, unless
-    /// the relay refused it.
+    /// Of `relay` with its last `revisit`; `history`: it still has a window to ask it. A session of history inside the
+    /// windows of the live recoveries does not count: it would put the revisit off at each reconnection. After a
+    /// revisit that covered nothing, the next one asks up to the clock again; but what such a one asked below the top
+    /// is the rest of the one before, and stays the rest, unless the relay refused it.
     pub(crate) fn of(relay: &plan::Relay, revisit: Option<&Revisited>, history: bool) -> Last {
         let recovered = plan::merged(relay.recovered.iter().copied());
         let inside =

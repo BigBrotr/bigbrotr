@@ -124,9 +124,9 @@ pub(crate) struct After {
 /// the same sessions leave again; and a probe clears the depth limit. `IN_A_ROW` sessions in a row of the method of the
 /// class that end `violation` or `inconsistent` move `nip77` to `paged` and `paged` to `live`. The failures of history and
 /// of the revisits count together, and any other final status takes only those of its own kind out: an `ok` of the
-/// newest hours says nothing of older windows that fail each time. An `inconsistent` `req` session of history whose asked window lies below the
-/// window of an `ok` `req` session that ended in the `RECENT_OK_S` before it does not count: its top becomes the depth
-/// limit and the class stays (docs/spec/collect.md#spot-checks).
+/// newest hours says nothing of older windows that fail each time. An `inconsistent` `req` session of history whose
+/// asked window lies below the window of an `ok` `req` session that ended in the `RECENT_OK_S` before it does not
+/// count: its top becomes the depth limit and the class stays (docs/spec/collect.md#spot-checks).
 pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> After {
     let mut class = class;
     // Of history, and of the revisits.

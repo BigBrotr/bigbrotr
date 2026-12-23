@@ -410,7 +410,8 @@ pub(super) mod tests {
     // Property: neither method takes the room of the other. Walks start in a quarter of it whatever the NIP-77 sessions
     // hold, also past the whole room, and in no more than a half; NIP-77 sessions start in a half whatever the walks
     // hold, and in no more than three quarters, while a quarter of that part stays free. One of either that is alone
-    // starts with any bytes. One that does not start takes nothing. Source of truth: docs/spec/flow.md#history-memory; a room of 3,200,000 B, by hand.
+    // starts with any bytes. One that does not start takes nothing. Source of truth: docs/spec/flow.md#history-memory;
+    // a room of 3,200,000 B, by hand.
     #[test]
     fn parts_case_table() {
         // What the walks and the NIP-77 sessions hold, whether another walk starts, and the most bytes with which a

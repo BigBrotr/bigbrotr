@@ -469,9 +469,9 @@ async fn rows_go_out_at_the_end_of_a_walk() {
 
 // Property: a request whose dial waits for the next hour is late at once: the ids that a relay is asked while its
 // request waits for a permit, and whose last connection of the hour another role takes meanwhile, come from the other
-// relay that announced them, each asked once, and the first one is never dialled for them. Source of truth: `wanted`, `sightings`
-// and the requests that the relays count; docs/spec/collect.md#slow-request and #history-reach. Restricted: a credit of
-// 1 byte, which gives no permit. Race: the connection goes between the request and its dial.
+// relay that announced them, each asked once, and the first one is never dialled for them. Source of truth: `wanted`,
+// `sightings` and the requests that the relays count; docs/spec/collect.md#slow-request and #history-reach. Restricted:
+// a credit of 1 byte, which gives no permit. Race: the connection goes between the request and its dial.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_whose_dial_waits_is_late() {
     let events = synthetic(50);

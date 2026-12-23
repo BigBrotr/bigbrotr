@@ -1680,11 +1680,10 @@ impl Runner {
 
     /// History gives its memory up (docs/spec/flow.md#history-memory): each session that only waits for its bodies ends
     /// now, `no_credit` or by what stopped it before, whatever request is in flight, as one slow answer can last for
-    /// hours. The rows of the bodies of its answered requests go with the final row. The bodies of a request in flight
-    /// are stored, but nobody counts them: their rows stay, and the sweep asks for these bodies once more. A session at
-    /// work ends in its actor, at credit 0. The rows of the sweep that no request carries leave the fetch, for another
-    /// pass. Every window closes, also one whose session still runs: the ids that all relays brought stay as long as
-    /// their window.
+    /// hours. The bodies of a request in flight are stored, but nobody counts them: their rows stay, and the sweep asks
+    /// for these bodies once more. A session at work ends in its actor, at credit 0. The rows of the sweep that no
+    /// request carries leave the fetch, for another pass. Every window closes, also one whose session still runs: the
+    /// ids that all relays brought stay as long as their window.
     async fn give_up(&mut self) {
         let waits = |r: &Run| r.ended.is_some() && r.delete.is_none();
         let sessions: Vec<SessionId> = self
@@ -2796,8 +2795,9 @@ impl Runner {
 
     /// A body request of `session` to `relay` broke the 1% rule (docs/spec/collect.md#verification). The NEG session
     /// of that relay ends `violation` once its other requests are back (`pump`, which deletes its `wanted` rows
-    /// first), and its end gives the relay its violation wait (`finish`). A request of the sweep, or of a session of another relay, ends no session of this relay: the
-    /// relay gets its violation wait here, as from a session (docs/spec/collect.md#history-wait).
+    /// first), and its end gives the relay its violation wait (`finish`). A request of the sweep, or of a session of
+    /// another relay, ends no session of this relay: the relay gets its violation wait here, as from a session
+    /// (docs/spec/collect.md#history-wait).
     fn violated(&mut self, session: SessionId, relay: RelayId) {
         if self
             .runs
