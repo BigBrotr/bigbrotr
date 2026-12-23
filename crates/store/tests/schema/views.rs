@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::{EventId, Level, PubKey};
-use bigbrotr_store::ops::prune::{self, Action, History, Month, Poorer};
+use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture::{
@@ -937,7 +937,7 @@ async fn started(db: &TempDb, id: u64) -> i64 {
 // served it, and on Q, whose closed session covered it; every other event keeps its answers: the first second after
 // the month of --before, a created_at from 2040, an author with the same first 4 bytes, a `level` row. An event that
 // arrives after the prune, on the day of the prune, is `served` on S, and stays `removed` on Q only when the action can
-// have removed it: `--kind` with no month and `--author` end at their start. After maintain has built id_index again
+// have removed it: `--kinds` with no month and `--author` end at their start. After maintain has built id_index again
 // only `--id`, whose row names the event, still answers for an event with no body. Source of truth: docs/spec/data.md
 // #presence (removed data), docs/spec/config.md#prune (what each form deletes) and the events written here.
 #[tokio::test]
@@ -989,15 +989,15 @@ async fn presence_reads_prune_forms() {
     }
     assert_eq!(all_words(&db, &events).await, want);
 
-    let kind = |kind, before: Option<&str>, to| Action::Kind {
-        kind,
+    let kind = |kind: u16, before: Option<&str>, to: Option<_>| Action::Kinds {
+        list: KindList::parse(&kind.to_string()).unwrap(),
         to,
         before: before.map(|m| Month::parse(m).unwrap()),
-        stores: if to.is_some() {
+        stores: vec![if to.is_some() {
             Level::Lean
         } else {
             Level::Skip
-        },
+        }],
     };
     let november = Action::Provenance {
         month: Month::parse("2024-11").unwrap(),
@@ -1022,10 +1022,13 @@ async fn presence_reads_prune_forms() {
         (kind(30, None, Some(Poorer::Lean)), "level", &[]),
     ];
     for (n, (action, what, gone)) in (1..).zip(forms) {
-        let doc = prune::apply(db.store(), action, Some(&action.name()), false)
+        let name = action.name();
+        let doc = prune::apply(db.store(), action, Some(&name), false)
             .await
             .unwrap();
-        assert_eq!((doc.id, doc.what.as_str()), (Some(n), what));
+        // Each kind of a list has an id of its own.
+        let id = doc.id.or(doc.kinds.first().and_then(|k| k.id));
+        assert_eq!((id, doc.what.as_str()), (Some(n), what));
         let proof = format!("removed {}", removal(n, what, started(&db, n).await));
         for name in gone {
             for relay in [S, Q] {
@@ -1036,7 +1039,7 @@ async fn presence_reads_prune_forms() {
     assert_eq!(all_words(&db, &events).await, want);
 
     // S sends five of them again just after the last prune, the same day; with provenance the body was never gone. It
-    // also sends events that the record never had: of the second in which `--kind 9` and `--author` started, and of
+    // also sends events that the record never had: of the second in which `--kinds 9` and `--author` started, and of
     // the next one.
     let now = started(&db, 7).await + 1;
     let back = ["october", "kind_7_december", "kind_9", "author", "id_again"];

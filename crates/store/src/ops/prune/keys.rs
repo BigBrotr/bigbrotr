@@ -1,8 +1,8 @@
-//! `prune --kind N [--before M]`, `--author <pubkey>` and `--id <ref>` (docs/spec/data.md#prune, "By kind, by author,
-//! by id"): step 1 writes the keys `(created_at, id)` of the events that the selection finds into `prune_keys`; step 2
-//! deletes their sightings, step 3 the events, each with a lightweight delete that names the rows by the keys; the end
-//! deletes the sightings of the keys again and then the run's keys. Space returns when maintain compacts each marked
-//! partition.
+//! One kind of `prune --kinds <list> [--before M]`, `--author <pubkey>` and `--id <ref>` (docs/spec/data.md#prune, "By
+//! kind, by author, by id"): step 1 writes the keys `(created_at, id)` of the events that the selection finds into
+//! `prune_keys`; step 2 deletes their sightings, step 3 the events, each with a lightweight delete that names the rows
+//! by the keys; the end deletes the sightings of the keys again and then the run's keys. Space returns when maintain
+//! compacts each marked partition.
 
 use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
@@ -350,9 +350,9 @@ mod tests {
     use super::Select;
     use crate::calendar::Month;
 
-    // Property: the selection of `--kind N --before M` keeps the rows of N whose created_at is before the first second
-    // of M. Source of truth: docs/spec/config.md#prune (the kind form with --before); 2025-01-01T00:00:00Z =
-    // 1735689600 (`date -u -d 2025-01-01 +%s`).
+    // Property: the selection of a kind N of `--kinds` with `--before M` keeps the rows of N whose created_at is before
+    // the first second of M. Source of truth: docs/spec/config.md#prune (the kind form with --before);
+    // 2025-01-01T00:00:00Z = 1735689600 (`date -u -d 2025-01-01 +%s`).
     #[test]
     fn kind_before_a_month() {
         let m = Month::parse("2025-01").ok();

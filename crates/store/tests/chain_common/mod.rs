@@ -277,6 +277,7 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
 pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     match (OpsCmd::Doctor {
         full: false,
+        strict: false,
         facts: Default::default(),
     })
     .run(db.store())
