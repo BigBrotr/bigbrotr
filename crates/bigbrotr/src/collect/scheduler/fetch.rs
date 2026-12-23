@@ -15,9 +15,9 @@
 //! and the relays with a queue, not every open id.
 //!
 //! A relay is away while a session or a probe runs in its actor (`Ways::runs`) or a request to it is `late`: a request
-//! would wait behind that. It gets none, and an id goes to another relay that has it. When the relay is back, the ids of
-//! its own sessions come back to it. A session whose own relay is late waits for that request, as only its end says
-//! which of the ids the relay does not serve.
+//! would wait behind that. It gets none, and an id goes to another relay that has it, or waits for the first of them to
+//! come back. When the relay is back, the ids of its own sessions come back to it. A session whose own relay is late
+//! waits for that request, as only its end says which of the ids the relay does not serve.
 //!
 //! Only a relay that can be asked in a step is asked at that step (`Ways::can`: it has an actor, docs/spec/collect.md#relays,
 //! and its request waits for no new connection, docs/spec/collect.md#limits): the ids queued at any other relay take a
@@ -99,6 +99,8 @@ pub(crate) struct Fetch {
     queues: BTreeMap<RelayId, Queue>,
     /// The relays that were away at the last step.
     away: BTreeSet<RelayId>,
+    /// The relays that came back since the last `look_again`.
+    back: BTreeSet<RelayId>,
     /// The relay of the last request: the next step starts after it.
     last_relay: Option<RelayId>,
     next_no: u64,
@@ -493,6 +495,7 @@ impl Fetch {
         for relay in gone {
             self.drop_queue(relay);
         }
+        self.back.extend(was.difference(&self.away));
         let back = |s: &&Session| {
             s.stop.is_none() && was.contains(&s.relay) && !self.away.contains(&s.relay)
         };
@@ -511,6 +514,36 @@ impl Fetch {
             self.unqueue(&id);
             self.release(id);
         }
+    }
+
+    /// The ids that wait for a relay that is away, for the session of another one, take a relay again when a relay that
+    /// has them came back since the last call; returns whether some do. It reads each id that waits so, up to all that a
+    /// relay announced and does not serve, so the role calls it once in a step of the plan.
+    pub(crate) fn look_again(&mut self) -> bool {
+        let back = std::mem::take(&mut self.back);
+        if back.is_empty() {
+            return false;
+        }
+        let queues = self
+            .away
+            .iter()
+            .filter_map(|r| Some((r, self.queues.get(r)?)));
+        let sets = queues.flat_map(|(r, q)| q.by_session.iter().map(move |(n, set)| (r, n, set)));
+        let other = |r: &RelayId, n| self.sessions.get(n).is_some_and(|s| s.relay != *r);
+        let has = |id: &&EventId| {
+            let holders = self.ids.get(*id).map(|e| &e.holders);
+            holders.is_some_and(|h| !h.is_disjoint(&back))
+        };
+        let ids: Vec<EventId> = sets
+            .filter(|(r, n, _)| other(r, n))
+            .flat_map(|(_, _, set)| set.iter().filter(has))
+            .copied()
+            .collect();
+        for id in &ids {
+            self.unqueue(id);
+            self.release(*id);
+        }
+        !ids.is_empty()
     }
 
     /// The ids queued at `relay` take a relay again.
@@ -1856,6 +1889,30 @@ mod tests {
         assert_eq!((step.requests, step.failed), (vec![], vec![]));
         let a = only(&step_beside(&mut fetch, &actors, &[]).requests).clone();
         assert_eq!((a.relay, &a.ids[..]), (A, &[id(1), id(2)][..]));
+    }
+
+    // Property: an id that its own relay did not serve waits for the first of its other holders to come back, not for the
+    // one that it was queued for: of A and C, both in a session, C comes back first and is asked. An id that C does not
+    // have stays in the queue of A. Source of truth: docs/spec/collect.md#slow-request. Hostile: B announced both ids and
+    // serves none. Race: C comes back while the ids wait for A.
+    #[test]
+    fn an_id_goes_to_the_first_holder_that_is_back() {
+        let actors = actors(&[A, B, C]);
+        let mut fetch = Fetch::default();
+        fetch.add(S1, B, &[wanted(1, &[A, B, C], 0), wanted(2, &[A, B], 0)]);
+        let b = only(&step_beside(&mut fetch, &actors, &[A, C]).requests).clone();
+        fetch.report(b.no, &b.ids, &[], End::Interrupted);
+        let step = step_beside(&mut fetch, &actors, &[A, C]);
+        assert_eq!(step, super::Step::default());
+        assert!(!fetch.look_again(), "no relay is back");
+        assert_eq!(step_beside(&mut fetch, &actors, &[A]).requests, []);
+        assert!(fetch.look_again());
+        let c = only(&step_beside(&mut fetch, &actors, &[A]).requests).clone();
+        assert_eq!((c.relay, &c.ids[..]), (C, &[id(1)][..]));
+        assert!(!fetch.look_again());
+        fetch.report(c.no, &[], &[], End::Interrupted);
+        let a = only(&step_beside(&mut fetch, &actors, &[]).requests).clone();
+        assert_eq!((a.relay, &a.ids[..]), (A, &[id(2)][..]));
     }
 
     // Property: an id that only the session of the late relay waits for is not asked again of a holder that did not

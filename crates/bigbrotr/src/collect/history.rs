@@ -648,6 +648,10 @@ impl Runner {
             }
         };
         self.judge(&mut probes).await;
+        // Before the plan gives a relay that is free now its next session.
+        if self.fetch.look_again() {
+            self.pump();
+        }
         if let Some(since) = self.setup.since {
             if let Err(e) = self.plan(now, since, &probes).await {
                 tracing::warn!(error = %e, "the plan did not run in this step");

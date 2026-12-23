@@ -843,6 +843,10 @@ async fn need_ids_sighted_or_counted() {
         }
     };
 
+    role.until("B's live subscription", || async {
+        net.live_subscriptions(4) == 1
+    })
+    .await;
     for x in &phases[0] {
         net.publish(4, x.clone());
     }
