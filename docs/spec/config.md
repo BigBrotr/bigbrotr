@@ -1195,13 +1195,14 @@ Release: v0.3 (`--before`), v0.5 (the other forms)
 
 `keep` is the one automatic form that removes rows. Two shapes:
 
-- **A duration** (`keep = "18 months"`): once a day maintain removes whole `created_at` months older than the duration.
+- **A duration** (`keep = "18 months"`): once a day maintain removes the oldest whole `created_at` month while all of it is older than the duration: with `"4 months"`, 2026-01 goes from 2026-06-01 on, and in July 2026-03 is the first month kept. The months count back from now, UTC, or from the end of the newest month of the record when that is earlier: a record that no longer grows keeps its months, and a clock that is years ahead does not empty it.
 - **A size** (`keep = "390GB"`): once a day maintain removes the oldest whole `created_at` month while all ClickHouse data of the installation on disk (record, locators and statistics tables, as `system.parts` counts them) is above the size. So the size maps to the disk the user knows. The statistics tables are never removed and keep growing slowly (about 41 B per event, estimate, [data.md#prune](data.md#prune)), so over the years the same size holds a little fewer months of record. Bitcoin Core states pruning as a size the same way.
 
 Both remove from events, sightings and transitions, and the `samples` of the `asked_at` months before the first kept month, with the same marker as `prune`. Protections:
 
 - `config check` prints the first kept month and the date of the next removal, and the limit of `keep` for the entity statistics tables: after a rebuild (for example after a change of the relay map) `relay_span`, `author_kind` and `author_relay` cover only the months still in the record, and their views print "since <oldest kept month>"; the period tables keep the removed months ([statistics.md#rebuild](statistics.md#rebuild));
 - maintain removes at most one month per round, and `status` announces it 24 h before (`maintain.keep` of [api.md#res-status](api.md#res-status));
+- months that were removed before and hold rows again go last. Events of a removed month arrive again, live, at any time; with these months first, each round would remove a few rows and never come to a month that frees space;
 - the 3 newest months are never removed: a duration below 3 months is an error (exit 2), and when the 3 newest months alone are above a size, `status` and `config check` warn and nothing is removed;
 - the two overflow partitions, sessions and census checks are never touched;
 - history asks no window below the bottom that `keep` sets ([collect.md#history-asks](collect.md#history-asks)): with a duration the first kept month; with a size the month after the newest month it removed or announced, so the bottom stays up after a removal. A removed month is not fetched again, also not from a relay added later;

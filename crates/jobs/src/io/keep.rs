@@ -1,0 +1,399 @@
+//! `keep` (docs/spec/config.md#keep): the removal of the oldest whole `created_at` months, past a duration or above a
+//! size. A round names one month in the job row `keep` (docs/spec/data.md#postgresql), which `status` shows, and a round
+//! 24 h later removes it through `store::ops::prune::keep`, the one place that knows the tables of a month.
+//!
+//! Nothing fetches a removed month again, so each doubt keeps the month: a duration counts from the end of the record
+//! and not from a clock ahead of it, an announcement whose time makes no sense is made again, and each round asks again
+//! whether `keep` still wants the month that it announced.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::unix_ms;
+use bigbrotr_store::governor::{self, Bulk, Disk};
+use bigbrotr_store::ops::prune::{self, History, Kept, Month};
+use bigbrotr_store::{Store, disk};
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+use crate::stats::run::{FROM_EVENTS, Job, Session, pg_failed};
+use crate::stats::sql;
+
+/// The job row of the announcement, and the job lock of a round.
+const JOB: &str = "keep";
+const DAY_MS: i64 = 86_400_000;
+/// An announcement counts up to this long after its time: maintain can miss some rounds. An older one was made for a
+/// record of another time, or the clock jumped.
+const LATE_MS: i64 = 7 * DAY_MS;
+/// The newest months, which never go.
+const NEWEST: u32 = 3;
+/// Months are numbered from the year 0. The record has a partition for each month from 2020-01 to 2039-12
+/// (docs/spec/data.md#partitions).
+const EPOCH: u32 = 1970 * 12;
+const FIRST: u32 = 2020 * 12;
+const END: u32 = 2040 * 12;
+/// Between two reads of the go-ahead, as the other jobs.
+const POLL: Duration = Duration::from_secs(1);
+
+/// The key `keep` of `[collect]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keep {
+    /// The value as the file has it, which the announcement shows.
+    pub written: String,
+    pub limit: Limit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    Off,
+    /// A duration; a year is 12 months.
+    Months(u32),
+    /// Bytes on disk of all ClickHouse data of the installation.
+    Size(u64),
+}
+
+/// The next removal: `month` goes in the first round at or after `at_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Removal {
+    pub month: Month,
+    pub at_ms: i64,
+}
+
+/// What `keep` asks of the record at a time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// The first month that stays once every month that `keep` asks for is gone. `None` with `off`, and for a size
+    /// while the record holds no month.
+    pub first_kept: Option<Month>,
+    /// `None` when `keep` asks for no month and no date is known.
+    pub next: Option<Removal>,
+    /// `keep` asks for the month of `next` now, so a round announces it. Else `next` is the day on which the duration
+    /// will have passed.
+    pub asked: bool,
+    /// The bytes of the newest months, which never go, when they alone are above the size: `keep` removes nothing.
+    pub newest_bytes: Option<u64>,
+}
+
+/// What a round did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Round {
+    /// The `prune_log` ids of the actions that had stopped in the middle and that the round finished first.
+    pub finished: Vec<u64>,
+    pub removed: Option<(Month, Kept)>,
+    /// The plan after the removal; its `next` is announced when it is `asked`.
+    pub plan: Plan,
+}
+
+/// The `args` of the job row.
+#[derive(Debug, Serialize, Deserialize)]
+struct Announcement {
+    month: String,
+    at_ms: i64,
+    keep: String,
+}
+
+/// The first month that `keep` keeps at `now` and the next removal; it changes nothing. A duration below 3 months is
+/// refused (exit 2).
+pub async fn plan(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Plan, Error> {
+    read(job.store, &Session::open(job).await?, keep, now).await
+}
+
+/// The round of a day. `now` is the time at which it was due, so the round of the next day finds the 24 h of its
+/// announcement over. It finishes a prune that stopped in the middle, removes the announced month when its time has
+/// come and `keep` still asks for it, and announces the next one, or takes the announcement back. `None`: another
+/// process runs a round. After an error the announcement stands, and the next round tries again.
+pub async fn round(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Option<Round>, Error> {
+    let session = Session::open(job).await?;
+    if !session.try_lock(JOB).await? {
+        return Ok(None);
+    }
+    let finished = prune::finish_running(job.store).await?;
+    let mut plan = read(job.store, &session, keep, now).await?;
+    if plan.due(now).is_some() {
+        may_drop(job).await?;
+        // The wait can take hours, in which a person can free the space by hand.
+        plan = read(job.store, &session, keep, now).await?;
+    }
+    let mut removed = None;
+    if let Some(month) = plan.due(now) {
+        removed = Some((month, prune::keep(job.store, month).await?));
+        end(&session).await?;
+        plan = read(job.store, &session, keep, now).await?;
+    }
+    announce(&session, keep, &plan).await?;
+    session.unlock(JOB).await?;
+    Ok(Some(Round {
+        finished,
+        removed,
+        plan,
+    }))
+}
+
+impl Plan {
+    /// The month that a round at `now` removes. A month that this plan announces has its time 24 h after `now`.
+    fn due(&self, now: SystemTime) -> Option<Month> {
+        self.next
+            .filter(|next| self.asked && next.at_ms <= unix_ms(now))
+            .map(|next| next.month)
+    }
+}
+
+/// Waits for the go-ahead of the governor, but not while a disk guard holds it back: a drop of whole partitions is the
+/// way out of a full disk (docs/spec/flow.md#disk).
+async fn may_drop(job: Job<'_>) -> Result<(), Error> {
+    while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart
+        && !disk_guard(job).await?
+    {
+        tokio::time::sleep(POLL).await;
+    }
+    Ok(())
+}
+
+async fn disk_guard(job: Job<'_>) -> Result<bool, Error> {
+    let volume = disk::volume(job.store).await?;
+    let partitions = disk::partitions(job.store).await?;
+    let guards = disk::thresholds(job.disk_free_min.value(volume, &partitions));
+    // With a guard as the last state, so that it ends where it ends for the governor.
+    Ok(guards.disk(volume.free, Disk::History) != Disk::None)
+}
+
+async fn read(
+    store: &Store,
+    session: &Session,
+    keep: &Keep,
+    now: SystemTime,
+) -> Result<Plan, Error> {
+    if let Limit::Months(n) = keep.limit
+        && n < NEWEST
+    {
+        return Err(Error::Store(bigbrotr_store::Error::PruneRefused {
+            reason: format!(
+                "keep = \"{}\" is below {NEWEST} months, and the {NEWEST} newest months are never removed",
+                keep.written
+            ),
+            fix: format!("keep = \"{NEWEST} months\" or longer"),
+        }));
+    }
+    let partitions = disk::partitions(store).await?;
+    let held = held(&partitions);
+    let running = running(now);
+    let (first_kept, newest_bytes) = match (keep.limit, held.first()) {
+        (Limit::Off, _) | (Limit::Size(_), None) => return Ok(Plan::default()),
+        (Limit::Months(n), _) => (by_duration(running, &held, n), None),
+        (Limit::Size(size), Some(&oldest)) => {
+            let newest = newest(running, &held);
+            let bytes = newest_bytes(store, newest).await?;
+            if bytes > size {
+                (oldest, Some(bytes))
+            } else {
+                let total = partitions.iter().map(|p| p.bytes).sum();
+                (by_size(store, &held, newest, total, size).await?, None)
+            }
+        }
+    };
+    let asked: Vec<u32> = held.iter().copied().filter(|&m| m < first_kept).collect();
+    let next = if let Some(&oldest) = asked.first() {
+        let announced = announced(session, now).await?;
+        Some(match announced.filter(|(m, _)| asked.contains(m)) {
+            Some((m, at_ms)) => Removal {
+                month: month(m)?,
+                at_ms,
+            },
+            None => Removal {
+                month: month(pick(store, &asked).await?.unwrap_or(oldest))?,
+                at_ms: unix_ms(now).saturating_add(DAY_MS),
+            },
+        })
+    } else if let (Limit::Months(n), Some(&oldest)) = (keep.limit, held.first()) {
+        falls_out(oldest, n).filter(|next| next.at_ms > unix_ms(now))
+    } else {
+        None
+    };
+    Ok(Plan {
+        first_kept: Some(month(first_kept.max(EPOCH))?),
+        next,
+        asked: !asked.is_empty(),
+        newest_bytes,
+    })
+}
+
+/// The months of the record, oldest first: those that hold an event. The two overflow partitions are no months.
+fn held(partitions: &[disk::PartitionSize]) -> Vec<u32> {
+    let mut held: Vec<u32> = partitions
+        .iter()
+        .filter(|p| p.table == "events")
+        .filter_map(|p| p.partition.parse().ok())
+        .map(number)
+        .filter(|m| (FIRST..END).contains(m))
+        .collect();
+    held.sort_unstable();
+    held
+}
+
+/// The first of the months that never go: the 3 newest of the calendar and the 3 newest that the record holds, as
+/// `store::ops::prune::keep` refuses them.
+fn newest(running: u32, held: &[u32]) -> u32 {
+    let calendar = running.saturating_sub(NEWEST - 1);
+    let third = held.iter().rev().take(3).next_back();
+    third.map_or(calendar, |&m| m.min(calendar))
+}
+
+/// A month goes when all of it is older than the duration, so the first one kept is the month `n` months back. Counted
+/// from the month after the newest one of the record when the clock is later than that: a record that no longer grows
+/// keeps what it has, and a clock that is years ahead takes one month at most, unless the record holds events with
+/// dates that far ahead.
+fn by_duration(running: u32, held: &[u32], n: u32) -> u32 {
+    let end = held.last().map_or(running, |&last| running.min(last + 1));
+    end.saturating_sub(n).min(newest(running, held))
+}
+
+/// The bytes of the months from `newest` on, which never go.
+async fn newest_bytes(store: &Store, newest: u32) -> Result<u64, Error> {
+    let before = bytes_before(store, newest.max(FIRST)).await?;
+    Ok(bytes_before(store, END).await?.saturating_sub(before))
+}
+
+/// The first month that `size` keeps of the `total` bytes: the months before it go, the oldest first, until the rest
+/// fits, and none from `newest` on.
+async fn by_size(
+    store: &Store,
+    held: &[u32],
+    newest: u32,
+    total: u64,
+    size: u64,
+) -> Result<u32, Error> {
+    let overflow = bytes_before(store, FIRST).await?;
+    for &m in held.iter().filter(|&&m| m < newest) {
+        let freed = bytes_before(store, m).await?.saturating_sub(overflow);
+        if total.saturating_sub(freed) <= size {
+            return Ok(m);
+        }
+    }
+    Ok(newest)
+}
+
+/// The bytes on disk that go with every month before `m` and with the partition before 2020: the plan of `prune
+/// --before`, so the tables of a month have one list, that of the prune.
+async fn bytes_before(store: &Store, m: u32) -> Result<u64, Error> {
+    let plan = prune::before(store, month(m)?, History::LiveOnly, None, true).await?;
+    Ok(plan.bytes)
+}
+
+/// The oldest of the months `asked` that no prune removed before; `None` when each one came back. Events of a removed
+/// month arrive again, live, at any time and in many months: with these months first, each round would take one that
+/// holds some rows, and none would come to a month that frees space.
+async fn pick(store: &Store, asked: &[u32]) -> Result<Option<u32>, Error> {
+    const FILE: &str = "removed_months";
+    let removed: Vec<(u32, u64)> = store
+        .job_query(sql::load(FILE)?, FILE)?
+        .param("what", FROM_EVENTS)
+        .fetch_all()
+        .await
+        .map_err(|source| {
+            Error::Store(bigbrotr_store::Error::ClickHouse {
+                at: "read the removed months".to_owned(),
+                source,
+            })
+        })?;
+    let again = |m: u32| removed.iter().any(|&(value, _)| number(value) == m);
+    Ok(asked.iter().copied().find(|&m| !again(m)))
+}
+
+/// The end of the 24 h that `oldest` is announced for from the day on which all of it is older than `n` months; `None`
+/// past the last month of the calendar.
+fn falls_out(oldest: u32, n: u32) -> Option<Removal> {
+    let first = month(oldest.saturating_add(n).saturating_add(1)).ok()?;
+    let start_ms = i64::try_from(first.start_s().saturating_mul(1_000)).ok()?;
+    Some(Removal {
+        month: month(oldest).ok()?,
+        at_ms: start_ms.saturating_add(DAY_MS),
+    })
+}
+
+/// The number of the month of a partition value, `YYYYMM`; 0 and 1, the overflow partitions, give one of the year 0.
+fn number(value: u32) -> u32 {
+    (value / 100 * 12 + value % 100).saturating_sub(1)
+}
+
+fn month(number: u32) -> Result<Month, Error> {
+    let (year, month) = (number / 12, number % 12 + 1);
+    Month::parse(&format!("{year:04}-{month:02}")).map_err(|_| Error::NoMonth {
+        month: year.saturating_mul(100).saturating_add(month),
+    })
+}
+
+/// The month of `now`, UTC; before 1970, and past the year 9999, the nearest one.
+fn running(now: SystemTime) -> u32 {
+    let s = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let begun = |m: &u32| month(*m).is_ok_and(|m| m.start_s() <= s);
+    (EPOCH..10_000 * 12)
+        .take_while(begun)
+        .last()
+        .unwrap_or(EPOCH)
+}
+
+/// The announced month and its time. `None` with none, with one that this build cannot read, and with one whose time
+/// is not near `now`: more than 24 h ahead (the clock was set back) or long past (`LATE_MS`).
+async fn announced(session: &Session, now: SystemTime) -> Result<Option<(u32, i64)>, Error> {
+    let row = session
+        .pg
+        .query_opt(
+            "SELECT args::text FROM job WHERE name = $1 AND state = 'queued'",
+            &[&JOB],
+        )
+        .await
+        .map_err(pg_failed("read the announcement of keep"))?;
+    let args: Option<Announcement> = row
+        .and_then(|row| row.get::<_, Option<String>>(0))
+        .and_then(|args| serde_json::from_str(&args).ok());
+    let now = unix_ms(now);
+    let near = now.saturating_sub(LATE_MS)..=now.saturating_add(DAY_MS);
+    Ok(args.filter(|a| near.contains(&a.at_ms)).and_then(|a| {
+        let month = Month::parse(&a.month).ok()?;
+        Some((number(month.value()), a.at_ms))
+    }))
+}
+
+/// Writes the announcement that `plan` asks for in place of the one before, or takes that one back.
+async fn announce(session: &Session, keep: &Keep, plan: &Plan) -> Result<(), Error> {
+    let at = "write the announcement of keep";
+    let Some(next) = plan.next.filter(|_| plan.asked) else {
+        session
+            .pg
+            .execute(
+                "DELETE FROM job WHERE name = $1 AND state = 'queued'",
+                &[&JOB],
+            )
+            .await
+            .map_err(pg_failed(at))?;
+        return Ok(());
+    };
+    let args = serde_json::to_string(&Announcement {
+        month: next.month.to_string(),
+        at_ms: next.at_ms,
+        keep: keep.written.clone(),
+    })
+    .map_err(Error::Json)?;
+    session
+        .pg
+        .execute(
+            "INSERT INTO job (name, args, state) VALUES ($1, $2::text::jsonb, 'queued') \
+             ON CONFLICT (name) WHERE state = 'queued' DO UPDATE SET args = excluded.args",
+            &[&JOB, &args],
+        )
+        .await
+        .map_err(pg_failed(at))?;
+    Ok(())
+}
+
+/// The announced month is gone.
+async fn end(session: &Session) -> Result<(), Error> {
+    session
+        .pg
+        .execute(
+            "UPDATE job SET state = 'done', started = now(), ended = now() WHERE name = $1 AND state = 'queued'",
+            &[&JOB],
+        )
+        .await
+        .map_err(pg_failed("end the announcement of keep"))?;
+    Ok(())
+}
