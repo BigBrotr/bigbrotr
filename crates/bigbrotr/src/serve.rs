@@ -142,6 +142,7 @@ async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> 
         coordination.map_err(|e| Failure::store(&e))?,
         derived.limits(),
         config::loaded(&start.config, derived),
+        read::about(&start.config),
     ))
 }
 

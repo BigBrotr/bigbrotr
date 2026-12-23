@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use bigbrotr_query::{Budget, Query};
+use bigbrotr_core::doc::CallerLimits;
+use bigbrotr_query::{Budget, Query, meta};
 
 use super::problem::Problem;
 
@@ -14,12 +15,13 @@ use super::problem::Problem;
 #[derive(Clone)]
 pub struct Caller {
     query: Arc<Query>,
+    budget: Budget,
 }
 
 impl Caller {
-    /// The operator, whose core reads as `reader`.
-    pub fn operator(query: Arc<Query>) -> Caller {
-        Caller { query }
+    /// A caller whose core `query` answers inside `budget`: `Budget::OPERATOR` for a token.
+    pub fn new(query: Arc<Query>, budget: Budget) -> Caller {
+        Caller { query, budget }
     }
 
     /// The query core for this caller.
@@ -29,7 +31,12 @@ impl Caller {
 
     /// The budget of one request of this caller (docs/spec/api.md#budget).
     pub fn budget(&self) -> Budget {
-        Budget::OPERATOR
+        self.budget
+    }
+
+    /// The limits that the documents of this caller name; a token has no limit of requests at once.
+    pub fn limits(&self) -> CallerLimits {
+        meta::limits(self.budget(), None, None)
     }
 }
 

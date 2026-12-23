@@ -144,7 +144,8 @@ CREATE TABLE IF NOT EXISTS config_log (
   config_hash FixedString(32) CODEC(LZ4),  -- sha256 of the normalized [collect] table
   provenance  Enum8('all' = 1, 'off' = 2) CODEC(LZ4),
   levels      String CODEC(ZSTD(3)),       -- the effective level per kind rule, as JSON
-  since       UInt64 DEFAULT 0 CODEC(LZ4)  -- the oldest created_at that history asks for; 0: all, 2^64 - 1: none
+  since       UInt64 DEFAULT 0 CODEC(LZ4), -- the oldest created_at that history asks for; 0: all, 2^64 - 1: none
+  networks    Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4)  -- the networks of [collect], in the order of the file
 ) ENGINE = MergeTree ORDER BY at
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 

@@ -22,6 +22,7 @@ pub(crate) mod event;
 pub(crate) mod form;
 pub(crate) mod inert;
 pub(crate) mod mark;
+pub(crate) mod meta;
 pub(crate) mod migrate;
 pub(crate) mod plan;
 pub(crate) mod query;

@@ -13,14 +13,13 @@ use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
+use bigbrotr_query::meta::MAX_BODY;
 use bigbrotr_query::{Cursor, Filter, ReadError};
 use serde::de::value::{Error as WordError, StrDeserializer};
 use serde::de::{DeserializeOwned, IntoDeserializer};
 
 use super::problem::Problem;
 
-/// The largest body of a request (docs/spec/security.md#input-limits).
-const MAX_BODY: usize = 64 * 1024;
 /// A body has the time of a head to arrive (docs/spec/security.md#hostile-reader).
 const BODY_TIME: Duration = Duration::from_secs(10);
 

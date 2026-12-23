@@ -21,20 +21,12 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::common::{Answer, app, bare, get, send, start};
+use crate::common::{ANSWER, Answer, app, bare, get, send, start};
 
 /// The insert day of the fixture: 2026-11-28.
 const INS: i32 = 20_785;
 const AUTHOR: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
-
-/// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may set
-/// for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql). While a disk sync stalls, the whole
-/// shared server waits, and `Budget::OPERATOR` gives a request 10 s.
-const ANSWER: Budget = Budget {
-    max_time: Duration::from_secs(3_600),
-    ..Budget::OPERATOR
-};
 
 /// Three events of one author, one second apart, with their locators.
 async fn events(db: &TempDb) {

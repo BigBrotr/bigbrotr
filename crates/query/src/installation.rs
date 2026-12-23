@@ -8,6 +8,7 @@ use bigbrotr_store::coordination::Coordination;
 use tokio::sync::Mutex;
 
 use crate::config::{ConfigDoc, Loaded};
+use crate::meta::About;
 use crate::status::Limits;
 use crate::{Query, ReadError};
 
@@ -16,14 +17,22 @@ pub struct Installation {
     coordination: Mutex<Coordination>,
     limits: Limits,
     loaded: Loaded,
+    /// What `Query::meta` takes of the file and the build.
+    pub about: About,
 }
 
 impl Installation {
-    pub fn new(coordination: Coordination, limits: Limits, loaded: Loaded) -> Installation {
+    pub fn new(
+        coordination: Coordination,
+        limits: Limits,
+        loaded: Loaded,
+        about: About,
+    ) -> Installation {
         Installation {
             coordination: Mutex::new(coordination),
             limits,
             loaded,
+            about,
         }
     }
 

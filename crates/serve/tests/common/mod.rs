@@ -3,16 +3,18 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{Extension, Router};
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::Source;
+use bigbrotr_core::doc::{AccessMode, Software, Source};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::config::{
     CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemorySplit, Threshold, TrafficPlan,
 };
+use bigbrotr_query::meta::About;
 use bigbrotr_query::status::Limits;
-use bigbrotr_query::{Collect, Installation, Query, Relays};
+use bigbrotr_query::{Budget, Collect, Installation, Query, Relays};
 use bigbrotr_serve::http::{self, App, Caller, Routes};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
@@ -67,7 +69,23 @@ pub(crate) async fn installation(url: &str) -> Installation {
         rules: &[],
     };
     let coordination = Coordination::connect(url).await.unwrap();
-    Installation::new(coordination, limits, loaded())
+    Installation::new(coordination, limits, loaded(), about())
+}
+
+/// The build and the file of a private serve with both surfaces.
+fn about() -> About {
+    About {
+        software: Software {
+            version: "0.6.0".to_owned(),
+            commit: None,
+        },
+        access_mode: AccessMode::Private,
+        contact: Some("mailto:ops@example.org".to_owned()),
+        api: true,
+        web: true,
+        geo: false,
+        nip66: false,
+    }
 }
 
 /// A loaded file with one key.
@@ -132,12 +150,20 @@ fn loaded() -> Loaded {
     }
 }
 
-/// Serves `api` and `web` to the operator until the runtime of the test ends.
+/// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may set
+/// for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql). While a disk sync stalls, the whole
+/// shared server waits, and `Budget::OPERATOR` gives a request 10 s.
+pub(crate) const ANSWER: Budget = Budget {
+    max_time: Duration::from_secs(3_600),
+    ..Budget::OPERATOR
+};
+
+/// Serves `api` and `web` to a caller with the budget `ANSWER` until the runtime of the test ends.
 pub(crate) async fn start(app: Arc<App>, api: Routes, web: Router<Arc<App>>) -> SocketAddr {
-    let operator = Caller::operator(Arc::clone(&app.query));
+    let caller = Caller::new(Arc::clone(&app.query), ANSWER);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = http::router(app, Some(api), web).layer(Extension(operator));
+    let router = http::router(app, Some(api), web).layer(Extension(caller));
     tokio::spawn(http::serve(listener, router, std::future::pending()));
     addr
 }

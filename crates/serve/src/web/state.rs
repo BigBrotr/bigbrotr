@@ -3,6 +3,7 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{Missing, MissingWord};
+use bigbrotr_query::missing::Reason;
 
 use super::html::Html;
 
@@ -15,29 +16,6 @@ pub fn label(word: MissingWord) -> &'static str {
         MissingWord::NotMeasured => "not measured by this installation",
         MissingWord::NotKeptPerInsertDay => "not kept per insert day",
         MissingWord::OverBudget => "over budget",
-    }
-}
-
-/// Why a document has the word, as one sentence for the head of a block, and the way to a number where there is one.
-fn because(word: MissingWord) -> &'static str {
-    match word {
-        MissingWord::NotRecorded => {
-            "Provenance was off for this period, so which relays had an event is not known. Turned on, it records from \
-             then on."
-        }
-        MissingWord::NotCollected => {
-            "This installation did not ask: a role, a kind, a relay or a period outside its scope."
-        }
-        MissingWord::NotAudited => {
-            "No audit that ended ok covers it: whether the relay still has the events is not known."
-        }
-        MissingWord::NotMeasured => {
-            "The census or the job that measures it is off, or an input kind is stored at the level meta."
-        }
-        MissingWord::NotKeptPerInsertDay => {
-            "Only its last state is kept: the same page without as_of has it."
-        }
-        MissingWord::OverBudget => "The count does not fit the budget of one request.",
     }
 }
 
@@ -76,21 +54,21 @@ fn word(path: &str, missing: &Missing) -> Option<MissingWord> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="notice"><div><p><b>{{ what }}: {{ label }}.</b></p><p>{{ because }}</p></div></div>"#,
+    source = r#"<div class="notice"><div><p><b>{{ what }}: {{ label }}</b></p><p>{{ why.text }}</p>{% if let Some(fix) = why.fix %}<p><code>{{ fix }}</code></p>{% endif %}</div></div>"#,
     ext = "html"
 )]
 struct Why<'a> {
     what: &'a str,
     label: &'static str,
-    because: &'static str,
+    why: &'a Reason,
 }
 
-/// In place of a whole block whose data are missing: what is missing, why, and what to do.
-pub fn block(what: &str, word: MissingWord) -> Html {
+/// In place of a whole block whose data are missing: what is missing, why here (`missing::reason`), and what to do.
+pub fn block(what: &str, word: MissingWord, why: &Reason) -> Html {
     Html::of(&Why {
         what,
         label: label(word),
-        because: because(word),
+        why,
     })
 }
 

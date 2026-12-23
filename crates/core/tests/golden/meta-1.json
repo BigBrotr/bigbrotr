@@ -1,0 +1,94 @@
+{
+  "format": "bigbrotr.meta/1",
+  "software": {
+    "version": "0.6.0",
+    "commit": "3f9c2ab"
+  },
+  "schema": {
+    "clickhouse": 9,
+    "postgres": 6
+  },
+  "access_mode": "public",
+  "source": {
+    "name": "Example Observatory",
+    "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+  },
+  "collect": [
+    {
+      "from_ms": 1767312000000,
+      "to_ms": null,
+      "config_hash": "e67d23e7820c",
+      "provenance": "all",
+      "since": "all",
+      "networks": [
+        "clearnet"
+      ],
+      "levels": {
+        "20000-29999": "skip",
+        "default": "full",
+        "encrypted": "lean"
+      }
+    }
+  ],
+  "record": {
+    "first_insert_day": "2026-01-02",
+    "complete_to": "2026-12-09",
+    "covered_months": [
+      "2026-01",
+      "2026-11"
+    ]
+  },
+  "imports": [
+    {
+      "import_id": 1,
+      "name": "export:staging",
+      "day": "2027-01-12"
+    }
+  ],
+  "identity": {
+    "name": "Example Observatory",
+    "contact": "mailto:ops@example.org"
+  },
+  "surfaces": {
+    "api": true,
+    "web": true,
+    "census": "full",
+    "geo": false,
+    "relay": false,
+    "search": "disabled",
+    "nip66": false,
+    "nip85": "off",
+    "rank": "no_seeds"
+  },
+  "collection": {
+    "roles": [
+      "collect",
+      "census"
+    ],
+    "scope": "registry",
+    "relays": null
+  },
+  "statistics": {
+    "complete_to": "2026-12-09"
+  },
+  "limits": {
+    "page": {
+      "default": 100,
+      "max": 500
+    },
+    "ids": 1000,
+    "body_bytes": 65536,
+    "budget": {
+      "max_rows_to_read": 20000000,
+      "max_time_ms": 5000
+    },
+    "quota": {
+      "unit": "rows",
+      "per_minute": 200000000,
+      "requests_at_once": 4
+    }
+  },
+  "search_analyzer": null,
+  "search_progress": null,
+  "as_of_ms": 1796812937104
+}

@@ -11,6 +11,8 @@ mod doors;
 mod error;
 pub mod filter;
 mod installation;
+pub mod meta;
+pub mod missing;
 pub mod plan;
 mod presence;
 mod provenance;

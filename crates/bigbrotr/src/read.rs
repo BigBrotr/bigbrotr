@@ -1,14 +1,17 @@
 //! The read commands of the query core: `author`, `coverage`, `query` and `stats`
-//! (docs/spec/cli.md#author-coverage-query, #stats). Each refuses what no retry can change before it reaches an engine;
-//! this build answers `query` alone.
+//! (docs/spec/cli.md#author-coverage-query, #stats), and `meta` (#short-commands). Each refuses what no retry can change
+//! before it reaches an engine; this build answers `query` and `meta` alone.
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought, Source,
+    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Software,
+    Sought, Source,
 };
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::time::DayOrMonth;
+use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
+use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -18,6 +21,9 @@ use crate::cli::{Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::now_ms;
 use crate::render;
+
+/// The line of `.env` with the public part of the identity key.
+const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 
 pub(crate) fn author(args: &AuthorArgs) -> Result<u8, Failure> {
     author_reference(&args.author)?;
@@ -70,13 +76,65 @@ pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, R
     let store = Store::connect(ch, pg).await?;
     let coordination = Coordination::connect(pg).await?;
     let collect = crate::relay::collect(config);
-    // No page of events, no count of them and no route of serve names the installation.
     let source = Source {
-        name: None,
-        npub: None,
+        name: config.identity.name.clone(),
+        npub: npub(std::env::var(NPUB).ok().as_deref()),
     };
     let kinds = config.kinds.policy().clone();
     Query::new(store, coordination, collect, kinds, source).await
+}
+
+/// The public part of the identity key as `config env` wrote it (docs/spec/config.md#identity); `None` with no key.
+fn npub(line: Option<&str>) -> Option<String> {
+    let npub = line?.trim();
+    let is_one = npub.starts_with("npub1") && matches!(decode(npub), Ok(Input::Author(_)));
+    is_one.then(|| npub.to_owned())
+}
+
+/// What `bigbrotr.meta/1` says of this build and of the file.
+pub(crate) fn about(config: &Config) -> About {
+    let (version, commit) = match bigbrotr_net::VERSION.split_once('+') {
+        Some((version, commit)) => (version, Some(commit.to_owned())),
+        None => (bigbrotr_net::VERSION, None),
+    };
+    let serves = |surface| config.serve.surfaces.contains(&surface);
+    About {
+        software: Software {
+            version: version.to_owned(),
+            commit,
+        },
+        access_mode: match config.serve.access {
+            Access::Private => AccessMode::Private,
+            Access::Public => AccessMode::Public,
+        },
+        contact: config.identity.contact.clone(),
+        api: serves(Surface::Api),
+        web: serves(Surface::Web),
+        geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
+        nip66: config.publish.enabled,
+    }
+}
+
+/// `meta`: what this installation is and has, with the limits of a request with a token.
+pub(crate) fn meta(global: &Global, out: &Out) -> u8 {
+    let (config, _) = match crate::checked_file(global, out, "meta does not run") {
+        Ok(file) => file,
+        Err(code) => return code,
+    };
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    let doc = runtime.block_on(async {
+        let core = open(&ch, &pg, &config).await?;
+        let budget = Budget::OPERATOR;
+        let limits = meta::limits(budget, None, None);
+        core.meta(&about(&config), limits, budget).await
+    });
+    match doc {
+        Ok(doc) => out.document(&doc, |style| render::meta::meta(&doc, style)),
+        Err(e) => Failure::read(&e).print(out),
+    }
 }
 
 /// The page of the events of `filter` after `cursor`.

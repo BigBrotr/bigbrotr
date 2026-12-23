@@ -212,6 +212,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Author(args) => ended(read::author(&args), out),
         Command::Coverage(args) => ended(read::coverage(&args), out),
         Command::Query(args) => read::query(&args, global, out),
+        Command::Meta => read::meta(global, out),
         Command::Stats(cmd) => ended(read::stats(&cmd), out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         Command::Maintain => maintain::role(global, out),
