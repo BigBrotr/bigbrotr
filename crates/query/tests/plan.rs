@@ -566,7 +566,7 @@ async fn addresses_at_meta() {
         let json = format!(r#"{{"addresses": [{}]}}"#, list.join(", "));
         let (ids, plan) = walk(&q, &filter(&json)).await;
         let want: Vec<String> = want.iter().map(|i| id_of(*i)).collect();
-        assert_eq!((ids, plan), (want, Plan::Address), "{json}");
+        assert_eq!((ids, plan.as_str()), (want, "address"), "{json}");
     }
     let json = format!(
         r#"{{"ids": ["{}", "{}"], "addresses": ["30023:{A1}:x"]}}"#,
@@ -919,7 +919,8 @@ async fn many(db: &TempDb, n: u64) {
 }
 
 // Property: a filter whose estimate is over the budget gets `422 query-too-broad` with the budget, the estimate and
-// the fields to add, and ClickHouse ran no read for it: the query log of the reader holds the `EXPLAIN ESTIMATE` of
+// what makes it pass, a narrower window but for an address, whose versions are read at every `created_at`; and
+// ClickHouse ran no read for it: the query log of the reader holds the `EXPLAIN ESTIMATE` of
 // the path and nothing else, while the same filter inside the budget shows its reads there. The versions of an
 // address are such a read, on the path of `addresses` and on the path of `ids` with `addresses`. The statements of the
 // page inside the operator budget carry its limits. Source of truth: `system.query_log` of the engine, read as admin,
@@ -969,11 +970,13 @@ async fn budget_refuses_before_running() {
         let estimate = p.estimate.unwrap();
         assert_eq!(estimate.plan, plan);
         assert!(estimate.rows >= at_least, "{json}: {}", estimate.rows);
-        assert!(
-            p.fix.iter().any(|f| f == "narrow since/until"),
-            "{:?}",
-            p.fix
-        );
+        let is_lookup = ["address", "id_index"].contains(&plan);
+        if is_lookup {
+            assert_eq!(p.fix, ["use SQL for scans"], "{json}");
+        } else {
+            let narrow = p.fix.iter().any(|f| f == "narrow since/until");
+            assert!(narrow, "{json}: {:?}", p.fix);
+        }
         assert_eq!(err.exit_code(), 2);
     };
     // a page is refused at a slice of one second, a granule at least, over the three quarters that slices may take
@@ -991,6 +994,12 @@ async fn budget_refuses_before_running() {
         ),
         (
             format!(r#"{{"addresses": ["30023:{A2}:a"]}}"#),
+            "address",
+            5_000,
+        ),
+        // one second, and still every version
+        (
+            format!(r#"{{"addresses": ["30023:{A2}:a"], "since": {until}, "until": {until}}}"#),
             "address",
             5_000,
         ),
@@ -1046,7 +1055,7 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            42,
+            44,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
@@ -1057,9 +1066,8 @@ async fn budget_refuses_before_running() {
     // their marks, each estimated and read
     let mut expected = vec!["query by_time estimate"; 1 + 13 + 1];
     expected.extend(["query events_key estimate"; 13 + 1]);
+    expected.extend(["query address estimate"; 4]);
     expected.extend([
-        "query address estimate",
-        "query address estimate",
         "query id_index estimate",
         "query id_index read",
         "query id_index estimate",

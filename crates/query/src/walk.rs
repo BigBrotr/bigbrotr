@@ -27,7 +27,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use crate::cursor::Key;
-use crate::filter::{Filter, Order, invalid};
+use crate::doors::USE_SQL;
+use crate::filter::{Filter, invalid};
 use crate::slice::{Slice, Slicer};
 use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad};
 
@@ -411,24 +412,27 @@ fn param_bytes(values: &[String]) -> usize {
         .fold(1, usize::saturating_add)
 }
 
-/// The fields that would narrow `f`, for a `422`. No field narrows a walk by arrival, which goes on from its cursor.
+/// What narrows `f`, for a `422` of a page by `created_at` or of a count. Every id and every address is looked up before
+/// another field drops a row, so only fewer of them cost less.
 fn fix(f: &Filter) -> Vec<String> {
-    if f.order == Order::Arrival {
-        return vec![
-            "ask again with the same cursor".to_owned(),
-            "use SQL for scans".to_owned(),
-        ];
-    }
     let mut fix = Vec::new();
-    if f.authors.is_empty() && f.ids.is_empty() && f.addresses.is_empty() {
-        fix.push("add authors".to_owned());
+    if f.ids.is_empty() && f.addresses.is_empty() {
+        if f.authors.is_empty() {
+            fix.push("add authors");
+        }
+        if f.kinds.is_empty() {
+            fix.push("add kinds");
+        }
+        fix.push("narrow since/until");
     }
-    if f.kinds.is_empty() {
-        fix.push("add kinds".to_owned());
+    if f.ids.len() > 1 {
+        fix.push("fewer ids");
     }
-    fix.push("narrow since/until".to_owned());
-    fix.push("use SQL for scans".to_owned());
-    fix
+    if f.addresses.len() > 1 {
+        fix.push("fewer addresses");
+    }
+    fix.push(USE_SQL);
+    fix.into_iter().map(str::to_owned).collect()
 }
 
 /// What a client changes when one second of `f` does not fit: a statement over several key values costs a granule of
@@ -449,7 +453,7 @@ fn fewer(plan: Plan, f: &Filter) -> Vec<String> {
     if fields.is_empty() {
         return fix(f);
     }
-    fields.push("use SQL for scans".to_owned());
+    fields.push(USE_SQL.to_owned());
     fields
 }
 
@@ -865,7 +869,7 @@ impl<'q> Reads<'q> {
             }
             if asked <= need {
                 let mut fix = fix(f);
-                if need != usize::MAX && self.plan != Plan::Arrival {
+                if need != usize::MAX && f.limit > 1 {
                     fix.insert(0, "lower limit".to_owned());
                 }
                 return Err(self.over(sum.map(|s| self.spent.saturating_add(s)), fix));

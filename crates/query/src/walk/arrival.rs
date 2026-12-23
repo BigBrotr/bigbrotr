@@ -10,13 +10,14 @@ use bigbrotr_core::doc::EventItem;
 use serde::Deserialize;
 
 use super::{
-    BATCH, Body, Group, IN_ORDER, Loc, Member, Reads, body_reads, fix, one_of, prefix, sightings,
-    unhex, window,
+    BATCH, Body, Group, IN_ORDER, Loc, Member, Reads, body_reads, one_of, prefix, sightings, unhex,
+    window,
 };
-use crate::ReadError;
 use crate::cursor::Key;
+use crate::doors::USE_SQL;
 use crate::filter::Filter;
 use crate::slice::{At, Epochs, Span};
+use crate::{ReadError, TooBroad};
 
 /// A row of `by_arrival`: the epoch, and the key range of its body in `events`.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
@@ -48,6 +49,29 @@ fn whole_groups(rows: &[Arrival], n: usize) -> usize {
         n += 1;
     }
     n
+}
+
+/// What a client changes when its request was refused and its position did not move. The time can be enough at the next
+/// try; the rows are the same at each try and each cursor. Those that a filter brings with it are the versions of its
+/// addresses, all read before the first slice. The cursor belongs to the filter with every address.
+fn fix(f: &Filter, cause: TooBroad, has_cursor: bool) -> Vec<String> {
+    let mut fix = Vec::new();
+    if matches!(cause, TooBroad::Time(_)) {
+        fix.push("send the same request again");
+    }
+    if f.addresses.len() > 1 {
+        fix.push(if has_cursor {
+            "fewer addresses, without the cursor"
+        } else {
+            "fewer addresses"
+        });
+    }
+    // the first batch has the rows of a page
+    if matches!(cause, TooBroad::Memory(_)) && f.limit > 1 {
+        fix.push("lower limit");
+    }
+    fix.push(USE_SQL);
+    fix.into_iter().map(str::to_owned).collect()
 }
 
 /// The conditions of a request on the rows of `by_arrival`.
@@ -169,6 +193,13 @@ impl Reads<'_> {
         };
         match self.arrive(f, page, usize::from(f.limit), &mut out).await {
             Err(ReadError::QueryTooBroad { .. }) if out.at != page => {}
+            Err(ReadError::QueryTooBroad { budget, cause, .. }) => {
+                return Err(ReadError::QueryTooBroad {
+                    budget,
+                    cause,
+                    fix: fix(f, cause, page.is_some()),
+                });
+            }
             done => done?,
         }
         Ok((out.items, out.at))
@@ -194,7 +225,6 @@ impl Reads<'_> {
             out.at = page.or(Some(start));
             return Ok(());
         };
-        let mut epochs = Epochs::new(end, self.budget.max_rows_to_read);
         // The row of the cursor is read again when its group is.
         let again = usize::from(page.is_some_and(|k| At::after(k).is_some_and(|at| at.end() != k)));
         let mut from = match page {
@@ -204,7 +234,7 @@ impl Reads<'_> {
                 id8: 0,
             }),
         };
-        if !from.is_some_and(|from| epochs.reaches(from)) {
+        if from.is_none_or(|from| from.epoch > end) {
             let end = At {
                 epoch: end,
                 id8: u64::MAX,
@@ -215,10 +245,17 @@ impl Reads<'_> {
         let current = if f.addresses.is_empty() {
             None
         } else {
+            // Every request reads them again. They leave half of the budget to the walk, so a list that passes at one
+            // cursor passes at the next one too.
+            let half = self.budget.max_rows_to_read / 2;
+            let kept = std::mem::replace(&mut self.kept, half);
             let current = self.current_versions(f).await?;
+            self.kept = kept;
             Some(current.into_iter().map(|l| l.idp).collect())
         };
         let c = Conditions::new(f, current);
+        // the slices share what the addresses left, so that a quarter of it stays for the bodies and the marks
+        let mut epochs = Epochs::new(end, self.budget.max_rows_to_read - self.spent);
         // The first statement takes the rows of the page, the next ones those of the slice; the rows are decided in
         // batches that grow, so a page whose first rows match reads no body more.
         let (mut n, mut batch) = (want + again, want + again);
@@ -293,7 +330,8 @@ impl Reads<'_> {
                 epochs.next(from)
             } else {
                 let half = epochs.halved(&span);
-                half.ok_or_else(|| self.over(rows, fix(c.f)))?
+                // `by_arrival` says what to change
+                half.ok_or_else(|| self.over(rows, Vec::new()))?
             };
         }
     }

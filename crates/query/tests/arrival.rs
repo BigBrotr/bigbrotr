@@ -19,8 +19,8 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
 use common::{
-    A1, ANSWER, INS, Reads, T0, acknowledge, arrive, bodies, budget, database, direct, filter,
-    ids_of, merge, next_of, query, relay_month, rows, run, too_broad,
+    A1, ALL, ANSWER, INS, Reads, T0, acknowledge, arrive, bodies, budget, database, direct, filter,
+    ids_of, merge, next_of, query, rebuild, relay_month, rows, run, too_broad,
 };
 use serde_json::{Value, json};
 
@@ -190,7 +190,7 @@ async fn body_filter_moves() {
     let after = moved(&db, &got.next, E0, &"00".repeat(32)).await;
     for after in [None, Some(&after)] {
         let (_, fix) = too_broad(&q.events(&f, after, late).await.unwrap_err());
-        assert_eq!(fix[0], "ask again with the same cursor");
+        assert_eq!(fix, ["send the same request again", "use SQL for scans"]);
     }
 }
 
@@ -486,6 +486,137 @@ async fn an_item_for_each_body() {
     assert_eq!(got.items, [(E0, current[0].clone())]);
     let got = walk(&db, &q, &by_arrival(&address("none"), 500), None, 1_000_000).await;
     assert!(got.items.is_empty());
+}
+
+// Property: a request whose addresses do not fit names what makes it pass, and that passes: a client that halves its list
+// at each refusal gets the current version of every address once, each request inside the budget. The same request
+// again, or fewer addresses with the same cursor, does not pass. The longest list that the first request takes is taken
+// at every cursor up to the end. A page by `created_at`, a count, and too many ids name what passes in the same way.
+// Only a request that its time ended is worth sending again, and one address or id has no fewer. Source of truth: a
+// direct query over `events` for the newest version of each author, and docs/spec/api.md#errors (`query-too-broad`).
+#[tokio::test]
+async fn too_many_addresses() {
+    let db = database().await;
+    // three versions of 10,000 authors, on the insert day of their rows: none is from the future
+    let author = "SHA256(toString(number % 10000))";
+    let at = format!("{INS} * 86400 + number");
+    bodies(&db, "v", 30_000, ["30023", author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let epoch = format!("{E0} + intDiv(created_at - {INS} * 86400, 1000) * {STEP}");
+    arrive(&db, &epoch, "1").await;
+    merge(&db, &["events", "by_arrival", "id_index"]).await;
+    let q = query(&db).await;
+    let max = 20_000;
+    let newest: Vec<(String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT lower(hex(pubkey)) AS pk, argMax(lower(hex(id)), created_at) FROM events \
+             WHERE pubkey IN (SELECT SHA256(toString(number)) FROM numbers(40)) GROUP BY pubkey ORDER BY pk",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(newest.len(), 40);
+    let addresses = |of: &[(String, String)]| {
+        let of: Vec<String> = of
+            .iter()
+            .map(|(pk, _)| format!("\"30023:{pk}:\""))
+            .collect();
+        format!(r#""addresses": [{}]"#, of.join(", "))
+    };
+    let ids = |of: &[(String, String)]| {
+        let of: Vec<String> = of.iter().map(|(_, id)| format!("\"{id}\"")).collect();
+        format!(r#""ids": [{}]"#, of.join(", "))
+    };
+    let versions = |of: &[(String, String)]| {
+        let of: Vec<String> = of.iter().map(|(_, id)| format!("unhex('{id}')")).collect();
+        format!("e.id IN ({})", of.join(", "))
+    };
+    let (sql, fewer) = ("use SQL for scans", "fewer addresses");
+
+    let all = by_arrival(&addresses(&newest), 500);
+    let whole = q.events(&all, None, ANSWER).await.unwrap();
+    let start = moved(&db, &next_of(&whole).unwrap(), E0, &"00".repeat(32)).await;
+    for _ in 0..2 {
+        let (_, fix) = too_broad(&q.events(&all, None, budget(max)).await.unwrap_err());
+        assert_eq!(fix, [fewer, sql]);
+        let refused = q.events(&all, Some(&start), budget(max)).await.unwrap_err();
+        let without = "fewer addresses, without the cursor";
+        assert_eq!(too_broad(&refused).1, [without, sql]);
+    }
+    let some = by_arrival(&addresses(&newest[..5]), 500);
+    let other = q
+        .events(&some, Some(&start), budget(max))
+        .await
+        .unwrap_err();
+    assert_eq!(other.problem().status, 400);
+
+    // as the fix says, without the cursor
+    let (mut left, mut got) = (vec![&newest[..]], Vec::new());
+    while let Some(part) = left.pop() {
+        let f = by_arrival(&addresses(part), 500);
+        match q.events(&f, None, budget(max)).await {
+            Ok(_) => got.extend(walk(&db, &q, &f, None, max).await.items),
+            Err(e) => {
+                assert_eq!(too_broad(&e).1, [fewer, sql]);
+                let (a, b) = part.split_at(part.len() / 2);
+                left.extend([a, b]);
+            }
+        }
+    }
+    got.sort();
+    assert_eq!(got, stored(&db, &versions(&newest)).await);
+
+    let mut longest = 0;
+    while q
+        .events(
+            &by_arrival(&addresses(&newest[..=longest]), 500),
+            None,
+            budget(max),
+        )
+        .await
+        .is_ok()
+    {
+        longest += 1;
+    }
+    assert!((2..40).contains(&longest), "{longest}");
+    let part = &newest[..longest];
+    let to_the_end = walk(&db, &q, &by_arrival(&addresses(part), 500), None, max).await;
+    assert_eq!(to_the_end.items, stored(&db, &versions(part)).await);
+
+    let late = Budget {
+        max_time: Duration::ZERO,
+        ..ANSWER
+    };
+    let (_, fix) = too_broad(&q.events(&all, None, late).await.unwrap_err());
+    assert_eq!(fix, ["send the same request again", fewer, sql]);
+
+    // the other paths that look up each value of a list
+    type Fields<'f> = &'f dyn Fn(&[(String, String)]) -> String;
+    let paths: [(Fields<'_>, &str); 2] = [(&addresses, fewer), (&ids, "fewer ids")];
+    for (fields, fewer) in paths {
+        let f = |of: &[(String, String)]| filter(&format!("{{{}}}", fields(of)));
+        let page = q.events(&f(&newest), None, budget(max)).await.unwrap_err();
+        assert_eq!(too_broad(&page).1, [fewer, sql]);
+        let count = q.count(&f(&newest), budget(max)).await.unwrap_err();
+        assert_eq!(too_broad(&count).1, [fewer, sql]);
+        let mut got = Vec::new();
+        for part in newest.chunks(5) {
+            got.extend(ids_of(
+                &q.events(&f(part), None, budget(max)).await.unwrap(),
+            ));
+            assert_eq!(q.count(&f(part), budget(max)).await.unwrap().count, Some(5));
+        }
+        got.sort();
+        let mut expected: Vec<String> = newest.iter().map(|(_, id)| id.clone()).collect();
+        expected.sort();
+        assert_eq!(got, expected);
+        let one = q
+            .events(&f(&newest[..1]), None, budget(100))
+            .await
+            .unwrap_err();
+        assert_eq!(too_broad(&one).1, [sql]);
+    }
 }
 
 /// An event of the first test key; its signature is 64 zero bytes, which no part of this test checks.
