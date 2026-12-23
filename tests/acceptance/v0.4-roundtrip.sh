@@ -113,9 +113,14 @@ day=$(($(date -u +%s) / 86400)); as_of=$(date -u -d "@$((day * 86400))" +%F)
 [ "$(ch "$a" "SELECT min(ins), max(ins) FROM bigbrotr.events" | tr '\t' ' ')" = "$day $day" ] || acc_fail "the events of A are not all of the insert day $as_of"
 closed_day "$a" "$day" 4
 echo "$ACC_NAME: maintain closed the insert day $as_of on A"
-# A rebuild needs a closed insert day. It first reloads the relay map with the alias decisions.
-bb "$a" rebuild relay_day < /dev/null > "$a/rebuild.out" 2>&1 \
-  || { tail -n 20 "$a/rebuild.out" >&2; acc_fail "rebuild relay_day on A after the alias decisions exited non-zero"; }
+# A rebuild needs a closed insert day. It first reloads the relay map with the alias decisions. While maintain still
+# works on the tables of months it holds the job lock of this table: the answer is `rebuild-running`, asked again.
+end=$(($(date -u +%s) + 3600))
+until bb "$a" rebuild relay_day --json < /dev/null > "$a/rebuild.out" 2>&1; do
+  { grep -q rebuild-running "$a/rebuild.out" && [ "$(date -u +%s)" -lt "$end" ]; } \
+    || { tail -n 20 "$a/rebuild.out" >&2; acc_fail "rebuild relay_day on A after the alias decisions exited non-zero"; }
+  sleep 30
+done
 relay_tables="'relay_day', 'relay_kind_month', 'relay_span', 'replication', 'seen_only_here', 'replication_month',
   'author_relay', 'relay_declared', 'relay_lag', 'overlap', 'coverage_span', 'coverage_month', 'relay_removal_month',
   'arrival_spread', 'id_checks', 'deletion_compliance', 'no_holder_left', 'selective_absence', 'selective_absence_author'"

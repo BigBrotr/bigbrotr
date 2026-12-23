@@ -16,7 +16,7 @@
 #   restored rows (count() of that partition, before any role starts); the ClickHouse identity copies `relays` and
 #   `hosts` hold at least their rows (reconcile copies missing rows both ways, docs/spec/deploy.md#restore step 6);
 #   those of `events` less `orphans_removed`; each PostgreSQL table of `postgres[]` other than `cursor`, `relay`,
-#   `host` and `marked_day` equals its `rows`, `relay`, `host` and `marked_day` hold at least their `rows`, and `cursor`
+#   `host`, `marked_day`, `derived` and `job` equals its `rows`, these five hold at least their `rows`, and `cursor`
 #   is not compared (restore's reconcile rebuilds `cursor` from the sessions and copies missing relays and hosts,
 #   and restore marks the insert days at and after the cut; v0.3 row 5);
 # - no merge changes the counts: before the restore the script stops the merges on every volume of the new install
@@ -241,11 +241,10 @@ jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > manifest-pg.txt
 while read -r t want; do
   [ "$t" != cursor ] || continue   # rebuilt by reconcile from the sessions (deploy.md#restore)
   got=$(pg "$dir" "SELECT count(*) FROM \"$t\"") || fail "count of PostgreSQL $t failed"
-  if [ "$t" = relay ] || [ "$t" = host ] || [ "$t" = marked_day ]; then   # reconcile copies missing relays and hosts; restore marks the days at and after the cut
-    check "$got" ">=" "$want" "restored PostgreSQL $t rows, against BACKUP.json"
-  else
-    [ "$got" = "$want" ] || fail "restored PostgreSQL $t has $got rows, BACKUP.json $want"
-  fi
+  case $t in  # reconcile copies missing relays and hosts; restore marks days, writes its own job row and the locators' rows
+    relay|host|marked_day|derived|job) check "$got" ">=" "$want" "restored PostgreSQL $t rows, against BACKUP.json" ;;
+    *) [ "$got" = "$want" ] || fail "restored PostgreSQL $t has $got rows, BACKUP.json $want" ;;
+  esac
 done < manifest-pg.txt
 echo "$name: every table and partition of BACKUP.json restored ($(grep -c . manifest-rows.txt) partitions), events $ev_want less $removed"
 ch "$dir" "SYSTEM START MERGES" > /dev/null || fail "SYSTEM START MERGES on the new install failed"

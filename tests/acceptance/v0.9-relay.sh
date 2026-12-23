@@ -21,7 +21,7 @@
 #   `limit`, and the relay's whole answer must equal it in order. A stored servable copy of an older version at the
 #   address of an own event in the answer is not served (docs/spec/data.md#current-state), so it is taken out of HTTP's
 #   items. Any other event, also a stored copy signed by the installation's key, is compared as it is. Event documents
-#   are read once per filter (marks.expired is computed at read time);
+#   are read once per filter (a newer version can replace an event during the run);
 # - the relay's CLOSED answers a filter that HTTP refuses: 400 with the prefix `invalid:`, 422 with `blocked:`; a 503
 #   is asked again (Retry-After); any other status fails. No event comes before that CLOSED;
 # - a filter with `kinds`, each of them stored `lean` or `meta` by [collect.kinds] of the staging bigbrotr.toml (an
@@ -286,7 +286,7 @@ def http(method, url, body=None):
             time.sleep(min(max(wait, 1), 30))
     return 503, None
 
-docs = {}   # the event documents of one filter: judge() empties it (marks.expired is computed at read time)
+docs = {}   # the event documents of one filter: judge() empties it (a newer version can replace an event during the run)
 
 def doc(i):
     if i not in docs:
