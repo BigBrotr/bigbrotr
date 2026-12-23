@@ -1478,7 +1478,7 @@ async fn whole_and_public() -> (Dir, PathBuf, PathBuf, Stored) {
 // the same. Source of truth: the import of the complete folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_folder() {
-    let (_dir, whole, public, _) = whole_and_public().await;
+    let (_dir, whole, public, _) = Box::pin(whole_and_public()).await;
     let (complete, here) = (Here::new().await, Here::new().await);
     complete.import(&whole, None).await.unwrap();
     let (report, _) = here.import(&public, None).await.unwrap();
@@ -1511,7 +1511,7 @@ async fn public_folder() {
 // the other installation, and SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replaced_url_enters_no_registry() {
-    let (dir, _, public, only) = whole_and_public().await;
+    let (dir, _, public, only) = Box::pin(whole_and_public()).await;
     let here = Here::new().await;
     let (report, text) = here.import(&public, None).await.unwrap();
     // two of `b.example` and one of `a.example`
