@@ -46,7 +46,7 @@ use bigbrotr_store::census_reads::{CensusRelay, Check as StoredCheck};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::pg::rows::relay_status::{
-    Outcome as Last, Refusal as Counted, RelayStatus, Socket as SocketState, WAIT_403,
+    Outcome as Last, Refusal as Counted, RelayStatus, Socket as SocketState,
 };
 use bigbrotr_store::writer::{CheckKind, CheckRow};
 use futures_util::stream::FuturesUnordered;
@@ -635,7 +635,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let refused = monitor::refusal(open, read, s.at_ms);
         // The first answer that is no 403 after the 403 rule ends the run of refusals of the host, and a refusal among
         // them is the first of a new run (docs/spec/collect.md#backoff, rule 7).
-        let ruled = status.is_some_and(|s| s.refused_wait == Some(WAIT_403));
+        let ruled = status.is_some_and(|s| s.refused_daily);
         if ruled && !matches!(refused, Some((Refusal::Http(403), _))) {
             table.end_refusals(url);
         }
@@ -907,8 +907,7 @@ mod tests {
 
     // Property: the offsets of 1,000 relays in the 30 min of two installations are within 1 s of each other for fewer
     // than 10 relays (by chance: about 2 of 1,800 s, 1.1 relays), and one installation has the same offsets again.
-    // Source of truth: docs/spec/census.md#pace, rule 1; the bound of issue #2267, box 1. The two values are
-    // `system_identifier`s of two clusters.
+    // Source of truth: docs/spec/census.md#pace, rule 1. The two values are `system_identifier`s of two clusters.
     #[test]
     fn offset_takes_installation() {
         let offsets = |value| -> Vec<i64> {

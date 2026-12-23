@@ -32,9 +32,14 @@ pub(crate) fn replay(relays: usize, hostile: Vec<Hostile>) -> Config {
 
 /// An upgrade answered with HTTP `status` and no header.
 pub(crate) fn http(status: u16) -> Hostile {
+    http_after(status, None)
+}
+
+/// As `http`, with `Retry-After: <retry_after_s>`.
+pub(crate) fn http_after(status: u16, retry_after_s: Option<u32>) -> Hostile {
     Hostile::Refuse(Refusal::Upgrade {
         status,
-        retry_after_s: None,
+        retry_after_s,
         headers: Vec::new(),
     })
 }
@@ -644,11 +649,13 @@ async fn refused_never_judges() {
 }
 
 // Property: after 7 days of HTTP 403 alone the pause of the host is 24 h, written into the rows of all its relays, so a
-// relay gets one connection a day from the census, and collect, which reads these rows, opens none (the drop of its
-// actors: docs/spec/collect.md#backoff, rule 7). The line reads "(HTTP 403; one connection a day)", and with
-// `cf-mitigated` "blocked by the CDN's bot protection". A relay of the same host keeps the live socket of collect,
-// which delivers, stays `up` and has no such line. The first 101 ends the pause and the run of refusals of the host:
-// collect is free to connect, and the next refusal pauses the host for 60 s, not for the wait that the run had reached.
+// relay gets one connection a day from the census. The stand-in for collect dials only when the test says so: that
+// collect drops the actors of the host, which else dial at the end of each pause, is #645. The line reads "(HTTP 403;
+// one connection a day)", and with `cf-mitigated` "blocked by the CDN's bot protection". A relay of the same host keeps
+// the live socket of collect, which delivers, stays `up` and has no such line. The first 101 ends the pause and the run
+// of refusals of the host: the next refusal pauses the host for 60 s, not for the wait that the run had reached. A
+// first answer of 429 that asks for 24 h ends the rule too, and its pause is the relay's own: the judgement of that
+// round does not take it away, and the next refusal doubles its wait, up to 6 h.
 // Source of truth: docs/spec/census.md#exit-tests (`cycle::blocked_403_daily`), #refusals, docs/spec/collect.md#backoff
 // (rule 7, "no quiet time"); the pause read with SQL and the connections that the replay relays counted.
 #[tokio::test]
@@ -733,6 +740,24 @@ async fn blocked_403_daily() {
     net.set_hostile(0, Some(http(429))).unwrap();
     go(&mut w, week + 5 * DAY + 30 * MIN).await;
     assert_eq!(w.host(&shut).await.refused_wait, Some(60));
+
+    net.set_hostile(2, Some(http_after(429, Some(86_400))))
+        .unwrap();
+    let last = upgrades()[2];
+    go(&mut w, week + 6 * DAY).await;
+    go(&mut w, week + 6 * DAY + SLICE_MS).await;
+    assert_eq!(upgrades()[2], last + 1);
+    let host = w.host(&cdn).await;
+    assert_eq!(host.refused_wait, Some(86_400));
+    assert!(host.refused_until >= Some(at(week + 6 * DAY)));
+    net.set_hostile(2, Some(http(429))).unwrap();
+    let mut k = 0;
+    while upgrades()[2] == last + 1 {
+        k += 1;
+        assert!(k <= 60, "no check after the pause");
+        go(&mut w, week + 6 * DAY + k * 30 * MIN).await;
+    }
+    assert_eq!(w.host(&cdn).await.refused_wait, Some(21_600));
     w.stop().await;
     assert_eq!(w.collect.holds(&live), 1);
 }

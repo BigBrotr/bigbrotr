@@ -1,7 +1,7 @@
 use bigbrotr_census::cycle::SLICE_MS;
 use bigbrotr_replay::Server;
 
-use crate::cycle::{http, replay, rounds, url};
+use crate::cycle::{http, http_after, replay, rounds, url};
 use crate::world::*;
 
 const HALF_DAY: i64 = 12 * HOUR;
@@ -108,4 +108,54 @@ async fn run_rules() {
         let since = w.refused_since(r).await.unwrap();
         assert!(since > from, "{}: {since}", r.url);
     }
+}
+
+// Property: a pause of 12 h or 24 h that a relay asked for with `Retry-After`, the longest being cut to 24 h, is one of
+// its run of refusals: the next refusal, with no answer between, doubles the wait up to 6 h and never starts again at
+// 60 s, as only the end of the 403 rule does. Source of truth: docs/spec/collect.md#backoff ("obeyed up to 24 h", "each
+// further refusal in a row doubles the pause, up to 6 h", rule 7); the waits read with SQL, and the connections that
+// the replay relays counted.
+#[tokio::test]
+async fn own_day_is_not_the_403_rule() {
+    let mut w = World::new().await;
+    let asked = [43_200, 86_400, 604_800];
+    let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    let mut relays = Vec::new();
+    for (i, s) in asked.into_iter().enumerate() {
+        relays.push(
+            w.relay(&url(&net, i, &format!("own{i}.test")), 0, T0 - MIN)
+                .await,
+        );
+        net.set_hostile(i, Some(http_after(429, Some(s)))).unwrap();
+    }
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    let waits = async |w: &World| {
+        let mut out = Vec::new();
+        for r in &relays {
+            out.push(w.host(r).await.refused_wait.unwrap());
+        }
+        out
+    };
+    assert_eq!(waits(&w).await, [43_200, 86_400, 86_400]);
+
+    for i in 0..3 {
+        net.set_hostile(i, Some(http(429))).unwrap();
+    }
+    // Each step has one check point of each relay.
+    let mut next = [None; 3];
+    let mut k = 0;
+    while next.contains(&None) {
+        k += 1;
+        assert!(k <= 60, "no check after the pause: {next:?}");
+        w.judge(T0 + k * 30 * MIN).await;
+        let now = waits(&w).await;
+        for i in 0..3 {
+            if net.counters(i).upgrades.len() == 2 {
+                next[i].get_or_insert(now[i]);
+            }
+        }
+    }
+    w.stop().await;
+    assert_eq!(next, [Some(21_600); 3]);
 }

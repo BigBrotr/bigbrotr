@@ -156,13 +156,13 @@ async fn list_equals_read() {
         .get(0);
     pg.execute(
         "INSERT INTO relay_status (relay, at, socket, class, probed_at, page, depth_limit, auth_required, \
-           refused_until, refused_wait, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
+           refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
            hour_start, conns_hour, day, conns_day, requests_day, refusals_day, refused_after_success, \
            spot_checks_day, broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
            bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, pinned, wanted, invalid, \
            silence_closes, seen_on_no_other) \
          VALUES ($1, '9999-12-31 23:59:59.999999+00', 'revisit', 'paged', '0001-01-01 00:00:00+00', 2147483647, \
-           -9223372036854775808, false, '1969-12-31 23:59:59+00', -2147483648, '9999-12-31 00:00:00+00', 'failed', \
+           -9223372036854775808, false, '1969-12-31 23:59:59+00', -2147483648, true, '9999-12-31 00:00:00+00', 'failed', \
            'tls: ''quoted'' \"double\" ü 🦀', '0001-01-01 00:00:00+00', 32767, '1970-01-01 00:00:00+00', -32768, \
            '9999-12-31', 2147483647, -2147483648, '{\"429\": 9223372036854775807}', 2147483647, \
            '{\"a\": [[[[1, 2.5, null, true, \"x\"]]]]}', true, -2147483648, '0001-01-01 00:00:00+00', '', \
