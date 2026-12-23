@@ -194,6 +194,12 @@ async fn one_per_address() {
         first["10002:"].tags,
         [["r", &format!("{}/", out.as_str()), "write"]]
     );
+    // The vantage of the round.
+    assert!(
+        first["10166:"]
+            .tags
+            .contains(&vec!["g".to_owned(), "u0".to_owned()])
+    );
     let probe = stored(&w, key(PROBE)).await;
     assert_eq!(probe.keys().collect::<Vec<_>>(), ["0:"]);
     assert_eq!(sends(&w).await, vec![(0, None, false); 5]);

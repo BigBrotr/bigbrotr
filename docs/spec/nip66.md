@@ -135,7 +135,7 @@ Release: v0.5.
 |---|---|---|---|---|---|
 | `d` | relay URL: canonical form of [census.md#url-rules](census.md#url-rules), root written as `/` | | yes | RFC 3986 §6.2.3 gives `/` for an empty path; it is the majority form (W7). A path URL has no trailing slash. A URL with `secret_path` is never published. | `["d","wss://relay.example.com/"]` |
 | `n` | `clearnet`, `tor`, `i2p`, `loki` | | yes | network of the URL | `["n","tor"]` |
-| `rtt-open` | integer, decimal | ms | with `c open` (G1) | the median `ms` of the `ok` census `open` checks of the 24 h before `created_at` (start value): TCP connect start → WebSocket upgrade complete (TCP + TLS + upgrade, no DNS, [census.md#checks](census.md#checks)) | `["rtt-open","187"]` |
+| `rtt-open` | integer, decimal | ms | with `c open` (G1) | the median `ms`, of the nearest rank, of the `ok` census `open` checks of the 24 h before `created_at` (start value): TCP connect start → WebSocket upgrade complete (TCP + TLS + upgrade, no DNS, [census.md#checks](census.md#checks)) | `["rtt-open","187"]` |
 | `rtt-read` | integer | ms | with `c read` `ok` (G1) | the median of the `ok` census `read` checks of the same 24 h: `REQ` sent → first `EVENT` or `EOSE` | `["rtt-read","243"]` |
 | `rtt-write` | integer | ms | when `write` is ok | probe `EVENT` sent → `OK true` | `["rtt-write","198"]` |
 | `N` | integer, one per tag | | when `nip11` is ok | `declared_nips` (NIP-11 `supported_nips`), each number once and at most 64 tags: what the relay declares, as NIP-66 defines `N` | `["N","77"]` |
@@ -155,9 +155,9 @@ BigBrotr writes no `T` (only an issue defines it, and a monitor must not invent 
 | `auth` | `read` failed with `auth-required` | `read` ok without AUTH and with no `AUTH` challenge on that connection, **and** either `write` ok without `after-auth` or NIP-11 `auth_required = false`. Otherwise no `auth` value |
 | `payment` | `write` failed with `payment-required`; else NIP-11 `payment_required = true` | `write` ok; else NIP-11 `payment_required = false` |
 | `writes` | NIP-11 `restricted_writes = true` | `write` ok without `after-auth`; else NIP-11 `restricted_writes = false` |
-| `pow` | `write` failed with `pow` (3rd element: the difficulty); else NIP-11 `min_pow_difficulty > 0` (3rd element: that value) | `write` ok; else NIP-11 `min_pow_difficulty` absent or 0 |
+| `pow` | `write` failed with `pow` (3rd element: the difficulty); else NIP-11 `min_pow_difficulty > 0` (3rd element: that value) | `write` ok; else a NIP-11 `limitation` whose `min_pow_difficulty` is absent or 0 |
 
-A `write` that failed with `auth-required` never sets `R auth`: NIP-78 asks relays to require AUTH for the probe's kind 30078, so the answer may be about the kind, not the relay ([census.md#write-probe](census.md#write-probe)). A `write` that failed with `restricted` or `blocked` sets no `writes` value: a relay with a kind allow-list refuses kind 30078 and accepts the kinds people publish; NIP-11 then decides. A `write` that is ok `after-auth` sets no `writes` value from the probe. Why `!auth` needs the write side: clients read `R` to choose where to publish, and a relay that needs AUTH only to write (an inbox, a paid relay with free reads, a web-of-trust relay) answers anonymous reads; a relay that sends an `AUTH` challenge and an empty `EOSE` to anonymous reads hides what it holds behind AUTH.
+A `write` that failed with `auth-required` never sets `R auth`: NIP-78 asks relays to require AUTH for the probe's kind 30078, so the answer may be about the kind, not the relay ([census.md#write-probe](census.md#write-probe)). A `write` that failed with `restricted` or `blocked` sets no `writes` value: a relay with a kind allow-list refuses kind 30078 and accepts the kinds people publish; NIP-11 then decides. A `write` that is ok `after-auth` sets no `writes` value from the probe; it does say `!payment` and `!pow`, as the relay took the event of a key that paid nothing and made no work. The difficulty of a refused `write` is the largest number from 1 to 256 in the answer of the relay, which can also name the smaller one of the event ("difficulty 2 is less than 30"); with no such number, or with a `min_pow_difficulty` over 256, `pow` has no 3rd element. A document with no `limitation`, or with a `min_pow_difficulty` that is no number, says nothing of `pow`. Why `!auth` needs the write side: clients read `R` to choose where to publish, and a relay that needs AUTH only to write (an inbox, a paid relay with free reads, a web-of-trust relay) answers anonymous reads; a relay that sends an `AUTH` challenge and an empty `EOSE` to anonymous reads hides what it holds behind AUTH.
 
 Release: v0.5.
 
@@ -458,7 +458,7 @@ An old reader sees today's fields. A new reader also knows that every check ran 
   "tags": [
     ["d", "wss://private.example.org/"], ["n", "clearnet"],
     ["rtt-open", "412"], ["rtt-write", "455"],
-    ["R", "auth"],
+    ["R", "auth"], ["R", "!payment"], ["R", "!pow"],
 
     ["c", "open", "ok"], ["c", "read", "fail", "", "auth-required"],
     ["c", "write", "ok", "1796824990", "after-auth"], ["c", "stored", "ok", "1796824990"],
@@ -469,7 +469,7 @@ An old reader sees today's fields. A new reader also knows that every check ran 
 }
 ```
 
-Today this relay looks like "no NIP-11, no read or write data". Here the reader knows why: the relay answered the `REQ` with `CLOSED auth-required:`, so it is up and reads need AUTH; NIP-11 answered 404; the certificate is expired; writes succeed for any key that authenticates. No `rtt-read`: its check failed. No `R writes`: an `after-auth` write is not a claim either way. No `dns`, `net`, `geo` outcome: those checks did not run on this installation (no `c` tag means not run or not reported).
+Today this relay looks like "no NIP-11, no read or write data". Here the reader knows why: the relay answered the `REQ` with `CLOSED auth-required:`, so it is up and reads need AUTH; NIP-11 answered 404; the certificate is expired; writes succeed for any key that authenticates. No `rtt-read`: its check failed. No `R writes`: an `after-auth` write is not a claim either way. It was taken without a payment and without work, so `!payment` and `!pow` are measured. No `dns`, `net`, `geo` outcome: those checks did not run on this installation (no `c` tag means not run or not reported).
 
 **4. A Tor relay** (`dns`, `ssl`, `net`, `geo` are not applicable, so they have no `c` tag):
 

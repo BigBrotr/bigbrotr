@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
+use bigbrotr_core::doc::{CheckStatus, Health, Limitation, RelayState};
 use bigbrotr_core::relay_state::{CheckReason, Outcome, Round};
 use bigbrotr_core::sign::Template;
 use bigbrotr_core::url::RelayUrl;
@@ -64,6 +64,10 @@ const NIPS_KEPT: usize = 20;
 const CONTENT_MAX: usize = 16 * 1024;
 /// The most addresses of one family.
 const ADDRESSES_MAX: usize = 4;
+/// `rtt-open` and `rtt-read` are medians of this long before the event (start value).
+const RTT_WINDOW_S: i64 = 86_400;
+/// The bits of an event id, which no difficulty is above.
+const BITS_MAX: u64 = 256;
 const SERVER_CHARS: usize = 64;
 /// The timeout of each check of the write probe (start value, docs/spec/census.md#checks).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -87,6 +91,8 @@ pub struct Publish {
     /// The edition of each address database that is read (docs/spec/census.md#geo).
     pub asn: Option<String>,
     pub geo: Option<String>,
+    /// The geohash of the place that this census measures from; `None`: not known, or turned off.
+    pub vantage: Option<String>,
     /// `[identity]`.
     pub name: Option<String>,
     pub nip05: Option<String>,
@@ -257,6 +263,7 @@ struct Parts {
     base: Vec<Tag>,
     nips: Vec<Tag>,
     software: Vec<Tag>,
+    requirements: Vec<Tag>,
     topics: Vec<Tag>,
     languages: Vec<Tag>,
     /// The `g` tags: the location, then its prefixes.
@@ -267,7 +274,7 @@ struct Parts {
 }
 
 /// What an event over a limit loses, one step after the other until it fits (docs/spec/nip66.md#size). After the last
-/// step it is the smallest event, so no step takes a `c` tag or a part of `base`.
+/// step it is the smallest event, so no step takes a `c` tag, an `R` or a part of `base`.
 const DROPS: [fn(&mut Parts); 9] = [
     |p| p.extended.clear(),
     |p| p.places.truncate(1),
@@ -284,6 +291,7 @@ impl Parts {
     fn smallest(&self) -> Parts {
         Parts {
             base: self.base.clone(),
+            requirements: self.requirements.clone(),
             outcomes: self.outcomes.clone(),
             ..Parts::default()
         }
@@ -294,6 +302,7 @@ impl Parts {
             &self.base,
             &self.nips,
             &self.software,
+            &self.requirements,
             &self.topics,
             &self.languages,
             &self.places,
@@ -402,16 +411,17 @@ impl<'a> Results<'a> {
         if let Some((open, read)) = answer {
             self.answered(open, read, &mut out);
         }
-        if let Some(write) = self.told(CheckKind::Write, "write", &mut out)
-            && let Some(ms) = write.ms
-        {
+        let written = self.told(CheckKind::Write, "write", &mut out);
+        if let Some(ms) = written.and_then(|c| c.ms) {
             out.base.push(tag(["rtt-write", &ms.to_string()]));
         }
         self.told(CheckKind::Stored, "stored", &mut out);
         let retained = self.told(CheckKind::Retained, "retained", &mut out);
-        if let Some(doc) = self.told(CheckKind::Nip11, "nip11", &mut out) {
-            self.document(doc, &mut out);
-        }
+        let doc = self.told(CheckKind::Nip11, "nip11", &mut out);
+        let stated = doc.and_then(|c| self.document(c, &mut out));
+        let read = answer.map(|(_, read)| read);
+        let write = self.newest(CheckKind::Write);
+        out.requirements = requirements(read, write, stated.as_ref());
         let http = self.told(CheckKind::Http, "http", &mut out);
         if let Some(ssl) = self.told(CheckKind::Ssl, "ssl", &mut out) {
             self.certificate(ssl, &mut out);
@@ -452,14 +462,35 @@ impl<'a> Results<'a> {
             t
         };
         out.outcomes.push(ok("open"));
+        self.median(CheckKind::Open, "rtt-open", out);
         match (read.status, read.reason) {
-            (CheckStatus::Ok, _) => out.outcomes.push(ok("read")),
+            (CheckStatus::Ok, _) => {
+                out.outcomes.push(ok("read"));
+                self.median(CheckKind::Read, "rtt-read", out);
+            }
             (_, Some(reason)) if reason.is_answer() && reason != CheckReason::Blocked => {
                 let time = time.as_deref().unwrap_or_default();
                 let failed = tag(["c", "read", "fail", time, &word(reason)]);
                 out.outcomes.push(failed);
             }
             _ => {}
+        }
+    }
+
+    /// The tag `name` with the median, of the nearest rank, of the `ms` of the `ok` checks of `kind` of the
+    /// `RTT_WINDOW_S` before the event. The `ms` of an `open` has no DNS time.
+    fn median(&self, kind: CheckKind, name: &str, out: &mut Parts) {
+        let within = self.created_at - RTT_WINDOW_S + 1..=self.created_at;
+        let mut ms: Vec<u32> = self
+            .rows(kind)
+            .filter(|c| c.status == CheckStatus::Ok && self.ran(c))
+            .filter(|c| within.contains(&seconds(c.at_ms)))
+            .filter_map(|c| c.ms)
+            .collect();
+        ms.sort_unstable();
+        let nearest = ms.len().div_ceil(2).checked_sub(1);
+        if let Some(ms) = nearest.and_then(|n| ms.get(n)) {
+            out.base.push(tag([name, &ms.to_string()]));
         }
     }
 
@@ -490,15 +521,15 @@ impl<'a> Results<'a> {
         None
     }
 
-    /// The tags and the `content` of the NIP-11 document that the check `c` got.
-    fn document(&self, c: &CheckRow, out: &mut Parts) {
+    /// The tags and the `content` of the NIP-11 document that the check `c` got; returns its `limitation`. A
+    /// `min_pow_difficulty` that is absent there is 0, and one of a wrong type says nothing.
+    fn document(&self, c: &CheckRow, out: &mut Parts) -> Option<Limitation> {
         let doc = self.r.docs.iter().find(|d| Some(d.sha256) == c.doc);
-        let Some(body) = doc.map(|d| &d.body) else {
-            return;
-        };
-        let Ok(doc) = nip11::parse(body) else {
-            return;
-        };
+        let body = &doc?.body;
+        let doc = nip11::parse(body).ok()?;
+        let wrong = nip11::conformance(&doc, true)
+            .iter()
+            .any(|code| code == "type:limitation.min_pow_difficulty");
         let lists = nip11::lists(&doc);
         out.topics = texts(&lists.tags).map(|t| tag(["t", t])).collect();
         let languages: Vec<String> = lists
@@ -530,6 +561,11 @@ impl<'a> Results<'a> {
         if body.len() <= CONTENT_MAX {
             out.content.clone_from(body);
         }
+        let mut stated = facts.limitation?;
+        if !wrong {
+            stated.min_pow_difficulty.get_or_insert(0);
+        }
+        Some(stated)
     }
 
     fn certificate(&self, c: &CheckRow, out: &mut Parts) {
@@ -550,7 +586,8 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// `net` and `geo`: each `ok` when its database answered for the address, also with no value.
+    /// `net` and `geo`: each `ok` when its database answered for the address, also with no value. An address of a CDN
+    /// is that of an edge: it says no place of the relay.
     fn place(&self, p: &Publish, out: &mut Parts) {
         let Some((ip, at_ms)) = self.address() else {
             return;
@@ -569,9 +606,15 @@ impl<'a> Results<'a> {
                 tags.push(tag(["L", AS_NUMBERS]));
                 tags.push(tag(["l", &asn.to_string(), AS_NUMBERS]));
             }
+            if plain(&net.cdn) {
+                tags.push(tag(["net-cdn", &net.cdn]));
+            }
         }
         if let Some(geo) = self.r.geo.iter().find(|i| i.ip == ip) {
             out.outcomes.push(tag(["c", "geo", "ok", &time]));
+            if !geo.cdn.is_empty() {
+                return;
+            }
             if let (Some(lat), Some(lon)) = (geo.lat, geo.lon) {
                 let chars = precision(geo.accuracy_km, p.geohash_precision);
                 let cell = geohash(lat.into(), lon.into(), chars);
@@ -584,6 +627,78 @@ impl<'a> Results<'a> {
             }
         }
     }
+}
+
+/// The `R` tags (docs/spec/nip66.md#layer-1, "`R` derivation"), from the `read` and the `write` that count and the
+/// `limitation` of the NIP-11 document. A measured answer wins, and what the relay states decides only without one. A
+/// refusal of the write can be about the kind of the probe, so it says nothing of `auth` and `writes`.
+fn requirements(
+    read: Option<&CheckRow>,
+    write: Option<&CheckRow>,
+    stated: Option<&Limitation>,
+) -> Vec<Tag> {
+    let failed = |c: Option<&CheckRow>, reason| {
+        c.is_some_and(|c| (c.status, c.reason) == (CheckStatus::Fail, Some(reason)))
+    };
+    let taken = write.is_some_and(|c| c.status == CheckStatus::Ok);
+    let anonymous = taken && write.is_some_and(|c| c.reason != Some(CheckReason::AfterAuth));
+    let open = read.is_some_and(|c| c.status == CheckStatus::Ok && !c.auth_challenge);
+
+    let auth = if failed(read, CheckReason::AuthRequired) {
+        Some(true)
+    } else {
+        // An empty answer after a challenge can hide what the relay holds, and one that takes a write only after AUTH
+        // answers anonymous reads.
+        let writes = anonymous || stated.and_then(|l| l.auth_required) == Some(false);
+        (open && writes).then_some(false)
+    };
+    let payment = if failed(write, CheckReason::PaymentRequired) {
+        Some(true)
+    } else if taken {
+        Some(false)
+    } else {
+        stated.and_then(|l| l.payment_required)
+    };
+    let writes = match anonymous {
+        true => Some(false),
+        false => stated.and_then(|l| l.restricted_writes),
+    };
+    // The bits: `None`, no requirement known; `Some(None)`, one with no number.
+    let pow = if failed(write, CheckReason::Pow) {
+        Some((true, write.and_then(|c| bits(&c.reason_text))))
+    } else if taken {
+        Some((false, None))
+    } else {
+        let least = stated.and_then(|l| l.min_pow_difficulty);
+        least.map(|b| (b > 0, Some(b).filter(|b| *b <= BITS_MAX)))
+    };
+
+    let of = |name: &str, needed: Option<bool>| {
+        let needed = needed?;
+        Some(tag([
+            "R",
+            &format!("{}{name}", if needed { "" } else { "!" }),
+        ]))
+    };
+    let mut pow_tag = of("pow", pow.map(|(needed, _)| needed));
+    if let (Some(t), Some((true, Some(bits)))) = (&mut pow_tag, pow) {
+        t.push(bits.to_string());
+    }
+    let tags = [
+        of("auth", auth),
+        of("payment", payment),
+        of("writes", writes),
+        pow_tag,
+    ];
+    tags.into_iter().flatten().collect()
+}
+
+/// The difficulty that the refusal `text` of a write asks for: its largest number that a difficulty can be. The number
+/// of the refused event, which some relays name too, is smaller.
+fn bits(text: &str) -> Option<u64> {
+    let numbers = text.split(|c: char| !c.is_ascii_digit());
+    let numbers = numbers.filter_map(|n| n.parse().ok());
+    numbers.filter(|n| (1..=BITS_MAX).contains(n)).max()
 }
 
 /// The records of the name of the host.
@@ -702,6 +817,7 @@ impl Publish {
             }
         }
         tags.push(tag(["method", METHOD_PAGE]));
+        tags.extend(self.vantage.as_ref().map(|cell| tag(["g", cell])));
         Template {
             created_at,
             kind: ANNOUNCEMENT,

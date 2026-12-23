@@ -18,6 +18,7 @@ use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
 use bigbrotr_census::nip66::Publish;
 use bigbrotr_census::own::Monitor;
+use bigbrotr_census::places::{Places, Vantage};
 use bigbrotr_census::refusal::{self, Form};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
@@ -256,6 +257,7 @@ impl World {
         let held = cycle::start(&store, &self.clock, of).await.unwrap();
         let signer = |key: u8| Signer::from_secret([key; 32]).unwrap();
         let publish = self.publish.clone();
+        let publishes = publish.is_some();
         let monitor = publish.map(|(key, publish)| Monitor::new(signer(key), publish));
         let net = self.dialer().await.with_publication(monitor);
         let net = net.with_probe(self.probe.map(signer));
@@ -271,7 +273,12 @@ impl World {
         let (stop, stopped) = oneshot::channel::<()>();
         let (clock, metrics) = (self.clock.clone(), self.metrics.clone());
         let task = tokio::spawn(async move {
-            let mut checks = Checks::new(&net, of, None);
+            let place = match publishes {
+                true => Vantage::Cell("u0".to_owned()),
+                false => Vantage::Off,
+            };
+            let mut checks =
+                Checks::new(&net, of, None).with_places(Places::new(None, None, place));
             cycle::rounds(
                 &store,
                 &held,

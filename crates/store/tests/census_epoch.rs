@@ -1428,10 +1428,14 @@ async fn published_facts_read_back() {
     http.server = Some("nginx".to_owned());
     (http.http_status, http.status) = (Some(502), CheckStatus::Fail);
     http.reason = Some(CheckReason::Http);
+    http.reason_text = "bad gateway".to_owned();
     let mut dns = check(CheckKind::Dns, 1, 0, T0 + 6_000);
     dns.a = vec![Ipv4Addr::new(192, 0, 2, 1)];
     dns.aaaa = vec!["2001:db8::1".parse::<Ipv6Addr>().unwrap()];
     dns.cname = Some("edge.example.net".to_owned());
+    let mut write = check(CheckKind::Write, 1, 10, T0 + 6_500);
+    (write.status, write.reason) = (CheckStatus::Fail, Some(CheckReason::Pow));
+    write.reason_text = "pow: 28 bits needed".to_owned();
     let mut retained = check(CheckKind::Retained, 1, 10, T0 + 7_000);
     retained.probe_age_s = Some(3_600);
     let of_another = check(CheckKind::Open, 1, 11, T0 + 8_000);
@@ -1446,7 +1450,7 @@ async fn published_facts_read_back() {
         e.push_ip_info(i.clone());
     }
     let one = Round::open(7, 1);
-    let mut want = vec![first, second, ssl, open, read, http, dns, retained];
+    let mut want = vec![first, second, ssl, open, read, http, dns, write, retained];
     for row in want.iter().chain([&geo, &of_another, &before, &elsewhere]) {
         e.push_check(&one, row.clone()).unwrap();
     }
@@ -1465,6 +1469,10 @@ async fn published_facts_read_back() {
     for row in &mut want {
         row.round = 7;
         (row.doc_norm, row.conformance, row.rule_version) = (None, Vec::new(), 0);
+        // Of the texts only the one that asks for work gives a value: the bits.
+        if row.reason != Some(CheckReason::Pow) {
+            row.reason_text = String::new();
+        }
     }
     assert_eq!(facts.checks, want);
     assert_eq!(facts.docs, [new]);

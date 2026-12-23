@@ -136,8 +136,8 @@ pub async fn rounds<R: Resolve + Sync>(
     let mut probed: Vec<CheckRow> = Vec::new();
     // Whether the last probe passed; a probe that could not be made did not.
     let mut sound = true;
-    // Whether the round before was judged and sent.
-    let mut judged = false;
+    // The vantage of the round before, when it was judged and sent.
+    let mut judged: Option<String> = None;
     loop {
         let finished = slice_end(started);
         let number = epochs.next();
@@ -162,9 +162,10 @@ pub async fn rounds<R: Resolve + Sync>(
                 if let Some(monitor) = &net.monitor
                     && stored.await
                 {
-                    let judged = told.then_some(Judged {
+                    let judged = told.as_deref().map(|vantage| Judged {
                         judge: &judge,
                         editions: &editions,
+                        vantage,
                     });
                     monitor.round(net, store, clock, of, judged).await;
                 }
@@ -253,6 +254,7 @@ pub async fn rounds<R: Resolve + Sync>(
             wait = (wait * 2).min(RETRY_MAX);
         }
         let (vantage, vantage_asn) = checks.vantage(&probe);
+        let place = vantage.clone();
         let row = RoundRow {
             started_ms: started,
             finished_ms: finished,
@@ -266,7 +268,7 @@ pub async fn rounds<R: Resolve + Sync>(
         round.send(row, |relay| judge.health(relay)).await?;
         // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
         checks.stored(seen);
-        judged = !unknown;
+        judged = (!unknown).then_some(place);
         metrics.round_closed(finished, probe.passed());
         started = next_start(finished, clock.now_ms());
     }

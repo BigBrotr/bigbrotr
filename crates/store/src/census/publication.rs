@@ -104,6 +104,7 @@ impl Store {
             method: u8,
             status_word: String,
             reason_word: String,
+            asked: String,
             http_status: Option<u16>,
             ms: Option<u32>,
             ip: Option<[u8; 16]>,
@@ -131,7 +132,8 @@ impl Store {
             .clickhouse()
             .query(&format!(
                 "SELECT toString(type) AS kind, host, relay, toUnixTimestamp64Milli(at) AS at_ms, port, round, method, \
-                   toString(status) AS status_word, toString(reason) AS reason_word, http_status, ms, ip, \
+                   toString(status) AS status_word, toString(reason) AS reason_word, \
+                   if(reason = 'pow', reason_text, '') AS asked, http_status, ms, ip, \
                    auth_challenge AS auth, events, doc, CAST(server AS Nullable(String)) AS server_text, \
                    arrayMap(x -> toUInt32(x), a) AS ipv4, aaaa, cname, cert, toString(verify) AS verify_word, \
                    CAST(tls_version AS Nullable(String)) AS tls, probe_age_s \
@@ -167,6 +169,7 @@ impl Store {
                     round: r.round,
                     method: r.method,
                     reason: reason(&r.reason_word, at)?,
+                    reason_text: r.asked,
                     http_status: r.http_status,
                     ms: r.ms,
                     ip: r.ip.map(Ipv6Addr::from),

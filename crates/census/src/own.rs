@@ -95,7 +95,7 @@ fn address(event: &Template) -> String {
 /// The publication of NIP-66: the key that signs it and what the file says of it.
 pub struct Monitor {
     signer: Signer,
-    /// The limits of its relays are those of `Monitor::limits`, and the editions those of the round.
+    /// The limits of its relays are those of `Monitor::limits`, and the editions and the vantage those of the round.
     publish: Publish,
     /// The limits that a `GET` gave, with its time; `None`: it gave none.
     fetched: Mutex<HashMap<RelayUrl, (i64, Option<Limits>)>>,
@@ -106,6 +106,8 @@ pub struct Monitor {
 pub(crate) struct Judged<'a> {
     pub(crate) judge: &'a Judge,
     pub(crate) editions: &'a Editions,
+    /// `rounds.vantage`: empty when unknown or turned off.
+    pub(crate) vantage: &'a str,
 }
 
 impl Monitor {
@@ -153,6 +155,7 @@ impl Monitor {
                     relays: self.limits(net, store, clock, &registry).await?,
                     asn: judged.editions.asn.clone(),
                     geo: judged.editions.geo.clone(),
+                    vantage: Some(judged.vantage.to_owned()).filter(|cell| !cell.is_empty()),
                     ..self.publish.clone()
                 };
                 self.announce(net, store, &publish, now_ms).await?;
