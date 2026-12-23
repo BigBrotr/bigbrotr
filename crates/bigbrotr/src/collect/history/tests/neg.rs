@@ -119,7 +119,7 @@ pub(super) async fn lone(db: &TempDb) -> (RelayId, RelayUrl) {
 }
 
 /// Writes `rows` `wanted` rows of `relay`, each of an id that no relay holds.
-async fn want_made_up(db: &TempDb, relay: RelayId, rows: i64) {
+pub(super) async fn want_made_up(db: &TempDb, relay: RelayId, rows: i64) {
     db.postgres()
         .execute(
             "INSERT INTO wanted (id, relay, at) SELECT decode(md5(i::text) || md5((-i)::text), 'hex'), $1, now() \

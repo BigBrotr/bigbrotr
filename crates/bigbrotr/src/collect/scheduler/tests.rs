@@ -9,10 +9,11 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Class, Event, EventId, Window};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_replay::{Config, Nip77, Rate};
+use bigbrotr_store::coverage::Held;
 use bigbrotr_store::testkit::TempDb;
 
 use super::plan::{self, Assign, CLOSE_AFTER_S, Inputs, Open};
-use super::samples::Held;
+use super::ways::Ways;
 use crate::collect::neg_tests::{Harness, ids_of};
 
 /// 2020-01-01 00:00 UTC: the end of partition 0 (docs/spec/data.md#partitions).
@@ -109,7 +110,7 @@ async fn overflow_window_covers() {
             relays: state,
             open: open.clone(),
             credit: 1,
-            slots: 2,
+            ways: Ways::free(2),
             nip77: true,
             wanted_start: 1_000_000,
             memory: u64::MAX,

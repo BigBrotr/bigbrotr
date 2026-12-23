@@ -22,8 +22,9 @@ mod addr {
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
-        LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND, OTHER_SOCKETS, Part, REQUESTS_FLOOR,
-        REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table, TokioClock,
+        LIVE_PER_HOST, LIVE_PER_RELAY, LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND,
+        OTHER_SOCKETS, Part, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, Reach, SocketSlot,
+        Table, TokioClock, VISIT,
     };
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
@@ -132,7 +133,8 @@ mod addr {
         let refusal_row = "| after a refusal | collect's request rate halves (down to 1 a minute), then rises by 1 \
                                    every 10 min without a refusal | — | the host pause ([#backoff](#backoff)) | nothing \
                                    new goes out |";
-        let rows: [(&str, usize, usize); 13] = [
+        let part_of_live = "| of these, the part of live | 6 to a relay, 30 to a host | — | — |";
+        let rows: [(&str, usize, usize); 15] = [
             (
                 "| connection opens | 4 a second, shared |",
                 4,
@@ -159,6 +161,8 @@ mod addr {
                 60,
                 CONNECTIONS_PER_HOST,
             ),
+            (part_of_live, 6, LIVE_PER_RELAY),
+            (part_of_live, 30, LIVE_PER_HOST),
             (
                 "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute |",
                 18,
@@ -308,6 +312,187 @@ mod addr {
         clock.advance(Duration::from_secs(30 * 60));
         assert_eq!(waiting.join_next().await.unwrap().unwrap(), Kind::Other);
         assert_eq!(metrics.connections_opened.get(), 61);
+    }
+
+    /// The connections of `kind` that the table lets through now, one dial after the other to each of `to` in turn,
+    /// until none goes; each socket closes at once. A dial that waits, waits for the end of the hour, `left` away.
+    fn opened(table: &Table, to: &[RelayUrl], kind: Kind, left: Duration) -> usize {
+        let mut n = 0;
+        loop {
+            let before = n;
+            for url in to {
+                match table.try_admit(url, &at(0), kind) {
+                    Ok(places) => n += places.len(),
+                    Err(wait) => assert_eq!(wait, Some(left)),
+                }
+            }
+            if n == before {
+                return n;
+            }
+        }
+    }
+
+    /// Property: with a history pool, history opens no connection of the part of live in an hour, 6 of the 12 to a
+    /// relay and 30 of the 60 to a host, whatever came before it; live opens what the others and history left; and the
+    /// next hour starts again. Source of truth: docs/spec/collect.md#limits, each count by hand. Hostile: every history
+    /// socket closes at once, so each request of history dials. Race: live dials before history and after it.
+    /// Restricted: the CLI took most of the hour, or all of it.
+    #[test]
+    fn history_leaves_the_part_of_live() {
+        let half = Duration::from_secs(30 * 60);
+        // What the others opened; then the dials of live, of history, and of live again.
+        let one = |others, live| (vec![relay(0, 0)], (others, 0), live);
+        let ten = |on_host, live| {
+            let relays = (0..10).map(|n| relay(n, 0)).collect();
+            (relays, (0, on_host), live)
+        };
+        for ((relays, (of_relay, of_host), live), history, after) in [
+            (one(2, 0), 4, 6),
+            (one(2, 1), 4, 5),
+            (one(2, 6), 4, 0),
+            (one(2, 8), 2, 0),
+            (one(0, 0), 6, 6),
+            (one(5, 1), 1, 5),
+            (one(7, 0), 0, 5),
+            (one(12, 0), 0, 0),
+            (ten(10, 0), 20, 30),
+            (ten(10, 10), 20, 20),
+            (ten(10, 40), 10, 0),
+            (ten(40, 0), 0, 20),
+        ] {
+            let clock = FakeClock::new();
+            let (table, _) = table(&clock);
+            table.history_pool(1);
+            let case = format!("others {of_relay} {of_host}, live {live}");
+            for hour in 0..2 {
+                let start_ms = UNIX0_MS + hour * 3_600_000;
+                for url in &relays {
+                    table.others(url, start_ms, of_relay, of_host);
+                }
+                clock.advance(half);
+                for n in 0..live {
+                    let url = &relays[n % relays.len()];
+                    assert_eq!(table.try_admit(url, &at(0), Kind::Live).unwrap().len(), 1);
+                }
+                let got = opened(&table, &relays, Kind::Other, half);
+                assert_eq!(got, history, "{case}: history");
+                let got = opened(&table, &relays, Kind::Live, half);
+                assert_eq!(got, after, "{case}: live after it");
+                clock.advance(half);
+            }
+        }
+    }
+
+    /// Property: a history request goes out on the socket of its relay while that has its place, in a visit for 15 min
+    /// from its dial and also behind an idle time, and else on a new connection while the relay and its host have one
+    /// left for history; a live socket carries none. Source of truth: docs/spec/collect.md#limits ("History sockets",
+    /// "The part of live"), the counts by hand: 12 a relay less 6 of live, 60 a host less 30.
+    #[test]
+    fn reach_of_a_history_request() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        table.history_pool(2);
+        let (a, b) = (relay(0, 0), relay(1, 1));
+        let dial = |url, kind| table.try_admit(url, &at(0), kind).unwrap();
+        let live = dial(&a, Kind::Live);
+        assert_eq!(table.reach(&a), Reach::Dial(30));
+        let first = dial(&a, Kind::Other);
+        clock.advance(VISIT - Duration::from_millis(1));
+        let second = dial(&b, Kind::Other);
+        assert_eq!(
+            (table.reach(&a), table.reach(&b)),
+            (Reach::Visit, Reach::Visit)
+        );
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(
+            (table.reach(&a), table.reach(&b)),
+            (Reach::Open, Reach::Visit)
+        );
+        drop((first, second));
+        assert_eq!(
+            (table.reach(&a), table.reach(&b)),
+            (Reach::Dial(29), Reach::Dial(29))
+        );
+        let again = dial(&a, Kind::Other);
+        assert_eq!(table.reach(&a), Reach::Visit);
+        drop((again, live));
+    }
+
+    /// Property: `reach` says `Wait` exactly when a history dial would wait for the new connections of the hour, and a
+    /// dial that does not wait has as many left on the host as the host then lets through. The count of the relay and that
+    /// of its host each use the hour up; the next hour, or a lower count of the other roles, ends it. Hostile: another relay of the host takes the last one. Restricted: a
+    /// table with no history pool, whose dials leave live no part. Source of truth: the dials of `try_admit` at the same
+    /// instant.
+    #[test]
+    fn reach_agrees_with_the_dial() {
+        let hour_ms = |clock: &FakeClock| {
+            let now = clock.unix_ms();
+            now - now.rem_euclid(3_600_000)
+        };
+        for pool in [Some(100), None] {
+            for (relay_conns, host_conns) in [
+                (0, 0),
+                (5, 5),
+                (6, 6),
+                (11, 11),
+                (12, 12),
+                (2, 29),
+                (2, 30),
+                (2, 59),
+                (2, 60),
+            ] {
+                let case = format!("pool {pool:?}, others {relay_conns} and {host_conns}");
+                let clock = FakeClock::new();
+                let (table, _) = table(&clock);
+                if let Some(sockets) = pool {
+                    table.history_pool(sockets);
+                }
+                let url = relay(0, 0);
+                table.others(&url, hour_ms(&clock), relay_conns, host_conns);
+                let reach = table.reach(&url);
+                // Other relays of the host open what it has left, each its first connection of the hour.
+                let mut open = 0;
+                for n in 1..100 {
+                    match table.try_admit(&relay(n, 0), &at(0), Kind::Other) {
+                        Ok(slots) => {
+                            assert_eq!(slots.len(), 1, "{case}");
+                            open += 1;
+                        }
+                        Err(wait) => {
+                            assert!(wait.is_some(), "{case}: no wait for the hour");
+                            break;
+                        }
+                    }
+                }
+                match reach {
+                    Reach::Dial(left) => assert_eq!(left, open, "{case}"),
+                    // The hour of the relay alone can be used up.
+                    Reach::Wait => {
+                        let dial = table.try_admit(&url, &at(0), Kind::Other);
+                        assert!(dial.is_err(), "{case}");
+                        assert!(open == 0 || relay_conns >= 6, "{case}: {open} left");
+                    }
+                    other => panic!("{case}: {other:?} with no socket"),
+                }
+                assert_eq!(
+                    table.reach(&url),
+                    Reach::Wait,
+                    "{case}: the host is used up"
+                );
+                clock.advance(HOUR);
+                assert!(
+                    matches!(table.reach(&url), Reach::Dial(_)),
+                    "{case}: the next hour"
+                );
+                table.others(&url, hour_ms(&clock), 12, 12);
+                assert_eq!(table.reach(&url), Reach::Wait, "{case}");
+                table.others(&url, hour_ms(&clock), 2, 2);
+                assert!(
+                    matches!(table.reach(&url), Reach::Dial(_)),
+                    "{case}: a lower count"
+                );
+            }
+        }
     }
 
     #[derive(Clone, Debug)]
