@@ -995,6 +995,8 @@ struct Conn {
     challenge: String,
     challenged: bool,
     authed: Vec<PubKey>,
+    /// `Hostile::CloseAfter`: the events that it sent in answer to `ids`.
+    bodies: usize,
     /// The listener: 1 for the second one of `Hostile::TwoPorts`.
     port: usize,
 }
@@ -1288,7 +1290,15 @@ impl Relay {
                     }
                 }
                 let method = req_method(&filters);
+                let by_id = filters.iter().all(|f| f.ids.is_some());
                 for (e, _) in self.stored.iter().zip(take).filter(|(_, t)| *t) {
+                    if by_id && let Some(Hostile::CloseAfter { bodies }) = mode {
+                        if c.bodies >= bodies {
+                            let _ = c.tx.send(Out::Close);
+                            return;
+                        }
+                        c.bodies += 1;
+                    }
                     c.send_event(&sub, e, method);
                     if mode == Some(Hostile::ForgedCopy) {
                         c.send_text(&wire::event_msg(&sub, &hostile::forged(e)));
@@ -1631,6 +1641,7 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
             challenge,
             challenged,
             authed: Vec::new(),
+            bodies: 0,
             port,
         };
         r.conns.insert(id, conn);

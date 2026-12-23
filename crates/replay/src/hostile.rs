@@ -108,6 +108,11 @@ pub enum Hostile {
     PageCap {
         events: usize,
     },
+    /// Gives each connection at most `bodies` events in answer to `REQ`s whose filters all have `ids`, and closes it in
+    /// place of the next one, with no `EOSE`. Every other request is served as a normal relay of its class serves it.
+    CloseAfter {
+        bodies: usize,
+    },
     /// Answers a `REQ` that has a filter without `ids` and with an `until` below `before` with `CLOSED`
     /// `restricted:`, and no `EVENT` or `EOSE`; the subscription is not open after it. Every other request is
     /// served as a normal relay serves it.

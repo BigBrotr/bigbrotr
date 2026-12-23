@@ -840,12 +840,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 )
                 .await;
             let large = chunk.len() - s.past;
-            if matches!(answer, Answer::Eose)
+            if matches!(answer, Answer::Eose | Answer::Lost)
                 && (1..chunk.len()).contains(&left.len())
                 && left.len() > large
             {
                 // Some of its ids and not all, and more are left than came too large: the relay can have cut the
-                // answer at its own limit. Each such answer leaves fewer ids, so the requests end.
+                // answer at its own limit, or ended the socket in it. Each such answer leaves fewer ids, so the
+                // requests end.
                 missed.extend(skipped);
                 requests.push_front(left);
                 continue;

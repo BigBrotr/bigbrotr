@@ -2,9 +2,9 @@
 //! in `missed` when its request went out and no admitted copy answered it, in `unsent` when its request never went out,
 //! the relay refused it, or credit 0 cut its answer, never in both; `refused` when a refusal or a host pause stopped
 //! the fetch, not a failed dial; `budget` when credit 0 stopped it (docs/spec/collect.md#nip77, "Wanted rows and the
-//! body fetch"; docs/spec/collect.md#backoff; docs/spec/collect.md#scheduler, "Budget"). An `EOSE` answer that gives
-//! some of the ids of its request and not all can be a cut of the relay: the ids left are asked again, alone, until an
-//! answer gives none of them (docs/spec/collect.md#class, "Limits from measurement"). The report counts each copy that
+//! body fetch"; docs/spec/collect.md#backoff; docs/spec/collect.md#scheduler, "Budget"). An answer that gives
+//! some of the ids of its request and not all is a cut, by the relay or by the end of the socket: the ids left are asked
+//! again, alone, until an answer gives none of them (docs/spec/collect.md#class, "Limits from measurement"). The report counts each copy that
 //! the fetch did not keep, but the first copy of a bad body in each repeat (docs/spec/collect.md#verification, "The 1%
 //! rule"), by reason, and says whether that rule ended it. After `stop` there is no `Fetched`.
 //! Source of truth: the replay server, its own code and not the actor's: its served log, the requests it counts, the
@@ -542,6 +542,38 @@ mod fetch {
         assert_eq!(net.counters(0).upgrades.len(), 3);
     }
 
+    /// Property: an answer that the end of the socket cuts is no failed attempt for the ids left: the fetch asks them on
+    /// the next connection, until each body came, and none is asked again. Hostile: a relay that ends each socket at
+    /// the first body gives none, so each id is `missed` after one connection. Source of truth: the corpus in the order of the relay's answers, the filters and
+    /// the upgrades that the relay got.
+    #[tokio::test(start_paused = true)]
+    async fn closed_answer_is_no_attempt() {
+        let mut corpus = fixtures::synthetic(500);
+        corpus.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
+        let modes = [200, 0].map(|bodies| Hostile::CloseAfter { bodies });
+        let net = replay(config(corpus.clone(), 0, modes.to_vec())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, ids(&corpus), "each body once");
+        assert_eq!(got, Fetched::default());
+        let asked: Vec<Vec<EventId>> = history_reqs(&net).into_iter().map(sorted).collect();
+        let left = |n: usize| sorted(ids(&corpus[n..]));
+        assert_eq!(asked, [left(0), left(200), left(400)]);
+        // The live socket and three of the fetch.
+        assert_eq!(net.counters(0).upgrades.len(), 4);
+
+        let mut run = spawn(Some((&net, 1)), None);
+        run.actor.fetch(ids(&corpus[..3]), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        let want = Fetched {
+            missed: ids(&corpus[..3]),
+            ..Fetched::default()
+        };
+        assert_eq!((copies, got), (Vec::new(), want));
+        assert_eq!(net.counters(1).upgrades.len(), 2);
+    }
+
     /// Property: ids that the relay does not hold are no cut. A relay announces 500 ids and holds 499: the first fetch
     /// names the id left `missed`, and so does each of the two that collect sends after it, one request each: 3
     /// attempts. The ids of the check of a walk are asked once, though the relay holds one of the two; and no request
@@ -835,7 +867,8 @@ mod fetch {
     /// - a host pause that begins while the request waits for a slot under the host ceiling, after its dial: the same;
     /// - `CLOSED rate-limited:`: all 3 `unsent`, `refused`;
     /// - a dial that fails: all 3 `unsent`, not `refused`;
-    /// - the socket lost after the first `EVENT`: the 2 others `missed`;
+    /// - the relay gone after the first `EVENT`: the 2 others are asked again on a new connection, whose dial fails, so
+    ///   `unsent`: the cut answer is no attempt of theirs (docs/spec/collect.md#class, "Limits from measurement");
     /// - an `EOSE` before the bodies: all 3 `missed`, and the late body is no copy of this fetch or the next;
     /// - a copy with a bad signature, or of an id not asked: it answers nothing, so its asked id is `missed`, and it
     ///   counts in `rejected` (`bad_sig`, `out_of_filter`);
@@ -912,8 +945,8 @@ mod fetch {
         assert!(history_reqs(&net).is_empty());
         assert!(run.table.paused(&run.url).is_none());
 
-        // The socket lost after the first `EVENT`: the relay writes 50 bytes a second, so the next body is still on
-        // its way when the relay ends.
+        // The relay gone after the first `EVENT`: it writes 50 bytes a second, so the next body is still on its way
+        // when it ends.
         let patient = Limits {
             silent_s: 3_600,
             ..limits()
@@ -935,8 +968,8 @@ mod fetch {
         assert_eq!(
             got,
             Fetched {
-                missed: rest,
-                unsent: Vec::new(),
+                missed: Vec::new(),
+                unsent: rest,
                 refused: false,
                 budget: false,
                 ..Fetched::default()
