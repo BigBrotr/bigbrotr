@@ -2315,8 +2315,8 @@ async fn rank_publication_off() {
                SELECT p, convert_to(p, 'UTF8'), kind || ':', convert_to(p || kind, 'UTF8'), kind, 1, 'x' \
                FROM (VALUES ('nip66', ARRAY[0, 10002, 10166, 30166]), ('nip85', ARRAY[0, 30382])) AS v(p, kinds), \
                  unnest(kinds) AS kind; \
-             INSERT INTO own_event_send (event, relay_url, created_at) \
-               SELECT id, 'wss://out.example.com', created_at FROM own_events",
+             INSERT INTO own_event_send (event, relay_url, publication, created_at) \
+               SELECT id, 'wss://out.example.com', publication, created_at FROM own_events",
         )
         .await
         .unwrap();

@@ -68,13 +68,14 @@ pub async fn put(c: &impl GenericClient, e: &OwnEvent, relays: &[String]) -> Res
              new AS (INSERT INTO own_events AS o (pubkey, addr, id, kind, created_at, event, send_until, publication) \
                        SELECT $1, $2, $3, $4, $5, $6, $7, $9 FROM (SELECT count(*) FROM old) AS locked \
                      ON CONFLICT (pubkey, addr) DO UPDATE SET id = EXCLUDED.id, kind = EXCLUDED.kind, \
-                       created_at = EXCLUDED.created_at, event = EXCLUDED.event, send_until = EXCLUDED.send_until \
+                       created_at = EXCLUDED.created_at, event = EXCLUDED.event, send_until = EXCLUDED.send_until, \
+                       publication = EXCLUDED.publication \
                        WHERE EXCLUDED.created_at > o.created_at \
                           OR (EXCLUDED.created_at = o.created_at AND EXCLUDED.id < o.id) \
                      RETURNING id), \
              gone AS (DELETE FROM own_event_send WHERE event IN (SELECT id FROM old) AND EXISTS (SELECT FROM new)), \
-             sends AS (INSERT INTO own_event_send (event, relay_url, created_at) \
-                         SELECT DISTINCT new.id, u.relay, $5 FROM new, unnest($8::text[]) AS u(relay)) \
+             sends AS (INSERT INTO own_event_send (event, relay_url, publication, created_at) \
+                         SELECT DISTINCT new.id, u.relay, $9, $5 FROM new, unnest($8::text[]) AS u(relay)) \
              SELECT FROM new",
             &[
                 &&e.pubkey[..],
@@ -166,8 +167,9 @@ pub async fn send_to(
     relays: &[String],
 ) -> Result<u64, Error> {
     c.execute(
-        "INSERT INTO own_event_send (event, relay_url, created_at) \
-           SELECT DISTINCT e.id, u.relay, e.created_at FROM own_events e, unnest($2::text[]) AS u(relay) WHERE e.id = $1 \
+        "INSERT INTO own_event_send (event, relay_url, publication, created_at) \
+           SELECT DISTINCT e.id, u.relay, e.publication, e.created_at \
+           FROM own_events e, unnest($2::text[]) AS u(relay) WHERE e.id = $1 \
          ON CONFLICT DO NOTHING",
         &[&&id[..], &relays],
     )
@@ -175,8 +177,8 @@ pub async fn send_to(
     .map_err(pg_error("add the sends of an own event"))
 }
 
-/// The sends of the events of `publication` to `relay_url` that are due at `now`, at most `limit`, the newest event first:
-/// not done, their next try not after `now`, and their event not past its `send_until`.
+/// The sends of the events of `publication` to `relay_url` that are due at `now`, at most `limit`, the newest event
+/// first: not done, their next try not after `now`, and their event not past its `send_until`.
 pub async fn due(
     c: &impl GenericClient,
     now: SystemTime,
@@ -187,7 +189,7 @@ pub async fn due(
     let at = "read the due sends";
     c.query(
         "SELECT e.id, e.event, s.attempts FROM own_event_send s JOIN own_events e ON e.id = s.event \
-         WHERE s.relay_url = $2 AND e.publication = $3 AND s.sent_at IS NULL \
+         WHERE s.relay_url = $2 AND s.publication = $3 AND s.sent_at IS NULL \
            AND (s.next_try_at IS NULL OR s.next_try_at <= $1) AND (e.send_until IS NULL OR e.send_until > $1) \
          ORDER BY s.created_at DESC, s.event LIMIT $4",
         &[&now, &relay_url, &publication.as_str(), &limit],

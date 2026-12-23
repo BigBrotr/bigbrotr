@@ -1277,12 +1277,14 @@ CREATE TABLE own_event_send (            -- one row per (event, listed relay)
   answer      text,                      -- last OK or CLOSED answer, or 'timeout'
   attempts    smallint NOT NULL DEFAULT 0,
   next_try_at timestamptz,               -- tries at 1, 5 and 30 min, then every 30 min
-  created_at  bigint NOT NULL,           -- that of the event: the sends of a relay go newest first
+  publication text NOT NULL,             -- those of the event: the sends of a publication go newest first
+  created_at  bigint NOT NULL,
   PRIMARY KEY (event, relay_url)
 );
 
--- The due sends of one relay in the order they go: a first push of NIP-85 leaves about 82,000 of them open.
-CREATE INDEX own_event_send_open ON own_event_send (relay_url, created_at DESC, event) WHERE sent_at IS NULL;
+-- The due sends in the order they go: a first push of NIP-85 leaves about 82,000 open for each relay.
+CREATE INDEX own_event_send_open ON own_event_send (relay_url, publication, created_at DESC, event)
+  WHERE sent_at IS NULL;
 
 CREATE TABLE governor (                  -- one row, upserted every 10 s by collect
   id         smallint PRIMARY KEY CHECK (id = 1),

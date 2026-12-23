@@ -403,7 +403,7 @@ async fn probe_and_publish() {
     let before = (T0 - 3 * HOUR) / 1_000;
     let expired = own_events::expire(pg, 30_166, before).await;
     assert_eq!(expired.unwrap(), 1);
-    // A NIP-85 publication, and the profile of the probe key.
+    // A NIP-85 publication, which no count holds, and the profile of the probe key, which is of NIP-66.
     put(service, "0:", 6, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
     put(service, "30382:k", 7, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
     put(probe_key, "0:", 8, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
@@ -438,16 +438,16 @@ async fn probe_and_publish() {
     let n = numbers(
         &db,
         &format!(
-            "SELECT (SELECT count(*) FROM own_events WHERE pubkey = {key}), \
+            "SELECT (SELECT count(*) FROM own_events WHERE pubkey IN ({keys})), \
                count(*) FILTER (WHERE sent_at IS NOT NULL), \
                count(*) FILTER (WHERE sent_at IS NULL AND send_until > {}) \
-             FROM own_event_send s JOIN own_events e ON e.id = s.event WHERE pubkey = {key}",
+             FROM own_event_send s JOIN own_events e ON e.id = s.event WHERE pubkey IN ({keys})",
             at(T0),
-            key = "decode(repeat('01', 32), 'hex')"
+            keys = "decode(repeat('01', 32), 'hex'), decode(repeat('03', 32), 'hex')"
         ),
     )
     .await;
-    assert_eq!(n, [3, 2, 2]);
+    assert_eq!(n, [4, 3, 3]);
     let doc = document(&db, on(false, true)).await;
     assert_eq!(
         (&doc["probe"], &doc["publish"]),

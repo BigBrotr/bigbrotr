@@ -599,7 +599,7 @@ async fn own_event_send_cascades() {
     };
     let send = async |b: u8, relay: &str| {
         pg.execute(
-            "INSERT INTO own_event_send (event, relay_url, created_at) VALUES ($1, $2, 1)",
+            "INSERT INTO own_event_send (event, relay_url, publication, created_at) VALUES ($1, $2, 'nip66', 1)",
             &[&&id(b)[..], &relay],
         )
         .await

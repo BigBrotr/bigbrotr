@@ -528,8 +528,8 @@ async fn tables_match_data_md() {
             ],
         ),
         (
-            "  vantage_asn Nullable(UInt32) CODEC(LZ4) ",
-            "  vantage_asn Nullable(UInt32) CODEC(ZSTD(1)) ",
+            "  vantage_asn Nullable(UInt32) CODEC(LZ4), ",
+            "  vantage_asn Nullable(UInt32) CODEC(ZSTD(1)), ",
             &[
                 "rounds.vantage_asn: codec 'CODEC(LZ4)' in the migrated table, 'CODEC(ZSTD(1))' in data.md",
             ],
