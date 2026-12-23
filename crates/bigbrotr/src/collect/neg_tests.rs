@@ -43,6 +43,7 @@ use super::scheduler::fetch::{self, Fetch, Wanted};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::samples;
 use super::scheduler::unserved::Tally;
+use super::scheduler::ways::Ways;
 use crate::date::now_ms;
 
 /// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01 and 2023-12-01 at 00:00.
@@ -310,7 +311,8 @@ impl<'a> Harness<'a> {
 
         let mut fetched = HashSet::new();
         let ended = loop {
-            let step = self.fetch.step(&BTreeMap::new(), &self.actors, FETCH_SLOTS);
+            let mut ways = Ways::open(FETCH_SLOTS, self.actors.iter().copied());
+            let step = self.fetch.step(&BTreeMap::new(), &mut ways, FETCH_SLOTS);
             for (s, id) in step.failed {
                 if s == session {
                     tally.failed(id);
@@ -555,7 +557,6 @@ async fn unserved_id_covers_window() {
             class: Class::Nip77,
             cursor: None,
             served: 0,
-            visited: false,
             wanted: 0,
             depth_limit: None,
             covered,
@@ -567,7 +568,7 @@ async fn unserved_id_covers_window() {
         }],
         open: Vec::new(),
         credit: 1,
-        slots: 1,
+        ways: Ways::free(1),
         nip77: true,
         wanted_start: 1_000_000,
         memory: u64::MAX,

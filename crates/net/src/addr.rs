@@ -59,7 +59,7 @@ pub const CONNECTIONS_PER_HOST: usize = 60;
 pub const LIVE_PER_RELAY: usize = 6;
 /// Of `CONNECTIONS_PER_HOST`, the part of the live sockets of all relays of the host.
 pub const LIVE_PER_HOST: usize = 30;
-/// The visit of a history socket to its relay, from its dial (`Table::visits`): with one dial each 15 min a relay stays
+/// The visit of a history socket to its relay, from its dial (`Reach::Visit`): with one dial each 15 min a relay stays
 /// inside the 4 connections of an hour that the part of live and the census leave to history.
 pub const VISIT: Duration = Duration::from_secs(900);
 
@@ -151,6 +151,22 @@ impl Default for Part {
             halves: true,
         }
     }
+}
+
+/// How a history request to a relay would go out now (`Table::reach`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// On the history socket of the relay, which holds its place of the pool for less than `VISIT`: the request needs no
+    /// new connection, and the work of another relay can close the socket.
+    Visit,
+    /// On that socket, for longer.
+    Open,
+    /// On a new connection: the relay has one left in its hour, and its host this many for the history of all its relays,
+    /// at least 1.
+    Dial(usize),
+    /// It would wait, up to the rest of the hour: the relay has no history socket, and it or its host has no new
+    /// connection left for one, or its dial waits already, for the hour or for a place on an address.
+    Wait,
 }
 
 /// One socket place on an address; the place returns when the slot drops, so the socket holds it.
@@ -302,7 +318,7 @@ pub struct RequestSlot {
     _given: (),
 }
 
-/// The waits of the history part of each relay that has one (`State::holding`, `State::unconnected`).
+/// The waits of the history part of each relay that has one (`State::holding`, `State::undialled`).
 type Waits = HashMap<String, usize>;
 
 /// One history request or dial of a relay that waits: the relay counts in one of the two `Waits` until it drops.
@@ -392,18 +408,18 @@ impl Hourly {
         }
     }
 
-    /// `Ok` when the connections of the hour of `unix_ms` are fewer than `cap`; else the wait until that hour ends. The
-    /// live ones count with the `waiting` that will come, and as `part` when they are fewer: a dial that is not live
-    /// opens none of those.
-    fn room(
-        &mut self,
-        unix_ms: i64,
-        cap: usize,
-        (waiting, part): (usize, usize),
-    ) -> Result<(), Duration> {
+    /// What the connections of the hour of `unix_ms` leave of `cap`. The live ones count with the `waiting` that will
+    /// come, and as `part` when they are fewer: a dial that is not live opens none of those.
+    fn left(&mut self, unix_ms: i64, cap: usize, (waiting, part): (usize, usize)) -> usize {
         self.at(hour_of(unix_ms));
         let live = self.live.saturating_add(waiting).max(part);
-        if live.saturating_add(self.rest).saturating_add(self.others) < cap {
+        let taken = live.saturating_add(self.rest).saturating_add(self.others);
+        cap.saturating_sub(taken)
+    }
+
+    /// `Ok` when the hour of `unix_ms` has a connection `left`; else the wait until that hour ends.
+    fn room(&mut self, unix_ms: i64, cap: usize, live: (usize, usize)) -> Result<(), Duration> {
+        if self.left(unix_ms, cap, live) > 0 {
             return Ok(());
         }
         let left = self
@@ -544,8 +560,8 @@ struct State {
     ends: BinaryHeap<Reverse<(i64, String)>>,
     /// The history requests and dials that wait for their host now, per relay (`Table::holding`).
     holding: Waits,
-    /// The history dials that wait for room at their relay, host or address now, per relay (`Table::unconnected`).
-    unconnected: Waits,
+    /// The history dials that wait for room at their relay, host or address now, per relay (`Reach::Wait`).
+    undialled: Waits,
     pool: Pool,
     /// Where each new connection goes (`Table::new_connections`); `None`: nowhere.
     counted: Option<mpsc::UnboundedSender<NewConnection>>,
@@ -726,14 +742,35 @@ impl Table {
         }
     }
 
-    /// Whether the history socket of `relay` holds its place of the pool for less than `VISIT` now. Work of this relay
-    /// needs no new connection, and the work of another relay can close the socket: collect gives this one its work
-    /// first.
-    pub fn visits(&self, relay: &RelayUrl) -> bool {
-        let now = self.inner.clock.now();
-        let state = self.inner.state();
-        let since = state.pool.since.get(relay.as_str());
-        since.is_some_and(|since| now.saturating_sub(*since) < VISIT)
+    /// How a history request to `relay` would go out now (docs/spec/collect.md#limits, "History sockets"). collect asks
+    /// this before it gives a relay work: work that would wait here holds a session, a month or a request that another
+    /// relay could use. The refusal pause is not in it: `paused` tells it.
+    pub fn reach(&self, relay: &RelayUrl) -> Reach {
+        let (now, unix_ms) = (self.inner.clock.now(), self.inner.clock.unix_ms());
+        let mut guard = self.inner.state();
+        let state = &mut *guard;
+        let name = relay.as_str();
+        if let Some(since) = state.pool.since.get(name) {
+            return if now.saturating_sub(*since) < VISIT {
+                Reach::Visit
+            } else {
+                Reach::Open
+            };
+        }
+        let waits = state.undialled.contains_key(name);
+        let kind = Kind::Other;
+        let part = (0, state.pool.leaves(kind, LIVE_PER_RELAY));
+        let hour = state.relays.entry(name.to_owned()).or_default();
+        if waits || hour.left(unix_ms, CONNECTIONS_PER_RELAY, part) == 0 {
+            return Reach::Wait;
+        }
+        let part = state.pool.leaves(kind, LIVE_PER_HOST);
+        let host = state.hosts.entry(relay.host().to_owned()).or_default();
+        let live = (host.live_waiting, part);
+        match host.connections.left(unix_ms, CONNECTIONS_PER_HOST, live) {
+            0 => Reach::Wait,
+            left => Reach::Dial(left),
+        }
     }
 
     /// The history sockets that hold a place of the pool now, for the tests of the pool.
@@ -907,8 +944,8 @@ impl Table {
     /// of the refusal pause of its host; any other ends with the pause (`Err`) when the pause runs at the call or
     /// begins during the wait: its request cannot go out in the pause (docs/spec/collect.md#backoff, rule 3). A
     /// connection that is not live (the history socket of an actor; in the census, its dials) counts its relay in
-    /// `holding` while it waits on the new connections of the hour of its relay or of its host, and in `unconnected`
-    /// also while it waits for a place on an address. A wait for the hour ends at the end of the UTC hour, or when a
+    /// `holding` while it waits on the new connections of the hour of its relay or of its host, and its relay is at
+    /// `Reach::Wait` then and while it waits for a place on an address. A wait for the hour ends at the end of the UTC hour, or when a
     /// lower count of the other roles comes (`others`).
     pub async fn admit(
         &self,
@@ -945,7 +982,7 @@ impl Table {
             host: relay.host(),
             keeps: false,
         };
-        let (mut held, mut unconnected) = (None, None);
+        let (mut held, mut undialled) = (None, None);
         self.wait(|| {
             if let (Kind::Other, Some(pause)) = (kind, self.paused(relay)) {
                 return Ok(Err(pause));
@@ -958,7 +995,7 @@ impl Table {
             let answer = self.step(relay, addrs, kind, &mut role);
             self.hold_while(wants == Wants::Hour, &mut held, relay, |s| &mut s.holding);
             let waits = wants != Wants::Nothing;
-            self.hold_while(waits, &mut unconnected, relay, |s| &mut s.unconnected);
+            self.hold_while(waits, &mut undialled, relay, |s| &mut s.undialled);
             answer.map(Ok)
         })
         .await
@@ -1256,13 +1293,6 @@ impl Table {
     /// a reader of the bottleneck rule reads `Status::host_wait` (`Handle::status`), which is this without such relays.
     pub fn holding(&self, relay: &RelayUrl) -> bool {
         self.inner.state().holding.contains_key(relay.as_str())
-    }
-
-    /// Whether the history dial of `relay` waits for room now: for the new connections of the hour of the relay or of
-    /// the host, or for a place on an address. The relay has no history socket and none is in its dial, so its work
-    /// needs no place of the pool until the wait ends, which can take the rest of the hour.
-    pub fn unconnected(&self, relay: &RelayUrl) -> bool {
-        self.inner.state().unconnected.contains_key(relay.as_str())
     }
 
     /// `relay` counts in the waits `of` through `held` while `waits`, and from the first try only once. Called after a

@@ -4,7 +4,7 @@
 
 use std::net::SocketAddr;
 
-use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
+use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, OTHER_SOCKETS, Reach};
 use bigbrotr_replay::fixtures;
 
 use super::*;
@@ -201,8 +201,10 @@ async fn full_address_waits_for_a_place() {
 }
 
 /// The open connections of the relays of `net`, as the kernel lists them: their ends at the relay, each with its peer.
-/// The whole address counts: a relay of another test can have the same port on another loopback address.
-fn open_sockets(net: &bigbrotr_replay::Handle, relays: usize) -> Vec<String> {
+/// The whole address counts: a relay of another test can have the same port on another loopback address. The kernel
+/// gives its table in parts, so one listing can hold a socket that closed before the next one of it opened: only a
+/// connection that two listings in a row both have was open between them, with every other such one.
+fn open_sockets(net: &bigbrotr_replay::Handle, relays: usize) -> BTreeSet<String> {
     let relays: Vec<String> = (0..relays)
         .map(|i| match net.addr(i) {
             SocketAddr::V4(a) => {
@@ -241,10 +243,12 @@ async fn one_history_socket_serves_all() {
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let nov_14 = fixtures::SYNTHETIC_BASE;
-    let most = Mutex::new(Vec::new());
+    let (before, most) = (Mutex::new(BTreeSet::new()), Mutex::new(BTreeSet::new()));
     role.until("2023-11 of every relay", || async {
-        let open = open_sockets(&net, 4);
+        let listed = open_sockets(&net, 4);
         {
+            let before = std::mem::replace(&mut *before.lock().unwrap(), listed.clone());
+            let open: BTreeSet<String> = listed.intersection(&before).cloned().collect();
             let mut most = most.lock().unwrap();
             if open.len() > most.len() {
                 *most = open;
@@ -303,7 +307,8 @@ async fn down_relay_leaves_the_history_pool() {
         steps.load(Ordering::SeqCst) >= 20
     })
     .await;
-    assert!(!role.table.unconnected(&relays[0].1), "its hour is used up");
+    let reach = role.table.reach(&relays[0].1);
+    assert!(matches!(reach, Reach::Dial(_)), "its hour is used up");
     set_state(&db, up, "active").await;
     role.until("the history of the relay that is up", || async {
         written(&db).await.contains_key(&up.0)
@@ -312,49 +317,141 @@ async fn down_relay_leaves_the_history_pool() {
     role.stop().await;
 }
 
-// Property: work that waits for the new connections of the hour holds no history socket: a relay with none left, which
-// can wait for the rest of the hour, leaves the only one to the next relay. Source of truth:
-// docs/spec/collect.md#limits ("History sockets"), the windows by SQL. Race: both relays turn `active` in one step, the
-// one that waits first. Restricted: a pool of one socket and no connection left.
+// Property: a body request that cannot go out in this hour holds no place that another relay can use: more relays than the
+// fetch has connections, each with a `wanted` row and no new connection of the hour left, stop neither the body of one
+// more relay nor the plan, and they get no work: no session opens on them. When their hour has room again, their bodies
+// come. Source of truth: docs/spec/collect.md#limits ("History sockets") and #nip77 (the bodies of other relays do not
+// wait); the rows of `wanted` and the sessions by SQL, the requests by id that the replay relays count. Hostile: the
+// relays with no connection left come first in every order (id, bytes served). Race: the count of the other roles falls
+// in the middle of the hour.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn spent_hour_holds_no_history_socket() {
+async fn spent_hours_leave_the_fetch_to_the_others() {
+    const SPENT: usize = FETCH_SLOTS + 4;
     let db = TempDb::new().await;
-    let net = replay(2, synthetic(20), ReplayClass::Paged).await;
+    // Below the range of history: no walk brings them.
+    let mut corpus = synthetic_at(SPENT + 1, NOV_1 - 86_400);
+    let ids: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
+    corpus.extend(synthetic(5));
+    let net = replay(SPENT + 1, corpus, ReplayClass::Paged).await;
     let relays = relays(&db, &net).await;
     for (relay, _) in &relays {
         set_state(&db, *relay, "dormant").await;
     }
+    let (last, spent) = (relays[SPENT].0, &relays[..SPENT]);
+    // Of a class, so the plan has sessions for them.
+    for (relay, _) in spent {
+        asks::write_class(&db, *relay, Class::Paged).await;
+    }
     let wiring = Wiring {
+        // The relays share one address: the pool, not the cap of the address, makes the idle sockets close.
         sockets: Sockets {
-            live: 2,
-            history: 1,
+            live: SPENT + 1,
+            history: OTHER_SOCKETS / 2,
         },
-        ..discovered(2)
+        ..discovered(SPENT + 1)
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
-    let (table, spent) = (role.table.clone(), relays[0].1.clone());
-    // The census took the new connections of this hour, and of the next one if the test meets its start.
-    let spend = || {
+    let (table, actors) = (role.table.clone(), Arc::clone(&role.actors));
+    let tell = |conns: usize| {
         let now = now_ms();
-        let all = CONNECTIONS_PER_RELAY;
-        table.others(&spent, now - now.rem_euclid(3_600_000), all, all);
+        for (_, url) in spent {
+            table.others(url, now - now.rem_euclid(3_600_000), conns, conns);
+        }
     };
-    spend();
+    tell(CONNECTIONS_PER_RELAY);
     for (relay, _) in &relays {
         set_state(&db, *relay, "active").await;
     }
-    role.until("the probe that waits for the hour", || async {
-        spend();
-        table.unconnected(&spent)
+    // The rows come after the actors: the sweep deletes those of a relay that collect does not read.
+    role.until("an actor of each relay", || async {
+        tell(CONNECTIONS_PER_RELAY);
+        read_actors(&actors).len() == relays.len()
     })
     .await;
-    role.until("the history of the other relay", || async {
-        spend();
-        written(&db).await.contains_key(&relays[1].0.0)
+    for ((relay, _), id) in relays.iter().zip(&ids) {
+        let id = std::slice::from_ref(id);
+        db.store()
+            .want(*relay, SystemTime::now(), id)
+            .await
+            .unwrap();
+    }
+    role.until("the body and the history of the last relay", || async {
+        tell(CONNECTIONS_PER_RELAY);
+        net.counters(SPENT).upgrades.len() > 1
+            && neg::wanted_rows(&db, last).await == 0
+            && written(&db).await.contains_key(&last.0)
     })
     .await;
-    assert!(table.unconnected(&spent), "it still waits");
+    for (i, (relay, _)) in spent.iter().enumerate() {
+        assert_eq!(neg::wanted_rows(&db, *relay).await, 1, "relay {i}");
+        assert!(net.counters(i).upgrades.is_empty(), "relay {i}");
+    }
+    let opened: BTreeSet<RelayId> = {
+        let t = role.tapped.lock().unwrap();
+        t.opened.iter().map(|(r, _)| *r).collect()
+    };
+    assert_eq!(opened, BTreeSet::from([last]), "a session that only waits");
+    role.until(
+        "the bodies of the others, with room in their hour",
+        || async {
+            tell(0);
+            all_wanted(&db).await == 0
+        },
+    )
+    .await;
     role.stop().await;
+}
+
+// Property: a history socket serves the bodies of its relay before the socket of another relay takes its place: more
+// relays than history sockets, each with `wanted` rows for several requests, take one connection each for all of them,
+// beside those of live and of the probe. Source of truth: docs/spec/collect.md#sweep (the relays that a pass serves); the
+// upgrades and the requests by id that the replay relays count, `wanted` by SQL. Restricted: 6 relays on 2 sockets; the
+// rows of all relays are mixed in the order of the table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_socket_serves_its_bodies() {
+    const RELAYS: usize = 6;
+    const EACH: usize = 2_000;
+    let db = TempDb::new().await;
+    let corpus = synthetic(RELAYS * EACH);
+    let ids: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
+    let net = replay(RELAYS, corpus, ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    for ((relay, _), ids) in relays.iter().zip(ids.chunks(EACH)) {
+        db.store()
+            .want(*relay, SystemTime::now(), ids)
+            .await
+            .unwrap();
+    }
+    let wiring = Wiring {
+        sockets: Sockets {
+            live: RELAYS,
+            history: 2,
+        },
+        ..discovered(RELAYS)
+    };
+    // `since` is after the clock of the plan: the relays have no history to ask.
+    let mut role = Role::start_with(&db, &relays, NOV_1 + 200 * 86_400, wiring).await;
+    role.until("every body", || async { all_wanted(&db).await == 0 })
+        .await;
+    role.stop().await;
+    for i in 0..RELAYS {
+        let upgrades = net.counters(i).upgrades.len();
+        let requests = asked_by_id(&net, i).len();
+        assert!(
+            requests >= EACH / fetch::IDS_PER_REQUEST,
+            "relay {i}: {requests}"
+        );
+        assert!(
+            upgrades <= 3,
+            "relay {i}: {upgrades} upgrades, {requests} requests"
+        );
+    }
+}
+
+/// Every `wanted` row.
+async fn all_wanted(db: &TempDb) -> i64 {
+    let rows = "SELECT count(*) FROM wanted WHERE relay >= $1";
+    pg_count(db, rows, RelayId(0)).await
 }
 
 // Property: with fewer history sockets than relays, history opens at most 4 connections in an hour to each relay: a live

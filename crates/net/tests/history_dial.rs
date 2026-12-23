@@ -28,7 +28,9 @@ mod history_dial {
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Class, EventId, Method, SessionId, Window};
     use bigbrotr_net::actor::{LocalSet, Report, Stop};
-    use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, SocketSlot};
+    use bigbrotr_net::addr::{
+        CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, Reach, SocketSlot,
+    };
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 
     use crate::common::actor::{
@@ -317,12 +319,12 @@ mod history_dial {
                 settle(&s.run).await;
                 assert_eq!(s.upgrades(), 0, "{case}: the dial did not wait");
                 assert_eq!(s.held(), 0, "{case}: a history permit while the dial waits");
-                let unconnected = |s: &Setup| s.run.table.unconnected(&s.run.url);
-                assert!(unconnected(&s), "{case}: no socket, and none in its dial");
+                let waits = |s: &Setup| s.run.table.reach(&s.run.url) == Reach::Wait;
+                assert!(waits(&s), "{case}: no socket, and none in its dial");
                 assert_eq!(s.run.table.history_sockets(), 0, "{case}");
                 drop(held);
                 assert_eq!(ended(&mut s.run).await, work.served(), "{case}");
-                assert!(!unconnected(&s), "{case}: after the wait");
+                assert!(!waits(&s), "{case}: after the wait");
                 assert_eq!(s.upgrades(), 1, "{case}");
                 assert_eq!(s.first(), Some(work.reserved()), "{case}: the request out");
                 assert_eq!(s.held(), 0, "{case}: after the work");

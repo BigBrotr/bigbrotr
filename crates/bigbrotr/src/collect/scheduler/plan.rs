@@ -18,6 +18,7 @@ use bigbrotr_core::{Class, RelayId, Window};
 use bigbrotr_store::pg::rows::endpoint::Step1;
 use bigbrotr_store::pg::{EndpointKey, RelayEndpoint, State};
 
+use super::ways::Ways;
 use crate::date::Date;
 
 /// Besides the current and the previous month, at most this many months have open windows (rule 2).
@@ -44,8 +45,6 @@ pub(crate) struct Relay {
     pub(crate) cursor: Option<u64>,
     /// Bytes this relay served in the last 24 h.
     pub(crate) served: u64,
-    /// Its history socket is in its visit (`net::addr::Table::visits`): its next session needs no new connection.
-    pub(crate) visited: bool,
     /// Its `wanted` rows: ids it announced by NIP-77 whose body no relay gave yet.
     pub(crate) wanted: u64,
     /// `relay_status.depth_limit`: no history below it until the next probe.
@@ -97,8 +96,9 @@ pub(crate) struct Inputs {
     pub(crate) open: Vec<Open>,
     /// The history credit of the governor; at 0 no history session starts (docs/spec/flow.md#governor).
     pub(crate) credit: u64,
-    /// The history sessions that may start now: the free sockets of the history pool.
-    pub(crate) slots: usize,
+    /// The relays that a session can start on now, and the free places of the history pool: a relay whose session would
+    /// wait for a new connection gets none, as it would hold its month for the rest of the hour.
+    pub(crate) ways: Ways,
     /// New NIP-77 sessions may start: the governor's `neg` is `may_start` (docs/spec/flow.md#neg). With `false` a
     /// NIP-77 relay gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row.
     pub(crate) nip77: bool,
@@ -129,7 +129,7 @@ pub(crate) enum Assign {
 }
 
 /// The next step of the plan. Credit goes first to the relays in a visit, then to the others, each in order of bytes
-/// served in 24 h, fewest first (rule 3); each relay gets the newest part of what `left` gives it, inside one month; a
+/// served in 24 h, fewest first (rule 3), to a relay that a session can start on now (`Ways::fits`); each relay gets the newest part of what `left` gives it, inside one month; a
 /// window opens in the current or the previous month, in a hot month of history, or in a new month while fewer than
 /// `HISTORY_MONTHS` other months are open (rule 2), and is cut until its load fits the memory left (`fit_around`). A
 /// NIP-77 relay without the broad-filters flag gets a window whose top is the top of a `refused_size` window by paged
@@ -180,14 +180,11 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
             Class::Paged => true,
         })
         .collect();
-    queue.sort_by_key(|r| (!r.visited, r.served, r.id));
+    queue.sort_by_key(|r| (!inputs.ways.visits(r.id), r.served, r.id));
     let mut memory = inputs.memory;
-    let mut slots = inputs.slots;
+    let mut ways = inputs.ways.clone();
     for relay in queue {
-        if slots == 0 {
-            break;
-        }
-        if taken.contains(&relay.id) {
+        if taken.contains(&relay.id) || !ways.fits(relay.id) {
             continue;
         }
         let Some(gap) = left(relay, inputs) else {
@@ -243,7 +240,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
             class: if by_req { Class::Paged } else { relay.class },
         });
         taken.insert(relay.id);
-        slots -= 1;
+        ways.take(relay.id);
     }
     steps
 }
@@ -527,13 +524,14 @@ mod tests {
 
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Class, RelayId, Window};
+    use bigbrotr_net::addr::Reach;
     use bigbrotr_store::pg::rows::endpoint::{Endpoint, Random, Scheme, Step1};
     use bigbrotr_store::pg::{EndpointKey, Network, Registered, RelayEndpoint, State};
     use proptest::prelude::*;
 
     use super::{
-        Assign, CLOSE_AFTER_S, Inputs, Open, Refused, Relay, fit_around, floor, free, left, load,
-        month, months, next, walked_by_reference,
+        Assign, CLOSE_AFTER_S, HISTORY_MONTHS, Inputs, Open, Refused, Relay, Ways, fit_around,
+        floor, free, left, load, month, months, next, walked_by_reference,
     };
 
     const DAY: u64 = 86_400;
@@ -623,7 +621,6 @@ mod tests {
             class,
             cursor: None,
             served,
-            visited: false,
             wanted: 0,
             depth_limit: None,
             covered: Vec::new(),
@@ -642,7 +639,7 @@ mod tests {
             relays,
             open: Vec::new(),
             credit: 1 << 30,
-            slots: 100,
+            ways: Ways::free(100),
             nip77: true,
             wanted_start: 1_000_000,
             memory: u64::MAX,
@@ -876,7 +873,7 @@ mod tests {
             "the new windows need {new_load} B of {}",
             inputs.memory
         );
-        assert!(started.len() <= inputs.slots);
+        assert!(started.len() <= inputs.ways.places());
         for r in &inputs.relays {
             assert_eq!(
                 left(r, inputs).is_some(),
@@ -967,7 +964,7 @@ mod tests {
                     relays: state.clone(),
                     open: open.clone(),
                     credit: if draw(&mut rng).is_multiple_of(8) { 0 } else { 1 << 30 },
-                    slots: usize::try_from(draw(&mut rng) % 6).unwrap(),
+                    ways: Ways::free(usize::try_from(draw(&mut rng) % 6).unwrap()),
                     nip77: !draw(&mut rng).is_multiple_of(4),
                     wanted_start: 1_000_000,
                     memory,
@@ -1025,24 +1022,76 @@ mod tests {
     }
 
     // Property: a relay in its visit gets its next session before a relay that served fewer bytes; with nothing left to
-    // ask, or out of its visit, it does not keep the slot from that relay. Source of truth: docs/spec/collect.md#scheduler
-    // rule 3 (one free socket, the relay that gets it by hand). Restricted: one slot.
+    // ask, or out of its visit, it does not keep the place from that relay. Source of truth: docs/spec/collect.md#scheduler
+    // rule 3 (one free place, the relay that gets it by hand). Restricted: one place.
     #[test]
     fn visit_goes_first() {
-        let got = |visited: bool, done: bool| {
-            let mut rich = relay(1, Class::Paged, 900);
-            rich.visited = visited;
+        let got = |rich: Reach, done: bool| {
+            let mut first = relay(1, Class::Paged, 900);
             if done {
-                rich.covered = vec![w(0, NOW)];
+                first.covered = vec![w(0, NOW)];
             }
-            let mut input = inputs(vec![rich, relay(2, Class::Paged, 10)]);
-            input.slots = 1;
+            let mut input = inputs(vec![first, relay(2, Class::Paged, 10)]);
+            input.ways = Ways::new(1);
+            input.ways.add(RelayId(1), rich, "a");
+            input.ways.add(RelayId(2), Reach::Open, "b");
             let got: Vec<u32> = sessions(&next(&input)).iter().map(|(r, _)| r.0).collect();
             got
         };
-        assert_eq!(got(true, false), [1]);
-        assert_eq!(got(true, true), [2]);
-        assert_eq!(got(false, false), [2]);
+        assert_eq!(got(Reach::Visit, false), [1]);
+        assert_eq!(got(Reach::Visit, true), [2]);
+        assert_eq!(got(Reach::Open, false), [2]);
+    }
+
+    // Property: a relay whose session would wait for a new connection gets no session and opens no window, so it holds no
+    // month: with work in more months than the plan opens, all of the relays that wait, the next relay gets its month. Each
+    // new connection of a host counts for one relay of it: the relays past the last one get no session either. Source of
+    // truth: docs/spec/collect.md#limits ("History sockets") and #scheduler rule 2, the relays by hand. Hostile: the relays
+    // that wait served the fewest bytes, so they come first.
+    #[test]
+    fn no_month_for_a_relay_that_waits() {
+        let months = u32::try_from(HISTORY_MONTHS).unwrap();
+        let mut relays = Vec::new();
+        let mut top = NOV;
+        for n in 0..months + 1 {
+            top = month(top - 1).t_from;
+            let mut r = relay(n, Class::Paged, u64::from(n));
+            r.cursor = Some(top);
+            relays.push(r);
+        }
+        let last = RelayId(months);
+        let mut input = inputs(relays.clone());
+        assert!(
+            !sessions(&next(&input)).iter().any(|(r, _)| *r == last),
+            "each relay in a month of its own: the last finds none"
+        );
+        input.ways = Ways::new(100);
+        for r in &relays {
+            let reach = if r.id == last {
+                Reach::Dial(1)
+            } else {
+                Reach::Wait
+            };
+            input.ways.add(r.id, reach, "one.host");
+        }
+        let steps = next(&input);
+        let started: Vec<RelayId> = sessions(&steps).iter().map(|(r, _)| *r).collect();
+        assert_eq!(started, [last]);
+        assert_eq!(steps.len(), 2, "one window opens: {steps:?}");
+
+        // Three relays of one host with 2 connections left, and one of another host.
+        let mut input = inputs(
+            (1..=4)
+                .map(|n| relay(n, Class::Paged, u64::from(n)))
+                .collect(),
+        );
+        input.ways = Ways::new(100);
+        for n in 1..=3 {
+            input.ways.add(RelayId(n), Reach::Dial(2), "crowded.host");
+        }
+        input.ways.add(RelayId(4), Reach::Dial(9), "other.host");
+        let started: Vec<u32> = sessions(&next(&input)).iter().map(|(r, _)| r.0).collect();
+        assert_eq!(started, [1, 2, 4]);
     }
 
     // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay with
@@ -1137,7 +1186,7 @@ mod tests {
                 .collect();
             let input = Inputs {
                 credit: case.credit,
-                slots: case.slots,
+                ways: Ways::free(case.slots),
                 ..inputs(relays)
             };
             let steps = next(&input);
@@ -2466,7 +2515,7 @@ mod tests {
         let held = Inputs {
             nip77: false,
             wanted_start: 1_000_000,
-            slots: 2,
+            ways: Ways::free(2),
             ..inputs(relays.clone())
         };
         assert_eq!(

@@ -279,13 +279,11 @@ fn file_of_store(
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
     let checked = config::check(&global.config, date::Date::today(), seeds);
-    checked
-        .valid
-        .map(|(c, d)| bigbrotr_store::ops::Checked {
-            path: global.config.clone(),
-            disk_free_min: c.disk_free_min.of_store(),
-            clickhouse_share: d.split.clickhouse,
-        })
+    checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
+        path: global.config.clone(),
+        disk_free_min: c.disk_free_min.of_store(),
+        clickhouse_share: d.split.clickhouse,
+    })
 }
 
 /// What the user step of `migrate` sets the reader limits from (docs/spec/flow.md#reader-limits): the ClickHouse share

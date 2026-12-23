@@ -199,6 +199,7 @@ mod tests {
 
     use super::{End, Ladder};
     use crate::collect::scheduler::plan::{self, Assign, Inputs, Open, Relay};
+    use crate::collect::scheduler::ways::Ways;
 
     const DAY: u64 = 86_400;
     /// 2026-12-15 12:00 UTC.
@@ -330,7 +331,6 @@ mod tests {
             class: Class::Paged,
             cursor: Some(to),
             served,
-            visited: false,
             wanted: 0,
             depth_limit: Some(from),
             covered: Vec::new(),
@@ -402,7 +402,7 @@ mod tests {
                 relays: Vec::new(),
                 open: open.clone(),
                 credit: 1 << 30,
-                slots,
+                ways: Ways::free(slots),
                 nip77: true,
                 wanted_start: 1_000_000,
                 memory: u64::MAX,
@@ -613,7 +613,7 @@ mod tests {
                 relays: Vec::new(),
                 open: Vec::new(),
                 credit: 1,
-                slots: 1,
+                ways: Ways::free(1),
                 nip77: true,
                 wanted_start: 1_000_000,
                 memory: u64::MAX,
@@ -720,7 +720,7 @@ mod tests {
             relays: planned,
             open: Vec::new(),
             credit: 1,
-            slots: 1,
+            ways: Ways::free(1),
             nip77: true,
             wanted_start: 1_000_000,
             memory: u64::MAX,

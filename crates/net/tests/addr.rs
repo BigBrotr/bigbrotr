@@ -23,8 +23,8 @@ mod addr {
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
         LIVE_PER_HOST, LIVE_PER_RELAY, LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND,
-        OTHER_SOCKETS, Part, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table,
-        TokioClock, VISIT,
+        OTHER_SOCKETS, Part, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, Reach, SocketSlot,
+        Table, TokioClock, VISIT,
     };
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
@@ -383,29 +383,116 @@ mod addr {
         }
     }
 
-    /// Property: a relay is in the visit of its history socket from the dial of that socket for 15 min, also behind an
-    /// idle time, and no longer than the socket has its place; a live socket makes no visit. Source of truth:
-    /// docs/spec/collect.md#limits ("History sockets"), the instants by hand.
+    /// Property: a history request goes out on the socket of its relay while that has its place, in a visit for 15 min
+    /// from its dial and also behind an idle time, and else on a new connection while the relay and its host have one
+    /// left for history; a live socket carries none. Source of truth: docs/spec/collect.md#limits ("History sockets",
+    /// "The part of live"), the counts by hand: 12 a relay less 6 of live, 60 a host less 30.
     #[test]
-    fn visit_of_a_history_socket() {
+    fn reach_of_a_history_request() {
         let clock = FakeClock::new();
         let (table, _) = table(&clock);
         table.history_pool(2);
         let (a, b) = (relay(0, 0), relay(1, 1));
         let dial = |url, kind| table.try_admit(url, &at(0), kind).unwrap();
         let live = dial(&a, Kind::Live);
-        assert!(!table.visits(&a));
+        assert_eq!(table.reach(&a), Reach::Dial(30));
         let first = dial(&a, Kind::Other);
         clock.advance(VISIT - Duration::from_millis(1));
         let second = dial(&b, Kind::Other);
-        assert!(table.visits(&a) && table.visits(&b));
+        assert_eq!(
+            (table.reach(&a), table.reach(&b)),
+            (Reach::Visit, Reach::Visit)
+        );
         clock.advance(Duration::from_millis(1));
-        assert!(!table.visits(&a) && table.visits(&b));
+        assert_eq!(
+            (table.reach(&a), table.reach(&b)),
+            (Reach::Open, Reach::Visit)
+        );
         drop((first, second));
-        assert!(!table.visits(&b));
-        let _again = dial(&a, Kind::Other);
-        assert!(table.visits(&a));
-        drop(live);
+        assert_eq!(
+            (table.reach(&a), table.reach(&b)),
+            (Reach::Dial(29), Reach::Dial(29))
+        );
+        let again = dial(&a, Kind::Other);
+        assert_eq!(table.reach(&a), Reach::Visit);
+        drop((again, live));
+    }
+
+    /// Property: `reach` says `Wait` exactly when a history dial would wait for the new connections of the hour, and a
+    /// dial that does not wait has as many left on the host as the host then lets through. The count of the relay and that
+    /// of its host each use the hour up; the next hour, or a lower count of the other roles, ends it. Hostile: another relay of the host takes the last one. Restricted: a
+    /// table with no history pool, whose dials leave live no part. Source of truth: the dials of `try_admit` at the same
+    /// instant.
+    #[test]
+    fn reach_agrees_with_the_dial() {
+        let hour_ms = |clock: &FakeClock| {
+            let now = clock.unix_ms();
+            now - now.rem_euclid(3_600_000)
+        };
+        for pool in [Some(100), None] {
+            for (relay_conns, host_conns) in [
+                (0, 0),
+                (5, 5),
+                (6, 6),
+                (11, 11),
+                (12, 12),
+                (2, 29),
+                (2, 30),
+                (2, 59),
+                (2, 60),
+            ] {
+                let case = format!("pool {pool:?}, others {relay_conns} and {host_conns}");
+                let clock = FakeClock::new();
+                let (table, _) = table(&clock);
+                if let Some(sockets) = pool {
+                    table.history_pool(sockets);
+                }
+                let url = relay(0, 0);
+                table.others(&url, hour_ms(&clock), relay_conns, host_conns);
+                let reach = table.reach(&url);
+                // Other relays of the host open what it has left, each its first connection of the hour.
+                let mut open = 0;
+                for n in 1..100 {
+                    match table.try_admit(&relay(n, 0), &at(0), Kind::Other) {
+                        Ok(slots) => {
+                            assert_eq!(slots.len(), 1, "{case}");
+                            open += 1;
+                        }
+                        Err(wait) => {
+                            assert!(wait.is_some(), "{case}: no wait for the hour");
+                            break;
+                        }
+                    }
+                }
+                match reach {
+                    Reach::Dial(left) => assert_eq!(left, open, "{case}"),
+                    // The hour of the relay alone can be used up.
+                    Reach::Wait => {
+                        let dial = table.try_admit(&url, &at(0), Kind::Other);
+                        assert!(dial.is_err(), "{case}");
+                        assert!(open == 0 || relay_conns >= 6, "{case}: {open} left");
+                    }
+                    other => panic!("{case}: {other:?} with no socket"),
+                }
+                assert_eq!(
+                    table.reach(&url),
+                    Reach::Wait,
+                    "{case}: the host is used up"
+                );
+                clock.advance(HOUR);
+                assert!(
+                    matches!(table.reach(&url), Reach::Dial(_)),
+                    "{case}: the next hour"
+                );
+                table.others(&url, hour_ms(&clock), 12, 12);
+                assert_eq!(table.reach(&url), Reach::Wait, "{case}");
+                table.others(&url, hour_ms(&clock), 2, 2);
+                assert!(
+                    matches!(table.reach(&url), Reach::Dial(_)),
+                    "{case}: a lower count"
+                );
+            }
+        }
     }
 
     #[derive(Clone, Debug)]

@@ -13,6 +13,7 @@ use bigbrotr_store::coverage::Held;
 use bigbrotr_store::testkit::TempDb;
 
 use super::plan::{self, Assign, CLOSE_AFTER_S, Inputs, Open};
+use super::ways::Ways;
 use crate::collect::neg_tests::{Harness, ids_of};
 
 /// 2020-01-01 00:00 UTC: the end of partition 0 (docs/spec/data.md#partitions).
@@ -93,7 +94,6 @@ async fn overflow_window_covers() {
                 class,
                 cursor: covered.iter().map(|c| c.t_from).min(),
                 served: 0,
-                visited: false,
                 wanted: 0,
                 depth_limit: None,
                 covered,
@@ -110,7 +110,7 @@ async fn overflow_window_covers() {
             relays: state,
             open: open.clone(),
             credit: 1,
-            slots: 2,
+            ways: Ways::free(2),
             nip77: true,
             wanted_start: 1_000_000,
             memory: u64::MAX,

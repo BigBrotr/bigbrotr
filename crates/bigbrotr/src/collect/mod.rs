@@ -127,11 +127,11 @@ impl From<Error> for Ended {
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let seeds = Seeds::load();
-    let Start { config, derived } =
-        match config::start(path, Service::Collect, seeds.clone(), out) {
-            Ok(start) => start,
-            Err(code) => return code,
-        };
+    let Start { config, derived } = match config::start(path, Service::Collect, seeds.clone(), out)
+    {
+        Ok(start) => start,
+        Err(code) => return code,
+    };
     // The start refuses every rule set that core's resolver refuses, and collect reads `relays` and `memory`, so the
     // `else` never runs.
     let (Ok(policy), Some(derived)) = (policy(&config.kinds), derived) else {
