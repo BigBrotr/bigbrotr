@@ -684,6 +684,8 @@ async fn slow_bodies_stop_no_other_relay() {
             ..ROOM
         },
         hold_from,
+        // At a longer step the hourly revisits use up the 18 requests a minute of a relay.
+        step_s: 60,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
@@ -797,6 +799,8 @@ async fn hold_ends_whatever_one_relay_does() {
     hold_from.push((walk, Trigger::Check(START_S - 3_601)));
     let wiring = Wiring {
         hold_from,
+        // At a longer step the hourly revisits use up the 18 requests a minute of a relay.
+        step_s: 60,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
@@ -944,9 +948,9 @@ async fn late_bodies_hold_by_window() {
 }
 
 // room::step_in_a_hold_opens_nothing. Property: a step of the plan that sees a hold opens no window and starts no session,
-// though the history credit is not 0 yet; the step after the hold does both. Race: the credit follows the hold a moment
-// later (`flow::Flow::on_memory`). Source of truth: docs/spec/flow.md#history-memory ("The hold": the credit is 0 in it,
-// and it ends when no window is open).
+// though the history credit is not 0 yet, and neither does a revisit whose local set comes then; the step after the hold
+// does both. Race: the credit follows the hold a moment later (`flow::Flow::on_memory`). Source of truth:
+// docs/spec/flow.md#history-memory ("The hold": the credit is 0 in it, and it ends when no window is open).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn step_in_a_hold_opens_nothing() {
     let db = TempDb::new().await;
@@ -959,6 +963,21 @@ async fn step_in_a_hold_opens_nothing() {
     let guard = memory::Guard::new(account, Arc::clone(&runner.parts.map), cgroup.0.clone());
     cgroup.write(900, 0, "1000");
     assert!(guard.judge().is_some() && guard.held());
+    let window = Window {
+        t_from: START_S - DAY,
+        t_to: START_S,
+    };
+    let revisit = Revisit {
+        window,
+        at: START_S,
+        walks: None,
+        pages: 0,
+    };
+    runner.revisits.insert(relay.0, revisit.clone());
+    let ready = Ready::Set(window, Vec::new());
+    runner
+        .prepared(relay.0, revisit, ready, memory::Charge::default())
+        .await;
     runner.step().await;
     assert_eq!((runner.windows.len(), runner.runs.len()), (0, 0));
     cgroup.write(100, 0, "1000");
@@ -1190,4 +1209,73 @@ async fn four_months_share_little_memory() {
     role.release(ids[0]);
     role.stop().await;
     watcher.abort();
+}
+
+// room::hold_needs_no_read. Property: the step of the plan that sees a hold closes every window, also when no read of the
+// coverage works, so the hold ends. Restricted: the user of collect loses its read of `sessions` while a window is open.
+// Source of truth: docs/spec/flow.md#history-memory ("The hold": every window closes at the next step, and it ends when
+// no window is open).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_needs_no_read() {
+    let db = TempDb::new().await;
+    let (net, _relay) = a_relay(&db, 0, one_a_month(), Class::Paged, None).await;
+    let (mut runner, _reports, _) = runner_alone(&db, &net, Some(HISTORY[1])).await;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(CREDIT);
+    runner.step().await;
+    assert!(!runner.windows.is_empty() && !runner.runs.is_empty());
+    let (name, user) = (db.name(), db.user("collect"));
+    let revoke = format!("REVOKE SELECT ON {name}.sessions FROM {user}");
+    db.clickhouse().query(&revoke).execute().await.unwrap();
+    let cgroup = Cgroup::new("no-read");
+    let account = runner.parts.hub.account().clone();
+    let guard = memory::Guard::new(account, Arc::clone(&runner.parts.map), cgroup.0.clone());
+    cgroup.write(900, 0, "1000");
+    assert!(guard.judge().is_some() && guard.held());
+    runner.step().await;
+    assert!(runner.windows.is_empty());
+    cgroup.write(100, 0, "1000");
+    assert!(guard.judge().is_some() && !guard.held());
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// room::hold_takes_the_rows_of_the_sweep. Property: in a hold the open rows of the sweep that no request carries leave the
+// RAM, here 700 of 1,200, and the 500 of the request in flight stay until its end; after the hold the next pass opens
+// them again. Race: the request of the relay is in flight at the hold. Source of truth: docs/spec/flow.md#history-memory
+// ("The hold": history gives back all that it can), docs/spec/collect.md#sweep-room; 500 ids a request, by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_takes_the_rows_of_the_sweep() {
+    let db = TempDb::new().await;
+    let (net, (relay, _)) = a_relay(&db, 0, Vec::new(), Class::Paged, None).await;
+    covered_from(&db, 1, relay, HISTORY[1]).await;
+    let ids: Vec<EventId> = (0..1_200_u32)
+        .map(|n| {
+            let mut id = [0; 32];
+            id[..4].copy_from_slice(&n.to_be_bytes());
+            EventId(id)
+        })
+        .collect();
+    let now = SystemTime::now();
+    db.store().want(relay, now, &ids).await.unwrap();
+    let (mut runner, _reports, _) = runner_alone(&db, &net, Some(HISTORY[1])).await;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(CREDIT);
+    runner.step().await;
+    assert_eq!((runner.swept(relay), runner.asked.len()), (1_200, 1));
+    let cgroup = Cgroup::new("sweep");
+    let account = runner.parts.hub.account().clone();
+    let guard = memory::Guard::new(account, Arc::clone(&runner.parts.map), cgroup.0.clone());
+    cgroup.write(900, 0, "1000");
+    assert!(guard.judge().is_some() && guard.held());
+    runner.step().await;
+    assert_eq!(runner.swept(relay), 500);
+    cgroup.write(100, 0, "1000");
+    assert!(guard.judge().is_some() && !guard.held());
+    runner.step().await;
+    assert_eq!((runner.swept(relay), runner.asked.len()), (1_200, 1));
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
 }

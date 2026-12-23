@@ -702,6 +702,10 @@ impl Runner {
         self.parts.neg.mark_unchanged();
         let now = (self.setup.clock)();
         self.now = now;
+        // Before the reads of this step: one that fails must not keep the memory.
+        if self.parts.hub.account().held() {
+            self.give_up().await;
+        }
         let at = now_ms();
         if let Err(e) = self.registry(at).await {
             tracing::warn!(error = %e, "registry not read; the actors stay until the next read");
@@ -1309,7 +1313,7 @@ impl Runner {
     /// connection of the hour.
     fn probe_next(&mut self, now: SystemTime) {
         // At credit 0 no step of a probe goes out.
-        if self.parts.credit.get() == 0 {
+        if self.credit() == 0 {
             return;
         }
         let mut ways = self.ways(self.unprobed.iter().map(|(_, r)| *r));
@@ -1592,10 +1596,6 @@ impl Runner {
                 walks_history: !self.walked.contains(&relay),
             });
         }
-        let held = self.parts.hub.account().held();
-        if held {
-            self.give_up().await;
-        }
         let (relays, live): (Vec<_>, Vec<_>) =
             relays.into_iter().partition(|r| r.class != Class::Live);
         let mut inputs = Inputs {
@@ -1611,8 +1611,7 @@ impl Runner {
                     idle_since: w.idle_since,
                 })
                 .collect(),
-            // `memory::Guard` says the hold just before the credit follows.
-            credit: if held { 0 } else { self.parts.credit.get() },
+            credit: self.credit(),
             ways,
             nip77: *self.parts.neg.borrow() == Neg::MayStart,
             memory: self.memory_left(),
@@ -1634,12 +1633,6 @@ impl Runner {
             left.keys().copied().collect(),
             &holding,
         );
-        if held {
-            // Every window closes, also one whose session still runs: a slow answer can last for hours, and the ids that
-            // all relays brought stay as long as their window (docs/spec/flow.md#history-memory).
-            inputs.open.iter_mut().for_each(|o| o.relays.clear());
-            Runner::give_way(&mut inputs.open, &BTreeSet::new());
-        }
         self.revisit(&mut inputs, &live, &left, &mut asked);
         let mut relays = std::mem::take(&mut inputs.relays);
         relays.retain(|r| asked.contains(&r.id));
@@ -1676,10 +1669,22 @@ impl Runner {
         Ok(())
     }
 
-    /// History gives its memory up: each session that only waits for its bodies ends now, `no_credit` or by what stopped
-    /// it before, whatever request is in flight, as one slow answer can last for hours. The rows of the bodies of its
-    /// answered requests go with the final row. The bodies of a request in flight are stored, but nobody counts them:
-    /// their rows stay, and the sweep asks for these bodies once more. A session at work ends in its actor, at credit 0.
+    /// The credit of history: 0 in a hold of its memory, which `memory::Guard` says just before the credit follows.
+    fn credit(&self) -> u64 {
+        if self.parts.hub.account().held() {
+            0
+        } else {
+            self.parts.credit.get()
+        }
+    }
+
+    /// History gives its memory up (docs/spec/flow.md#history-memory): each session that only waits for its bodies ends
+    /// now, `no_credit` or by what stopped it before, whatever request is in flight, as one slow answer can last for
+    /// hours. The rows of the bodies of its answered requests go with the final row. The bodies of a request in flight
+    /// are stored, but nobody counts them: their rows stay, and the sweep asks for these bodies once more. A session at
+    /// work ends in its actor, at credit 0. The rows of the sweep that no request carries leave the fetch, for another
+    /// pass. Every window closes, also one whose session still runs: the ids that all relays brought stay as long as
+    /// their window.
     async fn give_up(&mut self) {
         let waits = |r: &Run| r.ended.is_some() && r.delete.is_none();
         let sessions: Vec<SessionId> = self
@@ -1693,6 +1698,14 @@ impl Runner {
             self.fetch_ended(session, end);
         }
         self.drain().await;
+        for (relay, session) in &self.sweep.sessions {
+            if self.fetch.open(*session) > 0 && self.sweep.serves.contains_key(relay) {
+                self.sweep.again.insert(*relay);
+            }
+            self.fetch.give_back(*session);
+        }
+        let open = self.windows.iter().map(|w| Assign::Close(w.window));
+        self.close(&open.collect::<Vec<_>>());
     }
 
     /// The relays with a session of history whose window a hold closed: it runs on, and its relay gets no other one before
@@ -2338,7 +2351,7 @@ impl Runner {
         }
         self.revisits.remove(&relay);
         let paused = |u| self.parts.table.paused(&u).is_some();
-        let may = self.parts.credit.get() > 0 && !self.parts.board.url(relay).is_some_and(paused);
+        let may = self.credit() > 0 && !self.parts.board.url(relay).is_some_and(paused);
         let (window, class, local) = match ready {
             Ready::Set(window, set) if may => (window, Class::Nip77, Some(set)),
             Ready::Count(count) if may => {
@@ -3033,7 +3046,7 @@ impl Runner {
     /// one may rest first (`SWEEP_REST`).
     async fn sweep_page(&mut self, step: bool, waiting: &BTreeSet<RelayId>) -> Option<usize> {
         let after = self.sweep.at?;
-        if self.parts.credit.get() == 0 {
+        if self.credit() == 0 {
             return None;
         }
         let mut open: BTreeMap<RelayId, usize> = BTreeMap::new();

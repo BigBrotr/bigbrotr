@@ -229,11 +229,12 @@ pub(super) struct Charge {
 impl Charge {
     /// Takes the `bytes` of a session at its start in place of what it has, when the part of its method has room for them
     /// (`Account::starts`). `alone`, the only one of its kind at work, it always does, so a room below one session
-    /// stops none.
+    /// stops none. In a hold no session starts, and a set in the making grows no more.
     pub(super) fn starts(&mut self, bytes: u64, alone: bool) -> bool {
         let more = bytes.saturating_sub(self.bytes);
         let of = self.of.as_ref();
-        let starts = alone || of.is_none_or(|(account, of)| account.starts(*of, more));
+        let starts =
+            of.is_none_or(|(account, of)| !account.held() && (alone || account.starts(*of, more)));
         if starts {
             self.set(bytes);
         }
@@ -450,9 +451,10 @@ pub(super) mod tests {
         }
     }
 
-    // Property: the set of a revisit takes a quarter of the part of the NIP-77 sessions at most, and the 250,000 B of `FIRST` in any case;
-    // a charge that grows as the set is read stops at what a session may start with, and takes only what it adds. Source
-    // of truth: docs/spec/flow.md#history-memory; a part of 12,000,000 B, by hand.
+    // Property: the set of a revisit takes a quarter of the part of the NIP-77 sessions at most, and the 250,000 B of
+    // `FIRST` in any case; a charge that grows as the set is read stops at what a session may start with, and takes only
+    // what it adds. In a hold it takes nothing more, also when it is alone. Source of truth:
+    // docs/spec/flow.md#history-memory; a part of 12,000,000 B, by hand.
     #[test]
     fn set_of_a_revisit() {
         let account = Account::new(Room {
@@ -473,6 +475,9 @@ pub(super) mod tests {
             assert_eq!(set.starts(bytes, false), starts, "{bytes}");
             assert_eq!(account.lists(Lists::Neg), held, "{bytes}");
         }
+        account.0.held.store(true, Ordering::Relaxed);
+        assert!(!set.starts(600_000, false) && !set.starts(600_000, true));
+        assert_eq!(account.lists(Lists::Neg), 5_500_000);
     }
 
     // Property: a NIP-77 session wants ids until they take a fifth of what the others leave of the part, whatever the

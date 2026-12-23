@@ -235,11 +235,11 @@ async fn refused_size_window_goes_to_req() {
     let mut rows = rows(&db, relay).await;
     let top = rows[0].3;
     assert!(top >= START_S, "{rows:?}");
-    // Each later hour asks its last 48 h by NIP-77 again, and is refused.
+    // Each later hour asks its last 48 h by NIP-77 again, and is refused, or ended by the stop of the role.
     rows.retain(|(m, s, f, t)| {
         let revisit = *t > top;
         assert!(
-            !revisit || (m == "neg" && s == "refused_size" && f == t),
+            !revisit || (m == "neg" && f == t && (s == "refused_size" || s == "interrupted")),
             "{m} {s} {f} {t}"
         );
         !revisit
@@ -1254,6 +1254,15 @@ fn violation_wait(runner: &Runner, relay: RelayId) -> (bool, bool) {
     )
 }
 
+/// The delete of the void rows of `session`, before its final row: no row of `relay` is left.
+async fn void_rows_deleted(runner: &mut Runner, relay: RelayId, session: SessionId) {
+    let deleted = tokio::time::timeout(DEADLINE, runner.deleted_rx.recv());
+    assert_eq!(deleted.await.expect("the delete ends"), Some(session));
+    let rows = runner.parts.store.wanted_count(relay).await.unwrap();
+    assert_eq!(rows, 0, "a violation voids the rows of its session");
+    runner.deleted(session).await;
+}
+
 // Property (#2046, the record review of `verification` on #612): a body request of a NEG session to its own relay that
 // breaks the 1% rule ends the session `violation`, which covers nothing, and gives the relay the violation wait, as a
 // session that breaks it does (docs/spec/collect.md#verification, #history-wait). F covers down to 2023-11, so the plan
@@ -1295,6 +1304,7 @@ async fn fetch_violation_ends_session() {
     assert!(*violation);
     assert_eq!(rejected, BTreeMap::from([("bad_sig".to_owned(), 10)]));
     runner.toward(fetched).await;
+    void_rows_deleted(&mut runner, relay, end.session).await;
     let Some(Report::SessionEnd(last)) = finals.recv().await else {
         panic!("want the final row of the session");
     };
@@ -1371,6 +1381,7 @@ async fn hold_keeps_a_violation() {
     assert_eq!(runner.asked.len(), 1, "a body request in flight");
     runner.violated(session, relay);
     runner.give_up().await;
+    void_rows_deleted(&mut runner, relay, session).await;
     let Some(Report::SessionEnd(last)) = finals.recv().await else {
         panic!("want the final row of the session");
     };
