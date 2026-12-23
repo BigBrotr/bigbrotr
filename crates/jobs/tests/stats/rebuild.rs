@@ -28,13 +28,14 @@ const MONTHLY: [&str; 4] = [
 const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
-const OF_RELAYS: [&str; 17] = [
+const OF_RELAYS: [&str; 18] = [
     "author_dist",
     "author_relay",
     "coverage_month",
     "coverage_span",
     "delay_first",
     "holder_month",
+    "id_checks",
     "overlap",
     "relay_day",
     "relay_declared",
@@ -152,9 +153,9 @@ async fn rebuilt(rig: &Rig) -> Vec<String> {
     row.get(0)
 }
 
-/// Three insert days with a row for every table: the events of `three_days`, two sessions, the lists and the requests of
-/// two authors, a sighting of an event of October on a new relay two days later, a pair whose local row came a day after
-/// its imported one, and a late event whose second a session of another relay had covered.
+/// Three insert days with a row for every table: the events of `three_days`, three sessions, a sample of two of them, the
+/// lists and the requests of two authors, a sighting of an event of October on a new relay two days later, a pair whose
+/// local row came a day after its imported one, and a late event whose second a session of another relay had covered.
 pub(crate) async fn every_table(rig: &Rig) {
     let october = T - 60 * DAY;
     let [one, two] = [hex32(0xa1, 1), hex32(0xa2, 2)];
@@ -186,6 +187,15 @@ pub(crate) async fn every_table(rig: &Rig) {
         ))
         .await;
     }
+    rig.ch(&format!(
+        "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) VALUES \
+         (1, 1, unhex('{first}'), {october}, 1, 'known', 'served', {T}, {D}), \
+         (3, 2, unhex('{first}'), {october}, 1, 'announced', 'not_served', {}, {})",
+        T + DAY,
+        D + 1,
+        first = hex32(0xb0, 6)
+    ))
+    .await;
 }
 
 // Property: a rebuild of each table gives the rows that the day job wrote over three insert days, and the monthly job
@@ -470,7 +480,7 @@ fn read_month(month: u32) -> Said {
 }
 
 /// `prune --before month`.
-async fn prune_before(rig: &Rig, month: &str) {
+pub(crate) async fn prune_before(rig: &Rig, month: &str) {
     let until = Month::parse(month).unwrap();
     prune::before(rig.db.store(), until, History::LiveOnly, Some(month), false)
         .await
