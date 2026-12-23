@@ -90,20 +90,21 @@ async fn tor_proxy_down_is_monitor() {
 
     proxy.switch(play(Some(CONNECTED), Then::To(net.addr(0))));
     proxy.name(&onion('c')[5..], play(Some(UNREACHABLE), Then::Hold));
-    for k in 10..=15 {
+    for k in [10, 12, 14] {
         w.judge(at(k)).await;
+        w.judge(at(k + 1)).await;
+        w.judge(at(k + 1) + SLICE_MS).await;
     }
-    w.judge(at(15) + SLICE_MS).await;
     w.stop().await;
     assert_eq!(w.health(gone).await.1, "down");
     let failed = ["open fail unreachable", "read skip dependency"];
     assert_eq!(checks(&w, gone, at(10), at(16)).await, failed.repeat(3));
     for r in [a, b] {
         assert_eq!(w.health(r).await.1, "up");
-        // Its 3 checks, the last 2 of them asked for the relay that is gone, and the one asked after the last round.
+        // Its 3 checks, and those asked for the relay that is gone; the round of the last ones is not stored.
         assert_eq!(
             checks(&w, r, at(10), at(16)).await,
-            ["open ok ", "read ok "].repeat(4)
+            ["open ok ", "read ok "].repeat(5)
         );
     }
     let rounds = rounds(&w).await;

@@ -146,7 +146,7 @@ mod tests {
         }
     }
 
-    // Property: a silent relay, a `down` one and a second relay of one host are never asked; the relays of the registry
+    // Property: a silent relay and a `down` one are never asked, nor are two relays of one host together; the relays of the registry
     // come before the seed lines, which fill the place of a missing one; and over the slices each relay has its turn.
     // Source of truth: docs/spec/census.md#canary, "Tor", with the cases made here.
     #[test]
@@ -182,5 +182,10 @@ mod tests {
         let turns: HashSet<RelayUrl> = (0..3).flat_map(|slice| ask(&many, slice)).collect();
         assert_eq!(turns.len(), many.len());
         assert_eq!(ask(&registry[..1], 0).len(), 2);
+        let path = canonical(&format!("{}/path", onion('c').as_str())).unwrap();
+        let twice = [relay(3, onion('c'), Health::Up), relay(5, path, Health::Up)];
+        let asked = ask(&twice, 0);
+        let hosts: HashSet<&str> = asked.iter().map(RelayUrl::host).collect();
+        assert_eq!((asked.len(), hosts.len()), (PROBE, PROBE), "{asked:?}");
     }
 }
