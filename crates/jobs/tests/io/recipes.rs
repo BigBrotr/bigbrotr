@@ -9,7 +9,7 @@ use std::path::Path;
 use bigbrotr_store::coverage;
 
 use crate::fixture::{Dir, command, duckdb, export_at, has_duckdb, sorted};
-use crate::rig::{A, B, D, DAY, Ev, T};
+use crate::rig::{A, B, D, DAY, Ev, Rig, T, hex32};
 use crate::views::{
     AS_OF, DEC, LAST, NEXT, NOV, author, direct, events, id, marked, read_in_order, record_of,
 };
