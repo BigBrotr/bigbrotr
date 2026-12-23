@@ -32,7 +32,8 @@ flowchart LR
     A -->|3 byte permit| V[verify pool]
     V -->|4| D{dedupe map}
     D -->|known| W[writer]
-    D -->|miss, body in hand| F[5 fallback read]
+    D -->|miss in a proven range: new| W
+    D -->|any other miss, body in hand| F[5 fallback read]
     F --> W
     D -->|id without body| Q[11 wanted rows]
     Q -->|body fetch| A
