@@ -28,8 +28,7 @@ fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawin
     let known = known(values);
     let top = top(column, n, narrow);
     let scale = Scale::over(
-        known.iter().fold(0.0, |most, (_, v)| v.max(most)),
-        known.iter().all(|(_, v)| v.fract() == 0.0),
+        known.iter().map(|(_, v)| *v),
         3.0,
         top,
         if narrow { 120.0 } else { 150.0 },
@@ -138,10 +137,7 @@ pub(super) fn bars(
 ) {
     for (k, value) in values.iter().enumerate() {
         let Some(v) = value.number() else { continue };
-        let note = value
-            .note()
-            .map(|words| format!(" · {words}"))
-            .unwrap_or_default();
+        let note = value.noted();
         let title = format!("{} · {} {}{note}", plot.x.key(k), number(v), plot.unit);
         let x = slot(k, values.len(), wide);
         let height = scale.height_of(v);

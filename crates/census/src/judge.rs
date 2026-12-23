@@ -21,13 +21,13 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{
     self, Attempt, ChangeReason, CheckReason, DOWN_DORMANT_MS, Open, Outcome, Read, Relay, Round,
     Slice, Words, Writer,
 };
 use bigbrotr_core::url::{Network, RelayUrl};
+use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
@@ -39,7 +39,7 @@ use futures_util::StreamExt;
 
 use crate::Error;
 use crate::canary::{Family, Tally};
-use crate::checks::{DORMANT_MS, Net, PARALLEL, system_time, unix_ms};
+use crate::checks::{DORMANT_MS, Net, PARALLEL, system_time};
 use crate::cycle::SLICE_MS;
 
 /// How far back the counters of a relay are read again: past the longest time that the rule measures from the last

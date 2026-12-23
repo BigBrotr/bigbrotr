@@ -1,12 +1,14 @@
 //! The one runner of the job statements (docs/spec/statistics.md#limits, #slices, #in-place). The bulk door sets the
 //! limits of a statement, so nothing here and no SQL file names one.
 //!
-//! A step of a table: `place::next` makes `<table>_next`, one `statement` after the other, one per slice, fills it (its
-//! SQL file names `<table>_next`), then `place::attach`, `replace_partition` or `exchange` puts it in place. The caller
-//! holds the job lock of the table meanwhile: two steps of one table would fill the same `<table>_next`.
+//! A step of a table: `place::next` makes `<table>_next`, then `statement` fills it (its SQL file names
+//! `<table>_next`), or `sliced` for each slice of a fill that one statement could not hold (its SQL file names
+//! `<table>_slice`), then `place::attach`, `replace_partition` or `exchange` puts it in place. The caller holds the job
+//! lock of the table meanwhile: two steps of one table would fill the same `<table>_next`.
 
 pub mod place;
 mod session;
+mod sliced;
 mod slices;
 
 use std::time::Duration;
@@ -19,9 +21,11 @@ use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
 
 use crate::Error;
+use crate::stats::sql;
 
 pub use session::Session;
 pub(crate) use session::pg_failed;
+pub use sliced::{Sliced, sliced};
 pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
@@ -59,7 +63,11 @@ pub async fn statement(
     params: Params<'_>,
     kind: &str,
 ) -> Result<(), Error> {
-    let query = open(job.store, sql, params, kind)?;
+    send(job, session, open(job.store, sql, params, kind)?, kind).await
+}
+
+/// Sends `query`, a block that fills a table (`statement`).
+async fn send(job: Job<'_>, session: &Session, query: Query, kind: &str) -> Result<(), Error> {
     may_start(job).await;
     session.prove().await?;
     query.execute().await.map_err(failed(kind))
@@ -83,6 +91,13 @@ pub async fn may_start(job: Job<'_>) {
     while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
         tokio::time::sleep(GO_AHEAD_POLL).await;
     }
+}
+
+/// The months, as partition values, that the prune actions `what` removed whole, each with the first action that did. A
+/// `running` action marks its months already (docs/spec/data.md#small-record).
+pub(crate) async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<(u32, u64)>, Error> {
+    const FILE: &str = "removed_months";
+    rows(job, sql::load(FILE)?, &[("what", what.into())], FILE).await
 }
 
 /// `sql` on the bulk door with its parameters, not sent yet. A `?` of the SQL stays a `?`: the values of a job

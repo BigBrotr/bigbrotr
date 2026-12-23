@@ -31,12 +31,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::Writer;
 use bigbrotr_core::retry;
 use bigbrotr_core::url::{Network, RelayUrl};
+use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Part, Table};
 use bigbrotr_net::dial::{self, DialError, Guard, Resolve, Socket};
 use bigbrotr_net::msg::{ClientMsg, Filter};
@@ -860,13 +860,6 @@ pub(crate) fn system_time(ms: i64) -> SystemTime {
         UNIX_EPOCH + d
     } else {
         UNIX_EPOCH - d
-    }
-}
-
-pub(crate) fn unix_ms(t: SystemTime) -> i64 {
-    match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
-        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
     }
 }
 
