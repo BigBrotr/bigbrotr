@@ -28,10 +28,9 @@ use bigbrotr_core::{Access, EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER, Outcomes, Read, Sub};
+use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER, Outcomes, Read, Request, Sub};
 use crate::actor::{
-    IdOutcome, Judged, LocalSet, Report, Room, Running, SAMPLE_MAX, Took, request, stop_signal,
-    write,
+    IdOutcome, Judged, LocalSet, Report, Room, Running, SAMPLE_MAX, Took, stop_signal, write,
 };
 use crate::addr::Table;
 use crate::dial::{Resolve, Socket};
@@ -175,8 +174,8 @@ impl Sized {
         self.room.max(more)
     }
 
-    /// The most length of the next piece on a relay with no `COUNT`, by the same rule on the density of the last piece;
-    /// `None` for no limit.
+    /// The most length of the next piece on a relay with no `COUNT`, or after a piece without an answer, by the same rule
+    /// on the density of the last piece; `None` for no limit.
     fn length(&self) -> Option<u64> {
         let (length, named) = self.last?;
         Some(
@@ -353,7 +352,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // No piece is longer than half of one that the relay left without an answer.
         let mut longest = u64::MAX;
         while let Some(mut p) = todo.pop() {
-            let by_room = if counts { None } else { sized.length() };
+            // After a silence the pieces grow from the hour that follows it, also with `COUNT`: at most one more silence
+            // finds the length that the relay serves, and the session fits the connections of an hour.
+            let grows = !counts || longest < u64::MAX;
+            let by_room = if grows { sized.length() } else { None };
             let length = by_room.map_or(longest, |l| l.min(longest));
             if p.length() > length {
                 todo.extend(p.newest(length));
@@ -542,7 +544,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             },
         };
         let method = s.as_ref().map_or(Method::Req, |s| s.method);
-        let mut socket = match self.request(msg.encode(), method, &mut None).await {
+        let mut socket = match self
+            .request(msg.encode(), method, s.as_deref_mut(), &mut None)
+            .await
+        {
             Ok(socket) => socket,
             Err(status) => return Counted::End(status),
         };
@@ -563,6 +568,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Read::NoCredit => return Counted::End(Status::NoCredit),
                 Read::Closed | Read::Limit => return Counted::Lost,
                 Read::Stopped => return Counted::End(Status::Interrupted),
+                Read::Unsent(answer) => return Counted::End(unsent(&answer)),
             };
             let answer = match RelayMsg::parse_neg(&text) {
                 Ok(RelayMsg::Count {
@@ -658,7 +664,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             match read {
                 Read::Stopped => return Err(Status::Interrupted),
-                Read::Closed | Read::Limit => socket = None,
+                // No request is out, so none goes out again.
+                Read::Closed | Read::Limit | Read::Unsent(_) => socket = None,
                 // A late frame of an earlier request, or none.
                 Read::Text(..) | Read::Silent | Read::NoCredit => {}
             }
@@ -679,7 +686,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// it is given. When the relay closed the socket while the session waited for our room, one more dial goes out with
     /// the room in hand, so the wait was not for nothing, for at most the time of an answer.
     async fn room(&mut self, ids: usize, s: &mut Running) -> Result<ListPermit, Status> {
-        let socket = self.open(&mut None).await.map_err(|a| unsent(&a))?;
+        let socket = self
+            .open(Some(s), &mut None)
+            .await
+            .map_err(|a| unsent(&a))?;
         self.keep(socket);
         let free = self.unheld(Table::history_request_room).await;
         free.ok_or(Status::Interrupted)?;
@@ -744,11 +754,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Err(answer) => return Reconciled::End(unsent(&answer)),
         };
         let open = client.open(self.ctx.history_kinds.asked()).encode();
-        let mut socket = match self.request(open, Method::Neg, &mut reserve).await {
+        let mut socket = match self.request(open, Method::Neg, Some(s), &mut reserve).await {
             Ok(socket) => socket,
             Err(status) => return Reconciled::End(status),
         };
-        s.sent = Some(self.ctx.shared.clock.now());
         // No frame of the relay came since our last NIP-77 frame: a close or a `NOTICE` now answers that frame.
         let mut fresh = true;
         // A frame of the reconciliation came: the `NEG-OPEN`, the request, is answered, so a `NOTICE` refuses nothing.
@@ -776,6 +785,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 // At credit 0 a frame past the reservation is not read, and the socket drops with it.
                 Read::NoCredit => return Reconciled::End(Status::NoCredit),
+                Read::Unsent(answer) => return Reconciled::End(unsent(&answer)),
                 Read::Limit | Read::Stopped => {
                     return Reconciled::End(Status::Interrupted);
                 }
@@ -962,6 +972,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut r = self
             .ctx
             .running(session, Access::Anon, Method::Req, Filter::default(), at);
+        r.asked = s.asked;
         let mut sub = self.sub();
         let mut check = Check {
             sub: &mut sub,
@@ -1112,52 +1123,26 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// A `COUNT` or a `NEG-OPEN` for a session of `method`, that reads its answer from `reserve`: on the history socket,
-    /// dialled when there is none (`History::open`), with the NIP-77 message limit, after its first take of the bytes of
-    /// `reserve` from the bandwidth budget and the slot of the host ceiling. `Err`: `refused` for a refused upgrade (the
-    /// host pause began), for a pause that the dial met, or for one that began while the request waited for its slot (the
-    /// socket stays); `no_credit` when the permits that the dial gave back do not come back at credit 0, or when the
-    /// credit fell to 0 while the request waited for its slot, as a new request does not go out at credit 0 (`may_ask`;
-    /// the socket stays); else `interrupted`: the dial or the send failed, or `stop`, and the socket is gone.
+    /// A `COUNT` or a `NEG-OPEN` for the session `s` of `method`, that reads its answer from `reserve` (`History::send`).
+    /// `Err`: `refused` for a refused upgrade (the host pause began), for a pause that the dial met, or for one that began
+    /// while the request waited for its slot (the socket stays); `no_credit` when the permits that the dial gave back do
+    /// not come back at credit 0, or when the credit fell to 0 while the request waited for its slot, as a new request
+    /// does not go out at credit 0 (`may_ask`; the socket stays); else `interrupted`: the dial or the send failed, or
+    /// `stop`, and the socket is gone.
     async fn request(
         &mut self,
         text: String,
         method: Method,
+        s: Option<&mut Running>,
         reserve: &mut Option<Permit>,
     ) -> Result<Socket, Status> {
-        // The permits of the request and of the samples are held from here on, also while it waits for the budget
-        // and its slot on an open socket.
-        self.credit(reserve);
-        let mut socket = self.open(reserve).await.map_err(|answer| unsent(&answer))?;
-        let reserved = reserve.as_ref().map_or(0, Permit::bytes);
-        let most = self.ctx.shared.limits.neg_message_max;
-        let received = self.ctx.shared.table.metrics().received(method);
-        let limit = socket.ws.get_mut();
-        limit.set_max(most);
-        limit.count(received);
-        let Some(take) = self.budget(reserved).await else {
-            return Err(Status::Interrupted);
+        let request = Request {
+            text,
+            method,
+            neg: true,
         };
-        let Some(slot) = self.slot().await else {
-            return Err(Status::Interrupted);
-        };
-        let Ok(slot) = slot else {
-            self.keep(socket);
-            return Err(Status::Refused);
-        };
-        // The slot can come after the governor removed the credit: the request, whose answer would not be read, stays
-        // here, and its slot is spent.
-        if self.ctx.pool.credit().get() == 0 {
-            self.keep(socket);
-            return Err(Status::NoCredit);
-        }
-        request(&mut socket, slot, text)
-            .await
-            .map_err(|()| Status::Interrupted)?;
-        if let Some(take) = take {
-            socket.ws.get_mut().allow(take);
-        }
-        Ok(socket)
+        let sent = self.send(request, s, reserve).await;
+        sent.map_err(|answer| unsent(&answer))
     }
 
     /// `NEG-CLOSE` of a reconciliation that the relay still holds; a send that fails drops the socket.

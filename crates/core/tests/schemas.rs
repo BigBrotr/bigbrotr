@@ -1,13 +1,12 @@
-//! Property: each committed schema of a settled document under crates/core/schemas/ is the schema that its Rust type
-//! generates, and a generated schema may only add keys to it (docs/spec/code.md#migrations, docs/spec/api.md#documents).
-//! Source of truth: the committed files; the planted copies are built from them, not from the check.
+//! Property: each committed schema under crates/core/schemas/ is the schema that its Rust type generates
+//! (docs/spec/code.md#migrations, docs/spec/api.md#documents). Source of truth: the committed files.
 
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
 
-use bigbrotr_core::doc::{DOCUMENTS, Document, keys, removed_or_retyped};
+use bigbrotr_core::doc::{DOCUMENTS, Document, keys};
 use serde_json::{Value, json};
 
 /// Every committed schema: its file name and its parsed text.
@@ -39,23 +38,12 @@ fn generated(doc: &Document) -> Value {
 }
 
 #[test]
-fn frozen_documents_are_additive() {
-    let files = committed();
-    for settled in ["status-1.json", "event-1.json"] {
-        assert!(
-            files.iter().any(|(f, _)| f == settled),
-            "{settled} is committed: status from v0.2, event from v0.3 (docs/EXIT.md#v0.3 row 4)"
-        );
-    }
-    for (file, schema) in &files {
-        let broken = removed_or_retyped(schema, &generated(&document(file)));
-        assert!(broken.is_empty(), "{file}: {broken:#?}");
-    }
-}
-
-#[test]
 fn committed_equals_generated() {
-    for (file, schema) in committed() {
+    let files = committed();
+    for name in ["status-1.json", "event-1.json"] {
+        assert!(files.iter().any(|(f, _)| f == name), "{name} is committed");
+    }
+    for (file, schema) in files {
         let doc = document(&file);
         let now = generated(&doc);
         assert!(
@@ -83,100 +71,8 @@ fn committed_equals_generated() {
     }
 }
 
-/// The JSON pointers of every `properties` object in a schema: the places where a key can be planted.
-fn property_maps(node: &Value, at: &str, out: &mut Vec<String>) {
-    match node {
-        Value::Object(map) => {
-            for (k, v) in map {
-                let here = format!("{at}/{}", k.replace('~', "~0").replace('/', "~1"));
-                if k == "properties" && v.is_object() {
-                    out.push(here.clone());
-                }
-                property_maps(v, &here, out);
-            }
-        }
-        Value::Array(list) => {
-            for (i, v) in list.iter().enumerate() {
-                property_maps(v, &format!("{at}/{i}"), out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// One planted copy per key and change: each copy of a committed schema with one key removed, and each with one key
-/// retyped, fails the check and names that key; a copy with one key added passes.
-#[test]
-fn a_removed_or_retyped_key_fails() {
-    // Every property entry of each file, counted in the file: at the top, and in the definitions of its objects.
-    let entries = [("event-1.json", 16 + 55), ("status-1.json", 22 + 137)];
-    for (file, schema) in committed() {
-        let want = entries
-            .iter()
-            .find(|(f, _)| *f == file)
-            .unwrap_or_else(|| panic!("{file}: no count of its property entries"))
-            .1;
-        assert_eq!(plant_each(&file, &schema), want, "{file}: the planted keys");
-    }
-}
-
-/// Plants each removal, retyping and addition in `schema` and returns the number of property entries planted.
-fn plant_each(file: &str, schema: &Value) -> usize {
-    let mut maps = Vec::new();
-    property_maps(schema, "", &mut maps);
-    let mut planted = 0;
-    for map in &maps {
-        let names: Vec<String> = schema
-            .pointer(map)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect();
-        for name in names {
-            let mut removed = schema.clone();
-            removed
-                .pointer_mut(map)
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .remove(&name);
-            let broken = removed_or_retyped(schema, &removed);
-            assert!(
-                !broken.is_empty() && broken.iter().all(|b| b.contains(&name)),
-                "{file}: {map}/{name} removed: {broken:?}"
-            );
-
-            let mut retyped = schema.clone();
-            let other = if schema.pointer(map).unwrap()[&name]["type"] == "boolean" {
-                "string"
-            } else {
-                "boolean"
-            };
-            retyped.pointer_mut(map).unwrap()[&name] = json!({ "type": other });
-            let broken = removed_or_retyped(schema, &retyped);
-            assert!(
-                broken
-                    .iter()
-                    .any(|b| b.contains(&format!("{name}: ")) && b.contains("became")),
-                "{file}: {map}/{name} retyped: {broken:?}"
-            );
-            planted += 1;
-        }
-        let mut added = schema.clone();
-        added.pointer_mut(map).unwrap()["planted_new_key"] = json!({ "type": "string" });
-        assert_eq!(
-            removed_or_retyped(schema, &added),
-            Vec::<String>::new(),
-            "{file}: {map}: added key"
-        );
-    }
-    planted
-}
-
-/// A schema that refers to itself, through a key or through a variant, ends the walk: no document type has one, but
-/// the check reads whatever file is committed.
+/// A schema that refers to itself, through a key or through a variant, ends the walk: no document type has one, and
+/// a walk that never ends would hang the tests that read the keys.
 #[test]
 fn a_recursive_schema_ends() {
     let schema = json!({
