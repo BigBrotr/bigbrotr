@@ -429,8 +429,8 @@ mod retry {
             (live.session, Status::Interrupted)
         );
         assert_eq!(
-            end.messages, 2,
-            "the NOTICE and the CLOSED, read on the session"
+            end.messages, 3,
+            "the EOSE, the NOTICE and the CLOSED, read on the session"
         );
         assert_eq!(run.table.paused(&run.url), None);
         // The next connection: the gap and the live session; no refusal came between.

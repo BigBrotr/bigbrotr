@@ -1,0 +1,442 @@
+//! The walk by arrival (docs/spec/api.md#arrival): the rows of `by_arrival` in the order (epoch, id), up to the end of
+//! the walk at its start, in slices of epochs. A row is decided when every read that follows it is made: its body, its
+//! sightings for a `relay` condition, the marks of its item. The position moves over decided rows and over read slices
+//! only, so a page that the budget ends early is short and never skips a row.
+
+use std::collections::HashMap;
+
+use bigbrotr_core::EventId;
+use bigbrotr_core::doc::EventItem;
+use serde::Deserialize;
+
+use super::{
+    BATCH, Body, Group, IN_ORDER, Loc, Member, Reads, body_reads, one_of, prefix, sightings, unhex,
+    window,
+};
+use crate::cursor::Key;
+use crate::doors::USE_SQL;
+use crate::filter::Filter;
+use crate::slice::{At, Epochs, Span};
+use crate::{ReadError, TooBroad};
+
+/// A row of `by_arrival`: the epoch, and the key range of its body in `events`.
+#[derive(Clone, Debug, clickhouse::Row, Deserialize)]
+struct Arrival {
+    epoch: u64,
+    /// The first 8 bytes of the id, lower-case hex.
+    idp: String,
+    kind: u16,
+    created_at: u64,
+    /// The first 4 bytes of the pubkey, lower-case hex.
+    pk: String,
+}
+
+/// A page by arrival as the walk fills it.
+struct Arrivals {
+    items: Vec<EventItem>,
+    /// The position that the request reached; `None` before it reached one.
+    at: Option<Key>,
+}
+
+/// The rows of `by_arrival` in a statement after the first one of a request: each statement reads the granule of its
+/// start again, so few take many rows. A row takes about 40 bytes.
+const ROWS: usize = 8_192;
+
+/// How many of `rows`, about `n`, end at a whole (epoch, `id8`) group.
+fn whole_groups(rows: &[Arrival], n: usize) -> usize {
+    let mut n = n.min(rows.len());
+    while n < rows.len() && rows[n].at() == rows[n - 1].at() {
+        n += 1;
+    }
+    n
+}
+
+/// What a client changes when its request was refused and its position did not move. The time can be enough at the next
+/// try; the rows are the same at each try and each cursor. Those that a filter brings with it are the versions of its
+/// addresses, all read before the first slice. The cursor belongs to the filter with every address.
+fn fix(f: &Filter, cause: TooBroad, has_cursor: bool) -> Vec<String> {
+    let mut fix = Vec::new();
+    if matches!(cause, TooBroad::Time(_)) {
+        fix.push("send the same request again");
+    }
+    if f.addresses.len() > 1 {
+        fix.push(if has_cursor {
+            "fewer addresses, without the cursor"
+        } else {
+            "fewer addresses"
+        });
+    }
+    // the first batch has the rows of a page
+    if matches!(cause, TooBroad::Memory(_)) && f.limit > 1 {
+        fix.push("lower limit");
+    }
+    fix.push(USE_SQL);
+    fix.into_iter().map(str::to_owned).collect()
+}
+
+/// The conditions of a request on the rows of `by_arrival`.
+struct Conditions<'f> {
+    f: &'f Filter,
+    /// Those that the columns of `by_arrival` can hold.
+    sql: String,
+    /// The ids of the current versions of `f.addresses`, lower-case hex.
+    current: Option<Vec<String>>,
+}
+
+impl At {
+    /// Where a walk goes on after `key`: at its group, whose other ids can come after it, or behind the group when the
+    /// key is the end of one.
+    fn after(key: Key) -> Option<At> {
+        let (id8, rest) = key.id.0.split_at(8);
+        let at = At {
+            epoch: key.at,
+            id8: id8.iter().fold(0, |n, b| (n << 8) | u64::from(*b)),
+        };
+        if rest.iter().all(|b| *b == 0xff) {
+            at.next()
+        } else {
+            Some(at)
+        }
+    }
+
+    /// The key after every id of this position.
+    fn end(self) -> Key {
+        let mut id = [0xff; 32];
+        id[..8].copy_from_slice(&self.id8.to_be_bytes());
+        Key {
+            at: self.epoch,
+            id: EventId(id),
+        }
+    }
+}
+
+impl Arrival {
+    fn at(&self) -> At {
+        At {
+            epoch: self.epoch,
+            // the column is `lower(hex(...))` of 8 bytes
+            id8: u64::from_str_radix(&self.idp, 16).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn body(&self) -> Loc {
+        Loc {
+            kind: self.kind,
+            created_at: self.created_at,
+            pk: self.pk.clone(),
+            idp: self.idp.clone(),
+        }
+    }
+}
+
+impl Conditions<'_> {
+    fn new(f: &Filter, current: Option<Vec<String>>) -> Conditions<'_> {
+        let kinds = f.kinds.iter().map(u16::to_string).collect();
+        let authors = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
+        let ids = f.ids.iter().map(|i| unhex(&i.0[..8])).collect();
+        let mut sql = window(f, "created_at");
+        let lists: [(&str, Vec<String>); 3] = [("kind", kinds), ("pk4", authors), ("id8", ids)];
+        for (column, values) in lists.iter().filter(|(_, values)| !values.is_empty()) {
+            sql.push_str(&format!(" AND {}", one_of(column, values)));
+        }
+        if let Some(current) = &current {
+            // no version of a coordinate is stored: no row matches
+            let ids = current.iter().map(|id| format!("unhex('{}')", prefix(id)));
+            let ids: Vec<String> = ids.collect();
+            sql.push_str(&match ids.as_slice() {
+                [] => " AND 0".to_owned(),
+                ids => format!(" AND {}", one_of("id8", ids)),
+            });
+        }
+        Conditions { f, sql, current }
+    }
+
+    /// The rows of `span` that can match.
+    fn range(&self, span: &Span) -> String {
+        let (from, to) = (span.from, span.to);
+        format!(
+            "SELECT DISTINCT epoch, lower(hex(id8)) AS idp, kind, created_at, lower(hex(pk4)) AS pk \
+             FROM bigbrotr.by_arrival WHERE epoch >= {} AND epoch <= {} \
+             AND (epoch > {} OR id8 >= unhex('{:016x}')) AND (epoch < {} OR id8 <= unhex('{:016x}')){}",
+            from.epoch, to.epoch, from.epoch, from.id8, to.epoch, to.id8, self.sql
+        )
+    }
+
+    /// The oldest `n` of them, and the others of the last position.
+    fn oldest(&self, span: &Span, n: usize) -> String {
+        format!(
+            "{} ORDER BY epoch, id8 LIMIT {n} WITH TIES {IN_ORDER}",
+            self.range(span)
+        )
+    }
+
+    fn member(&self) -> Member<'_> {
+        match &self.current {
+            Some(ids) => Member::Ids(ids),
+            None => Member::Prefix(8),
+        }
+    }
+}
+
+impl Reads<'_> {
+    /// The page of `f` by arrival after `page`, and the position that the request reached. A request that a limit of its
+    /// budget ends keeps what it has once its position moved.
+    pub(crate) async fn by_arrival(
+        mut self,
+        f: &Filter,
+        page: Option<Key>,
+    ) -> Result<(Vec<EventItem>, Option<Key>), ReadError> {
+        self.keep_for_marks();
+        let mut out = Arrivals {
+            items: Vec::new(),
+            at: page,
+        };
+        match self.arrive(f, page, usize::from(f.limit), &mut out).await {
+            Err(ReadError::QueryTooBroad { .. }) if out.at != page => {}
+            Err(ReadError::QueryTooBroad { budget, cause, .. }) => {
+                return Err(ReadError::QueryTooBroad {
+                    budget,
+                    cause,
+                    fix: fix(f, cause, page.is_some()),
+                });
+            }
+            done => done?,
+        }
+        Ok((out.items, out.at))
+    }
+
+    async fn arrive(
+        &mut self,
+        f: &Filter,
+        page: Option<Key>,
+        want: usize,
+        out: &mut Arrivals,
+    ) -> Result<(), ReadError> {
+        if f.relay.is_some() {
+            self.relay = self.relay_addresses(f).await?;
+        }
+        // Read once: an epoch that ends while the request runs is for the next one.
+        let Some(end) = self.q.end_of_walk().await? else {
+            // no epoch yet: the start of the data
+            let start = Key {
+                at: 0,
+                id: EventId([0; 32]),
+            };
+            out.at = page.or(Some(start));
+            return Ok(());
+        };
+        // The row of the cursor is read again when its group is.
+        let again = usize::from(page.is_some_and(|k| At::after(k).is_some_and(|at| at.end() != k)));
+        let mut from = match page {
+            Some(key) => At::after(key),
+            None => Some(At {
+                epoch: self.first_epoch(f).await?,
+                id8: 0,
+            }),
+        };
+        if from.is_none_or(|from| from.epoch > end) {
+            let end = At {
+                epoch: end,
+                id8: u64::MAX,
+            };
+            out.at = page.or(Some(end.end()));
+            return Ok(());
+        }
+        let current = if f.addresses.is_empty() {
+            None
+        } else {
+            // Every request reads them again. They leave half of the budget to the walk, so a list that passes at one
+            // cursor passes at the next one too.
+            let half = self.budget.max_rows_to_read / 2;
+            let kept = std::mem::replace(&mut self.kept, half);
+            let current = self.current_versions(f).await?;
+            self.kept = kept;
+            Some(current.into_iter().map(|l| l.idp).collect())
+        };
+        let c = Conditions::new(f, current);
+        // the slices share what the addresses left, so that a quarter of it stays for the bodies and the marks
+        let mut epochs = Epochs::new(end, self.budget.max_rows_to_read - self.spent);
+        // The first statement takes the rows of the page, the next ones those of the slice; the rows are decided in
+        // batches that grow, so a page whose first rows match reads no body more.
+        let (mut n, mut batch) = (want + again, want + again);
+        while let Some(at) = from.filter(|from| epochs.reaches(*from)) {
+            let (span, estimate) = self.span(&c, &mut epochs, at).await?;
+            // with an estimate of 0 no granule can hold a row of the slice
+            let mut left = (estimate > 0).then_some(span);
+            while let Some(part) = left {
+                let rows: Vec<Arrival> = self.fetch(&c.oldest(&part, n), f).await?;
+                let mut rest = rows.as_slice();
+                while !rest.is_empty() {
+                    let (now, later) = rest.split_at(whole_groups(rest, batch));
+                    if !self.decide_arrivals(&c, page, now, want, out).await? {
+                        return Ok(());
+                    }
+                    rest = later;
+                    batch = batch.max((batch * 2).min(BATCH));
+                }
+                left = rows
+                    .last()
+                    .filter(|_| rows.len() >= n)
+                    .and_then(|last| last.at().next())
+                    .filter(|from| *from <= span.to)
+                    .map(|from| Span { from, ..span });
+                n = ROWS;
+                if let Some(Span { from, .. }) = left {
+                    // the next statement reads the granule of its start again
+                    let start = Span { from, to: from };
+                    self.estimate(&c.range(&start), f).await?;
+                }
+            }
+            out.at = Some(span.to.end());
+            from = span.to.next();
+        }
+        Ok(())
+    }
+
+    /// The first epoch of the record; 0 for an empty one. The engine answers it from the smallest key of each part,
+    /// with no row read.
+    async fn first_epoch(&mut self, f: &Filter) -> Result<u64, ReadError> {
+        let sql = "SELECT min(epoch) FROM bigbrotr.by_arrival";
+        self.estimate(sql, f).await?;
+        Ok(self
+            .fetch::<u64>(sql, f)
+            .await?
+            .first()
+            .copied()
+            .unwrap_or(0))
+    }
+
+    /// The slice that the walk reads now from `from`, with its estimate, which is counted
+    /// (docs/spec/api.md#arrival, "Slices of epochs").
+    async fn span(
+        &mut self,
+        c: &Conditions<'_>,
+        epochs: &mut Epochs,
+        from: At,
+    ) -> Result<(Span, u64), ReadError> {
+        let whole = epochs.whole(from);
+        let mut span = whole.unwrap_or_else(|| epochs.next(from));
+        loop {
+            let rows = self.estimated(&c.range(&span), c.f).await?;
+            if let Some(rows) = rows
+                && epochs.fits(&span, rows)
+                && self.has_room(rows)
+            {
+                self.spent += rows;
+                epochs.take(&span, rows);
+                return Ok((span, rows));
+            }
+            span = if whole == Some(span) {
+                epochs.next(from)
+            } else {
+                let half = epochs.halved(&span);
+                // `by_arrival` says what to change
+                half.ok_or_else(|| self.over(rows, Vec::new()))?
+            };
+        }
+    }
+
+    /// Makes every read that follows `rows`, for as many of them as fit, and moves `out` over them. `false`: the page
+    /// ends here, because it is full or because the rest of the rows does not fit.
+    async fn decide_arrivals(
+        &mut self,
+        c: &Conditions<'_>,
+        page: Option<Key>,
+        rows: &[Arrival],
+        want: usize,
+        out: &mut Arrivals,
+    ) -> Result<bool, ReadError> {
+        let (f, plan, relay) = (c.f, self.plan, self.relay.clone());
+        let groups: Vec<Group> = rows.iter().map(|r| (r.epoch, r.idp.clone())).collect();
+        let locs: Vec<Loc> = rows.iter().map(Arrival::body).collect();
+        let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
+        let member = c.member();
+        let bodies = |n: usize| body_reads::<Body>(plan, f, None, &locs[..n], &member);
+        let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
+        let n = self
+            .fitting(f, &groups, 1, |n| {
+                bodies(n).into_iter().chain(seen(n)).collect()
+            })
+            .await?;
+        let found: Vec<Body> = self.fetch_bodies(f, &bodies(n)).await?;
+        let found = self.seen_on_relay(f, found).await?;
+
+        let mut of: HashMap<(String, u16, u64, String), Vec<&Body>> = HashMap::new();
+        for b in &found {
+            let pk = b.pubkey.chars().take(8).collect();
+            of.entry((prefix(&b.id), b.kind, b.created_at, pk))
+                .or_default()
+                .push(b);
+        }
+        // An id that two epochs hold has an item in each; a row whose body is not stored has none.
+        let mut items: Vec<(Key, &Body)> = Vec::new();
+        for r in &rows[..n] {
+            let key = (r.idp.clone(), r.kind, r.created_at, r.pk.clone());
+            for b in of.get(&key).into_iter().flatten() {
+                let key = Key {
+                    at: r.epoch,
+                    id: b.key()?.id,
+                };
+                if page.is_none_or(|page| key > page) {
+                    items.push((key, *b));
+                }
+            }
+        }
+        items.sort_by_key(|(key, _)| *key);
+        items.truncate(want - out.items.len());
+        let of_items: Vec<&Body> = items.iter().map(|(_, b)| *b).collect();
+        let marks = self.marks(f, &of_items, 1).await?;
+        let is_cut = marks.len() < items.len();
+        items.truncate(marks.len());
+        let last = items.last().map(|(key, _)| *key);
+        for ((key, body), marks) in items.into_iter().zip(marks) {
+            let arrived_ms = i64::try_from(key.at).ok();
+            out.items.push(body.clone().item(marks, arrived_ms)?);
+        }
+        // a full page ends at its last item, and so does one whose other marks do not fit
+        let is_done = is_cut || out.items.len() == want;
+        out.at = last
+            .filter(|_| is_done)
+            .or_else(|| Some(rows[n - 1].at().end()));
+        Ok(!is_done && n == rows.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a walk goes on at the group of its cursor, whose other ids can come after it, and behind the group when
+    // the cursor is its end; the end of the last group of an epoch goes on at the next epoch, and after the largest
+    // cursor nothing is left. Source of truth: docs/spec/api.md#arrival (the order (epoch, id), "the end of an epoch has
+    // the id `ff…ff`").
+    #[test]
+    fn position_after_a_cursor() {
+        let key = |at: u64, head: u8, rest: u8| {
+            let mut id = [rest; 32];
+            id[..8].copy_from_slice(&[0, 0, 0, 0, 0, 0, 1, head]);
+            Key {
+                at,
+                id: EventId(id),
+            }
+        };
+        let at = |epoch: u64, id8: u64| Some(At { epoch, id8 });
+        assert_eq!(At::after(key(9, 2, 0x00)), at(9, 0x102));
+        assert_eq!(At::after(key(9, 2, 0xfe)), at(9, 0x102));
+        assert_eq!(At::after(key(9, 2, 0xff)), at(9, 0x103));
+        let last = |at: u64| Key {
+            at,
+            id: EventId([0xff; 32]),
+        };
+        assert_eq!(At::after(last(9)), at(10, 0));
+        assert_eq!(At::after(last(u64::MAX)), None);
+        assert_eq!(
+            At {
+                epoch: 9,
+                id8: 0x102
+            }
+            .end(),
+            key(9, 2, 0xff)
+        );
+    }
+}

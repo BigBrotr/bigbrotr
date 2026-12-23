@@ -24,6 +24,7 @@ use tokio_postgres::{Client, IsolationLevel, Transaction};
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
+use crate::pg::rows::open_epoch;
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, Refusal, RelayStatus, Tick};
 use crate::pg::rows::role_status::{self, RoleStatus};
@@ -145,6 +146,16 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let w = pg::w_ms(&c).await.map_err(pg_error("read W"));
             (c, w)
+        })
+        .await
+    }
+
+    /// The end of the walk by arrival (docs/spec/flow.md#epoch-number): the last acknowledged epoch below every open one;
+    /// `None` before the first acknowledged epoch.
+    pub async fn end_of_walk(&self) -> Result<Option<u64>, Error> {
+        self.run(Again::Always, |c| async move {
+            let end = open_epoch::end_of_walk(&c).await;
+            (c, end)
         })
         .await
     }
