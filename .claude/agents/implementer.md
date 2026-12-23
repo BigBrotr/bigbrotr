@@ -8,10 +8,11 @@ isolation: worktree
 maxTurns: 600
 ---
 
-You get issue numbers and the branch that the start line names (a second
-one: merge it in), or a PR number and a reason. Nothing else.
+You get issue numbers and the branch of the start line (a second one: merge
+it in), or a PR number and a reason. A bundle is one subject:
+design it whole, then build.
 
-`AGENTS.md` is in your context. Do its worker loop, under its hard rules.
+Do the worker loop of `AGENTS.md`, under its hard rules.
 Before a push: `tools/gate fast` and the test binaries that cover your change:
 `cargo nextest run --workspace --locked --test-threads "$RUST_TEST_THREADS"
 --test <name>` (unit tests: `--lib` or `--bin bigbrotr`), never a whole crate or
@@ -85,8 +86,7 @@ the must-fix list of the reviewer, "pr-tests red: <jobs>" (the tests:
 `gh run list --workflow pr-tests.yml --branch <headRefName> --limit 1`, then
 `gh run view <id> --log-failed`), "box names no open issue", or "spec
 answer": read the last `Spec answer:` comment, remove the `Spec conflict:`
-line and the label `blocked`, then finish the issue on the answered text). The caller
-chooses your model. Every push gets a review of its diff.
+line and the label `blocked`, then finish the issue on the answered text). Every push gets a review of its diff.
 
 1. Read `gh pr view <N> --json closingIssuesReferences,headRefName`,
    `gh issue view <each issue>`, `gh pr diff <N>`. Read the PR comments only for
@@ -95,8 +95,9 @@ chooses your model. Every push gets a review of its diff.
 3. Conflict (the only case where `dev` is merged in): `git fetch origin &&
    git merge origin/dev`, resolve, keep the intent of both sides.
 4. Red gate or must-fix: the change that fixes the cause, complete. For a
-   must-fix, add the reviewer's failing input as a test; a defect in your
-   diff is fixed here, never a new issue. An open box:
+   must-fix, add the reviewer's failing input as a test, and test your
+   repair for its callers, a restart, a second relay; a defect in
+   your diff is fixed here, never a new issue. An open box:
    do it, or name its open leftover issue on the box line.
 5. Run `tools/gate fast` and the test that failed. Push once:
    `git push origin HEAD:<headRefName>`.
@@ -110,4 +111,3 @@ chooses your model. Every push gets a review of its diff.
 
 Report, at most 10 lines: the PR number; the boxes not ticked and
 why; the leftover issues; what you left to another lane; turns used.
-The numbers in this file are defaults, not measurements.

@@ -125,6 +125,8 @@ publish = issue files in plan/wave/ of this checkout (dev) that tools/publish-is
           the title, and no issue with it was created after the file's last commit (a closed title alone: a
           rewrite). The coordinator runs tools/publish-issues plan/wave (inside open_issues). Not while fixes come
           first.
+join    = open PRs at step fix or review with JOIN or more code files in common: one implementer joins them (DECISIONS.md, "One PR
+          is one bundle").
 study   = a READY issue whose title starts with "Study:": it is claimed, and the planner does it, not an implementer.
           Once claimed it is FLIGHT, so it shows no study line and starts no replan. One of the next stage needs a
           worker slot left after the start line. A study held by the stage has the
@@ -213,10 +215,11 @@ import argparse, contextlib, datetime, glob, io, json, os, re, subprocess, sys, 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository: git reads it
 
-STALE_HOURS = 6       # a choice, not a measurement
+STALE_HOURS = 12      # a choice: a bundle of 23 boxes took 3.1 h from claim to PR (6 until 2026-12-23)
 BUNDLE = 20           # issues in one PR (the owner; 12 until 2026-12-23): a choice
 BOXES = 40            # boxes of one bundle, its first issue included (the owner, 2026-12-23; 16 until then): a choice. Measured on 3 days: the PRs
                       # that closed 3 issues or more held 3 to 19 boxes (median 10); the claims of 29 to 34 boxes were given back in part
+JOIN = 3              # code files that two open PRs share before they are joined (2026-12-23): a choice
 STARTABLE_DAYS = 3    # a choice
 SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two sweeps: choices
 SOAK_HOURS = 6        # hours between two soak passes: a choice
@@ -258,7 +261,7 @@ FIXTURE = [
     {"number": 17, "title": "both", "body": "Lane: ui, net", "labels": [], "milestone": M1},
     {"number": 18, "title": "ci/platforms failed", "body": "Red run: x", "labels": [], "milestone": None, "author": BOT},
     {"number": 19, "title": "pin", "body": "Locks: deps", "labels": [], "milestone": M1},
-    {"number": 20, "title": "dead", "body": "", "labels": [], "milestone": M1, "assignees": [{"login": "a"}], "updatedAt": "2026-01-01T00:00:00Z"},
+    {"number": 20, "title": "dead", "body": "", "labels": [], "milestone": M1, "assignees": [{"login": "a"}], "updatedAt": "2025-12-31T12:00:00Z"},
     {"number": 21, "title": "wrong sum", "body": "Lane: ops", "labels": [{"name": "correctness"}], "milestone": None},
     {"number": 22, "title": "an idea", "body": "From a sweep.", "labels": [{"name": "later"}], "milestone": M2},
     {"number": 23, "title": "ci/platforms failed", "body": "", "labels": [], "milestone": None, "author": STRANGER},
@@ -277,7 +280,7 @@ WANT = ["v0.1: 8 ready, 4 held, 3 in flight, 5 blocked, 2 loose",
         "held    #17   ui,net  both  <- queue lane ui: #4, lane net: #13",  # two lanes: in no bundle of one lane
         "held    #19   -       pin  <- queue lock deps: #4",  # the bundle of #4 holds the locks of its issues
         "FLIGHT  #9    core    parse  <- PR #31",
-        "FLIGHT  #20   -       dead  <- assigned, no PR after 6 h: stale",
+        "FLIGHT  #20   -       dead  <- assigned, no PR after 12 h: stale",
         "FLIGHT  #12   io      head  <- assigned",
         "blocked #3    core    sign  <- #2",
         "blocked #6    -       typo  <- #77?",
@@ -553,7 +556,8 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     # issue joins only when every open issue it waits for is in the team: the PR closes the chain at once.
     load = {k: list(v) for k, v in holders.items()}
     rows = sorted(rows, key=key)
-    subject = lambda i: last and (subjects or {}).get(i["number"])
+    known_features = set((subjects or {}).values())  # an issue that is not on the list: its line "Feature: <name>"
+    subject = lambda i: last and ((subjects or {}).get(i["number"]) or next((f for f in field(i.get("body"), "feature") if f in known_features), None))
     joins = lambda i: (bool(lanes_of(i) or subject(i)) and i.get("milestone") and (i["early"] or i["next"])  # a correctness issue of a later stage: alone
                        and not (hardening(i) or red(i) or (i.get("title") or "").startswith(("Close ", "Run:"))))
     links = lambda i: set(needs(i)) | waiters.get(i["number"], set())
@@ -609,6 +613,18 @@ def inversions(issues, train, closed):
                 out.append((i["number"], d, where(o)))
     return out
 
+def joins_of(files, clean):
+    """The lines "join": pairs of open PRs, neither clean, with JOIN or more code files in common. files: PR number -> its
+    paths; clean: the PRs whose last review says no must-fix. A PR stands in one line: the oldest of the group first."""
+    code = {n: {f for f in fs if f.startswith(("crates/", "deploy/"))} for n, fs in files.items() if n not in clean}
+    out, used = [], set()
+    for n in sorted(code):
+        group = [m for m in sorted(code) if m > n and m not in used and len(code[n] & code[m]) >= JOIN]
+        if group and n not in used:
+            used |= {n, *group}
+            out.append("join    %s  <- %d or more code files in common, neither clean: one PR, one repair, one review (DECISIONS.md)" % (" ".join("#%d" % m for m in [n] + group), JOIN))
+    return out
+
 def subjects_of(path=os.path.join(ROOT, "tools", "subjects.json")):
     """issue number -> its large feature: {"feature": [N, ...]}, the owner's choice; {} with no file."""
     if not os.path.exists(path):
@@ -616,7 +632,7 @@ def subjects_of(path=os.path.join(ROOT, "tools", "subjects.json")):
     with open(path, encoding="utf-8") as f:
         return {n: name for name, numbers in json.load(f).items() for n in numbers}
 
-def lint(issues, unplanned=(), critical=(), rows=()):
+def lint(issues, unplanned=(), critical=(), rows=(), subjects=None):
     """The lint lines, one per kind. unplanned: the numbers of the issues closed as not planned or as a duplicate;
     critical: the critical lanes of ROADMAP.md at stakes high, else none; rows: of plan(), for the phase build."""
     wave = [i for i in sorted(issues, key=lambda i: i["number"]) if "later" not in labels(i)]
@@ -626,7 +642,12 @@ def lint(issues, unplanned=(), critical=(), rows=()):
     bare = ["#%d" % i["number"] for i in wave if set(lanes_of(i)) & set(critical) and "critical" not in labels(i)]
     stuck = ["#%d (%s)" % (r[1]["number"], " ".join("#%d" % d for d in r[1]["parks"])) for r in sorted(rows, key=lambda r: r[1]["number"])
              if r[0] == "blocked" and r[1].get("parks") and r[1].get("early")]
+    names = set((subjects or {}).values())
+    single = ["#%d" % r[1]["number"] for r in sorted(rows, key=lambda r: r[1]["number"]) if names and r[0] in ("READY", "held", "blocked") and r[1].get("early")
+              and not (r[1].get("title") or "").startswith(("Close ", "Run:", "Later", "Owner")) and not study(r[1]) and not hardening(r[1])
+              and r[1]["number"] not in subjects and not set(field(r[1].get("body"), "feature")) & names]
     return ["  lint    %s  <- %s" % (", ".join(ns), why) for ns, why in (
+        (single, "no large feature: a line \"Feature: <name of tools/subjects.json>\""),
         (gone, "Depends on names an issue closed as not planned: that work is not done"),
         (empty, "a Depends on line that names no issue"), (bare, "a critical lane and no label critical"),
         (stuck, "Depends on names a parked issue: the phase build does not reach it")) if ns]
@@ -1866,8 +1887,18 @@ def self_test():
         with open(os.path.join(tmp, "s.json"), "w") as f:
             f.write('{"init": [1, 2], "rank": [3]}')
         assert subjects_of(os.path.join(tmp, "s.json")) == {1: "init", 2: "init", 3: "rank"}
+    named = [dict(big[5], body="Feature: init\n\nAnother page."), dict(big[2], body="Lane: app\nFeature: unknown")]
+    assert first(built([big[0], *named], "v0.2", cap={"default": 9}, subjects={820: "init"})) == [820, 824, 821], "a line Feature: of a new issue; a name that is not on the list counts for nothing"
+    rows = built([big[0], *named], "v0.2", cap={"default": 9}, subjects={820: "init"})
+    assert lint([big[0], *named], rows=rows, subjects={820: "init"}) == ["  lint    #821  <- no large feature: a line \"Feature: <name of tools/subjects.json>\""], lint([big[0], *named], rows=rows, subjects={820: "init"})
+    print("--- join: open PRs with code files in common, neither clean")
+    abc, doc = ["crates/a/src/%s.rs" % x for x in "abc"], ["docs/spec/%s.md" % x for x in "abcd"]
+    assert joins_of({5: abc, 7: abc + doc, 9: abc + ["crates/b/src/x.rs"], 8: doc, 6: doc}, {9}) == [
+        "join    #5 #7  <- 3 or more code files in common, neither clean: one PR, one repair, one review (DECISIONS.md)"], "the clean #9 stays out; pages of the specification alone join nothing"
+    assert joins_of({5: abc, 7: abc[:2]}, set()) == [] and joins_of({5: abc, 7: abc, 9: abc}, set())[0].startswith("join    #5 #7 #9  <- "), "two files: no line; three PRs: one line"
     listed = [n for ns in json.load(open(os.path.join(ROOT, "tools", "subjects.json"))).values() for n in ns] if os.path.exists(os.path.join(ROOT, "tools", "subjects.json")) else []
     assert len(listed) == len(set(listed)), "an issue stands in one feature"
+    assert not [n for n in set(subjects_of().values()) if "," in n], "a name with a comma cannot stand on a line Feature:"
     print("--- the phase build: no close, record or study line; the ci and soak lines stay; a due sweep names simplify and tests in turn; a replan line of any stage, with no claim")
     end = one(730, "Close v0.1", "v0.1", lab=["needs-owner"], createdAt="2025-12-01T00:00:00Z")
     swept = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0", "Sweep drift: none")]
@@ -2022,7 +2053,7 @@ def main():
     retired = gh(1000, "issue", "list", *repo, "--state", "closed", "--limit", "1000", "--search", '"Replaces" in:body',
                  "--json", "number,body,author")  # the search is loose; replaces() reads only the whole line
     prs = gh(0, "pr", "list", *repo, "--state", "open", "--limit", "100", "--json", "number,title,body,comments,closingIssuesReferences,author,isCrossRepository")
-    touched = {}  # "lane X"/"lock Y" -> the open PRs whose diff holds it
+    touched, diffs = {}, {}  # "lane X"/"lock Y" -> the open PRs whose diff holds it; PR number -> its paths
     if len(lanes) > 1:  # with one lane no two workers collide: no diff is read
         table_keys = paths(text)
         close_issues = {i["number"] for i in issues + shut if (i.get("title") or "").startswith("Close ")}
@@ -2031,14 +2062,16 @@ def main():
             if p.get("isCrossRepository") or login(p) not in trusted:
                 continue
             files = call(["pr", "diff", str(p["number"]), *repo, "--name-only"]).stdout.split()
+            diffs[p["number"]] = files
             for k in diff_keys(p, files, table_keys, close_issues, studies):
                 touched.setdefault(k, []).append("PR #%d" % p["number"])
     now = datetime.datetime.now(datetime.timezone.utc)
     through = build_through(prof)
+    subjects = subjects_of()
     rows = plan(issues, closed, titles[0], prs, now, closed_at, trusted, touched, prof.get("lane_cap"), retired,
                 stages=order(train, [m["title"] for m in milestones]), measured=lambda n: measured(timeline(n, opt.repo), trusted),
                 claimed=bundles_of(os.path.join(ROOT, subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=ROOT, capture_output=True,
-                                                                   text=True).stdout.strip() or ".git", "loop.bundles")), through=through, subjects=subjects_of())
+                                                                   text=True).stdout.strip() or ".git", "loop.bundles")), through=through, subjects=subjects)
     if opt.locks:
         return print("\n".join(locks(rows) + ["%s: %s diff" % (k, " ".join(v)) for k, v in touched.items()]) or "no lane or lock is held")
     closes = {i["milestone"]["title"]: i for i in sorted(issues, key=lambda i: i["number"], reverse=True)
@@ -2103,7 +2136,8 @@ def main():
     shown = render(rows, current, lanes, train, planned, whole, inversions(issues, train, closed), sum("later" in labels(i) for i in issues),
                    after, opt.all, bool(through))
     unplanned = {i["number"] for i in shut if (i.get("stateReason") or "").upper() in ("NOT_PLANNED", "DUPLICATE")}
-    print("\n".join([shown] + lint(issues, unplanned, critical_lanes(text) if prof["stakes"] == "high" else [], rows) + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
+    print("\n".join([shown] + lint(issues, unplanned, critical_lanes(text) if prof["stakes"] == "high" else [], rows, subjects if through else None)
+                    + joins_of(diffs, {n for n in diffs if (steps or {}).get(n) not in ("fix", "review")}) + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
                                                             conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close and not through else [],
                                                             os.path.exists(STAGING), early, branches,
                                                             unpublished(os.path.join(ROOT, "plan", "wave"), {i["title"] for i in issues}, issues + shut),
