@@ -549,9 +549,9 @@ mod tests {
         let strip = Strip {
             relays: relays.map(|(url, n)| (url.to_owned(), n)).into(),
             names: [
-                "/home/bob it's/data",
+                "/srv/bob it's/data",
                 "db.example.net",
-                "/home/bob it's",
+                "/srv/bob it's",
                 "bob",
             ]
             .map(str::to_owned)
@@ -581,8 +581,8 @@ mod tests {
                 "password=(secret); bigbrotr12 bigbrotr",
             ),
             (
-                "chown /home/bob it's/data/clickhouse; ls /home/bob it's/db2 /srv/home/bob it's",
-                "chown (path)/clickhouse; ls (path)/db2 /srv(path)",
+                "chown /srv/bob it's/data/clickhouse; ls /srv/bob it's/db2 /mnt/srv/bob it's",
+                "chown (path)/clickhouse; ls (path)/db2 /mnt(path)",
             ),
             (
                 "user \"bob\" of db.example.net:5432, bobby, bob_x, bob-laptop",
