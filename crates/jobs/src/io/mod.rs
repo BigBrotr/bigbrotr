@@ -5,6 +5,7 @@ pub mod folder;
 pub mod import;
 pub mod keep;
 mod place;
+pub mod refetch;
 mod text;
 mod time;
 
@@ -23,6 +24,8 @@ pub enum IoCmd {
     Export(export::ExportCmd),
     /// Read an export folder, or a file of signed events, as one numbered import
     Import(import::ImportCmd),
+    /// Fetch richer bodies of kinds after a level raise
+    Refetch(refetch::RefetchCmd),
 }
 
 /// A command of the lane by its name, which its problems name.
@@ -30,6 +33,7 @@ pub enum IoCmd {
 pub enum Name {
     Export,
     Import,
+    Refetch,
 }
 
 impl IoCmd {
@@ -37,6 +41,7 @@ impl IoCmd {
         match self {
             IoCmd::Export(_) => Name::Export,
             IoCmd::Import(_) => Name::Import,
+            IoCmd::Refetch(_) => Name::Refetch,
         }
     }
 
@@ -46,6 +51,7 @@ impl IoCmd {
         let path: &Path = match self {
             IoCmd::Export(cmd) => &cmd.out,
             IoCmd::Import(cmd) => &cmd.path,
+            IoCmd::Refetch(_) => return Ok(()),
         };
         place::check(path, command)
     }
@@ -110,6 +116,12 @@ impl Error {
                 ProblemType::ImportStopped,
                 "nothing was imported",
                 "the import is not complete",
+            ),
+            Name::Refetch => (
+                ProblemType::RefetchRefused,
+                ProblemType::Internal,
+                "no refetch was started",
+                "the refetch did not start",
             ),
         };
         let (kind, title) = match self {

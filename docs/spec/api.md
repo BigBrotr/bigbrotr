@@ -360,6 +360,7 @@ Rules:
 | `bigbrotr.export.plan/1` | `bigbrotr export --dry-run` | `stop` | [cli.md#export](cli.md#export) |
 | `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
 | `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import_id`, `events`, `sightings`, `relays`, `conflicts`, `manifest`, `stop` | [cli.md#import](cli.md#import) |
+| `bigbrotr.refetch/1` | `bigbrotr refetch` (v0.5) | `action`, `since`, `kinds` | [cli.md#refetch](cli.md#refetch) |
 | `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.restore.plan/1` | `bigbrotr restore --dry-run` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
@@ -1526,7 +1527,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `relay-timeout` | 504 | 1 | a probe with no class in its time |
 | `relay-refused`, `host-paused`, `probe-limit` | 429 | 1 | a probe with no class: the relay refused this installation; its host is paused after a refusal; the shared connections of this hour are used |
 | `interrupted` | 499 | 130 | Ctrl-C |
-| `backup-refused`, `export-refused`, `import-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
+| `backup-refused`, `export-refused`, `import-refused`, `prune-refused`, `refetch-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
 | `upgrade-refused` | 400 | 2; 3 for a checksum that does not match | the installation cannot take that release, or a file is not the one it must be; nothing was changed ([cli.md#upgrade](cli.md#upgrade)) |
 | `release-unavailable` | 503 | 1 | GitHub did not give the list of the releases or a file of one |
 | `no-backup-target` | 400 | 2 | the command needs a backup target, and `BIGBROTR_BACKUP_URL` in `.env` names none |

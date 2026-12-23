@@ -83,6 +83,7 @@ problem_types! {
     ExportRefused = "export-refused", 400;
     ImportRefused = "import-refused", 400;
     PruneRefused = "prune-refused", 400;
+    RefetchRefused = "refetch-refused", 400;
     MigrateRefused = "migrate-refused", 400;
     UpgradeRefused = "upgrade-refused", 400;
     SqlRefused = "sql-refused", 400;
