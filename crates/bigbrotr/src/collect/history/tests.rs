@@ -1087,6 +1087,31 @@ impl Role {
         .await;
     }
 
+    /// `step`, then the next epoch: time for the work that the step gave out.
+    async fn step_and_epoch(&mut self) {
+        self.step().await;
+        let acks = self.acks.clone();
+        let w = acks.borrow().map(|a| a.w_ms);
+        self.until("an epoch", || async { acks.borrow().map(|a| a.w_ms) > w })
+            .await;
+    }
+
+    /// `step`, once a message of each of `relays` came on its history socket after this call: the relays answer from the
+    /// step before to this one.
+    async fn step_with_bytes(&mut self, relays: &[RelayId]) {
+        let actors = Arc::clone(&self.actors);
+        let bytes = |relay: &RelayId| {
+            let status = read_actors(&actors).get(relay).map(|a| a.status());
+            status.map(|s| (s.day, s.served_today))
+        };
+        let before: Vec<_> = relays.iter().map(bytes).collect();
+        self.until("a message of each relay", || async {
+            relays.iter().zip(&before).all(|(r, b)| bytes(r) != *b)
+        })
+        .await;
+        self.step().await;
+    }
+
     /// The plan's clock, in Unix seconds, from the read of step `n` (1 is the first read) until the next read.
     fn plan_s(&self, n: u64) -> u64 {
         START_S + n.saturating_sub(1) * self.step_s

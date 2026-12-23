@@ -610,7 +610,7 @@ mod tests {
             }
             ended.extend(step.ended);
             for r in step.requests {
-                f.report(r.no, &r.ids, &[], false);
+                f.report(r.no, &r.ids, &[], fetch::End::Interrupted);
             }
         }
         assert_eq!(ended, [(sa, fetch::End::Done), (sb, fetch::End::Done)]);

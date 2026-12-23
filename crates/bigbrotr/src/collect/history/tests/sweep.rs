@@ -200,7 +200,7 @@ enum Goes {
     Paused,
     /// It closes in the middle of the answer, and does not come back.
     Closed,
-    /// Its request is open for too long.
+    /// It answers its request for too long.
     Late,
     /// The role stops cleanly, and the relay is gone when it starts again.
     Stopped,
@@ -209,8 +209,8 @@ enum Goes {
 // Property: the open rows of a relay that is dropped, paused, closed, late, or gone after a clean stop go to the other
 // relay that announced the same ids, and no announcement is lost: each of the two has a sighting of each id. Source of
 // truth: `wanted` and `sightings`; docs/spec/collect.md#sweep and #slow-request. Hostile: the first relay takes the
-// request and answers nothing, or closes in the middle of its answer. Race: the rows of the second relay come while the
-// first one has the request.
+// request and answers nothing, closes in the middle of its answer, or writes one event in 5 s. Race: the rows of the
+// second relay come while the first one has the request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn open_rows_go_to_another_relay() {
     use Goes::*;
@@ -219,7 +219,7 @@ async fn open_rows_go_to_another_relay() {
         let db = TempDb::new().await;
         let mut own = Own::default();
         let (corpus, hostile) = match goes {
-            Closed => (&events[..], TRICKLE),
+            Closed | Late => (&events[..], TRICKLE),
             _ => (&[][..], Hostile::NoEose),
         };
         let first = own
@@ -266,7 +266,8 @@ async fn open_rows_go_to_another_relay() {
         })
         .await;
         let by_first = seen(&db, first, "req").await;
-        assert_eq!(by_first.is_empty(), !matches!(goes, Closed), "{goes:?}");
+        let answers = matches!(goes, Closed | Late);
+        assert_eq!(by_first.is_empty(), !answers, "{goes:?}");
         for relay in [first, second] {
             assert_eq!(sighted(&db, relay).await, hex_ids(&events), "{goes:?}");
         }
@@ -300,12 +301,13 @@ async fn late_requests_free_the_fetch() {
         (0..FETCH_SLOTS).all(|i| own.asked(i).len() == 1)
     })
     .await;
-    // This step finds the requests open, 0 s old.
-    role.step().await;
-    let last = own.relays[FETCH_SLOTS].0;
+    let relays: Vec<RelayId> = own.relays.iter().map(|(r, _)| *r).collect();
+    let (last, slow) = (relays[FETCH_SLOTS], &relays[..FETCH_SLOTS]);
+    // This step finds the requests open: their time starts.
+    role.step_with_bytes(slow).await;
     assert_eq!(wanted_rows(&db, last).await, 600);
     assert!(own.asked(FETCH_SLOTS).is_empty());
-    role.step().await;
+    role.step_with_bytes(slow).await;
     role.until("no row of the last relay", || async {
         wanted_rows(&db, last).await == 0
     })
@@ -315,6 +317,202 @@ async fn late_requests_free_the_fetch() {
     for (i, events) in chunks[..FETCH_SLOTS].iter().enumerate() {
         assert_eq!(own.asked(i).len(), 1, "a late relay gets no second request");
         none_lost(&db, own.relays[i].0, events).await;
+    }
+    role.stop().await;
+}
+
+// Property: the waits that collect itself makes for a request make it late never: 40 healthy relays have the same 500
+// events and a row for each, a credit of 1 byte gives no permit for five steps of the plan, 601 s each, and once there
+// is credit each id is asked once, in at most 16 requests. Else each step gives the ids to the next holders, and the
+// requests that wait go out too. Source of truth: the requests that the relays count and `wanted`;
+// docs/spec/collect.md#slow-request. Restricted: more holders than the connections of the fetch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_of_collect_makes_no_request_late() {
+    const HOLDERS: usize = 40;
+    let events = synthetic(500);
+    let db = TempDb::new().await;
+    let mut own = Own::default();
+    for _ in 0..HOLDERS {
+        let relay = own.add(&db, &events, ReplayClass::Paged, None).await;
+        want(&db, relay, &events).await;
+    }
+    let wiring = Wiring {
+        slow: SLOW,
+        credit: 1,
+        ..by_step()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
+    for _ in 0..5 {
+        role.step().await;
+    }
+    assert!((0..HOLDERS).all(|i| own.asked(i).is_empty()));
+    role.credit.set(CREDIT);
+    role.until("no row", || async {
+        let rows = "SELECT count(*) FROM wanted WHERE relay >= $1";
+        pg_count(&db, rows, RelayId(0)).await == 0
+    })
+    .await;
+    let asked: Vec<BTreeSet<EventId>> = (0..HOLDERS).flat_map(|i| own.asked(i)).collect();
+    assert!(asked.len() <= FETCH_SLOTS, "{} requests", asked.len());
+    let ids: Vec<EventId> = asked.into_iter().flatten().collect();
+    assert_eq!(ids.len(), 500, "an id asked twice");
+    for (relay, _) in &own.relays {
+        assert_eq!(sighted(&db, *relay).await, hex_ids(&events));
+    }
+    role.stop().await;
+}
+
+// Property: late requests keep to the half of the history pool that the sweep may take, so slow relays leave the other
+// half to history: of four relays that write one event in 5 s, with 600 rows each, two hold a place of the four, and a
+// NIP-77 relay that comes later covers its window. A relay whose request is late gets no session, which would wait
+// behind that request: of the two, one is late. Source of truth: the requests that the relays count, `sessions FINAL`
+// and the sessions that the actors open; docs/spec/collect.md#slow-request, a quarter of the pool. Restricted: a pool
+// of 4. Hostile: relays that are never silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_relays_leave_half_of_the_pool() {
+    const SLOW_RELAYS: usize = 4;
+    let db = TempDb::new().await;
+    let corpus = synthetic(SLOW_RELAYS * 600);
+    let mut own = Own::default();
+    for events in corpus.chunks(600) {
+        let relay = own
+            .add(&db, events, ReplayClass::Paged, Some(TRICKLE))
+            .await;
+        want(&db, relay, events).await;
+    }
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let good = own.add(&db, &synthetic(100), nip77, None).await;
+    asks::write_class(&db, good, Class::Nip77).await;
+    set_state(&db, good, "dormant").await;
+    let wiring = Wiring {
+        slow: SLOW,
+        discovered: true,
+        sockets: Sockets {
+            live: 1_000,
+            history: 4,
+        },
+        ..by_step()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    let asked = || -> Vec<RelayId> {
+        let slow = own.relays[..SLOW_RELAYS].iter().enumerate();
+        let slow = slow.filter(|(i, _)| !own.asked(*i).is_empty());
+        slow.map(|(_, (relay, _))| *relay).collect()
+    };
+    role.until("two slow relays asked", || async { asked().len() == 2 })
+        .await;
+    let two = asked();
+    for _ in 0..3 {
+        role.step_with_bytes(&two).await;
+    }
+    for relay in &two {
+        asks::write_class(&db, *relay, Class::Paged).await;
+    }
+    set_state(&db, good, "active").await;
+    while november_neg(&db, good).await.is_none() {
+        assert!(role.steps() < 100, "no session of the relay that serves");
+        role.step_with_bytes(&two).await;
+    }
+    assert_eq!(november_neg(&db, good).await.unwrap().0, "ok");
+    assert_eq!(asked(), two, "a third slow relay holds a place");
+    let opened = role.tapped.lock().unwrap().opened.clone();
+    let walks: BTreeSet<RelayId> = opened.iter().map(|(relay, _)| *relay).collect();
+    assert!(!two.iter().all(|relay| walks.contains(relay)), "{opened:?}");
+    role.stop().await;
+}
+
+// Property: a NIP-77 session whose body request waits for a permit over steps of the plan ends `no_credit` when the
+// credit goes to 0, as its relay failed nothing. Source of truth: `sessions FINAL`; docs/spec/collect.md#scheduler,
+// "Budget". Restricted: a credit of 1 byte, which gives the request no permit and does not stop it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_that_waits_ends_no_credit() {
+    let events = synthetic(300);
+    let db = TempDb::new().await;
+    let mut own = Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let relay = own.add(&db, &events, nip77, None).await;
+    asks::write_class(&db, relay, Class::Nip77).await;
+    let wiring = Wiring {
+        slow: SLOW,
+        ..by_step()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    role.hold_neg_end.send_replace(true);
+    while wanted_rows(&db, relay).await < 300 {
+        assert!(role.steps() < 100, "no session of the window");
+        role.step_and_epoch().await;
+    }
+    role.credit.set(1);
+    role.release(relay);
+    for _ in 0..5 {
+        role.step_and_epoch().await;
+    }
+    assert!(own.asked(0).is_empty() && november_neg(&db, relay).await.is_none());
+    role.credit.set(0);
+    role.until("the final row", || async {
+        november_neg(&db, relay).await.is_some()
+    })
+    .await;
+    assert_eq!(november_neg(&db, relay).await.unwrap().0, "no_credit");
+    none_lost(&db, relay, &events).await;
+    role.stop().await;
+}
+
+// Property: the rows that a relay with another class has from before the start count against the part of each NIP-77
+// relay: with 4,900 rows of 5,000 taken, a relay that announces 2,000 ids starts no session and `neg` stays; when those
+// rows are gone, it starts. Source of truth: the sessions that the actors open, by the step of the plan, and each `neg`
+// of the governor; docs/spec/flow.md#wanted-share (a session starts while the others leave a tenth). Hostile: the
+// other relay serves none of its ids.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_from_before_a_start_count() {
+    let db = TempDb::new().await;
+    let mut own = Own::default();
+    let paged = own
+        .add(&db, &[], ReplayClass::Paged, Some(Hostile::NoEose))
+        .await;
+    want_made_up(&db, paged, 4_900).await;
+    let ids = Hostile::Advertise {
+        ids: 2_000,
+        serve: false,
+    };
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let relay = own.add(&db, &[], nip77, Some(ids)).await;
+    asks::write_class(&db, relay, Class::Nip77).await;
+    let wiring = Wiring {
+        hold_from: vec![(relay, Trigger::Fetched)],
+        wanted_max: Some(5_000),
+        wanted: WantedRows {
+            total: 5_000,
+            per_relay: 1_000,
+        },
+        ..by_step()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    for _ in 0..4 {
+        role.step_and_epoch().await;
+    }
+    let full = role.steps();
+    db.postgres()
+        .execute(
+            "DELETE FROM wanted WHERE relay = $1",
+            &[&i32::try_from(paged.0).unwrap()],
+        )
+        .await
+        .unwrap();
+    while wanted_rows(&db, relay).await < 1_000 {
+        assert!(role.steps() < 100, "no session once there is room");
+        role.step_and_epoch().await;
+    }
+    {
+        let tapped = tapped.lock().unwrap();
+        assert!(
+            tapped.opened.iter().all(|(_, step)| *step > full),
+            "{:?}",
+            tapped.opened
+        );
+        let holds = |(n, _): &(governor::Neg, u64)| *n != governor::Neg::MayStart;
+        assert!(!tapped.neg.iter().any(holds), "{:?}", tapped.neg);
     }
     role.stop().await;
 }
@@ -509,13 +707,8 @@ async fn a_session_does_not_wait_for_a_late_relay() {
     .await;
     set_state(&db, relay, "active").await;
     while november_neg(&db, relay).await.is_none() {
-        role.step().await;
-        let steps = role.steps();
-        assert!(steps < 100, "the session waits");
-        let acks = role.acks.clone();
-        let w = acks.borrow().map(|a| a.w_ms);
-        role.until("an epoch", || async { acks.borrow().map(|a| a.w_ms) > w })
-            .await;
+        assert!(role.steps() < 100, "the session waits");
+        role.step_and_epoch().await;
     }
     let (status, found, missing, _) = november_neg(&db, relay).await.unwrap();
     assert_eq!((status.as_str(), missing), ("ok", 0), "found {found}");

@@ -146,9 +146,8 @@ const SWEEP_READS: usize = 16;
 /// (docs/spec/collect.md#sweep): the rows that every pass leaves (relays with a running NEG session, no actor or a host
 /// pause) and the rows of a relay that takes no request (a failed dial) are not read again at each step.
 const SWEEP_REST: Duration = Duration::from_secs(600);
-/// A body request that is still open this long after the first plan step that found it open is late: its relay is slow,
-/// or the request waits in the actor. Twice the silence that ends a request, so a relay that answers nothing ends its
-/// own.
+/// A body request whose relay needs this long for its answer is late (docs/spec/collect.md#slow-request): twice the
+/// silence that ends a request.
 pub(super) const REQUEST_SLOW: Duration = Duration::from_secs(60);
 /// NIP-77 sessions in a row that end `interrupted` by the relay: the relay is probed again
 /// (docs/spec/collect.md#class).
@@ -417,12 +416,37 @@ struct Ending {
 struct Asked {
     /// Without the ids that came before it was late.
     req: Request,
-    /// The history session of the relay that ran when the request went to its actor: the request waits for its end.
-    behind: Option<SessionId>,
-    /// The first plan step that found it open.
-    seen: Option<SystemTime>,
-    /// It is open for too long (`Setup::slow`): `Fetch` gave its ids back.
+    /// What the last plan step saw of its answer.
+    seen: Option<Seen>,
+    /// `Fetch` gave its ids back (`Runner::slow_requests`).
     late: bool,
+}
+
+/// How long a relay answers a body request.
+struct Seen {
+    at: SystemTime,
+    /// The UTC day, and the bytes that the relay sent in it on its history socket.
+    bytes: (i64, u64),
+    /// The plan steps with bytes, together.
+    answers: Duration,
+}
+
+impl Asked {
+    /// The step at `now`, when the relay has sent `bytes`: how long it answers so far. A request waits in its actor for
+    /// a permit, for the bandwidth budget and for the ceiling of the host; no byte comes in these waits, which are not
+    /// the relay's, so the time of a step with no byte does not count.
+    fn answers(&mut self, now: SystemTime, bytes: (i64, u64)) -> Duration {
+        let seen = self.seen.get_or_insert(Seen {
+            at: now,
+            bytes,
+            answers: Duration::ZERO,
+        });
+        if seen.bytes != bytes {
+            seen.answers += now.duration_since(seen.at).unwrap_or_default();
+        }
+        (seen.at, seen.bytes) = (now, bytes);
+        seen.answers
+    }
 }
 
 pub(super) struct Runner {
@@ -449,6 +473,8 @@ pub(super) struct Runner {
     fetch: Fetch,
     /// The open body request of each relay.
     asked: HashMap<RelayId, Asked>,
+    /// The `wanted` rows of every relay were counted once.
+    counted: bool,
     ladder: Ladder,
     neg_errors: HashMap<RelayId, u32>,
     probing: HashSet<RelayId>,
@@ -517,6 +543,7 @@ impl Runner {
             runs: BTreeMap::new(),
             fetch: Fetch::default(),
             asked: HashMap::new(),
+            counted: false,
             ladder: Ladder::default(),
             neg_errors: HashMap::new(),
             probing: HashSet::new(),
@@ -642,14 +669,28 @@ impl Runner {
         self.drain().await;
     }
 
-    /// The body requests that are open for too long are late: the ids that did not come are free for other relays, with
-    /// no attempt counted, and the request holds neither a connection of the fetch nor a turn of the sweep. Its relay
-    /// gets no other request until it ends, and a body that still comes on it counts as any other
-    /// (docs/spec/collect.md#slow-request).
+    /// A body request is late when its relay answers it for `Setup::slow`, and when its dial waits for the next hour:
+    /// the ids that did not come are free for other relays, with no attempt counted, and the request holds neither a
+    /// connection of the fetch nor a turn of the sweep. Its relay gets nothing more until it ends, and a body that
+    /// still comes on it counts as any other. It keeps its place of the history pool, so late requests take at most a
+    /// quarter of the pool: past that a request is not late yet (docs/spec/collect.md#slow-request).
     fn slow_requests(&mut self) {
-        for asked in self.asked.values_mut().filter(|a| !a.late) {
-            let seen = *asked.seen.get_or_insert(self.now);
-            if self.now.duration_since(seen).unwrap_or_default() < self.setup.slow {
+        let open = self.asked.iter().filter(|(_, a)| !a.late);
+        let open: Vec<RelayId> = open.map(|(r, _)| *r).collect();
+        for relay in open {
+            let status = read_actors(&self.parts.actors)
+                .get(&relay)
+                .map(|a| a.status());
+            let Some(status) = status else {
+                continue;
+            };
+            let waits = matches!(self.reach(relay), Some((Reach::Wait, _)));
+            let room = self.of_its_own(relay) || self.late() < self.history_pool() / 4;
+            let Some(asked) = self.asked.get_mut(&relay) else {
+                continue;
+            };
+            let answers = asked.answers(self.now, (status.day, status.served_today));
+            if !waits && !(room && answers >= self.setup.slow) {
                 continue;
             }
             asked.late = true;
@@ -673,10 +714,29 @@ impl Runner {
             if let Some(run) = self.runs.get_mut(&asked.req.session) {
                 run.came = run.came.saturating_add(n);
             }
-            // It went out, or its relay has work of its own: no reason for a rest of the sweep.
-            self.sweep.sent = true;
+            // It went out: no reason for a rest of the sweep.
+            self.sweep.sent |= !waits;
             self.fetch.late(asked.req.no, &came);
         }
+    }
+
+    /// Whether the open request to `relay` is of a NIP-77 session of `relay`: it holds the place of that session.
+    fn of_its_own(&self, relay: RelayId) -> bool {
+        let asked = self.asked.get(&relay);
+        let run = asked.and_then(|a| self.runs.get(&a.req.session));
+        run.is_some_and(|r| r.relay == relay)
+    }
+
+    /// The places of the history pool that late requests hold, but those that a session has with its own relay.
+    fn late(&self) -> usize {
+        let holds = |r: RelayId| !matches!(self.reach(r), Some((Reach::Wait, _)));
+        let late = self.asked.iter().filter(|(_, a)| a.late);
+        late.filter(|(r, _)| !self.of_its_own(**r) && holds(**r))
+            .count()
+    }
+
+    fn half_pool(&self) -> usize {
+        self.history_pool().div_ceil(2)
     }
 
     /// One read of the registry (docs/spec/collect.md#relays): stops the actor of each relay that is not collected any
@@ -1051,6 +1111,9 @@ impl Runner {
                 ways.works(relay, Reach::Visit, &host);
             }
         }
+        for relay in self.running() {
+            ways.runs(relay);
+        }
         for relay in relays {
             if let Some((reach, host)) = self.reach(relay) {
                 ways.add(relay, reach, &host);
@@ -1290,9 +1353,10 @@ impl Runner {
     }
 
     /// Counts the `wanted` rows of each NIP-77 relay, and of each other one that had rows at the last count: the rows
-    /// of a relay with another class now, or with no actor, still take their part of the table.
+    /// of a relay with another class now, or with no actor, still take their part of the table. The first count is of
+    /// every relay of the registry; from then on only the stage adds rows, and the board counts them.
     async fn count_wanted(
-        &self,
+        &mut self,
         probes: &BTreeMap<RelayId, pg::Probed>,
     ) -> Result<(), bigbrotr_store::Error> {
         let nip77 = probes
@@ -1302,10 +1366,15 @@ impl Runner {
         let mut relays: BTreeSet<RelayId> = nip77.collect();
         self.parts.board.wanted_only(&relays);
         relays.extend(self.parts.board.wanted_relays());
+        if !self.counted {
+            let all = self.parts.store.relay_endpoints().await?;
+            relays.extend(all.iter().map(|r| r.relay.id));
+        }
         for relay in relays {
             let rows = self.parts.store.wanted_count(relay).await?;
             self.parts.board.wanted(relay, rows);
         }
+        self.counted = true;
         Ok(())
     }
 
@@ -1351,8 +1420,9 @@ impl Runner {
             .collect();
         let mut relays = Vec::new();
         // The relays that this step may give a session: none in its host pause, whose session would wait for a new
-        // connection, in the wait of the ladder or probed. While the governor holds new NIP-77 sessions, the plan gives a
-        // NIP-77 relay only a walk that adds no `wanted` row (`Inputs::nip77`; docs/spec/flow.md#neg).
+        // connection, in the wait of the ladder, probed, or with a late request, behind which a session would wait. While
+        // the governor holds new NIP-77 sessions, the plan gives a NIP-77 relay only a walk that adds no `wanted` row
+        // (`Inputs::nip77`; docs/spec/flow.md#neg).
         let mut asked = HashSet::new();
         let mut held_hosts = HashMap::new();
         // Before the sweep of this step: the relays that found no place at the last one get theirs.
@@ -1378,6 +1448,7 @@ impl Runner {
             if let Some(u) = &held {
                 held_hosts.insert(relay, u.host().to_owned());
             } else if !(self.probing.contains(&relay)
+                || self.asked.get(&relay).is_some_and(|a| a.late)
                 || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
             {
                 asked.insert(relay);
@@ -1937,21 +2008,13 @@ impl Runner {
         }));
     }
 
-    /// The relays whose open request cannot go out yet, as its dial waits or a session of the relay runs before it, and
-    /// those whose request is late. Such a request holds none of the connections of the fetch, and in the sweep its
-    /// relay holds no turn and no rows of the next page: else as many of them as those stop every other relay.
-    fn waiting(&self) -> BTreeSet<RelayId> {
-        let runs = |s| self.runs.get(&s).is_some_and(|r| r.ended.is_none());
-        let waits = |relay: RelayId, asked: &Asked| {
-            asked.late
-                || asked.behind.is_some_and(runs)
-                || matches!(self.reach(relay), Some((Reach::Wait, _)))
-        };
-        let asked = self.asked.iter();
-        asked
-            .filter(|(r, a)| waits(**r, a))
-            .map(|(r, _)| *r)
-            .collect()
+    /// The relays whose actor runs a session or a probe. No body request goes to them, as it would wait behind that; the
+    /// bodies that only such a relay has are asked at its end, before the next step of the plan gives it a session. In
+    /// the sweep they take no turn from another relay, and no rows of the next page: else 16 of them stop all others.
+    fn running(&self) -> BTreeSet<RelayId> {
+        let runs = self.runs.values().filter(|r| r.ended.is_none());
+        let relays = runs.map(|r| r.relay);
+        relays.chain(self.probing.iter().copied()).collect()
     }
 
     /// The body requests that the free connections take, the ids that failed and the sessions that wait on nothing.
@@ -1960,8 +2023,12 @@ impl Runner {
     fn pump(&mut self) {
         self.end_turns();
         let mut ways = self.ways(self.fetch.relays());
-        let out = self.asked.len() - self.waiting().len();
-        let slots = FETCH_SLOTS.saturating_sub(out);
+        let out = self.asked.values().filter(|a| !a.late).count();
+        // In a pool of which 16 places are more than half, a late request keeps its connection too: the plan needs the
+        // others.
+        let all = FETCH_SLOTS.max(self.half_pool());
+        let most = FETCH_SLOTS.min(all.saturating_sub(self.late()));
+        let slots = most.saturating_sub(out);
         let step = self.fetch.step(&self.served, &mut ways, slots);
         // Fetch fails an id also without a count of the store: a row at the last attempt when its session came, or
         // a count that the store did not write. `fetched` gives the hub the failures that the store counted.
@@ -1971,12 +2038,8 @@ impl Runner {
             if let Some(h) = read_actors(&self.parts.actors).get(&req.relay) {
                 h.fetch(req.ids.clone(), req.session);
             }
-            let mut runs = self.runs.iter();
-            let behind = runs.find(|(_, r)| r.relay == req.relay && r.ended.is_none());
-            let behind = behind.map(|(session, _)| *session);
             let asked = Asked {
                 req,
-                behind,
                 seen: None,
                 late: false,
             };
@@ -2217,7 +2280,7 @@ impl Runner {
         refused: bool,
         budget: bool,
     ) {
-        let Some(Asked { req, late, .. }) = self.asked.remove(&relay) else {
+        let Some(Asked { req, .. }) = self.asked.remove(&relay) else {
             return;
         };
         // An id that came as a copy of a kind at `skip`, whose id the map holds now, is no failed attempt: for `Fetch`
@@ -2231,10 +2294,12 @@ impl Runner {
         // Not those of a late request that another one brought first.
         let first = came.iter().filter(|id| self.fetch.holds(id)).count();
         let first = u64::try_from(first).unwrap_or(u64::MAX);
-        self.fetch.report(req.no, &missed, unsent, refused);
-        if budget && !unsent.is_empty() && !late {
-            self.fetch.stop(req.session, fetch::End::NoCredit);
-        }
+        let why = match (refused, budget) {
+            (true, _) => fetch::End::Refused,
+            (false, true) => fetch::End::NoCredit,
+            (false, false) => fetch::End::Interrupted,
+        };
+        self.fetch.report(req.no, &missed, unsent, why);
         self.parts
             .tally
             .fetched(now_ms(), u64::try_from(came.len()).unwrap_or(u64::MAX));
@@ -2292,10 +2357,10 @@ impl Runner {
         sessions.find(|(_, s)| **s == session).map(|(r, _)| *r)
     }
 
-    /// The most relays that the sweep serves at one time: at most half of the history pool, so a long sweep leaves the
-    /// other half to the plan, the probes and the bodies of the NEG sessions.
+    /// The most relays that the sweep serves at one time: with the late requests at most half of the history pool, so a
+    /// long sweep leaves the other half to the plan, the probes and the bodies of the NEG sessions.
     fn sweep_most(&self) -> usize {
-        FETCH_SLOTS.min(self.history_pool().div_ceil(2))
+        FETCH_SLOTS.min(self.half_pool().saturating_sub(self.late()))
     }
 
     /// The open rows of `relay` in the sweep.
@@ -2314,8 +2379,14 @@ impl Runner {
     /// rows is open; after `Setup::visit`, whatever it has left, as no page says who waits while every turn is taken
     /// and full; when a NIP-77 session of it starts; when its request is late; and when its next request would wait for
     /// a connection or its host is paused. The rows that it leaves in no request go out of the fetch, so they hold no
-    /// room, and a later pass finds them.
+    /// room, and a later pass finds them. The time of a turn stands while the actor of its relay runs a session: the
+    /// first rows go out at the end of that one.
     fn end_turns(&mut self) {
+        for relay in self.running() {
+            if let Some(start) = self.sweep.serves.get_mut(&relay) {
+                *start = self.now;
+            }
+        }
         let sweep = &self.sweep;
         let busy = self.busy();
         let over = |(r, start): (&RelayId, &SystemTime)| {
@@ -2341,7 +2412,7 @@ impl Runner {
         }
     }
 
-    /// The relays with a turn of the sweep that one more relay would wait for: not those whose request waits.
+    /// The relays with a turn of the sweep that one more relay would wait for: not those whose rows wait (`running`).
     fn serving(&self, waiting: &BTreeSet<RelayId>) -> usize {
         let serves = self.sweep.serves.keys();
         serves.filter(|r| !waiting.contains(r)).count()
@@ -2353,7 +2424,7 @@ impl Runner {
     /// when half of the turns are free: one slow relay does not hold them.
     async fn sweep(&mut self, step: bool) {
         self.end_turns();
-        let waiting = self.waiting();
+        let waiting = self.running();
         let mut looks = self.sweep.later && self.serving(&waiting) <= self.sweep_most() / 2;
         let mut lacks = None;
         for _ in 0..SWEEP_READS {
@@ -2429,7 +2500,7 @@ impl Runner {
             open.insert(*relay, self.fetch.open(*session));
         }
         let mut all: usize = open.values().sum();
-        // The open rows of the relays whose request waits.
+        // The open rows of the relays whose rows wait.
         let held: usize = waiting.iter().filter_map(|r| open.get(r)).sum();
         let mut turns = self.sweep_most().saturating_sub(self.serving(waiting));
         let reads = self.sweep.reads.iter().any(|r| self.hungry(*r, waiting))
@@ -2505,7 +2576,7 @@ impl Runner {
         let mut given = 0usize;
         for mut w in asks.drain(..) {
             w.holders.retain(|r| askable.contains(r));
-            // The relays whose requests wait get no more once they have a page of rows: their wait can be long.
+            // The relays whose rows wait get no more once they have a page of them: their wait can be long.
             let full = |r: &RelayId| held >= SWEEP_PAGE && waiting.contains(r);
             let serves = |r: &RelayId| self.sweep.serves.contains_key(r) && !full(r);
             let own: Vec<RelayId> = w.holders.iter().copied().filter(serves).collect();

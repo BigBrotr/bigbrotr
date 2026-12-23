@@ -335,10 +335,10 @@ impl<'a> Harness<'a> {
                         session: s,
                         missed,
                         unsent,
-                        refused,
                         ..
                     } if s == session => {
-                        self.fetch.report(request.no, &missed, &unsent, refused);
+                        let why = fetch::End::Interrupted;
+                        self.fetch.report(request.no, &missed, &unsent, why);
                         break;
                     }
                     other => self.flow.pass(other).await,
