@@ -109,17 +109,21 @@ async fn last_epochs(pg: &impl GenericClient) -> Result<String, Error> {
 /// Waits until no epoch with an open number at the call can store a body any more. A writer writes the rows of
 /// `by_arrival` before the bodies, so a `TRUNCATE` can take a row whose body is not in `events` yet. Once the number is
 /// acknowledged, or its writer has stopped (docs/spec/data.md#writer-stopped), the body is there or never comes.
-async fn bodies_landed(store: &Store, pg: &impl GenericClient) -> Result<(), Error> {
+async fn bodies_landed(
+    store: &Store,
+    pg: &impl GenericClient,
+    hooks: &mut Hooks<'_, Step>,
+) -> Result<(), Error> {
     let mut open = open_epoch::list(pg).await?;
-    while !open.is_empty() {
+    while let Some(&(_, writer)) = open.first() {
+        if store.writer_stopped(writer).await? {
+            open.retain(|(_, of)| *of != writer);
+            continue;
+        }
+        hooks.reached(|s| *s == Step::Open).await;
         tokio::time::sleep(OPEN_POLL).await;
         let now = open_epoch::list(pg).await?;
         open.retain(|number| now.contains(number));
-        if let Some(&(_, writer)) = open.first()
-            && store.writer_stopped(writer).await?
-        {
-            open.retain(|(_, of)| *of != writer);
-        }
     }
     Ok(())
 }
@@ -129,6 +133,8 @@ async fn bodies_landed(store: &Store, pg: &impl GenericClient) -> Result<(), Err
 pub enum Step {
     /// The table is empty and `state` says `rebuilding`.
     Truncated,
+    /// Of `by_arrival`: an epoch that was open when the table was emptied is still open, and the rebuild waits for it.
+    Open,
     /// The governor gave no go-ahead; the rebuild asks again in `GO_AHEAD_POLL`.
     Waiting,
     /// Before the insert of month `n` of the list, counted from 0, once the go-ahead came.
@@ -207,7 +213,7 @@ pub async fn run_with(
         return Ok(Rebuild::Done(doc));
     }
     if tbl == Locator::ByArrival {
-        bodies_landed(store, &lock.0).await?;
+        bodies_landed(store, &lock.0, &mut hooks).await?;
     }
     let rows = Rows::of(&lock.0, tbl).await?;
     // Step 3: the months that hold rows now. A row of `events` that lands later is in the table by the chain: a locator

@@ -11,6 +11,7 @@ use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
 use bigbrotr_store::migrations::{
@@ -22,7 +23,8 @@ use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
 use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
 use bigbrotr_store::ops::{
-    Facts, Hooks, LOCATORS, Marks, OpsCmd, OpsReport, Plan, doctor, rebuild, reconcile, repair,
+    Facts, Halt, Hooks, LOCATORS, Marks, OpsCmd, OpsReport, Plan, REBUILT, doctor, rebuild,
+    reconcile, repair,
 };
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -471,7 +473,7 @@ async fn backup_verify_restores_counts() {
         } else if f.table == "job" {
             assert_eq!(u64::try_from(n).unwrap(), f.rows + 1, "its own mark");
         } else if f.table == "derived" {
-            assert_eq!((n, f.rows), (4, 0), "one row per locator");
+            assert_eq!((n, f.rows), (5, 0), "one row per locator");
         } else {
             assert_eq!(u64::try_from(n).unwrap(), f.rows, "{}", f.table);
         }
@@ -1729,7 +1731,7 @@ async fn stopped_restore_is_named() {
         .await
         .unwrap();
     assert!(sightings > 0, "no table was restored");
-    for tbl in LOCATORS {
+    for tbl in REBUILT {
         assert_eq!(states(&b, tbl).await, ok("rebuilding"), "{tbl:?}");
     }
 
@@ -1802,7 +1804,7 @@ async fn stopped_restore_is_named() {
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&c, &m).await, want(&m));
     assert!(!pg_rows(&c).await.iter().any(|(t, _)| t == "restore_mark"));
-    for tbl in LOCATORS {
+    for tbl in REBUILT {
         assert_eq!(states(&c, tbl).await, ok("rebuilding"), "{tbl:?}");
     }
     restore::whole(c.store()).await.unwrap();
@@ -1917,7 +1919,7 @@ async fn old_day_is_never_not_found() {
     clean(&target).await;
 }
 
-// Property: after a restore the state of each of the four locators is `rebuilding`, in PostgreSQL and in its copy, and
+// Property: after a restore the state of each of the five locators is `rebuilding`, in PostgreSQL and in its copy, and
 // the closing text says that maintain rebuilds each, after the line of the configuration file, in lines of at most 80
 // columns; `doctor` exits 0 with one warning that names the locators left, and maintain. A second restore into the same
 // engines is refused and changes no state. The rebuild of the marked days ends no state and closes no mark. The whole
@@ -1941,8 +1943,8 @@ async fn locators_state_ends_by_whole_rebuild() {
     assert!(derived.iter().all(|l| l.chars().count() <= 80), "{text}");
     let derived = derived.join("\n");
     for words in [
-        "maintain rebuilds each one whole,\n           id_index first",
-        "\"index\n           incomplete\", never \"not found\"",
+        "maintain rebuilds each one whole,\n           id_index first and by_arrival last",
+        "a search that misses and a\n           walk by arrival answer \"index incomplete\", never \"not found\"",
         "to rebuild one now: bigbrotr rebuild <locator>",
     ] {
         assert!(derived.contains(words), "{text}");
@@ -1952,7 +1954,7 @@ async fn locators_state_ends_by_whole_rebuild() {
 
     let open = async || {
         let mut open = Vec::new();
-        for tbl in LOCATORS {
+        for tbl in REBUILT {
             let state = states(&b, tbl).await;
             assert!([ok("ok"), ok("rebuilding")].contains(&state), "{state:?}");
             if state != ok("ok") {
@@ -1982,28 +1984,81 @@ async fn locators_state_ends_by_whole_rebuild() {
     };
     let names =
         |left: &[Locator]| -> Vec<String> { left.iter().map(|l| l.as_str().to_owned()).collect() };
-    assert_eq!(open().await, LOCATORS);
-    assert_eq!(warned().await, names(&LOCATORS));
+    assert_eq!(open().await, REBUILT);
+    assert_eq!(warned().await, names(&REBUILT));
     let e = onto(&b, &target, &backup.id).await.unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
     assert!(e.to_string().contains("is not empty"), "{e}");
-    assert_eq!(open().await, LOCATORS);
+    assert_eq!(open().await, REBUILT);
 
     repair::rebuild_marked_with(b.store(), None, Hooks::default())
         .await
         .unwrap();
-    assert_eq!(open().await, LOCATORS);
-    for (i, tbl) in LOCATORS.into_iter().enumerate() {
+    assert_eq!(open().await, REBUILT);
+    for (i, tbl) in REBUILT.into_iter().enumerate() {
         rebuilt(&b, tbl).await;
-        let left = &LOCATORS[i + 1..];
+        let left = &REBUILT[i + 1..];
         assert_eq!(open().await, left, "{tbl:?}");
         assert_eq!(warned().await, names(left), "{tbl:?}");
         let mut marked: Vec<Locator> = marked_days(&b).await.iter().map(|(l, _)| *l).collect();
         marked.sort_by_key(|l| LOCATORS.iter().position(|x| x == l));
         marked.dedup();
-        assert_eq!(marked, left, "{tbl:?}");
+        let marks_left: Vec<&Locator> = left.iter().filter(|l| LOCATORS.contains(l)).collect();
+        assert_eq!(marked.iter().collect::<Vec<_>>(), marks_left, "{tbl:?}");
         assert_eq!(actual(&b, tbl).await, expected(&b, tbl, "1").await);
     }
+    clean(&target).await;
+}
+
+// Property: a restore brings back `batch` and no row of `by_arrival`, so the end of the walk is that of the backup and the
+// table is empty: the look that the walk by arrival takes is not complete then, nor while a rebuild of the table runs, nor
+// after one that stopped. After the whole rebuild it is, and every restored event has a row at or below the end of the
+// walk. `doctor` and the closing text name `by_arrival`. Source of truth: docs/spec/api.md#read-paths (a list that walks
+// an incomplete table is `503 index-incomplete`; `incomplete::arrival_waits_for_its_rebuild` of the query core reads the
+// page), the events written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn arrival_walk_waits_for_its_rebuild() {
+    let (a, old, new) = old_and_new().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    assert!(doc.render(Marks::PIPE).contains("by_arrival"));
+    let doctor = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
+        .await
+        .unwrap();
+    let named = |f: &doctor::Finding| f.key == "derived" && f.detail.contains("by_arrival");
+    assert!(doctor.findings.iter().any(named), "{:?}", doctor.findings);
+
+    let coordination = Coordination::connect(&b.postgres_url()).await.unwrap();
+    let look = async || coordination.look(Locator::ByArrival).await.unwrap();
+    let rows = async || -> Vec<(u64, String)> {
+        b.clickhouse()
+            .query("SELECT epoch, lower(hex(id8)) FROM by_arrival FINAL ORDER BY epoch, id8")
+            .fetch_all()
+            .await
+            .unwrap()
+    };
+    assert_eq!(coordination.end_of_walk().await.unwrap(), Some(2));
+    assert!(rows().await.is_empty());
+    assert!(look().await.complete().is_err());
+    let collect = b.store().collect_lock().await.unwrap();
+    for hooks in [
+        Hooks::awaiting(rebuild::Step::Month(1), async {
+            assert!(look().await.complete().is_err());
+        }),
+        Hooks::killed(rebuild::Step::Month(1)),
+        Hooks::default(),
+    ] {
+        let stops = matches!(hooks.halt, Some(Halt::Kill(_)));
+        let mut progress = |_: &rebuild::MonthDone| ();
+        let run = rebuild::run_with(b.store(), Locator::ByArrival, ROOM, &mut progress, hooks);
+        with_go_ahead(&b, &collect, run).await.unwrap();
+        assert_eq!(look().await.complete().is_err(), stops);
+        super::rebuild::lock_free(&b, Locator::ByArrival).await;
+    }
+    let row = |epoch, e: &Event| (epoch, hex::encode(&e.id.0[..8]));
+    assert_eq!(rows().await, [row(1, &old), row(2, &new)]);
     clean(&target).await;
 }
 

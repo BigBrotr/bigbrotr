@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventItem;
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use super::{
