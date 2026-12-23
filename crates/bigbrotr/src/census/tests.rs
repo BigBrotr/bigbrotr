@@ -22,7 +22,6 @@ use crate::config::{Census, Publish, Vantage};
 use crate::record;
 
 #[path = "../../../census/tests/common/mmdb.rs"]
-#[allow(dead_code, reason = "the tests of `census` use the rest of it")]
 mod mmdb;
 
 /// The resolver of this test: each relay name to its address.
@@ -186,24 +185,35 @@ async fn checks_dial() {
     let metrics = CensusMetrics::default();
     let dir = std::env::temp_dir().join(format!("{}-databases", db.name()));
     std::fs::create_dir_all(&dir).unwrap();
-    let database = |name: &'static str, says: (&'static str, mmdb::Value)| {
+    let database = |name: &'static str, prefixes: &[(Ipv4Addr, u8, mmdb::Value)]| {
         let path = dir.join(format!("{name}.mmdb"));
-        let all = [(
-            Ipv4Addr::new(127, 1, 4, 0),
-            24,
-            mmdb::Value::Map(vec![says]),
-        )];
-        std::fs::write(&path, mmdb::file(name, 1_796_083_200, &all)).unwrap();
+        std::fs::write(&path, mmdb::file(name, 1_796_083_200, prefixes)).unwrap();
         Some(path.display().to_string())
     };
-    let country = mmdb::Value::Map(vec![("iso_code", mmdb::Value::Text("IT"))]);
+    let relays_at = Ipv4Addr::new(127, 1, 4, 0);
+    let place = mmdb::Value::Map(vec![
+        (
+            "country",
+            mmdb::Value::Map(vec![("iso_code", mmdb::Value::Text("IT"))]),
+        ),
+        (
+            "location",
+            mmdb::Value::Map(vec![
+                ("latitude", mmdb::Value::Double(41.5)),
+                ("longitude", mmdb::Value::Double(12.5)),
+            ]),
+        ),
+    ]);
+    let network = mmdb::Value::Map(vec![("autonomous_system_number", mmdb::Value::U32(64_500))]);
+    // The country file is damaged at the address of the third relay, which its `dns` check sees.
+    let places_of = [
+        (relays_at, 24, place),
+        (Ipv4Addr::LOCALHOST, 32, mmdb::Value::Lost),
+    ];
     let of_file = crate::config::Config {
         census: Census {
-            geo_database: database("Test-Country", ("country", country)),
-            asn_database: database(
-                "Test-ASN",
-                ("autonomous_system_number", mmdb::Value::U32(64_500)),
-            ),
+            geo_database: database("Test-Country", &places_of),
+            asn_database: database("Test-ASN", &[(relays_at, 24, network)]),
             ..Census::default()
         },
         publish: Publish {
@@ -281,23 +291,22 @@ async fn checks_dial() {
         .clickhouse()
         .query(
             "SELECT concat(replaceOne(toString(ip), '::ffff:', ''), ' ', edition, ' ', if(country = '', '-', toString(country)), \
-               ' ', ifNull(toString(asn), '-')) AS row \
+               ' ', ifNull(toString(lat), '-'), ' ', ifNull(toString(asn), '-')) AS row \
              FROM ip_info FINAL ORDER BY row",
         )
         .fetch_all()
         .await
         .unwrap();
-    // The `dns` check of the third relay sees 127.0.0.1, which no database holds: a row with no value.
+    // The damaged entry gives no row, and the file with no entry for that address a row with no value.
     let (geo, net) = ("Test-Country 2026-12-01", "Test-ASN 2026-12-01");
     assert_eq!(
         looked,
         [
-            format!("127.0.0.1 {net} - -"),
-            format!("127.0.0.1 {geo} - -"),
-            format!("127.1.4.1 {net} - 64500"),
-            format!("127.1.4.1 {geo} IT -"),
-            format!("127.1.4.2 {net} - 64500"),
-            format!("127.1.4.2 {geo} IT -"),
+            format!("127.0.0.1 {net} - - -"),
+            format!("127.1.4.1 {net} - - 64500"),
+            format!("127.1.4.1 {geo} IT 41.5 -"),
+            format!("127.1.4.2 {net} - - 64500"),
+            format!("127.1.4.2 {geo} IT 41.5 -"),
         ]
     );
     let vantage: Vec<String> = db
