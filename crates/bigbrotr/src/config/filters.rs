@@ -41,7 +41,7 @@ impl Filters {
         }
     }
 
-    /// The `live filter` line of `config check`: the REQ filter, then what it means.
+    /// The field `filters.live` of `config check --json`: the REQ filter, then what it means.
     pub(crate) fn live_text(&self) -> String {
         match &self.live {
             Some(kinds) => format!(
@@ -53,7 +53,7 @@ impl Filters {
         }
     }
 
-    /// The `history filter` line.
+    /// Its field `filters.history`.
     pub(crate) fn history_text(&self) -> String {
         let mut s = match &self.history {
             Some(kinds) if kinds.is_empty() => "no request: every kept kind is ephemeral".into(),
