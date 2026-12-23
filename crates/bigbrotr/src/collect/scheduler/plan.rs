@@ -45,8 +45,8 @@ pub(crate) struct Relay {
     pub(crate) cursor: Option<u64>,
     /// Bytes this relay served in the last 24 h.
     pub(crate) served: u64,
-    /// Its `wanted` rows: ids it announced by NIP-77 whose body no relay gave yet.
-    pub(crate) wanted: u64,
+    /// `wanted` has room for a NIP-77 session of it (`share::starts`).
+    pub(crate) room: bool,
     /// `relay_status.depth_limit`: no history below it until the next probe.
     pub(crate) depth_limit: Option<u64>,
     /// The written windows of its closed `req` and `neg` sessions. A written window is exactly what the session
@@ -102,8 +102,6 @@ pub(crate) struct Inputs {
     /// New NIP-77 sessions may start: the governor's `neg` is `may_start` (docs/spec/flow.md#neg). With `false` a
     /// NIP-77 relay gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row.
     pub(crate) nip77: bool,
-    /// A relay with this many `wanted` rows or more starts no NIP-77 session (docs/spec/collect.md#limits).
-    pub(crate) wanted_start: u64,
     /// The bytes of the collector share that the open windows leave free (docs/spec/collect.md#dedupe-map).
     pub(crate) memory: u64,
     /// With less `memory` than this no range is cut: it opens whole or not at all (`floor`).
@@ -176,7 +174,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
         .iter()
         .filter(|r| match r.class {
             Class::Live => false,
-            Class::Nip77 => r.wanted < inputs.wanted_start,
+            Class::Nip77 => r.room,
             Class::Paged => true,
         })
         .collect();
@@ -321,7 +319,7 @@ pub(crate) fn top(cursor: Option<u64>, lowest_refused: Option<u64>, clock: u64) 
 }
 
 /// Sorted, with each run of windows that overlap or touch as one; empty windows left out.
-fn merged(windows: impl Iterator<Item = Window>) -> Vec<Window> {
+pub(super) fn merged(windows: impl Iterator<Item = Window>) -> Vec<Window> {
     let mut spans: Vec<Window> = windows.filter(|c| !c.is_empty()).collect();
     spans.sort_by_key(|c| c.t_from);
     let mut out: Vec<Window> = Vec::with_capacity(spans.len());
@@ -610,7 +608,7 @@ mod tests {
             class,
             cursor: None,
             served,
-            wanted: 0,
+            room: true,
             depth_limit: None,
             covered: Vec::new(),
             broad_filters: false,
@@ -630,7 +628,6 @@ mod tests {
             credit: 1 << 30,
             ways: Ways::free(100),
             nip77: true,
-            wanted_start: 1_000_000,
             memory: u64::MAX,
             floor: 0,
             density: Vec::new(),
@@ -823,8 +820,8 @@ mod tests {
                     );
                     assert_ne!(r.class, Class::Live, "history for a live relay");
                     assert!(
-                        r.class != Class::Nip77 || r.wanted < 1_000_000,
-                        "NIP-77 credit at `wanted_start`"
+                        r.class != Class::Nip77 || r.room,
+                        "NIP-77 credit with no room in `wanted`"
                     );
                     assert!(
                         !busy.contains(relay) && started.insert(*relay),
@@ -917,7 +914,7 @@ mod tests {
                 .map(|i| {
                     let class = [Class::Nip77, Class::Paged, Class::Live][usize::try_from(draw(&mut rng) % 3).unwrap()];
                     let mut r = relay(u32::try_from(i).unwrap(), class, draw(&mut rng) % 4);
-                    r.wanted = [0, 999_999, 1_000_000, 5_000_000][usize::try_from(draw(&mut rng) % 4).unwrap()];
+                    r.room = draw(&mut rng).is_multiple_of(2);
                     if draw(&mut rng).is_multiple_of(3) {
                         r.cursor = Some(clock - draw(&mut rng) % (400 * DAY));
                     }
@@ -955,7 +952,6 @@ mod tests {
                     credit: if draw(&mut rng).is_multiple_of(8) { 0 } else { 1 << 30 },
                     ways: Ways::free(usize::try_from(draw(&mut rng) % 6).unwrap()),
                     nip77: !draw(&mut rng).is_multiple_of(4),
-                    wanted_start: 1_000_000,
                     memory,
                     floor: if draw(&mut rng).is_multiple_of(2) { 0 } else { draw(&mut rng) % 200_000_000 },
                     density: density.clone(),
@@ -1083,14 +1079,14 @@ mod tests {
         assert_eq!(started, [1, 2, 4]);
     }
 
-    // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay with
-    // `wanted_start` rows gets no NIP-77 credit, a paged one still gets its walk; a live relay and credit 0 get nothing.
-    // Source of truth: docs/spec/collect.md#scheduler rule 3 and #limits ("Ids without body", "Credit share").
+    // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay with no room
+    // in `wanted` gets no NIP-77 credit, a paged one still gets its walk; a live relay and credit 0 get nothing. Source
+    // of truth: docs/spec/collect.md#scheduler rule 3 and #limits ("Ids without body", "Credit share").
     #[test]
     fn credit_to_poorest() {
         struct Case {
             name: &'static str,
-            relays: Vec<(u32, Class, u64, u64)>,
+            relays: Vec<(u32, Class, u64, bool)>,
             credit: u64,
             slots: usize,
             want: Vec<u32>,
@@ -1099,9 +1095,9 @@ mod tests {
             Case {
                 name: "fewest bytes first",
                 relays: vec![
-                    (1, Class::Nip77, 900, 0),
-                    (2, Class::Paged, 10, 0),
-                    (3, Class::Nip77, 500, 0),
+                    (1, Class::Nip77, 900, true),
+                    (2, Class::Paged, 10, true),
+                    (3, Class::Nip77, 500, true),
                 ],
                 credit: 1,
                 slots: 10,
@@ -1110,9 +1106,9 @@ mod tests {
             Case {
                 name: "slots go to the poorest",
                 relays: vec![
-                    (1, Class::Nip77, 900, 0),
-                    (2, Class::Paged, 10, 0),
-                    (3, Class::Nip77, 500, 0),
+                    (1, Class::Nip77, 900, true),
+                    (2, Class::Paged, 10, true),
+                    (3, Class::Nip77, 500, true),
                 ],
                 credit: 1,
                 slots: 2,
@@ -1120,45 +1116,42 @@ mod tests {
             },
             Case {
                 name: "equal bytes: by relay id",
-                relays: vec![(7, Class::Paged, 5, 0), (3, Class::Paged, 5, 0)],
+                relays: vec![(7, Class::Paged, 5, true), (3, Class::Paged, 5, true)],
                 credit: 1,
                 slots: 10,
                 want: vec![3, 7],
             },
             Case {
-                name: "`wanted_start` rows: no NIP-77 credit",
-                relays: vec![
-                    (1, Class::Nip77, 0, 1_000_000),
-                    (2, Class::Nip77, 50, 999_999),
-                ],
+                name: "no room in `wanted`: no NIP-77 credit",
+                relays: vec![(1, Class::Nip77, 0, false), (2, Class::Nip77, 50, true)],
                 credit: 1,
                 slots: 10,
                 want: vec![2],
             },
             Case {
                 name: "wanted rows do not stop a paged walk",
-                relays: vec![(1, Class::Paged, 0, 2_000_000)],
+                relays: vec![(1, Class::Paged, 0, false)],
                 credit: 1,
                 slots: 10,
                 want: vec![1],
             },
             Case {
                 name: "a live relay gets no history",
-                relays: vec![(1, Class::Live, 0, 0), (2, Class::Paged, 9, 0)],
+                relays: vec![(1, Class::Live, 0, true), (2, Class::Paged, 9, true)],
                 credit: 1,
                 slots: 10,
                 want: vec![2],
             },
             Case {
                 name: "credit 0",
-                relays: vec![(1, Class::Paged, 0, 0)],
+                relays: vec![(1, Class::Paged, 0, true)],
                 credit: 0,
                 slots: 10,
                 want: vec![],
             },
             Case {
                 name: "no free slot",
-                relays: vec![(1, Class::Paged, 0, 0)],
+                relays: vec![(1, Class::Paged, 0, true)],
                 credit: 1,
                 slots: 0,
                 want: vec![],
@@ -1168,8 +1161,8 @@ mod tests {
             let relays = case
                 .relays
                 .iter()
-                .map(|&(id, class, served, wanted)| Relay {
-                    wanted,
+                .map(|&(id, class, served, room)| Relay {
+                    room,
                     ..relay(id, class, served)
                 })
                 .collect();
@@ -2509,7 +2502,6 @@ mod tests {
         let relays = vec![size, neg, paged];
         let held = Inputs {
             nip77: false,
-            wanted_start: 1_000_000,
             ways: Ways::free(2),
             ..inputs(relays.clone())
         };

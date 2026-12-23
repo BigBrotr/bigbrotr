@@ -136,7 +136,9 @@ async fn want_inserts_rows() {
         id: id(1).0,
         relay: key(a),
     };
-    assert_eq!(wanted::attempt(db.postgres(), &[failed]).await.unwrap(), []);
+    wanted::set_attempts(db.postgres(), &[(failed, 1)])
+        .await
+        .unwrap();
     assert_eq!(
         store
             .want(a, t(DAY_START + 60), &[id(1), id(3), id(4)])
@@ -326,7 +328,9 @@ async fn want_survives_a_kill() {
         id: *before.keys().next().unwrap(),
         relay: key(a),
     };
-    assert_eq!(wanted::attempt(db.postgres(), &[failed]).await.unwrap(), []);
+    wanted::set_attempts(db.postgres(), &[(failed, 1)])
+        .await
+        .unwrap();
     let restarted = db.store_as("collect").await;
     let added = restarted.want(a, t(DAY_START + 60), &all).await.unwrap();
     assert_eq!(added, u64::try_from(all.len() - before.len()).unwrap());
@@ -404,13 +408,9 @@ async fn wanted_count_counts_the_rows_of_the_relay() {
     collect.want(b, t(DAY_START), &ids(3..10)).await.unwrap();
     assert_eq!((check(a).await, check(b).await), (5, 7));
 
-    // An id of a at its third failed fetch leaves; b keeps its row of the same id.
-    let k = wanted::Key {
-        id: id(3).0,
-        relay: key(a),
-    };
+    // An id of a at its third failed fetch leaves; b, whose relay was not asked, keeps its row of the same id.
     for _ in 0..wanted::ATTEMPTS {
-        wanted::attempt(db.postgres(), &[k]).await.unwrap();
+        collect.fetch_failed(&[id(3)], &[(id(3), b)]).await.unwrap();
     }
     assert_eq!((check(a).await, check(b).await), (4, 7));
 
@@ -554,15 +554,13 @@ async fn wanted_after_pages_each_row_once() {
         .want(r[2], t(DAY_START + 2), &ids(20..25))
         .await
         .unwrap();
-    wanted::attempt(
-        db.postgres(),
-        &[wanted::Key {
-            id: id(12).0,
-            relay: key(r[1]),
-        }],
-    )
-    .await
-    .unwrap();
+    let failed = wanted::Key {
+        id: id(12).0,
+        relay: key(r[1]),
+    };
+    wanted::set_attempts(db.postgres(), &[(failed, 1)])
+        .await
+        .unwrap();
     // 9 odd ids in a row, more than a page of 7: 4 of 33 bytes after id(4), then 5 of 31 bytes before id(5).
     for k in 0..9u8 {
         let mut odd = if k < 4 {
@@ -1398,20 +1396,23 @@ async fn wanted_doors() {
         [(id(2), a), (id(2), b), (id(3), a), (id(3), b)]
     );
 
-    assert_eq!(collect.fetch_failed(&[id(2)]).await.unwrap(), []);
+    assert_eq!(collect.fetch_failed(&[id(2)], &[]).await.unwrap(), []);
     assert_eq!(
         attempts(&db, id(2)).await,
         BTreeMap::from([(key(a), 1), (key(b), 1)])
     );
     // A relay announces the id after its first failure.
     collect.want(c, t(DAY_START + 2), &[id(2)]).await.unwrap();
-    assert_eq!(collect.fetch_failed(&[id(2), id(9)]).await.unwrap(), []);
+    assert_eq!(
+        collect.fetch_failed(&[id(2), id(9)], &[]).await.unwrap(),
+        []
+    );
     assert_eq!(
         attempts(&db, id(2)).await,
         BTreeMap::from([(key(a), 2), (key(b), 2), (key(c), 1)])
     );
     assert_eq!(
-        collect.fetch_failed(&[id(2), id(2)]).await.unwrap(),
+        collect.fetch_failed(&[id(2), id(2)], &[]).await.unwrap(),
         [id(2)]
     );
     assert_eq!(attempts(&db, id(2)).await, BTreeMap::new());
@@ -1442,9 +1443,47 @@ async fn wanted_doors() {
         )
         .await
         .unwrap();
-    assert_eq!(collect.fetch_failed(&[id(7)]).await.unwrap(), [id(7)]);
+    assert_eq!(collect.fetch_failed(&[id(7)], &[]).await.unwrap(), [id(7)]);
     assert_eq!(attempts(&db, id(7)).await, BTreeMap::new());
-    assert_eq!(collect.fetch_failed(&[]).await.unwrap(), []);
+    assert_eq!(collect.fetch_failed(&[], &[]).await.unwrap(), []);
+}
+
+// Property: at the third failure of an id the row of a relay with an open session that was never asked for it stays,
+// with one attempt left, whatever its count was; every other row of the id leaves. Its next failure is the third again,
+// and with nobody left to keep it goes too. A pair to keep changes nothing before the third failure, for an id that did
+// not fail, and when it names no row. Source of truth: docs/spec/collect.md#nip77 ("Unserved ids"), the rows by SQL.
+#[tokio::test]
+async fn third_failure_keeps_the_rows_of_the_unasked() {
+    let db = TempDb::postgres_only().await;
+    let r = relays(&db, 3).await;
+    let (a, b, c) = (r[0], r[1], r[2]);
+    let collect = db.store_as("collect").await;
+    for (relay, of) in [(a, 1..3), (b, 1..3), (c, 1..2)] {
+        collect.want(relay, t(DAY_START), &ids(of)).await.unwrap();
+    }
+    let keep = [(id(1), a), (id(2), a), (id(1), RelayId(999_999))];
+    for n in 1..3 {
+        assert_eq!(collect.fetch_failed(&[id(1)], &keep).await.unwrap(), []);
+        let all = [a, b, c].map(|r| (key(r), n));
+        assert_eq!(attempts(&db, id(1)).await, BTreeMap::from(all));
+    }
+    // A session of a relay that announces the id now: its row has no failure yet.
+    db.postgres()
+        .execute(
+            "UPDATE wanted SET attempts = 0 WHERE id = $1 AND relay = $2",
+            &[&&id(1).0[..], &key(a)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        collect.fetch_failed(&[id(1)], &keep).await.unwrap(),
+        [id(1)]
+    );
+    assert_eq!(attempts(&db, id(1)).await, BTreeMap::from([(key(a), 2)]));
+    let both = BTreeMap::from([(key(a), 0), (key(b), 0)]);
+    assert_eq!(attempts(&db, id(2)).await, both);
+    assert_eq!(collect.fetch_failed(&[id(1)], &[]).await.unwrap(), [id(1)]);
+    assert_eq!(attempts(&db, id(1)).await, BTreeMap::new());
 }
 
 /// Waits until `n` backends of this database other than the test's own wait on a lock, polling both calls so that
@@ -1507,8 +1546,8 @@ async fn fetch_failed_races_and_cancel() {
         .await
         .unwrap();
         let first = [id(n)];
-        let mut x = pin!(one.fetch_failed(&first));
-        let mut y = pin!(two.fetch_failed(&first));
+        let mut x = pin!(one.fetch_failed(&first, &[]));
+        let mut y = pin!(two.fetch_failed(&first, &[]));
         until_waiting(&db, 2, &mut x, &mut y).await;
         pg.batch_execute("COMMIT").await.unwrap();
         let (x, y) = tokio::join!(x, y);
@@ -1534,11 +1573,11 @@ async fn fetch_failed_races_and_cancel() {
     .unwrap();
     {
         let third = [id(3)];
-        let mut call = pin!(one.fetch_failed(&third));
+        let mut call = pin!(one.fetch_failed(&third, &[]));
         until_blocked(&db, &mut call).await;
     }
     pg.batch_execute("ROLLBACK").await.unwrap();
-    assert_eq!(one.fetch_failed(&[id(3)]).await.unwrap(), []);
+    assert_eq!(one.fetch_failed(&[id(3)], &[]).await.unwrap(), []);
     assert_eq!(attempts(&db, id(3)).await, BTreeMap::from([(key(a), 1)]));
 }
 
@@ -2138,7 +2177,7 @@ async fn reopens_after_terminate() {
     end_backends(&db).await;
     assert_eq!(store.announcers(&ids(0..3)).await.unwrap().len(), 3);
     end_backends(&db).await;
-    assert_eq!(store.fetch_failed(&[id(0)]).await.unwrap(), []);
+    assert_eq!(store.fetch_failed(&[id(0)], &[]).await.unwrap(), []);
     assert_eq!(
         rows(&db, a).await[&id(0).0],
         (at, 1),
@@ -2610,7 +2649,11 @@ async fn hung_server_one_connect_for_the_calls_that_wait() {
                 let start = std::time::Instant::now();
                 let e = match i % 3 {
                     0 => store.relays().await.map(drop).unwrap_err(),
-                    1 => store.fetch_failed(&[id(1)]).await.map(drop).unwrap_err(),
+                    1 => store
+                        .fetch_failed(&[id(1)], &[])
+                        .await
+                        .map(drop)
+                        .unwrap_err(),
                     _ => c.count_connection(a, at).await.unwrap_err(),
                 };
                 (i, e, start.elapsed())
@@ -2634,7 +2677,7 @@ async fn hung_server_one_connect_for_the_calls_that_wait() {
 
     proxy.set(Fault::Pass);
     assert_eq!(store.relays().await.unwrap().len(), 1);
-    assert_eq!(store.fetch_failed(&[id(1)]).await.unwrap(), []);
+    assert_eq!(store.fetch_failed(&[id(1)], &[]).await.unwrap(), []);
     c.count_connection(a, at).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
 }

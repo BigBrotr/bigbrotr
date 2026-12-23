@@ -6,10 +6,12 @@
 //! (docs/spec/flow.md#alerts), and `crates/bigbrotr` holds no PostgreSQL client (docs/spec/code.md#dependency-rules,
 //! rule 7).
 
+use std::num::NonZeroU16;
 use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
+use super::open_epoch::BodyWriter;
 use super::{get, json, text_enum};
 use crate::coordination::Coordination;
 use crate::pg::Again;
@@ -25,6 +27,12 @@ pub const BACKUP_RUN: &str = "backup run";
 pub const RESTORE: &str = "restore";
 /// The job of the seed: one `done` row per release whose shipped list was seeded (docs/spec/census.md#sources).
 const SEED: &str = "discover:seed";
+
+/// The job row of a statistics table that the job of a month fills: its position is the last insert day of the last run
+/// of each month (docs/spec/statistics.md#monthly-hold).
+pub fn monthly(table: &str) -> String {
+    format!("monthly:{table}")
+}
 
 text_enum! {
     State {
@@ -53,7 +61,7 @@ pub async fn queue(
 }
 
 /// Queues a row of `name` with `args` when its newest row is `failed` or it has none: a job that runs once, and again
-/// after a failure only. Returns whether it wrote the row.
+/// after a failure only, from the checkpoint of the failed row. Returns whether it wrote the row.
 pub async fn queue_once(
     c: &impl GenericClient,
     name: &str,
@@ -61,8 +69,10 @@ pub async fn queue_once(
 ) -> Result<bool, Error> {
     let written = c
         .execute(
-            "INSERT INTO job (name, args, state) SELECT $1, $2::text::jsonb, 'queued' \
-             WHERE coalesce((SELECT state FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1), 'failed') = 'failed' \
+            "INSERT INTO job (name, args, state, checkpoint) SELECT $1, $2::text::jsonb, 'queued', last.checkpoint \
+             FROM (SELECT 1) AS one LEFT JOIN \
+               (SELECT state, checkpoint FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1) AS last ON true \
+             WHERE coalesce(last.state, 'failed') = 'failed' \
              ON CONFLICT (name) WHERE state = 'queued' DO NOTHING",
             &[&name, &args.to_string()],
         )
@@ -86,6 +96,164 @@ pub async fn states(
     .iter()
     .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
     .collect()
+}
+
+/// The import runs with a `running` row, in the order of their ids: each writes now, waits, or its process went before
+/// its end. A name `import:` with no run id is an error, never a row that is left out.
+pub async fn running_imports(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Error> {
+    let at = "read the running imports";
+    let mut runs = Vec::new();
+    for row in c
+        .query(
+            "SELECT DISTINCT name FROM job WHERE name LIKE 'import:%' AND state = 'running'",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?
+    {
+        if let BodyWriter::Import(run) = get(&row, 0, at)? {
+            runs.push(run);
+        }
+    }
+    runs.sort_unstable();
+    Ok(runs)
+}
+
+/// A run that did not end and can count on an event with no sighting of its own yet: a folder brings every event before
+/// the first sighting, and a block of a file of events holds both (docs/spec/data.md#import).
+const COUNTS_ON_EVENTS: &str = "name LIKE 'import:%' AND state = 'running' \
+     AND NOT starts_with(coalesce(checkpoint -> 'source' ->> 'name', ''), 'jsonl:')";
+
+/// The imports of a folder that did not end, in the order of their ids, each running now or stopped.
+pub async fn open_folders(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Error> {
+    let at = "read the imports of a folder that did not end";
+    let mut runs = Vec::new();
+    for row in c
+        .query(
+            &format!("SELECT name FROM job WHERE {COUNTS_ON_EVENTS}"),
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?
+    {
+        if let BodyWriter::Import(run) = get(&row, 0, at)? {
+            runs.push(run);
+        }
+    }
+    runs.sort_unstable();
+    Ok(runs)
+}
+
+/// Sets the runs of `open_folders` `failed`: each reads its source from the start when it goes on (`Store::import`), so an
+/// event that is removed now comes back with it.
+pub async fn start_over(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute(
+        &format!("UPDATE job SET state = 'failed', ended = now() WHERE {COUNTS_ON_EVENTS}"),
+        &[],
+    )
+    .await
+    .map_err(pg_error("set the open imports back to their start"))?;
+    Ok(())
+}
+
+/// What the job row of an import run says of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRow {
+    /// `running` also when the process of the run went before its end; `failed` when it reads its source again
+    /// (`start_over`).
+    pub state: State,
+    /// `imports.source`; `None` for a run that wrote no checkpoint yet.
+    pub source: Option<String>,
+    pub started: Option<SystemTime>,
+}
+
+/// The job row of the import run `run`; `None` for a number that no run has, and for a run that `prune --import`
+/// removed.
+pub async fn import(c: &impl GenericClient, run: NonZeroU16) -> Result<Option<ImportRow>, Error> {
+    let at = "read the job row of an import";
+    let row = c
+        .query_opt(
+            "SELECT state, checkpoint -> 'source' ->> 'name', started FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1",
+            &[&BodyWriter::Import(run).to_string()],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map(|r| {
+        Ok(ImportRow {
+            state: get(&r, 0, at)?,
+            source: get(&r, 1, at)?,
+            started: get(&r, 2, at)?,
+        })
+    })
+    .transpose()
+}
+
+/// Deletes the job row of the import run `run`, by which `import` finds the run of a source again: the next import of
+/// the same source is then a new run (docs/spec/data.md#prune).
+pub async fn forget_import(c: &impl GenericClient, run: NonZeroU16) -> Result<(), Error> {
+    c.execute(
+        "DELETE FROM job WHERE name = $1",
+        &[&BodyWriter::Import(run).to_string()],
+    )
+    .await
+    .map_err(pg_error("delete the job row of an import"))?;
+    Ok(())
+}
+
+/// The newest row of one name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Newest {
+    pub id: i64,
+    pub name: String,
+    pub state: State,
+    pub checkpoint: Option<serde_json::Value>,
+}
+
+/// The newest row of each name of `names`; a name with no row is not in the answer.
+pub async fn newest(c: &impl GenericClient, names: &[String]) -> Result<Vec<Newest>, Error> {
+    let at = "read the newest rows of the jobs";
+    c.query(
+        "SELECT DISTINCT ON (name) id, name, state, checkpoint FROM job WHERE name = ANY($1) ORDER BY name, id DESC",
+        &[&names],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        Ok(Newest {
+            id: get(r, 0, at)?,
+            name: get(r, 1, at)?,
+            state: get(r, 2, at)?,
+            checkpoint: json(r, 3, at)?,
+        })
+    })
+    .collect()
+}
+
+/// The row `id` runs: `running`, since `at` when it did not run before.
+pub async fn run(c: &impl GenericClient, id: i64, at: SystemTime) -> Result<(), Error> {
+    c.execute(
+        "UPDATE job SET state = 'running', started = coalesce(started, $2) WHERE id = $1",
+        &[&id, &at],
+    )
+    .await
+    .map_err(pg_error("start a queued job"))?;
+    Ok(())
+}
+
+/// Writes `checkpoint` into the row `id`.
+pub async fn save(
+    c: &impl GenericClient,
+    id: i64,
+    checkpoint: &serde_json::Value,
+) -> Result<(), Error> {
+    c.execute(
+        "UPDATE job SET checkpoint = $2::text::jsonb WHERE id = $1",
+        &[&id, &checkpoint.to_string()],
+    )
+    .await
+    .map_err(pg_error("write the checkpoint of a job"))?;
+    Ok(())
 }
 
 /// Writes a new row of `name` in state `running` since `at` and returns its id.
@@ -334,6 +502,20 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
 }
 
 impl Coordination {
+    /// The last insert day of the last run of `month` (YYYYMM) for the table `table`, also of a run that found nothing
+    /// to write. `None` before the first one, and for a position that this binary cannot read.
+    pub async fn month_run(&self, table: &str, month: u32) -> Result<Option<u16>, Error> {
+        let name = &monthly(table);
+        let runs = self
+            .run(Again::Always, |c| async move {
+                let runs = position(&c, name).await;
+                (c, runs)
+            })
+            .await?;
+        let day = runs.as_ref().and_then(|runs| runs.get(month.to_string()));
+        Ok(day.and_then(|day| u16::try_from(day.as_u64()?).ok()))
+    }
+
     /// The facts of the backup rules at `now`. Without a backup target the rules do not exist and maintain does not ask.
     pub async fn backup_facts(&self, now: SystemTime) -> Result<BackupFacts, Error> {
         self.run(Again::Always, |c| async move {

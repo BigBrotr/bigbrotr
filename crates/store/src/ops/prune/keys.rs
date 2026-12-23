@@ -125,9 +125,12 @@ impl Select {
     }
 }
 
-/// The keys of the run `id` in `prune_keys`, as a filter of `events` and `POINTERS`.
-fn keys(id: u64) -> String {
-    format!("(created_at, id) IN (SELECT created_at, id FROM prune_keys WHERE run = {id})")
+/// The keys of the run `id` with a `created_at` of the partition `p`, as a filter of `events` and `POINTERS`.
+pub(super) fn keys(id: u64, p: u32) -> String {
+    format!(
+        "(created_at, id) IN (SELECT created_at, id FROM prune_keys WHERE run = {id} AND {})",
+        window(p)
+    )
 }
 
 /// What the selection removes: its events and the rows of `POINTERS` that point to them per partition, each key once,
@@ -236,11 +239,87 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -
     Ok(())
 }
 
-/// Step 2, and again at the end: the rows of `POINTERS` of the keys. Returns the rows removed, each key once.
+/// What a step deletes from one table: the partitions that can hold such a row, each with the filter of its rows.
+pub(super) struct Rows {
+    table: Table,
+    /// The columns by which `uniqExact` counts a row once.
+    key: &'static str,
+    partitions: Vec<(u32, String)>,
+}
+
+impl Rows {
+    pub(super) fn new(
+        table: Table,
+        key: &'static str,
+        partitions: &[u32],
+        filter: impl Fn(u32) -> String,
+    ) -> Rows {
+        let of = |&p: &u32| (p, format!("{} AND {}", window(p), filter(p)));
+        Rows {
+            table,
+            key,
+            partitions: partitions.iter().map(of).collect(),
+        }
+    }
+
+    /// The partitions that still hold a row to delete, smallest first: what the step has left. A partition with nothing
+    /// left needs no room.
+    async fn left(&self, store: &Store) -> Result<Vec<(u32, &str)>, Error> {
+        let table = self.table.as_str();
+        let all = self.partitions.iter().map(|(p, _)| *p).collect();
+        let mut left = Vec::new();
+        for next in room::smallest_first(store, table, all).await? {
+            if let Some((p, filter)) = self.partitions.iter().find(|(p, _)| *p == next)
+                && any(store, table, filter).await?
+            {
+                left.push((*p, filter.as_str()));
+            }
+        }
+        Ok(left)
+    }
+
+    /// Deletes the rows, one partition at a time, each under a check of its room (docs/spec/flow.md#disk): a lightweight
+    /// delete frees its space only when maintain compacts the partition. Returns the rows removed, each key once.
+    pub(super) async fn delete(&self, store: &Store, lock: &Lock) -> Result<u64, Stop> {
+        let mut removed = 0;
+        for (p, filter) in self.left(store).await? {
+            room::check(store, self.table.as_str(), p).await?;
+            removed += delete_marked(store, lock, self.table, filter, self.key).await?;
+        }
+        Ok(removed)
+    }
+}
+
+/// The first partition that the deletes `steps`, in their order, still have a row in, with its table.
+pub(super) async fn first_left(
+    store: &Store,
+    steps: &[Rows],
+) -> Result<Option<(&'static str, u32)>, Error> {
+    for rows in steps {
+        if let Some((p, _)) = rows.left(store).await?.first() {
+            return Ok(Some((rows.table.as_str(), *p)));
+        }
+    }
+    Ok(None)
+}
+
+/// The rows of `POINTERS` of the keys.
+fn pointer_rows(id: u64, months: &[u32]) -> [Rows; 2] {
+    POINTERS.map(|(table, key)| Rows::new(table, key, months, |p| keys(id, p)))
+}
+
+/// The events of the keys.
+fn event_rows(id: u64, months: &[u32], select: Select) -> Rows {
+    Rows::new(Table::Events, "id", months, |p| {
+        format!("{} AND {}", select.narrow(), keys(id, p))
+    })
+}
+
+/// Step 2, and again at the end: the rows of `POINTERS` of the keys. Returns the rows removed.
 pub(super) async fn pointers(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
     let mut removed = 0;
-    for (table, key) in POINTERS {
-        removed += by_partition(store, lock, id, table, None, key).await?;
+    for rows in pointer_rows(id, &months(store, id).await?) {
+        removed += rows.delete(store, lock).await?;
     }
     Ok(removed)
 }
@@ -252,52 +331,8 @@ pub(super) async fn events(
     id: u64,
     select: Select,
 ) -> Result<u64, Stop> {
-    by_partition(store, lock, id, Table::Events, Some(select), "id").await
-}
-
-/// The rows that a step deletes: the keys of the run `id`, and in `events` the column of the selection too.
-fn filter(id: u64, select: Option<Select>) -> String {
-    match select {
-        Some(select) => format!("{} AND {}", select.narrow(), keys(id)),
-        None => keys(id),
-    }
-}
-
-/// The delete of the rows of the keys from `table`, one partition at a time, smallest first, each under a check of
-/// its room (docs/spec/flow.md#disk): a lightweight delete frees its space only when maintain compacts the partition.
-async fn by_partition(
-    store: &Store,
-    lock: &Lock,
-    id: u64,
-    table: Table,
-    select: Option<Select>,
-    key: &str,
-) -> Result<u64, Stop> {
-    let mut removed = 0;
-    for p in left(store, id, table.as_str(), select).await? {
-        room::check(store, table.as_str(), p).await?;
-        let filter = format!("{} AND {}", window(p), filter(id, select));
-        removed += delete_marked(store, lock, table, &filter, key).await?;
-    }
-    Ok(removed)
-}
-
-/// The partitions of the keys of the run `id` where `table` still holds a row to delete, smallest first: what a step
-/// has left. A partition with nothing left needs no room.
-async fn left(
-    store: &Store,
-    id: u64,
-    table: &str,
-    select: Option<Select>,
-) -> Result<Vec<u32>, Error> {
-    let mut left = Vec::new();
-    for p in room::smallest_first(store, table, months(store, id).await?).await? {
-        let filter = format!("{} AND {}", window(p), filter(id, select));
-        if any(store, table, &filter).await? {
-            left.push(p);
-        }
-    }
-    Ok(left)
+    let months = months(store, id).await?;
+    event_rows(id, &months, select).delete(store, lock).await
 }
 
 /// The next partition that the steps after `step` delete from, with its table, in the order of the steps: the
@@ -323,19 +358,15 @@ pub(super) async fn next(
         let first = room::smallest_first(store, "events", found).await?;
         return Ok(first.first().map(|&p| ("events", p)));
     }
-    let pointers = POINTERS.map(|(table, _)| (table.as_str(), None));
-    let events = [("events", Some(select))];
-    let tables = match step {
-        1 => [&pointers[..], &events].concat(),
-        2 => [&events[..], &pointers].concat(),
-        _ => pointers.to_vec(),
+    let months = months(store, id).await?;
+    let [sightings, transitions] = pointer_rows(id, &months);
+    let events = event_rows(id, &months, select);
+    let steps = match step {
+        1 => vec![sightings, transitions, events],
+        2 => vec![events, sightings, transitions],
+        _ => vec![sightings, transitions],
     };
-    for (table, narrow) in tables {
-        if let Some(&p) = left(store, id, table, narrow).await?.first() {
-            return Ok(Some((table, p)));
-        }
-    }
-    Ok(None)
+    first_left(store, &steps).await
 }
 
 /// Whether `table` holds a row that `filter` finds; it stops at the first.
@@ -350,14 +381,17 @@ async fn any(store: &Store, table: &str, filter: &str) -> Result<bool, Error> {
         .map_err(ch_error(format!("read the rows to remove from {table}")))
 }
 
+/// The partition of `events` and `POINTERS` that holds a `created_at` (docs/spec/data.md#partitions), as SQL.
+pub(super) const PARTITION: &str = "toUInt32(multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, \
+                                    toYYYYMM(toDateTime(least(created_at, 4294967295)))))";
+
 /// The partitions of the keys of the run `id`, for the rebuild jobs of the locators.
 pub(super) async fn months(store: &Store, id: u64) -> Result<Vec<u32>, Error> {
     store
         .clickhouse()
-        .query(
-            "SELECT DISTINCT toUInt32(multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, \
-             toYYYYMM(toDateTime(least(created_at, 4294967295))))) AS p FROM prune_keys WHERE run = ? ORDER BY p",
-        )
+        .query(&format!(
+            "SELECT DISTINCT {PARTITION} AS p FROM prune_keys WHERE run = ? ORDER BY p"
+        ))
         .bind(id)
         .fetch_all()
         .await

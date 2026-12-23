@@ -288,6 +288,67 @@ mod cycle {
         .await;
     }
 
+    // Property: a directory of `[census] directories` is a source of the running census, also with a list of relays: the
+    // URL at its path becomes a candidate with the source `directory:<name>`. Source of truth: docs/spec/config.md#census
+    // and docs/spec/census.md#sources; the list that this test serves and the `candidate` row.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_directory_of_the_file() {
+        let db = TempDb::new().await;
+        let site = tokio::net::TcpListener::bind((common::role::RELAYS_AT, 0))
+            .await
+            .unwrap();
+        let addr = site.local_addr().unwrap();
+        tokio::spawn(async move {
+            let body = r#"{"relays":[{"url":"wss://found.example.net"}]}"#;
+            loop {
+                let (mut stream, _) = site.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(stream.read_u8().await.unwrap());
+                }
+                let len = body.len();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let config = file(
+            &format!("{}-directory.toml", db.name()),
+            &format!(
+                "[collect]\nrelays = [\"wss://listed.example.net\"]\n[resources]\nmemory = \"8GB\"\n[census]\n\
+                 directories = [{{ name = \"lists\", url = \"http://lists.example.org:{}/all\", \
+                 path = \"$.relays[*].url\" }}]\n",
+                addr.port()
+            ),
+        );
+        let mut env = env(&db);
+        for (key, v) in &mut env {
+            if *key == "BIGBROTR_CONFIG" {
+                *v = config.display().to_string();
+            }
+        }
+        env.push(("BB_TEST_HOSTS", format!("lists.example.org={}", addr.ip())));
+        let role = Role::role("census", &env, &[], Stdio::null());
+        until("the directory is read", || async {
+            assert!(!role.ended(), "the census ended:\n{}", role.log());
+            let found = db
+                .postgres()
+                .query(
+                    "SELECT url FROM candidate WHERE discovered_source = 'directory:lists'",
+                    &[],
+                )
+                .await
+                .unwrap();
+            found
+                .iter()
+                .any(|r| r.get::<_, String>(0) == "wss://found.example.net")
+        })
+        .await;
+        let (status, log) = role.term().await;
+        assert_eq!(status.code(), Some(0), "{log}");
+    }
+
     // Property: a list with one URL that the URL rules refuse enters none of its URLs: the census exits 2 before it
     // takes its lock, and the registry has no row. Source of truth: docs/spec/census.md#url-rules (R10: a private
     // address is rejected), docs/spec/config.md#errors; `relay` and `pg_locks`, read here.

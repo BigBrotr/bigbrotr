@@ -22,7 +22,7 @@ pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
-    EventArgs, KeyCmd, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
+    EventArgs, InitArgs, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
     RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
@@ -92,6 +92,8 @@ pub(crate) enum Command {
     Collect,
     /// Run the role of compaction, backups, verify, alerts and repairs, until SIGTERM
     Maintain,
+    /// Make this empty folder an installation: four questions, then its files (docs/spec/cli.md#init)
+    Init(InitArgs),
     /// Rebuild one derived table from the record now
     Rebuild(RebuildArgs),
     /// check | env
@@ -237,6 +239,9 @@ pub(crate) enum RelayCmd {
     Check {
         /// A URL, a host (read as wss://) or a relay number
         relay: String,
+        /// Store the checks as a round (docs/spec/census.md#checks)
+        #[arg(long)]
+        store: bool,
     },
     /// Queue one history window of one relay as a job that collect runs (docs/spec/collect.md#nip77)
     Sync(RelaySyncArgs),

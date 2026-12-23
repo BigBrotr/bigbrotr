@@ -9,6 +9,7 @@ use bigbrotr_replay::fixtures;
 use super::asks::{covered_from, runner_alone, steps_on, write_class};
 use super::neg::wanted_rows;
 use super::*;
+use crate::collect::memory::tests::Cgroup;
 
 const DAY: u64 = 86_400;
 /// 2023-11-16 00:00 UTC: the middle of the month.
@@ -73,7 +74,11 @@ async fn two_relays(
 
 /// The log lines `what` of the runner so far, in order: the plan step and the number fields.
 fn lines(role: &Role, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
-    let tapped = role.tapped.lock().unwrap();
+    told(&role.tapped, what)
+}
+
+fn told(tapped: &Mutex<Tapped>, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
+    let tapped = tapped.lock().unwrap();
     let of_it = tapped.log.iter().filter(|(_, message, _)| message == what);
     of_it.map(|(step, _, f)| (*step, f.clone())).collect()
 }
@@ -160,8 +165,21 @@ async fn covered_november(
     (log, sessions)
 }
 
-/// The role on `relays` from 2023-11-01 with `windows` bytes for the open windows. The map holds no other id: a copy of
-/// a history session holds its id only by the window. The session of the paged relay over 2023-11-30 does not end, and
+/// `runner` with `arrival` bytes for the 48 h part of the map and `windows` for the open windows.
+fn bound(runner: &mut Runner, arrival: u64, windows: u64) {
+    let room = Room {
+        arrival,
+        windows,
+        ..ROOM
+    };
+    runner.setup.room = room;
+    runner.parts.hub = runner.parts.hub.clone().with_account(Account::new(room));
+}
+
+/// The role on `relays` from 2023-11-01 with `windows` bytes for the open windows. December is covered, so both relays
+/// begin in November at the first step: the clock of the plan goes on whatever the relays do, and a window closes 10 min
+/// of it after its last session, before a relay that is late in December comes to it. The map holds no other id: a copy
+/// of a history session holds its id only by the window. The session of the paged relay over 2023-11-30 does not end, and
 /// its window stays open, until the test releases the relay.
 async fn held_in_november(
     db: &TempDb,
@@ -169,12 +187,16 @@ async fn held_in_november(
     step_s: u64,
     windows: u64,
 ) -> Role {
+    for (n, (relay, _)) in (2..).zip(relays) {
+        covered_from(db, n, *relay, DEC_1).await;
+    }
     let wiring = Wiring {
         step_s,
         hold_from: vec![(relays[0].0, Trigger::Check(DEC_1 - DAY))],
         room: Room {
             arrival: 0,
             windows,
+            ..ROOM
         },
         ..Wiring::default()
     };
@@ -280,48 +302,54 @@ async fn cut_waits_for_the_floor() {
     role.stop().await;
 }
 
+/// One step of the plan at `clock` for paged relays, each an id with its cursor. The sessions of `running` run in each
+/// open window; with none, its last one ended at `clock`.
+async fn step_at(runner: &mut Runner, clock: u64, relays: &[(u32, u64)], running: &[RelayId]) {
+    let relays = relays.iter().map(|&(id, cursor)| plan::Relay {
+        id: RelayId(id),
+        class: Class::Paged,
+        cursor: Some(cursor),
+        served: u64::from(id),
+        room: true,
+        depth_limit: None,
+        covered: Vec::new(),
+        broad_filters: false,
+        probed_at: None,
+        refused: Vec::new(),
+        recovered: Vec::new(),
+        walks_history: true,
+    });
+    let open = runner.windows.iter().map(|w| plan::Open {
+        window: w.window,
+        relays: running.to_vec(),
+        idle_since: clock,
+    });
+    let mut inputs = Inputs {
+        clock,
+        since: OCT_1,
+        relays: relays.collect(),
+        open: open.collect(),
+        credit: CREDIT,
+        ways: Ways::free(100),
+        nip77: true,
+        memory: runner.memory_left(),
+        floor: plan::floor(runner.setup.room.windows, runner.cut, clock),
+        density: Vec::new(),
+    };
+    let later = BTreeSet::new();
+    runner.windows_of(&mut inputs, &later).await.unwrap();
+}
+
 // scheduler::whole_range_is_no_cut. Property: a range that opens whole is not a cut. With less than 1/16 of the memory
 // left, three relays wait for a cut; 20 min after the last one a fourth relay's month fits and opens whole at once, and
 // the three still get their cut 30 min after the last one, not 30 min after that month. One cut, then they wait again.
 // Source of truth: docs/spec/collect.md#dedupe-map ("The least size of a cut": 1/16, 30 min), the times by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn whole_range_is_no_cut() {
-    /// One step of the plan at `clock`, each open window with a running session: the windows that it opens.
+    /// The windows that a step at `clock` opens, each open one with a running session.
     async fn opens(runner: &mut Runner, clock: u64, relays: &[(u32, u64)]) -> Vec<(u64, u64)> {
         let before = runner.windows.len();
-        let relays = relays.iter().map(|&(id, cursor)| plan::Relay {
-            id: RelayId(id),
-            class: Class::Paged,
-            cursor: Some(cursor),
-            served: u64::from(id),
-            wanted: 0,
-            depth_limit: None,
-            covered: Vec::new(),
-            broad_filters: false,
-            probed_at: None,
-            refused: Vec::new(),
-            recovered: Vec::new(),
-            walks_history: true,
-        });
-        let open = runner.windows.iter().map(|w| plan::Open {
-            window: w.window,
-            relays: vec![RelayId(999)],
-            idle_since: 0,
-        });
-        let mut inputs = Inputs {
-            clock,
-            since: OCT_1,
-            relays: relays.collect(),
-            open: open.collect(),
-            credit: CREDIT,
-            ways: Ways::free(100),
-            nip77: true,
-            wanted_start: 1_000_000,
-            memory: runner.memory_left(),
-            floor: plan::floor(runner.setup.room.windows, runner.cut, clock),
-            density: Vec::new(),
-        };
-        runner.windows_of(&mut inputs).await.unwrap();
+        step_at(runner, clock, relays, &[RelayId(999)]).await;
         let new = runner.windows[before..].iter();
         new.map(|w| (w.window.t_from, w.window.t_to)).collect()
     }
@@ -331,10 +359,7 @@ async fn whole_range_is_no_cut() {
     stored_elsewhere(&db, &events).await;
     let (net, _) = two_relays(&db, &[]).await;
     let (mut runner, _reports, _) = runner_alone(&db, &net, None).await;
-    runner.setup.room = Room {
-        arrival: 0,
-        windows: HALF + 1_500,
-    };
+    bound(&mut runner, 0, HALF + 1_500);
     let cut = opens(&mut runner, START_S, &[(1, DEC_1)]).await;
     assert_eq!(cut, [(NOV_16, DEC_1)]);
     let waiting = [(2, NOV_16), (3, NOV_16 - 5 * DAY), (4, NOV_16 - 9 * DAY)];
@@ -347,6 +372,34 @@ async fn whole_range_is_no_cut() {
         later.push(opens(&mut runner, START_S + after, &waiting).await.len());
     }
     assert_eq!(later, [0, 1, 0]);
+}
+
+// room::idle_window_gives_way. Property: while a range that a relay needs waits for memory, an idle window that no relay
+// of the step needs closes in that step, not 10 min after its last session, and the range opens in the same step. One
+// that a ready relay still needs stays, also when it is idle (else the two would load each other away). Race: the session
+// that ran in the window ends between two steps, while the range waits already. Source of truth:
+// docs/spec/collect.md#scheduler (rule 2); the halves of 2023-11 by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_window_gives_way() {
+    let db = TempDb::new().await;
+    stored_elsewhere(&db, &november()).await;
+    let (net, _) = two_relays(&db, &[]).await;
+    let (mut runner, _reports, _) = runner_alone(&db, &net, None).await;
+    bound(&mut runner, 0, HALF + 1_500);
+    let (upper, lower) = ((NOV_16, DEC_1), (NOV_1, NOV_16));
+    let busy = [RelayId(999)];
+    let still = (1, DEC_1 - 5 * DAY);
+    for (case, after, running, relays, want) in [
+        ("the first", 0, &[][..], &[(1, DEC_1)][..], upper),
+        ("it runs", 30, &busy[..], &[(2, NOV_16)], upper),
+        ("needed", 90, &[], &[(2, NOV_16), still], upper),
+        ("idle", 120, &[], &[(2, NOV_16)], lower),
+    ] {
+        step_at(&mut runner, START_S + after, relays, running).await;
+        let open = runner.windows.iter();
+        let open: Vec<_> = open.map(|w| (w.window.t_from, w.window.t_to)).collect();
+        assert_eq!(open, [want], "{case}");
+    }
 }
 
 // scheduler::whole_month_when_it_fits. Property: with memory left for the load of a month and the two reads of a day
@@ -367,6 +420,7 @@ async fn whole_month_when_it_fits() {
             room: Room {
                 arrival: 0,
                 windows,
+                ..ROOM
             },
             ..Wiring::default()
         };
@@ -382,14 +436,14 @@ async fn whole_month_when_it_fits() {
     assert!(less.0.len() > 1, "{:?}", less.0);
 }
 
-// room::window_stays_for_the_final_row. Property: a window with no running session stays open while the final row of
-// one of its sessions waits, however long the plan's clock goes on, and closes after it: so the bodies that came for
-// the session give their other announcers the `neg` sightings, and no `wanted` row of them stays. R announces 10
-// events; the relay of the last sighting, which the role does not run, announced one of them too. Race: the epoch of
-// the bodies is acknowledged before the session ends, so only the window holds their ids. Sources of truth:
-// docs/spec/collect.md#dedupe-map and #nip77; `wanted` and `sightings`, read with SQL of this test.
+// room::window_closes_before_the_final_row. Property: a window with no running session closes after its idle time also
+// while the final row of one of its sessions waits, so its ids hold the memory no longer; and the bodies that came for
+// the session have given their other announcers the `neg` sightings by then, and no `wanted` row of them stays. R
+// announces 10 events; the relay of the last sighting, which the role does not run, announced one of them too. Race:
+// the final row is held, and the window closes before it. Sources of truth: docs/spec/collect.md#dedupe-map and
+// #nip77; `wanted`, `sessions` and `sightings`, read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn window_stays_for_the_final_row() {
+async fn window_closes_before_the_final_row() {
     let db = TempDb::new().await;
     let events = synthetic(10);
     let (_net, relays) = two_relays(&db, &events).await;
@@ -399,65 +453,41 @@ async fn window_stays_for_the_final_row() {
         .relay_id(&canonical("wss://other.replay.test").unwrap(), "operator")
         .await
         .unwrap();
-    let wiring = Wiring {
-        hold_from: vec![(r, Trigger::Fetched)],
-        ..Wiring::default()
-    };
-    let mut role = Role::start_with(&db, &relays[1..], NOV_1, wiring).await;
+    let mut role = Role::start(&db, &relays[1..], NOV_1).await;
+    role.hold_neg_end.send_replace(true);
     let tapped = Arc::clone(&role.tapped);
-    let ids = hex_ids(&events);
-    role.until("the bodies written, the end of their request held", || {
-        let held = !tapped.lock().unwrap().held_from.is_empty();
-        let (db, ids) = (&db, &ids);
-        async move { held && sighted(db, r).await == *ids }
+    role.until("the NEG end held, its rows written", || async {
+        tapped.lock().unwrap().held.len() == 1 && wanted_rows(&db, r).await == 10
     })
     .await;
-    db.postgres()
-        .execute(
-            "INSERT INTO wanted (id, relay, at) VALUES ($1, $2, now())",
-            &[&events[0].id.0.as_slice(), &i32::try_from(other.0).unwrap()],
-        )
+    // Only now: the sweep deletes a row that no relay of the role announced.
+    db.store()
+        .want(other, SystemTime::now(), &[events[0].id])
         .await
         .unwrap();
-    let acked = |role: &Role| role.acks.borrow().as_ref().map_or(0, |a| a.epoch);
-    // The sightings can be read before their epoch is acknowledged: two epochs later it is, and the stage knows it.
-    let written = acked(&role);
-    while acked(&role) < written + 3 {
-        role.acks.changed().await.unwrap();
-    }
-
     role.hold_finals.send_replace(true);
     role.release(r);
-    let ended = || tapped.lock().unwrap().ended.len();
-    role.until("the session of 2023-11 ended, its final row held", || {
-        let reached = ended() == 2;
-        async move { reached }
-    })
-    .await;
-    steps_on(&mut role, 5).await;
-    let november = || {
+    role.until("the window closed", || async {
         let mut log = windows(&tapped);
         log.retain(|(_, from, _)| *from < DEC_1);
-        log
-    };
-    assert_eq!(november(), [(true, NOV_1, DEC_1)]);
-
-    role.hold_finals.send_replace(false);
+        log == [(true, NOV_1, DEC_1), (false, NOV_1, DEC_1)]
+    })
+    .await;
+    assert!(november_neg(&db, r).await.is_none(), "its final row waits");
     role.until("no `wanted` row left", || async {
         wanted_rows(&db, r).await + wanted_rows(&db, other).await == 0
     })
     .await;
-    role.until("the window closed", || {
-        let log = november();
-        async move { log == [(true, NOV_1, DEC_1), (false, NOV_1, DEC_1)] }
+    assert_eq!(
+        sightings_of(&db, &events[0].id).await,
+        BTreeSet::from([(r.0, "req".to_owned()), (other.0, "neg".to_owned())])
+    );
+    role.hold_finals.send_replace(false);
+    role.until("the final row", || async {
+        november_neg(&db, r).await.is_some()
     })
     .await;
     role.stop().await;
-    let of_first = sightings_of(&db, &events[0].id).await;
-    assert_eq!(
-        of_first,
-        BTreeSet::from([(r.0, "req".to_owned()), (other.0, "neg".to_owned())])
-    );
 }
 
 // scheduler::full_second_stops_no_other_relay. Property: hostile: one second of 2023-11 has more ids than the memory
@@ -478,6 +508,7 @@ async fn full_second_stops_no_other_relay() {
         room: Room {
             arrival: 0,
             windows: left,
+            ..ROOM
         },
         ..Wiring::default()
     };
@@ -536,18 +567,16 @@ fn two_reads_of_the_densest_day() {
 }
 
 // Property: the other entries of the map lower the memory left by 64 B each above the 48 h part of the share, by nothing
-// up to it, and never below 0. Source of truth: docs/spec/collect.md#dedupe-map ("The memory left").
+// up to it, and never below a quarter of the room of the windows while none is open. Source of truth:
+// docs/spec/collect.md#dedupe-map ("The memory left").
 #[tokio::test]
 async fn other_entries_lower_the_memory_left() {
     let db = TempDb::new().await;
     let (net, _) = two_relays(&db, &[]).await;
     let (mut runner, _reports, _) = runner_alone(&db, &net, None).await;
-    runner.setup.room = Room {
-        arrival: 10 * 64,
-        windows: 1_000,
-    };
+    bound(&mut runner, 10 * 64, 1_000);
     let mut entries = 0;
-    for (up_to, left) in [(0, 1_000), (10, 1_000), (11, 936), (14, 744), (40, 0)] {
+    for (up_to, left) in [(0, 1_000), (10, 1_000), (11, 936), (14, 744), (40, 250)] {
         while entries < up_to {
             let id = event(NOV_1, entries);
             assert!(admit::write_map(&runner.parts.map).skip(&id, now_ms()));
@@ -557,9 +586,519 @@ async fn other_entries_lower_the_memory_left() {
     }
 }
 
-// Property: what the role gives the runner is two rows of the collector share: the 48 h map, and what the pools leave of
-// the rest. Source of truth: the column "Load test machine" of docs/spec/flow.md#permits, in MB: 1,280 of map; a rest of
-// 2,150 less 34, 269 and 269 gives the 1.58 GB "left for open windows".
+// room::little_memory_for_the_sessions. Property: with no memory for the lists of the sessions, history still covers the
+// month: one walk and one NIP-77 session run at a time, and each NIP-77 session wants the 500 ids that are its own, ends
+// `no_credit` with nothing covered, and leaves its bodies, so a later one needs fewer. 1,200 events of 2023-11 that nobody
+// stored, on a paged and on a NIP-77 relay; hostile to the account: no copy of them is in the map, so each id is wanted.
+// Race: both relays are ready at the first step. Sources of truth: docs/spec/flow.md#history-memory; `sessions FINAL` and
+// `sightings`, read with the SQL of this file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn little_memory_for_the_sessions() {
+    let db = TempDb::new().await;
+    let days = (0..30).map(|d| NOV_1 + d * DAY);
+    let events: Vec<Event> = days
+        .flat_map(|day| (0..40).map(move |n| event(day + n * 2_000, n)))
+        .collect();
+    let (_net, relays) = two_relays(&db, &events).await;
+    let wiring = || Wiring {
+        room: Room {
+            sessions: 0,
+            ..ROOM
+        },
+        ..Wiring::default()
+    };
+    // Only the NIP-77 relay first: the bodies of the walk would leave it nothing to want.
+    let role = Role::start_with(&db, &relays[1..], NOV_1, wiring()).await;
+    covered_november(&db, role, &relays[1..], &events).await;
+    let cut = "SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'neg' AND status = 'no_credit'";
+    let cut: u64 = db
+        .clickhouse()
+        .query(cut)
+        .bind(relays[1].0.0)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(cut >= 2, "1,200 ids, 500 at a time: {cut} cut sessions");
+    let role = Role::start_with(&db, &relays, NOV_1, wiring()).await;
+    covered_november(&db, role, &relays, &events).await;
+}
+
+/// A replay relay of a server of its own, with its class probed.
+async fn a_relay(
+    db: &TempDb,
+    i: usize,
+    corpus: Vec<Event>,
+    class: Class,
+    hostile: Option<bigbrotr_replay::Hostile>,
+) -> (bigbrotr_replay::Handle, (RelayId, RelayUrl)) {
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus,
+        relays: usize::from(hostile.is_none()),
+        rate: Rate::off(),
+        hostile: hostile.into_iter().collect(),
+        classes: vec![match class {
+            Class::Nip77 => ReplayClass::Nip77(Nip77::default()),
+            _ => ReplayClass::Paged,
+        }],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let url = canonical(&format!("ws://r{i}.replay.test:{}", net.addr(0).port())).unwrap();
+    let id = db.store().relay_id(&url, "operator").await.unwrap();
+    write_class(db, id, class).await;
+    (net, (id, url))
+}
+
+/// Waits until a history session covers each second of `[from, START_S)` of each of `relays`.
+async fn covered(db: &TempDb, role: &mut Role, relays: &[RelayId], from: u64) {
+    role.until("a session over each second", || async {
+        let written = written(db).await;
+        let whole = |r: &RelayId| written.get(&r.0).is_some_and(|w| holds(w, from, START_S));
+        relays.iter().all(whole)
+    })
+    .await;
+}
+
+// room::slow_bodies_stop_no_other_relay. Property: three NIP-77 relays that name 2,000 new ids each and then give no
+// body stop no other relay: beside their sessions, a paged and a fourth NIP-77 relay cover three months. Each of the
+// three keeps the 500 ids that are its own and no more. Hostile: none of their bodies reaches the stage. Race: the five
+// are ready at the same step. Restricted: the part of the NIP-77 sessions, at most 1.65 MB, has no room for a fourth,
+// so it starts only because the actors of the three are at rest. Source of truth: docs/spec/flow.md#history-memory
+// (rules 1 to 4), `sessions FINAL`, 500 × 500 B by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_bodies_stop_no_other_relay() {
+    let db = TempDb::new().await;
+    // The fetch asks one relay at a time for an id, so each has its own.
+    let named = synthetic_at(6_000, DEC_1 + DAY);
+    let (mut nets, mut relays, mut hold_from) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, own) in named.chunks(2_000).enumerate() {
+        let (net, relay) = a_relay(&db, i, own.to_vec(), Class::Nip77, None).await;
+        hold_from.extend(own.iter().map(|e| (relay.0, Trigger::Copy(e.id))));
+        nets.push(net);
+        relays.push(relay);
+    }
+    let slow: Vec<RelayId> = relays.iter().map(|(r, _)| *r).collect();
+    let (_paged, paged) = a_relay(&db, 3, one_a_month(), Class::Paged, None).await;
+    let (_neg, neg) = a_relay(&db, 4, one_a_month(), Class::Nip77, None).await;
+    let others = [paged.0, neg.0];
+    relays.extend([paged, neg]);
+    let wiring = Wiring {
+        room: Room {
+            sessions: 2_200_000,
+            ..ROOM
+        },
+        hold_from,
+        // At a longer step the hourly revisits use up the 18 requests a minute of a relay.
+        step_s: 60,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
+    let (account, tapped) = (role.account.clone(), Arc::clone(&role.tapped));
+    role.until("no body of the three comes", || async {
+        let tapped = tapped.lock().unwrap();
+        let waits = |r: &RelayId| tapped.held_from.iter().any(|(of, _)| of == r);
+        slow.iter().all(waits)
+    })
+    .await;
+    covered(&db, &mut role, &others, HISTORY[1]).await;
+    role.until("the ids of the three slow sessions alone", || {
+        let held = [Lists::Walks, Lists::Neg].map(|of| account.lists(of));
+        async move { held == [0, 3 * 500 * 500] }
+    })
+    .await;
+    for relay in slow {
+        role.release(relay);
+    }
+    role.stop().await;
+}
+
+// room::slow_walks_stop_no_nip77_relay. Property: three paged relays whose walks do not end hold no more than half of
+// the room, so two of them walk, and a NIP-77 relay beside them covers three months. Hostile: the walks never end. Race:
+// the walks come first in the plan. Restricted: room for four walks, and the NIP-77 session brings a local set. Source of
+// truth: docs/spec/flow.md#history-memory (rules 1 and 2), `sessions FINAL`, 100 pages × 500 × 16 B by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_walks_stop_no_nip77_relay() {
+    let db = TempDb::new().await;
+    let mut nets = Vec::new();
+    let mut relays = Vec::new();
+    for i in 0..3 {
+        let (net, relay) = a_relay(&db, i, one_a_month(), Class::Paged, None).await;
+        nets.push(net);
+        relays.push(relay);
+    }
+    let slow: Vec<RelayId> = relays.iter().map(|(r, _)| *r).collect();
+    let events = [one_a_month(), synthetic_at(100, NOV_16)].concat();
+    let (_net, neg) = a_relay(&db, 3, events.clone(), Class::Nip77, None).await;
+    let own: Vec<(&Event, RelayId)> = events.iter().map(|e| (e, neg.0)).collect();
+    sightings_by_writer(&db, &own).await;
+    relays.push(neg.clone());
+    let wiring = Wiring {
+        room: Room {
+            sessions: 4 * 800_000,
+            ..ROOM
+        },
+        hold_from: slow
+            .iter()
+            .map(|r| (*r, Trigger::Check(START_S - 3_601)))
+            .collect(),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
+    covered(&db, &mut role, &[neg.0], HISTORY[1]).await;
+    assert_eq!(role.account.lists(Lists::Walks), 2 * 800_000);
+    for relay in slow {
+        role.release(relay);
+    }
+    role.stop().await;
+}
+
+/// A hold of the memory of history, from one look over the line to its end, so every window closes. The credit is 0 from
+/// its start, and stays 0.
+pub(super) async fn a_hold(role: &mut Role, name: &str) {
+    let map = Arc::clone(&role.map);
+    let cgroup = Cgroup::new(name);
+    let guard = memory::Guard::new(role.account.clone(), map, cgroup.0.clone());
+    cgroup.write(900, 0, "1000");
+    assert!(guard.judge().is_some() && guard.held());
+    role.credit.set(0);
+    cgroup.write(100, 0, "1000");
+    role.until("the end of the hold", || {
+        let ends = guard.judge().is_some();
+        async move { ends }
+    })
+    .await;
+}
+
+/// The final statuses that the runner gave the sessions of `relay` so far, in order.
+fn ends(tapped: &Mutex<Tapped>, relay: RelayId) -> Vec<Status> {
+    let tapped = tapped.lock().unwrap();
+    let of = tapped.ended.iter().filter(|(r, ..)| *r == relay);
+    of.map(|(_, status, _)| *status).collect()
+}
+
+// room::hold_ends_whatever_one_relay_does. Property: the hold closes every window and ends while a body
+// request, a reconciliation and a walk of three relays, which share a window with the 2,000 ids of a fast relay, get no
+// answer at all. The session that only waits for its bodies ends `no_credit` in the hold. Then the fast relay covers three
+// months, the two relays whose session still runs get no second one, and with their answers all four cover the months; the
+// reconciliation that lost its window ends `no_credit`. Hostile: the three relays. Race: the cgroup is over the line for
+// one look. Source of truth: docs/spec/flow.md#history-memory ("The hold"), the final rows of the runner, `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_ends_whatever_one_relay_does() {
+    let db = TempDb::new().await;
+    let named = synthetic_at(60, DEC_1 + DAY);
+    let (_a, bodies) = a_relay(&db, 0, named.clone(), Class::Nip77, None).await;
+    let others = synthetic_at(60, DEC_1 + 2 * DAY);
+    let (_b, neg) = a_relay(&db, 1, others, Class::Nip77, None).await;
+    let (_c, walk) = a_relay(&db, 2, one_a_month(), Class::Paged, None).await;
+    let many = [synthetic_at(2_000, DEC_1 + 3 * DAY), one_a_month()].concat();
+    let (_d, fast) = a_relay(&db, 3, many, Class::Paged, None).await;
+    let relays = [bodies, neg, walk, fast];
+    let ids = [0, 1, 2, 3].map(|i: usize| relays[i].0);
+    let [bodies, neg, walk, fast] = ids;
+    let mut hold_from: Vec<(RelayId, Trigger)> = named
+        .iter()
+        .map(|e| (bodies, Trigger::Copy(e.id)))
+        .collect();
+    hold_from.push((neg, Trigger::Need));
+    hold_from.push((walk, Trigger::Check(START_S - 3_601)));
+    let wiring = Wiring {
+        hold_from,
+        // At a longer step the hourly revisits use up the 18 requests a minute of a relay.
+        step_s: 60,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
+    let (map, tapped) = (Arc::clone(&role.map), Arc::clone(&role.tapped));
+    role.until("three relays that do not answer and 2,000 ids", || {
+        let held = &tapped.lock().unwrap().held_from;
+        let stands = |r: &RelayId| held.iter().any(|(of, _)| of == r);
+        let all = [bodies, neg, walk].iter().all(stands) && admit::read_map(&map).len() >= 2_000;
+        async move { all }
+    })
+    .await;
+    a_hold(&mut role, "hold").await;
+    let log = windows(&tapped);
+    let opened = log.iter().filter(|(opened, ..)| *opened).count();
+    assert_eq!(log.len(), 2 * opened, "a window is open: {log:?}");
+    assert_eq!(ends(&tapped, bodies), [Status::NoCredit]);
+    role.credit.set(CREDIT);
+    covered(&db, &mut role, &[fast], HISTORY[1]).await;
+    for relay in [neg, walk] {
+        let starts = lines(&role, "history session starts");
+        let of = starts
+            .iter()
+            .filter(|(_, f)| f["relay"] == u64::from(relay.0));
+        assert_eq!(of.count(), 1, "{relay:?}");
+        assert_eq!(ends(&tapped, relay), []);
+    }
+    for relay in [bodies, neg, walk] {
+        role.release(relay);
+    }
+    covered(&db, &mut role, &ids, HISTORY[1]).await;
+    assert_eq!(ends(&tapped, neg)[0], Status::NoCredit);
+    role.stop().await;
+}
+
+// room::local_set_counts_once. Property: while a NIP-77 session reconciles, the account holds its local set once, 40 B
+// an id, beside its first 500 wanted ids. The relay has 500 ids of the set and 10 new ones. Restricted: collect reads
+// nothing of the relay from its need list on, so the session does not end. Source of truth:
+// docs/spec/flow.md#history-memory ("In the account"), 500 × 40 B and 500 × 500 B by hand; that the actor has one set in
+// memory: `net::neg`, `pieces_read_the_local_set_in_place`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_set_counts_once() {
+    let db = TempDb::new().await;
+    let all = synthetic_at(510, DEC_1 + DAY);
+    let (_net, relay) = a_relay(&db, 0, all.clone(), Class::Nip77, None).await;
+    let own = all[..500].iter().map(|e| (e, relay.0));
+    sightings_by_writer(&db, &own.collect::<Vec<_>>()).await;
+    let wiring = Wiring {
+        hold_from: vec![(relay.0, Trigger::Need)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, std::slice::from_ref(&relay), DEC_1, wiring).await;
+    let (account, tapped) = (role.account.clone(), Arc::clone(&role.tapped));
+    role.until("the need list of the session", || async {
+        !tapped.lock().unwrap().held_from.is_empty()
+    })
+    .await;
+    assert_eq!(account.lists(Lists::Neg), 500 * 40 + 500 * 500);
+    role.release(relay.0);
+    covered(&db, &mut role, &[relay.0], DEC_1).await;
+    role.stop().await;
+}
+
+// room::lost_window_waits_for_no_body. Property: a NIP-77 session with 60 `wanted` rows, whose end comes after a hold
+// closed its window, ends `no_credit` at once and asks no body; its rows stay. Then the relay gets its next session,
+// which covers the month, and no row is left. Race: the end comes after the hold. Restricted: credit 0 until the final
+// row, so no other request asks for a body. Source of truth: docs/spec/flow.md#history-memory ("The hold"), `wanted`
+// and `sessions FINAL` read with SQL, the body requests that the tap passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lost_window_waits_for_no_body() {
+    let db = TempDb::new().await;
+    let named = synthetic_at(60, DEC_1 + DAY);
+    let (_net, relay) = a_relay(&db, 0, named, Class::Nip77, None).await;
+    let relays = std::slice::from_ref(&relay);
+    let mut role = Role::start(&db, relays, DEC_1).await;
+    role.hold_neg_end.send_replace(true);
+    let (relay, tapped) = (relay.0, Arc::clone(&role.tapped));
+    role.until("60 rows and the end of the session held", || async {
+        let held = !tapped.lock().unwrap().held.is_empty();
+        held && wanted_rows(&db, relay).await == 60
+    })
+    .await;
+    a_hold(&mut role, "lost").await;
+    role.release(relay);
+    role.until("the final row of the session", || {
+        let ended = !ends(&tapped, relay).is_empty();
+        async move { ended }
+    })
+    .await;
+    assert_eq!(ends(&tapped, relay), [Status::NoCredit]);
+    assert_eq!(tapped.lock().unwrap().fetched, [], "a body was asked");
+    assert_eq!(wanted_rows(&db, relay).await, 60);
+    role.hold_neg_end.send_replace(false);
+    role.credit.set(CREDIT);
+    covered(&db, &mut role, &[relay], DEC_1).await;
+    role.until("no row left", || async {
+        wanted_rows(&db, relay).await == 0
+    })
+    .await;
+    role.stop().await;
+}
+
+// room::late_bodies_hold_by_window. Property: the 60 bodies of a request that was in flight when a hold ended its session
+// are stored, and leave the map once an acknowledged epoch holds them: no window covers them, and no arrival rule holds
+// a body of the fetch. Race: the bodies come after the final row of their session. Restricted: credit 0, so no window
+// opens again. Source of truth: docs/spec/collect.md#dedupe-map (fill rule 2; "How long an id stays"), `events` and
+// `sessions FINAL` read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_bodies_hold_by_window() {
+    let db = TempDb::new().await;
+    let named = synthetic_at(60, DEC_1 + DAY);
+    let (_net, relay) = a_relay(&db, 0, named.clone(), Class::Nip77, None).await;
+    let bodies = named.iter().map(|e| (relay.0, Trigger::Copy(e.id)));
+    let wiring = Wiring {
+        hold_from: bodies.collect(),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, std::slice::from_ref(&relay), DEC_1, wiring).await;
+    let (relay, map, tapped) = (relay.0, Arc::clone(&role.map), Arc::clone(&role.tapped));
+    role.until("the bodies held", || {
+        let held = !tapped.lock().unwrap().held_from.is_empty();
+        async move { held }
+    })
+    .await;
+    a_hold(&mut role, "late").await;
+    role.until("the final row in the record", || async {
+        let ended = "SELECT count() FROM sessions FINAL WHERE relay = ? AND status = 'no_credit'";
+        let ended = db.clickhouse().query(ended).bind(relay.0);
+        ended.fetch_one::<u64>().await.unwrap() == 1
+    })
+    .await;
+    role.release(relay);
+    role.until("60 bodies stored", || async {
+        let stored = db.clickhouse().query("SELECT uniqExact(id) FROM events");
+        stored.fetch_one::<u64>().await.unwrap() == 60
+    })
+    .await;
+    role.until("no body in the map", || {
+        let mut map = admit::write_map(&map);
+        map.expire(now_ms());
+        let left = map.len();
+        async move { left == 0 }
+    })
+    .await;
+    role.stop().await;
+}
+
+// room::step_in_a_hold_opens_nothing. Property: a step of the plan that sees a hold opens no window and starts no session,
+// though the history credit is not 0 yet, and neither does a revisit whose local set comes then; the step after the hold
+// does both. Race: the credit follows the hold a moment later (`flow::Flow::on_memory`). Source of truth:
+// docs/spec/flow.md#history-memory ("The hold": the credit is 0 in it, and it ends when no window is open).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn step_in_a_hold_opens_nothing() {
+    let db = TempDb::new().await;
+    let (net, relay) = a_relay(&db, 0, one_a_month(), Class::Paged, None).await;
+    let (mut runner, _reports, _) = runner_alone(&db, &net, Some(HISTORY[1])).await;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(CREDIT);
+    let cgroup = Cgroup::new("step");
+    let account = runner.parts.hub.account().clone();
+    let guard = memory::Guard::new(account, Arc::clone(&runner.parts.map), cgroup.0.clone());
+    cgroup.write(900, 0, "1000");
+    assert!(guard.judge().is_some() && guard.held());
+    let window = Window {
+        t_from: START_S - DAY,
+        t_to: START_S,
+    };
+    let revisit = Revisit {
+        window,
+        at: START_S,
+        walks: None,
+        pages: 0,
+    };
+    runner.revisits.insert(relay.0, revisit.clone());
+    let ready = Ready::Set(window, Vec::new());
+    runner
+        .prepared(relay.0, revisit, ready, memory::Charge::default())
+        .await;
+    runner.step().await;
+    assert_eq!((runner.windows.len(), runner.runs.len()), (0, 0));
+    cgroup.write(100, 0, "1000");
+    assert!(guard.judge().is_some() && !guard.held());
+    runner.step().await;
+    assert!(!runner.windows.is_empty());
+    assert!(runner.runs.values().all(|r| r.relay == relay.0) && !runner.runs.is_empty());
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// room::lists_leave_with_their_holder. Property: a NIP-77 session that waits only for its bodies holds its own 500 ids
+// and the 20 rows of its need sample, and nothing else: the local set went with the reconciliation, and the held
+// sightings with the verdict of its samples. After its final row it holds nothing. 500 ids of the relay are in its
+// local set, 500 others are known from elsewhere, and 10 are new. Restricted: the bodies do not come until the test has
+// read the account. Source of truth: docs/spec/flow.md#history-memory ("In the account"), 500 × 500 B and 20 × 64 B by
+// hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lists_leave_with_their_holder() {
+    let db = TempDb::new().await;
+    let all = synthetic_at(1_010, DEC_1 + DAY);
+    let (_net, relay) = a_relay(&db, 0, all.clone(), Class::Nip77, None).await;
+    let url = canonical("wss://elsewhere.replay.test").unwrap();
+    let elsewhere = db.store().relay_id(&url, "operator").await.unwrap();
+    let own = all[..500].iter().map(|e| (e, relay.0));
+    let others = all[500..1_000].iter().map(|e| (e, elsewhere));
+    sightings_by_writer(&db, &own.chain(others).collect::<Vec<_>>()).await;
+    let wiring = Wiring {
+        hold_from: vec![(relay.0, Trigger::Fetched)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, std::slice::from_ref(&relay), DEC_1, wiring).await;
+    let (account, tapped) = (role.account.clone(), Arc::clone(&role.tapped));
+    role.until("the session waits for its bodies", || async {
+        !tapped.lock().unwrap().held_from.is_empty()
+    })
+    .await;
+    assert_eq!(account.lists(Lists::Neg), 500 * 500 + 20 * 64);
+    role.release(relay.0);
+    covered(&db, &mut role, &[relay.0], DEC_1).await;
+    role.until("no list left", || {
+        let held = account.lists(Lists::Neg);
+        async move { held == 0 }
+    })
+    .await;
+    role.stop().await;
+}
+
+// room::queued_session_leaves_with_its_actor. Property: a walk that waits in the queue of its actor when the relay is
+// blocked leaves the account and has no row in `sessions`, and once the relay is active again its next walk starts.
+// Hostile: a relay of 300 B/s, so the body request of the sweep that runs before the walk lasts. Race: the block comes
+// while the walk is started and not begun. Source of truth: docs/spec/flow.md#history-memory ("A list leaves the account
+// when its holder ends"), `sessions` read with SQL, the log of the runner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_session_leaves_with_its_actor() {
+    let db = TempDb::new().await;
+    let bodies = synthetic_at(100, NOV_1 - 1_000 * DAY);
+    let hostile = bigbrotr_replay::Hostile::Slow { bytes_per_s: 300 };
+    let (_net, relay) = a_relay(&db, 0, bodies.clone(), Class::Paged, Some(hostile)).await;
+    let ids: Vec<EventId> = bodies.iter().map(|e| e.id).collect();
+    let now = SystemTime::now();
+    db.store().want(relay.0, now, &ids).await.unwrap();
+    let wiring = Wiring::default();
+    let mut role =
+        Role::start_with(&db, std::slice::from_ref(&relay), NOV_1 - 150 * DAY, wiring).await;
+    let account = role.account.clone();
+    let (steps, tapped) = (Arc::clone(&role.steps), Arc::clone(&role.tapped));
+    // The walks that started and did not begin, once the same one waits for three steps: it is in the queue.
+    let mut since = None;
+    role.until("a walk in the queue of the actor", || {
+        let tapped = tapped.lock().unwrap();
+        let started = |l: &&(u64, String, _)| l.1 == "history session starts";
+        let started = tapped.log.iter().filter(started).count();
+        let step = steps.load(Ordering::SeqCst);
+        since = (started > tapped.opened.len()).then_some(match since {
+            Some((n, at)) if n == started => (n, at),
+            _ => (started, step),
+        });
+        let waits = since.is_some_and(|(_, at)| step >= at + 3);
+        async move { waits }
+    })
+    .await;
+    assert_eq!(account.lists(Lists::Walks), 800_000);
+    let queued = lines(&role, "history session starts").last().unwrap().1["session"];
+    let state = |to: &'static str| {
+        let client = db.postgres();
+        async move {
+            let relay = i32::try_from(relay.0.0).unwrap();
+            let set = "UPDATE relay SET state = $1 WHERE id = $2";
+            client.execute(set, &[&to, &relay]).await.unwrap();
+        }
+    };
+    state("blocked").await;
+    role.until("nothing of the blocked relay in the account", || {
+        let held = account.lists(Lists::Walks);
+        async move { held == 0 }
+    })
+    .await;
+    let rows = "SELECT count() FROM sessions WHERE id = ?";
+    let rows = db.clickhouse().query(rows).bind(queued);
+    assert_eq!(rows.fetch_one::<u64>().await.unwrap(), 0);
+    state("active").await;
+    role.until("a walk of the relay that is back", || {
+        let next = told(&tapped, "history session starts");
+        let next = next.last().unwrap().1["session"];
+        async move { next > queued }
+    })
+    .await;
+    role.stop().await;
+}
+
+// Property: what the role gives history is the rows of the collector share: the 48 h map, and what the pools and the ids
+// of the reconciliations leave of the rest, half of it for the open windows and half for the sessions. Source of truth:
+// the column "Load test machine" of docs/spec/flow.md#permits, in MB: 1,280 of map; a rest of 2,150 less 34, 269 and 269
+// gives the 1.58 GB of its last row, and less 1/8 of the rest, 268, 1,310.
 #[test]
 fn room_of_the_collector_share() {
     let share = config::Collect {
@@ -576,7 +1115,8 @@ fn room_of_the_collector_share() {
     };
     let room = Room {
         arrival: 1_280,
-        windows: 1_578,
+        windows: 655,
+        sessions: 655,
     };
     assert_eq!(Room::of(&share), room);
 }
@@ -627,6 +1167,7 @@ async fn four_months_share_little_memory() {
         room: Room {
             arrival: 0,
             windows: room,
+            ..ROOM
         },
         ..Wiring::default()
     };
@@ -674,4 +1215,73 @@ async fn four_months_share_little_memory() {
     role.release(ids[0]);
     role.stop().await;
     watcher.abort();
+}
+
+// room::hold_needs_no_read. Property: the step of the plan that sees a hold closes every window, also when no read of the
+// coverage works, so the hold ends. Restricted: the user of collect loses its read of `sessions` while a window is open.
+// Source of truth: docs/spec/flow.md#history-memory ("The hold": every window closes at the next step, and it ends when
+// no window is open).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_needs_no_read() {
+    let db = TempDb::new().await;
+    let (net, _relay) = a_relay(&db, 0, one_a_month(), Class::Paged, None).await;
+    let (mut runner, _reports, _) = runner_alone(&db, &net, Some(HISTORY[1])).await;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(CREDIT);
+    runner.step().await;
+    assert!(!runner.windows.is_empty() && !runner.runs.is_empty());
+    let (name, user) = (db.name(), db.user("collect"));
+    let revoke = format!("REVOKE SELECT ON {name}.sessions FROM {user}");
+    db.clickhouse().query(&revoke).execute().await.unwrap();
+    let cgroup = Cgroup::new("no-read");
+    let account = runner.parts.hub.account().clone();
+    let guard = memory::Guard::new(account, Arc::clone(&runner.parts.map), cgroup.0.clone());
+    cgroup.write(900, 0, "1000");
+    assert!(guard.judge().is_some() && guard.held());
+    runner.step().await;
+    assert!(runner.windows.is_empty());
+    cgroup.write(100, 0, "1000");
+    assert!(guard.judge().is_some() && !guard.held());
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// room::hold_takes_the_rows_of_the_sweep. Property: in a hold the open rows of the sweep that no request carries leave the
+// RAM, here 700 of 1,200, and the 500 of the request in flight stay until its end; after the hold the next pass opens
+// them again. Race: the request of the relay is in flight at the hold. Source of truth: docs/spec/flow.md#history-memory
+// ("The hold": history gives back all that it can), docs/spec/collect.md#sweep-room; 500 ids a request, by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_takes_the_rows_of_the_sweep() {
+    let db = TempDb::new().await;
+    let (net, (relay, _)) = a_relay(&db, 0, Vec::new(), Class::Paged, None).await;
+    covered_from(&db, 1, relay, HISTORY[1]).await;
+    let ids: Vec<EventId> = (0..1_200_u32)
+        .map(|n| {
+            let mut id = [0; 32];
+            id[..4].copy_from_slice(&n.to_be_bytes());
+            EventId(id)
+        })
+        .collect();
+    let now = SystemTime::now();
+    db.store().want(relay, now, &ids).await.unwrap();
+    let (mut runner, _reports, _) = runner_alone(&db, &net, Some(HISTORY[1])).await;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(CREDIT);
+    runner.step().await;
+    assert_eq!((runner.swept(relay), runner.asked.len()), (1_200, 1));
+    let cgroup = Cgroup::new("sweep");
+    let account = runner.parts.hub.account().clone();
+    let guard = memory::Guard::new(account, Arc::clone(&runner.parts.map), cgroup.0.clone());
+    cgroup.write(900, 0, "1000");
+    assert!(guard.judge().is_some() && guard.held());
+    runner.step().await;
+    assert_eq!(runner.swept(relay), 500);
+    cgroup.write(100, 0, "1000");
+    assert!(guard.judge().is_some() && !guard.held());
+    runner.step().await;
+    assert_eq!((runner.swept(relay), runner.asked.len()), (1_200, 1));
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
 }

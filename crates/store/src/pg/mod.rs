@@ -8,7 +8,7 @@ mod shared;
 
 pub(crate) use shared::{Again, Ended, Shared, Timeouts, server_end};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -27,8 +27,8 @@ use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::marked_day::{self, Locator};
 use rows::open_epoch::BodyWriter;
 use rows::{
-    batch, collect_fence, collect_stop, epoch_journal, open_epoch, relay_status, repeats,
-    text_enum, wanted,
+    batch, collect_fence, collect_stop, epoch_journal, level_raise, open_epoch, relay_status,
+    repeats, text_enum, wanted,
 };
 
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
@@ -169,29 +169,8 @@ impl Store {
     /// URL rules, so a row that they refuse costs that relay only. A row with an id below 0 has no relay id (no
     /// `relays` copy can name it) and is left out.
     pub async fn relays(&self) -> Result<Vec<Registered>, Error> {
-        let at = "read the registry";
-        let rows = self
-            .postgres_run(Again::Always, |pg| async move {
-                pg.query(
-                    "SELECT id, url, network, state, host FROM relay WHERE id >= 0 ORDER BY id",
-                    &[],
-                )
-                .await
-                .map_err(pg_error(at))
-            })
-            .await?;
-        rows.iter()
-            .map(|r| {
-                let id: i32 = r.try_get(0).map_err(pg_error(at))?;
-                Ok(Registered {
-                    id: RelayId(u32::try_from(id).unwrap_or(0)),
-                    url: r.try_get(1).map_err(pg_error(at))?,
-                    network: r.try_get(2).map_err(pg_error(at))?,
-                    state: r.try_get(3).map_err(pg_error(at))?,
-                    host: host_id(r.try_get(4).map_err(pg_error(at))?),
-                })
-            })
-            .collect()
+        self.postgres_run(Again::Always, |pg| async move { registered(pg).await })
+            .await
     }
 
     /// The probe fields and the depth limit of each relay of `relays` that has a `relay_status` row, in relay order
@@ -419,22 +398,36 @@ impl Store {
         Ok(out)
     }
 
-    /// Counts one failed fetch of each id of `ids` on every relay that wants it (docs/spec/collect.md#nip77): the
-    /// third failure is a fact of the id, so when one key of an id reaches `wanted::ATTEMPTS`, every row of the id
-    /// leaves, also one that a relay added after the first failure. Returns those ids, in id order: the sessions that
-    /// hold them count them in `missing`. One transaction: its rows are locked in (id, relay) order before the
-    /// count, so a fetch that fails at the same time in another process waits and then counts on the rows as this
-    /// one left them. A row at or above `ATTEMPTS` (no row stays there: one written by hand) leaves at once.
+    /// Counts one failed fetch of each id of `ids` on every relay that wants it (docs/spec/collect.md#nip77). When one
+    /// row of an id has its third failure, every row of the id leaves, also one that a relay added after the first
+    /// failure; but a row named in `keep` stays with one attempt left: its relay has an open session and was never
+    /// asked for the id. Returns those ids, in id order: the sessions of the other relays count them in `missing`.
+    /// One transaction: its rows are locked in (id, relay) order before the count, so a fetch that fails at the same
+    /// time in another process waits and then counts on the rows as this one left them. A row at or above `ATTEMPTS`
+    /// (no row stays there: one written by hand) is at its third failure at once.
     /// A transaction whose connection ended before its `COMMIT` went out wrote nothing, and runs again once on a new
     /// connection; one that ended in its `COMMIT` is not run again, as it can have counted.
-    pub async fn fetch_failed(&self, ids: &[EventId]) -> Result<Vec<EventId>, Error> {
+    pub async fn fetch_failed(
+        &self,
+        ids: &[EventId],
+        keep: &[(EventId, RelayId)],
+    ) -> Result<Vec<EventId>, Error> {
+        let keep: HashSet<wanted::Key> = keep
+            .iter()
+            .map(|(id, relay)| {
+                Ok(wanted::Key {
+                    id: id.0,
+                    relay: relay_key(*relay)?,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
         let mut ids: Vec<&[u8]> = ids.iter().map(|id| &id.0[..]).collect();
         ids.sort_unstable();
         ids.dedup();
         let (mut slot, seen) = self.pg_tx.lock().await;
-        let gone = match fetch_failed(&mut slot, seen, &ids).await {
+        let gone = match fetch_failed(&mut slot, seen, &ids, &keep).await {
             Err((e, false)) if slot.again(Again::Always, &e).await => {
-                fetch_failed(&mut slot, seen, &ids)
+                fetch_failed(&mut slot, seen, &ids, &keep)
                     .await
                     .map_err(|(e, _)| e)?
             }
@@ -544,6 +537,7 @@ async fn fetch_failed(
     slot: &mut Connection,
     seen: u64,
     ids: &[&[u8]],
+    keep: &HashSet<wanted::Key>,
 ) -> Result<Vec<[u8; 32]>, (Error, bool)> {
     let at = "count a failed fetch";
     let before = |e: Error| (e, false);
@@ -557,34 +551,33 @@ async fn fetch_failed(
         )
         .await
         .map_err(failed)?;
-    let mut keys = Vec::new();
-    let mut gone = Vec::new();
+    let mut held: Vec<(wanted::Key, i16)> = Vec::with_capacity(rows.len());
     for r in &rows {
         let id: Vec<u8> = r.try_get(0).map_err(failed)?;
         let relay: i32 = r.try_get(1).map_err(failed)?;
         let attempts: i16 = r.try_get(2).map_err(failed)?;
-        let Ok(id) = <[u8; 32]>::try_from(id) else {
-            continue;
-        };
-        if attempts >= wanted::ATTEMPTS {
-            gone.push(id);
-        } else {
-            keys.push(wanted::Key { id, relay });
+        if let Ok(id) = <[u8; 32]>::try_from(id) {
+            held.push((wanted::Key { id, relay }, attempts));
         }
     }
-    gone.extend(
-        wanted::attempt(&tx, &keys)
-            .await
-            .map_err(before)?
-            .into_iter()
-            .map(|k| k.id),
-    );
-    gone.sort_unstable();
-    gone.dedup();
-    let left: Vec<&[u8]> = gone.iter().map(|id| &id[..]).collect();
-    tx.execute("DELETE FROM wanted WHERE id = ANY($1)", &[&left])
-        .await
-        .map_err(failed)?;
+    let last = wanted::ATTEMPTS - 1;
+    let (mut stay, mut leave, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+    for of_id in held.chunk_by(|(a, _), (b, _)| a.id == b.id) {
+        if of_id.iter().all(|(_, n)| *n < last) {
+            stay.extend(of_id.iter().map(|(key, n)| (*key, n + 1)));
+            continue;
+        }
+        gone.push(of_id[0].0.id);
+        for (key, _) in of_id {
+            if keep.contains(key) {
+                stay.push((*key, last));
+            } else {
+                leave.push(*key);
+            }
+        }
+    }
+    wanted::set_attempts(&tx, &stay).await.map_err(before)?;
+    wanted::delete_in(&tx, &leave).await.map_err(before)?;
     tx.commit().await.map_err(|e| (pg_error(at)(e), true))?;
     slot.put_client(client);
     Ok(gone)
@@ -793,6 +786,25 @@ fn endpoint_row(r: &tokio_postgres::Row) -> Result<Option<Endpoint>, tokio_postg
         step1,
         catch_all_at: r.try_get(5)?,
     }))
+}
+
+/// Every relay of the registry in id order, without the import pseudo relays.
+pub(crate) async fn registered(pg: &tokio_postgres::Client) -> Result<Vec<Registered>, Error> {
+    let at = "read the registry";
+    let sql = "SELECT id, url, network, state, host FROM relay WHERE id >= 0 ORDER BY id";
+    let rows = pg.query(sql, &[]).await.map_err(pg_error(at))?;
+    rows.iter()
+        .map(|r| {
+            let id: i32 = r.try_get(0).map_err(pg_error(at))?;
+            Ok(Registered {
+                id: RelayId(u32::try_from(id).unwrap_or(0)),
+                url: r.try_get(1).map_err(pg_error(at))?,
+                network: r.try_get(2).map_err(pg_error(at))?,
+                state: r.try_get(3).map_err(pg_error(at))?,
+                host: host_id(r.try_get(4).map_err(pg_error(at))?),
+            })
+        })
+        .collect()
 }
 
 /// The host id of a `relay` row as its `relays` copy holds it (`Writer::copy_registry`): 0 for none, the host of an
@@ -1226,8 +1238,8 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
 /// times that moved, the first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert
-/// day of each locator in `skipped`, marked since the seal of the epoch, and the deletes of the `epoch_journal` and
-/// `open_epoch` rows of the epoch. Returns how many keys of `wanted` it deleted: in statements of
+/// day of each locator in `skipped`, marked since the seal of the epoch, the richer rows of stored ids that a rebuilt
+/// table has not read, and the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. Returns how many keys of `wanted` it deleted: in statements of
 /// `WANTED_STATEMENT_KEYS`, the first one always and the next ones while the transaction is younger than
 /// `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the
 /// epoch is sent again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and
@@ -1328,10 +1340,12 @@ pub(crate) async fn commit_epoch(
     for &table in skipped {
         marked_day::mark(pg, table, i32::from(epoch.ins()), epoch.sealed_at()).await?;
     }
-    // In the transaction of W: the rows count once, with the epoch that wrote them (docs/spec/data.md#compaction).
+    // In the transaction of W: the rows count once, with the epoch that wrote them (docs/spec/data.md#compaction,
+    // docs/spec/statistics.md#level-raise, rule 4).
     for &(tbl, part, rows) in repeated {
         repeats::add(pg, tbl, part, rows).await?;
     }
+    level_raise::add_late(pg, &epoch.richer_kinds()).await?;
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;
     open_epoch::acknowledged(pg, ack.epoch).await?;

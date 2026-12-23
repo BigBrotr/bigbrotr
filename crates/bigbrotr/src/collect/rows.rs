@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::refusal::{Pause, Refusal};
@@ -62,7 +62,8 @@ pub(super) struct Board {
     /// The registry host id of each relay: the `host` of its `checks` rows (`evidence`). A relay row with no host has
     /// none here, and its connections give no row (`Epoch::push_check` refuses host 0).
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
-    /// The `wanted` rows of each relay as the runner counted them at its last plan step.
+    /// The `wanted` rows of each relay as the runner counted them at its last plan step, with those that the stage
+    /// added since.
     wanted: Arc<Mutex<HashMap<RelayId, u64>>>,
     /// The start of the oldest live gap of each relay that no recovery answered, as its actors reported it, else as the
     /// start read it (docs/spec/collect.md#live, "Recovery after a gap"): where the next actor of the relay starts.
@@ -270,17 +271,39 @@ impl Board {
         self.barred().out = relays;
     }
 
-    pub(super) fn wanted(&self, relay: RelayId, rows: u64) {
-        self.wanted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(relay, rows);
+    fn wanted_of(&self) -> MutexGuard<'_, HashMap<RelayId, u64>> {
+        self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The `wanted` rows of `relay` as the runner counted them last; 0 before the first count.
+    /// The runner counted `rows` `wanted` rows of `relay`.
+    pub(super) fn wanted(&self, relay: RelayId, rows: u64) {
+        self.wanted_of().insert(relay, rows);
+    }
+
+    /// The stage added `rows` `wanted` rows of `relay`.
+    pub(super) fn wanted_added(&self, relay: RelayId, rows: u64) {
+        *self.wanted_of().entry(relay).or_default() += rows;
+    }
+
+    /// Of the relays not in `relays`, only those with rows stay counted.
+    pub(super) fn wanted_only(&self, relays: &BTreeSet<RelayId>) {
+        self.wanted_of()
+            .retain(|r, rows| *rows > 0 || relays.contains(r));
+    }
+
+    /// The relays whose rows are counted.
+    pub(super) fn wanted_relays(&self) -> Vec<RelayId> {
+        self.wanted_of().keys().copied().collect()
+    }
+
+    /// The `wanted` rows of `relay`; 0 before the first count.
     pub(super) fn wanted_rows(&self, relay: RelayId) -> u64 {
-        let rows = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
-        rows.get(&relay).copied().unwrap_or(0)
+        self.wanted_of().get(&relay).copied().unwrap_or(0)
+    }
+
+    /// The `wanted` rows of every relay that the runner counts.
+    pub(super) fn wanted_all(&self) -> u64 {
+        self.wanted_of().values().sum()
     }
 
     /// The actor of `relay` ended with `last`: the next tick writes it, so the row of a removed relay shows how it
@@ -436,6 +459,8 @@ pub(super) struct Seen {
     /// The hosts of the relays, and those of them whose refusal pause runs.
     pub(super) hosts: BTreeSet<String>,
     pub(super) paused: BTreeSet<String>,
+    /// The relays with a history request that waits for their host now, with the host (`Status::host_wait`).
+    pub(super) host_waits: BTreeMap<RelayId, String>,
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
     pub(super) maintain: MaintainSeen,
@@ -562,12 +587,7 @@ impl Rows {
             .await;
         let cold = self.cold.borrow().clone();
         let shares = self.shares.of(unix_ms(at));
-        let wanted = self
-            .board
-            .wanted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let wanted = self.board.wanted_of().clone();
         let mut invalid = self.board.invalid_on(at);
         let mut spots = self.board.spots_on(at);
         let judged = self.board.judgements().clone();
@@ -644,9 +664,9 @@ impl Rows {
         let refused = Socket::Refused.as_str();
         let relays = snapshots
             .iter()
-            .map(|(relay, s)| (relay, s.socket.as_str(), s.credit_bytes))
-            .chain(out.iter().map(|relay| (relay, refused, 0)));
-        for (relay, socket, credit_bytes) in relays {
+            .map(|(relay, s)| (relay, s.socket.as_str(), s.credit_bytes, s.host_wait))
+            .chain(out.iter().map(|relay| (relay, refused, 0, false)));
+        for (relay, socket, credit_bytes, host_wait) in relays {
             let run = i32::try_from(relay.0)
                 .ok()
                 .and_then(|k| since.get(&k).copied());
@@ -657,6 +677,9 @@ impl Rows {
             if let Some(url) = self.board.url(*relay) {
                 if self.table.paused(&url).is_some() {
                     seen.paused.insert(url.host().to_owned());
+                }
+                if host_wait {
+                    seen.host_waits.insert(*relay, url.host().to_owned());
                 }
                 seen.hosts.insert(url.host().to_owned());
             }
@@ -956,6 +979,7 @@ pub(super) mod tests {
             bucket: 0.0,
             credit_bytes: 0,
             broad_filters_refused: None,
+            limit_zero_ignored: false,
             day: 0,
             served_today: 0,
             silence_closes: 0,

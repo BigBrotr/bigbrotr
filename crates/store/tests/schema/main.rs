@@ -13,6 +13,7 @@ mod overflow;
 mod pg;
 mod presence;
 mod public;
+mod question_views;
 mod reader;
 mod relay_status;
 mod role_status;
@@ -302,6 +303,7 @@ async fn every_column_names_a_codec() {
             "hosts",
             "imports",
             "ip_info",
+            "prune_kept",
             "prune_log",
             "relay_canon",
             "relay_state_log",

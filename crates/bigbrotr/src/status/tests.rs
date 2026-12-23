@@ -1023,6 +1023,35 @@ fn not_read_lines() {
     }
 }
 
+// status::collect_part_without_entries (#2126). Property: a part with no count of the dedupe map, or with a null one,
+// is read, and its dedupe line says `map —`; a count of 0 is a count. Hostile: a count as a string, below 0 or with a
+// fraction refuses the whole part, never read as 0. Source of truth: docs/spec/flow.md#status (`map —`),
+// docs/spec/api.md#res-status ("Not read is null").
+#[test]
+fn collect_part_without_entries() {
+    let d = derived();
+    let view = |entries: Option<Value>| {
+        let mut p = part(NOW);
+        let dedupe = p["stages"]["dedupe"].as_object_mut().unwrap();
+        dedupe.remove("entries");
+        dedupe.extend(entries.map(|n| ("entries".to_owned(), n)));
+        build(&rows(governor(NOW, Some(p))), &d, NOW)
+    };
+    for (entries, want) in [
+        (None, "map —"),
+        (Some(Value::Null), "map —"),
+        (Some(json!(0)), "map 0 ids"),
+    ] {
+        let out = text::collect(&view(entries).unwrap().collect_part(), &PIPE);
+        let line = out.lines().find(|l| l.starts_with("dedupe")).unwrap();
+        assert!(line.ends_with(&format!("\t{want}")), "{line}");
+    }
+    for entries in [json!("24"), json!(-1), json!(24.0)] {
+        let refused = view(Some(entries.clone()));
+        assert!(matches!(refused, Err(Unread::Collect(_))), "{entries}");
+    }
+}
+
 // Property: a `governor` row whose `store` part lacks `tables_bytes`, `volume_bytes` or `disk_free_min_bytes` is
 // refused, never read as 0 bytes nor as the value of the file; the governor writes the three with each row. A value
 // that is no whole number of bytes is no value. A `disk_free_min_bytes` of 0 is one (a file with "0GB", or a prune on
@@ -1258,6 +1287,114 @@ async fn alert_targets() {
     for style in [&PIPE, &TTY] {
         let text = text::status(&v.doc, style);
         assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
+    }
+}
+
+// status::migration_line. Property: `maintain.migration` of the document is that of the row of maintain, through
+// PostgreSQL alone, and the text has one line for it: `waiting` with its partitions and size and the command that it asks
+// for, `queued` with none, with no room the bytes that are missing, `running` with the partitions done, `failed` with
+// the command again; a name with control characters prints inert. No line with `null`, with a row of an older build that
+// has no such key, and with a value of another shape. The document holds to its schema. Source of truth:
+// docs/spec/cli.md#status (the line `migration`), docs/spec/api.md#res-status (`maintain.migration`).
+#[tokio::test]
+async fn migration_line() {
+    let db = TempDb::postgres_only().await;
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let d = derived();
+    row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let of = async |value: Option<Value>, style: &Style| {
+        let mut row = maintain(None);
+        if let Some(value) = value {
+            row.fields.insert(MIGRATION.to_owned(), value);
+        }
+        c.upsert_role_status(&row).await.unwrap();
+        let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+        let shown = v.doc.roles.maintain.as_ref().unwrap().migration.clone();
+        let text = text::status(&v.doc, style);
+        let lines: Vec<String> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("migration"))
+            .enumerate()
+            .take_while(|(i, l)| *i == 0 || l.starts_with("fix\t") || l.starts_with(' '))
+            .map(|(_, l)| l.to_owned())
+            .collect();
+        (shown, lines)
+    };
+    let value = |state: &str, done: u64, missing: Option<u64>| {
+        json!({
+            "name": "0014_tags_codec", "state": state, "partitions": 88, "partitions_done": done,
+            "bytes": 310_000_000_000_u64, "missing_free_bytes": missing
+        })
+    };
+    let confirm = "fix\tbigbrotr migrate --confirm=0014_tags_codec";
+    let room = Some(2_400_000_000);
+    for (state, done, missing, want) in [
+        (
+            "waiting",
+            0,
+            None,
+            vec![
+                "migration\t0014_tags_codec waiting\t88 partitions\t310 GB",
+                confirm,
+            ],
+        ),
+        (
+            "queued",
+            0,
+            None,
+            vec!["migration\t0014_tags_codec queued\t88 partitions\t310 GB"],
+        ),
+        (
+            "queued",
+            0,
+            room,
+            vec![
+                "migration\t0014_tags_codec queued\t88 partitions\t310 GB\tneeds 2.4 GB more free space",
+            ],
+        ),
+        (
+            "running",
+            0,
+            None,
+            vec!["migration\t0014_tags_codec running\t0 of 88 partitions\t310 GB"],
+        ),
+        (
+            "running",
+            12,
+            None,
+            vec!["migration\t0014_tags_codec running\t12 of 88 partitions\t310 GB"],
+        ),
+        (
+            "failed",
+            12,
+            None,
+            vec![
+                "migration\t0014_tags_codec failed\t12 of 88 partitions\t310 GB",
+                confirm,
+            ],
+        ),
+    ] {
+        let (shown, lines) = of(Some(value(state, done, missing)), &PIPE).await;
+        assert_eq!(json!(shown), value(state, done, missing));
+        assert_eq!(lines, want, "{state}");
+    }
+    let (_, lines) = of(Some(value("waiting", 0, None)), &TTY).await;
+    assert_eq!(
+        lines[..2],
+        [
+            "migration 0014_tags_codec waiting · 88 partitions · 310 GB",
+            "          fix: bigbrotr migrate --confirm=0014_tags_codec"
+        ]
+    );
+    let mut hostile = value("waiting", 0, None);
+    hostile["name"] = json!("0014_\u{1b}[31mx\ny");
+    let (_, lines) = of(Some(hostile), &PIPE).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains('\u{1b}')), "{lines:?}");
+    for none in [None, Some(Value::Null), Some(json!("waiting"))] {
+        assert_eq!(of(none, &PIPE).await, (None, Vec::new()));
     }
 }
 

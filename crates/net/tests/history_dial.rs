@@ -4,14 +4,14 @@
 //! that meets the pause does not wait for its end: the request ends `Paused`, its session `refused`
 //! (docs/spec/collect.md#backoff, rule 3). Once the socket is open the request goes out with the permit of its
 //! answer, as every history request does. One case for each history request of #1861: a page of a REQ walk, a body
-//! fetch, a NIP-77 session with its local set. Taking the permits again is a new take under the credit, and no
+//! fetch, a NIP-77 session with the answers of its samples. Taking the permits again is a new take under the credit, and no
 //! history wait outlasts the credit: at credit 0 a request does not go out, its session ends `no_credit` and a fetch names
 //! its ids unsent, with no wait for credit (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks;
 //! docs/spec/collect.md#nip77), whether the credit falls to 0 during the dial or during the wait for room before it.
 //! Sources of truth: the pool's own count of the bytes in use (`Pool::in_use`); the per-address table, filled by the
 //! test by hand (`OTHER_SOCKETS` places of the address, `CONNECTIONS_PER_RELAY` connections of the hour); the replay
 //! relay's count of upgrades; the tap, which reads the pool when each request of the actor reaches it; and the start
-//! values of docs/spec/flow.md#permits, item 3 (2,500 B per event) and item 4 (40 B per id), by hand.
+//! values of docs/spec/flow.md#permits, item 3 (2,500 B per event), by hand.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -31,10 +31,11 @@ mod history_dial {
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, Reach, SocketSlot,
     };
+    use bigbrotr_net::neg::ListRoom;
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 
     use crate::common::actor::{
-        BASE_MS, POOL_BYTES, Run, config, replay, spawn, spawn_probe, turn,
+        BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn, spawn_probe, spawn_rooms, turn,
     };
     use crate::common::tap::{Play, Tap, Up};
 
@@ -64,8 +65,9 @@ mod history_dial {
         Walk,
         /// A body fetch of the relay's ten ids: it reserves 10 × 2,500 B.
         Fetch,
-        /// A NIP-77 session: its local set holds 1,000 × 40 B for the whole session but for the dials of its socket;
-        /// its first request, `COUNT`, reserves nothing of its own.
+        /// A NIP-77 session: the answers of its three samples of 20 ids hold 60 × 2,500 B from its start but for the
+        /// dials of its socket; its first request, `COUNT`, reserves nothing of its own, and its local set nothing of
+        /// this pool.
         Sync,
     }
 
@@ -97,7 +99,7 @@ mod history_dial {
             match self {
                 Work::Walk => 500 * 2_500,
                 Work::Fetch => u64::try_from(EVENTS).unwrap() * 2_500,
-                Work::Sync => LOCAL_IDS * 40,
+                Work::Sync => 3 * 20 * 2_500,
             }
         }
 
@@ -187,8 +189,8 @@ mod history_dial {
     }
 
     /// A replay relay with `EVENTS` events behind a tap that reads the history pool of the actor at each of its
-    /// frames, and the history part of the actor of that relay (`actor::spawn_probe`): every dial is a dial of the
-    /// history socket.
+    /// frames, and the history part of the actor of that relay (`actor::spawn_probe`), whose NIP-77 sessions ask
+    /// samples: every dial is a dial of the history socket.
     struct Setup {
         net: bigbrotr_replay::Handle,
         tap: Tap,
@@ -216,8 +218,11 @@ mod history_dial {
                 ..Play::pass()
             };
             let tap = Tap::play(net.addr(0), play).await;
-            let run = spawn_probe(tap.addr);
-            assert!(pool.set(run.pool.clone()).is_ok());
+            let history = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
+            history.credit().set(POOL_BYTES);
+            assert!(pool.set(history.clone()).is_ok());
+            let rooms = (history, ListRoom::new(POOL_BYTES));
+            let run = spawn_rooms(tap.addr, limits(), rooms, true);
             Self {
                 net,
                 tap,
@@ -275,7 +280,7 @@ mod history_dial {
         assert_eq!(s.upgrades(), 1, "{case}: the socket did not open");
     }
 
-    /// The reports up to the end of the work of `SESSION`; a spot check of a walk gets no ids, so it passes. The
+    /// The reports up to the end of the work of `SESSION`; a spot check gets no ids, so it passes. The
     /// copies drop here, and their permits with them.
     async fn ended(run: &mut Run) -> Ended {
         loop {
@@ -303,7 +308,7 @@ mod history_dial {
     }
 
     /// Box 1 of #1861: while the dial of its history socket waits for a place of a full address, or for the relay's
-    /// new connections of the hour, a walk page, a body fetch and a NIP-77 session with its local set hold no history
+    /// new connections of the hour, a walk page, a body fetch and a NIP-77 session with its samples hold no history
     /// permit. When the wait ends, the socket opens, the request goes out with the permit of its answer, the relay
     /// serves it, and every byte is back in the pool.
     #[tokio::test(start_paused = true)]
@@ -395,7 +400,7 @@ mod history_dial {
     }
 
     /// The credit falls to 0 after the request checked it and before its dial, while it waits for room in the history
-    /// pool (the finding of #606 on round 2 of the review of #1878): the walk page, the local set of the NIP-77
+    /// pool (the finding of #606 on round 2 of the review of #1878): the walk page, the samples of the NIP-77
     /// session and the body fetch wait no longer. The work ends at once, with no dial and no permit held: `no_credit`,
     /// or each id unsent. Before the fix each waited for credit with no end (no end in 48 h of the paused clock).
     /// Restricted: a credit of 1 B is no credit 0, and the work waits for room with no end. Race: a credit that falls

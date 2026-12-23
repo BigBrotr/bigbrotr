@@ -6,12 +6,15 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bigbrotr_core::doc::HeavyState;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Level, Method, RelayId, verify};
 use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, LookupError};
+use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options, POSTGRES};
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::ops::restore;
@@ -24,7 +27,6 @@ use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
 
 use super::*;
 use crate::alerts::notify::tests::courier;
-use crate::maintain::keep as maintain_keep;
 use crate::maintain::tick::Maintain;
 use crate::maintain::tick::tests::{checked, maintain, stored_row, unlock};
 use crate::status::tests::{NOW, at, derived_of, governor, part};
@@ -57,7 +59,7 @@ async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
         url,
         checked(),
         facts,
-        maintain_keep(),
+        Keep::default(),
     );
     m
 }
@@ -393,15 +395,22 @@ async fn snapshots(db: &TempDb) -> Vec<String> {
 }
 
 /// The statements of maintain in `db` that `of`, an SQL condition, takes, from the log of the engine, oldest first: the
-/// kind, and the start and the end in µs. A last statement of its user shows that the log holds each one before it.
+/// kind, and the start and the end in µs.
 async fn logged(db: &TempDb, of: &str) -> Vec<(String, i64, i64)> {
+    logged_as(db, "query_kind", of).await
+}
+
+/// `logged` with `what`, a column of the log, in place of the kind. A last statement of the user of maintain shows that
+/// the log holds each one before it.
+async fn logged_as(db: &TempDb, what: &str, of: &str) -> Vec<(String, i64, i64)> {
     let mark = MARKS.fetch_add(1, Ordering::Relaxed);
     let last = format!("SELECT 'mark {mark} of the test'");
     let user = name(db);
     let ch = db.clickhouse_as(&user);
     ch.query_raw(&last).execute().await.unwrap();
     let sql = format!(
-        "SELECT query_kind, toInt64(toUnixTimestamp64Micro(query_start_time_microseconds)), \
+        "SELECT if(query = $${last}$$, 'mark', {what}), \
+                toInt64(toUnixTimestamp64Micro(query_start_time_microseconds)), \
                 toInt64(toUnixTimestamp64Micro(event_time_microseconds)) FROM system.query_log \
          WHERE current_database = ? AND user = '{user}' AND event_date >= yesterday() AND type != 'QueryStart' \
            AND ({of} OR query = $${last}$$) ORDER BY 2"
@@ -409,7 +418,7 @@ async fn logged(db: &TempDb, of: &str) -> Vec<(String, i64, i64)> {
     within("the log of the statements of maintain", async {
         loop {
             let mut rows: Vec<(String, i64, i64)> = db.query_log(&sql, 1).await;
-            let (own, found) = rows.drain(..).partition::<Vec<_>, _>(|r| r.0 == "Select");
+            let (own, found) = rows.drain(..).partition::<Vec<_>, _>(|r| r.0 == "mark");
             if !own.is_empty() {
                 return found;
             }
@@ -612,7 +621,7 @@ async fn a_lost_lock_holds_back_no_alert() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let store = db.store_as("census").await;
     assert!(bulk::cancel(&store).await.is_err());
-    m.jobs = Jobs::new(&[], store, url, checked(), no_target(), maintain_keep());
+    m.jobs = Jobs::new(&[], store, url, checked(), no_target(), Keep::default());
     collect(&db, 0, Bulk::MayStart, NOW).await;
     m.tick(at(NOW)).await;
     let row = stored_row(&db, "RoleDown").await;
@@ -633,10 +642,10 @@ async fn a_lost_lock_holds_back_no_alert() {
     assert_eq!(row.state, alert_state::State::Firing);
 }
 
-// maintain::locators_after_a_restore. Property: a restore into new engines leaves the four locators open: an event of an
+// maintain::locators_after_a_restore. Property: a restore into new engines leaves the five locators open: an event of an
 // insert day before the backup, and an id that no event has, answer "index incomplete". The ticks of a maintain with a
 // go-ahead rebuild them with no command, `id_index` first: the event is then found and the unknown id is "not found",
-// while the three others wait. A backup that is due goes between two of them. At the end each is `ok` and no day is
+// while the four others wait. A backup that is due goes between two of them. At the end each is `ok` and no day is
 // marked, those that the restore and the backup marked included. Source of truth: docs/spec/deploy.md#restore (step 8),
 // docs/spec/code.md#maintain-jobs (the order of the table), the events written here, the rows of `derived` and
 // `marked_day`.
@@ -707,7 +716,7 @@ async fn locators_after_a_restore() {
         names
     });
     assert_eq!(first.await, ["relay_map", "keep", "day_checks", "locators"]);
-    assert_eq!(open().await, ["by_author", "by_time", "tags"]);
+    assert_eq!(open().await, ["by_arrival", "by_author", "by_time", "tags"]);
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
 
@@ -721,6 +730,7 @@ async fn locators_after_a_restore() {
             "day_checks",
             "backup",
             "backup_verify",
+            "locators",
             "locators",
             "locators",
             "locators",
@@ -1519,7 +1529,7 @@ async fn slice_size_from_shares() {
             db.postgres_url(),
             config,
             no_target(),
-            maintain_keep(),
+            Keep::default(),
         );
         let k = jobs.with.k();
         assert_eq!(k, split.clickhouse / 3 / 400, "{memory}");
@@ -1578,4 +1588,434 @@ async fn keep_removes_a_month_a_day() {
         assert_eq!(started.iter().filter(|n| **n == "keep").count(), 1);
         assert_eq!(months().await, left, "{:?}", keep_rows(&db).await);
     }
+}
+
+/// A heavy file of a test, `n` after the files of this binary.
+fn heavy(n: u32, name: &'static str, sql: &'static str) -> Migration {
+    Migration {
+        version: CLICKHOUSE.last().unwrap().version + n,
+        name,
+        sql,
+    }
+}
+
+/// A table of the old form with 10 rows, x from 0 to 9, in each partition of `parts`, one part each. The engine removes
+/// a part that a rewrite replaced after `lifetime` seconds: its cleanup runs each second, where the default is 30 s to
+/// 300 s.
+async fn old_form(db: &TempDb, table: &str, parts: &[u32], lifetime: u32) {
+    for sql in [
+        format!(
+            "CREATE TABLE {table} (p UInt32 CODEC(LZ4), x UInt32 CODEC(LZ4)) ENGINE = MergeTree \
+             PARTITION BY p ORDER BY x SETTINGS old_parts_lifetime = {lifetime}, cleanup_delay_period = 1, \
+             cleanup_delay_period_random_add = 0, max_cleanup_delay_period = 1"
+        ),
+        format!(
+            "INSERT INTO {table} SELECT arrayJoin({parts:?}), number FROM numbers(10) SETTINGS max_threads = 1"
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+}
+
+/// `bigbrotr migrate` of a binary with `heavy` after its files, with `--confirm=<confirm>`; the files for `with_files`.
+async fn migrated(db: &TempDb, heavy: &[Migration], confirm: Option<&str>) -> Files<'static> {
+    let clickhouse: Vec<Migration> = CLICKHOUSE.iter().chain(heavy).copied().collect();
+    let files = Files {
+        clickhouse: clickhouse.leak(),
+        postgres: POSTGRES,
+    };
+    let o = Options {
+        files,
+        confirm,
+        ..Options::new()
+    };
+    migrations::run(db.store(), &o).await.unwrap();
+    files
+}
+
+/// `working` as the binary of `files`, whose refusal of a full disk is `disk_free_min`.
+async fn with_files<'a>(
+    db: &'a TempDb,
+    files: Files<'static>,
+    disk_free_min: DiskFreeMin,
+) -> Maintain<'a> {
+    let mut m = working(db, no_target()).await;
+    let with = Arc::get_mut(&mut m.jobs.with).unwrap();
+    with.files = files;
+    with.config.disk_free_min = disk_free_min;
+    m
+}
+
+/// `maintain.migration` as the status row says it at `now`, one tick after its read.
+async fn migration(db: &TempDb, m: &mut Maintain<'_>, now: i64) -> Option<HeavyMigration> {
+    ended(m).await;
+    collect(db, 0, Bulk::Pause, NOW).await;
+    m.tick(at(now)).await;
+    m.tick(at(now + 1)).await;
+    serde_json::from_value(status(db).await.fields["migration"].clone()).unwrap()
+}
+
+/// Ticks from `now`, a minute apart, with a go-ahead for each, until `done` holds of `maintain.migration`: that value
+/// and the time after the last tick. Without a go-ahead no tick between them starts a rewrite.
+async fn rewrite_until(
+    db: &TempDb,
+    m: &mut Maintain<'_>,
+    mut now: i64,
+    done: impl Fn(Option<&HeavyMigration>) -> bool,
+) -> (Option<HeavyMigration>, i64) {
+    let wait = async {
+        loop {
+            let row = migration(db, m, now).await;
+            assert!(!running(m).contains(&"migration"), "with bulk = pause");
+            if done(row.as_ref()) {
+                return row;
+            }
+            collect(db, 0, Bulk::MayStart, NOW).await;
+            now += MINUTE_MS;
+            step(m, now).await;
+            now += MINUTE_MS;
+        }
+    };
+    let row = within("the rewrite", wait).await;
+    (row, now)
+}
+
+/// The states and the last partitions done of the `job` rows of heavy migrations, by id.
+async fn rewrites(db: &TempDb) -> Vec<(String, Option<String>)> {
+    let sql = "SELECT state, checkpoint #>> '{done,partition}' FROM job WHERE starts_with(name, 'migrate:') ORDER BY id";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+}
+
+/// The mutations of `db` that are not done.
+async fn unfinished(db: &TempDb) -> u64 {
+    let sql =
+        "SELECT count() FROM system.mutations WHERE database = currentDatabase() AND NOT is_done";
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
+}
+
+/// The rewrites that maintain sent, from the log of the engine: the table and the partition of each.
+async fn sent(db: &TempDb) -> Vec<String> {
+    let what =
+        "extract(query, 'TABLE (\\\\w+)') || ' ' || extract(query, 'PARTITION ID .(\\\\d+)')";
+    let of = "query_kind = 'Alter' AND match(query, 'TABLE (first|second) ')";
+    let rows = logged_as(db, what, of).await;
+    rows.into_iter().map(|(text, ..)| text).collect()
+}
+
+const FIRST_FORM: &str = "-- heavy\n\
+    ALTER TABLE first ADD COLUMN IF NOT EXISTS v UInt8 DEFAULT x % 2 CODEC(LZ4);\n\
+    -- rewrite\n\
+    ALTER TABLE first MATERIALIZE COLUMN v IN PARTITION ID {partition:String};\n";
+const SECOND_FORM: &str = "-- heavy\n\
+    ALTER TABLE second ADD COLUMN IF NOT EXISTS v UInt8 DEFAULT 1 CODEC(LZ4);\n\
+    -- rewrite\n\
+    ALTER TABLE second MATERIALIZE COLUMN v IN PARTITION ID {partition:String};\n";
+
+// maintain::runs_confirmed_rewrite. Property: of two confirmed heavy migrations the lower number runs first, whichever
+// was confirmed first; the log of the engine has one rewrite per partition, in their order; none starts without a
+// go-ahead (`rewrite_until` gives one tick each), nor while the parts that the last one replaced are on disk; each
+// partition has the new column in its parts after it, and the rows end `done`, with `migration` null. Two tables with
+// the go-ahead of a collect whose row is a pause between two ticks. Source of truth: docs/spec/cli.md#migrate and
+// data.md#replaced-parts, `system.query_log` and `system.parts_columns` of the engine.
+#[tokio::test]
+async fn runs_confirmed_rewrite() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    old_form(&db, "first", &[202501, 202502, 202503], 3600).await;
+    old_form(&db, "second", &[202501], 0).await;
+    let files = [
+        heavy(1, "first_form", FIRST_FORM),
+        heavy(2, "second_form", SECOND_FORM),
+    ];
+    migrated(&db, &files, Some(&files[1].full_name())).await;
+    let files = migrated(&db, &files, Some(&files[0].full_name())).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = with_files(&db, files, DiskFreeMin::Bytes(1)).await;
+
+    let (row, now) = rewrite_until(&db, &mut m, NOW, |r| r.unwrap().partitions_done == 1).await;
+    let row = row.unwrap();
+    assert_eq!(row.name, files.clickhouse[CLICKHOUSE.len()].full_name());
+    assert_eq!(
+        (row.state, row.partitions, row.missing_free_bytes),
+        (HeavyState::Running, 3, None)
+    );
+    assert!(row.bytes > 0);
+    // The parts that the first rewrite replaced stay on disk: the job starts, and rewrites nothing.
+    let mut now = now;
+    let mut waits = 0;
+    while waits < 2 {
+        collect(&db, 0, Bulk::MayStart, NOW).await;
+        now += 2 * MINUTE_MS;
+        waits += u8::from(step(&mut m, now).await == Some("migration"));
+    }
+    assert_eq!(sent(&db).await, ["first 202501"]);
+    let gone = "ALTER TABLE first MODIFY SETTING old_parts_lifetime = 0";
+    db.clickhouse().query(gone).execute().await.unwrap();
+    let (_, now) = rewrite_until(&db, &mut m, now + MINUTE_MS, |r| r.is_none()).await;
+
+    assert_eq!(
+        sent(&db).await,
+        [
+            "first 202501",
+            "first 202502",
+            "first 202503",
+            "second 202501"
+        ]
+    );
+    let done = |p: &str| ("done".to_owned(), Some(p.to_owned()));
+    assert_eq!(rewrites(&db).await, [done("202501"), done("202503")]);
+    let new_form: Vec<(String, u64, u64)> = db
+        .clickhouse()
+        .query(
+            "SELECT table, uniqExact(partition_id), uniqExactIf(partition_id, column = 'v') FROM system.parts_columns \
+             WHERE active AND database = currentDatabase() AND table IN ('first', 'second') GROUP BY table ORDER BY table",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(
+        new_form,
+        [("first".to_owned(), 3, 3), ("second".to_owned(), 1, 1)]
+    );
+    assert_eq!(unfinished(&db).await, 0);
+    assert!(next(&db).await.iter().all(|(job, _)| job != "migration"));
+    m.stop(at(now)).await;
+}
+
+const REFUSED_FORM: &str = "-- heavy\n\
+    ALTER TABLE first ADD COLUMN IF NOT EXISTS v UInt8 DEFAULT 1 CODEC(LZ4);\n\
+    -- rewrite\n\
+    ALTER TABLE first UPDATE v = throwIf(x = 13) IN PARTITION ID {partition:String} WHERE 1;\n";
+
+// maintain::failed_rewrite_leaves_no_mutation. Property: a statement that the engine refuses, here for one row of the
+// second partition, ends the row `failed` with the error, and `migration` says it, with the partition done before; no
+// mutation of it is left that is not done, so a `DELETE` on the table works; with that row gone `--confirm` adds
+// a row that goes on after the partition done and ends `done`. Source of truth: docs/spec/cli.md#migrate,
+// `system.mutations`, and the engine's own `DELETE`, which fails while a failed mutation is open (measured).
+#[tokio::test]
+async fn failed_rewrite_leaves_no_mutation() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    old_form(&db, "first", &[202501, 202502, 202503], 0).await;
+    let bad = "INSERT INTO first VALUES (202502, 13)";
+    db.clickhouse().query(bad).execute().await.unwrap();
+    let files = [heavy(1, "refused_form", REFUSED_FORM)];
+    let name = files[0].full_name();
+    let known = migrated(&db, &files, Some(&name)).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = with_files(&db, known, DiskFreeMin::Bytes(1)).await;
+
+    let failed = |r: Option<&HeavyMigration>| r.unwrap().state == HeavyState::Failed;
+    let (row, now) = rewrite_until(&db, &mut m, NOW, failed).await;
+    assert_eq!(row.unwrap().partitions_done, 1);
+    let end = |state: &str, p: &str| (state.to_owned(), Some(p.to_owned()));
+    assert_eq!(rewrites(&db).await, [end("failed", "202501")]);
+    let sql = "SELECT checkpoint ->> 'error' FROM job WHERE starts_with(name, 'migrate:')";
+    let error: String = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
+    assert!(error.contains("throwIf"), "{error}");
+    assert_eq!(unfinished(&db).await, 0);
+    // A mutation reads the rows that a `DELETE` only masked: a merge takes the row off the disk.
+    for sql in [
+        "DELETE FROM first WHERE x = 13",
+        "OPTIMIZE TABLE first PARTITION ID '202502' FINAL",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    // A failed row is no work: no tick sends the statement again.
+    let (_, now) = until_idle_with(&db, &mut m, now).await;
+    assert_eq!(sent(&db).await, ["first 202501", "first 202502"]);
+
+    migrated(&db, &files, Some(&name)).await;
+    let (_, now) = rewrite_until(&db, &mut m, now, |r| r.is_none()).await;
+    assert_eq!(
+        rewrites(&db).await,
+        [end("failed", "202501"), end("done", "202503")]
+    );
+    assert_eq!(
+        sent(&db).await,
+        [
+            "first 202501",
+            "first 202502",
+            "first 202502",
+            "first 202503"
+        ]
+    );
+    m.stop(at(now)).await;
+}
+
+/// `until_idle` with the go-ahead of a collect that ticks.
+async fn until_idle_with(db: &TempDb, m: &mut Maintain<'_>, now: i64) -> (Vec<&'static str>, i64) {
+    with_go_ahead(db, until_idle(m, now)).await
+}
+
+// maintain::rewrite_waits. Property: with `bulk` = `pause`, and with a go-ahead but no room above the history guard, no
+// rewrite reaches the engine and the row stays `queued`; `migration` gives the bytes that the next partition misses,
+// 5/3 × `disk_free_min` + 1.4 × the partition less the free space, and none of them while there is room; the job is due
+// again an hour later. Source of truth: docs/spec/cli.md#migrate, the numbers of `disk_free_min` and `system.parts`,
+// `system.query_log`.
+#[tokio::test]
+async fn rewrite_waits() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    old_form(&db, "first", &[202501], 0).await;
+    let files = [heavy(1, "first_form", FIRST_FORM)];
+    let known = migrated(&db, &files, Some(&files[0].full_name())).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = with_files(&db, known, DiskFreeMin::Bytes(1)).await;
+    for i in 0..3 {
+        let row = migration(&db, &mut m, NOW + i * MINUTE_MS).await.unwrap();
+        assert_eq!(
+            (row.state, row.missing_free_bytes),
+            (HeavyState::Queued, None)
+        );
+        assert!(!running(&m).contains(&"migration"));
+    }
+    m.stop(at(NOW + 3 * MINUTE_MS)).await;
+    unlock(m).await;
+
+    // 3 EB: more than any disk of a test.
+    let min = 3_000_000_000_000_000_000;
+    let mut m = with_files(&db, known, DiskFreeMin::Bytes(min)).await;
+    let (ran, now) = until_idle_with(&db, &mut m, NOW + 4 * MINUTE_MS).await;
+    assert_eq!(ran.iter().filter(|n| **n == "migration").count(), 1);
+    let (_, again) = next(&db)
+        .await
+        .into_iter()
+        .find(|(job, _)| job == "migration")
+        .unwrap();
+    assert!(again > now && again <= now + HOUR_MS, "{again}");
+    let row = migration(&db, &mut m, now).await.unwrap();
+    assert_eq!((row.state, row.partitions_done), (HeavyState::Queued, 0));
+    let total: u64 = db
+        .clickhouse()
+        .query("SELECT max(total_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    let needs = min / 3 * 5 + row.bytes * 7 / 5;
+    let missing = row.missing_free_bytes.unwrap();
+    assert!((needs - total..=needs).contains(&missing), "{missing}");
+    assert_eq!(rewrites(&db).await, [("queued".to_owned(), None)]);
+    assert_eq!(sent(&db).await, Vec::<String>::new());
+    m.stop(at(now)).await;
+}
+
+// maintain::announce_ends_rewrite. Property: a `migrate` that announces itself while a rewrite runs, held here by
+// `SYSTEM STOP MERGES`, leaves no mutation of it at the end of that tick and gets the schema lock; the row stays
+// `running`. After the announcement goes, maintain rewrites that partition again; a clean stop ends that rewrite too,
+// and the next maintain ends `done`. The `DELETE` that another client has open on the table is never ended. Source of
+// truth: docs/spec/cli.md#migrate and docs/spec/deploy.md#upgrade (step 2), `system.mutations`, a take of the schema
+// lock as a `migrate` takes it.
+#[tokio::test]
+async fn announce_ends_rewrite() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    admin(&db, 0).await;
+    old_form(&db, "first", &[202501, 202502], 0).await;
+    let files = [heavy(1, "first_form", FIRST_FORM)];
+    let known = migrated(&db, &files, Some(&files[0].full_name())).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = with_files(&db, known, DiskFreeMin::Bytes(1)).await;
+    let done = |n: u64| move |r: Option<&HeavyMigration>| r.unwrap().partitions_done == n;
+    let (_, now) = rewrite_until(&db, &mut m, NOW, done(1)).await;
+    let merges = async |on: &str| {
+        let sql = format!("SYSTEM {on} MERGES first");
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    };
+    // Ticks until the engine has the mutation of the job.
+    let held = async |m: &mut Maintain<'_>, mut now: i64| {
+        within("the mutation of the rewrite", async {
+            while unfinished(&db).await < 2 {
+                let mut jobs = m.jobs.running.iter();
+                if !jobs.any(|r| r.job.name == "migration" && !r.task.is_finished()) {
+                    ended(m).await;
+                    collect(&db, 0, Bulk::MayStart, NOW).await;
+                    now += MINUTE_MS;
+                    m.tick(at(now)).await;
+                }
+            }
+            now
+        })
+        .await
+    };
+    merges("STOP").await;
+    let other = "DELETE FROM first WHERE x = 1 SETTINGS lightweight_deletes_sync = 0";
+    db.clickhouse().query(other).execute().await.unwrap();
+    assert_eq!(unfinished(&db).await, 1);
+    let now = held(&mut m, now).await;
+
+    pg.batch_execute(
+        "SELECT pg_advisory_lock(x'62626d6967726174'::bigint); \
+         INSERT INTO migration_announce (id, version, at) VALUES (1, '9999_next', now())",
+    )
+    .await
+    .unwrap();
+    m.tick(at(now + TICK_MS)).await;
+    assert_eq!(unfinished(&db).await, 1, "the DELETE alone");
+    assert!(m.lock.is_none());
+    let took = "SELECT pg_try_advisory_lock(x'6262736368656d61'::bigint)";
+    let free: bool = pg.query_one(took, &[]).await.unwrap().get(0);
+    assert!(free, "maintain holds the schema lock");
+    let at_first = [("running".to_owned(), Some("202501".to_owned()))];
+    assert_eq!(rewrites(&db).await, at_first);
+    pg.batch_execute("DELETE FROM migration_announce; SELECT pg_advisory_unlock_all()")
+        .await
+        .unwrap();
+
+    let now = held(&mut m, now + HOUR_MS).await;
+    m.stop(at(now + TICK_MS)).await;
+    unlock(m).await;
+    assert_eq!(unfinished(&db).await, 1, "the DELETE alone");
+    assert_eq!(rewrites(&db).await, at_first);
+    merges("START").await;
+    let mut m = with_files(&db, known, DiskFreeMin::Bytes(1)).await;
+    let (_, now) = rewrite_until(&db, &mut m, now + HOUR_MS, |r| r.is_none()).await;
+    assert_eq!(
+        rewrites(&db).await,
+        [("done".to_owned(), Some("202502".to_owned()))]
+    );
+    let rows: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM first")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(rows, 18, "the DELETE went on");
+    m.stop(at(now)).await;
+}
+
+// Property: while no read of ClickHouse works, the status row keeps the `migration` that it had, at each tick of the
+// maintain that read it and of one that starts then, which has read none; and no job of a rewrite is due. Source of
+// truth: docs/spec/cli.md#migrate ("While ClickHouse does not answer, maintain keeps the value of its last row"), a
+// store whose every ClickHouse request the server refuses.
+#[tokio::test]
+async fn migration_stays_with_clickhouse_down() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    old_form(&db, "first", &[202501, 202502], 0).await;
+    let files = [heavy(1, "first_form", FIRST_FORM)];
+    let known = migrated(&db, &files, None).await;
+    let mut m = with_files(&db, known, DiskFreeMin::Bytes(1)).await;
+    let waits = migration(&db, &mut m, NOW).await.unwrap();
+    assert_eq!(
+        (waits.state, waits.partitions, waits.partitions_done),
+        (HeavyState::Waiting, 2, 0)
+    );
+    migrated(&db, &files, Some(&files[0].full_name())).await;
+    let none = TempDb::postgres_only().await;
+    let down = none
+        .store_on(&none.user("maintain"), &db.postgres_url())
+        .await;
+    assert!(bulk::cancel(&down).await.is_err(), "the engine answers");
+    m.store = &down;
+    let still = migration(&db, &mut m, NOW + MINUTE_MS).await;
+    assert_eq!(still.as_ref(), Some(&waits));
+    unlock(m).await;
+    let mut m = with_files(&db, known, DiskFreeMin::Bytes(1)).await;
+    m.store = &down;
+    let still = migration(&db, &mut m, NOW + 2 * MINUTE_MS).await;
+    assert_eq!(still, Some(waits));
+    assert!(next(&db).await.iter().all(|(job, _)| job != "migration"));
+    m.stop(at(NOW + 3 * MINUTE_MS)).await;
 }

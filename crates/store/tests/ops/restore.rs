@@ -11,6 +11,7 @@ use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
 use bigbrotr_store::migrations::{
@@ -22,7 +23,8 @@ use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
 use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
 use bigbrotr_store::ops::{
-    Facts, Hooks, LOCATORS, Marks, OpsCmd, OpsReport, Plan, doctor, rebuild, reconcile, repair,
+    Facts, Halt, Hooks, LOCATORS, Marks, OpsCmd, OpsReport, Plan, REBUILT, doctor, rebuild,
+    reconcile, repair,
 };
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -39,7 +41,7 @@ use super::{clean_stop, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 7] = [
+const RANDOM: [&str; 8] = [
     "checks",
     "rounds",
     "relay_state_log",
@@ -47,6 +49,7 @@ const RANDOM: [&str; 7] = [
     "hosts",
     "retention",
     "headline_log",
+    "prune_kept",
 ];
 
 /// A folder of the test under the target folder of cargo, removed when the test ends.
@@ -427,6 +430,7 @@ async fn backup_verify_restores_counts() {
         "relay_state_log",
         "relay_canon",
         "config_log",
+        "prune_kept",
         "prune_log",
         "retention",
         "imports",
@@ -471,7 +475,7 @@ async fn backup_verify_restores_counts() {
         } else if f.table == "job" {
             assert_eq!(u64::try_from(n).unwrap(), f.rows + 1, "its own mark");
         } else if f.table == "derived" {
-            assert_eq!((n, f.rows), (4, 0), "one row per locator");
+            assert_eq!((n, f.rows), (5, 0), "one row per locator");
         } else {
             assert_eq!(u64::try_from(n).unwrap(), f.rows, "{}", f.table);
         }
@@ -549,7 +553,8 @@ async fn backup_verify_restores_counts() {
 // Property (test `restore::refuses_non_empty`): ClickHouse with a row, or PostgreSQL with a row, is exit 2 and the
 // engines are as before; a backup of a newer schema than this binary (the files of this binary and one more) is exit
 // 2 and changes nothing. Engines that `migrate` alone has filled count as empty: a restore stopped after its
-// migrations runs again and passes. Restricted: the SQL user `collect` cannot restore into the empty B: its first DDL
+// migrations runs again and passes, and a heavy migration that `migrate` wrote `done` there has no row after it, so it
+// waits for consent as it did in A. Restricted: the SQL user `collect` cannot restore into the empty B: its first DDL
 // is refused, nothing of the backup is written into B, and the error is no success. Source of truth: the rows and
 // tables of B read before and after, the manifest rewritten here, and the grants of migration 0001.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -640,9 +645,19 @@ async fn refuses_non_empty() {
         .await
         .unwrap();
 
+    t.case("PostgreSQL holds a rewrite that was asked for");
+    let heavy = "INSERT INTO job (name, state) VALUES ('migrate:clickhouse/0099_heavy_probe', $1)";
+    b.postgres().execute(heavy, &[&"queued"]).await.unwrap();
+    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    b.postgres().execute("DELETE FROM job", &[]).await.unwrap();
+
     // B holds the tables of every migration and the rows that migrate itself writes, those of a write of `kinds` that
-    // stopped among them, as after a restore killed after its migrations: it runs again and passes.
+    // stopped among them, as after a restore killed after its migrations: it runs again and passes. The `done` row of a
+    // heavy migration, which migrate writes on empty tables, goes with it: the record of A, which the restore brings,
+    // is not in the new form.
     t.case("the engines hold what migrate wrote");
+    b.postgres().execute(heavy, &[&"done"]).await.unwrap();
     for sql in [
         "CREATE TABLE kinds_next AS kinds",
         "INSERT INTO kinds_next SELECT * FROM kinds",
@@ -652,6 +667,9 @@ async fn refuses_non_empty() {
     let doc = restore::run(b.store(), &target, &r).await.unwrap();
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &kept).await, want(&kept));
+    let sql = "SELECT count(*) FROM job WHERE starts_with(name, 'migrate:')";
+    let rewrites: i64 = b.postgres().query_one(sql, &[]).await.unwrap().get(0);
+    t.eq(rewrites, 0);
     // Now B holds rows of a restore that ended.
     t.case("a second restore");
     let e = restore::run(b.store(), &target, &r).await.unwrap_err();
@@ -662,10 +680,11 @@ async fn refuses_non_empty() {
 
 // Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no sighting, as one written
 // after `sightings` was copied and before `events`: restore removes it with its transition, counts it in
-// `orphans_removed`, and marks its insert day for each of the four locators; an event without a sighting on a later
-// insert day whose provenance was `off` stays with its transition, and `doctor` leaves that day out: it counts 0
-// `events_without_sighting` and exits 0. Source of truth: the two events planted here in the pause of the backup, the
-// `off` row planted with them, and the cut (`epoch.insert_day` of the manifest).
+// `orphans_removed`, and marks its insert day for each of the four locators. The events that have no sighting by design
+// stay with their transitions, and `doctor` counts 0 `events_without_sighting` and exits 0: one on a later insert day
+// whose provenance was `off`, and on the day of the first one an event that `prune_kept` names and one of a month whose
+// sightings `prune --provenance` removed. Source of truth: the four events planted here in the pause of the backup, the
+// `off` row planted with them, the rows of the two prunes, and the cut (`epoch.insert_day` of the manifest).
 //
 // Property: the PostgreSQL files are older than the ClickHouse pieces: a relay, a session and an import written into
 // ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the
@@ -685,24 +704,38 @@ async fn rows_written_during_the_backup() {
         .await
         .unwrap()
         .get(0);
-    let (orphan, later) = (
-        synthetic_at(1, DEC + 50_000).remove(0),
-        synthetic_at(1, DEC + 60_000).remove(0),
-    );
+    let [orphan, later, kept, pruned] = [DEC + 50_000, DEC + 60_000, DEC + 70_000, NOV + 50_000]
+        .map(|at| synthetic_at(1, at).remove(0));
     let off_from_ms = (i64::from(cut) + 1) * 86_400_000;
-    // The backup lists the partitions when it starts: the partition of `transitions` is there by this one.
+    // The backup lists the partitions when it starts: those of `transitions` are there by these rows.
     a.clickhouse()
         .query(
             "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             SELECT created_at, id, 1, now64(3), 'gone', 1 FROM events WHERE created_at >= ? \
-             ORDER BY created_at, id LIMIT 1",
+             SELECT created_at, id, 1, now64(3), 'gone', 1 FROM events \
+             ORDER BY created_at, id LIMIT 1 BY _partition_id",
         )
-        .bind(DEC)
         .execute()
         .await
         .unwrap();
+    for sql in [
+        format!(
+            "INSERT INTO prune_kept SELECT {cut}, {}, unhex('{}')",
+            kept.created_at,
+            hex::encode(kept.id.0)
+        ),
+        "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
+         VALUES (2, now64(3), 'provenance', '[202411]', [], 'done', 3, 0, now64(3))"
+            .to_owned(),
+    ] {
+        a.clickhouse().query(&sql).execute().await.unwrap();
+    }
     let plant = async {
-        for (e, ins) in [(&orphan, cut), (&later, cut + 1)] {
+        for (e, ins) in [
+            (&orphan, cut),
+            (&later, cut + 1),
+            (&kept, cut),
+            (&pruned, cut),
+        ] {
             a.clickhouse()
                 .query(
                     "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
@@ -786,18 +819,19 @@ async fn rows_written_during_the_backup() {
 
     t.case("an event without sighting");
     t.eq(doc.orphans_removed, 1);
+    let planted = [&orphan, &later, &kept, &pruned].map(|e| hex::encode(e.id.0));
     for table in ["events", "transitions"] {
         let left: Vec<String> = b
             .clickhouse()
             .query(&format!(
-                "SELECT lower(hex(id)) FROM {table} WHERE id IN (unhex(?), unhex(?))"
+                "SELECT lower(hex(id)) FROM {table} WHERE has(?, lower(hex(id))) ORDER BY indexOf(?, lower(hex(id)))"
             ))
-            .bind(hex::encode(orphan.id.0))
-            .bind(hex::encode(later.id.0))
+            .bind(&planted[..])
+            .bind(&planted[..])
             .fetch_all()
             .await
             .unwrap();
-        t.eq(left, [hex::encode(later.id.0)]);
+        t.eq(&left[..], &planted[1..]);
     }
     let marks: Vec<(String, i32)> = b
         .postgres()
@@ -815,8 +849,8 @@ async fn rows_written_during_the_backup() {
         );
     }
 
-    // `doctor` leaves out the day of provenance `off`: the event kept there is no fault, and the restore left no other,
-    // so it exits 0 on this record (docs/spec/deploy.md#restore, step 9).
+    // The three events that stay are no fault, and the restore left no other, so `doctor` exits 0 on this record
+    // (docs/spec/deploy.md#restore, step 9).
     let doctor = async || {
         doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
             .await
@@ -1729,7 +1763,7 @@ async fn stopped_restore_is_named() {
         .await
         .unwrap();
     assert!(sightings > 0, "no table was restored");
-    for tbl in LOCATORS {
+    for tbl in REBUILT {
         assert_eq!(states(&b, tbl).await, ok("rebuilding"), "{tbl:?}");
     }
 
@@ -1802,7 +1836,7 @@ async fn stopped_restore_is_named() {
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&c, &m).await, want(&m));
     assert!(!pg_rows(&c).await.iter().any(|(t, _)| t == "restore_mark"));
-    for tbl in LOCATORS {
+    for tbl in REBUILT {
         assert_eq!(states(&c, tbl).await, ok("rebuilding"), "{tbl:?}");
     }
     restore::whole(c.store()).await.unwrap();
@@ -1917,7 +1951,7 @@ async fn old_day_is_never_not_found() {
     clean(&target).await;
 }
 
-// Property: after a restore the state of each of the four locators is `rebuilding`, in PostgreSQL and in its copy, and
+// Property: after a restore the state of each of the five locators is `rebuilding`, in PostgreSQL and in its copy, and
 // the closing text says that maintain rebuilds each, after the line of the configuration file, in lines of at most 80
 // columns; `doctor` exits 0 with one warning that names the locators left, and maintain. A second restore into the same
 // engines is refused and changes no state. The rebuild of the marked days ends no state and closes no mark. The whole
@@ -1941,8 +1975,8 @@ async fn locators_state_ends_by_whole_rebuild() {
     assert!(derived.iter().all(|l| l.chars().count() <= 80), "{text}");
     let derived = derived.join("\n");
     for words in [
-        "maintain rebuilds each one whole,\n           id_index first",
-        "\"index\n           incomplete\", never \"not found\"",
+        "maintain rebuilds each one whole,\n           id_index first and by_arrival last",
+        "a search that\n           misses and a walk by arrival answer \"index incomplete\", never\n           \"not found\"",
         "to rebuild one now: bigbrotr rebuild <locator>",
     ] {
         assert!(derived.contains(words), "{text}");
@@ -1952,7 +1986,7 @@ async fn locators_state_ends_by_whole_rebuild() {
 
     let open = async || {
         let mut open = Vec::new();
-        for tbl in LOCATORS {
+        for tbl in REBUILT {
             let state = states(&b, tbl).await;
             assert!([ok("ok"), ok("rebuilding")].contains(&state), "{state:?}");
             if state != ok("ok") {
@@ -1982,29 +2016,176 @@ async fn locators_state_ends_by_whole_rebuild() {
     };
     let names =
         |left: &[Locator]| -> Vec<String> { left.iter().map(|l| l.as_str().to_owned()).collect() };
-    assert_eq!(open().await, LOCATORS);
-    assert_eq!(warned().await, names(&LOCATORS));
+    assert_eq!(open().await, REBUILT);
+    assert_eq!(warned().await, names(&REBUILT));
     let e = onto(&b, &target, &backup.id).await.unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
     assert!(e.to_string().contains("is not empty"), "{e}");
-    assert_eq!(open().await, LOCATORS);
+    assert_eq!(open().await, REBUILT);
 
     repair::rebuild_marked_with(b.store(), None, Hooks::default())
         .await
         .unwrap();
-    assert_eq!(open().await, LOCATORS);
-    for (i, tbl) in LOCATORS.into_iter().enumerate() {
+    assert_eq!(open().await, REBUILT);
+    for (i, tbl) in REBUILT.into_iter().enumerate() {
         rebuilt(&b, tbl).await;
-        let left = &LOCATORS[i + 1..];
+        let left = &REBUILT[i + 1..];
         assert_eq!(open().await, left, "{tbl:?}");
         assert_eq!(warned().await, names(left), "{tbl:?}");
         let mut marked: Vec<Locator> = marked_days(&b).await.iter().map(|(l, _)| *l).collect();
         marked.sort_by_key(|l| LOCATORS.iter().position(|x| x == l));
         marked.dedup();
-        assert_eq!(marked, left, "{tbl:?}");
+        let marks_left: Vec<&Locator> = left.iter().filter(|l| LOCATORS.contains(l)).collect();
+        assert_eq!(marked.iter().collect::<Vec<_>>(), marks_left, "{tbl:?}");
         assert_eq!(actual(&b, tbl).await, expected(&b, tbl, "1").await);
     }
     clean(&target).await;
+}
+
+// Property: a restore brings back `batch` and no row of `by_arrival`, so the end of the walk is that of the backup and the
+// table is empty: the look that the walk by arrival takes is not complete then, nor while a rebuild of the table runs, nor
+// after one that stopped. After the whole rebuild it is, and every restored event has a row at or below the end of the
+// walk. `doctor` and the closing text name `by_arrival`. Source of truth: docs/spec/api.md#read-paths (a list that walks
+// an incomplete table is `503 index-incomplete`; `incomplete::arrival_waits_for_its_rebuild` of the query core reads the
+// page), the events written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn arrival_walk_waits_for_its_rebuild() {
+    let (a, old, new) = old_and_new().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    assert!(doc.render(Marks::PIPE).contains("by_arrival"));
+    let doctor = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
+        .await
+        .unwrap();
+    let named = |f: &doctor::Finding| f.key == "derived" && f.detail.contains("by_arrival");
+    assert!(doctor.findings.iter().any(named), "{:?}", doctor.findings);
+
+    let coordination = Coordination::connect(&b.postgres_url()).await.unwrap();
+    let look = async || coordination.look(Locator::ByArrival).await.unwrap();
+    let rows = async || -> Vec<(u64, String)> {
+        b.clickhouse()
+            .query("SELECT epoch, lower(hex(id8)) FROM by_arrival FINAL ORDER BY epoch, id8")
+            .fetch_all()
+            .await
+            .unwrap()
+    };
+    assert_eq!(coordination.end_of_walk().await.unwrap(), Some(2));
+    assert!(rows().await.is_empty());
+    assert!(look().await.complete().is_err());
+    let collect = b.store().collect_lock().await.unwrap();
+    for hooks in [
+        Hooks::awaiting(rebuild::Step::Month(1), async {
+            assert!(look().await.complete().is_err());
+        }),
+        Hooks::killed(rebuild::Step::Month(1)),
+        Hooks::default(),
+    ] {
+        let stops = matches!(hooks.halt, Some(Halt::Kill(_)));
+        let mut progress = |_: &rebuild::MonthDone| ();
+        let run = rebuild::run_with(b.store(), Locator::ByArrival, ROOM, &mut progress, hooks);
+        with_go_ahead(&b, &collect, run).await.unwrap();
+        assert_eq!(look().await.complete().is_err(), stops);
+        super::rebuild::lock_free(&b, Locator::ByArrival).await;
+    }
+    let row = |epoch, e: &Event| (epoch, hex::encode(&e.id.0[..8]));
+    assert_eq!(rows().await, [row(1, &old), row(2, &new)]);
+    clean(&target).await;
+}
+
+/// Restores, into a new pair, a backup of a record with a `derived` row for each name of `tables`: the pair, the
+/// document and the rows of `job` (name, args, state) in the order of the names.
+async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, String, String)>) {
+    let (a, _, _) = old_and_new().await;
+    for tbl in tables {
+        a.postgres()
+            .execute(
+                "INSERT INTO derived (tbl, done_ins, state, updated) VALUES ($1, 20000, 'ok', now())",
+                &[tbl],
+            )
+            .await
+            .unwrap();
+    }
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    clean(&target).await;
+    let rows = b
+        .postgres()
+        .query(
+            "SELECT name, args::text, state FROM job WHERE name LIKE 'rebuild:%' ORDER BY name",
+            &[],
+        )
+        .await
+        .unwrap();
+    let rows = rows.iter().map(|r| (r.get(0), r.get(1), r.get(2)));
+    (b, doc, rows.collect())
+}
+
+// Property (#2539): a restore queues one rebuild of each statistics table that the backup names in `derived`, and none of
+// a locator (its state asks for the rebuild), of the runs of the ranking and the log of the headline (no rebuild makes
+// them again) or of the step `marked`, which has no table; `statistics_queued` names the same tables. A name that the
+// schema does not have as a table queues nothing, and the document names it apart. Source of truth: the row "a restore" of
+// the triggers in docs/spec/statistics.md#rebuild, the rows of `job` by SQL, the names written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queues_statistics_rebuild() {
+    let rows = ["relay_day", "id_index", "rank_runs", "marked", "current"];
+    let more = ["rank", "headline_log", "kind_day", "gone_since"];
+    let (_b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
+    let cause = r#"{"cause": "restore"}"#.to_owned();
+    let queued = |tbl: &str| (format!("rebuild:{tbl}"), cause.clone(), "queued".to_owned());
+    let statistics = ["current", "kind_day", "relay_day"];
+    assert_eq!(jobs, statistics.map(queued));
+    assert_eq!(doc.statistics_queued, statistics);
+    assert_eq!(doc.statistics_unknown, ["gone_since"]);
+}
+
+// Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job, and the line
+// `derived` of the text names the locators only. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_statistics_no_row() {
+    let (_b, doc, jobs) = with_derived(&["id_index", "marked"]).await;
+    assert_eq!(jobs, []);
+    assert!(doc.statistics_queued.is_empty() && doc.statistics_unknown.is_empty());
+    let text = doc.render(Marks::PIPE);
+    assert!(text.contains("\nderived    no backup holds the locators"));
+    assert!(!text.contains("statistics"), "{text}");
+}
+
+// Property (#2539): the block `derived` of the text says that maintain rebuilds the statistics tables, names a table that
+// no rebuild makes, with its control characters escaped, and stays in 80 columns; the document validates against the
+// committed schema with no key beyond it. Source of truth: the block `derived` of docs/spec/cli.md#backup, typed here;
+// crates/store/schemas/restore-1.json.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn text_names_statistics() {
+    let (_b, doc, _) = with_derived(&["kind_day", "gone\u{1b}[2J"]).await;
+    let text = doc.render(Marks::PIPE);
+    let derived: Vec<&str> = text
+        .lines()
+        .skip_while(|l| !l.starts_with("derived"))
+        .take_while(|l| l.starts_with("derived") || l.starts_with(' '))
+        .collect();
+    assert_eq!(
+        derived,
+        [
+            "derived    no backup holds the locators: maintain rebuilds each one whole,",
+            "           id_index first and by_arrival last; until then a search that",
+            "           misses and a walk by arrival answer \"index incomplete\", never",
+            "           \"not found\"",
+            "           to rebuild one now: bigbrotr rebuild <locator>",
+            "           statistics: maintain rebuilds them after start",
+            "           not rebuilt: the schema has no table gone\\u{1b}[2J",
+        ],
+        "{text}"
+    );
+    assert!(derived.iter().all(|l| l.chars().count() <= 80), "{text}");
+    let schema = super::backup::committed("restore-1.json");
+    let text = super::json(&OpsReport::Restore(Box::new(doc)));
+    let value: Value = serde_json::from_str(&text).unwrap();
+    let errors = super::schema_errors(&schema, &schema, &value, "restore-1.json");
+    assert_eq!(errors, Vec::<String>::new(), "{text}");
 }
 
 // Property (edge: an empty backup): a backup of an installation with no event restores; an id that no event has answers

@@ -44,7 +44,7 @@ async fn database() -> TempDb {
 }
 
 /// Runs `sql` as the user of the engine URL. An insert keeps two rows of one key as they are.
-async fn run(db: &TempDb, sql: &str) {
+pub(crate) async fn run(db: &TempDb, sql: &str) {
     db.clickhouse()
         .clone()
         .with_setting("optimize_on_insert", "0")
@@ -55,7 +55,7 @@ async fn run(db: &TempDb, sql: &str) {
 }
 
 /// Writes the checkpoint of `table`: its job has ended insert day `day`.
-async fn done(db: &TempDb, table: &str, day: u16) {
+pub(crate) async fn done(db: &TempDb, table: &str, day: u16) {
     run(
         db,
         &format!(
@@ -66,10 +66,14 @@ async fn done(db: &TempDb, table: &str, day: u16) {
     .await;
 }
 
-/// The rows of `bb.<view>`, one line each, the columns with a space between; NULL is `\N`. `reader` and
-/// `reader_public` read the same.
 async fn read(db: &TempDb, view: &str) -> Vec<String> {
     let order = VIEWS.iter().find(|(v, _)| *v == view).unwrap().1;
+    in_order(db, view, order).await
+}
+
+/// The rows of `bb.<view>`, one line each, the columns with a space between; NULL is `\N`. `reader` and
+/// `reader_public` read the same.
+pub(crate) async fn in_order(db: &TempDb, view: &str, order: &str) -> Vec<String> {
     let sql = format!(
         "SELECT replaceAll(formatRowNoNewline('TSV', *), '\t', ' ') FROM (SELECT * FROM bb.{view} ORDER BY {order})"
     );

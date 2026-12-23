@@ -5,7 +5,7 @@
 
 mod heartbeat;
 
-use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -30,7 +30,7 @@ use tokio::sync::oneshot;
 use crate::cli::{Failure, Global, Out, Role};
 use crate::collect::{Resolver, Signals, Stopped, engine_addresses, no_address};
 use crate::config::seeds::Seeds;
-use crate::config::{self, Relays, Service};
+use crate::config::{self, Config, Directory, Relays, Service};
 use crate::date::now_ms;
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
@@ -51,9 +51,11 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
-    // The two kinds that name relays: with neither stored with its tags, the census reads them itself.
+    let places = places(&config);
+    let directories = config.census.directories.iter();
     let discovery = Options {
-        directories: Vec::new(),
+        directories: directories.filter_map(Directory::source).collect(),
+        // The two kinds that name relays: with neither stored with its tags, the census reads them itself.
         subscribe: [10_002, 30_166]
             .iter()
             .all(|k| matches!(config.kinds.level(*k), Level::Meta | Level::Skip)),
@@ -101,7 +103,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 Err(host) => return no_address(&host, "the census").print(out),
             };
             let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
-            let net = net(engines, resolver, clock, &handles.net, coordination, gap);
+            let guard = config.identity.guard(engines);
+            let net = net(guard, resolver, clock, &handles.net, coordination, gap);
             let (clean, stopped) = oneshot::channel();
             let heartbeat =
                 tokio::spawn(heartbeat.run(bigbrotr_store::governor::Every::new(), stopped));
@@ -125,9 +128,9 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                     Relays::Discovered => None,
                     Relays::Listed(list) => Some(list.as_slice()),
                 },
-                Places::default(),
+                places,
                 discovery,
-                Canary::new(&config.canary, &list, Box::new(Resolver::new)),
+                Canary::new(&config.census.canary, &list, Box::new(Resolver::new)),
                 &Wall,
                 &handles.census,
                 bigbrotr_store::governor::Every::new(),
@@ -151,6 +154,16 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     })
 }
 
+/// The address databases of the file and the place that the rounds are measured from.
+fn places(config: &Config) -> Places {
+    let path = |file: &Option<String>| file.as_ref().map(PathBuf::from);
+    Places::new(
+        path(&config.census.geo_database),
+        path(&config.census.asn_database),
+        config.publish.vantage.of_rounds(),
+    )
+}
+
 /// The URLs of the seed list. `config check` refuses a file with no seed list, and its lines are canonical: with a file
 /// that passed, they are all of them.
 fn urls(seeds: Option<&Result<Seeds, String>>) -> Vec<RelayUrl> {
@@ -164,10 +177,10 @@ fn urls(seeds: Option<&Result<Seeds, String>>) -> Vec<RelayUrl> {
     }
 }
 
-/// The dialer of the role: the dial guard that refuses the addresses `engines` of the engines on every port (step 8 of
-/// docs/spec/census.md#dial-guard), and the one table of the process, paced at the census gap `gap`.
+/// The dialer of the role: the dial `guard` of the installation (`Identity::guard`), and the one table of the process,
+/// paced at the census gap `gap`.
 pub(crate) fn net<R: Resolve>(
-    engines: Vec<IpAddr>,
+    guard: Guard,
     resolver: R,
     clock: Arc<dyn Clock>,
     metrics: &NetMetrics,
@@ -175,14 +188,7 @@ pub(crate) fn net<R: Resolve>(
     gap: Duration,
 ) -> Net<R> {
     let table = Table::new(Arc::clone(&clock), metrics);
-    Net::new(
-        Guard::default().with_engines(engines),
-        resolver,
-        table,
-        clock,
-        coordination,
-        gap,
-    )
+    Net::new(guard, resolver, table, clock, coordination, gap)
 }
 
 /// The exit of a census run that ended by itself.
@@ -212,7 +218,7 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
 
 /// What gives the canary pool of the census: the `[census] canary` of the file, or else the seed list.
 pub(crate) fn pools(config: &config::Config) -> Pools {
-    Pools::new(&config.canary, &urls(Seeds::load().as_ref()))
+    Pools::new(&config.census.canary, &urls(Seeds::load().as_ref()))
 }
 
 /// `bigbrotr.status.census/1` as of now (`status census`), with the canary pool that `pools` gives.

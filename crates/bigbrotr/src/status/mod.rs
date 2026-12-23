@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
-    CollectRelays, CollectStatus, Delivery, Governor as GovernorDoc, HistoryLeft, Lag, Memory,
-    MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, SetupGap, SetupId, SetupState,
-    Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState,
+    CollectRelays, CollectStatus, Delivery, Governor as GovernorDoc, HistoryLeft, Lag,
+    MaintainStatus, Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, SetupGap,
+    SetupId, SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
@@ -24,7 +24,7 @@ use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::Governor;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::transfer::MonthCount;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,8 @@ pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
 /// The key of the setup gaps in `fields` of the `role_status` row of maintain, the role that reads the backup target
 /// and the two alert targets.
 pub(crate) const SETUP: &str = "setup";
+/// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
+pub(crate) const MIGRATION: &str = "migration";
 /// The `alert_state` row of the last heartbeat request.
 pub(crate) const HEARTBEAT: &str = "heartbeat";
 
@@ -123,10 +125,41 @@ pub(crate) fn setup_gaps(backup: bool, notify: bool, heartbeat: bool) -> Vec<Set
     .collect()
 }
 
+/// The key `key` of the `fields` of a role; `None` when the role wrote none, or another shape (an older build).
+pub(crate) fn field<T: serde::de::DeserializeOwned>(row: &RoleStatus, key: &str) -> Option<T> {
+    serde_json::from_value(row.fields.get(key)?.clone()).ok()
+}
+
+/// The state of a role that writes a `role_status` row, and the age of its heartbeat in seconds: `stale` after 3 ticks,
+/// but not after a clean stop.
+fn role_state(row: &RoleStatus, now_ms: i64) -> (RoleState, u64) {
+    let age_ms = now_ms.saturating_sub(unix_ms(row.at)).max(0);
+    let state = match row.state {
+        State::Stopped => RoleState::Stopped,
+        State::Running | State::Idle if age_ms > STALE_MS => RoleState::Stale,
+        State::Running => RoleState::Running,
+        State::Idle => RoleState::Idle,
+    };
+    (state, unsigned(age_ms / 1000))
+}
+
+fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
+    let (state, heartbeat_age_s) = role_state(row, now_ms);
+    MaintainStatus {
+        state,
+        since_ms: unix_ms(row.since),
+        heartbeat_age_s,
+        next: field(row, "next").unwrap_or_default(),
+        keep: None,
+        text_index: None,
+        rank: None,
+        migration: field(row, MIGRATION),
+    }
+}
+
 /// The setup gaps that maintain wrote into its row; `None` when it never ran, or wrote no list that parses.
 fn setup(roles: &[RoleStatus]) -> Option<Vec<SetupGap>> {
-    let row = roles.iter().find(|r| r.role == Role::Maintain)?;
-    serde_json::from_value(row.fields.get(SETUP)?.clone()).ok()
+    field(roles.iter().find(|r| r.role == Role::Maintain)?, SETUP)
 }
 
 /// The last delivery to an alert target that is `on`, from the rows of its requests: the newest request when it was
@@ -392,7 +425,11 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             collect: role,
             census: None,
             serve: None,
-            maintain: None,
+            maintain: rows
+                .roles
+                .iter()
+                .find(|r| r.role == Role::Maintain)
+                .map(|r| maintain(r, now_ms)),
         },
         // The table `seen` comes with v0.3 (docs/spec/data.md#postgresql).
         seen: None,

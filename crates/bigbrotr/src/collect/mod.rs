@@ -20,6 +20,7 @@ mod evidence;
 mod flow;
 mod health;
 mod history;
+mod memory;
 pub(crate) mod metrics;
 mod relays;
 mod rows;
@@ -29,6 +30,7 @@ mod stages;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -39,13 +41,14 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::policy::{PolicyError, Selector};
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Kind, KindPolicy, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_net::neg::ListRoom;
 use bigbrotr_net::records::Records;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::coordination::Coordination;
@@ -97,6 +100,16 @@ pub(crate) enum Stopped {
     Interrupt,
 }
 
+impl Stopped {
+    /// The signal, for the last line of the role.
+    fn signal(&self) -> &'static str {
+        match self {
+            Stopped::Term => "SIGTERM",
+            Stopped::Interrupt => "SIGINT",
+        }
+    }
+}
+
 /// How one start of the role ended: stopped by a signal, or paused for a migration announcement or a prune with its
 /// last epoch acknowledged, the schema lock released and the writer closed (docs/spec/collect.md#start-stop-crash, "An
 /// upgrade"; #prune-pause, step 2).
@@ -117,6 +130,17 @@ enum Ended {
     SchemaLost(Cow<'static, str>),
 }
 
+impl fmt::Display for Ended {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Ended::Store(e) => write!(f, "{e}"),
+            Ended::Host(what, e) => write!(f, "{what} does not start: {e}"),
+            Ended::Engine(host) => write!(f, "the engine host {host} has no address"),
+            Ended::SchemaLost(why) => write!(f, "{why}"),
+        }
+    }
+}
+
 impl From<Error> for Ended {
     fn from(e: Error) -> Ended {
         Ended::Store(e)
@@ -128,11 +152,19 @@ impl From<Error> for Ended {
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let seeds = Seeds::load();
-    let Start { config, derived } = match config::start(path, Service::Collect, seeds.clone(), out)
-    {
+    let Start {
+        mut config,
+        derived,
+    } = match config::start(path, Service::Collect, seeds.clone(), out) {
         Ok(start) => start,
         Err(code) => return code,
     };
+    if !config.collects() {
+        tracing::info!("collect does not run: every kind is skip in [collect]");
+        return 0;
+    }
+    // The guard of this build has no Tor proxy (#756): a Tor relay would only fail at each dial.
+    config.networks.retain(|n| *n == Network::Clearnet);
     // The start refuses every rule set that core's resolver refuses, and collect reads `relays` and `memory`, so the
     // `else` never runs.
     let (Ok(policy), Some(derived)) = (policy(&config.kinds), derived) else {
@@ -175,6 +207,8 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         provenance: config.provenance,
         kinds: history_kinds,
         every: history::READ_EVERY,
+        visit: bigbrotr_net::addr::VISIT,
+        slow: history::REQUEST_SLOW,
         clock: Arc::new(std::time::SystemTime::now),
         room: history::Room::of(&derived.collect),
         wanted: config::WantedRows::of(derived.split.postgres),
@@ -184,15 +218,20 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         &config.since.to_string(),
         derived.split.collect,
     );
-    match runtime.block_on(run(
+    let ended = runtime.block_on(run(
         &ch,
         &pg,
-        urls,
+        (urls, &config.identity),
         admitting,
         (&derived, config.disk_free_min),
         (setup, tally, logged(&config, since)),
         &handles,
-    )) {
+    ));
+    // The last line of a role that ends with an error, for the reader of the log: the problem below is for a terminal.
+    if let Err(why) = &ended {
+        tracing::error!(reason = %why, "collect ends with no clean stop");
+    }
+    match ended {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
         Err(Ended::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
@@ -225,9 +264,15 @@ struct Started {
     map: Map,
 }
 
-/// The byte pools of the actors, the limits of the governor that sets their credit, `bandwidth` with the gap between
-/// two opens of the role, and the cold quota of the chain with the part of it that one relay may hold.
-type Pools = (Pool, governor::Limits, (Option<u64>, Duration), (u64, u64));
+/// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
+/// `bandwidth` with the gap between two opens of the role, and the cold quota of the chain with the part of it that one
+/// relay may hold.
+type Pools = (
+    (Pool, ListRoom),
+    governor::Limits,
+    (Option<u64>, Duration),
+    (u64, u64),
+);
 
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
 /// admits its copies with beside the map, the limits and the kind policy; and the `Pools`, which count
@@ -238,6 +283,7 @@ struct Inputs<'a> {
     ch: &'a str,
     pg: &'a str,
     urls: Vec<RelayUrl>,
+    identity: &'a config::Identity,
     admitting: (Limits, Arc<KindPolicy>),
     pools: Pools,
     setup: history::Setup,
@@ -250,7 +296,7 @@ struct Inputs<'a> {
 async fn run(
     ch: &str,
     pg: &str,
-    urls: Vec<RelayUrl>,
+    (urls, identity): (Vec<RelayUrl>, &config::Identity),
     (limits, policy): (Limits, KindPolicy),
     (derived, disk_free_min): (&config::Derived, config::DiskFreeMin),
     (setup, tally, logged): (history::Setup, stages::Tally, ConfigStart),
@@ -261,7 +307,10 @@ async fn run(
     let resolver = Resolver::new().map_err(|e| Ended::Host("the DNS resolver", e))?;
     // After the handlers: a scrape that lists the pools shows a role that a SIGTERM stops cleanly.
     let pools = (
-        flow::pools(derived, &handles.core),
+        (
+            flow::pools(derived, &handles.core),
+            ListRoom::of_rest(derived.collect.rest),
+        ),
         flow::limits(derived, disk_free_min),
         (derived.bandwidth, derived.collect_gap),
         (derived.collect.cold_total, derived.collect.cold_per_relay),
@@ -270,6 +319,7 @@ async fn run(
         ch,
         pg,
         urls,
+        identity,
         admitting: (limits, Arc::new(policy)),
         pools,
         setup,
@@ -289,7 +339,10 @@ async fn run(
                 handles.bigbrotr.relays_without_live.set(0);
                 tokio::select! {
                     () = gone_after_free(|| connect(ch, pg)) => {}
-                    how = signals.next() => return Ok(how),
+                    how = signals.next() => {
+                        tracing::info!(reason = how.signal(), "collect stopped in its pause");
+                        return Ok(how);
+                    }
                 }
             }
         }
@@ -300,7 +353,8 @@ impl Inputs<'_> {
     /// One start of the role and its run, to a signal or to the pause of an announcement or a prune.
     async fn once(&self, signals: &mut Signals) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
-        let (pool, governed, (bandwidth, gap), (cold_quota, cold_per_relay)) = self.pools.clone();
+        let ((pool, lists), governed, (bandwidth, gap), (cold_quota, cold_per_relay)) =
+            self.pools.clone();
         let provenance = self.setup.provenance;
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
@@ -327,7 +381,10 @@ impl Inputs<'_> {
         };
         let (started, (of_governor, of_rows, of_budget), of_stage, engines) = tokio::select! {
             begun = begun => begun?,
-            how = signals.next() => return Ok(Outcome::Stopped(how)),
+            how = signals.next() => {
+                tracing::info!(reason = how.signal(), "collect stopped before its start ended");
+                return Ok(Outcome::Stopped(how));
+            }
         };
         let Started {
             store,
@@ -339,7 +396,7 @@ impl Inputs<'_> {
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
         let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
-        let guard = Guard::default().with_engines(engines);
+        let guard = self.identity.guard(engines);
         let shared = shared(
             Arc::clone(&self.resolver),
             guard.clone(),
@@ -348,9 +405,10 @@ impl Inputs<'_> {
             }),
             self.admitting.clone(),
             admit::fingerprints(&map),
-            (bandwidth, gap, provenance),
+            (bandwidth, gap, provenance, lists),
             (Arc::new(TokioClock::default()), &handles.net),
         );
+        let verify = shared.verify.clone();
 
         let (reports, reports_rx) = mpsc::channel(QUEUE);
         let (items, items_rx) = mpsc::channel(QUEUE);
@@ -382,7 +440,9 @@ impl Inputs<'_> {
         let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
+        let account = memory::Account::new(self.setup.room);
         let (hub, toward, checks) = admit::Hub::new();
+        let hub = hub.with_account(account.clone());
         let board = rows::Board::counting(handles.bigbrotr.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
@@ -392,7 +452,7 @@ impl Inputs<'_> {
             want,
             announcers,
             bounds: admit::Bounds {
-                per_relay: self.setup.wanted.per_relay,
+                rows: self.setup.wanted,
                 neg: neg_rx.clone(),
             },
             metrics: handles.admission.clone(),
@@ -442,7 +502,9 @@ impl Inputs<'_> {
             pool: pool.clone(),
             net: handles.net.clone(),
             map: map_of_flow,
+            account,
             gauges: handles.bigbrotr.clone(),
+            verify,
         };
         let flow = tokio::spawn(
             governed_flow(
@@ -450,11 +512,15 @@ impl Inputs<'_> {
                 Arc::clone(&actors),
                 shares.clone(),
                 (chain_out, epoch, neg),
-                (rows, refused_rx, flow::Schema::new(schema, ask)),
+                (rows, refused_rx),
                 &handles.store,
                 summary,
             )
-            .run(of_governor, Until(ticks(Instant::now()), flow_stopped)),
+            .run(
+                of_governor,
+                flow::Schema::new(schema, ask),
+                Until(ticks(Instant::now()), flow_stopped),
+            ),
         );
         let runner = history::Runner::new(
             history::Parts {
@@ -553,7 +619,7 @@ impl Inputs<'_> {
             joined(stage).await;
             last
         };
-        stop_end(how, stopped, chain, rows, schema.map(|s| (s, &*store))).await
+        stop_end(how, stopped, chain, rows, schema.map(|s| (s, &store))).await
     }
 }
 
@@ -570,7 +636,7 @@ async fn stop_end(
     stopped: impl Future<Output = Vec<(RelayId, net_status::Status)>>,
     mut chain: JoinHandle<Result<(), Error>>,
     rows: Option<rows::Rows>,
-    mut schema: Option<(flow::Schema, &Store)>,
+    mut schema: Option<(flow::Schema, &Arc<Store>)>,
 ) -> Result<Outcome, Ended> {
     let mut stopped = std::pin::pin!(stopped);
     // The hold stays proven until the chain has ended, after the last epoch: a connection of the lock that ends
@@ -606,7 +672,10 @@ async fn stop_end(
     chain_ended(ended)?;
     let why = match how {
         Ok(how) => {
-            tracing::info!("collect stopped: the last epoch is acknowledged");
+            tracing::info!(
+                reason = how.signal(),
+                "collect stopped: the last epoch is acknowledged"
+            );
             return Ok(Outcome::Stopped(how));
         }
         Err(why) => why,
@@ -726,14 +795,15 @@ fn test_build() -> bool {
 /// start, on the clock of the table. Every open over all addresses waits for its turn, one each `gap`, never zero in
 /// the role (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With
 /// `samples` each NIP-77 session asks the samples of its spot checks, which provenance `off` has not
-/// (docs/spec/collect.md#nip77). The role and the tests build it here.
+/// (docs/spec/collect.md#nip77); `lists` has the room for the ids of its reconciliations (docs/spec/flow.md#neg-lists).
+/// The role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
     (limits, policy): (Limits, Arc<KindPolicy>),
     fingerprints: Fingerprints,
-    (bandwidth, gap, samples): (Option<u64>, Duration, bool),
+    (bandwidth, gap, samples, lists): (Option<u64>, Duration, bool, ListRoom),
     (clock, net): (Arc<dyn Clock>, &NetMetrics),
 ) -> Shared<R> {
     let table = Table::new(Arc::clone(&clock), net);
@@ -746,6 +816,7 @@ pub(super) fn shared<R>(
         clock,
         ids,
         limits,
+        lists,
         policy,
         fingerprints,
         verify: bigbrotr_net::verify::Verify::per_core(),
@@ -759,10 +830,10 @@ pub(super) fn shared<R>(
 /// inputs: the cold bytes, the acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0
 /// (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at each tick
 /// (docs/spec/flow.md#neg).
-/// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names, and reads `schema`
-/// at its tick. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row
-/// at each tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of
-/// `summary` give them, go into its monthly transfer before each tick (docs/spec/flow.md#transfer).
+/// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names. It sends the epoch
+/// length on `epoch`, the input of the chain, and builds the `collect` part of the row at each tick from `summary`
+/// (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary` give them, go into its
+/// monthly transfer before each tick (docs/spec/flow.md#transfer).
 fn governed_flow(
     (limits, wanted_max): (governor::Limits, u64),
     actors: flow::Actors,
@@ -772,7 +843,7 @@ fn governed_flow(
         watch::Sender<Duration>,
         watch::Sender<governor::Neg>,
     ),
-    (rows, refused, schema): (rows::Rows, mpsc::UnboundedReceiver<RelayId>, flow::Schema),
+    (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
     metrics: &StoreMetrics,
     summary: flow::Summary,
 ) -> flow::Flow {
@@ -793,6 +864,7 @@ fn governed_flow(
         metrics.clone(),
     )
     .with_wanted_max(wanted_max);
+    let (account, map) = (summary.account.clone(), Arc::clone(&summary.map));
     flow::Flow {
         governor,
         steer: flow::Steer::new(
@@ -809,12 +881,12 @@ fn governed_flow(
         chain_times,
         rows,
         refused,
-        schema,
         summary,
         transfer,
         dedupe_entries: metrics.dedupe_entries.clone(),
         map_entries: None,
         collect,
+        memory: memory::Guard::new(account, map, crate::machine::cgroup_folder(Path::new("/"))),
     }
 }
 
@@ -847,14 +919,20 @@ async fn start(
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
     migrated(&store).await?;
+    // Before the lock: its take clears the mark.
+    let clean = store.collect_clean().await?;
     let lock = collect_lock(&store, || connect(ch, pg)).await?;
     let schema = schema(&store).await?;
     let mut writer = store
         .collect_writer(lock)
         .await?
         .with_metrics(metrics.clone());
-    repair(&store, &mut writer).await?;
     let now_ms = crate::date::now_ms();
+    // A kill (the memory limit, a crash of the host) lets no process write why it ends, so the next start says it.
+    if !clean {
+        tracing::warn!("the last run ended without a stop line");
+    }
+    repair(&store, &mut writer).await?;
     store
         .log_config(&ConfigStart {
             at_ms: now_ms,
@@ -1671,9 +1749,13 @@ mod tests {
             ch: &ch,
             pg: &pg,
             urls: Vec::new(),
+            identity: &config::Identity::default(),
             admitting: (Limits::start(512 * 1024), Arc::clone(&kinds)),
             pools: (
-                flow::pools(&derived, &handles.core),
+                (
+                    flow::pools(&derived, &handles.core),
+                    ListRoom::of_rest(derived.collect.rest),
+                ),
                 flow::limits(&derived, config.disk_free_min),
                 (None, derived.collect_gap),
                 (derived.collect.cold_total, derived.collect.cold_per_relay),
@@ -1687,6 +1769,8 @@ mod tests {
                 provenance: true,
                 kinds: bigbrotr_core::policy::Kinds::history(&kinds).asked(),
                 every: history::READ_EVERY,
+                visit: bigbrotr_net::addr::VISIT,
+                slow: history::REQUEST_SLOW,
                 clock: Arc::new(SystemTime::now),
                 room: history::Room::of(&derived.collect),
                 wanted: config::WantedRows::of(derived.split.postgres),

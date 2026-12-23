@@ -8,8 +8,8 @@ use bigbrotr_core::unix_ms;
 use serde::Deserialize;
 
 use super::bulk::Ids;
-use super::rebuild::{self, insert};
-use super::{Hooks, LOCATORS, open_postgres};
+use super::rebuild::{self, Rows};
+use super::{Hooks, LOCATORS, REBUILT, open_postgres};
 use crate::calendar::day;
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
@@ -137,7 +137,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         marked += u64::from(marked_day::mark(&tx, tbl, ins, now).await?);
     }
     job::queue(&tx, &queued, &serde_json::json!({ "cause": "broken part" })).await?;
-    let locators: Vec<Locator> = LOCATORS
+    let locators: Vec<Locator> = REBUILT
         .into_iter()
         .filter(|&tbl| queued.contains(&rebuild::job_name(tbl)))
         .collect();
@@ -227,6 +227,7 @@ async fn rebuild_day(
 ) -> Result<bool, Error> {
     let (tbl, ins) = (mark.tbl, mark.ins);
     let ch = store.clickhouse();
+    let rows = Rows::of(connection.client().await?, tbl).await?;
     let at = || ch_error(format!("rebuild the insert day {ins} of {}", tbl.as_str()));
     let before: Vec<String> = ch
         .query(
@@ -235,7 +236,7 @@ async fn rebuild_day(
         .fetch_all()
         .await
         .map_err(ch_error("read the parts of events"))?;
-    ids.tag(ch.query(&insert(tbl, "ins = ?")), "repair")
+    ids.tag(ch.query(&rows.insert("ins = ?")), "repair")
         .bind(ins)
         .execute()
         .await
@@ -263,7 +264,7 @@ async fn rebuild_day(
     // With no row, another process rebuilt the day and deleted the mark since the list was read.
     if deleted > 0 {
         ids.tag(
-            ch.query(&insert(tbl, "ins = ? AND NOT has(?, _part)")),
+            ch.query(&rows.insert("ins = ? AND NOT has(?, _part)")),
             "repair",
         )
         .bind(ins)

@@ -1,0 +1,663 @@
+//! The revisits of the recent window through the role (docs/spec/collect.md#recent-walk; the pure part is in
+//! `scheduler::revisit`): who gets one, when, on which window, and what the quarter of a host cuts off it.
+
+use std::sync::atomic::AtomicBool;
+
+use bigbrotr_replay::fixtures::synthetic_at;
+
+use super::super::newest_set;
+use super::asks::{live_gap, recoveries, rows, steps_on, walk_reqs, write_class};
+use super::*;
+
+const HOUR_S: u64 = 3_600;
+const DAY_S: u64 = 24 * HOUR_S;
+
+/// The plan clock for the actors too, and no live place, as for a relay that found none free: the sockets are the floor
+/// of the history pool, of which live takes none.
+fn no_live_socket() -> Wiring {
+    Wiring {
+        plan_net: true,
+        runner_starts: true,
+        discovered: true,
+        sockets: Sockets {
+            live: 0,
+            history: 20,
+        },
+        ..Wiring::default()
+    }
+}
+
+/// The role on the relays `ports` of one host, of class `paged`, none with a live socket: each has had its first
+/// history session, on the hour before the start of the plan, and a day has passed since.
+async fn a_day_later(db: &TempDb, ports: &[u16]) -> (Vec<(RelayId, RelayUrl)>, Role) {
+    let mut relays = Vec::new();
+    for port in ports {
+        let url = canonical(&format!("ws://one.replay.test:{port}")).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        write_class(db, relay, Class::Paged).await;
+        relays.push((relay, url));
+    }
+    let wiring = Wiring {
+        every: Duration::from_millis(50),
+        ..no_live_socket()
+    };
+    let mut role = Role::start_with(db, &relays, START_S - HOUR_S, wiring).await;
+    each_has(&mut role, db, &relays, 1).await;
+    role.skip(DAY_S / STEP_S + 1);
+    (relays, role)
+}
+
+/// A closed history row of a relay.
+#[derive(Debug)]
+struct Ended {
+    /// Its `filter` says that it is a revisit.
+    revisit: bool,
+    status: String,
+    asked: (u64, u64),
+    written: (u64, u64),
+    started_ms: i64,
+}
+
+impl Ended {
+    /// It covered a window of the history of its relay.
+    fn is_month(&self) -> bool {
+        !self.revisit && self.status == "ok"
+    }
+}
+
+/// The closed history rows of `relay` in the order of their start.
+async fn ended(db: &TempDb, relay: RelayId) -> Vec<Ended> {
+    type Raw = (bool, String, u64, u64, u64, u64, i64);
+    let rows: Vec<Raw> = db
+        .clickhouse()
+        .query(
+            "SELECT JSONExtractBool(filter, 'revisit'), toString(status), JSONExtractUInt(filter, 'since'), \
+               JSONExtractUInt(filter, 'until') + 1, t_from, t_to, toUnixTimestamp64Milli(started) \
+             FROM sessions FINAL WHERE relay = ? AND method IN ('req', 'neg') AND status != 'open' ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(
+            |(revisit, status, since, until, t_from, t_to, started_ms)| Ended {
+                revisit,
+                status,
+                asked: (since, until),
+                written: (t_from, t_to),
+                started_ms,
+            },
+        )
+        .collect()
+}
+
+/// Waits until each of `relays` has `n` closed history rows.
+async fn each_has(role: &mut Role, db: &TempDb, relays: &[(RelayId, RelayUrl)], n: usize) {
+    role.until("the history rows of each relay", || async {
+        let mut all = true;
+        for (relay, _) in relays {
+            all &= rows(db, *relay).await.len() >= n;
+        }
+        all
+    })
+    .await;
+}
+
+/// The counts of the relays whose daily walk was cut, as the runner logged them.
+fn cut_walks(role: &Role) -> Vec<u64> {
+    let tapped = role.tapped.lock().unwrap();
+    (tapped.log.iter())
+        .filter(|(_, message, _)| message.starts_with("relays whose daily walk"))
+        .map(|(.., fields)| fields["relays"])
+        .collect()
+}
+
+/// A front of relay `i` of `net` that gives each `COUNT` the number `count`, or refuses it with none.
+async fn counting(net: &bigbrotr_replay::Handle, i: usize, count: Option<u64>) -> u16 {
+    front(net.addr(i), move |text| {
+        if !text.starts_with(r#"["COUNT""#) {
+            return Up::Pass(text.to_owned());
+        }
+        let sub = text.split('"').nth(3).unwrap();
+        Up::Answer(match count {
+            Some(n) => format!(r#"["COUNT","{sub}",{{"count":{n}}}]"#),
+            None => format!(r#"["CLOSED","{sub}","unsupported: COUNT"]"#),
+        })
+    })
+    .await
+}
+
+// Property: the daily walks of the relays of one host take at most a quarter of its request budget by their `COUNT`s.
+// Of two paged relays that count 3,000,000 and 2,000,000, the first gets its whole window, from 1 h below the top of its
+// last session, and the second only the newest part that the 478 of 6,480 pages left give; no session claims the older
+// part, whose events have no sighting on it, and collect counts one cut relay. No other walk follows in the day. The two
+// have no live socket. Hostile: both counts lie, the relays hold 60 events. Source of truth: the arithmetic of
+// docs/spec/collect.md#recent-walk by hand; `sessions FINAL` and `sightings`, read with SQL of these tests; the events
+// published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn host_quarter() {
+    let db = TempDb::new().await;
+    let events = synthetic_at(60, START_S + 40_000);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let ports = [
+        counting(&net, 0, Some(3_000_000)).await,
+        counting(&net, 1, Some(2_000_000)).await,
+    ];
+    let (relays, mut role) = a_day_later(&db, &ports).await;
+    each_has(&mut role, &db, &relays, 2).await;
+    steps_on(&mut role, 10).await;
+    assert_eq!(cut_walks(&role), [1]);
+    role.stop().await;
+
+    let ok = |t_from, t_to| ("req".to_owned(), "ok".to_owned(), t_from, t_to);
+    let whole = rows(&db, relays[0].0).await;
+    let (first, top) = (whole[0].3, whole[1].3);
+    assert_eq!(
+        whole,
+        [ok(START_S - HOUR_S, first), ok(first - HOUR_S, top)]
+    );
+    assert_eq!(sighted(&db, relays[0].0).await, hex_ids(&events));
+    let part = rows(&db, relays[1].0).await;
+    let (first, top) = (part[0].3, part[1].3);
+    let length = (top - (first - HOUR_S)) * 478 / 4_002;
+    assert_eq!(part, [ok(START_S - HOUR_S, first), ok(top - length, top)]);
+    assert!(top - length > START_S + 40_060);
+    assert_eq!(sighted(&db, relays[1].0).await, BTreeSet::new());
+}
+
+// Property: a relay that gives no count is walked until the quarter of its host ends. The first relay of the host counts
+// what leaves 3 of the 6,480 pages; the second answers `COUNT` with `CLOSED`, and its walk asks 3 pages and ends
+// `no_credit` at the point reached: its row covers exactly the stretch it walked, whose events have their sighting, and
+// the rest stays unasked. collect counts one cut relay. Source of truth: the request log of the replay relay, which cuts
+// its pages at 10 events; `sessions FINAL` and `sightings`, read with SQL of these tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_count_walks_to_the_end_of_the_quarter() {
+    let db = TempDb::new().await;
+    let events = synthetic_at(60, START_S + 40_000);
+    let cap = Hostile::PageCap { events: 10 };
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![cap.clone(), cap],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let ports = [
+        counting(&net, 0, Some((6_480 - 3 - 2) * 500)).await,
+        counting(&net, 1, None).await,
+    ];
+    let (relays, mut role) = a_day_later(&db, &ports).await;
+    each_has(&mut role, &db, &relays, 2).await;
+    steps_on(&mut role, 10).await;
+    assert_eq!(cut_walks(&role), [1]);
+    role.stop().await;
+
+    let relay = relays[1].0;
+    let part = rows(&db, relay).await;
+    assert_eq!(part.len(), 2, "{part:?}");
+    let (method, status, from, top) = part[1].clone();
+    assert_eq!((method.as_str(), status.as_str()), ("req", "no_credit"));
+    let asked: Vec<(u64, u64)> = walk_reqs(&net, 1)
+        .into_iter()
+        .filter(|(since, until)| *since == part[0].3 - HOUR_S && *until >= part[0].3)
+        .collect();
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[0].1, top - 1);
+    assert!((START_S + 40_000..START_S + 40_060).contains(&from));
+    let walked: Vec<Event> = events
+        .iter()
+        .filter(|e| e.created_at >= from)
+        .cloned()
+        .collect();
+    assert!(!walked.is_empty() && walked.len() < events.len());
+    let sighted = sighted(&db, relay).await;
+    assert!(sighted.is_superset(&hex_ids(&walked)));
+    assert!(sighted.len() < events.len());
+}
+
+// scheduler::paged_live_relay_no_walk. Property: a paged relay with a live socket gets no walk of its recent window in 2
+// simulated days, and each window of its live recoveries is still asked. A second one, which reads `limit:0` as its page
+// of 500 and holds 250 events of the hour before, gets one walk a day, from 1 h below the top of the one before and due
+// 24 h after it: the walk of a recovery window in between puts none off. Hostile: the relay that ignores `limit:0`. Source
+// of truth: the request log of each replay relay and `sessions FINAL`, read with SQL of these tests; the windows of
+// docs/spec/collect.md#recent-walk by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn paged_live_relay_no_walk() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(250, START_S - 3_000),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged, ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let ignores = front(net.addr(1), |text| {
+        Up::Pass(text.replace(r#""limit":0}"#, r#""limit":500}"#))
+    })
+    .await;
+    let mut relays = Vec::new();
+    for port in [net.addr(0).port(), ignores] {
+        let url = canonical(&format!("ws://r{port}.replay.test:{port}")).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        write_class(&db, relay, Class::Paged).await;
+        relays.push((relay, url));
+    }
+    let wiring = Wiring {
+        plan_net: true,
+        step_s: HOUR_S,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    each_has(&mut role, &db, &relays, 1).await;
+    // 8 h into the first day, then 8 h into the second.
+    for round in 1..=2 {
+        let at = START_S + (round - 1) * DAY_S + 8 * HOUR_S;
+        clock_at(&mut role, at).await;
+        for (i, (relay, _)) in relays.iter().enumerate() {
+            live_gap(&mut role, &db, &net, (i, *relay), |_| Vec::new()).await;
+            let n = usize::try_from(round).unwrap();
+            role.until("history covers the recovery window", || async {
+                let recovered = recoveries(&db, *relay).await;
+                recovered.len() == n && inside(&rows(&db, *relay).await, recovered[n - 1].0)
+            })
+            .await;
+        }
+    }
+    let first_top = rows(&db, relays[1].0).await[0].3;
+    clock_at(&mut role, first_top + 2 * DAY_S).await;
+    role.until("the second daily walk", || async {
+        daily(&db, relays[1].0).await.len() >= 3
+    })
+    .await;
+    role.stop().await;
+
+    let quiet = relays[0].0;
+    let recovered = recoveries(&db, quiet).await;
+    assert_eq!(recovered.len(), 2);
+    assert_eq!(
+        daily(&db, quiet).await.len(),
+        1,
+        "{:?}",
+        rows(&db, quiet).await
+    );
+    for (since, until) in walk_reqs(&net, 0) {
+        assert!(
+            until < daily(&db, quiet).await[0].1
+                || recovered.iter().any(|(s, t, _)| *s <= since && until < *t),
+            "[{since}, {until}] is in no recovery window of {recovered:?}"
+        );
+    }
+    let walks = daily(&db, relays[1].0).await;
+    for pair in walks.windows(2) {
+        assert_eq!(pair[1].0, pair[0].1 - HOUR_S, "{walks:?}");
+        assert!(pair[1].1 >= pair[0].1 + DAY_S, "{walks:?}");
+    }
+}
+
+/// Waits until the plan clock of `role` is at `at`.
+async fn clock_at(role: &mut Role, at: u64) {
+    let n = at
+        .saturating_sub(role.plan_s(role.steps()))
+        .div_ceil(role.step_s);
+    steps_on(role, n).await;
+}
+
+/// A closed `ok` row of `rows` holds the second `at`, with its top above it.
+fn inside(rows: &[(String, String, u64, u64)], at: u64) -> bool {
+    rows.iter()
+        .any(|(_, status, from, to)| status == "ok" && *from <= at && at < *to)
+}
+
+/// The covered windows of the sessions of `relay` in no window of its live recoveries: its first one, then its daily
+/// walks.
+async fn daily(db: &TempDb, relay: RelayId) -> Vec<(u64, u64)> {
+    let recovered = recoveries(db, relay).await;
+    rows(db, relay)
+        .await
+        .into_iter()
+        .filter(|(_, status, ..)| status == "ok")
+        .map(|(.., from, to)| (from, to))
+        .filter(|(from, to)| !recovered.iter().any(|(s, t, _)| s <= from && to <= t))
+        .collect()
+}
+
+// Property: a walk that stops early is gone on from the point reached, and no second of its window is lost: the socket
+// closes at page 120 of the walk, so the next session asks exactly the rest below the last check, that of page 100; a
+// clean stop of collect cuts this one at its page 120 too, and the role that starts again asks exactly the rest of it.
+// Every event has its sighting. The relay cuts its pages at 11 events. Source of truth: `sessions FINAL` and `sightings`,
+// read with SQL of these tests; docs/spec/collect.md#recent-walk ("What a revisit did not cover is asked next"); the
+// events published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_rest_is_asked_next() {
+    let db = TempDb::new().await;
+    let events = synthetic_at(2_600, START_S + 40_000);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let pages = Arc::new(AtomicU64::new(0));
+    let asked = Arc::clone(&pages);
+    let port = front(net.addr(0), move |text| {
+        if !text.starts_with(r#"["REQ""#) || by_id(text) {
+            return Up::Pass(text.to_owned());
+        }
+        match asked.fetch_add(1, Ordering::SeqCst) + 1 {
+            120 => Up::Close,
+            // No answer: the stop of collect comes first.
+            240 => Up::Later(Vec::new()),
+            _ => Up::Pass(lower_limit(text, 11)),
+        }
+    })
+    .await;
+    let (relays, mut role) = a_day_later(&db, &[port]).await;
+    role.until("page 120 of the second session", || async {
+        pages.load(Ordering::SeqCst) >= 240
+    })
+    .await;
+    let first_step = role.steps();
+    role.stop().await;
+    let wiring = Wiring {
+        every: Duration::from_millis(50),
+        first_step,
+        ..no_live_socket()
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    each_has(&mut role, &db, &relays, 4).await;
+    steps_on(&mut role, 10).await;
+    role.stop().await;
+
+    let relay = relays[0].0;
+    let rows = ended(&db, relay).await;
+    let status: Vec<(bool, &str)> = rows
+        .iter()
+        .map(|r| (r.revisit, r.status.as_str()))
+        .collect();
+    let early = (true, "interrupted");
+    assert_eq!(status, [(false, "ok"), early, early, (true, "ok")]);
+    let from = rows[0].written.1 - HOUR_S;
+    assert!(rows[1].asked.1 >= rows[0].written.1 + DAY_S);
+    let mut reached = rows[1].asked.1;
+    for r in &rows[1..] {
+        assert_eq!(r.asked, (from, reached), "{rows:?}");
+        assert!(from <= r.written.0 && r.written.0 < reached, "{rows:?}");
+        assert_eq!(r.written.1, reached, "{rows:?}");
+        reached = r.written.0;
+    }
+    assert_eq!(reached, from);
+    assert_eq!(sighted(&db, relay).await, hex_ids(&events));
+}
+
+// Property: a revisit that covers nothing stops no history of its relay. One relay closes the socket at each page of its
+// recent window: it is asked again no earlier than 1 h after, and its older months are covered in between. The other one
+// refuses the window with `CLOSED restricted:`: its older months go on too, also after a restart of collect, and it is
+// asked again no earlier than a day after. Race: the first older page of that one comes 2 s late, so the other relay is
+// asked twice before it. Hostile: both answer the `COUNT` of the window that they then fail. Source of truth:
+// `sessions FINAL`, read with SQL of these tests; docs/spec/collect.md#recent-walk and #history-asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_goes_on_beside_a_failed_revisit() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(30),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged; 2],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let mut relays = Vec::new();
+    for i in 0..2 {
+        // The relay that refuses gives the next older page late: the page has no event.
+        let late = AtomicBool::new(false);
+        let port = front(net.addr(i), move |text| {
+            let since = text.split(r#""since":"#).nth(1);
+            let since = since.and_then(|t| t.split(',').next()?.parse().ok());
+            let recent = since.is_some_and(|t: u64| t >= START_S - HOUR_S);
+            if !text.starts_with(r#"["REQ""#) {
+                Up::Pass(text.to_owned())
+            } else if recent && i == 0 {
+                Up::Close
+            } else if recent {
+                late.store(true, Ordering::SeqCst);
+                closed(text, "restricted: not the recent ones")
+            } else if late.swap(false, Ordering::SeqCst) {
+                let sub = text.split('"').nth(3).unwrap();
+                Up::Later(vec![(
+                    Duration::from_secs(2),
+                    format!(r#"["EOSE","{sub}"]"#),
+                )])
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        })
+        .await;
+        let url = canonical(&format!("ws://r{i}.replay.test:{port}")).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        write_class(&db, relay, Class::Paged).await;
+        relays.push((relay, url));
+    }
+    // 12 steps an hour, and a window closes after 2: history of 85 months lasts longer than the two revisits.
+    const STEP: u64 = 300;
+    let wiring = |first_step| Wiring {
+        step_s: STEP,
+        every: Duration::from_millis(50),
+        first_step,
+        ..no_live_socket()
+    };
+    let mut role = Role::start_with(&db, &relays, 0, wiring(0)).await;
+    each_has(&mut role, &db, &relays, 1).await;
+    role.skip(DAY_S / STEP + 1);
+    let (closes, refuses) = (relays[0].0, relays[1].0);
+    // The clock of the plan goes on whatever the relays do: the months of one relay are no sign of those of the other,
+    // and one epoch can bring the rows of several revisits.
+    role.until(
+        "the second revisit that a closed socket ends, and a month after the refused one",
+        || async {
+            let asked = ended(&db, closes).await;
+            let n = asked.iter().filter(|r| r.revisit).count();
+            let goes_on = ended(&db, refuses).await;
+            let after = goes_on.iter().skip_while(|r| !r.revisit);
+            n >= 2 && after.filter(|r| r.is_month()).count() > 0
+        },
+    )
+    .await;
+    let first_step = role.steps();
+    role.stop().await;
+
+    // The places of the revisits, and of the months that history covered.
+    let revisits = |rows: &[Ended]| -> Vec<usize> {
+        let revisits: Vec<usize> = (0..rows.len()).filter(|&n| rows[n].revisit).collect();
+        assert!(
+            (revisits.iter()).all(|&n| rows[n].written.0 == rows[n].written.1),
+            "{rows:?}"
+        );
+        revisits
+    };
+    let months = |rows: &[Ended]| rows.iter().filter(|r| r.is_month()).count();
+    let rows = ended(&db, closes).await;
+    let at = revisits(&rows);
+    assert!(months(&rows[at[0]..at[1]]) > 0, "none between: {rows:?}");
+    let [first, second] = [&rows[at[0]], &rows[at[1]]];
+    assert_eq!(first.status, "interrupted");
+    assert!(
+        second.started_ms >= first.started_ms + 3_600_000,
+        "{rows:?}"
+    );
+    // The window of the next one goes up to its own clock.
+    assert_eq!(second.asked.0, first.asked.0);
+    assert!(second.asked.1 >= first.asked.1 + HOUR_S);
+
+    let rows = ended(&db, refuses).await;
+    let at = revisits(&rows);
+    assert_eq!(rows[at[0]].status, "refused_auth");
+    assert!(months(&rows[at[0]..]) > 0, "none after it: {rows:?}");
+    let (before, refused_ms) = (rows.len(), rows[at[0]].started_ms);
+    let mut role = Role::start_with(&db, &relays, 0, wiring(first_step)).await;
+    role.until(
+        "two older months after the restart, past the hour of a revisit that failed",
+        || async {
+            let rows = ended(&db, refuses).await;
+            let last = rows[before..].iter().rfind(|r| r.is_month());
+            months(&rows[before..]) >= 2
+                && last.is_some_and(|r| r.started_ms >= refused_ms + 3_600_000)
+        },
+    )
+    .await;
+    role.stop().await;
+    let rows = ended(&db, refuses).await;
+    for pair in revisits(&rows).windows(2) {
+        assert!(
+            rows[pair[1]].started_ms >= rows[pair[0]].started_ms + 86_400_000,
+            "{rows:?}"
+        );
+    }
+}
+
+// Property: a NIP-77 relay is asked its last 48 h again every hour, so an event that comes to it late, with a
+// `created_at` of 20 h before, is in the record with a body: no live socket brings it, and history, which starts 1 h
+// before the plan, does not ask it. Each revisit covers 48 h up to its start, at least 1 h after the one before. Source
+// of truth: `sessions FINAL`, `sightings` and `events`, read with SQL of these tests; the event published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nip77_relay_asked_each_hour() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(20, START_S - 60),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, no_live_socket()).await;
+    each_has(&mut role, &db, &relays, 2).await;
+    let late = synthetic_at(1, START_S - 20 * HOUR_S);
+    net.publish(0, late[0].clone());
+    let id = hex_ids(&late);
+    role.until("the late event", || async {
+        let stored: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM events WHERE id = unhex(?)")
+            .bind(id.first().unwrap())
+            .fetch_one()
+            .await
+            .unwrap();
+        stored > 0 && sighted(&db, relay).await.is_superset(&id)
+    })
+    .await;
+    role.stop().await;
+    let marks: Vec<bool> = (ended(&db, relay).await.iter())
+        .map(|r| r.revisit)
+        .collect();
+    assert!(!marks[0] && marks[1..].iter().all(|m| *m), "{marks:?}");
+    let mut rows = rows(&db, relay).await;
+    // The stop ends the session that runs.
+    rows.pop_if(|(_, status, ..)| status == "interrupted");
+    assert_eq!(rows[0].2, START_S - HOUR_S);
+    assert!(rows.len() >= 3, "{rows:?}");
+    for pair in rows.windows(2) {
+        let (method, status, from, to) = &pair[1];
+        assert_eq!((method.as_str(), status.as_str()), ("neg", "ok"));
+        assert_eq!(*from, to - 48 * HOUR_S, "{rows:?}");
+        assert!(*to >= pair[0].3 + HOUR_S, "{rows:?}");
+    }
+}
+
+// Property: the local set of a NIP-77 revisit is the newest part of its window that fits the ids it may hold, with
+// exactly the ids that the record has of the relay there: of 300 ids, one each 576 s of 48 h but for the last 5, which
+// share the last second, from the whole window at 300 down to that second, which stays whole when it holds more than it
+// may. An id of another relay is in none. Memory for 100 ids gives a shorter part, and the count that it took is that of
+// the set; memory for fewer than the last hour has, 11, gives none. Source of truth: the events of the test, filtered by
+// their second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn newest_set_fits() {
+    let db = TempDb::new().await;
+    let mut relays = Vec::new();
+    for name in ["r", "other"] {
+        let url = canonical(&format!("wss://{name}.example")).unwrap();
+        relays.push(db.store().relay_id(&url, "operator").await.unwrap());
+    }
+    let (r, other) = (relays[0], relays[1]);
+    let window = Window {
+        t_from: START_S - 48 * HOUR_S,
+        t_to: START_S,
+    };
+    let last = Window {
+        t_from: START_S - 1,
+        t_to: START_S,
+    };
+    let key = &bigbrotr_replay::fixtures::keys()[0];
+    let at = |second, n: u64| {
+        let kind = bigbrotr_core::Kind(1);
+        bigbrotr_replay::fixtures::signed(key, second, kind, Vec::new(), format!("{n}"))
+    };
+    let events: Vec<Event> = (0..295)
+        .map(|n| at(window.t_from + n * 576, n))
+        .chain((295..300).map(|n| at(last.t_from, n)))
+        .collect();
+    let others = [at(last.t_from, 1_000)];
+    let copies: Vec<(&Event, RelayId)> = (events.iter().map(|e| (e, r)))
+        .chain(others.iter().map(|e| (e, other)))
+        .collect();
+    sightings_by_writer(&db, &copies).await;
+    let store = db.store_as("collect").await;
+    let all = usize::MAX;
+    let cases = [0, 4, 5, 50, 299, 300, all].map(|most| (most, all));
+    for (most, memory) in cases.into_iter().chain([(all, 100), (300, 10)]) {
+        let mut taken = 0;
+        let fits = |ids: usize| {
+            let fits = ids <= memory;
+            taken = if fits { ids } else { taken };
+            fits
+        };
+        let set = newest_set(&store, window, r, true, most, fits).await;
+        let Some((part, got)) = set.unwrap() else {
+            assert_eq!((memory, taken), (10, 0));
+            continue;
+        };
+        assert_eq!(taken, got.len(), "{most}, {memory}");
+        let most = most.min(memory);
+        let want: BTreeSet<(u64, EventId)> = events
+            .iter()
+            .filter(|e| part.contains(e.created_at))
+            .map(|e| (e.created_at, e.id))
+            .collect();
+        assert_eq!(got.len(), want.len(), "{most}");
+        assert_eq!(got.iter().copied().collect::<BTreeSet<_>>(), want, "{most}");
+        assert_eq!(part.t_to, window.t_to, "{most}");
+        assert_eq!(part == window, most >= 300, "{most}: {part:?}");
+        if most < 5 {
+            assert_eq!(part, last, "{most}");
+        } else {
+            assert!(got.len() <= most, "{most}: {}", got.len());
+            assert!(got.len() >= most.min(300) / 4, "{most}: {}", got.len());
+        }
+    }
+}

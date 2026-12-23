@@ -2,9 +2,14 @@
 //! (docs/spec/deploy.md#monitoring).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::num::NonZeroU16;
 use std::process::{Command, Output, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::{KindPolicy, Level, verify};
+use bigbrotr_replay::fixtures::{received, synthetic_at};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::{Block, Checkpoint};
 use serde_json::Value;
 
 mod common;
@@ -143,4 +148,70 @@ async fn endpoints() {
     assert_eq!(row["state"], "stopped");
     let stopped = "maintain is not ready: it is stopped\n".to_owned();
     assert_eq!(health(&env), (Some(1), stopped));
+}
+
+/// Writes one event of `days` days ago for each of `ages`, by the import writer.
+async fn events_of(db: &TempDb, ages: &[u64]) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut block = Block::default();
+    for days in ages {
+        for e in synthetic_at(1, now.as_secs() - days * 86_400) {
+            let copy = received(e.to_json()).unwrap();
+            let policy = KindPolicy::all(Level::Full);
+            block.push_body(&verify::admit(&copy, &policy, 512 << 10, |_| None).unwrap());
+        }
+    }
+    let first = Checkpoint::new();
+    let writer = db.store().import(NonZeroU16::MIN, &first).await.unwrap();
+    writer.block(block, |_| Checkpoint::new()).await.unwrap();
+    writer.finish().await.unwrap();
+}
+
+// Property: maintain gives `keep` of its file to the job of that name: with "3 months" the first round queues the
+// oldest month of the record, a day ahead, with the value as the file writes it, and removes nothing yet. A `keep` below
+// the floor of 3 months stops maintain with exit 2 before any job. Source of truth: docs/spec/config.md#keep, the
+// oldest `created_at` of the record by SQL, `docs/spec/data.md#postgresql` (the row `keep` of `job`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keep_of_the_file() {
+    let db = TempDb::new().await;
+    Box::pin(events_of(&db, &[10, 40, 70, 200])).await;
+    let mut env = env(&db, &["wss://relay.example.org".to_owned()]);
+    env.retain(|(k, _)| *k != "BIGBROTR_CLICKHOUSE_URL" && *k != "BB_TEST_HOSTS");
+    env.push(("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)));
+    let path = &env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap().1;
+    let text = std::fs::read_to_string(path).unwrap();
+    let write = |keep: &str| {
+        let keep = format!("[collect]\nkeep = \"{keep}\"\n");
+        std::fs::write(path, text.replacen("[collect]\n", &keep, 1)).unwrap();
+    };
+    let queued = async || {
+        let sql = "SELECT state, args->>'month', args->>'keep', (args->>'at_ms')::bigint > \
+                   (extract(epoch FROM now()) * 1000)::bigint FROM job WHERE name = 'keep'";
+        let row = db.postgres().query_opt(sql, &[]).await.unwrap();
+        row.map(|r| -> (String, String, String, bool) { (r.get(0), r.get(1), r.get(2), r.get(3)) })
+    };
+
+    write("2 months");
+    let out = bigbrotr(&["maintain"], &env);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    let floor = "the 3 newest months are never removed";
+    assert!(said.contains(floor), "{said}");
+    assert_eq!(queued().await, None);
+
+    write("3 months");
+    let maintain = Collect::role("maintain", &env, &[], Stdio::null());
+    wait_until("the removal of a month is queued", &maintain, || async {
+        queued().await.is_some()
+    })
+    .await;
+    let oldest = "SELECT formatDateTime(toDateTime(min(created_at), 'UTC'), '%Y-%m') FROM events";
+    let oldest: String = db.clickhouse().query(oldest).fetch_one().await.unwrap();
+    let want = ("queued".to_owned(), oldest, "3 months".to_owned(), true);
+    assert_eq!(queued().await, Some(want));
+    let (ended, log) = maintain.term().await;
+    assert_eq!(ended.code(), Some(0), "{log}");
+    let left = "SELECT count() FROM events";
+    let left: u64 = db.clickhouse().query(left).fetch_one().await.unwrap();
+    assert_eq!(left, 4);
 }

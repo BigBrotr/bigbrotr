@@ -68,6 +68,7 @@ fn session(
         tls: true,
         status,
         compared: 0,
+        missing_known: 0,
     }
 }
 
@@ -641,6 +642,7 @@ async fn ended_session_opens_again() {
     let db = TempDb::new().await;
     let plan = Args {
         before: Month::parse("2020-01").ok(),
+        import: None,
         provenance: false,
         kinds: None,
         to: None,

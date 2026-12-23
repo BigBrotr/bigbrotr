@@ -21,23 +21,23 @@ const EARLY: &str = r#"{"limit":0,"skipped":[[20000,29999]]}"#;
 
 /// A closed history session.
 #[derive(Clone, Copy, Debug)]
-struct Walk {
-    relay: u32,
-    access: &'static str,
-    method: &'static str,
+pub(crate) struct Walk {
+    pub(crate) relay: u32,
+    pub(crate) access: &'static str,
+    pub(crate) method: &'static str,
     /// `[from, to)`, as every window here.
-    asked: (u64, u64),
-    written: (u64, u64),
+    pub(crate) asked: (u64, u64),
+    pub(crate) written: (u64, u64),
     /// The member of `filter` with the kinds, or `""`.
-    note: &'static str,
-    status: &'static str,
+    pub(crate) note: &'static str,
+    pub(crate) status: &'static str,
     /// The insert day on which it ended.
-    day: i32,
+    pub(crate) day: i32,
 }
 
 impl Walk {
     /// An `ok` session that covered all it asked.
-    fn ok(relay: u32, asked: (u64, u64)) -> Walk {
+    pub(crate) fn ok(relay: u32, asked: (u64, u64)) -> Walk {
         Walk {
             relay,
             access: "anon",
@@ -79,7 +79,7 @@ async fn an_event(rig: &Rig, day: i32) {
 }
 
 /// The event `n` of the insert day `ins`, created at `at` and seen that day on each of `relays`.
-fn on(ins: i32, n: u64, at: u64, relays: &[u32]) -> Ev {
+pub(crate) fn on(ins: i32, n: u64, at: u64, relays: &[u32]) -> Ev {
     let mut ev = Ev::new(1, &hex32(0xa1, 1), at, &hex32(0x10, n), ins);
     let seen = ev.seen[0];
     ev.seen = relays.iter().map(|&relay| Seen { relay, ..seen }).collect();
@@ -87,7 +87,7 @@ fn on(ins: i32, n: u64, at: u64, relays: &[u32]) -> Ev {
 }
 
 /// The sessions, each with its row at open and its final row, 10 s apart around noon of its day.
-async fn walks(rig: &Rig, first_id: usize, walks: &[Walk]) {
+pub(crate) async fn walks(rig: &Rig, first_id: usize, walks: &[Walk]) {
     let rows: Vec<String> = walks
         .iter()
         .enumerate()
@@ -121,7 +121,7 @@ async fn walks(rig: &Rig, first_id: usize, walks: &[Walk]) {
 }
 
 /// A start of collect at the second `at` with the `since` and the levels of its file.
-async fn config(rig: &Rig, at: u64, since: u64, levels: &str) {
+pub(crate) async fn config(rig: &Rig, at: u64, since: u64, levels: &str) {
     rig.ch(&format!(
         "INSERT INTO config_log (at, provenance, levels, since) VALUES ({at}, 'all', '{levels}', {since})"
     ))
@@ -182,75 +182,11 @@ fn hours((from, to): (u64, u64)) -> impl Iterator<Item = u64> {
 #[tokio::test]
 async fn coverage_tables_equal_sessions() {
     let rig = Rig::new().await;
-    config(&rig, T - DAY, MARCH + 10 * DAY, LEVELS).await;
-
-    // Every window is of whole hours, in the 90 days from 2025-02-01.
-    let start = MARCH - 28 * DAY;
-    let notes = [
-        "",
-        EPHEMERAL,
-        r#""skipped":[[7,7],[20000,29999]]"#,
-        r#""skipped":[[0,1],[7,7]]"#,
-        r#""kept":[[1,1],[7,7]]"#,
-        r#""kept":[]"#,
-    ];
-    let statuses = [
-        "ok",
-        "saturated",
-        "interrupted",
-        "refused",
-        "no_credit",
-        "violation",
-    ];
-    let mut all = Vec::new();
-    for i in 0..90_u64 {
-        // A fixed spread of windows, notes and statuses, with no number of its own to read anything from.
-        let pick = |n: u64, of: u64| (i * 7_919 + n * 104_729) / 13 % of;
-        let at = |n: u64, of: usize| usize::try_from(pick(n, u64::try_from(of).unwrap())).unwrap();
-        let from = start + pick(1, 80 * 24) * HOUR;
-        let asked = (from, from + (1 + pick(2, 10 * 24)) * HOUR);
-        let status = statuses[at(3, statuses.len())];
-        let written = match status {
-            "ok" | "saturated" => asked,
-            // A walk goes back from its end, so a part is the end of the window; the others cover nothing.
-            "violation" => (asked.0, asked.0),
-            _ => (
-                asked.0 + pick(4, (asked.1 - asked.0) / HOUR) * HOUR,
-                asked.1,
-            ),
-        };
-        all.push(Walk {
-            relay: [1, 2, 3, 5][at(5, 4)],
-            access: ["anon", "auth"][at(6, 5) / 4],
-            method: ["req", "neg"][at(7, 3) / 2],
-            asked,
-            written,
-            note: notes[at(8, notes.len())],
-            status,
-            day: D + i32::from(i % 3 == 0),
-        });
-    }
-    // Relay 6 has sessions on the first day only.
-    all.push(Walk::ok(6, (MARCH, MARCH + HOUR)));
-    all.extend(september(&rig).await);
-    walks(&rig, 1, &all).await;
-    // On relay 2: a session open since before the cut, one that ends on the day after both, a live one, and the events
-    // before its `EOSE`.
-    rig.ch(&format!(
-        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
-         (501, 2, 'anon', 'req', '{{\"since\":0}}', 0, 0, {T}, 0, 'open'), \
-         (502, 2, 'anon', 'req', '{{\"since\":0}}', 0, {MARCH}, {T}, {}, 'ok'), \
-         (503, 2, 'anon', 'live', '{{}}', 0, {MARCH}, {T}, {}, 'ok'), \
-         (504, 2, 'anon', 'req', '{EARLY}', 0, 0, {T}, {}, 'interrupted')",
-        T + 2 * DAY,
-        T + HOUR,
-        T + 60
-    ))
-    .await;
+    let all = sessions(&rig).await;
 
     for day in [D, D + 1] {
         rig.run(day).await;
-        equals_sessions(&rig, &all, day, MARCH + 10 * DAY).await;
+        equals_sessions(&rig, &all, day, SINCE).await;
     }
     let rows = "SELECT (SELECT groupArray(tuple(* EXCEPT as_of)) FROM (SELECT * FROM coverage_span FINAL ORDER BY ALL)), \
                 (SELECT groupArray(tuple(* EXCEPT as_of)) FROM (SELECT * FROM coverage_month FINAL ORDER BY ALL))";
@@ -300,6 +236,80 @@ async fn coverage_tables_equal_sessions() {
         low_coverage: false,
     };
     assert_eq!(of(None).await, Some(enough));
+}
+
+/// The start of the time that history asks for in `sessions`.
+pub(crate) const SINCE: u64 = MARCH + 10 * DAY;
+
+/// The start of collect and the closed history sessions of `coverage_tables_equal_sessions`, with rows on the relay 2
+/// that are none.
+pub(crate) async fn sessions(rig: &Rig) -> Vec<Walk> {
+    config(rig, T - DAY, SINCE, LEVELS).await;
+
+    // Every window is of whole hours, in the 90 days from 2025-02-01.
+    let start = MARCH - 28 * DAY;
+    let notes = [
+        "",
+        EPHEMERAL,
+        r#""skipped":[[7,7],[20000,29999]]"#,
+        r#""skipped":[[0,1],[7,7]]"#,
+        r#""kept":[[1,1],[7,7]]"#,
+        r#""kept":[]"#,
+    ];
+    let statuses = [
+        "ok",
+        "saturated",
+        "interrupted",
+        "refused",
+        "no_credit",
+        "violation",
+    ];
+    let mut all = Vec::new();
+    for i in 0..90_u64 {
+        // A fixed spread of windows, notes and statuses, with no number of its own to read anything from.
+        let pick = |n: u64, of: u64| (i * 7_919 + n * 104_729) / 13 % of;
+        let at = |n: u64, of: usize| usize::try_from(pick(n, u64::try_from(of).unwrap())).unwrap();
+        let from = start + pick(1, 80 * 24) * HOUR;
+        let asked = (from, from + (1 + pick(2, 10 * 24)) * HOUR);
+        let status = statuses[at(3, statuses.len())];
+        let written = match status {
+            "ok" | "saturated" => asked,
+            // A walk goes back from its end, so a part is the end of the window; the others cover nothing.
+            "violation" => (asked.0, asked.0),
+            _ => (
+                asked.0 + pick(4, (asked.1 - asked.0) / HOUR) * HOUR,
+                asked.1,
+            ),
+        };
+        all.push(Walk {
+            relay: [1, 2, 3, 5][at(5, 4)],
+            access: ["anon", "auth"][at(6, 5) / 4],
+            method: ["req", "neg"][at(7, 3) / 2],
+            asked,
+            written,
+            note: notes[at(8, notes.len())],
+            status,
+            day: D + i32::from(i % 3 == 0),
+        });
+    }
+    // Relay 6 has sessions on the first day only.
+    all.push(Walk::ok(6, (MARCH, MARCH + HOUR)));
+    all.extend(september(rig).await);
+    walks(rig, 1, &all).await;
+    // On relay 2: a session open since before the cut, one that ends on the day after both, a live one, and the events
+    // before its `EOSE`.
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
+         (501, 2, 'anon', 'req', '{{\"since\":0}}', 0, 0, {T}, 0, 'open'), \
+         (502, 2, 'anon', 'req', '{{\"since\":0}}', 0, {MARCH}, {T}, {}, 'ok'), \
+         (503, 2, 'anon', 'live', '{{}}', 0, {MARCH}, {T}, {}, 'ok'), \
+         (504, 2, 'anon', 'req', '{EARLY}', 0, 0, {T}, {}, 'interrupted')",
+        T + 2 * DAY,
+        T + HOUR,
+        T + 60
+    ))
+    .await;
+    all
 }
 
 /// The confounding case, for 2025-09, on the first day: the sessions, written by the caller. With an event of July each,

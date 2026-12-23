@@ -36,10 +36,11 @@ pub use census::{
 use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
-pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter};
+pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
 pub(crate) use level::Rewrite;
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
+pub(crate) use stopped::Runs;
 pub use transitions::{Retention, Transition};
 use transitions::{RetentionRecord, TransitionRecord};
 
@@ -259,6 +260,15 @@ impl Epoch {
             unsure,
         });
         bytes
+    }
+
+    /// The bodies that replace a poorer row of a stored id, by kind.
+    pub(crate) fn richer_kinds(&self) -> BTreeMap<u16, u64> {
+        let mut kinds = BTreeMap::new();
+        for b in self.bodies.iter().filter(|b| b.stored.is_some()) {
+            *kinds.entry(b.row.kind).or_default() += 1;
+        }
+        kinds
     }
 
     /// A second body of the same id in this epoch keeps one row: the richer level, with the earliest stored `ins` of
@@ -587,6 +597,8 @@ pub struct SessionRow {
     pub status: Status,
     /// The size of the local set that a `neg` audit compared with the relay; 0 for every other session.
     pub compared: u64,
+    /// The known ids of the stretches of a history `req` walk that it did not return; 0 for every other session.
+    pub missing_known: u64,
 }
 
 impl SessionRow {
@@ -1072,7 +1084,7 @@ impl Writer {
         epoch.number = timed(
             &self.metrics,
             "open_epoch",
-            open_epoch::take(pg, BodyWriter::Collect, epoch.sealed_ms),
+            open_epoch::take(pg, BodyWriter::Collect, epoch.sealed_ms, &[]),
         )
         .await
         .inspect_err(|_| connection.reset())?;
@@ -2136,6 +2148,7 @@ struct SessionRecord {
     tls: i8,
     status: i8,
     compared: u64,
+    missing_known: u64,
 }
 
 impl From<SessionRow> for SessionRecord {
@@ -2172,6 +2185,7 @@ impl From<SessionRow> for SessionRecord {
             // The eleven stored numbers are 0 to 10.
             status: i8::try_from(u8::from(s.status)).unwrap_or(i8::MAX),
             compared: s.compared,
+            missing_known: s.missing_known,
         }
     }
 }

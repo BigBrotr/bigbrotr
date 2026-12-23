@@ -223,10 +223,6 @@ async fn not_found_says_what() {
             &["stats", "arrival-spread", "--since", "2026-11"],
             "question",
         ),
-        (
-            &["stats", "delay", "--month", "2026-11", "--kinds", "1"],
-            "question",
-        ),
     ] {
         let (code, doc) = refused(args);
         assert_eq!(code, 4, "{args:?}: {doc}");

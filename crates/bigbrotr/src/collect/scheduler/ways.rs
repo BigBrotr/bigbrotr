@@ -22,6 +22,9 @@ pub(crate) struct Ways {
     visits: BTreeSet<RelayId>,
     /// The new connections of the hour that each host has left for history.
     hosts: HashMap<String, usize>,
+    /// The relays whose actor runs a session or a probe: it does one thing at a time, so a body request would wait
+    /// behind it.
+    runs: BTreeSet<RelayId>,
 }
 
 /// What more work for a relay takes.
@@ -78,6 +81,16 @@ impl Ways {
             self.visits.insert(relay);
         }
         self.relays.insert(relay, way);
+    }
+
+    /// The actor of `relay` runs a session or a probe.
+    pub(crate) fn runs(&mut self, relay: RelayId) {
+        self.runs.insert(relay);
+    }
+
+    /// The relays of `runs`.
+    pub(crate) fn running(&self) -> impl Iterator<Item = RelayId> {
+        self.runs.iter().copied()
     }
 
     /// Leaves `n` of the free places to other work.

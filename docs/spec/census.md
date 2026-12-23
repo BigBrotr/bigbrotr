@@ -1129,7 +1129,7 @@ WHERE relay = 'wss://relay.example.com' AND day >= today() - 30 ORDER BY day;
 
 -- share of active relays that declare NIP-77, per day
 SELECT h.day, round(100 * countIf(has(JSONExtract(d.body, 'supported_nips', 'Array(UInt16)'), 77)) / count(), 1) AS pct_nip77
-FROM bb.relay_health_day h JOIN bigbrotr.docs d ON d.sha256 = unhex(h.doc)
+FROM bb.relay_health_day h JOIN bigbrotr.docs d ON d.sha256 = toFixedString(unhex(h.doc), 32)
 WHERE h.state = 'active' GROUP BY h.day ORDER BY h.day;
 
 -- certificates that expire within 14 days (host level)

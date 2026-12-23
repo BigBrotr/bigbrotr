@@ -2837,7 +2837,7 @@ async fn backup_expiry_keeps_bases() {
 }
 
 /// The committed schema `crates/store/schemas/<file>`.
-fn committed(file: &str) -> Value {
+pub(crate) fn committed(file: &str) -> Value {
     let path = format!("{}/schemas/{file}", env!("CARGO_MANIFEST_DIR"));
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }

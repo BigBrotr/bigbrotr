@@ -10,6 +10,7 @@ use bigbrotr_core::{Kind, KindPolicy, Level};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::lookup::Door;
 use crate::{Error, Store, ch_error};
 
 /// What `config_log` keeps of the configuration of one collect start.
@@ -76,6 +77,13 @@ impl Store {
     /// none, or `policy` does not read its levels.
     pub async fn asked_at(&self, cut: u16) -> Result<Option<Asked>, Error> {
         asked_at(self.clickhouse(), cut).await
+    }
+}
+
+impl Door<'_> {
+    /// `Store::asked_at` inside the limits of the request.
+    pub async fn asked_at(self, cut: u16) -> Result<Option<Asked>, Error> {
+        asked_at(&self.clickhouse(), cut).await
     }
 }
 

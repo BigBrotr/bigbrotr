@@ -91,7 +91,7 @@ impl Target {
 
     /// The bytes that its rewrite needs free: 1.4 × the partition.
     pub fn room(&self) -> u64 {
-        u64::try_from(u128::from(self.partition.bytes) * ROOM_NUM / ROOM_DEN).unwrap_or(u64::MAX)
+        room(self.partition.bytes)
     }
 
     fn key(&self) -> (Table, i32) {
@@ -107,6 +107,12 @@ impl Target {
             .then_with(|| a.partition.table.as_str().cmp(b.partition.table.as_str()))
             .then_with(|| a.partition.part.cmp(&b.partition.part))
     }
+}
+
+/// The bytes that the rewrite of a partition of `bytes` needs free: 1.4 ×. The rewrite of a heavy migration has the same
+/// rule.
+pub(crate) fn room(bytes: u64) -> u64 {
+    u64::try_from(u128::from(bytes) * ROOM_NUM / ROOM_DEN).unwrap_or(u64::MAX)
 }
 
 /// Two fractions of `harm`. A product saturates only far past any count of rows that a disk holds.
@@ -413,7 +419,7 @@ async fn optimize(store: &Store, database: &str, t: &Target) -> Result<bool, Err
 }
 
 /// The clock of ClickHouse in seconds, the clock of `remove_time` in `system.parts`.
-async fn clock(store: &Store) -> Result<u32, Error> {
+pub(crate) async fn clock(store: &Store) -> Result<u32, Error> {
     store
         .clickhouse()
         .query("SELECT toUnixTimestamp(now())")
@@ -454,14 +460,52 @@ async fn checkpoint(store: &Store, wait: Duration) -> Result<Option<Rewrite>, Er
     Ok((now < u64::from(rewrite.end_s) + wait.as_secs()).then_some(rewrite))
 }
 
-/// Waits until the parts that `rewrite` replaced are gone (docs/spec/data.md#replaced-parts): the inactive parts of its
-/// table and partition whose `remove_time` is at or before its end. The read names `_state`: without that column
-/// `system.parts` leaves out a part whose files the engine removes now (`Deleting`), which is still on disk. Parts that
-/// a merge of the engine replaced later do not count: on a partition that gets rows they come all the time. A part that
-/// is being written is inactive too, with no `remove_time` (0): it is no replaced part. One read every `wait` / 90,
-/// until `wait` after the end of the rewrite on the clock of ClickHouse: parts still there then are `Left`, at the
-/// first read with a `wait` of 0. After each read that finds parts, the go-ahead of the governor: a pause or a stop
-/// ends the wait.
+/// The parts that a rewrite replaced, at one read.
+pub(crate) struct OnDisk {
+    pub(crate) parts: u64,
+    pub(crate) bytes: u64,
+    /// `wait` after the end of the rewrite is over.
+    pub(crate) past: bool,
+}
+
+/// The parts still on disk that the rewrite of `partition` of `table`, which ended at `end_s` on the clock of
+/// ClickHouse, replaced (docs/spec/data.md#replaced-parts): the inactive parts whose `remove_time` is at or before its
+/// end. The read names `_state`: without that column `system.parts` leaves out a part whose files the engine removes now
+/// (`Deleting`), which is still on disk. Parts that a merge of the engine replaced later do not count: on a partition
+/// that gets rows they come all the time. A part that is being written is inactive too, with no `remove_time` (0): it is
+/// no replaced part.
+pub(crate) async fn replaced(
+    store: &Store,
+    table: &str,
+    partition: &str,
+    end_s: u32,
+    wait: Duration,
+) -> Result<OnDisk, Error> {
+    let (parts, bytes, past): (u64, u64, u8) = store
+        .clickhouse()
+        .query(
+            "SELECT count(), sum(bytes_on_disk), toUInt8(now() >= toDateTime(?) + ?) FROM system.parts \
+             WHERE database = currentDatabase() AND table = ? AND partition_id = ? AND _state != 'Active' \
+               AND remove_time > toDateTime(0) AND remove_time <= toDateTime(?)",
+        )
+        .bind(end_s)
+        .bind(wait.as_secs())
+        .bind(table)
+        .bind(partition)
+        .bind(end_s)
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the parts that the last rewrite replaced"))?;
+    Ok(OnDisk {
+        parts,
+        bytes,
+        past: past != 0,
+    })
+}
+
+/// Waits until the parts that `rewrite` replaced are gone (`replaced`). One read every `wait` / 90, until `wait` after
+/// the end of the rewrite: parts still there then are `Left`, at the first read with a `wait` of 0. After each read that
+/// finds parts, the go-ahead of the governor: a pause or a stop ends the wait.
 async fn wait_replaced(
     store: &Store,
     rewrite: Rewrite,
@@ -469,31 +513,25 @@ async fn wait_replaced(
     min: DiskFreeMin,
     hooks: &mut Hooks<'_, Step>,
 ) -> Result<Wait, Error> {
+    let (table, part) = (rewrite.table, rewrite.part);
     loop {
-        let (parts, bytes, past): (u64, u64, u8) = store
-            .clickhouse()
-            .query(
-                "SELECT count(), sum(bytes_on_disk), toUInt8(now() >= toDateTime(?) + ?) FROM system.parts \
-                 WHERE database = currentDatabase() AND table = ? AND partition_id = ? AND _state != 'Active' \
-                   AND remove_time > toDateTime(0) AND remove_time <= toDateTime(?)",
-            )
-            .bind(rewrite.end_s)
-            .bind(wait.as_secs())
-            .bind(rewrite.table.as_str())
-            .bind(rewrite.part.to_string())
-            .bind(rewrite.end_s)
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the parts that the last rewrite replaced"))?;
-        if parts == 0 {
+        let on_disk = replaced(
+            store,
+            table.as_str(),
+            &part.to_string(),
+            rewrite.end_s,
+            wait,
+        )
+        .await?;
+        if on_disk.parts == 0 {
             hooks.reached(|s| *s == Step::Gone).await;
             return Ok(Wait::Gone);
         }
-        if past != 0 {
+        if on_disk.past {
             return Ok(Wait::Left(Replaced {
-                table: rewrite.table,
-                part: rewrite.part,
-                bytes,
+                table,
+                part,
+                bytes: on_disk.bytes,
             }));
         }
         hooks.reached(|s| *s == Step::Waiting).await;

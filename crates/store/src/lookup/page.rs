@@ -70,9 +70,9 @@ impl Filter {
         cursor::hash(&f)
     }
 
-    /// The key of a cursor of a page of this filter; `Cursor` for any other text.
+    /// The key of a cursor of a page of this filter; a key of the other form is `Cursor`.
     fn key(&self, text: &str) -> Result<Key, LookupError> {
-        let k: Key = cursor::key(text, &self.hash()).ok_or(LookupError::Cursor)?;
+        let k: Key = cursor::key(text, &self.hash())?;
         let form = matches!(
             (self.word, &k),
             (Word::Seen, Key::Seen(..)) | (Word::Absent | Word::Unknown, Key::Other(_))

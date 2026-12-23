@@ -6,7 +6,7 @@ use std::collections::btree_map::Entry;
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::testkit::TempDb;
 
-use crate::fixture::{self, AT, C1, E1, E2, E4, E5, E7, E8, F1, HOUR, INS, S0};
+use crate::fixture::{self, AT, C1, E1, E2, E4, E5, E7, E8, F1, HOUR, INS, P1, S0};
 
 /// One answer: relay, presence, reason, absent_as_of in ms, proof.
 pub(crate) type Answer = (String, String, Option<String>, Option<i64>, String);
@@ -398,18 +398,34 @@ async fn judge(
     reads
 }
 
+/// An event of the second C1, of `unserved_not_absent` alone: its id ends with a zero byte.
+const E_ZERO: &str = "ececececececececececececececececececececececececececececececec00";
+
 /// The instant at which a sighting of E1 on the relay u arrives.
 const SERVED: i64 = S0 + 100 * HOUR;
 
 /// An id that the `ok` `neg` session covering its created_at counted unserved is unknown, not_provable, on the relay
-/// of that session, with that session as its proof, also when another relay served it; every other id of the window
+/// of that session, with that session as its proof, also when another relay served it or it ends with a zero byte; every other id of the window
 /// (E7 in the same second, and E7 and E8 also share the first 4 and 8 bytes of E1) is absent as of the end of that
 /// session; and a sighting of the id on that relay from a later session makes it served from its first_seen. Source of
 /// truth: the rule of docs/spec/data.md#presence ("E not one of its unserved ids") and the rows written here.
 async fn unserved_not_absent(db: &TempDb) -> Vec<Case> {
     let url = "wss://u.example";
     write_relays(db, &[(20, url.to_owned())]).await;
-    write_sessions(db, &[session_rows(90, 20, "neg", 6, 1, &[E1.to_owned()])]).await;
+    let listed = [E1, E_ZERO].map(str::to_owned);
+    write_sessions(db, &[session_rows(90, 20, "neg", 6, 2, &listed)]).await;
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+             (1, unhex('{P1}'), {C1}, unhex('{E_ZERO}'), '', [], '', 0, 'full', {INS})"
+        ),
+        format!(
+            "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+             WHERE id = unhex('{E_ZERO}')"
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
     // a later req walk of u returns E1
     db.clickhouse()
         .query_raw(&format!(
@@ -424,7 +440,13 @@ async fn unserved_not_absent(db: &TempDb) -> Vec<Case> {
     let absent = answer(url, "absent", "", Some(S0 + 6 * HOUR), &proof);
     let served = answer(url, "served", "", None, &sighting("req", SERVED));
     vec![
-        case("unserved, not served yet", E1, SERVED - 1, unserved),
+        case("unserved, not served yet", E1, SERVED - 1, unserved.clone()),
+        case(
+            "unserved, with a zero byte at its end",
+            E_ZERO,
+            AT,
+            unserved,
+        ),
         case("unserved, then served", E1, AT, served),
         case("not the unserved id", E7, AT, absent.clone()),
         case("not the unserved id", E8, AT, absent),
