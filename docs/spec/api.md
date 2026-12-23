@@ -14,14 +14,14 @@ Release: v0.2 to v0.10, as in [Releases](#releases).
 |---|---|---|---|
 | Read commands of the CLI | everyone | `event`, `relay show`, `relay list`, `status`: the `bb.*` lookup views and the registry (v0.3); `author`, `coverage`, `stats`, `query`: yes (v0.4) | v0.3, v0.4 |
 | Read-only SQL (`bigbrotr sql`, any ClickHouse client) | researchers, notebooks, BI tools, agents | no: the `bb.*` views | v0.3 base views; v0.4 statistics views and the reference "question → view" |
-| HTTP API `/v1` | scripts, services, the web interface | yes | v0.6; settled at the tag `0.10.0`; frozen at v1.0 |
+| HTTP API `/v1` | scripts, services, the web interface | yes | v0.6; settled at the tag `0.1.0`; frozen at v1.0 |
 | Web interface | people who watch | yes | v0.6 ([web.md](web.md)) |
 | Export files (Parquet, JSONL) | offline analysis, moving data | no: the same views in DuckDB form | v0.4 |
 | Agents (MCP) | agents | no: the official ClickHouse MCP server as `reader` ([MCP](#mcp)) | documented from v0.4; own tools are a later row |
 | Archive relay (NIP-01, NIP-11, NIP-45, NIP-77) | Nostr clients, strfry, other installations | yes | v0.9 |
 | NIP-50 text search | API, relay, web | yes | v0.9 |
 
-The first stage that installs (v0.3) is read with the CLI and SQL. The HTTP API and the web pages arrive together at v0.6, with `public` mode, so they are built once on a complete query core, are settled at the tag `0.10.0` and freeze at v1.0.
+The first stage that installs (v0.3) is read with the CLI and SQL. The HTTP API and the web pages arrive together at v0.6, with `public` mode, so they are built once on a complete query core, are settled at the tag `0.1.0` and freeze at v1.0.
 
 The project runs no instance. Every surface reads the user's own installation.
 
@@ -85,7 +85,7 @@ The core knows one path per filter shape. It takes the first path in the table t
 | one single-letter tag (`#e`, `#p`, `#t`, …) | `tags` (name, value, created_at, …) → `events` | 4.1 / 17.6 ms (1); 39.3 / 126.1 ms (128) (measured) | v0.4 |
 | `kinds` + time, no author, no tag (global feed) | `by_time` (kind, created_at, id8, pk4) → `events` | 2 to 3 ms for the latest 100 of kind 1 (measured) | v0.4 |
 | only `since` / `until`, or no field | `by_time` on the `created_at` window alone, with no kind condition: the key skips the granules of each kind outside the window, so a statement reads about one granule (1,024 rows) of each kind in each part, plus the rows of the window → `events` | a window of 1 h: 308,480 rows estimated (2,284 in the window), 332,032 read, 26 ms, on one part of 20 M rows of 301 kinds; 3.09 M estimated on 20 parts (measured, synthetic); the estimate grows with the kinds times the parts, not with the window, so a shorter slice does not cut it, and a window over the budget is refused with "add kinds" | v0.4 |
-| `sort = arrived_ms` | keyset walk by (epoch number, id) on the arrival locator `by_arrival` ([data.md#locators](data.md#locators)) → `events` ([Following new data](#arrival)) | not measured: measured before the tag `0.10.0` | v0.4 |
+| `sort = arrived_ms` | keyset walk by (epoch number, id) on the arrival locator `by_arrival` ([data.md#locators](data.md#locators)) → `events` ([Following new data](#arrival)) | not measured: measured before the tag `0.1.0` | v0.4 |
 | `relay` (extension) | `sightings` by created_at range with the relay predicate | relay page (relay_day + relay_kind_month + last 20 events, 7 days): 6.1 / 13.5 ms (1), 89.1 / 187.6 ms (128) (measured) | v0.4 |
 | `search` | the text index (see [Text search](#search)) | rare term 60 / 28 ms cold / warm; one term p50 1.07 s cold, 0.57 s warm over 32 terms; terms with over 3 M candidates over 30 s (measured, 120.4 M events with content) | v0.9 |
 
@@ -283,7 +283,7 @@ A statistic changes as late rows arrive. That is correct, and a researcher must 
 
 Test `stats_as_of_after_rebuild`: a statistics answer of each per-period table is saved with its cut; the table is rebuilt; the same request with `as_of` = the saved `cut.as_of` returns the same rows, byte for byte; a request with `as_of` to `authors` or `overlap` gets `422 cut-not-kept`.
 
-Open: the cost of the replication denominator at an earlier cut, computed again from `sessions`, is not measured; it is measured before the tag `0.10.0` with the other read costs of the coverage tables.
+Open: the cost of the replication denominator at an earlier cut, computed again from `sessions`, is not measured; it is measured before the tag `0.1.0` with the other read costs of the coverage tables.
 
 Release: v0.4.
 
@@ -355,7 +355,7 @@ Rules:
 
 Tests: `text_renders_from_document` renders the text of every read command from a saved document and compares it with the text the command prints on the same database (v0.3). From v0.6, `cli_equals_http` runs each CLI command of the table and the HTTP request on the same database and compares the two documents byte for byte, after the volatile keys (`as_of_ms`, `heartbeat_age_s`) are removed. For `status` it first checks that the keys which serve cannot read (`config_hash`, `config_applied` of the document and of each role, `generated_current`, `config_fix`; [Status](#res-status)) are `null` in the HTTP body, then removes them from both documents.
 
-Committed schemas. A document is settled from the release whose held-out exit script reads it (`bigbrotr.doctor/1` from v0.1), and every document at the tag `0.10.0`; all are frozen at v1.0. The JSON Schema of each settled document is committed, one file per document, in the crate that defines its Rust type (`crates/<crate>/schemas/<name>-<major>.json`, for example `crates/store/schemas/doctor-1.json`), and it changes only by adding keys. The gate generates every schema and fails when a generated schema removes or changes a key of the committed one ([code.md#ci](code.md#ci)). Before v1.0 a breaking change is a plan pull request that updates the committed schema and every consumer; from v1.0 it is a new major (`/2`).
+Committed schemas. A document is settled from the release whose held-out exit script reads it (`bigbrotr.doctor/1` from v0.1), and every document at the tag `0.1.0`; all are frozen at v1.0. The JSON Schema of each settled document is committed, one file per document, in the crate that defines its Rust type (`crates/<crate>/schemas/<name>-<major>.json`, for example `crates/store/schemas/doctor-1.json`), and it changes only by adding keys. The gate generates every schema and fails when a generated schema removes or changes a key of the committed one ([code.md#ci](code.md#ci)). Before v1.0 a breaking change is a plan pull request that updates the committed schema and every consumer; from v1.0 it is a new major (`/2`).
 
 Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessions`, `checks` of the `open` and `read` checks, the text rule, the names of the vocabulary on the v0.3 documents); v0.4 (`events`, `count`, `author`, `coverage`, `stats.*`, `stats`, `kinds`, `event_relays`); v0.5 (`stats.delay`, `checks` of every check); v0.6 (HTTP for all, `nip11`, `relay_counts`, `meta`, `config`); v0.8 (the analytics `stats.*`); v0.10 (`stats.relay_reach`, `stats.zaps`, `rank`).
 
@@ -704,7 +704,7 @@ The body is one filter, a JSON object with the keys of [Query encoding](#query-e
 - `skipped_kinds` lists the kinds of the filter that `[collect.kinds]` stores at `skip` (`[]` when none, and for a filter with no `kinds`). When every kind of the filter is at `skip`, `items` is `null`, `next` is `null` and `missing` is `{"items": "not_collected"}`: the installation never asked for these kinds, so an empty list would read as "none exist". `/v1/events/count` answers the same way, with `count` `null`.
 - An item of a page by arrival carries `arrived_ms` after `marks` ([Following new data](#arrival)).
 - A search answer (`search`, v0.9) adds `matching` to the page and `match` to each item ([Text search](#search)).
-- `with=relays` adds `relays` to each item: the sightings of the event, one row per relay and method (`relay`, `method`, `first_seen_ms`), with no proof. In the body of `POST /v1/events/query` it is the key `"with": ["relays"]`, and on the CLI `query --with relays`. It is one read on the `sightings` key for the events of the page, inside the estimate of the request; with it the maximum `limit` is 100. It is the one expansion of this API: there is no `fields` and no `include`. Why: the value of this record is "event and relay", and a feed that shows "seen on", or a study of some thousands of events, else makes one request per event. Estimate from one measure (452 events of one author read 579,810 `sightings` rows in 0.18 s): under 0.9 M rows and under 1 s for 100 events; measured before the tag `0.10.0` with the other read costs. A larger set is the export: the problem `query-too-broad` names the command (v0.4 in the query core and the CLI; v0.6 over HTTP).
+- `with=relays` adds `relays` to each item: the sightings of the event, one row per relay and method (`relay`, `method`, `first_seen_ms`), with no proof. In the body of `POST /v1/events/query` it is the key `"with": ["relays"]`, and on the CLI `query --with relays`. It is one read on the `sightings` key for the events of the page, inside the estimate of the request; with it the maximum `limit` is 100. It is the one expansion of this API: there is no `fields` and no `include`. Why: the value of this record is "event and relay", and a feed that shows "seen on", or a study of some thousands of events, else makes one request per event. Estimate from one measure (452 events of one author read 579,810 `sightings` rows in 0.18 s): under 0.9 M rows and under 1 s for 100 events; measured before the tag `0.1.0` with the other read costs. A larger set is the export: the problem `query-too-broad` names the command (v0.4 in the query core and the CLI; v0.6 over HTTP).
 
 Release: v0.4 (core, CLI `query`, `marks`, `skipped_kinds`); v0.6 (HTTP); v0.9 (`matching`, `match`).
 
@@ -1703,14 +1703,14 @@ Release: v0.6.
 <a id="versioning"></a>
 ## Versioning
 
-- Until the tag `0.10.0`, `/v1` and the `--json` documents may change; every change is in the "upgrade" section of the release notes.
-- From the tag `0.10.0` they are settled: `/v1`, the `--json` documents, the `bb.*` views and the export format change only by adding fields, parameters, columns and resources, or by a plan pull request that updates every consumer.
+- Until the tag `0.1.0`, `/v1` and the `--json` documents may change; every change is in the "upgrade" section of the release notes.
+- From the tag `0.1.0` they are settled: `/v1`, the `--json` documents, the `bb.*` views and the export format change only by adding fields, parameters, columns and resources, or by a plan pull request that updates every consumer.
 - From v1.0 they are frozen: a breaking change makes the next major version of the path prefix and of the document names, which lives next to the one before for at least two releases.
 - Before v1.0 the path prefix stays `/v1` and every document name stays `/1`: a change edits version 1 ([README.md#no-trail](README.md#no-trail)).
 - A client must ignore unknown fields, and accept an unknown value of a list that its schema marks `open`.
 - **What changed.** The documentation of each tag has a page "API changes", generated from the difference of the committed schemas and of `openapi.json` between that tag and the tag before: the keys, values, parameters and routes that were added, and before v1.0 those that changed. Nobody writes it by hand.
 
-Release: v0.7; settled at the tag `0.10.0`; v1.0 (frozen).
+Release: v0.7; settled at the tag `0.1.0`; v1.0 (frozen).
 
 <a id="sql"></a>
 ## Read-only SQL
@@ -1845,7 +1845,7 @@ Rules:
 - The comments of the views and columns and the list `bb.help` are the only schema text. `bigbrotr schema docs` renders them into the reference and `SCHEMA.md`; a test checks that the file is fresh.
 - **A view has the names and the types of the documents.** A column is named as the field of the JSON item that holds the same value (`relay`, `insert_day`, `events`, `relays`, `content_bytes`, `first_seen`), never as the storage key of the table behind it (`ins`, `src`, `n`, `k`, `b`). A day is a `Date`; a month is the `Date` of its first day, so it compares with a date and stands on a chart axis; a share is 0 to 1. Where a document has `null`, the view has `NULL`, never an empty string, a zero or the year 1970. So a reader who learned a name from a document writes it in SQL, and a query written on the instance runs on an export ([data.md#views](data.md#views), [#names](#names)).
 - **The views describe themselves.** `bb.help` has one row per view: `view`, `family` (`lookup`, `statistics`, `scan`), `parameters`, `answers` (the question in one sentence), `cost` and `example` (a query that runs). `schema docs` prints the same row in the section of the view. A lookup view takes parameters and so shows no column in `system.columns`: `SELECT * FROM bb.help` is the first query of a notebook and of an agent.
-- The views are a public interface from v0.3, settled at the tag `0.10.0` and frozen at v1.0 ([Versioning](#versioning)). The raw tables are not: they change with migrations.
+- The views are a public interface from v0.3, settled at the tag `0.1.0` and frozen at v1.0 ([Versioning](#versioning)). The raw tables are not: they change with migrations.
 - Every view has a test on real engines, and the same test runs on the DuckDB form of the views over an export ([Export files](#export)).
 - A view must stay within 1.2 times the time of the raw-table query on the recipe queries; a test measures it.
 
@@ -2231,7 +2231,7 @@ Release: v0.9.
 | v0.4 | the query core with budgets, cursors and `sort=arrived_ms` from an instant; one time grammar; `event_relays`; the names of the vocabulary on every document and view ([#names](#names)); `cut-not-kept`; `sql --dry-run`; `bb.help`; an export folder as a dataset, with `--public`, `README.md` and `stats/`; the documents `events`, `count`, `author`, `coverage` and the statistics questions of the first set (all but `delay`) with their cut, `as_of` and denominators; the statistics and current-state views; the page "question → view"; deletion, vanish and expiry marks; export files; the MCP documentation page; on the CLI and in the query core: the statistics index and `stats summary`, the kind registry, authors per kind, NIP and family (`author-volume`), `by` on the events question, `with=relays`, `--format csv`, `compare`, `retry_after_s` and `fits` in a problem |
 | v0.5 | `absent` from transitions, `gone` with its removal causes; removals by cause with their denominator and `sort=unexplained_share`; `stats delay` and the arrival delay of copies in `stats relay`; every check in the `checks` document; every census field, with `health_days` and the place and AS of `latency.vantage` in the relay document |
 | v0.6 | the HTTP API for every document, the index `GET /v1`, `GET /v1/stats` with its summary, `GET /v1/kinds` and `GET /v1/resolve`, `links.self` in every document, `url=` on the relay list, `/docs/methods`, OpenAPI with a `title` and a `description` on every field, ETags, `vary` and the cache rules, `HEAD`, compression, the statuses of the problems, the access modes `private` and `public`, tokens with the scopes `read` and `ops`, other origins in `public` mode, `format=csv`, `compare`, `with=relays`, the signed cookie, `reader_public`, the queues and the global anonymous cap, the `proxy` profile |
-| v0.7 | the checks of the forms of `/v1`, the `--json` documents, the `bb.*` views and the export format; the forms are settled at the tag `0.10.0` and freeze at v1.0 |
+| v0.7 | the checks of the forms of `/v1`, the `--json` documents, the `bb.*` views and the export format; the forms are settled at the tag `0.1.0` and freeze at v1.0 |
 | v0.8 | `/v1/stats/arrival-spread`, `spot-checks`, `deletion-compliance`, `no-holder-left`, `selective-absence` and their documents ([statistics.md#v08](statistics.md#v08)) |
 | v0.9 | archive relay, NIP-50 search with analyzer v1, with `matching`, `match` and `search_progress`; the relay conformance test |
 | v0.10 | `/v1/stats/relay-reach`, `/v1/stats/zaps`, `/v1/rank`, `/v1/rank?from=`, `rank`, `counts` and `follows_change` in the author document and `reach` in the relay statistics, `reach` and `sort=reachable_share` in the relay list ([statistics.md#v010](statistics.md#v010)); the NIP-85 assertions as own events ([nip85.md](nip85.md)) |

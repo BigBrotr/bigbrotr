@@ -123,7 +123,7 @@ of the release train, in its order. That session does three things.
 ## Between two milestones
 
 A stage milestone (v0.2 to v0.10) has no close pass, exit exam or tag: the
-owner closes it when it has no open issue, and tags `0.10.0` when the last
+owner closes it when it has no open issue, and tags `0.1.0` when the last
 feature has merged and the gate is green; the run never tags. The run is
 complete when the last named milestone is closed.
 

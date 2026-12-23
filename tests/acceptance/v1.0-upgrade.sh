@@ -1,7 +1,7 @@
 #!/bin/sh
-# v1.0 exit, row 11 of docs/EXIT.md#v1.0: upgrade and rollback with data kept, from the v0.10 tag
+# v1.0 exit, row 11 of docs/EXIT.md#v1.0: upgrade and rollback with data kept, from the tag 0.1.0
 # (docs/spec/deploy.md#upgrade, the rollback steps of docs/spec/deploy.md#restore). Two modes:
-#   sh tests/acceptance/v1.0-upgrade.sh start   installs the build of the v0.10 tag (`release_build v0.10.0`: the
+#   sh tests/acceptance/v1.0-upgrade.sh start   installs the build of the tag 0.1.0 (`release_build v0.1.0`: the
 #                                               compose.yaml and SHA256SUMS of the GitHub release, checked) with
 #                                               `init --yes` in $ACC_WORK/upgrade-v1.0, its own Compose project, a
 #                                               file:// backup target on another file system than /work, starts it and
@@ -19,8 +19,8 @@
 #    each engine equals the migrations of that commit (ledger_equal); `doctor` exit 0 and equal bb.* counts;
 # 3. the documented rollback from the `pre-<version>` backup: `docker compose down`, the kept compose.yaml.<old>,
 #    BIGBROTR_DATA=./data-rollback, `config env`, the engines, `restore pre-<version>`, `docker compose up -d --wait`:
-#    v0.10 runs again: the image of maintain is the BigBrotr image of the v0.10 compose.yaml (the same image id), and
-#    the migration ledger equals the migrations of the v0.10 tag; `doctor` exit 0 and equal bb.* counts;
+#    0.1.0 runs again: the image of maintain is the BigBrotr image of the 0.1.0 compose.yaml (the same image id), and
+#    the migration ledger equals the migrations of the tag 0.1.0; `doctor` exit 0 and equal bb.* counts;
 # 4. the upgrade again, as in 2, on the rolled-back install: the same build and ledger checks, `doctor` exit 0 and
 #    equal bb.* counts.
 # Equal bb.* counts: for each scan view of the database bb, the count of the rows inserted at or before the cut (`ins`
@@ -35,7 +35,7 @@ ACC_NAME=v1.0-upgrade
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need docker "docker compose" gh git jq sha256sum python3
-PREV_TAG=v0.10.0
+PREV_TAG=v0.1.0
 COLLECT_S=86400
 BACKUP_DIR=/var/tmp/bigbrotr-acceptance/upgrade-v1.0
 a=$ACC_WORK/upgrade-v1.0
