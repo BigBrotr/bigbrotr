@@ -978,9 +978,11 @@ async fn budget_refuses_before_running() {
             assert!(narrow, "{json}: {:?}", p.fix);
         }
         assert_eq!(err.exit_code(), 2);
+        estimate.rows
     };
     // a page is refused at a slice of one second, a granule at least, over the three quarters that slices may take
     let until = T0 + 4_999;
+    let mut versions = 0;
     for (json, plan, at_least) in [
         (
             format!(r#"{{"kinds": [1], "until": {until}}}"#),
@@ -1005,7 +1007,7 @@ async fn budget_refuses_before_running() {
         ),
     ] {
         let err = q.events(&filter(&json), None, small).await.unwrap_err();
-        refused(&err, &json, plan, at_least);
+        versions = refused(&err, &json, plan, at_least);
         let counted = q.count(&filter(&json), small).await.unwrap_err();
         assert_eq!(counted.problem().status, 422);
     }
@@ -1016,7 +1018,8 @@ async fn budget_refuses_before_running() {
         id_of(1)
     );
     let err = q.events(&filter(&json), None, small).await.unwrap_err();
-    refused(&err, &json, "id_index", 5_000);
+    // the estimate is that of the read of the versions, without the two reads before it
+    assert_eq!(refused(&err, &json, "id_index", 5_000), versions);
     // a request with no time left is refused before its first statement: the log below holds none of these
     let late = Budget {
         max_time: Duration::ZERO,

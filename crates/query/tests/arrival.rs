@@ -544,6 +544,32 @@ async fn too_many_addresses() {
         let without = "fewer addresses, without the cursor";
         assert_eq!(too_broad(&refused).1, [without, sql]);
     }
+    // a list between the half that addresses may take and the whole budget: the answer says why, with the rows of its read
+    let pks: Vec<String> = newest[..20]
+        .iter()
+        .map(|(pk, _)| format!("unhex('{pk}')"))
+        .collect();
+    let (.., rows, _): (String, String, u64, u64, u64) = db
+        .clickhouse()
+        .query(&format!(
+            "EXPLAIN ESTIMATE SELECT id FROM events WHERE kind = 30023 AND pubkey IN ({})",
+            pks.join(", ")
+        ))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(max / 2 < rows && rows < max, "{rows}");
+    let f = by_arrival(&addresses(&newest[..20]), 500);
+    let refused = q.events(&f, None, budget(max)).await.unwrap_err();
+    assert_eq!(too_broad(&refused).0, Some(rows));
+    assert_eq!(
+        refused.problem().detail,
+        format!(
+            "the next read of the plan arrival takes about {rows} rows, more than this request has left for it (all \
+             the reads of a request share its budget); the budget is {max} rows or {} s",
+            ANSWER.max_time.as_secs()
+        )
+    );
     let some = by_arrival(&addresses(&newest[..5]), 500);
     let other = q
         .events(&some, Some(&start), budget(max))

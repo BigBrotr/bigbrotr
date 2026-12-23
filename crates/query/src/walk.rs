@@ -872,7 +872,7 @@ impl<'q> Reads<'q> {
                 if need != usize::MAX && f.limit > 1 {
                     fix.insert(0, "lower limit".to_owned());
                 }
-                return Err(self.over(sum.map(|s| self.spent.saturating_add(s)), fix));
+                return Err(self.over(sum, fix));
             }
             asked = (asked / 2).max(need);
         }
@@ -1103,7 +1103,7 @@ impl<'q> Reads<'q> {
                 self.spent += rows;
                 Ok(rows)
             }
-            rows => Err(self.over(rows.map(|r| self.spent.saturating_add(r)), fix(f))),
+            rows => Err(self.over(rows, fix(f))),
         }
     }
 

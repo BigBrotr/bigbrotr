@@ -116,10 +116,14 @@ async fn bodies_keep_their_share() {
     merge(&db, &["events", "by_time"]).await;
     let q = query(&db).await;
     let f = filter(&format!(r#"{{"kinds": [1], "until": {END}}}"#));
+    let reads = Reads::from_now(&db).await;
     let page = q.events(&f, None, budget(100_000)).await.unwrap();
     assert_eq!(ids_of(&page), direct(&db, "1").await[..100]);
+    let bodies = rows(&reads.of(&db, "events").await);
     let (estimate, fix) = too_broad(&q.events(&f, None, budget(50_000)).await.unwrap_err());
-    assert!(estimate.unwrap() > 50_000, "{estimate:?}");
+    // the bodies alone, without the slice before them
+    assert_eq!(estimate, Some(bodies));
+    assert!(bodies > 50_000, "{bodies}");
     assert_eq!(fix[0], "lower limit", "{fix:?}");
 }
 
