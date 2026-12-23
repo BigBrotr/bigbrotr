@@ -363,8 +363,9 @@ async fn removed_months() {
     months(&rig).await;
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
-    // Fourteen of them are those of `author_volume_month`: two rows for each of the seven groups of the two kinds.
-    assert_eq!(before.len(), 44, "{before:#?}");
+    // Fourteen of them are those of `author_volume_month`: two rows for each of the seven groups of the two kinds. Three
+    // are of the tags: the notes in `facet_month` and in `facet_day`, and the tag name of the list, which one key used.
+    assert_eq!(before.len(), 47, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
