@@ -11,7 +11,7 @@ use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
-use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::disk::{DiskFreeMin, apply_engine_setting};
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Migration, Mode, Options, POSTGRES, migrate,
@@ -393,8 +393,8 @@ async fn backup_of_other_schema_files_is_refused() {
 }
 
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
-// table, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
-// each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
+// table, whose settings are no more those of the schema files because maintain wrote `disk_free_min` into them, restored
+// into an empty B whose SQL user takes a new password from its secret file: each partition of each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
 // every invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no
 // backup before the next migration, the user logs in with the new password only, and neither the document, its text nor
 // the query log of the server holds the password. The log is read once it holds the two statements that set the
@@ -403,6 +403,8 @@ async fn backup_of_other_schema_files_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
+    let set = apply_engine_setting(a.store(), DiskFreeMin::Bytes(1)).await;
+    assert!(set.unwrap().contains(&"sessions".to_owned()));
     let target = target(&a).await;
     let since: u32 = a
         .clickhouse()

@@ -6,7 +6,7 @@ use std::net::{Ipv6Addr, TcpListener};
 
 use serde_json::Value;
 
-use super::stack::{Release, docker};
+use super::stack::{Release, docker, text};
 
 /// The two lines of `.env`.
 const KEYS: [&str; 2] = ["BIGBROTR_IPV6", "BIGBROTR_MTU"];
@@ -15,9 +15,11 @@ fn stack() -> Release {
     Release::new(&["--relay", "wss://relay.example.com"], &[])
 }
 
-/// collect is healthy, on the network of the `.env` of now; the engines and `migrate` come before it.
+/// ClickHouse and collect run on the network of the `.env` of now. The network is there before collect is ready, so
+/// this waits for no engine.
 fn up(release: &Release) {
-    release.wait_for(&["collect"]);
+    let out = release.compose(&["up", "-d", "--no-deps", "clickhouse", "collect"]);
+    text(&out, "up");
 }
 
 /// The addresses of `collect` on its network, as `/proc/net/if_inet6` has them: 32 hex digits, the scope 00 for a
@@ -42,7 +44,7 @@ fn addresses(release: &Release) -> Vec<Ipv6Addr> {
 #[test]
 fn release_network_ipv6() {
     let release = stack();
-    up(&release);
+    release.wait_for(&["collect"]);
     let network: Value = serde_json::from_str(&docker(&[
         "network",
         "inspect",
@@ -84,8 +86,9 @@ fn release_network_ipv6() {
     assert_eq!(release.beside("collect", &read), "over IPv6");
     assert_eq!(answer.join().unwrap(), address);
 
+    // Ready again, so collect finds the engines by their names on the new network.
     release.write_env(&KEYS, "BIGBROTR_IPV6=false\n");
-    up(&release);
+    release.wait_for(&["collect"]);
     assert_eq!(addresses(&release), Vec::<Ipv6Addr>::new());
 }
 

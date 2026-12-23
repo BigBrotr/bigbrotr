@@ -738,9 +738,11 @@ async fn restore_clickhouse(
             table
         };
         for e in &entries {
+            // `allow_different_table_def`: the settings of a table differ, as maintain writes the engine refusal of
+            // `disk_free_min` into it; the columns do not (`same_schema_files`).
             ch.query(&format!(
                 "RESTORE TABLE `{}`.`{table}` AS `{database}`.`{into}` FROM {} \
-                 SETTINGS allow_non_empty_tables = 1",
+                 SETTINGS allow_non_empty_tables = 1, allow_different_table_def = 1",
                 m.database,
                 target.clickhouse(&e.piece)
             ))

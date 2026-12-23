@@ -6,18 +6,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::IpAddr;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_replay::cases::Cases;
-use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Rate, Server};
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::{Value, json};
 
 use super::generated::{BASE, BIN, SEEDS};
-use super::release::IMAGE;
+use super::release::{IMAGE, var};
 use super::{EXEC, Removed, read, root, until};
 
 /// The version and the image that the tests give `release-files`: no registry holds this digest, so a test that starts
@@ -91,8 +91,14 @@ fn released() -> bool {
 }
 
 impl Release {
-    /// `init --yes FLAGS` in the container of the install command; `relays`: names of relays on this host, for the roles.
+    /// `beside_services` with no service of the test.
     pub(super) fn new(flags: &[&str], relays: &[String]) -> Release {
+        Release::beside_services(flags, relays, &json!({}))
+    }
+
+    /// `init --yes FLAGS` in the container of the install command; `relays`: names of relays on this host, for the roles;
+    /// `more`: services and configs of the test, in the operator's own Compose file.
+    fn beside_services(flags: &[&str], relays: &[String], more: &Value) -> Release {
         let project = fresh_name();
         let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
         let dir = at.join("install");
@@ -110,10 +116,12 @@ impl Release {
             project,
             _removed: Removed(at.clone()),
         };
-        fs::write(at.join("release.yaml"), release_compose()).unwrap();
+        if !released() {
+            fs::write(at.join("release.yaml"), release_compose()).unwrap();
+        }
         fs::write(
             release.dir.join("compose.override.yaml"),
-            release.overrides(relays),
+            release.overrides(relays, more),
         )
         .unwrap();
         let own = fs::metadata(&release.dir).unwrap();
@@ -122,14 +130,16 @@ impl Release {
         run.args(["run", "--rm", "--network", "none", "-w", "/work", "--user"])
             .arg(format!("{}:{}", own.uid(), own.gid()))
             .arg("-v")
-            .arg(format!("{}:/work", release.dir.display()))
-            .arg("-v")
-            .arg(format!(
-                "{}:/usr/share/bigbrotr/compose.yaml:ro",
-                at.join("release.yaml").display()
-            ));
+            .arg(format!("{}:/work", release.dir.display()));
         run.args(["-e", &format!("BIGBROTR_SEEDS={SEEDS}")]);
-        let (image, mounts) = release.image();
+        let (image, mut mounts) = release.image();
+        if !released() {
+            let file = at.join("release.yaml");
+            mounts.push(format!(
+                "{}:/usr/share/bigbrotr/compose.yaml:ro",
+                file.display()
+            ));
+        }
         for mount in &mounts {
             run.args(["-v", mount]);
         }
@@ -150,44 +160,50 @@ impl Release {
     fn image(&self) -> (String, Vec<String>) {
         let seeds = self.dir.with_file_name("seeds.txt");
         let mut mounts = vec![format!("{}:{SEEDS}:ro", seeds.display())];
-        let release = std::env::var(IMAGE).ok().filter(|v| !v.is_empty());
-        let image = release.unwrap_or_else(|| {
-            mounts.push(format!("{}:{BIN}:ro", env!("CARGO_BIN_EXE_bigbrotr")));
-            BASE.to_owned()
-        });
-        (image, mounts)
+        if released() {
+            return (var(IMAGE), mounts);
+        }
+        mounts.push(format!("{}:{BIN}:ro", env!("CARGO_BIN_EXE_bigbrotr")));
+        (BASE.to_owned(), mounts)
     }
 
-    /// The operator's additions of the test: the image of the services, the engine images of compose.yaml, a free port
-    /// of 127.0.0.1 and, for a test build, health checks each second, so a wait for a healthy role takes no minute.
-    fn overrides(&self, relays: &[String]) -> String {
+    /// The operator's additions of the test: a free port of 127.0.0.1, health checks each second, so a wait for a healthy
+    /// role takes no minute, and `more`; for a test build also its image and the engine images of compose.yaml.
+    fn overrides(&self, relays: &[String], more: &Value) -> String {
         let (image, volumes) = self.image();
-        let role = |more: Value| {
-            let mut role = json!({
-                "image": image, "entrypoint": [BIN], "volumes": volumes,
-                "environment": {"BIGBROTR_SEEDS": SEEDS}, "extra_hosts": relays,
-            });
+        let set = |service: &mut Value, key: &str, value: Value| {
             if !released() {
-                role["stop_signal"] = json!("SIGTERM"); // that of BASE is SIGINT
+                service[key] = value;
             }
-            role.as_object_mut()
-                .unwrap()
-                .extend(more.as_object().unwrap().clone());
-            role
         };
-        let often = if released() {
-            json!({})
-        } else {
-            json!({"healthcheck": {"interval": "1s", "timeout": "10s", "retries": 90}})
-        };
-        let services = json!({
-            "clickhouse": {"image": "clickhouse/clickhouse-server:26.8", "healthcheck": {"interval": "1s", "retries": 90}},
-            "postgres": {"image": "postgres:18", "healthcheck": {"interval": "1s", "retries": 90}},
-            "migrate": role(json!({})), "collect": role(often.clone()), "census": role(json!({})),
-            "maintain": role(often), "cli": role(json!({})),
-        });
+        let mut services = json!({});
+        for engine in ["clickhouse/clickhouse-server:26.8", "postgres:18"] {
+            let mut service = json!({"healthcheck": {"interval": "1s", "retries": 90}});
+            set(&mut service, "image", json!(engine));
+            let name = engine.split(['/', ':']).next().unwrap();
+            services[name] = service;
+        }
+        for name in ["migrate", "collect", "census", "maintain", "cli"] {
+            let mut role = json!({
+                "volumes": volumes, "environment": {"BIGBROTR_SEEDS": SEEDS}, "extra_hosts": relays,
+            });
+            set(&mut role, "image", json!(image));
+            set(&mut role, "entrypoint", json!([BIN]));
+            set(&mut role, "stop_signal", json!("SIGTERM")); // that of BASE is SIGINT
+            if ["collect", "maintain"].contains(&name) {
+                role["healthcheck"] = json!({"interval": "1s", "timeout": "10s", "retries": 90});
+            }
+            services[name] = role;
+        }
+        if let Some(own) = more["services"].as_object() {
+            services.as_object_mut().unwrap().extend(own.clone());
+        }
         // JSON is YAML; the tag is not JSON, so the one line that needs it stands in place of a mark.
-        json!({ "services": services }).to_string().replace(
+        let mut file = json!({"services": services});
+        if let Some(configs) = more.get("configs") {
+            file["configs"] = configs.clone();
+        }
+        file.to_string().replace(
             "\"clickhouse\":{",
             "\"clickhouse\": {\"ports\": !override [\"127.0.0.1::8123\"], ",
         )
@@ -211,15 +227,11 @@ impl Release {
             .unwrap()
     }
 
-    /// `docker compose up -d --wait`. The census is healthy after its first round, which takes up to 5 minutes: only the
-    /// run on a release image waits for it.
+    /// `docker compose up -d`, and every role but the census is healthy: the census is after its first round, which
+    /// takes up to 5 minutes.
     fn up(&self) {
         self.wait_for(&["collect", "maintain"]);
-        if released() {
-            self.wait_for(&[]);
-        } else {
-            text(&self.compose(&["up", "-d"]), "up");
-        }
+        text(&self.compose(&["up", "-d"]), "up");
     }
 
     /// `docker compose up -d --wait SERVICES`, which has to end well; else the state and the log of every container.
@@ -693,14 +705,9 @@ fn secrets_readable_under_compose() {
         assert!(said.contains("loopback address"), "{said}");
     });
     cases.run("a_role_waits_for_an_engine_that_is_away", || {
-        text(
-            &release.compose(&["stop", "clickhouse", "postgres"]),
-            "stop",
-        );
-        text(
-            &release.compose(&["restart", "--no-deps", "collect", "census", "maintain"]),
-            "restart",
-        );
+        text(&release.compose(&["stop"]), "stop");
+        let roles = ["up", "-d", "--no-deps", "collect", "census", "maintain"];
+        text(&release.compose(&roles), "the roles with no engine");
         text(
             &release.compose(&["start", "clickhouse", "postgres"]),
             "start",
@@ -813,4 +820,68 @@ async fn move_data_folder() {
     assert!(data.contains(to.to_str().unwrap()), "{data}");
     let old = release.dir.join("data/clickhouse/status");
     fs::symlink_metadata(old).expect_err("a server runs on the old folder");
+}
+
+/// The bucket of the object store of a test, and the key of the S3 server of compose.yaml.
+const BUCKET: &str = "bb-release";
+const KEY: &str = "bigbrotr-test bigbrotr-test-secret";
+
+/// The S3 server of compose.yaml (docs/spec/deploy.md#test-s3) as a service of the stack, on the network of the stack.
+fn object_store() -> Value {
+    let compose = root().join("compose.yaml");
+    let args = ["--profile", "test", "config", "--format", "json"];
+    let doc = docker(&[&["compose", "-f", compose.to_str().unwrap()], &args[..]].concat());
+    let mut doc: Value = serde_json::from_str(&doc).unwrap();
+    let mut s3 = doc["services"]["s3"].take();
+    for key in ["network_mode", "profiles", "depends_on"] {
+        s3.as_object_mut().unwrap().remove(key);
+    }
+    let configs = json!({"s3-identities": {"content": doc["configs"]["s3-identities"]["content"]}});
+    json!({"services": {"s3": s3}, "configs": configs})
+}
+
+/// Property: with an `s3://` target, `backup run` and `backup verify` end well, and `restore` of that backup into empty
+/// engines gives back every event, after which each role starts and `doctor` exits 0. Sources of truth: the exit codes of
+/// docs/spec/cli.md#exit-codes, the ids of the events of the test, docs/spec/deploy.md#restore.
+#[test]
+fn backup_to_an_object_store() {
+    let target = format!("s3://{BUCKET}/install?endpoint=http://s3:18333");
+    let flags = ["--relay", "wss://relay.example.com", "--backup", &target];
+    let release = Release::beside_services(&flags, &[], &object_store());
+    let credentials = release.dir.join("secrets/backup_credentials");
+    fs::write(&credentials, format!("{KEY}\n")).unwrap();
+    fs::set_permissions(&credentials, fs::Permissions::from_mode(0o600)).unwrap();
+    release.bigbrotr(&["config", "env"]);
+    // No maintain yet: its first backup of the day and that of the command would have the id of one minute.
+    release.wait_for(&["s3", "collect"]);
+    let make = format!("echo 's3.bucket.create -name {BUCKET}' | weed shell");
+    let made = release.compose(&[&EXEC[..], &["s3", "sh", "-c", &make]].concat());
+    text(&made, "the bucket");
+    let events = synthetic(200);
+    let lines = events
+        .iter()
+        .flat_map(|e| [&e.to_json()[..], b"\n"].concat());
+    fs::write(release.dir.join("events.jsonl"), lines.collect::<Vec<u8>>()).unwrap();
+    release.bigbrotr(&["import", "events.jsonl", "--source", "test"]);
+    let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut ids: Vec<String> = events.iter().map(|e| hex(e.id.0)).collect();
+    ids.sort();
+    let whole = format!("{}\n", ids.join("\n"));
+    let record =
+        || release.admin("SELECT DISTINCT lower(hex(id)) AS id FROM bigbrotr.events ORDER BY id");
+    assert_eq!(record(), whole);
+
+    let run: Value = serde_json::from_str(&release.bigbrotr(&["backup", "run", "--json"])).unwrap();
+    let id = run["id"].as_str().unwrap();
+    release.bigbrotr(&["backup", "verify", id]);
+
+    let old = ["clickhouse", "postgres", "migrate", "collect"];
+    let gone = release.compose(&[&["rm", "--stop", "--force"], &old[..]].concat());
+    text(&gone, "the old containers");
+    release.set_env(&["BIGBROTR_DATA"], "BIGBROTR_DATA=./data-restored\n");
+    release.wait_for(&["clickhouse", "postgres"]);
+    release.bigbrotr(&["restore", id, &format!("--confirm={id}")]);
+    release.up();
+    release.bigbrotr(&["doctor"]);
+    assert_eq!(record(), whole);
 }

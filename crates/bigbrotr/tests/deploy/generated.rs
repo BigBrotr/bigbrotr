@@ -26,6 +26,9 @@ pub(super) const BASE: &str = "postgres:18";
 pub(super) const BIN: &str = "/usr/local/bin/bigbrotr";
 pub(super) const SEEDS: &str = "/etc/bigbrotr/seeds.txt";
 
+/// The ClickHouse image of compose.yaml.
+const SERVER: &str = "clickhouse/clickhouse-server:26.8";
+
 /// The two mounts, each as the short form that Compose and `docker run -v` read.
 pub(super) fn mounts() -> [String; 2] {
     let seeds = root().join("config/tracer-seeds.txt");
@@ -41,7 +44,7 @@ pub(super) fn this_build() -> String {
     let mounts = mounts();
     format!(
         "services:
-  clickhouse: {{image: \"clickhouse/clickhouse-server:26.8\", ports: !override []}}
+  clickhouse: {{image: \"{SERVER}\", ports: !override []}}
   migrate: {{image: \"{BASE}\"}}
   maintain: {{image: \"{BASE}\"}}
   cli:
@@ -116,21 +119,21 @@ impl Stack {
     /// The answer of ClickHouse to `sql` as `user`, from its own container or from another one; `Err` holds the error.
     fn ask(&self, from: From, user: &str, password: &str, sql: &str) -> Result<String, String> {
         let client = ["--user", user, "--password", password, "-q", sql];
-        let place = match from {
-            From::Inside => [&EXEC[..], &["clickhouse", "clickhouse-client"]].concat(),
-            From::Another => vec![
-                "run",
-                "--rm",
-                "--no-deps",
-                "-T",
-                "--entrypoint",
-                "clickhouse-client",
-                "clickhouse",
-                "--host",
-                "clickhouse",
-            ],
+        let network = format!("{}_default", self.project);
+        let out = match from {
+            From::Inside => {
+                let inside = [&EXEC[..], &["clickhouse", "clickhouse-client"]].concat();
+                self.compose(&[&inside[..], &client].concat())
+            }
+            // No `compose run` of the service: that container is `clickhouse` for itself.
+            From::Another => Command::new("docker")
+                .args(["run", "--rm", "--network", &network])
+                .args(["--entrypoint", "clickhouse-client", SERVER])
+                .args(["--host", "clickhouse"])
+                .args(client)
+                .output()
+                .unwrap(),
         };
-        let out = self.compose(&[&place[..], &client].concat());
         if out.status.success() {
             Ok(String::from_utf8(out.stdout).unwrap())
         } else {
@@ -197,7 +200,6 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
     );
     assert_eq!(threads, "5\n6\n2\n");
     for sql in [
-        "CREATE DATABASE bigbrotr",
         "CREATE TABLE bigbrotr.relay_canon (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record'",
         "CREATE TABLE bigbrotr.other (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'derived'",
         "INSERT INTO bigbrotr.relay_canon VALUES (41)",

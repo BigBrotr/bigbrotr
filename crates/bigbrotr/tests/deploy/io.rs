@@ -121,7 +121,6 @@ fn path_that_ends_with_the_container() {
     // The engines, and an event to import, on the other disk.
     let (code, text) = ended(&stack.compose(&["up", "-d", "--wait", "clickhouse", "postgres"]));
     assert_eq!(code, Some(0), "{text}");
-    stack.admin("CREATE DATABASE IF NOT EXISTS bigbrotr");
     let (code, text) = run(&["migrate"]);
     assert_eq!(code, Some(0), "{text}");
     let event = Signer::from_secret([7; 32]).unwrap().sign(
