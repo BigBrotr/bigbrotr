@@ -622,7 +622,6 @@ pub enum Body {
 /// the rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of `--out`
 /// and of `--dry-run`, which have no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.
 #[derive(Debug, Serialize, JsonSchema)]
-#[schemars(transform = next_is_required)]
 pub struct SqlDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: SqlFormat,
@@ -665,14 +664,6 @@ impl SqlDoc {
             out: None,
             estimate: None,
         }
-    }
-}
-
-/// `next` is in every document, as `null` (docs/spec/cli.md#sql), so the schema requires it: schemars leaves a field
-/// of type `Option` out of `required`, and `#[schemars(required)]` drops its `null`.
-fn next_is_required(schema: &mut schemars::Schema) {
-    if let Some(Value::Array(required)) = schema.get_mut("required") {
-        required.push("next".into());
     }
 }
 
