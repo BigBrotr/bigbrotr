@@ -13,8 +13,6 @@ use bigbrotr_store::governor::{Bulk, Disk, Live};
 use bigbrotr_store::pg::rows::governor::{self, Governor};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::day_job::session;
-
 /// The first insert day of the tests: 2026-12-09.
 pub(crate) const D: i32 = 20_796;
 /// The first second of that day, Unix time.
@@ -117,7 +115,10 @@ impl Rig {
     /// whole tick of the governor, whose reads of the engine take most of the time of a run on a few rows.
     pub(crate) async fn beside_collect<T>(&self, work: impl Future<Output = T>) -> T {
         const LOCK: &str = "x'6262636f6c6c6563'::bigint";
-        let pg = session(self).await;
+        let (pg, connection) = tokio_postgres::connect(&self.url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
         let took: bool = pg
             .query_one(&format!("SELECT pg_try_advisory_lock({LOCK})"), &[])
             .await
