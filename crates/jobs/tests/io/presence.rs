@@ -24,8 +24,8 @@ const ANSWER: Budget = Budget {
     max_rows_to_read: 1_000_000_000,
 };
 
-/// The fields of the document of an event that are `null` while the record can hold a kind 7, a kind 5 and a kind 62 with
-/// no tags.
+/// The fields of the document of an event that are `null` while the record can hold a kind 7, a kind 5 and a kind 62
+/// with no tags.
 const MARKS: [&str; 4] = [
     "marks.deletion_requested",
     "marks.vanish_requested",
@@ -38,27 +38,27 @@ fn note(at: u64) -> Stored {
     stored(1, at, 1, &[], "a note", CUT)
 }
 
-/// The reaction of `key` to `to`, and the requests of its author that mark it.
+/// The reaction of `key` to `to`.
 fn reaction(key: u8, to: &Stored) -> Stored {
     let at = to.event.created_at + u64::from(key);
     stored(key, at, 7, &[&["e", &to.id()]], "+", CUT)
 }
 
-fn deletion(of: &Stored) -> Stored {
-    stored(1, of.event.created_at + 1, 5, &[&["e", &of.id()]], "", CUT)
+/// The requests of `key`, the author of `of`, that mark it.
+fn deletion(key: u8, of: &Stored) -> Stored {
+    stored(
+        key,
+        of.event.created_at + 1,
+        5,
+        &[&["e", &of.id()]],
+        "",
+        CUT,
+    )
 }
 
-fn vanish(of: &Stored) -> Stored {
+fn vanish(key: u8, of: &Stored) -> Stored {
     let all: &[&[&str]] = &[&["relay", "ALL_RELAYS"]];
-    stored(1, of.event.created_at + 2, 62, all, "", CUT)
-}
-
-/// `e` as a source at `level` holds it, `full` or `meta`.
-fn at(level: Level, e: Stored) -> Stored {
-    match level {
-        Level::Meta => e.at_meta(&[]),
-        _ => e,
-    }
+    stored(key, of.event.created_at + 2, 62, all, "", CUT)
 }
 
 /// The folder of `events`, each seen on relay 1.
@@ -122,8 +122,8 @@ async fn requests_read(here: &Here) {
     }
 }
 
-/// What the document of an event says that needs the tags of others: the references, the two marks by a request, and the
-/// fields that `missing` names.
+/// What the document of an event says that needs the tags of others: the references, the two marks by a request, and
+/// the fields that `missing` names.
 type Said = (Option<References>, [Option<bool>; 2], Vec<String>);
 
 async fn doc_of(q: &Query, of: &Stored) -> EventDoc {
@@ -203,126 +203,120 @@ async fn imported(here: &Here, path: &Path, source: Option<&str>) -> u16 {
     here.import(path, source).await.unwrap().0.import_id
 }
 
+/// Two imports at the time `at`, into a month that `prune --before` removed when `removed`. The first brings a
+/// reaction, a deletion and a vanish at `full`, and a report at `meta`: every value is known, the numbers of the test's
+/// own SQL. The second brings the three kinds at `meta`, the requests by the author of another note: each value that
+/// needs them is `null`, in the document, in its scan and in a page of events, with its word in `missing`. A request
+/// that was found before still marks its note.
+async fn values_of_two_imports(at: u64, removed: bool) {
+    let note = note(at);
+    let other = stored(5, at, 1, &[], "another note", CUT);
+    let own = [&note, &other, &reaction(3, &note)].map(line);
+    let meta = |e: Stored| e.at_meta(&[]);
+    let first = vec![
+        note.clone(),
+        other.clone(),
+        reaction(2, &note),
+        deletion(1, &note),
+        vanish(1, &note),
+        meta(stored(3, at + 9, 1984, &[], "a report", CUT)),
+    ];
+    let second = vec![
+        meta(reaction(4, &note)),
+        meta(deletion(5, &other)),
+        meta(vanish(5, &other)),
+    ];
+    let (here, (_first, first), (_second, second)) =
+        tokio::join!(at_full(), folder(first), folder(second));
+    let dump = here.file("own.jsonl");
+    write_dump(&dump, &own);
+    imported(&here, &dump, Some("own")).await;
+    let q = core(&here).await;
+    if removed {
+        let (month, confirm) = (Month::parse("2026-11").unwrap(), Some("2026-11"));
+        let pruned = prune::before(here.db.store(), month, History::LiveOnly, confirm, false);
+        assert_eq!(pruned.await.unwrap().months, [202_610]);
+        rebuilt(&here).await;
+    } else {
+        requests_read(&here).await;
+        let known = counted(&here, &note).await;
+        assert_eq!((known.0.unwrap().reactions, known.1), (1, [Some(false); 2]));
+        assert_eq!(said(&doc_of(&q, &note).await), known);
+    }
+
+    let n = imported(&here, &first, None).await;
+    assert_eq!(named(&here, n).await, ["[1984]"]);
+    requests_read(&here).await;
+    let known = counted(&here, &note).await;
+    let reactions = if removed { 1 } else { 2 };
+    assert_eq!(
+        (known.0.unwrap().reactions, known.1),
+        (reactions, [Some(true); 2])
+    );
+    assert_eq!(said(&doc_of(&q, &note).await), known);
+    let of_other = counted(&here, &other).await;
+    assert_eq!(of_other.1, [Some(false); 2]);
+    assert_eq!(said(&doc_of(&q, &other).await), of_other);
+
+    let n = imported(&here, &second, None).await;
+    assert_eq!(named(&here, n).await, ["[5,7,62]"]);
+    requests_read(&here).await;
+    let marked = (None, known.1, vec!["references".to_owned()]);
+    assert_eq!(said(&doc_of(&q, &note).await), marked);
+    let scan = q.event_scan(&other.event.id, at).await.unwrap();
+    for doc in [doc_of(&q, &other).await, scan] {
+        assert_eq!(said(&doc), unknown());
+    }
+    let by_id = format!(r#"{{"ids": ["{}"]}}"#, other.id());
+    let filter = Filter::parse(by_id.as_bytes()).unwrap();
+    let page = q.events(&filter, None, ANSWER).await.unwrap();
+    let item = &page.items.as_ref().unwrap()[0].marks;
+    assert_eq!([item.deletion_requested, item.vanish_requested], [None; 2]);
+    let words: Vec<&str> = page.missing.0.iter().map(|(field, _)| &**field).collect();
+    let of_items = [
+        "items.marks.deletion_requested",
+        "items.marks.vanish_requested",
+    ];
+    assert_eq!(words, of_items);
+}
+
 // Property: with every period at `full`, an import of a kind 7, a kind 5 and a kind 62 at `meta` leaves the references
-// and both marks of the event that they name `null`, with the word in `missing`, never 0 or false: in the document, in its
-// scan and in a page of events. The same import at `full` gives the numbers of the test's own SQL. Before the import, and
-// after one at `full` alone, the values are known. An import of a kind at `meta` that no reference or mark reads changes
-// nothing. Source of truth: docs/spec/api.md#res-event, and direct SQL over the bodies.
+// and both marks `null`, never 0 or false; the same kinds at `full`, and a kind at `meta` that no value reads, leave
+// them known. Source of truth: docs/spec/api.md#res-event, and direct SQL over the bodies.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn import_at_meta() {
-    for level in [Level::Meta, Level::Full] {
-        let here = at_full().await;
-        let note = note(NOV);
-        let own = here.file("own.jsonl");
-        let other = stored(3, NOV + 9, 1984, &[], "a report", CUT);
-        write_dump(&own, &[line(&note), line(&reaction(3, &note))]);
-        imported(&here, &own, Some("own")).await;
-        requests_read(&here).await;
-        let q = core(&here).await;
-        let before = said(&doc_of(&q, &note).await);
-        assert_eq!(before, counted(&here, &note).await);
-        assert_eq!(before.0.unwrap().reactions, 1);
-
-        let (_dir, beside) = folder(vec![other.at_meta(&[])]).await;
-        imported(&here, &beside, None).await;
-        assert_eq!(said(&doc_of(&q, &note).await), before);
-
-        let brought = vec![
-            at(level, reaction(2, &note)),
-            at(level, deletion(&note)),
-            at(level, vanish(&note)),
-        ];
-        let (_dir, folder) = folder(brought).await;
-        let n = imported(&here, &folder, None).await;
-        requests_read(&here).await;
-        let now = doc_of(&q, &note).await;
-        let scan = q.event_scan(&note.event.id, NOV).await.unwrap();
-        let by_id = format!(r#"{{"ids": ["{}"]}}"#, note.id());
-        let page = q
-            .events(&Filter::parse(by_id.as_bytes()).unwrap(), None, ANSWER)
-            .await
-            .unwrap();
-        let item = &page.items.as_ref().unwrap()[0].marks;
-        let of_item = [item.deletion_requested, item.vanish_requested];
-        let want = if level == Level::Meta {
-            assert_eq!(named(&here, n).await, ["[5,7,62]"]);
-            let words: Vec<&str> = page.missing.0.iter().map(|(field, _)| &**field).collect();
-            assert_eq!(
-                words,
-                [
-                    "items.marks.deletion_requested",
-                    "items.marks.vanish_requested"
-                ]
-            );
-            unknown()
-        } else {
-            assert_eq!(named(&here, n).await, ["[]"]);
-            let counted = counted(&here, &note).await;
-            assert_eq!(counted.0.unwrap().reactions, 2);
-            assert_eq!(counted.1, [Some(true); 2]);
-            counted
-        };
-        assert_eq!((said(&now), said(&scan)), (want.clone(), want.clone()));
-        assert_eq!(of_item, want.1);
-    }
+    Box::pin(values_of_two_imports(NOV, false)).await;
 }
 
 // Property: an import into a month that `prune --before` removed says the same: its rows are in no row of `facet_month`
 // (`readded`), and the answer needs none. Source of truth: as in `import_at_meta`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn import_at_meta_removed_month() {
-    for level in [Level::Meta, Level::Full] {
-        let here = at_full().await;
-        let note = note(OCT);
-        let own = here.file("own.jsonl");
-        write_dump(&own, &[line(&note)]);
-        imported(&here, &own, Some("own")).await;
-        let month = Month::parse("2026-11").unwrap();
-        let confirm = Some("2026-11");
-        let pruned = prune::before(here.db.store(), month, History::LiveOnly, confirm, false);
-        assert_eq!(pruned.await.unwrap().months, [202_610]);
-        rebuilt(&here).await;
-
-        let brought = vec![
-            note.clone(),
-            at(level, reaction(2, &note)),
-            at(level, deletion(&note)),
-            at(level, vanish(&note)),
-        ];
-        let (_dir, folder) = folder(brought).await;
-        imported(&here, &folder, None).await;
-        requests_read(&here).await;
-        let want = if level == Level::Meta {
-            unknown()
-        } else {
-            counted(&here, &note).await
-        };
-        assert_eq!(said(&doc_of(&core(&here).await, &note).await), want);
-    }
+    Box::pin(values_of_two_imports(OCT, true)).await;
 }
 
-// Property: the values come back once no import has left an event of the kind at `meta`, and not before. The prune of an
-// import at `full` of the same kind changes nothing. After the prune of the one at `meta` a kind is known again when none
-// of its events is at `meta` any more, as one that another import brought in full; an event at `meta` that another import
-// has too stays, so its kind stays unknown, though no `imports` row names it now; with that import it goes. Source of
-// truth: the bodies that the prunes leave, by direct SQL, and docs/spec/data.md#import-meta-kinds.
+// Property: the values come back once no import has left an event of the kind at `meta`, and not before. The prune of
+// an import at `full` of the same kind changes nothing. After the prune of the one at `meta` a kind is known again when
+// none of its events is at `meta` any more, as one that another import brought in full; an event at `meta` that another
+// import has too stays, so its kind stays unknown, though no `imports` row names it now; with that import it goes.
+// Source of truth: the bodies that the prunes leave, by direct SQL, and docs/spec/data.md#import-meta-kinds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn import_at_meta_pruned() {
-    let here = at_full().await;
     let note = note(NOV);
+    let meta = |e: Stored| e.at_meta(&[]);
+    let first = vec![
+        meta(reaction(2, &note)),
+        meta(reaction(3, &note)),
+        meta(deletion(1, &note)),
+        meta(vanish(1, &note)),
+    ];
+    let second = vec![meta(deletion(1, &note))];
+    let (here, (_first, first), (_second, second)) =
+        tokio::join!(at_full(), folder(first), folder(second));
     let [own, richer, third] = ["own.jsonl", "richer.jsonl", "third.jsonl"].map(|f| here.file(f));
     write_dump(&own, &[line(&note)]);
     write_dump(&richer, &[line(&reaction(2, &note))]);
     write_dump(&third, &[line(&reaction(4, &note))]);
-    let meta = |e: Stored| at(Level::Meta, e);
-    let (_first, first) = folder(vec![
-        meta(reaction(2, &note)),
-        meta(reaction(3, &note)),
-        meta(deletion(&note)),
-        meta(vanish(&note)),
-    ])
-    .await;
-    let (_second, second) = folder(vec![meta(deletion(&note))]).await;
     for (n, (path, source)) in (1..).zip([
         (&own, Some("own")),
         (&first, None),
@@ -368,10 +362,11 @@ async fn import_at_meta_pruned() {
     );
 }
 
-// Property: `prune --kinds 7 --to meta` takes the tags of the stored reactions, so the references are `null` from there,
-// also with the file back at `full` and no start of collect in between, so no period at `meta`; `--to lean` keeps the
-// tags, and the numbers. The marks, of other kinds, stay known.
-// Source of truth: docs/spec/data.md#prune ("Order of `--to`"), docs/spec/api.md#res-event, and direct SQL over the bodies.
+// Property: `prune --kinds 7 --to meta` takes the tags of the stored reactions, so the references are `null` from
+// there, also with the file back at `full` and no start of collect in between, so no period at `meta`; `--to lean`
+// keeps the tags, and the numbers. The marks, of other kinds, stay known.
+// Source of truth: docs/spec/data.md#prune ("Order of `--to`"), docs/spec/api.md#res-event, and direct SQL over the
+// bodies.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kind_pruned_to_meta() {
     let here = at_full().await;
@@ -413,12 +408,12 @@ async fn an_answer_beside_an_import() {
     write_dump(&own, &[line(&note)]);
     imported(&here, &own, Some("own")).await;
     let reactions = (2..60).map(|key| {
-        let level = if key % 2 == 0 {
-            Level::Meta
+        let reaction = reaction(key, &note);
+        if key % 2 == 0 {
+            reaction.at_meta(&[])
         } else {
-            Level::Full
-        };
-        at(level, reaction(key, &note))
+            reaction
+        }
     });
     let (_dir, folder) = folder(reactions.collect()).await;
     let q = core(&here).await;

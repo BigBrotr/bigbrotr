@@ -1523,11 +1523,11 @@ async fn goes_on_after_a_stop() {
     assert!(!here.file("rejects/5.jsonl").exists());
 }
 
-// Property: the `imports` row of a run names each kind of which the run stores an event at `meta`, before the first such
-// event is in the record. A stop between two blocks leaves the name there, and the run that goes on keeps it to its end.
-// A run with no row at `meta` names none, also when its source has one that the record holds in full. `--again` adds the
-// kinds that it stores at `meta` then, and what is not known of a run from before this list stays unknown. Source of
-// truth: docs/spec/data.md#import-meta-kinds, the levels of the rows written here, and SQL.
+// Property: the `imports` row of a run names each kind of which the run stores an event at `meta`, before the first
+// such event is in the record. A stop between two blocks leaves the name there, and the run that goes on keeps it to
+// its end. A run with no row at `meta` names none, also when its source has one that the record holds in full.
+// `--again` adds the kinds that it stores at `meta` then, and what is not known of a run from before this list stays
+// unknown. Source of truth: docs/spec/data.md#import-meta-kinds, the levels of the rows written here, and SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn meta_kinds_before_rows() {
     let of = |at, kind| stored(1, at, kind, &[], "text", CUT);
@@ -1604,7 +1604,8 @@ async fn meta_kinds_before_rows() {
         named(3).await
     };
     assert_eq!(again().await, ["[7] ended"]);
-    let columns = "id, job, source, format, relay, alias_map, started, ended, events, sightings, not_verifiable, rejected";
+    let columns = "id, job, source, format, relay, alias_map, started, ended, events, sightings, \
+                   not_verifiable, rejected";
     exec(
         &here.db,
         &format!(

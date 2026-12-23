@@ -424,8 +424,8 @@ pub(super) async fn next(
 
 /// The kinds of which the record holds an event at `meta` now, of those that the `imports` row of the run and the last
 /// prune of an import name: an event that another source has too stays when its import goes, with no tags, and then no
-/// `imports` row says so. A row that is not there, or whose kinds are not known, stands for any kind. After a stop the row
-/// of this action names them, as the `imports` row can be gone.
+/// `imports` row says so. A row that is not there, or whose kinds are not known, stands for any kind. After a stop the
+/// row of this action names them, as the `imports` row can be gone.
 pub(super) async fn meta_left(store: &Store, id: u64, undo: &Undo) -> Result<Vec<u16>, Error> {
     let at = "read the kinds at meta of the imports";
     let ch = store.clickhouse();

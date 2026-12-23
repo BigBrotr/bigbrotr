@@ -850,8 +850,8 @@ impl<'s> Work<'s> {
     }
 
     /// The `imports` row of the run: with `ended` 0 and no count while it runs, so a sighting that is there names its
-    /// source, and at the end the row that takes its place. Each has the kinds at `meta` that the row before it names, of
-    /// an earlier process too: a new run has none, and the writer adds them.
+    /// source, and at the end the row that takes its place. Each has the kinds at `meta` that the row before it names,
+    /// of an earlier process too: a new run has none, and the writer adds them.
     async fn row(&self, source: &Source, ended_ms: Option<i64>) -> Result<(), Stop> {
         const KIND: &str = "import.row";
         let progress = &self.progress;

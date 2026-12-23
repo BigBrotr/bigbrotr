@@ -29,10 +29,9 @@ const NEVER: u64 = u64::MAX;
 /// The kinds that `references` counts: notes, reposts, reactions, reposts of other kinds and zaps.
 const CITING: [u16; 5] = [1, 6, 7, 16, 9735];
 
-/// What wrote rows into the record, each with the levels that it wrote them at: a period of `config_log`, from one start
-/// of collect to the next, an import, and a prune. A raise from `meta` leaves the stored rows of the kind with no tags
-/// (docs/spec/config.md#change-level), so the level of today does not say that the record has them.
-#[derive(Default)]
+/// What wrote rows into the record, each with the levels that it wrote them at: a period of `config_log`, from one
+/// start of collect to the next, an import, and a prune. A raise from `meta` leaves the stored rows of the kind with no
+/// tags (docs/spec/config.md#change-level), so the level of today does not say that the record has them.
 pub(crate) struct Periods {
     writers: Vec<Writer>,
     raises: Raises,
@@ -55,10 +54,10 @@ enum End {
 pub(crate) type PeriodRow = (String, String, u64);
 
 impl Periods {
-    /// The rows of the writers, the levels in the form of `config_log.levels`. The kinds at `meta` of an import are in its
-    /// `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune left are in the last
-    /// `prune_log` row that names them, and a prune to `meta` names its kind, or lowers events of any kind but those of a
-    /// request. A list that is not known gives an empty text, which has no level.
+    /// The rows of the writers, the levels in the form of `config_log.levels`. The kinds at `meta` of an import are in
+    /// its `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune left are in
+    /// the last `prune_log` row that names them, and a prune to `meta` names its kind, or lowers events of any kind but
+    /// those of a request. A list that is not known gives an empty text, which has no level.
     pub(crate) fn sql() -> String {
         let citing = citing();
         format!(
@@ -470,9 +469,9 @@ mod tests {
 
     // Property: `references` is `over_budget` with a budget of one row and with no time left, and the direct count
     // where all of the rows fit. The lookup before it reads more than one row of any event, and refuses such a budget
-    // for the whole document (`doors_have_the_budget`), so the test calls the read itself. It is `not_measured`, too, when an
-    // import has named a kind at `meta` since the levels were read, before the count: the read looks again after it. Source
-    // of truth: the rows of `tags` written here, docs/spec/data.md#import-meta-kinds.
+    // for the whole document (`doors_have_the_budget`), so the test calls the read itself. It is `not_measured`, too,
+    // when an import has named a kind at `meta` since the levels were read, before the count: the read looks again
+    // after it. Source of truth: the rows of `tags` written here, docs/spec/data.md#import-meta-kinds.
     #[tokio::test]
     async fn references_over_the_budget() {
         let db = TempDb::new().await;

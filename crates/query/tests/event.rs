@@ -370,12 +370,13 @@ async fn not_known_is_null() {
     }
 }
 
-// Property: with every period at `full`, the rows of `imports` and `prune_log` say which kinds the record can hold with no
-// tags: the references are `null` for a kind that they count, and each mark for the kind of its request, and no value of
-// another kind. A run from before the list, and a done prune of an import that names none, stand for every kind; so does a
-// list with an unknown part. The last prune of an import counts alone, before its end too once it names its kinds; a prune
-// to `lean`, and a kind that no value reads, change nothing. Source of truth: docs/spec/data.md#import-meta-kinds,
-// docs/spec/data.md#small-record (the `prune_log` row) and docs/spec/api.md#res-event.
+// Property: with every period at `full`, the rows of `imports` and `prune_log` say which kinds the record can hold with
+// no tags: the references are `null` for a kind that they count, and each mark for the kind of its request, and no
+// value of another kind. A run from before the list, and a done prune of an import that names none, stand for every
+// kind; so does a list with an unknown part. The last prune of an import counts alone, before its end too once it names
+// its kinds; a prune to `lean`, and a kind that no value reads, change nothing. Source of truth:
+// docs/spec/data.md#import-meta-kinds, docs/spec/data.md#small-record (the `prune_log` row) and
+// docs/spec/api.md#res-event.
 #[tokio::test]
 async fn kinds_with_no_tags() {
     let db = database().await;
@@ -466,12 +467,12 @@ async fn kinds_with_no_tags() {
     }
 }
 
-// Property: the values of a kind that a period, an import or a prune left with no tags are known again once a refetch of
-// the kind that started after the end of each of them has left no event at `meta`: the newest `done` row of
+// Property: the values of a kind that a period, an import or a prune left with no tags are known again once a refetch
+// of the kind that started after the end of each of them has left no event at `meta`: the newest `done` row of
 // `refetch:<kind>` says it. An import or a prune that has not ended holds them `null`. A mark waits for a rebuild of
-// `deletion` that started after the end of the refetch too, as the table has the tags of a raised request from there on.
-// Source of truth: docs/spec/collect.md#refetch, "What says that a raise is served", docs/spec/statistics.md#level-raise
-// and docs/spec/api.md#res-event.
+// `deletion` that started after the end of the refetch too, as the table has the tags of a raised request from there
+// on. Source of truth: docs/spec/collect.md#refetch, "What says that a raise is served",
+// docs/spec/statistics.md#level-raise and docs/spec/api.md#res-event.
 #[tokio::test]
 async fn known_again_after_a_refetch() {
     // (name, state, started, ended, the end of the checkpoint)
@@ -485,7 +486,8 @@ async fn known_again_after_a_refetch() {
     events(&db, &[(1, 1, A1, AT, "[]".to_owned())]).await;
     done(&db, "deletion", 20_786, "ok").await;
     let q = query(&db).await;
-    let full = r#"INSERT INTO config_log (at, provenance, levels) VALUES (toDateTime64(100, 3), 'all', '{"default":"full"}')"#;
+    let full = r#"INSERT INTO config_log (at, provenance, levels) VALUES
+        (toDateTime64(100, 3), 'all', '{"default":"full"}')"#;
     // `meta` for the three kinds from the second 100 to 200
     let raised = r#"INSERT INTO config_log (at, provenance, levels) VALUES
         (toDateTime64(100, 3), 'all', '{"5":"meta","62":"meta","7":"meta","default":"full"}'),

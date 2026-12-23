@@ -127,8 +127,8 @@ pub struct ImportWriter {
     /// The relays and hosts with a copy in ClickHouse. A block holds it while it writes copies, so a block beside it
     /// cites a relay only once its copy is there.
     copied: Mutex<Copied>,
-    /// The kinds that this process knows to be in `imports.meta_kinds` (`name_meta_kinds`). A block holds it while it adds
-    /// some, so a block beside it writes a body at `meta` only once its kind is there.
+    /// The kinds that this process knows to be in `imports.meta_kinds` (`name_meta_kinds`). A block holds it while it
+    /// adds some, so a block beside it writes a body at `meta` only once its kind is there.
     meta_kinds: Mutex<HashSet<u16>>,
 }
 
@@ -151,8 +151,8 @@ impl Store {
     /// again, and one that a `prune --import` of another run set `failed`. The statement that sets the row `running` writes
     /// it, so a stop at any moment leaves a row that names its source. An error while
     /// another process holds the lock: nothing is written. An error too when an earlier insert outlasts the wait:
-    /// nothing is written to the record, and the job row is `running` by then. The caller writes the `imports` row before
-    /// the first block: a block with a body at `meta` puts its kind there.
+    /// nothing is written to the record, and the job row is `running` by then. The caller writes the `imports` row
+    /// before the first block: a block with a body at `meta` puts its kind there.
     pub async fn import(&self, run: NonZeroU16, first: &Checkpoint) -> Result<ImportWriter, Error> {
         let ended = |reason| Error::Import { run, reason };
         let lock = JobLock::take_within(self, lock::Key::import(run), LOCK_WAIT)
@@ -544,9 +544,9 @@ impl ImportWriter {
         Ok(())
     }
 
-    /// Puts the kinds of the bodies at `meta` that `keep_richer` left into the `imports` row of the run, before the first
-    /// of these bodies is written: they have no tags, so from there no answer counts the tags of these kinds as whole
-    /// (docs/spec/data.md#import-meta-kinds).
+    /// Puts the kinds of the bodies at `meta` that `keep_richer` left into the `imports` row of the run, before the
+    /// first of these bodies is written: they have no tags, so from there no answer counts the tags of these kinds as
+    /// whole (docs/spec/data.md#import-meta-kinds).
     async fn name_meta_kinds(&self, epoch: &Epoch) -> Result<(), Error> {
         let meta = level_value(Level::Meta);
         let kinds = epoch.bodies.iter().filter(|b| Some(b.row.level) == meta);
