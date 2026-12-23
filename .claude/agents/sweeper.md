@@ -75,7 +75,7 @@ box; the workflows change under the lock `ci`.
 
 **soak** (no PR): read the staging instance, never change it:
 `docker compose -p bigbrotr-staging exec -T collect bigbrotr status --json`
-and `doctor --json`, the alert lines of
+and, in `/work/staging/current`, `docker compose run --rm -T cli doctor --json`, the alert lines of
 `docker compose -p bigbrotr-staging logs --since <the last Soak: comment> collect`,
 and the newest oracle result under `/work/staging/`. A defect: an invariant
 above 0, a failed `doctor` check, an alert that fired, a failed oracle
