@@ -50,6 +50,20 @@ pub(crate) async fn add(
     .map_err(pg_error("write the batch row"))
 }
 
+/// The last acknowledged epoch of each insert day, of any writer, in the order of the days: (`ins`, `epoch`).
+pub(crate) async fn last_of_days(c: &impl GenericClient) -> Result<Vec<(i32, i64)>, Error> {
+    let at = "read the last epoch of each insert day";
+    c.query(
+        "SELECT ins, max(epoch) FROM batch GROUP BY ins ORDER BY ins",
+        &[],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
+    .collect()
+}
+
 /// The `n` rows of `writer` with the highest epochs, the highest first. The first epoch after a restart can have a
 /// lower `w` than the one before it (`pg::w_ms`), so the order is by epoch, never by `w`.
 pub async fn newest(c: &impl GenericClient, writer: &str, n: u32) -> Result<Vec<Batch>, Error> {

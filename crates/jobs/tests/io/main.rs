@@ -9,6 +9,7 @@ mod fixture;
 mod format;
 mod import;
 mod keep;
+mod prune;
 mod recipes;
 mod refetch;
 // The record as the statistics tests write it.

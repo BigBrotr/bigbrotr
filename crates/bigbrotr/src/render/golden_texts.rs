@@ -655,6 +655,7 @@ fn prune_kinds_of_cli_md() {
             of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
         ],
         to: Some("lean".to_owned()),
+        import: None,
         author: None,
         event: None,
         dry_run: false,
@@ -668,15 +669,15 @@ fn prune_kinds_of_cli_md() {
         free_bytes: Some(400_000_000_000),
         months,
     };
-    let meta = OpsReport::Prune(PruneDoc {
+    let meta = OpsReport::Prune(Box::new(PruneDoc {
         to: Some("meta".to_owned()),
         ..lean.clone()
-    });
+    }));
     let meta = prune_plan(&meta, &TTY);
     let stays = "\n         content, signature and the tags but d and expiration go;\
                  \n         id, author, kind and time stay\n";
     assert!(meta.contains(stays), "{meta}");
-    let doc = OpsReport::Prune(lean);
+    let doc = OpsReport::Prune(Box::new(lean));
     let shown = format!(
         "{}Type the kinds to confirm: 4,1059\n{}",
         prune_plan(&doc, &TTY),
@@ -686,6 +687,59 @@ fn prune_kinds_of_cli_md() {
         assert!(line.chars().count() <= 80, "{line}");
     }
     let command = "$ ./bigbrotr prune --kinds 4,1059 --to lean";
+    assert_eq!(shown, output("cli.md", "prune", command));
+}
+
+/// Property: `prune --import 2` prints its example of docs/spec/cli.md#prune: the run with its source and its day, what
+/// goes, when the space returns, the rebuild of the statistics, the question and the result, each line in at most 80
+/// columns. Source of truth: the example of the page.
+#[test]
+fn prune_import_of_cli_md() {
+    use bigbrotr_store::ops::prune::{ImportDoc, PruneDoc, PruneFormat};
+
+    let locators = ["id_index", "tags", "by_time", "by_author"].map(str::to_owned);
+    let statistics = (1..=27).map(|n| format!("statistics_{n}"));
+    let tables = locators.into_iter().chain(statistics);
+    let doc = OpsReport::Prune(Box::new(PruneDoc {
+        format: PruneFormat::V1,
+        ok: true,
+        what: "import".to_owned(),
+        before: None,
+        kinds: Vec::new(),
+        to: None,
+        import: Some(ImportDoc {
+            import_id: 2,
+            source: Some("jsonl:archive-2024".to_owned()),
+            day: Some("2027-05-20".to_owned()),
+            sightings: 9_879_959,
+            events_kept: 0,
+            start_over: Vec::new(),
+        }),
+        author: None,
+        event: None,
+        dry_run: false,
+        months: [202_311, 202_312]
+            .into_iter()
+            .chain(202_401..=202_412)
+            .collect(),
+        samples_months: Vec::new(),
+        events: Some(3_103_208),
+        rows: 12_983_167,
+        bytes: 2_100_000_000,
+        id: Some(9),
+        finished: Vec::new(),
+        rebuilds: tables.map(|table| format!("rebuild:{table}")).collect(),
+        free_bytes: Some(2_300_000_000_000),
+    }));
+    let shown = format!(
+        "{}Type the import number to confirm: 2\n{}",
+        prune_plan(&doc, &TTY),
+        prune_result(&doc, &TTY)
+    );
+    for line in shown.lines() {
+        assert!(line.chars().count() <= 80, "{line}");
+    }
+    let command = "$ ./bigbrotr prune --import 2";
     assert_eq!(shown, output("cli.md", "prune", command));
 }
 
