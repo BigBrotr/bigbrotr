@@ -66,3 +66,34 @@ fn below(hash: u64, end: i64) -> i64 {
     let end = u64::try_from(end.max(1)).unwrap_or(1);
     i64::try_from(hash % end).unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: the intervals of a subject tile the time: each has the length of the period, a new one starts at its
+    // check point and nowhere else, before the epoch too; and two subjects of an installation start theirs at other
+    // times. Source of truth: docs/spec/census.md#cadence ("intervals at a fixed offset"); `point`, the check point of
+    // the same number.
+    #[test]
+    fn intervals() {
+        const PERIOD: i64 = 21_600_000;
+        let of = Installation::new(7_446_019_283_745_120_001);
+        let mut starts = Vec::new();
+        for from in [-PERIOD, 1_796_853_600_000] {
+            for id in 1..=20 {
+                let start = of
+                    .point(RelayId(id), PERIOD, from, from + PERIOD)
+                    .expect("one point a period");
+                let number = of.interval(id, PERIOD, start);
+                assert_eq!(of.interval(id, PERIOD, start - 1), number - 1);
+                assert_eq!(of.interval(id, PERIOD, start + PERIOD - 1), number);
+                assert_eq!(of.interval(id, PERIOD, start + PERIOD), number + 1);
+                starts.push(start);
+            }
+        }
+        starts.sort_unstable();
+        starts.dedup();
+        assert_eq!(starts.len(), 40);
+    }
+}

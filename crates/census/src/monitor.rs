@@ -873,6 +873,68 @@ mod tests {
         );
     }
 
+    // Property: the `dns` row says which question had no answer. A name that does not exist, and an A, AAAA or NS question
+    // that failed, make it `fail`, `timeout` when the time ran out, and keep the lists that were answered; a CNAME or PTR
+    // question that failed leaves it `ok` with NULL, and an answer with no record is empty and `ok`. `ip` is the first A
+    // record. Source of truth: the `a`, `aaaa`, `cname`, `ns`, `ptr` row of docs/spec/census.md#check-result.
+    #[test]
+    fn dns_rows() {
+        let full = Records {
+            no_name: false,
+            a: Ok(vec![
+                Ipv4Addr::new(203, 0, 113, 4),
+                Ipv4Addr::new(203, 0, 113, 9),
+            ]),
+            aaaa: Ok(Vec::new()),
+            cname: Ok(None),
+            ns: Ok(vec!["ns1.test".to_owned()]),
+            ptr: Ok(Some("host.test".to_owned())),
+        };
+        let row = |records: Records| Check::Dns(records, 18).row(S);
+        let said = |r: &CheckRow| (r.status, r.reason, r.reason_text.clone());
+
+        let r = row(full.clone());
+        assert_eq!(said(&r), (CheckStatus::Ok, None, String::new()));
+        assert_eq!((r.ms, r.a.len(), r.aaaa.len()), (Some(18), 2, 0));
+        assert_eq!(
+            (r.ip, r.family),
+            (
+                Some(Ipv4Addr::new(203, 0, 113, 4).to_ipv6_mapped()),
+                Some(Family::V4)
+            )
+        );
+        assert_eq!(
+            (r.cname.as_deref(), r.ptr.as_deref()),
+            (Some(""), Some("host.test"))
+        );
+
+        let r = row(Records {
+            cname: Err(Unanswered::Failed),
+            ptr: Err(Unanswered::Timeout),
+            ..full.clone()
+        });
+        assert_eq!(said(&r), (CheckStatus::Ok, None, String::new()));
+        assert_eq!((r.cname, r.ptr), (None, None));
+
+        let failed = |reason, text: &str| (CheckStatus::Fail, Some(reason), text.to_owned());
+        let r = row(Records {
+            aaaa: Err(Unanswered::Failed),
+            ns: Err(Unanswered::Failed),
+            ..full.clone()
+        });
+        assert_eq!(said(&r), failed(CheckReason::Dns, "AAAA NS"));
+        assert_eq!((r.a.len(), r.ns.len()), (2, 0));
+        let r = row(Records {
+            a: Err(Unanswered::Timeout),
+            ptr: Ok(None),
+            ..full
+        });
+        assert_eq!(said(&r), failed(CheckReason::Timeout, "A"));
+        assert_eq!((r.ip, r.family), (None, None));
+        let r = row(Records::of_addresses(Err(bigbrotr_net::dial::Dns::NoName)));
+        assert_eq!(said(&r), failed(CheckReason::Dns, "NXDOMAIN"));
+    }
+
     // Property: the `read` row of each way a read ends says "answered" exactly for the answers of the outcome table:
     // `EOSE`, an `EVENT`, a `CLOSED` with a prefix other than `rate-limited:` (also an unknown prefix), and an `AUTH`
     // challenge; not a `CLOSED rate-limited:`, a refused `NOTICE`, silence, a broken socket, a paused read or a read

@@ -1262,4 +1262,31 @@ mod tests {
         let got: Vec<CheckStatus> = rows.iter().step_by(2).map(|r| r.status).collect();
         assert_eq!(got, cases.map(|c| c.2));
     }
+
+    // Property: with a lost family the failed `ssl` check of a host whose `open` is `unknown` is `unknown` too when it
+    // reached no address; one that reached an address, one of another host, and a `dns` row, which needs no connection to
+    // the relay, stay. Source of truth: docs/spec/census.md#canary ("Per family"), the cases worked out here.
+    #[test]
+    fn a_lost_family_takes_its_handshakes() {
+        use CheckStatus::{Fail, Unknown};
+        let reached = Some(std::net::Ipv6Addr::LOCALHOST);
+        let cases = [
+            (CheckKind::Ssl, 1, None, Unknown),
+            (CheckKind::Ssl, 1, reached, Fail),
+            (CheckKind::Ssl, 2, None, Fail),
+            (CheckKind::Dns, 1, None, Fail),
+        ];
+        let mut rows = cases
+            .map(|(kind, host, ip, _)| {
+                let mut row = CheckRow::new(kind, host, 0, 0, Fail);
+                row.ip = ip;
+                row
+            })
+            .to_vec();
+        rows.push(CheckRow::new(CheckKind::Open, 1, 1, 0, Unknown));
+        rows.push(CheckRow::new(CheckKind::Open, 2, 2, 0, Fail));
+        unreached(&mut rows);
+        let got: Vec<CheckStatus> = rows.iter().take(4).map(|r| r.status).collect();
+        assert_eq!(got, cases.map(|c| c.3));
+    }
 }

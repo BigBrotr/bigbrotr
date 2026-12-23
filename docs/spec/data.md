@@ -806,7 +806,8 @@ CREATE TABLE bigbrotr.certs (
   issuer_cn   String CODEC(LZ4),
   not_before  DateTime CODEC(LZ4),
   not_after   DateTime CODEC(LZ4),
-  key_type    LowCardinality(String) CODEC(LZ4)
+  key_type    LowCardinality(String) CODEC(LZ4)  -- rsa-2048, ecdsa-p256, ed25519; the object identifier of a type with
+                                                 -- no word
 ) ENGINE = ReplacingMergeTree ORDER BY fingerprint
 SETTINGS storage_policy = 'record';
 

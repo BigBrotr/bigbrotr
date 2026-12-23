@@ -570,7 +570,10 @@ mod counters {
                 .unwrap();
             let rows = by_relay(&checked);
             assert_eq!(rows.len(), 1, "{:?}", checked.rows);
-            assert_eq!(rows[&ids[i].0].len(), 2, "{:?}", checked.rows);
+            // No `nip11` row; an `http` row comes when an interval of 6 h of the relay starts in between.
+            let of: Vec<CheckKind> = rows[&ids[i].0].iter().map(|r| r.kind).collect();
+            assert_eq!(of[..2], [CheckKind::Open, CheckKind::Read]);
+            assert!(of[2..].iter().all(|kind| *kind == CheckKind::Http));
             assert_eq!(rows[&ids[i].0][0].http_status, Some(429));
         }
 
