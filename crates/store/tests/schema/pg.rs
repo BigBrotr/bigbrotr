@@ -1015,7 +1015,7 @@ async fn checkpoint_rows() {
     assert_eq!(derived::get(pg, "relay_day").await.unwrap(), Some(done));
     assert_eq!(
         dump(pg, "derived").await,
-        ["(relay_day,20796,2,3,0,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
+        ["(relay_day,20796,2,3,,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
     );
 
     // level_raise
