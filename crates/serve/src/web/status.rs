@@ -95,8 +95,8 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
 struct Summary<'a> {
     verdict: Option<&'a ScreenLine>,
     lines: Vec<&'a ScreenLine>,
-    /// The first hours: the last lines are commands to try.
-    first_hours: bool,
+    /// The commands to try, which end the screen in the first hours.
+    tries: Vec<&'a String>,
 }
 
 impl<'a> Summary<'a> {
@@ -118,10 +118,12 @@ impl<'a> Summary<'a> {
                 _ => kept.push(line),
             }
         }
+        let first = kept.iter().position(|line| line.label == "try");
+        let tries = kept.split_off(first.unwrap_or(kept.len()));
         Summary {
             verdict,
             lines: kept,
-            first_hours: lines.iter().any(|l| l.label == "try"),
+            tries: tries.iter().flat_map(|l| &l.groups).flatten().collect(),
         }
     }
 }
@@ -321,7 +323,7 @@ impl StatusPage<'_> {
 
     /// A number that is not known yet.
     fn dash(&self) -> Html {
-        state::unknown("—")
+        Html::text("—")
     }
 
     fn is_refreshing(&self) -> bool {

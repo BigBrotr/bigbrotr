@@ -93,17 +93,20 @@ fn the_page_says_the_lines() {
             }
         }
         let shown: Vec<String> = shown.iter().map(|line| bare(line)).collect();
-        let mut of_alerts = false;
+        let (mut of_alerts, mut tries) = (false, false);
         let mut verdict = String::new();
-        let mut wanted = Vec::new();
+        let mut wanted: Vec<String> = Vec::new();
         for line in lines(&doc) {
             if !line.label.is_empty() {
                 of_alerts = ["alerts", "warnings"].contains(&line.label.as_str());
+                tries = line.label == "try";
             }
             match line.label.as_str() {
                 "verdict" => verdict = words(&line),
                 "more" => {}
                 _ if of_alerts && !calm => {}
+                // the commands to try are one entry of the page
+                "" if tries => wanted.last_mut().unwrap().push_str(&words(&line)),
                 _ => wanted.push(words(&line)),
             }
         }
