@@ -9,6 +9,7 @@ use super::super::mark::Mark;
 use super::super::screen::Screen;
 use super::{LABEL, LOG, NO_COLLECT, history_done, late, runs, start};
 use crate::cli::Style;
+use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
     CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP,
@@ -256,6 +257,13 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
         s.answer(
             &format!("{late} The numbers below are of its last tick."),
             &[LOG],
+        );
+        return;
+    }
+    if c.held_by.as_deref() == Some(PRUNE) {
+        s.answer::<&str>(
+            "History waits with collect for a prune, and goes on by itself when it ends. Nothing to do.",
+            &[],
         );
         return;
     }

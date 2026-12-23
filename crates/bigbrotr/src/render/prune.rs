@@ -51,6 +51,14 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
         "import" => import_plan(&mut s, doc, style),
         _ => rewrite_plan(&mut s, doc, style),
     }
+    // The forms that remove events (docs/spec/collect.md#prune-pause).
+    if doc.what != "provenance" && doc.to.is_none() {
+        let waits = [
+            "stands still until the prune ends: no relay is read;",
+            "then it asks the relays for the gap",
+        ];
+        s.row("collect", &waits.map(|line| vec![line.to_owned()]));
+    }
     s.end()
 }
 

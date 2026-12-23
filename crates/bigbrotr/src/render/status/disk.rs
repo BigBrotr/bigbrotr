@@ -7,11 +7,13 @@ use bigbrotr_store::ops::APPLY;
 use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
 use super::super::inert::{inert, inert_line};
 use super::super::screen::Screen;
-use super::{LABEL, LOG, NOTHING_LOST, days_words, last_tick, late, runs, start, state_mark};
+use super::{
+    LABEL, LOG, NOTHING_LOST, WAITS_FOR_PRUNE, days_words, last_tick, late, runs, start, state_mark,
+};
 use crate::cli::Style;
 use crate::site::docs;
-use crate::status::STALE_MS;
 use crate::status::parts::{DiskDoc, Months};
+use crate::status::{PRUNE, STALE_MS};
 
 /// The columns of the table of thresholds, after an indent of two spaces.
 const WHEN: usize = 21;
@@ -75,6 +77,16 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
 
 /// Whether there is room, and what the disk stops now.
 fn answer(s: &mut Screen<'_>, doc: &DiskDoc) {
+    let held_by = doc.collect.as_ref().and_then(|c| c.held_by.as_deref());
+    if held_by == Some(PRUNE) {
+        s.answer::<&str>(
+            &format!(
+                "A prune runs, and the numbers below are not yet of its end. {WAITS_FOR_PRUNE}"
+            ),
+            &[],
+        );
+        return;
+    }
     let ticks = |state| runs(state) && state != RoleState::Late;
     let runs = doc.collect.as_ref().is_some_and(|c| ticks(c.state)) && !old(doc);
     let text = if history_stops(doc) {

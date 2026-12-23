@@ -4,7 +4,7 @@
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
-use super::{LABEL, LOG, NO_COLLECT, last_tick, late, relays as relay_count, runs, start};
+use super::{LABEL, NO_COLLECT, last_tick, reads_nothing, relays as relay_count, runs, start};
 use crate::cli::Style;
 use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit};
 
@@ -80,8 +80,12 @@ fn answer(s: &mut Screen<'_>, doc: &RelaysDoc, style: &Style) {
         );
         return;
     }
-    if let Some(late) = late(state, doc.heartbeat_age_s.unwrap_or(0), None) {
-        s.answer(&format!("{late} The lists are of its last tick."), &[LOG]);
+    let tick_age_s = doc.heartbeat_age_s.unwrap_or(0);
+    if let Some((why, fix)) = reads_nothing(state, tick_age_s, doc.held_by.as_deref()) {
+        s.answer(
+            &format!("The lists are of the last tick of collect. {why}"),
+            fix.as_slice(),
+        );
         return;
     }
     let hosts = |state: PauseState| {

@@ -1915,6 +1915,78 @@ fn a_late_role_is_not_down() {
     }
 }
 
+// status::a_prune_has_collect_wait. Property: while a prune holds its pause and the process of collect lives, collect is
+// `paused` and held by the prune at any age of its last tick, and the verdict is a warning that says so, with no reason
+// and no command, for a start does nothing. A collect that died in the wait is down with its start as the fix. When the
+// pause is free, the session of the last look is at most a tick old, and so is collect, whatever the length of the prune.
+// Source of truth: docs/spec/flow.md#late-role; docs/spec/collect.md#prune-pause; the ages by hand.
+#[test]
+fn a_prune_has_collect_wait() {
+    const HOUR_MS: i64 = 3_600_000;
+    let says = "collect waits for a prune: no relay is read until it ends";
+    for (prunes, session, state, verdict, value) in [
+        (
+            true,
+            Some(5_000),
+            RoleState::Paused,
+            VerdictState::Warn,
+            Some(says),
+        ),
+        // The pause comes at the next tick of collect.
+        (
+            true,
+            Some(2 * HOUR_MS),
+            RoleState::Paused,
+            VerdictState::Warn,
+            Some(says),
+        ),
+        (
+            true,
+            None,
+            RoleState::Stale,
+            VerdictState::Fail,
+            Some("collect status row 3600 s old"),
+        ),
+        (
+            false,
+            Some(10_000),
+            RoleState::Running,
+            VerdictState::Ok,
+            None,
+        ),
+    ] {
+        let mut rows = rows(governor(NOW - HOUR_MS, Some(part(NOW - HOUR_MS))));
+        rows.roles = vec![ticked(Role::Census, NOW), ticked(Role::Maintain, NOW)];
+        if prunes {
+            rows.sessions
+                .insert("prune_pause".to_owned(), Some(at(NOW - HOUR_MS)));
+        }
+        if let Some(ms) = session {
+            rows.sessions
+                .insert("collect".to_owned(), Some(at(NOW - ms)));
+        }
+        let doc = build(&rows, &derived(), NOW).unwrap().doc;
+        let (v, text) = (&doc.verdict, text::status(&doc, &PIPE));
+        let collect = doc.roles.collect.as_ref().unwrap();
+        assert_eq!(
+            (collect.state, v.state, v.value.as_deref()),
+            (state, verdict, value)
+        );
+        let waits = state == RoleState::Paused;
+        assert_eq!(collect.held_by.as_deref(), waits.then_some("prune"));
+        assert_eq!(
+            text.contains("collect\tpaused\twaits for a prune"),
+            waits,
+            "{text}"
+        );
+        let down = verdict == VerdictState::Fail;
+        assert_eq!(v.reason.as_deref(), down.then_some("RoleDown"));
+        let start = ["docker compose up -d collect"];
+        assert_eq!(v.fix, if down { &start[..] } else { &[] });
+        assert_eq!(text.contains(start[0]), down, "{text}");
+    }
+}
+
 // status::a_stopped_collect. Property: a collect that its operator stopped reads `stopped` whatever its age, with no
 // `RoleDown`, and the verdict is not `ok`: it says that no relay is read and names the start. A start after it ends the
 // word, and one that gives no tick for more than 30 s is `stale` and down as any other. Source of truth:

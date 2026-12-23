@@ -6,8 +6,7 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, RoleState,
-    SessionsDoc,
+    CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_store::lookup::Candidates;
@@ -21,7 +20,7 @@ use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words, wrap};
 use super::status::relays::beyond;
-use super::status::{LOG, NOTHING_LOST, duration, late, runs, start};
+use super::status::{duration, reads_nothing, runs, start};
 use crate::cli::Style;
 use crate::relay::RelayShown;
 use crate::site::here;
@@ -435,21 +434,17 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
 }
 
 /// Why a collect that reads this relay does not read it now, and the way forward.
-fn held(collect: Option<&CollectNow>) -> Option<(String, String)> {
-    let [start] = start("collect");
+fn held(collect: Option<&CollectNow>) -> Option<(String, Vec<String>)> {
     let Some(c) = collect else {
         let why = "Collect has not started yet: it reads no relay.";
-        return Some((why.to_owned(), start));
+        return Some((why.to_owned(), start("collect").to_vec()));
     };
     if !runs(c.state) {
         let why = "Collect does not run: it reads no relay.";
-        return Some((why.to_owned(), start));
+        return Some((why.to_owned(), start("collect").to_vec()));
     }
-    if c.state == RoleState::Paused {
-        let why = format!("Collect waits: the disk is almost full. {NOTHING_LOST}");
-        return Some((why, "bigbrotr status disk".to_owned()));
-    }
-    late(c.state, c.heartbeat_age_s, c.held_by.as_deref()).map(|why| (why, LOG.to_owned()))
+    let (why, fix) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref())?;
+    Some((why, fix.map(str::to_owned).into_iter().collect()))
 }
 
 /// How the relay is, what collect does with it, and the way forward.
@@ -479,7 +474,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
     };
     if doc.live.is_some() && doc.state == RelayState::Active {
         if let Some((why, fix)) = held(shown.collect.as_ref()) {
-            return (format!("This relay {is}. {why}"), vec![fix]);
+            return (format!("This relay {is}. {why}"), fix);
         }
     }
     let read = match doc.live.as_ref().map(|l| l.socket.as_str()) {

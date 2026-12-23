@@ -11,8 +11,8 @@ use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, LIVE_LAG_S, LOG, NO_COLLECT, NOTHING_LOST, last_tick, late, memory_high, memory_use,
-    relay_facts, runs, start, state_mark,
+    LABEL, LIVE_LAG_S, NO_COLLECT, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
+    runs, start, state_mark,
 };
 use crate::cli::Style;
 use crate::config::size;
@@ -81,15 +81,8 @@ fn answer(s: &mut Screen<'_>, doc: &CollectDoc) {
         );
         return;
     }
-    if let Some(late) = late(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
-        s.answer(&late, &[LOG]);
-        return;
-    }
-    if c.state == RoleState::Paused {
-        s.answer(
-            &format!("Collect waits: the disk is almost full. {NOTHING_LOST}"),
-            &["bigbrotr status disk"],
-        );
+    if let Some((why, fix)) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
+        s.answer(&why, fix.as_slice());
         return;
     }
     let lag = doc.lag.live_p95_s;

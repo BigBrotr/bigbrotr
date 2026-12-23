@@ -40,7 +40,7 @@ use crate::pg::rows::open_epoch::BodyWriter;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
 use crate::writer::{Rewrite, Runs};
-use crate::{Error, Store, ch_error};
+use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
 pub use self::import::ImportDoc;
 use self::import::Undo;
@@ -1399,6 +1399,26 @@ pub async fn pause_held(store: &Store) -> Result<bool, Error> {
             lock::held(pg, &Key::PRUNE_PAUSE).await
         })
         .await
+}
+
+/// The sign of life of a role that waits for a prune (docs/spec/flow.md#late-role): it holds neither the lock of its
+/// writer nor the schema lock then, so a session of its name holds `prune_waits`, which PostgreSQL ends with the process.
+pub struct Waiting {
+    _session: tokio_postgres::Client,
+}
+
+impl Waiting {
+    pub async fn open(store: &Store, role: &str) -> Result<Waiting, Error> {
+        let mut config = store.pg_config.clone();
+        config.application_name(format!("bigbrotr {role}"));
+        let (session, _) = postgres_client(&config).await?;
+        let take = format!("SELECT pg_advisory_lock_shared({})", Key::PRUNE_WAITS.sql());
+        session
+            .execute(&take, &[])
+            .await
+            .map_err(pg_error("take the lock prune_waits"))?;
+        Ok(Waiting { _session: session })
+    }
 }
 
 /// The pause of collect (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause` on a PostgreSQL session of

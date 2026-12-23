@@ -21,7 +21,7 @@ use bigbrotr_store::ops::restore;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::pg::rows::role_status::{RoleStatus, State};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
 use prometheus_client::registry::Registry;
@@ -390,6 +390,7 @@ async fn answer(db: &TempDb, id: EventId) -> &'static str {
 async fn status(db: &TempDb) -> RoleStatus {
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     let mut roles = reader.snapshot(0).await.unwrap().roles;
+    roles.retain(|r| r.role == Role::Maintain);
     assert_eq!(roles.len(), 1);
     roles.remove(0)
 }

@@ -158,6 +158,8 @@ pub(crate) const EVALUATED: &str = "evaluated_ms";
 pub(crate) const PENDING: &str = "pending";
 /// The fix while the roles wait for a `migrate` that lives.
 pub(crate) const MIGRATE_LOG: &str = "docker compose logs migrate";
+/// What holds a collect that stands still for a prune (docs/spec/collect.md#prune-pause).
+pub(crate) const PRUNE: &str = "prune";
 /// Whether maintain waits for the schema lock with no `migrate` announced, so it evaluates nothing, in the same `fields`.
 pub(crate) const WAITS: &str = "waits_for_lock";
 /// The `alert_state` row of the last heartbeat request.
@@ -360,6 +362,14 @@ fn verdict(
         };
     }
     let (value, fix) = match maintain {
+        Some(r) if judged_now(r, now_ms) && lives.iter().any(RoleRow::waits) => {
+            return Verdict {
+                state: VerdictState::Warn,
+                reason: None,
+                value: Some("collect waits for a prune: no relay is read until it ends".to_owned()),
+                fix: Vec::new(),
+            };
+        }
         // The operator stopped it, so no rule fires, but `ok` would say that relays are read.
         Some(r) if judged_now(r, now_ms) && lives.iter().any(collect_stopped) => {
             return Verdict {
@@ -560,7 +570,7 @@ fn collect_part(g: &Governor) -> Result<Option<Collect>, Unread> {
         .transpose()
 }
 
-/// The state of collect, the age of its last tick, and the stage that holds a late one.
+/// The state of collect, the age of its last tick, and what holds it: a stage while it is late, or `PRUNE`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CollectNow {
     pub(crate) state: RoleState,
@@ -573,7 +583,7 @@ fn collect_now(c: &Collect, role: Option<&RoleRow>, live: Live, now_ms: i64) -> 
     // A collect that ended at the guard leaves `closed` in its row.
     let own = if c.stopped {
         RoleState::Stopped
-    } else if live == Live::Closed {
+    } else if live == Live::Closed || role.is_some_and(RoleRow::waits) {
         RoleState::Paused
     } else {
         RoleState::Running
@@ -677,7 +687,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     // What collect says of maintain is as old as its part: one that does not tick says nothing of now.
     let maintain_down = collect
         .as_ref()
-        .filter(|_| judge("collect").is_some_and(|r| r.life() == Life::Well))
+        .filter(|c| now_ms.saturating_sub(c.at_ms) <= STALE_MS)
         .filter(|c| c.maintain.down.is_some())
         // The text of the row is not shown: its numbers say it.
         .map(|c| match c.maintain.restarts {
@@ -1084,8 +1094,11 @@ async fn out_of_live(
         .out_of_live(instant(now_ms))
         .await
         .map_err(Failed::Store)?;
-    let collect = v.doc.roles.collect.as_ref();
-    let collect = collect.map(|c| (c.state, c.heartbeat_age_s));
+    let collect = v.doc.roles.collect.as_ref().map(|c| CollectNow {
+        state: c.state,
+        heartbeat_age_s: c.heartbeat_age_s,
+        held_by: c.held_by.clone(),
+    });
     let collects = v.doc.collects;
     Ok(relays::document(&rows, only, collects, collect, now_ms))
 }

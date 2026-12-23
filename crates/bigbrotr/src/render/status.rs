@@ -33,7 +33,7 @@ use crate::alerts;
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
-use crate::status::MIGRATE_LOG;
+use crate::status::{MIGRATE_LOG, PRUNE};
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
@@ -82,7 +82,9 @@ pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     } else {
         s.row("more", &[vec![MORE.to_owned()]]);
     }
-    if collect_state(doc) == Some(RoleState::Paused) {
+    let collect = doc.roles.collect.as_ref();
+    if collect.is_some_and(|c| c.state == RoleState::Paused && c.held_by.as_deref() != Some(PRUNE))
+    {
         s.line(NOTHING_LOST);
     }
     s.end()
@@ -100,10 +102,6 @@ const MORE: &str = "bigbrotr status collect|history|relays|census|disk|backup";
 /// The command that starts a role again.
 pub(crate) fn start(role: &str) -> [String; 1] {
     [format!("docker compose up -d {role}")]
-}
-
-fn collect_state(doc: &StatusDoc) -> Option<RoleState> {
-    doc.roles.collect.as_ref().map(|c| c.state)
 }
 
 /// `ok · nothing to do`, `warn · BackupLate: last backup 31 h ago`, `unknown · maintain does not run`: the state, and
@@ -259,6 +257,29 @@ pub(super) fn late(state: RoleState, tick_age_s: u64, held_by: Option<&str>) -> 
     })
 }
 
+/// A collect that a prune has wait (docs/spec/collect.md#prune-pause).
+pub(super) const WAITS_FOR_PRUNE: &str = "Collect waits for a prune: no relay is read until it ends, and then collect \
+                                          goes on by itself. Nothing to do.";
+
+/// Why a collect whose process lives reads no relay now, and the command to go on with: it is late, a prune has it wait,
+/// or the disk is almost full.
+pub(super) fn reads_nothing(
+    state: RoleState,
+    tick_age_s: u64,
+    held_by: Option<&str>,
+) -> Option<(String, Option<&'static str>)> {
+    if state != RoleState::Paused {
+        return late(state, tick_age_s, held_by).map(|why| (why, Some(LOG)));
+    }
+    Some(match held_by {
+        Some(PRUNE) => (WAITS_FOR_PRUNE.to_owned(), None),
+        _ => (
+            format!("Collect waits: the disk is almost full. {NOTHING_LOST}"),
+            Some("bigbrotr status disk"),
+        ),
+    })
+}
+
 /// `last tick 31 s ago`.
 pub(super) fn last_tick(age_s: u64) -> String {
     format!("last tick {} ago", age(age_s.saturating_mul(1000)))
@@ -318,8 +339,12 @@ fn role(
 /// The relays, that none answers until its alert fires, then the new events and the live lag.
 pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<Vec<String>> {
     if c.state == RoleState::Paused {
+        let why = match c.held_by.as_deref() {
+            Some(PRUNE) => "waits for a prune",
+            _ => "live subscriptions closed",
+        };
         return vec![
-            vec!["live subscriptions closed".to_owned()],
+            vec![why.to_owned()],
             vec!["what live misses now is fetched again when it goes on".to_owned()],
         ];
     }

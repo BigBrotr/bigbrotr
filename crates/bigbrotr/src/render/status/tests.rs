@@ -22,7 +22,7 @@ use crate::status::backup::{BackupDoc, FailedProof, Running};
 use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
 use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, derived, governor, monitor_only, part, rows};
-use crate::status::{CollectNow, RelayNow, build};
+use crate::status::{CollectNow, PRUNE, RelayNow, build};
 
 /// The document of the first example of docs/spec/cli.md#status.
 fn first_screen() -> StatusDoc {
@@ -246,6 +246,24 @@ fn late(collect: &mut Option<CollectStatus>) {
     c.held_by = Some("chain".to_owned());
 }
 
+/// `collect` waits for a prune that began half an hour ago (docs/spec/collect.md#prune-pause).
+fn waits(collect: &mut Option<CollectStatus>) {
+    let c = collect.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Paused, 1_800);
+    c.held_by = Some(PRUNE.to_owned());
+}
+
+/// The first screen while a prune runs, with the verdict that `status` gives then.
+fn a_prune_runs() -> StatusDoc {
+    let mut doc = first_screen();
+    waits(&mut doc.roles.collect);
+    doc.verdict.state = VerdictState::Warn;
+    doc.verdict.reason = None;
+    doc.verdict.value =
+        Some("collect waits for a prune: no relay is read until it ends".to_owned());
+    doc
+}
+
 /// The memory of history is full, and a history whose collect is late.
 fn full_memory(is_late: bool) -> HistoryDoc {
     let mut doc = history_with_credit();
@@ -368,7 +386,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
-        "collects": true, "collect": "running", "heartbeat_age_s": 4,
+        "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
         "revisit": [
             { "url": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
             { "url": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
@@ -473,6 +491,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/paused", &paused()),
         first("status/stale", &stale()),
         first("status/late", &late_collect()),
+        first("status/prune-runs", &a_prune_runs()),
         first("status/not-applied", &not_applied()),
         first("status/unknown", &nobody_looks()),
         first("status/warning", &warned()),
@@ -502,8 +521,11 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     let detail = "bigbrotr status collect -v";
     let mut late_stages = stages();
     late(&mut late_stages.collect);
+    let mut waiting = stages();
+    waits(&mut waiting.collect);
     for (name, typed, doc) in [
         ("status/collect-late", part, late_stages),
+        ("status/collect-prune-runs", part, waiting),
         ("status/collect", part, stages()),
         ("status/collect-first", part, no_stages()),
         ("status/collect-behind", part, behind()),
@@ -1099,6 +1121,33 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
     relays.backoff.clear();
     let disk = v.disk_part(DiskFreeMin::Auto);
     (first, v.collect_part(), v.history_part(), disk, relays)
+}
+
+// Property: while a prune has collect wait, each part that is about collect says that it waits and goes on by itself: it
+// gives no command, and none says that nothing was deleted, for the prune deletes. Source of truth:
+// docs/spec/collect.md#prune-pause.
+#[test]
+fn a_prune_is_named_in_each_part() {
+    let (mut histories, mut disks, mut relays, mut stages) =
+        (slow_history(), full_disk(), out_of_live(), stages());
+    waits(&mut histories.collect);
+    waits(&mut disks.collect);
+    waits(&mut stages.collect);
+    let held = stages.collect.as_ref().unwrap();
+    (relays.collect, relays.heartbeat_age_s) = (Some(held.state), Some(held.heartbeat_age_s));
+    relays.held_by.clone_from(&held.held_by);
+    for text in [
+        status(&a_prune_runs(), &PIPE),
+        collect(&stages, &PIPE),
+        history(&histories, &PIPE),
+        disk(&disks, &PIPE),
+        relays_part(&relays, &PIPE),
+    ] {
+        let (first, rest) = text.split_once('\n').unwrap();
+        assert!(first.contains("for a prune"), "{text}");
+        assert!(!rest.starts_with("fix\t"), "{text}");
+        assert!(!text.contains(NOTHING_LOST), "{text}");
+    }
 }
 
 // Property: with a file that runs no collect, the first screen and each part that names collect say so or leave it out,
