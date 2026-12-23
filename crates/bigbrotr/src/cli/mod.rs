@@ -226,9 +226,9 @@ pub(crate) enum ConfigCmd {
         /// Treat warnings as errors (exit 3)
         #[arg(long)]
         strict: bool,
-        /// Explain the level of kind N and the rule that decides it (repeatable)
-        #[arg(long = "kind", value_name = "N")]
-        kind: Vec<u16>,
+        /// Explain the level of each kind of a comma-separated list, and the rule that decides it
+        #[arg(long, value_name = "LIST", value_delimiter = ',')]
+        kinds: Vec<u16>,
     },
     /// Write deploy/ and the marked block of .env from bigbrotr.toml (docs/spec/cli.md#short-commands)
     Env,

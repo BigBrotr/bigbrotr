@@ -696,7 +696,7 @@ fn disk(view: &View, style: &Style) -> String {
     let _ = writeln!(
         s,
         "{arrow} ways forward: more disk; bigbrotr prune --before YYYY-MM drops whole months at once, under every \
-         guard; fewer kinds (bigbrotr config check --kind N)."
+         guard; fewer kinds (bigbrotr config check --kinds LIST)."
     );
     s
 }

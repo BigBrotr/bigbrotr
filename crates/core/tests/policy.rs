@@ -416,8 +416,8 @@ fn many_runs_merge_to_the_cap() {
 
 /// History never asks for an ephemeral kind, and an ephemeral kind named at `full` or `meta` is kept from live only:
 /// the note of a history row names it skipped, so its history coverage stays unknown. Source of truth:
-/// docs/spec/collect.md#levels, and the `config check --kind` example of docs/spec/config.md#filters (24133 at `full`
-/// is "live only"; the history filter asks all kinds and not 24133); the runs resolved here by hand.
+/// docs/spec/config.md#filters ("A kept ephemeral kind (`"24133" = "full"`) is asked from live only", so "its history
+/// has no coverage"); the runs resolved here by hand.
 #[test]
 fn history_kinds_leave_out_the_ephemeral() {
     // The policy of collect: every ephemeral kind skipped, as for live.
