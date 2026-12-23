@@ -643,6 +643,51 @@ fn attempt_cols(r: &CandRow) -> (i16, Option<SystemTime>, Option<String>, String
     (r.6, r.7, r.8.clone(), r.9.clone())
 }
 
+/// The URLs of the candidates of `networks` that are due at `at`, in the order of the read.
+async fn due_urls(
+    pg: &tokio_postgres::Client,
+    at: u64,
+    networks: &[Network],
+    limit: i64,
+) -> Vec<String> {
+    let rows = candidate::due(pg, t(at), networks, limit).await.unwrap();
+    rows.iter().map(|c| c.url.as_str().to_owned()).collect()
+}
+
+// Property: `due` gives the candidates of the networks it is asked for and of no other, so no network keeps another out
+// of a pass: with 1,000 onion candidates, all older than the one clearnet candidate, a read of 1,000 on clearnet gives
+// that one and a read on Tor the 1,000, where a read of both at once has no place for clearnet. Source of truth:
+// docs/spec/census.md#validation ("Who validates"), the rows written here.
+#[tokio::test]
+async fn candidate_networks_apart() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    const A: &str = "wss://a.example.com";
+    let a = Candidate {
+        next_attempt_at: Some(t(DAY_START + 600)),
+        ..cand(A, DAY_START)
+    };
+    assert!(candidate::upsert(pg, &a).await.unwrap());
+    // A base32 name has the digits 2 to 7: the digits of n are written with letters.
+    pg.execute(
+        "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, attempts, \
+           next_attempt_at, status) \
+         SELECT 'ws://' || lpad(translate(n::text, '0123456789', 'cdefghijkl'), 56, 'b') || '.onion', 'tor', day, \
+           'event', day, 0, day + n * interval '1 ms', 'waiting' \
+         FROM generate_series(1, 1000) AS n, (SELECT $1::timestamptz AS day) AS d",
+        &[&t(DAY_START)],
+    )
+    .await
+    .unwrap();
+    let due = |networks: &'static [Network]| due_urls(pg, DAY_START + 600, networks, 1_000);
+    assert_eq!(due(&[Network::Clearnet]).await, [A]);
+    let tor = due(&[Network::Tor]).await;
+    assert_eq!(tor.len(), 1_000);
+    assert!(tor.iter().all(|url| url.ends_with(".onion")));
+    assert_eq!(due(&[Network::Clearnet, Network::Tor]).await, tor);
+    assert_eq!(due(&[]).await, Vec::<String>::new());
+}
+
 // Property: a candidate URL has one row. Its first write sets the discovery columns for good. A later mention moves
 // only last_mentioned_at, to the later of the two: it never changes the attempt columns or the status, also of an
 // expired row. `attempt` writes only the attempt columns and the status, and writes nothing for an unknown URL. `due`
@@ -723,22 +768,17 @@ async fn candidate_rows() {
     };
     candidate::upsert(pg, &b).await.unwrap();
     candidate::upsert(pg, &c).await.unwrap();
-    let due = |at: u64, limit: i64| async move {
-        candidate::due(pg, t(at), &[Network::Clearnet], limit)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|c| c.url.as_str().to_owned())
-            .collect::<Vec<_>>()
-    };
+    let both = [Network::Clearnet, Network::Tor];
+    let due = |at: u64, limit: i64| due_urls(pg, at, &both, limit);
     assert_eq!(due(DAY_START + 299, 10).await, Vec::<String>::new());
     assert_eq!(due(DAY_START + 600, 10).await, [B, A]);
     assert_eq!(due(DAY_START + 600, 1).await, [B]);
     let read = candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], 10)
         .await
         .unwrap();
+    assert_eq!(read.len(), 1);
     assert_eq!(
-        read[1],
+        read[0],
         Candidate {
             last_mentioned_at: t(DAY_START + 200),
             attempts: 1,

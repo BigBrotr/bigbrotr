@@ -333,11 +333,6 @@
       "description": "The status row of the census: its last check and the health of the active relays.",
       "type": "object",
       "properties": {
-        "heartbeat_age_s": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
         "clock_offset_s": {
           "description": "How far the clock of the host is ahead of the hosts that answer the census, in seconds\n(docs/spec/census.md#clock). Null while it is not known.",
           "type": [
@@ -345,6 +340,11 @@
             "null"
           ],
           "format": "int64"
+        },
+        "heartbeat_age_s": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         },
         "last_check_ms": {
           "description": "Null before the first check.",
@@ -370,6 +370,7 @@
         "since_ms",
         "heartbeat_age_s",
         "last_check_ms",
+        "clock_offset_s",
         "relays"
       ]
     },
