@@ -1033,8 +1033,9 @@ mod chain {
     fn random<T: Clone + std::fmt::Debug>(
         sessions: impl Strategy<Value = Vec<T>>,
     ) -> impl Strategy<Value = Random<T>> {
+        let burst = (prop::collection::vec(op(), 0..20), sessions);
         (
-            prop::collection::vec((prop::collection::vec(op(), 0..20), sessions), 0..6),
+            prop_oneof![1 => Just(Vec::new()), 3 => prop::collection::vec(burst, 0..6)],
             prop_oneof![Just(2_000i64), 0..400_000i64],
             prop::sample::subsequence(FAULTS.to_vec(), 0..=3),
             prop::bool::weighted(0.2),
@@ -1314,7 +1315,7 @@ mod chain {
         let (mut now, mut recv, mut number) = (CLOCK0, RECV0, 0);
         let mut failed = 0;
         // Not 40: the rarest seeded bug, a `pinned` time that no epoch clears after a crash, comes up once in 10 rounds
-        // (16 seeds, the latest in round 26); a buffer that waits while its month is hot, once in 4.
+        // (16 seeds, the latest in round 20); a buffer that waits while its month is hot, once in 5.
         let rounds = rounds::rounds(80);
         for step in 0..rounds {
             let c = strategy.new_tree(&mut runner).unwrap().current();
@@ -1695,9 +1696,9 @@ mod chain {
                 facts.assert_invariants(acked, at);
             };
 
-        // Not 30: a held live row that passes an earlier one of its cursor, seeded, comes up once in 7 rounds (16 seeds,
-        // the latest in round 13).
-        let rounds = rounds::rounds(60);
+        // Not 40: a held live row that passes an earlier one of its cursor, seeded, comes up once in 8 rounds (16 seeds,
+        // the latest in round 21).
+        let rounds = rounds::rounds(80);
         for step in 0..rounds {
             let c = strategy.new_tree(&mut runner).unwrap().current();
             let at = format!("step {step}: {c:?}");
