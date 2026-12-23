@@ -41,11 +41,13 @@ while (defined(my $from = recv($s, my $p, 65535, 0))) {
   print "tcp $to $port\n" if $proto == 6 && length($rest) >= 14 && (ord(substr($rest, 13, 1)) & 0x12) == 2;
   next if $proto != 17;
   if ($port != 53) { print "udp $to $port\n"; next }
+  my $count = unpack('x12n', $rest . "\0" x 300);            # QDCOUNT: a line that no place allows but for one question
+  if ($count != 1) { print "dns $to $count questions\n"; next }
   my ($at, @name) = 20;                                      # after the UDP header and the DNS header
   while ($at < length($rest) and my $n = ord(substr($rest, $at, 1))) { push @name, substr($rest, $at + 1, $n); $at += 1 + $n }
   my ($name, $kind) = (join('.', @name), unpack('x' . ($at + 1) . 'n', $rest . "\0" x 300));
   $name =~ s/[^!-~]/?/g;
-  print "dns $to ", {1 => 'A', 28 => 'AAAA'}->{$kind} // $kind, " $name\n";
+  print "dns $to ", {1 => 'A', 2 => 'NS', 5 => 'CNAME', 12 => 'PTR', 28 => 'AAAA'}->{$kind} // $kind, " $name\n";
 }
 "#;
 
