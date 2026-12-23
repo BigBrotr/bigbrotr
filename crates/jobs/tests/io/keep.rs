@@ -959,6 +959,59 @@ async fn locators_go_with_their_month() {
     rig.holds_all_but(&["202601", "202602", "202603"]).await;
 }
 
+// Property: a disk guard holds the rebuild of the locators back, so under it their rows of a removed month count as data and
+// the months go on. The history guard holds, and the size is one that 2026-01 reaches only with its rows in the locators:
+// after its removal the round announces 2026-02 and takes it a day later, and the data is below the size with no rebuild.
+// The same record with a free disk asks for no second month and says what waits. With a size that all older months
+// together do not reach, `above` is larger under the guard by exactly the bytes that wait without it. Source of truth:
+// docs/spec/flow.md#disk ("Compaction, rebuilds and imports stay stopped under both guards"), the free space that
+// `system.disks` gives, and the bytes on disk that SQL of the test reads.
+#[tokio::test]
+async fn a_disk_guard_counts_the_locators() {
+    let rig = Rig::of(600).await;
+    rig.merged().await;
+    // The history guard holds below 5/3 of `disk_free_min`, the collection guard below 4/3: 3/2 is between them.
+    let free = rig.number("SELECT min(free_space) FROM system.disks").await;
+    let guarded = Job {
+        disk_free_min: DiskFreeMin::Bytes(free / 3 * 2),
+        ..rig.job()
+    };
+    let held = go::go_ahead(guarded.store, guarded.disk_free_min).await;
+    assert_eq!(held, Bulk::Pause);
+
+    let (locators, rows) = rig.locators(&["202601"]).await;
+    let part = locators.iter().map(|l| l.0).sum::<u64>() * rows / locators[0].1;
+    let bytes = rig.bytes().await - rig.bytes_of(&["202601"]).await - part / 2;
+    let keep = size(bytes);
+    let round = async |now| {
+        let round = keep::round(guarded, &keep, at(now)).await.unwrap().unwrap();
+        (round.removed.map(|(month, _)| month), round.plan)
+    };
+    let (removed, plan) = round(JULY).await;
+    assert_eq!((removed, plan.first_kept), (None, Some(month("2026-02"))));
+    let (removed, plan) = round(JULY + DAY).await;
+    assert_eq!(removed, Some(month("2026-01")));
+    assert_eq!(plan.next, removal("2026-02", JULY + 2 * DAY));
+    assert_eq!((plan.above, plan.waiting), (None, None));
+
+    rig.merged().await;
+    let plan = rig.plan(&keep, JULY + DAY).await;
+    assert_eq!((plan.asked, plan.above), (false, None));
+    let waiting = plan.waiting.unwrap();
+    let least = size(rig.bytes_of(&["202604", "202605", "202606"]).await);
+    let calm = rig.plan(&least, JULY + DAY).await;
+    let held = keep::plan(guarded, &least, at(JULY + DAY)).await.unwrap();
+    assert_eq!((calm.waiting, held.waiting), (Some(waiting), None));
+    assert_eq!(held.above, Some(calm.above.unwrap() + waiting));
+
+    let (removed, plan) = round(JULY + 2 * DAY).await;
+    assert_eq!(removed, Some(month("2026-02")));
+    assert_eq!((plan.asked, plan.above, plan.waiting), (false, None, None));
+    assert_eq!(rig.announced().await, None);
+    assert!(rig.bytes().await <= bytes);
+    rig.holds_all_but(&["202601", "202602"]).await;
+}
+
 // Property: events with a date in the future, which anyone can write, move neither the end of the record nor its 3
 // newest months. The record stopped in 2026-06 with one event in each of 2027-04, 2027-05 and 2027-06, and the clock is
 // right, 2027-07-01: a duration of 4 months takes 2026-01 and 2026-02, as without them, and then no round removes one; a

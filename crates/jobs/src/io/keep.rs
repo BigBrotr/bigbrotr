@@ -80,7 +80,7 @@ pub struct Plan {
     pub above: Option<u64>,
     /// With a size, and the data above it: the bytes of the locators beyond the events of the record, the rows of removed
     /// months. They go with the rebuild of the locators and not with a month, so for the months and for `above` they are
-    /// gone already.
+    /// gone already. `None` under a disk guard, which holds the rebuild back: there they count as data.
     pub waiting: Option<u64>,
     /// Why no month goes: the bytes of the newest months, which never go, when they alone are above the size.
     pub newest_bytes: Option<u64>,
@@ -303,7 +303,14 @@ async fn by_duration(
 async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, Plan), Error> {
     let newest = record.newest_bytes(job.store).await?;
     let locators = Locators::read(job).await?;
-    let mut left = record.bytes.saturating_sub(locators.dead);
+    // Under a disk guard no rebuild starts (docs/spec/flow.md#disk): with these bytes as gone no month would go, and the
+    // guard would stay.
+    let waiting = if locators.dead > 0 && disk_guard(job).await? {
+        0
+    } else {
+        locators.dead
+    };
+    let mut left = record.bytes.saturating_sub(waiting);
     let mut go = Vec::new();
     if left > size && newest <= size {
         let old = record.held.iter().copied().filter(|&m| m < record.newest);
@@ -319,14 +326,15 @@ async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, 
     let plan = Plan {
         first_kept: first_kept.map(|&m| month(m)).transpose()?,
         above: (left > size).then(|| left - size),
-        waiting: (record.bytes > size && locators.dead > 0).then_some(locators.dead),
+        waiting: (record.bytes > size && waiting > 0).then_some(waiting),
         newest_bytes: (newest > size).then_some(newest),
         ..Plan::default()
     };
     Ok((go, plan))
 }
 
-/// The locators beside the events of the record (docs/spec/data.md#locators).
+/// The locators that a removal queues for a rebuild, beside the events of the record (docs/spec/data.md#locators).
+/// `by_arrival` is none of them: it keeps the rows of a removed month.
 struct Locators {
     /// The rows of `events` by month; those of the overflow partitions under 0.
     events: BTreeMap<u32, u64>,
