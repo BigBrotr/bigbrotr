@@ -16,6 +16,7 @@ mod deletions;
 mod facets;
 mod graph;
 mod holder_month;
+mod holders;
 mod level_raise;
 mod monthly;
 mod overlap;

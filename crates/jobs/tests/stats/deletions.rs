@@ -82,7 +82,7 @@ GROUP BY relay, kind ORDER BY relay, kind";
 
 /// What a relay says of a target at a second: the kinds of evidence that the record has.
 #[derive(Clone, Copy, Debug)]
-enum Says {
+pub(crate) enum Says {
     /// A check of the claim `deleted_target`, with its outcome.
     Check(&'static str, u64),
     Gone(u64),
@@ -95,10 +95,10 @@ enum Says {
     /// A sighting of a method that had not given the target.
     Given(&'static str, u64),
 }
-use Says::{Audit, Back, Check, Given, Gone, Horizon};
+pub(crate) use Says::{Audit, Back, Check, Given, Gone, Horizon};
 
 /// Writes what `address` says of the event `of`.
-async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
+pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
     let (ca, id) = (of.at, &of.id);
     let time = |at: u64| format!("toDateTime64({at}, 3, 'UTC')");
     let session = |method: &str, at: u64, filter: &str| {
@@ -142,7 +142,7 @@ async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
 }
 
 /// `n` relays with the numbers from 10.
-async fn relays(rig: &Rig, n: u32) {
+pub(crate) async fn relays(rig: &Rig, n: u32) {
     rig.ch(&format!(
         "INSERT INTO relays (id, url, network, host) \
          SELECT number, concat('wss://r', toString(number), '.example'), 'clearnet', number FROM numbers(10, {n})"

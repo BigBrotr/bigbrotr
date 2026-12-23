@@ -44,7 +44,7 @@ const ABSENCE: [&str; 2] = ["selective_absence", "selective_absence_author"];
 
 /// The monthly tables, each one below the monthly tables that its file reads: a caller that takes their due months in
 /// this order runs `overlap` of a month before its `replication_month`.
-pub fn tables() -> Result<[Table; 6], Error> {
+pub fn tables() -> Result<[Table; 7], Error> {
     let table = |name, reads| -> Result<Table, Error> {
         Ok(Table {
             name,
@@ -59,6 +59,7 @@ pub fn tables() -> Result<[Table; 6], Error> {
         table("holder_month", Reads::Ranks)?,
         table("author_volume_month", Reads::Authors)?,
         table("deletion_compliance", Reads::Requests)?,
+        table("no_holder_left", Reads::Holders)?,
     ])
 }
 
