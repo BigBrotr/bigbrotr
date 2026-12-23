@@ -472,10 +472,11 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
             Health::Unknown => "was not checked yet",
         },
     };
-    if doc.live.is_some() && doc.state == RelayState::Active {
-        if let Some((why, fix)) = held(shown.collect.as_ref()) {
-            return (format!("This relay {is}. {why}"), fix);
-        }
+    if doc.live.is_some()
+        && doc.state == RelayState::Active
+        && let Some((why, fix)) = held(shown.collect.as_ref())
+    {
+        return (format!("This relay {is}. {why}"), fix);
     }
     let read = match doc.live.as_ref().map(|l| l.socket.as_str()) {
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",
