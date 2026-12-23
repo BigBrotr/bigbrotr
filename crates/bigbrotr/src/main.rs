@@ -674,7 +674,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         ),
         Error::PruneIndexIncomplete { fix, .. } => (
             ProblemType::IndexIncomplete,
-            "the prune waits: the index is incomplete".into(),
+            "the prune cannot find the event now: the index is incomplete".into(),
             fix.as_str(),
         ),
         Error::CollectNotStopped { .. } => (
@@ -797,9 +797,10 @@ mod tests {
         assert_eq!(store_exit(&e), 1);
     }
 
-    // Property: a `prune --id` that stopped because the index hides its event is `index-incomplete` with exit 1, never
-    // `prune-refused` (nothing was logged) nor `prune-no-room` (free space changes nothing), and its text and its fix
-    // are those of the store. Source of truth: docs/spec/cli.md#prune, docs/spec/api.md#errors.
+    // Property: a `prune --id` whose event the index can hide is `index-incomplete` with exit 1, as a retry later can
+    // succeed, never `prune-refused` (2: a retry fails again) nor `prune-no-room` (free space changes nothing), and its
+    // text and its fix are those of the store. Source of truth: docs/spec/cli.md#exit-codes and #prune,
+    // docs/spec/api.md#errors.
     #[test]
     fn prune_waits_for_the_index_problem() {
         let e = Error::PruneIndexIncomplete {

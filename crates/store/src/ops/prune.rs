@@ -1189,8 +1189,8 @@ async fn freed(
 struct Lock(JobLock);
 
 impl Lock {
-    /// `Err(PruneRunning)` while another process holds it, which names each `running` row: a rewrite with no room
-    /// waits, and no process runs it (docs/spec/data.md#prune-restart).
+    /// `Err(PruneRunning)` while another process holds it, which names each `running` row: a rewrite with no room waits,
+    /// and so does an `--id` whose event the index hides, and no process runs them (docs/spec/data.md#prune-restart).
     async fn take(store: &Store) -> Result<Lock, Error> {
         if let Some(lock) = JobLock::try_take(store, Key::PRUNE).await? {
             return Ok(Lock(lock));
@@ -1200,6 +1200,8 @@ impl Lock {
         for r in Run::running(store).await? {
             if room::waits(store, &r).await?.is_some() {
                 named.push(format!("{}, waits for room", r.progress()));
+            } else if keys::waits(store, &r).await? {
+                named.push(format!("{}, waits for id_index", r.progress()));
             } else {
                 runs = true;
                 named.push(format!("{}, in another process", r.progress()));
@@ -1268,6 +1270,15 @@ async fn finish_locked(
         // of maintain, must not wait for it (docs/spec/flow.md#disk: "the guards must not block the way out").
         if let Some(reason) = room::waits(store, &run).await? {
             tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
+            continue;
+        }
+        // Before the pause of collect, which would be for nothing. Step 1 looks again: a rebuild can begin in the wait
+        // for the writer.
+        if keys::waits(store, &run).await? {
+            tracing::warn!(
+                id = run.id,
+                "a prune waits for id_index: its row stays running"
+            );
             continue;
         }
         let pause = Pause::of(store, &run.form, hooks.bound).await?;

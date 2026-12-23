@@ -133,8 +133,8 @@ pub enum Error {
     /// "Rewrites under a full disk"): refused before step 0 with no row, or stopped between two partitions with its row
     /// `running`. `detail` says which and the state left; `fix` is the way on.
     PruneNoRoom { detail: String, fix: String },
-    /// `prune --id` stopped at its step 1, as an incomplete `id_index` can hide the event (docs/spec/data.md#prune-restart):
-    /// nothing is removed, and its row is `running`. `detail` names the row; `fix` is the way on.
+    /// `prune --id` finds no event, and an incomplete `id_index` can hide it (docs/spec/cli.md#prune): before step 0 with
+    /// no row, or at step 1 with its row `running`. Nothing is removed. `detail` says which; `fix` is the way on.
     PruneIndexIncomplete { detail: String, fix: String },
     /// A prune that pauses collect gave up its wait for the writer of collect to stop, before its first step
     /// (docs/spec/collect.md#prune-pause, step 3). `detail` names what still ran: the collect lock, or inserts of the

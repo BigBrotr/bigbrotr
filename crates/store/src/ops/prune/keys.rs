@@ -7,7 +7,9 @@
 use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
-use super::{Lock, Month, Plan, SIGHTING_KEY, Stop, delete_marked, freed, npub, room, window};
+use super::{
+    Form, Lock, Month, Plan, Run, SIGHTING_KEY, Stop, delete_marked, freed, npub, room, window,
+};
 use crate::locator::Look;
 use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, ch_error};
@@ -128,8 +130,8 @@ fn keys(id: u64) -> String {
 }
 
 /// What the selection removes: its events and their sightings per partition, each key once, and an estimate of the
-/// space that the compaction of those partitions frees. With no event found, `--id` refuses while `id_index` is
-/// incomplete: the event can be stored where the index does not reach it yet (docs/spec/data.md#locators).
+/// space that the compaction of those partitions frees. `Err(PruneIndexIncomplete)` when `--id` finds no event while
+/// `id_index` is incomplete: it can be stored where the index does not reach it yet (docs/spec/data.md#locators).
 pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
     let ch = store.clickhouse();
     let find = select.find();
@@ -143,11 +145,11 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         .map_err(ch_error("read the events to remove"))?;
     if events.is_empty() {
         if is_hidden(store, before).await? {
-            return Err(Error::PruneRefused {
-                reason: "id_index finds no stored event with this id, and id_index is incomplete now: maintain \
-                         rebuilds it"
+            return Err(Error::PruneIndexIncomplete {
+                detail: "id_index finds no stored event with this id, but it is incomplete now, so the event can be \
+                         stored; nothing was changed"
                     .to_owned(),
-                fix: "bigbrotr status, then the same prune once maintain has rebuilt id_index".to_owned(),
+                fix: "bigbrotr rebuild id_index, if no rebuild of it runs; then the same prune".to_owned(),
             });
         }
         return Ok(Plan {
@@ -167,7 +169,7 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         + freed(store, "sightings", &[], &sightings).await?;
     let n: u64 = events.iter().map(|(_, n)| n).sum();
     Ok(Plan {
-        form: Some(super::Form::Keys(select)),
+        form: Some(Form::Keys(select)),
         months: events.iter().map(|(p, _)| *p).collect(),
         rows: n + sightings.iter().map(|(_, n)| n).sum::<u64>(),
         bytes,
@@ -192,6 +194,18 @@ async fn is_hidden(store: &Store, before: Option<Look>) -> Result<bool, Error> {
     };
     let now = store.look(before.locator).await?;
     Ok(before.proves_miss(&now).is_err())
+}
+
+/// Whether a run waits for `id_index`: at step 0 the index finds no event of `--id`, and it can hide one.
+pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
+    let Form::Keys(select @ Select::Id(_)) = run.form else {
+        return Ok(false);
+    };
+    if run.step > 0 {
+        return Ok(false);
+    }
+    let before = look(store, select).await?;
+    Ok(!any(store, "events", &select.find()).await? && is_hidden(store, before).await?)
 }
 
 /// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the

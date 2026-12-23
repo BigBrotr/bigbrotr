@@ -2454,10 +2454,10 @@ async fn author_and_id_exact() {
     doctor_clean(&db).await;
 }
 
-// Property: `--id` of a stored event is refused (exit 2) and changes nothing after a rebuild of `id_index` that stopped
-// with the table empty; once a rebuild has ended, the same prune removes the event. Source of truth:
+// Property: `--id` of a stored event, a dry run too, exits 1 and changes nothing after a rebuild of `id_index` that
+// stopped with the table empty; once a rebuild has ended, the same prune removes the event. Source of truth:
 // docs/spec/statistics.md#rebuild (while the state is `rebuilding`, a miss in the locator answers "index incomplete"),
-// `ops::rebuild`, the code of `bigbrotr rebuild`.
+// docs/spec/cli.md#exit-codes (1: "id index being rebuilt"), `ops::rebuild`, the code of `bigbrotr rebuild`.
 #[tokio::test]
 async fn id_while_index_rebuilds() {
     use super::compact::ROOM;
@@ -2473,8 +2473,14 @@ async fn id_while_index_rebuilds() {
     };
     index(Hooks::killed(Step::Truncated)).await;
     let confirm = hex::encode(id.0);
-    let refused = prune::apply(db.store(), Action::Id(id), Some(&confirm), false).await;
-    assert_eq!(refused.unwrap_err().exit_code(), 2);
+    for dry_run in [true, false] {
+        let e = prune::apply(db.store(), Action::Id(id), Some(&confirm), dry_run)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::PruneIndexIncomplete { .. }), "{e}");
+        assert_eq!(e.exit_code(), 1);
+        assert!(e.to_string().ends_with("nothing was changed"), "{e}");
+    }
     assert_eq!(record_rows(&db).await, before);
     assert!(forms_logged(&db).await.is_empty());
 
@@ -2486,9 +2492,12 @@ async fn id_while_index_rebuilds() {
 
 // Property (race): a rebuild that empties `id_index` after `--id` has found its event and before its step 1 stops the
 // prune with exit 1 and a text that says what is still stored: nothing is removed, and the row stays `running` at step
-// 0. The start of maintain goes on beside it while the index is empty, and finishes it once a rebuild has ended: the
-// event and its sightings are gone, and only then the row is `done`. Source of truth: docs/spec/data.md#prune-restart,
-// `ops::rebuild`, the code of `bigbrotr rebuild`, run in the hook after step 0.
+// 0. While the index is empty the row waits: the start of maintain goes on and takes no pause of collect for it (the
+// token of the fence stays), the same prune exits 1 again and writes no second row, a `--before` beside it runs to its
+// end, and a prune that finds the lock taken names it as a row that waits, not as one that a process runs. Once a
+// rebuild has ended the start finishes it: the event and its sightings are gone, and only then the row is `done`.
+// Source of truth: docs/spec/data.md#prune-restart, docs/spec/cli.md#exit-codes, `ops::rebuild`, the code of `bigbrotr
+// rebuild`, run in the hook after step 0.
 #[tokio::test]
 async fn id_while_index_empties_before_step_1() {
     use super::compact::ROOM;
@@ -2496,7 +2505,8 @@ async fn id_while_index_empties_before_step_1() {
     use bigbrotr_store::pg::rows::marked_day::Locator;
     let (db, events) = form_setup().await;
     let before = record_rows(&db).await;
-    let id = events[5].id;
+    // of 2025-01, a month that the `--before` below keeps
+    let id = events[12].id;
     let index = async |hooks| {
         let mut months = |_: &_| {};
         let run = rebuild::run_with(db.store(), Locator::IdIndex, ROOM, &mut months, hooks);
@@ -2504,31 +2514,60 @@ async fn id_while_index_empties_before_step_1() {
     };
     let logged = async || {
         let rows = forms_logged(&db).await;
-        assert_eq!(rows.len(), 1);
-        (rows[0].3.clone(), rows[0].4)
+        rows.into_iter()
+            .map(|r| (r.0, r.3, r.4))
+            .collect::<Vec<_>>()
     };
+    let row = |what: &str, state: &str, step| (what.to_owned(), state.to_owned(), step);
     let emptied = Hooks::awaiting(0, index(Hooks::killed(Step::Truncated)));
     let e = prune::apply_with(db.store(), Action::Id(id), emptied)
         .await
         .unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
     assert!(e.to_string().contains("the event is still stored"), "{e}");
-    for _ in 0..2 {
-        assert_eq!(record_rows(&db).await, before);
-        assert_eq!(logged().await, ("running".to_owned(), 0));
-        assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
-    }
+    let token = fence_token(&db).await;
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    let confirm = hex::encode(id.0);
+    let again = async || {
+        prune::apply(db.store(), Action::Id(id), Some(&confirm), false)
+            .await
+            .unwrap_err()
+    };
+    let e = again().await;
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert_eq!(fence_token(&db).await, token);
+    assert_eq!(record_rows(&db).await, before);
+    assert_eq!(logged().await, [row("id", "running", 0)]);
+
+    let beside = async {
+        assert_eq!(
+            again().await.to_string(),
+            format!(
+                "prune in progress: id {confirm}, step 0 of 3, waits for id_index; prune in progress: months 2024-11, \
+                 step 2 of 3, in another process; this prune changed nothing"
+            )
+        );
+    };
+    let hooks = Hooks::awaiting(2, beside);
+    let doc = prune::before_with(db.store(), month("2024-12"), History::LiveOnly, hooks).await;
+    assert!(doc.unwrap().finished.is_empty());
 
     index(Hooks::default()).await;
-    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     let gone = of(&events, |e| e.id == id);
-    assert_eq!(record_rows(&db).await, without(&before, &gone));
-    assert_eq!(logged().await, ("done".to_owned(), 3));
+    let left = record_rows(&db).await;
+    let want = without(&left, &gone);
+    assert_ne!(left, want, "the event is still stored");
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_eq!(record_rows(&db).await, want);
+    assert_eq!(
+        logged().await,
+        [row("id", "done", 3), row("months", "done", 3)]
+    );
 }
 
 // Property (edge: an unknown id): `--id` of an id that no stored event has removes nothing and writes no row; while
-// a day of `id_index` is marked for rebuild, the index cannot prove that, and the same prune is refused (exit 2) and
-// changes nothing. Source of truth: docs/spec/data.md#locators (a miss while a day is marked proves nothing), the
+// a day of `id_index` is marked for rebuild, the index cannot prove that, and the same prune exits 1 and changes
+// nothing. Source of truth: docs/spec/data.md#locators (a miss while a day is marked proves nothing), the
 // mark written here.
 #[tokio::test]
 async fn id_while_index_incomplete() {
@@ -2547,7 +2586,7 @@ async fn id_while_index_incomplete() {
     let e = prune::apply(db.store(), unknown, Some(&name), false)
         .await
         .unwrap_err();
-    assert_eq!(e.exit_code(), 2, "{e}");
+    assert_eq!(e.exit_code(), 1, "{e}");
     // A stored id is found through the index while a day is marked.
     let doc = confirmed(db.store(), Action::Id(events[5].id)).await;
     assert_eq!(doc.events, Some(1));
