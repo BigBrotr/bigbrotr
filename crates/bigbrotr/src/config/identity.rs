@@ -9,6 +9,7 @@ use toml::de::DeValue;
 
 use super::{File, Finding, Item, NO_FILE};
 use crate::date::Date;
+use crate::key::Needs;
 
 /// The most characters of `name`: it stands in every line that cites a number (start value).
 const NAME_MAX: usize = 64;
@@ -59,6 +60,19 @@ pub(crate) fn identity(path: &Path) -> Result<Identity, Vec<Finding>> {
     match file.config() {
         Some(config) if file.errors.is_empty() => Ok(config.identity),
         _ if file.errors.iter().all(|f| f.rule == NO_FILE) => Ok(Identity::default()),
+        _ => Err(file.errors),
+    }
+}
+
+/// The keys that the file at `path` needs, for the key commands; none with no file. `Err`: the errors of the file.
+pub(crate) fn needs(path: &Path) -> Result<Needs, Vec<Finding>> {
+    let mut file = File::read(path, Date::today(), None);
+    match file.config() {
+        Some(config) if file.errors.is_empty() => {
+            file.outward(&config);
+            Ok(file.needs)
+        }
+        _ if file.errors.iter().all(|f| f.rule == NO_FILE) => Ok(Needs::default()),
         _ => Err(file.errors),
     }
 }

@@ -64,7 +64,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `config check [FILE] [--kinds <list>] [--strict]` | validate the file and print each value, its origin and its effects ([config.md#config-check](config.md#config-check)) | v0.1 |
 | `config env` | write `deploy/` and the marked block of `.env` from `bigbrotr.toml`, your lines of `.env` and the secret files present; create the bind folders. After it, `docker compose up -d` restarts exactly the roles whose keys changed ([config.md#reload](config.md#reload)) | v0.3 |
 | `upgrade [<version> \| --from <dir>] [--dry-run] [--confirm=<version>]` | with no argument, print this release, the next one and the newest; with one, fetch and check that release's `compose.yaml`, or read a candidate build's from a folder, and take the pre-upgrade backup ([upgrade](#upgrade)) | v0.3 |
-| `key show` · `key new identity\|probe\|nip85` · `key import identity <file>` | the installation's keys ([key](#key)); before v0.5 `key show` prints "used from v0.5" | v0.3; `key new probe` v0.5; `key new nip85` v0.10 |
+| `key show` · `key new identity\|probe\|nip85` · `key import identity <file>` | the installation's keys ([key](#key)) | v0.3; `key new probe` v0.5; `key new nip85` v0.10 |
 | `open [--token <name>]` | print the login link of the web interface, for the `ops` token or the named one | v0.6 |
 | `token new <name> [--ops] [--rows-per-minute N]` · `token list` · `token remove <name>` | make, list and remove the tokens of the web interface and the API ([Roles and short commands](#short-commands)) | v0.6 |
 | `notify test` | send a test alert to `notify_url` and a test request to `heartbeat_url`, and print the answer of each ([deploy.md#monitoring](deploy.md#monitoring)) | v0.3 |
@@ -1623,36 +1623,54 @@ Release: v0.5
 
 The installation uses up to three keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5); the `probe_key`, made only when the write probe is turned on; and the `nip85_key` (v0.10), a secret from which the NIP-85 service key of each view is derived, made only by `key new nip85` when NIP-85 publication is turned on ([nip85.md#service-key](nip85.md#service-key)). `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
 
-Built today: #2423 replaces the text below, which a gate test reads (`key::tests::texts_follow_the_spec_examples` and `key::tests::question_names_the_old_key`).
-
 ```
-$ ./bigbrotr key show                     # v0.3 and v0.4
-identity  npub1q8u0…k2xd · secrets/identity_key, mode 0600 · used from v0.5 (AUTH, NIP-66)
+$ ./bigbrotr key show                     # auth = "on", [census.publish] enabled = true
+identity  npub1q8u0…k2xd
+          secrets/identity_key · mode 0600
+          used by: collect (AUTH), census (NIP-66)
           keep a copy off this host: it is never in a backup
-$ ./bigbrotr key show                     # v0.5, with auth = "on" and [census.publish] enabled = true
-identity  npub1q8u0…k2xd · secrets/identity_key, mode 0600 · used by: collect (AUTH), census (NIP-66)
-          keep a copy off this host: it is never in a backup
-probe     none · made by: bigbrotr key new probe, when [census] write_probe = true
+probe     none
+          made by: bigbrotr key new probe, when [census] write_probe = true
+$ ./bigbrotr key new probe                # write_probe = true
+✓ new probe key
+  npub1w5fk…3tza
+  secrets/probe_key · mode 0600
+  keep a copy off this host
+  start the probe with it:
+  bigbrotr config env && docker compose up -d --force-recreate census
 $ ./bigbrotr key new nip85                # v0.10
-✓ new NIP-85 secret · secrets/nip85_key, mode 0600 · it never signs
-  service key of the current view (algorithm 1, seeds 1093…6d96): npub1yp8md5mpm0nx3vsq…
+✓ new NIP-85 secret
+  secrets/nip85_key · mode 0600 · it never signs
+  service key of the current view (algorithm 1, seeds 1093…6d96)
+  npub1yp8md5mpm0nx3vsq…
   publishing starts only with [rank.publish] enabled = true
 $ ./bigbrotr key new identity
-Replace the identity key npub1q8u0…k2xd?
-Relays that allow-listed it (paid or member relays) must be told the new npub. NIP-66 events
-then come from a new author. The old file stays as secrets/identity_key.old-2027-05-18.
+Replace the identity key?
+  npub1q8u0…k2xd
+Relays that allow-listed it (paid or member relays) must be told the new npub.
+NIP-66 events then come from a new author.
+The old file stays as secrets/identity_key.old-2027-05-18.
 Type "identity" to confirm: identity
-✓ new identity key npub1z7ad…9mqe · secrets/identity_key, mode 0600
+✓ new identity key
+  npub1z7ad…9mqe
+  secrets/identity_key · mode 0600
 ✓ wrote .env
-  keep a copy off this host · restart the roles that use it: docker compose up -d
-$ ./bigbrotr key import identity /tmp/registered.nsec
-✓ checked: nsec, one line, mode 0600 · npub1r4w2…0hjl · secrets/identity_key (old file kept as identity_key.old-2027-05-18)
+  keep a copy off this host
+  restart the roles that use it:
+  docker compose up -d --force-recreate collect census
+$ ./bigbrotr key import identity ./registered.nsec
+✓ checked: nsec, one line, mode 0600
+  npub1r4w2…0hjl
+  secrets/identity_key · mode 0600
+  old file kept as secrets/identity_key.old-2027-05-18
 ✓ wrote .env
+  restart the roles that use it:
+  docker compose up -d --force-recreate collect census
 ```
 
-Both run `config env` after the key file, because `.env` names the installation by the npub of the key ([config.md#identity](config.md#identity)): `✓ wrote .env`, and each other file that was not current. When `config env` cannot run (an error in `bigbrotr.toml`), the new key is in place, the old one is kept, and the command exits 1 with the fix; `config check` says `generated files stale` until then. After `key new identity` and `key import identity` the last line names the restart of the roles that use the key, `docker compose up -d --force-recreate collect census`: only the content of a secret file changed, so `docker compose up -d` alone sees no change and makes no container again ([deploy.md#secrets](deploy.md#secrets)). `key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted; the file is in the install folder, or `-` reads the key from standard input, so it need not touch the disk of the host twice. `key new probe` makes the probe key and `key new nip85` the NIP-85 secret; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new secret changes every service key, and readers must update their kind 10040. `key show` prints the service key of the current view beside `nip85_key`. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.keys/1` (npubs and users only, never a secret; `used_by` is `[]` before v0.5); `key new` and `key import` print `bigbrotr.key.new/1` and `bigbrotr.key.import/1` (the npub, the file, its mode and the old file kept). A replacement keeps at most one old file a day: a second `key new` or `key import` on the same UTC day exits 2 and changes nothing, so no old key is overwritten. A key file that is a symbolic link is not replaced (exit 2, nothing changed): the old copy would be the link, not the key. The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
+`key new identity` and `key import identity` run `config env` after the key file, because `.env` names the installation by the npub of the key ([config.md#identity](config.md#identity)): `✓ wrote .env`, and each other file that was not current. When `config env` cannot run (an error in `bigbrotr.toml`), the new key is in place, the old one is kept, and the command exits 1 with the fix; `config check` says `generated files stale` until then. After `key new identity` and `key import identity` the last line names the restart of the roles that use the key, `docker compose up -d --force-recreate collect census`: only the content of a secret file changed, so `docker compose up -d` alone sees no change and makes no container again ([deploy.md#secrets](deploy.md#secrets)). `key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted; the file is in the install folder, or `-` reads the key from standard input, so it need not touch the disk of the host twice. `key new probe` makes the probe key; the first one replaces nothing, so it asks nothing, and with a `probe_key` in place it asks to type "probe" and keeps the old file. Its last line is the way to start the probe with the new key, or, with `write_probe = false`, the value that turns it on. `key new nip85` makes the NIP-85 secret; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new secret changes every service key, and readers must update their kind 10040. `key show` prints the identity key, the key of `[census.publish] key_file` when it is set, and the probe key, each with the roles that use it with the values of `bigbrotr.toml`, or the values that are off when no role does; and the service key of the current view beside `nip85_key`. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.keys/1` (npubs and users only, never a secret; a key with no file has `npub` `null`); `key new` and `key import` print `bigbrotr.key.new/1` and `bigbrotr.key.import/1` (the npub, the file, its mode and the old file kept). A replacement keeps at most one old file a day: a second `key new` or `key import` on the same UTC day exits 2 and changes nothing, so no old key is overwritten. A key file that is a symbolic link is not replaced (exit 2, nothing changed): the old copy would be the link, not the key. The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
 
-Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show` prints "used from v0.5"); v0.5 (`key new probe`, the keys used by collect and census); v0.10 (`key new nip85`)
+Release: v0.3 (`key show`, `key new identity`, `key import identity`); v0.5 (`key new probe`, the roles that use each key); v0.10 (`key new nip85`)
 
 <a id="upgrade"></a>
 ## upgrade

@@ -7,7 +7,7 @@ use toml::de::DeValue;
 
 use super::{Config, File, Item, Relays};
 use crate::init::answers::shown as shown_url;
-use crate::key::KeyFile;
+use crate::key::{KeyFile, Need};
 
 /// The digits of a geohash: base 32 without `a`, `i`, `l` and `o`.
 const GEOHASH: &str = "0123456789bcdefghjkmnpqrstuvwxyz";
@@ -324,35 +324,38 @@ impl File {
                     .into(),
             );
         }
-        for (needed, key, what, file) in [
+        self.needs.key_file.clone_from(&publish.key_file);
+        let (own, signer) = match publish.key_file {
+            Some(_) => (KeyFile::Publish, "enabled = true"),
+            None => (KeyFile::Identity, "enabled = true in [census.publish]"),
+        };
+        for (needed, key, value, file, role, purpose) in [
             (
                 config.auth,
                 "collect.auth",
                 "auth = \"on\"",
                 KeyFile::Identity,
+                "collect",
+                "AUTH",
             ),
-            (
-                publish.enabled && publish.key_file.is_none(),
-                enabled,
-                "enabled = true in [census.publish]",
-                KeyFile::Identity,
-            ),
+            (publish.enabled, enabled, signer, own, "census", "NIP-66"),
             (
                 config.census.write_probe,
                 "census.write_probe",
                 "write_probe = true",
                 KeyFile::Probe,
+                "census",
+                "write probe",
             ),
         ] {
             if needed {
-                let message = format!(
-                    "{what} needs the {} key, and {} names no file of it; make one: bigbrotr key new {}",
-                    file.word(),
-                    file.variable(),
-                    file.word(),
-                );
-                let error = self.finding(key, self.at(key), "key-file", message);
-                self.needs.push((file, error));
+                let error = self.finding(key, self.at(key), "key-file", value.into());
+                self.needs.all.push(Need {
+                    file,
+                    role,
+                    purpose,
+                    error,
+                });
             }
         }
     }

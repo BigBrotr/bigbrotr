@@ -333,11 +333,13 @@ fn show_holds_no_secret() {
     assert_eq!(key["mode"], "0600");
     assert_eq!(key["used_by"], serde_json::json!([]));
     assert_eq!(shown_key(&dir), THREE_PUB);
+    assert_eq!(doc["keys"][1]["name"], "probe");
+    assert_eq!(doc["keys"][1]["npub"], Value::Null);
     let shown = bigbrotr(&dir, &["key", "show", "-vv"]);
     assert_eq!(shown.status.code(), Some(0));
     let npub = key["npub"].as_str().unwrap();
     assert!(text(&shown).contains(npub), "{}", text(&shown));
-    assert!(text(&shown).contains("used from v0.5"), "{}", text(&shown));
+    assert!(text(&shown).contains("used by no role"), "{}", text(&shown));
     for out in [&out, &shown] {
         let all = text(out);
         for secret in [THREE, &THREE.to_uppercase(), &THREE[40..]] {
@@ -416,5 +418,161 @@ fn full_disk_leaves_no_half_secret() {
         };
         assert_eq!(bytes, whole, "{name}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A `bigbrotr.toml` in `dir` with a list of one relay, `auth` in `[collect]` and `tables` after it.
+fn config(dir: &Path, auth: &str, tables: &str) {
+    let text = format!(
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\nauth = \"{auth}\"\n[resources]\nmemory = \"8GB\"\n{tables}"
+    );
+    write(dir, "bigbrotr.toml", &text, 0o644);
+}
+
+// Property: `key new probe` writes a new key with mode 0600 and asks nothing for the first one; `key show` gives it the
+// role that uses it with the values of the file, `["census"]` with `write_probe = true` and none without; a second
+// `key new probe` changes nothing without its confirmation, and with it keeps the old file as
+// `probe_key.old-<UTC date>`. The identity key stays as it is. Source of truth: docs/spec/cli.md#key,
+// docs/spec/census.md#keys, `date -u` before and after the run.
+#[test]
+fn probe_key_made_shown_replaced() {
+    let dir = install("probe");
+    write(&dir, "secrets/identity_key", &format!("{THREE}\n"), 0o600);
+    config(&dir, "on", "[census]\nwrite_probe = true\n");
+    let shown = || {
+        let out = bigbrotr(&dir, &["key", "show", "--json", "-c", "bigbrotr.toml"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let probe = dir.join("secrets/probe_key");
+
+    let out = bigbrotr(
+        &dir,
+        &["key", "new", "probe", "--json", "-c", "bigbrotr.toml"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["name"], "probe");
+    assert_eq!(doc["old_file"], Value::Null);
+    assert!(
+        doc["notes"].to_string().contains("--force-recreate census"),
+        "{doc}"
+    );
+    let meta = std::fs::metadata(&probe).unwrap();
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    let first = std::fs::read_to_string(&probe).unwrap();
+    assert!(first.starts_with("nsec1") && first.ends_with('\n'));
+    assert!(!text(&out).contains(first.trim()));
+    let keys = shown();
+    assert_eq!(keys["keys"][1]["npub"], doc["npub"]);
+    assert_eq!(keys["keys"][1]["used_by"], serde_json::json!(["census"]));
+    assert_eq!(keys["keys"][0]["used_by"], serde_json::json!(["collect"]));
+
+    for confirm in [None, Some("--confirm=identity")] {
+        let args: Vec<&str> = ["key", "new", "probe"].into_iter().chain(confirm).collect();
+        let out = bigbrotr(&dir, &args);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        assert!(text(&out).contains("--confirm=probe"), "{}", text(&out));
+        assert_eq!(std::fs::read_to_string(&probe).unwrap(), first);
+    }
+    let days = [today(), {
+        let out = bigbrotr(&dir, &["key", "new", "probe", "--confirm=probe"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        today()
+    }];
+    let kept = days.iter().find_map(|day| {
+        std::fs::read_to_string(dir.join(format!("secrets/probe_key.old-{day}"))).ok()
+    });
+    assert_eq!(kept.as_deref(), Some(first.as_str()));
+    assert_ne!(std::fs::read_to_string(&probe).unwrap(), first);
+
+    config(&dir, "off", "");
+    let keys = shown();
+    assert_eq!(keys["keys"][1]["used_by"], serde_json::json!([]));
+    assert_eq!(shown_key(&dir), THREE_PUB);
+    // A file with an error still shows the keys, for the copy off this host.
+    write(&dir, "bigbrotr.toml", "[collect]\nauth = 1\n", 0o644);
+    let keys = shown();
+    assert_eq!(keys["keys"].as_array().unwrap().len(), 2);
+    assert!(keys["notes"].to_string().contains("not known"), "{keys}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `bigbrotr <role>` on the file of `dir`, whose keys are in its `secrets/`; no engine is set, so a role that starts
+/// ends for that.
+fn role(dir: &Path, role: &str) -> Output {
+    let seeds = write(
+        dir,
+        "seeds.txt",
+        "# date: 2027-01-20\n# network_rate: 100000\n# relays_per_event: 2\nwss://seed.example.net  # 1.000 1\n",
+        0o644,
+    );
+    Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .arg(role)
+        .current_dir(dir)
+        .env_remove("BIGBROTR_CLICKHOUSE_URL")
+        .env_remove("BIGBROTR_POSTGRES_URL")
+        .env("BIGBROTR_SECRETS_DIR", "secrets")
+        .env("BIGBROTR_CONFIG", "bigbrotr.toml")
+        .env("BIGBROTR_SEEDS", seeds)
+        .env("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+// Property (`key_file_rules` for the `probe_key`): with `write_probe = true` a group-readable file, a FIFO, a file of
+// 5 KiB and a missing file each stop the census with exit 2 and the reason, before it reads an engine URL; a missing one
+// names the command that makes it. With a good key the census logs its npub, and collect, which does not sign with it,
+// reads none. Source of truth: docs/spec/security.md#secrets ("File rules"), docs/spec/census.md#write-probe.
+#[test]
+fn probe_key_stops_the_census() {
+    let dir = install("probe-rules");
+    config(&dir, "off", "[census]\nwrite_probe = true\n");
+    let probe = dir.join("secrets/probe_key");
+    let out = role(&dir, "census");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("bigbrotr key new probe"),
+        "{}",
+        text(&out)
+    );
+    let fifo = Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&probe)
+        .status();
+    assert!(fifo.unwrap().success());
+    let out = role(&dir, "census");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("a FIFO"), "{}", text(&out));
+    std::fs::remove_file(&probe).unwrap();
+    for (key, mode, why) in [
+        (NSEC_HEX.to_owned(), 0o640, "mode 0640"),
+        ("0".repeat(5120), 0o600, "more than 4096 bytes"),
+    ] {
+        write(&dir, "secrets/probe_key", &key, mode);
+        let out = role(&dir, "census");
+        assert_eq!(out.status.code(), Some(2), "{why}: {}", text(&out));
+        assert!(text(&out).contains(why), "{why}: {}", text(&out));
+        assert!(!text(&out).contains(&NSEC_HEX[8..]), "{}", text(&out));
+    }
+    write(&dir, "secrets/probe_key", NSEC, 0o600);
+    let started = "key loaded";
+    let out = role(&dir, "census");
+    assert!(text(&out).contains(started), "{}", text(&out));
+    assert!(!text(&out).contains("secret file"), "{}", text(&out));
+    assert!(!text(&role(&dir, "collect")).contains(started));
+
+    // The identity key as the probe key: the census reads the other file only to compare.
+    write(
+        &dir,
+        "secrets/identity_key",
+        &NSEC_HEX.to_uppercase(),
+        0o600,
+    );
+    let out = role(&dir, "census");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("are one key"), "{}", text(&out));
+    assert!(!text(&out).contains(started), "{}", text(&out));
     std::fs::remove_dir_all(&dir).unwrap();
 }

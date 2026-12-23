@@ -41,7 +41,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
     let list = urls(seeds.as_ref());
     let config = match config::start(&global.config, Service::Census, seeds, out) {
-        Ok(start) => start.config,
+        // The census of this build publishes nothing (#751).
+        Ok((start, _)) => start.config,
         Err(code) => return code,
     };
     let gap = config::census_gap(config.new_connections_per_second);

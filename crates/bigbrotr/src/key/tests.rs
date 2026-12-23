@@ -245,9 +245,9 @@ fn shown_npub(text: &str) -> &str {
     &text[start..end]
 }
 
-// Property: on a terminal `key show`, `key new identity` and `key import identity` print the lines of their v0.3
-// examples, the npub in full where the example shortens it; in a pipe one tab-separated row. Source of truth: the
-// examples of docs/spec/cli.md#key, read at test time.
+// Property: on a terminal `key show`, `key new` and `key import identity` print the lines of their examples in at most
+// 80 columns, the npub in full where the example shortens it; in a pipe one tab-separated row for each key. Source of
+// truth: the examples of docs/spec/cli.md#key, read at test time.
 #[test]
 fn texts_follow_the_spec_examples() {
     let tty = Style {
@@ -257,31 +257,64 @@ fn texts_follow_the_spec_examples() {
     };
     let key = parse_key(NSEC.as_bytes()).unwrap().0;
     let npub = npub(&key);
-    let show = ShowDoc {
+    let follows = |text: String, want: &str| {
+        assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
+        assert_eq!(text.replace(&npub, shown_npub(want)), want);
+    };
+    let words = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    let mut show = ShowDoc {
         format: ShowFormat::V1,
         ok: true,
-        keys: vec![KeyLine {
-            name: "identity".into(),
-            npub: npub.clone(),
-            file: "secrets/identity_key".into(),
-            mode: "0600".into(),
-            written_ms: 1_810_631_460_000,
-            used_by: Vec::new(),
-            used_for: IDENTITY_USES.map(str::to_owned).to_vec(),
-            used_from: Some(USED_FROM.into()),
-        }],
+        keys: vec![
+            KeyLine {
+                name: "identity".into(),
+                npub: Some(npub.clone()),
+                file: Some("secrets/identity_key".into()),
+                mode: Some("0600".into()),
+                written_ms: Some(1_810_631_460_000),
+                used_by: words(&["collect", "census"]),
+                used_for: words(&["AUTH", "NIP-66"]),
+            },
+            KeyLine {
+                name: "probe".into(),
+                npub: None,
+                file: None,
+                mode: None,
+                written_ms: None,
+                used_by: Vec::new(),
+                used_for: Vec::new(),
+            },
+        ],
         notes: vec![OFF_HOST.into()],
     };
-    let want = example("$ ./bigbrotr key show                     # v0.3 and v0.4");
-    assert_eq!(
-        show_text(&show, &tty).replace(&npub, shown_npub(&want)),
-        want
+    let want = example(
+        "$ ./bigbrotr key show                     # auth = \"on\", [census.publish] enabled = true",
     );
+    follows(show_text(&show, &tty), &want);
     let pipe = Style { tty: false, ..tty };
     assert_eq!(
         show_text(&show, &pipe),
-        format!("identity\t{npub}\tsecrets/identity_key\t0600\tused from v0.5 (AUTH, NIP-66)\n")
+        format!(
+            "identity\t{npub}\tsecrets/identity_key\tmode 0600\tused by: collect (AUTH), census (NIP-66)\n\
+             probe\tnone\tmade by: bigbrotr key new probe, when [census] write_probe = true\n"
+        )
     );
+    // With nothing turned on each key says which values are off.
+    show.keys[0].used_by.clear();
+    show.keys[1] = KeyLine {
+        name: "probe".into(),
+        npub: Some(npub.clone()),
+        file: Some("secrets/probe_key".into()),
+        mode: Some("0400".into()),
+        written_ms: Some(0),
+        used_by: Vec::new(),
+        used_for: Vec::new(),
+    };
+    let text = show_text(&show, &tty);
+    assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
+    for name in ["identity", "probe"] {
+        assert!(text.contains(unused(name)), "{text}");
+    }
 
     let import = WrittenDoc {
         format: ImportFormat::V1,
@@ -294,12 +327,11 @@ fn texts_follow_the_spec_examples() {
         source_mode: Some("0600".into()),
         old_file: Some("secrets/identity_key.old-2027-05-18".into()),
         generated: vec![".env".into()],
-        notes: Vec::new(),
+        notes: vec![RESTART.into()],
     };
-    let want = example("$ ./bigbrotr key import identity /tmp/registered.nsec");
-    assert_eq!(
-        written_text(&import, &tty).replace(&npub, shown_npub(&want)),
-        want
+    follows(
+        written_text(&import, &tty),
+        &example("$ ./bigbrotr key import identity ./registered.nsec"),
     );
 
     let new = WrittenDoc {
@@ -313,7 +345,7 @@ fn texts_follow_the_spec_examples() {
         source_mode: None,
         old_file: import.old_file,
         generated: import.generated,
-        notes: NEW_NOTES.map(str::to_owned).to_vec(),
+        notes: words(&[COPY, RESTART]),
     };
     let asked = example("$ ./bigbrotr key new identity");
     let want: String = asked
@@ -321,10 +353,17 @@ fn texts_follow_the_spec_examples() {
         .skip_while(|l| !l.starts_with('✓'))
         .map(|l| format!("{l}\n"))
         .collect();
-    assert_eq!(
-        written_text(&new, &tty).replace(&npub, shown_npub(&want)),
-        want
-    );
+    follows(written_text(&new, &tty), &want);
+    let probe = WrittenDoc {
+        name: "probe".into(),
+        file: "secrets/probe_key".into(),
+        old_file: None,
+        generated: Vec::new(),
+        notes: words(&[COPY, PROBE_ON]),
+        ..new
+    };
+    let want = example("$ ./bigbrotr key new probe                # write_probe = true");
+    follows(written_text(&probe, &tty), &want);
 }
 
 // Property: the question of `key new identity` on a terminal names the key it replaces by its npub, never its bytes,
@@ -337,20 +376,26 @@ fn question_names_the_old_key() {
     let path = dir.join("identity_key");
     let file = path.display();
     assert_eq!(
-        question(&path, day),
+        question(&IDENTITY, &path, day),
         format!("Make the identity key of this installation as {file}?\n")
     );
     std::fs::write(&path, format!("{HEX}\n")).unwrap();
     std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(
-        question(&path, day).lines().next().unwrap(),
-        format!(
-            "Replace the key file {file} (mode 0644: a secret file has mode 0400 or 0600, readable by its owner only)?"
-        )
+    let asked = question(&IDENTITY, &path, day);
+    assert!(
+        asked.replace('\n', " ").contains(
+            "(mode 0644: a secret file has mode 0400 or 0600, readable by its owner only)?"
+        ),
+        "{asked}"
     );
     std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
     let npub = npub(&parse_key(HEX.as_bytes()).unwrap().0);
-    let asked = question(&path, day);
+    let probe = question(&PROBE, &path, day);
+    assert!(
+        probe.starts_with(&format!("Replace the probe key?\n  {npub}\n")),
+        "{probe}"
+    );
+    let asked = question(&IDENTITY, &path, day);
     let want: String = example("$ ./bigbrotr key new identity")
         .lines()
         .take_while(|l| !l.starts_with("Type"))

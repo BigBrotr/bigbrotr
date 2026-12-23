@@ -199,7 +199,7 @@ fn config_check(
     kinds: &[u16],
 ) -> ConfigCheckDoc {
     let mut checked = config::check(path, date::Date::today(), seeds);
-    checked.key_files(|file| key::exists(file, &env));
+    checked.key_files(&env);
     let around = around::compare(&mut checked, &env, root);
     let (setup, secret_files) = config::setup_gaps(env);
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {

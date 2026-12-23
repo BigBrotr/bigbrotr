@@ -34,7 +34,7 @@ use toml::de::{DeTable, DeValue};
 
 use crate::date::Date;
 use crate::init::answers::shown;
-use crate::key::KeyFile;
+use crate::key::Needs;
 pub(crate) use census::{Census, Directory, Publish};
 #[cfg(test)]
 pub(crate) use derived::COLD_PER_RELAY;
@@ -47,7 +47,7 @@ pub(crate) use derived::{
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload};
 use filters::Filters;
-pub(crate) use identity::{Identity, identity};
+pub(crate) use identity::{Identity, identity, needs};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
 pub(crate) use role::{Start, for_role, start};
@@ -293,7 +293,7 @@ pub(crate) struct Finding {
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
     /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
     /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
-    /// `publish-relays`, `key-file`, `vantage`.
+    /// `publish-relays`, `key-file`, `key-separation`, `vantage`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -322,23 +322,21 @@ pub(crate) struct Checked {
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code (encrypted content not stored).
     pub(crate) notes: Vec<String>,
-    /// The key files that the values need, each with the error of an installation that does not have it.
-    needs: Vec<(KeyFile, Finding)>,
+    /// The keys that the values need.
+    needs: Needs,
     pub(crate) valid: Option<(Config, Derived)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
 }
 
 impl Checked {
-    /// Makes an error of each key file that the values need and `present` does not find
-    /// (docs/spec/config.md#errors).
-    pub(crate) fn key_files(&mut self, present: impl Fn(KeyFile) -> bool) {
-        for (file, error) in std::mem::take(&mut self.needs) {
-            if !present(file) {
-                self.errors.push(error);
-                self.valid = None;
-                self.values.clear();
-            }
+    /// Reads the key files of this installation as its roles do: a value whose key cannot be used and two files with
+    /// one key are errors (docs/spec/config.md#errors). `env` reads a variable.
+    pub(crate) fn key_files(&mut self, env: impl Fn(&str) -> Option<String>) {
+        if let Err(errors) = self.needs.load(env) {
+            self.errors.extend(errors);
+            self.valid = None;
+            self.values.clear();
         }
         self.errors = File::sorted(std::mem::take(&mut self.errors));
     }
@@ -435,7 +433,7 @@ struct File {
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
     notes: Vec<String>,
-    needs: Vec<(KeyFile, Finding)>,
+    needs: Needs,
     /// The byte offset of the value of each key written in the file: an origin names its line, a finding about
     /// the value its line and column.
     origins: HashMap<String, Origin>,
@@ -509,7 +507,7 @@ impl File {
             errors: Vec::new(),
             warnings: Vec::new(),
             notes: Vec::new(),
-            needs: Vec::new(),
+            needs: Needs::default(),
             origins: HashMap::new(),
             today,
             service,
