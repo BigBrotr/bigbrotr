@@ -31,7 +31,7 @@ use bigbrotr_net::actor::status::{Socket, Status};
 use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::governor::{self, Clock, Governor, Live, Neg};
-use bigbrotr_store::migrations::{self, Mode, SchemaLock};
+use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Ack, ColdBytes};
@@ -651,24 +651,32 @@ impl Schema {
     }
 
     /// Reads the announcement on the connection of the lock, then `prune_pause` on `store`, at a governor tick and at
-    /// the end of a take (`again`). A live announcement or a held `prune_pause` asks for the pause. A read of
+    /// the end of a take between two ticks. A live announcement or a held `prune_pause` asks for the pause. A read of
     /// `prune_pause` that fails asks nothing, nor does a tick with no hold: the next tick reads again, and the prune
     /// waits for the writer of collect meanwhile.
     async fn read(&mut self, store: &Arc<Store>) {
-        let why = match &mut self.hold {
-            Hold::Held(lock) => match lock.announced().await {
-                Ok(Some(_)) => Pause::Migration,
-                Ok(None) => match prune::pause_held(store).await {
-                    Ok(true) => Pause::Prune,
-                    Ok(false) => return,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "prune_pause is not read; read again at the next tick");
-                        return;
+        let Hold::Held(lock) = &mut self.hold else {
+            return;
+        };
+        let why = match lock.announced().await {
+            Ok(Some(_)) => Pause::Migration,
+            Ok(None) => {
+                let mut held = false;
+                let read = async {
+                    match prune::pause_held(store).await {
+                        Ok(h) => held = h,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "prune_pause is not read; read again at the next tick");
+                        }
                     }
-                },
-                Err(e) => return self.lose(store, &e),
-            },
-            Hold::Taking(_) | Hold::Lost(_) => return,
+                };
+                self.beside(store, read).await;
+                if !held {
+                    return;
+                }
+                Pause::Prune
+            }
+            Err(e) => return self.lose(store, &e),
         };
         if let Some(ask) = self.ask.take() {
             match why {
@@ -687,8 +695,8 @@ impl Schema {
 
     /// Settles once a hold that ended with its connection is there again or cannot be, and then the role is asked to
     /// end; never while a hold lasts, nor after one that cannot be proven. So the span with no hold is the time to see
-    /// the end of the socket, the time without PostgreSQL and the take, not up to one tick (#1898). A caller that drops
-    /// it loses nothing: the next call goes on with the same take.
+    /// the end of the socket, the time without PostgreSQL and the take, not up to one tick. A caller that drops it
+    /// loses nothing: the next call goes on with the same take.
     async fn again(&mut self, store: &Arc<Store>) {
         if let Hold::Held(lock) = &mut self.hold {
             lock.lost().await;
@@ -732,7 +740,7 @@ impl Schema {
 
     /// Settles only when the hold is lost and cannot be proven again: each end of the connection takes the lock again
     /// (`again`). The clean stop and the pause wait on it until their last epoch is acknowledged, so a hold that ends
-    /// while they close the sessions and write that epoch ends the role with no clean stop (#1898).
+    /// while they close the sessions and write that epoch ends the role with no clean stop.
     pub(super) async fn kept(&mut self, store: &Arc<Store>) -> Cow<'static, str> {
         loop {
             if let Hold::Lost(why) = &self.hold {
@@ -806,7 +814,7 @@ async fn take(store: Arc<Store>, away: Duration) -> Result<SchemaLock, Cow<'stat
         }
         tokio::time::sleep(BETWEEN).await;
     };
-    match timeout_at(end, migrations::migrate(&store, Mode::Check)).await {
+    match timeout_at(end, lock.pending(&store)).await {
         Ok(Ok(pending)) if pending.is_empty() => Ok(lock),
         // The lock goes with its connection.
         Ok(Ok(_)) => Err("the schema changed while the lock was lost".into()),
@@ -815,7 +823,7 @@ async fn take(store: Arc<Store>, away: Duration) -> Result<SchemaLock, Cow<'stat
         )
         .into()),
         Err(_) => Err(format!(
-            "no hold within {} s: the ledgers of the migrations are not read",
+            "the ledgers of the migrations are not read within {} s after the lock was lost",
             away.as_secs()
         )
         .into()),

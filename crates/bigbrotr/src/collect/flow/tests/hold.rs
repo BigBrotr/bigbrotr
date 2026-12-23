@@ -1,103 +1,28 @@
 //! The schema lock of collect while PostgreSQL restarts (docs/spec/collect.md#start-stop-crash, "An upgrade"): the
-//! role reaches the PostgreSQL of the tests through a `Front`, which ends its connections and answers new ones as a
+//! role reaches the PostgreSQL of the tests through an `Outage`, which ends its connections and answers new ones as a
 //! server that stops and starts.
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use bigbrotr_replay::outage::{Answer, Outage};
 
 use super::*;
 
-/// What a `Front` does with a new connection.
-#[derive(Clone, Copy, PartialEq)]
-enum Answer {
-    /// It goes on to PostgreSQL.
-    Pass,
-    /// Closed in the handshake.
-    Closed,
-    /// The answer of a server that starts, SQLSTATE 57P03.
-    Starting,
-    /// It stays open, with no answer.
-    Silent,
-    /// `Silent` for one connection, then `Pass`.
-    SilentOnce,
+/// A proxy before the PostgreSQL of `db`, and the URL of the database through it.
+async fn fronted(db: &TempDb) -> (Outage, String) {
+    let url = db.postgres_url();
+    let (login, rest) = url.split_once('@').unwrap();
+    let (target, name) = rest.split_once('/').unwrap();
+    let front = Outage::spawn(target.to_owned()).await.unwrap();
+    let url = format!("{login}@{}/{name}", front.addr());
+    (front, url)
 }
 
-/// A TCP front of the PostgreSQL of a test. Each answer but `Pass` also ends every connection that passed.
-struct Front {
-    /// The URL of the test database through the front.
-    url: String,
-    answer: watch::Sender<Answer>,
-    refused: Arc<AtomicU64>,
-}
-
-impl Front {
-    async fn of(db: &TempDb) -> Front {
-        let url = db.postgres_url();
-        let (login, rest) = url.split_once('@').unwrap();
-        let (server, database) = rest.split_once('/').unwrap();
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let url = format!("{login}@{}/{database}", listener.local_addr().unwrap());
-        let (answer, now) = watch::channel(Answer::Pass);
-        let refused = Arc::new(AtomicU64::new(0));
-        let (server, count, next) = (server.to_owned(), Arc::clone(&refused), answer.clone());
-        tokio::spawn(async move {
-            let mut silent = Vec::new();
-            while let Ok((client, _)) = listener.accept().await {
-                let answer = *now.borrow();
-                match answer {
-                    Answer::Pass => {
-                        tokio::spawn(pass(client, server.clone(), now.clone()));
-                        continue;
-                    }
-                    Answer::Closed => drop(client),
-                    Answer::Starting => starting(client).await,
-                    Answer::Silent => silent.push(client),
-                    Answer::SilentOnce => {
-                        silent.push(client);
-                        next.send_replace(Answer::Pass);
-                    }
-                }
-                count.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        Front {
-            url,
-            answer,
-            refused,
-        }
-    }
-
-    fn answer(&self, answer: Answer) {
-        self.answer.send_replace(answer);
-    }
-
-    /// Waits until `n` more connections did not pass.
-    async fn refuses(&self, n: u64) {
-        let before = self.refused.load(Ordering::SeqCst);
-        reached("the connections that did not pass", || async {
-            self.refused.load(Ordering::SeqCst) >= before + n
-        })
-        .await;
-    }
-}
-
-/// One connection to `server`, until a side ends it or the front no longer passes.
-async fn pass(mut client: TcpStream, server: String, mut now: watch::Receiver<Answer>) {
-    let mut server = TcpStream::connect(server).await.unwrap();
-    tokio::select! {
-        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
-        _ = now.wait_for(|a| *a != Answer::Pass) => {}
-    }
-}
-
-/// The ErrorResponse of a PostgreSQL that starts, after the startup message of the client.
-async fn starting(mut client: TcpStream) {
-    let fields = b"SFATAL\0VFATAL\0C57P03\0Mthe database system is starting up\0\0";
-    let mut message = vec![b'E'];
-    message.extend(u32::try_from(fields.len() + 4).unwrap().to_be_bytes());
-    message.extend(fields);
-    let _ = client.read(&mut [0; 1024]).await;
-    let _ = client.write_all(&message).await;
+/// Waits until `n` more connections did not pass.
+async fn refuses(front: &Outage, n: u64) {
+    let before = front.refused();
+    reached("the connections that did not pass", || async {
+        front.refused() >= before + n
+    })
+    .await;
 }
 
 /// The hold of a role on `url`, with the ask that its reads give.
@@ -172,17 +97,9 @@ async fn lock_taken_again_after_refused_connections() {
     .await
     .unwrap();
     let (relay, url) = relays(&db, &net, 1).await.remove(0);
-    let front = Front::of(&db).await;
+    let (front, pg) = fronted(&db).await;
     let clock = Manual::new(now_ms());
-    let mut role = Role::start_on(
-        &db,
-        &front.url,
-        DEADLINE,
-        Counter::from(0),
-        calm(),
-        on(&clock),
-    )
-    .await;
+    let mut role = Role::start_on(&db, &pg, DEADLINE, Counter::from(0), calm(), on(&clock)).await;
     role.spawn(relay, &url);
     role.live(relay, Status::Open).await;
     let base = wall_s();
@@ -196,9 +113,9 @@ async fn lock_taken_again_after_refused_connections() {
 
     // Only the take asks for a connection now, and it asks for one at a time: each answer is read twice at least.
     front.answer(Answer::Closed);
-    front.refuses(3).await;
+    refuses(&front, 3).await;
     front.answer(Answer::Starting);
-    front.refuses(3).await;
+    refuses(&front, 3).await;
     net.publish(0, synthetic_at(1, wall_s()).remove(0));
     reached("the live event reaches the actor", || async {
         role.status(relay).live_event_at_ms.is_some()
@@ -231,7 +148,7 @@ async fn lock_taken_again_after_refused_connections() {
 }
 
 // Property: a PostgreSQL that is away for longer than the limit ends the role, with the limit and the last answer of
-// PostgreSQL as the reason (#2164). It is final: PostgreSQL is back, and a tick takes no lock. The epoch sealed with no
+// PostgreSQL as the reason. It is final: PostgreSQL is back, and a tick takes no lock. The epoch sealed with no
 // hold is never acknowledged: the role ends its chain. Restricted: a database that takes no connection. Sources of
 // truth: the text of PostgreSQL for such a database; pg_locks and the `batch` rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -291,25 +208,24 @@ async fn no_hold_in_time_exits() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lock_taken_again_beside_a_stuck_tick() {
     let db = TempDb::new().await;
-    let front = Front::of(&db).await;
-    let mut role = Holder::on(&db, &front.url, DEADLINE).await;
+    let (front, url) = fronted(&db).await;
+    let mut role = Holder::on(&db, &url, DEADLINE).await;
     let before = shared_holders(&db).await;
     front.answer(Answer::Closed);
     tokio::select! {
         () = role.schema.beside(&role.store, std::future::pending()) => panic!("the hold cannot be proven"),
         () = async {
-            front.refuses(1).await;
+            refuses(&front, 1).await;
             front.answer(Answer::Pass);
             taken_again(&db, before[0].0).await;
         } => {}
     }
 
     let db = TempDb::new().await;
-    let front = Front::of(&db).await;
+    let (front, url) = fronted(&db).await;
     let away = Duration::from_secs(4);
     let clock = Manual::new(now_ms());
-    let mut role =
-        Role::start_on(&db, &front.url, away, Counter::from(0), calm(), on(&clock)).await;
+    let mut role = Role::start_on(&db, &url, away, Counter::from(0), calm(), on(&clock)).await;
     let at = UNIX_EPOCH + Duration::from_secs(wall_s());
     role.tick(at).await;
     front.answer(Answer::Silent);
@@ -337,13 +253,59 @@ async fn lock_taken_again_beside_a_stuck_tick() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn silent_connection_costs_one_try() {
     let db = TempDb::new().await;
-    let front = Front::of(&db).await;
-    let mut role = Holder::on(&db, &front.url, AWAY).await;
+    let (front, url) = fronted(&db).await;
+    let mut role = Holder::on(&db, &url, AWAY).await;
     let before = shared_holders(&db).await;
     front.answer(Answer::SilentOnce);
     assert_eq!(role.again().await, Err(TryRecvError::Empty));
-    assert_eq!(front.refused.load(Ordering::SeqCst), 1);
+    assert_eq!(front.refused(), 1);
     taken_again(&db, before[0].0).await;
+}
+
+// Property: a connect of the store that gets no answer holds up neither the take nor the watch of the hold, though each
+// call on the store waits for it. (1) The lock is lost with that connect on its way: it is taken again, and nothing asks
+// the role to end. (2) The backend of the new hold ends while the flow reads `prune_pause` behind that connect: the lock
+// is taken again beside the read. Hostile: the silent connect, which costs 30 s (`CONNECT_TIMEOUT` of the store), more
+// than the role may be away. Sources of truth: pg_locks; the proxy, which counts the one silent connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stuck_connect_of_the_store_holds_up_no_take() {
+    let db = TempDb::new().await;
+    let (front, url) = fronted(&db).await;
+    let mut role = Holder::on(&db, &url, AWAY).await;
+    let first = shared_holders(&db).await[0].0;
+    front.answer(Answer::SilentOnce);
+    let store = Arc::clone(&role.store);
+    let stuck = tokio::spawn(async move { prune::pause_held(&store).await });
+    reached("the silent connect of the store", || async {
+        front.refused() == 1
+    })
+    .await;
+    tokio::time::timeout(DEADLINE, role.schema.again(&role.store))
+        .await
+        .expect("the take did not end in time");
+    assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty));
+    taken_again(&db, first).await;
+
+    loop {
+        let held = shared_holders(&db).await[0].0;
+        tokio::select! {
+            () = role.schema.read(&role.store) => {
+                assert!(!stuck.is_finished(), "the end of the backend was not seen beside the connect");
+                // It came in the read of the announcement, before that of `prune_pause`.
+                tokio::time::timeout(DEADLINE, role.schema.again(&role.store))
+                    .await
+                    .expect("the take did not end in time");
+            }
+            () = async {
+                // The same read and a connect more: the flow has read the announcement by then.
+                migrations::announcement(db.store()).await.unwrap();
+                terminate(&db, held).await;
+                taken_again(&db, held).await;
+            } => break,
+        }
+    }
+    assert_eq!(front.refused(), 1);
+    stuck.abort();
 }
 
 // Property: a login that PostgreSQL refuses ends the role at once, with the answer of PostgreSQL as the reason, however
@@ -400,11 +362,11 @@ async fn refused_login_ends_at_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn migrate_comes_while_connections_are_refused() {
     let db = TempDb::new().await;
-    let front = Front::of(&db).await;
-    let mut role = Holder::on(&db, &front.url, Duration::from_secs(3_600)).await;
+    let (front, url) = fronted(&db).await;
+    let mut role = Holder::on(&db, &url, Duration::from_secs(3_600)).await;
     front.answer(Answer::Closed);
     let (asked, ()) = tokio::join!(role.again(), async {
-        front.refuses(1).await;
+        refuses(&front, 1).await;
         db.postgres()
             .execute("SELECT pg_advisory_lock($1)", &[&SCHEMA_KEY])
             .await
@@ -425,8 +387,8 @@ async fn migrate_comes_while_connections_are_refused() {
         .unwrap();
 
     let db = TempDb::new().await;
-    let front = Front::of(&db).await;
-    let mut role = Holder::on(&db, &front.url, DEADLINE).await;
+    let (front, url) = fronted(&db).await;
+    let mut role = Holder::on(&db, &url, DEADLINE).await;
     let census = SchemaLock::shared(db.store(), "census")
         .await
         .unwrap()
@@ -436,7 +398,7 @@ async fn migrate_comes_while_connections_are_refused() {
     let o = ahead_options(&files, &clock);
     let mut run = std::pin::pin!(store_migrations::run(db.store(), &o));
     let (asked, ()) = tokio::join!(role.again(), async {
-        front.refuses(1).await;
+        refuses(&front, 1).await;
         tokio::select! {
             r = &mut run => panic!("migrate ended with the lock held: {r:?}"),
             () = announced(&clock) => {}

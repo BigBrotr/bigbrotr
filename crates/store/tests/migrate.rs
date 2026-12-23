@@ -229,8 +229,7 @@ async fn kinds_rows_equal_file() {
 }
 
 // Property: `migrate` in `Mode::Check` after the PostgreSQL connection of the store ended (its backend terminated, the
-// engine up) reads the ledgers on a new connection and finds nothing pending, as before the end: a role that takes
-// its schema lock again checks the schema with it, and a failed check ends the role (collect, #1942). Source of truth:
+// engine up) reads the ledgers on a new connection and finds nothing pending, as before the end. Source of truth:
 // `pg_terminate_backend` of the backend of the store, whose answer ends the session (SQLSTATE 57P01); the ledgers
 // that `twice_is_noop` proves equal to the files.
 #[tokio::test]

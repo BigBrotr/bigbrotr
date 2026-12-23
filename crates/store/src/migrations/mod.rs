@@ -149,7 +149,7 @@ pub fn list(engine: Engine) -> &'static [Migration] {
 
 /// `Apply` applies what is pending with the `Options::new` of a run with no backup target (the test kit); `Check` only
 /// reads the ledgers, also after the connection of the store ended, so a role refuses a schema it does not know before
-/// it starts, and after it took its schema lock again.
+/// it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Apply,
@@ -282,7 +282,9 @@ async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Erro
 
 async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     lock::clear(store.postgres()).await?;
-    let todo = pending(store, o.files, On::MigrateLock).await?.todo;
+    let todo = pending(store, o.files, On::Lock(store.postgres()))
+        .await?
+        .todo;
     let confirm = o
         .confirm
         .map(|name| cmd::confirmed(o.files, name))
@@ -328,24 +330,23 @@ struct Pending<'a> {
 
 /// The PostgreSQL connection on which `pending` reads the ledger.
 #[derive(Clone, Copy)]
-enum On {
-    /// The connection of the store that holds the migrate lock: on a new one the read and every step after it would
-    /// run with no lock, so an ended connection is an error.
-    MigrateLock,
-    /// The connection of the store, opened again when it ended: a read that takes no lock. A role that takes its
-    /// schema lock again after its connections ended checks the schema so, and a failed check ends it (#1942).
+enum On<'c> {
+    /// The connection that holds the lock of the caller, of `migrate` or of the schema: on a new one the read and every
+    /// step after it would run with no lock, so an ended connection is an error.
+    Lock(&'c tokio_postgres::Client),
+    /// The connection of the store, opened again when it ended: a read that takes no lock.
     Any,
 }
 
 /// Reads both ledgers and refuses before it applies anything: first a fingerprint that differs, then a newer
 /// schema (docs/spec/deploy.md#upgrade).
-async fn pending<'a>(store: &Store, files: Files<'a>, on: On) -> Result<Pending<'a>, Error> {
+async fn pending<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pending<'a>, Error> {
     // The mark before the ledgers: a reader holds no lock of `migrate`, and a `migrate` that ends between the two reads
     // wrote its ledger row before it took its mark away. So a read that finds no mark is followed by a ledger that has
     // the row, and a new database is never taken for one of another build.
     let (open, tables) = clickhouse_open(store).await?;
     let postgres = match on {
-        On::MigrateLock => postgres_ledger(store.postgres()).await?,
+        On::Lock(pg) => postgres_ledger(pg).await?,
         On::Any => store.postgres_run(Again::Always, postgres_ledger).await?,
     };
     let ledgers = [

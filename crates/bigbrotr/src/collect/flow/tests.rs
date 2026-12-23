@@ -1409,7 +1409,7 @@ fn from_row(t: &relay_status::Tick) -> Vec<String> {
 // after writes the row again. The history runner gets the governor's `neg` of each tick: `hold` before the first,
 // `may_start` with no `wanted` row, `hold` at a tick that cannot read PostgreSQL, `may_start` again after it. The
 // connection of the schema lock ends with the others: the ticks go on while the lock is taken again, and nothing asks
-// the role to end (#2584). Source of truth: docs/spec/flow.md#governor (the collection guard closes every live
+// the role to end. Source of truth: docs/spec/flow.md#governor (the collection guard closes every live
 // subscription; the row every tick), docs/spec/flow.md#neg (`hold` after a start until the first read and after a tick
 // that cannot read the engines), docs/spec/deploy.md#upgrade (a hold lost by a restart is taken again); the guard of a
 // free space below `disk_free_min` = 1 EiB by hand; pg_locks. Hostile: PostgreSQL ends the connections of the
