@@ -252,10 +252,10 @@ impl Reads<'_> {
             for (tk, target, at) in self.fetch::<(String, String, u64)>(&sql, f).await? {
                 match tk.as_str() {
                     "day" => is_known = at > 0,
-                    "until" | "import" => periods.push((tk, target, at)),
-                    _ => {
+                    "e" | "a" | "v" => {
                         requests.insert((tk, target), at);
                     }
+                    _ => periods.push((tk, target, at)),
                 }
             }
         }

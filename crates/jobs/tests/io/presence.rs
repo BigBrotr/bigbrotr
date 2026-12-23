@@ -403,10 +403,12 @@ async fn a_raised_request_after_the_prune() {
         .await;
         let now = said(&doc_of(&q, &note).await);
         assert_eq!(now, (known.0, [None; 2], missing.clone()), "{state}");
+        assert_eq!(in_a_page(&q, &note).await.0, [None; 2], "{state}");
     }
     requests_read(&here).await;
     pg("UPDATE job SET state = 'done' WHERE name = 'rebuild:deletion'").await;
     assert_eq!(said(&doc_of(&q, &note).await), known);
+    assert_eq!(in_a_page(&q, &note).await, (known.1, vec![]));
 }
 
 // Property: `prune --kinds 7 --to meta` takes the tags of the stored reactions, so the references are `null` from
