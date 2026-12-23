@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
 use bigbrotr_census::cycle::SLICE_MS;
@@ -16,8 +18,11 @@ use bigbrotr_core::{Event, Kind, PubKey};
 use bigbrotr_replay::{Handle, Hostile, Server};
 use bigbrotr_store::Store;
 use bigbrotr_store::testkit::Manual;
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::cycle::{replay, url};
 use crate::world::*;
@@ -134,6 +139,46 @@ async fn rests_until(clock: &Manual, at: i64) {
     );
 }
 
+/// The connections and the events that a relay of `plays` got.
+#[derive(Default)]
+struct Heard {
+    connections: AtomicUsize,
+    events: AtomicUsize,
+}
+
+/// A publish relay with the host name `host` that the test plays: `answer` gives the `OK` of the event with this number
+/// over all its connections, from 0 on; `None`: it says nothing.
+async fn plays(
+    w: &World,
+    host: &str,
+    answer: fn(usize) -> Option<(bool, &'static str)>,
+) -> (RelayUrl, Arc<Heard>) {
+    w.hosts.set(host, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let heard = Arc::new(Heard::default());
+    let counts = Arc::clone(&heard);
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            counts.connections.fetch_add(1, SeqCst);
+            let counts = Arc::clone(&counts);
+            tokio::spawn(async move {
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    let said = answer(counts.events.fetch_add(1, SeqCst));
+                    if let Some((accepted, message)) = said {
+                        let ok = serde_json::json!(["OK", event[1]["id"], accepted, message]);
+                        ws.send(Message::text(ok.to_string())).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    let url = canonical(&format!("ws://{host}:{port}")).unwrap();
+    (url, heard)
+}
+
 fn received(net: &Handle, relay: usize) -> Vec<Vec<u8>> {
     net.counters(relay)
         .events
@@ -231,9 +276,9 @@ async fn one_per_address() {
 
 // Property: an event that was signed while the relay was down goes out after the census ended with no clean stop and
 // started again, with the same id and the same bytes, once, at the time of its next try. A relay that answers
-// `OK false` is tried at 1, 5, 30 and 60 min, then every 30 min, on the same bytes, and the row holds its answer; one
-// that sends no `OK` too. Source of truth: docs/spec/nip66.md#own-events ("Delivery"); the bytes that the replay relay received,
-// the times written here.
+// `OK false` is tried at 1, 5, 30 and 60 min, then every 30 min, on the same bytes, and the row holds its answer.
+// Source of truth: docs/spec/nip66.md#own-events ("Delivery"); the bytes that the replay relay received, the times
+// written here.
 #[tokio::test]
 async fn retry_same_bytes() {
     let w = World::new().await;
@@ -359,8 +404,8 @@ async fn send_gives_up_event_stays() {
     run.abort();
 }
 
-// Property: a round removes each own 30166 made more than 10,800 s before it, with its sends, and no younger one, no
-// event of another kind and none of another key; also a round that signs nothing. Source of truth:
+// Property: a round removes each own 30166 made more than 10,800 s before it, with its sends, of every key and also
+// while nothing is published, and no younger one and no event of another kind. Source of truth:
 // docs/spec/nip66.md#expiration.
 #[tokio::test]
 async fn expired_removed() {
@@ -372,17 +417,28 @@ async fn expired_removed() {
     put(&store, 30_166, "wss://a/", now - 10_801, &[&out]).await;
     put(&store, 30_166, "wss://b/", now - 10_800, &[&out]).await;
     put(&store, 0, "", now - 100_000, &[&out]).await;
-    // The first round signs nothing: none is judged before it.
-    w.publish = Some((KEY, settings(&[&out])));
+    let other = own::signed(
+        &signer(PROBE),
+        Template {
+            created_at: (now - 10_801).cast_unsigned(),
+            kind: Kind(30_166),
+            tags: Vec::new(),
+            content: String::new(),
+        },
+        "30166:wss://a/".to_owned(),
+        None,
+    );
+    assert!(store.put_own_event(&other, &[]).await.unwrap());
     w.start().await;
     let left = stored(&w, key(KEY)).await;
     assert_eq!(left.keys().collect::<Vec<_>>(), ["0:", "30166:wss://b/"]);
+    assert!(stored(&w, key(PROBE)).await.is_empty());
     assert_eq!(sends(&w).await.len(), 2);
     w.stop().await;
 }
 
 // Property (`restore::no_send_until_on` and `own_events::enable_rule`): the rounds of a census without the publication
-// leave the events that a restore brought back and their sends as they are, sign none and connect to no publish relay.
+// leave the events of an earlier run and their sends as they are, sign none and connect to no publish relay.
 // With the publication on again, the round of the next check of the relay signs a newer 30166 in the place of the
 // restored one, and that is the event that goes out. Source of truth: docs/spec/deploy.md#restore,
 // docs/spec/nip66.md#enable; the rows read with SQL and the events that the replay relay received.
@@ -425,5 +481,121 @@ async fn no_send_until_on() {
     let sent = received(&net, 1);
     assert!(sent.contains(&newer.to_json()));
     assert!(!sent.contains(&restored[&address].to_json()));
+    run.abort();
+}
+
+// Property: no answer makes a relay get an event again at once: a control character in it, which a text of PostgreSQL
+// cannot hold, is written as a space, and a send whose answer cannot be written goes out again by the retry steps.
+// Source of truth: docs/spec/nip66.md#own-events ("Delivery"); the events that the relay of the test counted.
+#[tokio::test]
+async fn every_answer_ends_its_try() {
+    let w = World::new().await;
+    let store = w.db.store_as("census").await;
+    let (out, heard) = plays(&w, "nul.test", |_| Some((true, "stored\0here"))).await;
+    put(&store, 0, "", T0 / 1_000, &[&out]).await;
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    rests_until(&clock, T0 + 10_000).await;
+    assert_eq!(sends(&w).await, [(1, Some("stored here".to_owned()), true)]);
+    assert_eq!(heard.events.load(SeqCst), 1);
+
+    w.db.postgres()
+        .batch_execute("ALTER TABLE own_event_send ADD CHECK (sent_at IS NULL) NOT VALID")
+        .await
+        .unwrap();
+    put(&store, 0, "x", T0 / 1_000, &[&out]).await;
+    let first = T0 + 10_000;
+    for (events, now, next) in [
+        (2, first, first + MIN),
+        (3, first + MIN, first + 5 * MIN),
+        (4, first + 5 * MIN, first + 30 * MIN),
+    ] {
+        clock.set(now);
+        rests_until(&clock, next).await;
+        assert_eq!(heard.events.load(SeqCst), events);
+    }
+    run.abort();
+}
+
+// Property: a relay that takes a part of each batch and then asks to slow down gets the next batch a minute later each
+// time, not by the growing steps of a relay that takes nothing. Source of truth: docs/spec/nip66.md#own-events
+// ("Delivery"); the relay of the test takes two events of three.
+#[tokio::test]
+async fn slow_relay_gets_a_batch_a_minute() {
+    let w = World::new().await;
+    let store = w.db.store_as("census").await;
+    let (out, heard) = plays(&w, "slow.test", |n| match n % 3 {
+        2 => Some((false, "rate-limited: slow down")),
+        _ => Some((true, "")),
+    })
+    .await;
+    for i in 0..60 {
+        put(
+            &store,
+            30_166,
+            &format!("wss://r{i:02}/"),
+            T0 / 1_000,
+            &[&out],
+        )
+        .await;
+    }
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    let mut had = 0;
+    for minute in 1..=4 {
+        rests_until(&clock, T0 + minute * MIN).await;
+        let got = heard.events.load(SeqCst);
+        assert!(got > had && got < 60, "minute {minute}: {had} then {got}");
+        had = got;
+        clock.set(T0 + minute * MIN);
+    }
+    assert_eq!(heard.connections.load(SeqCst), 1);
+    run.abort();
+}
+
+// Property: a connection on which a batch got no `OK` is not used again: it can be dead with no word of it. The next
+// try of the event, a minute later, opens a new one. Source of truth: docs/spec/nip66.md#own-events ("Delivery"); the
+// connections that the relay of the test counted.
+#[tokio::test]
+async fn silent_connection_is_left() {
+    let w = World::new().await;
+    let store = w.db.store_as("census").await;
+    let (out, heard) = plays(&w, "silent.test", |n| (n > 0).then_some((true, ""))).await;
+    put(&store, 0, "", T0 / 1_000, &[&out]).await;
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    rests_until(&clock, T0 + MIN).await;
+    assert_eq!(sends(&w).await, [(1, Some("timeout".to_owned()), false)]);
+    clock.set(T0 + MIN);
+    until("the event is sent", async || sends(&w).await[0].2).await;
+    assert_eq!(heard.connections.load(SeqCst), 2);
+    run.abort();
+}
+
+// Property: the delivery leaves the live sockets their part of the connections of an hour, 6 of the 12 of a relay: with
+// 6 in this hour it opens none, and the event goes out in the next one. Source of truth:
+// docs/spec/collect.md#limits ("The part of live"); the counts written here and the connections of the relay.
+#[tokio::test]
+async fn connections_of_the_others_stay() {
+    let w = World::new().await;
+    let store = w.db.store_as("census").await;
+    let (out, heard) = plays(&w, "shared.test", |_| Some((true, ""))).await;
+    let relay = w.relay(out.as_str(), 0, T0 - MIN).await;
+    w.db.postgres()
+        .execute(
+            "INSERT INTO relay_status (relay, at, socket, attempts, hour_start, conns_hour) \
+             VALUES ($1, $2, 'backoff', 0, $2, 6)",
+            &[&relay.id.0.cast_signed(), &at(T0)],
+        )
+        .await
+        .unwrap();
+    put(&store, 0, "", T0 / 1_000, &[&out]).await;
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    rests_until(&clock, T0 + MIN).await;
+    assert_eq!(heard.connections.load(SeqCst), 0);
+    clock.set(T0 + HOUR);
+    until("the event is sent", async || sends(&w).await[0].2).await;
+    assert_eq!(heard.connections.load(SeqCst), 1);
     run.abort();
 }

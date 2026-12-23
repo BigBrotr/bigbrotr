@@ -357,17 +357,10 @@ impl Store {
             .await
     }
 
-    /// `own_events::expire`: removes the events of `kind` of `pubkey` made before `before`.
-    pub async fn expire_own_events(
-        &self,
-        pubkey: &[u8; 32],
-        kind: i32,
-        before: i64,
-    ) -> Result<u64, Error> {
-        self.postgres_run(Again::Always, |pg| {
-            own_events::expire(pg, pubkey, kind, before)
-        })
-        .await
+    /// `own_events::expire`: removes the events of `kind` made before `before`.
+    pub async fn expire_own_events(&self, kind: i32, before: i64) -> Result<u64, Error> {
+        self.postgres_run(Again::Always, |pg| own_events::expire(pg, kind, before))
+            .await
     }
 
     /// `own_events::due`: the sends to `relay_url` that are due at `now`.

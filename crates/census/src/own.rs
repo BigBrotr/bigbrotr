@@ -6,7 +6,7 @@
 //! each relay whose hour has come (`nip66::build`, from the stored rows) and what changed of its 10166, 10002 and
 //! kind 0. `deliver` sends the own events of each `Route`, those of NIP-66 and of every other publication: one line for
 //! each relay that a user listed, on one connection that stays open, so a batch each round costs the host no new
-//! connection of its hour (docs/spec/collect.md#limits). Nothing here runs without a publication.
+//! connection of its hour (docs/spec/collect.md#limits). Without a publication only `expire` runs.
 //!
 //! A relay sees no event that it is not listed for, and a log names no relay.
 
@@ -20,7 +20,7 @@ use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_net::addr::{Kind, Reach};
+use bigbrotr_net::addr::{Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Reach};
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fetch, HttpUrl, NIP11, Step};
 use bigbrotr_net::publish::{self, Answer, Opened, Outgoing};
@@ -133,37 +133,29 @@ impl Monitor {
         }
     }
 
-    /// Removes the expired 30166 events, and signs what `judged` gives; `None`: the round before was not judged, and
-    /// nothing goes out of it. What fails is made by the next round: the table says what is signed.
+    /// Signs what `judged` gives. What fails is made by the next round: the table says what is signed.
     pub(crate) async fn round<R: Resolve + Sync>(
         &self,
         net: &Net<R>,
         store: &Store,
         clock: &dyn Clock,
         of: Installation,
-        judged: Option<Judged<'_>>,
+        judged: Judged<'_>,
     ) {
         let now_ms = clock.now_ms();
         let made = async {
-            let before = now_ms.div_euclid(1_000).saturating_sub(LIFE_S);
-            let kind = i32::from(REPORT.0);
-            let key = self.signer.public_key();
-            store.expire_own_events(&key.0, kind, before).await?;
-            if let Some(judged) = judged {
-                let registry = store.census_relays().await?.relays;
-                let publish = Publish {
-                    relays: self.limits(net, store, clock, &registry).await?,
-                    asn: judged.editions.asn.clone(),
-                    geo: judged.editions.geo.clone(),
-                    vantage: Some(judged.vantage.to_owned()).filter(|cell| !cell.is_empty()),
-                    ..self.publish.clone()
-                };
-                self.announce(net, store, &publish, now_ms).await?;
-                let last = judged.judge;
-                self.report(net, store, &publish, of, last, &registry, now_ms)
-                    .await?;
-            }
-            Ok::<_, bigbrotr_store::Error>(())
+            let registry = store.census_relays().await?.relays;
+            let publish = Publish {
+                relays: self.limits(net, store, clock, &registry).await?,
+                asn: judged.editions.asn.clone(),
+                geo: judged.editions.geo.clone(),
+                vantage: Some(judged.vantage.to_owned()).filter(|cell| !cell.is_empty()),
+                ..self.publish.clone()
+            };
+            self.announce(net, store, &publish, now_ms).await?;
+            let last = judged.judge;
+            self.report(net, store, &publish, of, last, &registry, now_ms)
+                .await
         };
         if let Err(e) = made.await {
             tracing::warn!(error = %e, "the NIP-66 events of a round are not all signed: the next round signs them");
@@ -345,6 +337,15 @@ impl Monitor {
     }
 }
 
+/// Removes the expired 30166 events of every key, also while nothing is published (docs/spec/nip66.md#expiration).
+pub(crate) async fn expire(store: &Store, now_ms: i64) {
+    let before = now_ms.div_euclid(1_000).saturating_sub(LIFE_S);
+    let expired = store.expire_own_events(i32::from(REPORT.0), before);
+    if let Err(e) = expired.await {
+        tracing::warn!(error = %e, "the expired own events are not removed: the next round removes them");
+    }
+}
+
 fn urls<'a>(relays: impl Iterator<Item = &'a RelayUrl>) -> Vec<String> {
     relays.map(|url| url.as_str().to_owned()).collect()
 }
@@ -425,9 +426,9 @@ enum Shut {
 }
 
 impl<R: Resolve + Sync> Line<'_, R> {
-    /// Sends what is due, at once and then every `POLL_MS`. A relay that took nothing, or that stopped the sending,
-    /// rests by the steps of a send before the next batch: one that is down or that refuses all costs its host no more
-    /// than a few connections an hour, and its new events wait for the same step.
+    /// Sends what is due, at once and then every `POLL_MS`. A relay that took nothing rests by the steps of a send
+    /// before the next batch, and one that stopped the sending for the first of them: one that is down or that refuses
+    /// all costs its host no more than a few connections an hour, and its new events wait for the same step.
     async fn run(&self) {
         let mut open: Option<Opened> = None;
         let (mut vain, mut rest) = (0, i64::MIN);
@@ -465,19 +466,26 @@ impl<R: Resolve + Sync> Line<'_, R> {
                 }
                 Ok(mut line) => {
                     let (sends, events): (Vec<Send>, Vec<Outgoing>) = due.into_iter().unzip();
-                    let (mut answers, mut taken, mut last) = (0, 0, None);
+                    let (mut answers, mut taken, mut last, mut heard) = (0, 0, None, false);
                     let table = &self.net.table;
                     let mut batch = line.send_all(&events, GAP, self.url, table);
                     while let Some((i, answer)) = batch.next().await {
-                        answers += 1;
-                        taken += usize::from(self.answered(&sends[i], &answer).await);
+                        // A send whose answer is not written is still due: it waits as one with no answer.
+                        let written = self.answered(&sends[i], &answer).await;
+                        answers += usize::from(written.is_some());
+                        taken += usize::from(written == Some(true));
+                        heard |= matches!(answer, Answer::Ok { .. });
                         last = Some(answer);
                     }
-                    if batch.stays() {
+                    // A connection that gave no `OK` can be dead with no word of it.
+                    if batch.stays() && heard {
                         open = Some(line);
                     }
                     if let Some(last) = last {
                         self.refused(&last).await;
+                    }
+                    if taken > 0 {
+                        vain = 0;
                     }
                     taken > 0 && answers == sends.len()
                 }
@@ -510,8 +518,9 @@ impl<R: Resolve + Sync> Line<'_, R> {
         }
     }
 
-    /// A connection in the turn and the budget of the host of the relay. It takes a place of the live sockets, which
-    /// the checks do not wait for, as it stays open.
+    /// A connection in the turn and the budget of the host of the relay, of which it leaves the live sockets their part:
+    /// a relay that closes after each batch would take the whole hour. It takes a place of the live sockets, which the
+    /// checks do not wait for, as it stays open.
     async fn open(&self) -> Result<Opened, Shut> {
         let net = self.net;
         let turn = net.host_turn(self.url, HOST_GAP).await;
@@ -521,7 +530,12 @@ impl<R: Resolve + Sync> Line<'_, R> {
         if net.table.reach(self.url) == Reach::Wait {
             return Err(late());
         }
-        match validate::budget(net, self.url, system_time(now)).await {
+        let (at, kept) = (system_time(now), (LIVE_PER_RELAY, LIVE_PER_HOST));
+        let budget = match validate::room(net, self.url, at, kept).await {
+            Budget::Dial => validate::budget(net, self.url, at).await,
+            none => none,
+        };
+        match budget {
             Budget::Dial => {}
             Budget::Paused(until) => return Err(Shut::Until(unix_ms(until))),
             Budget::Late => return Err(late()),
@@ -545,14 +559,15 @@ impl<R: Resolve + Sync> Line<'_, R> {
         }
     }
 
-    /// Writes the answer to one try of `send`; whether the relay has the event.
-    async fn answered(&self, send: &Send, answer: &Answer) -> bool {
+    /// Writes the answer to one try of `send`; whether the relay has the event. `None`: it is not written.
+    async fn answered(&self, send: &Send, answer: &Answer) -> Option<bool> {
         let (taken, text) = match answer {
             Answer::Ok { accepted, message } => (
                 *accepted || Closed::parse(message) == Closed::Duplicate,
                 match message.is_empty() {
                     true => "ok".to_owned(),
-                    false => clean(message),
+                    // A text of PostgreSQL holds no NUL.
+                    false => clean(&message.replace(char::is_control, " ")),
                 },
             ),
             Answer::Failed(failure) => (false, validate::word(failure.reason)),
@@ -561,7 +576,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
                 relay_status::Refusal::from(*refusal).as_str().to_owned(),
             ),
             // Only a connection that is not made is paused (`open`).
-            Answer::Paused(_) => return false,
+            Answer::Paused(_) => return None,
         };
         let now = self.clock.now_ms();
         let outcome = match taken {
@@ -572,8 +587,9 @@ impl<R: Resolve + Sync> Line<'_, R> {
         // `false`: a newer event took the address while this one was on its way.
         if let Err(e) = self.store.tried_send(&send.id, url, &text, outcome).await {
             tracing::warn!(error = %e, "the answer to an own event is not written: it goes out again");
+            return None;
         }
-        taken
+        Some(taken)
     }
 }
 

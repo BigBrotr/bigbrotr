@@ -680,19 +680,14 @@ async fn own_events_keep_the_newest() {
     let b = own(8, "30166:wss://b/", 100);
     assert!(own_events::put(pg, &b, &[]).await.unwrap());
     assert_eq!(sends(pg).await, ["7: wss://x/", "7: wss://y/"]);
-    let expired = async |key, kind, before| {
-        own_events::expire(pg, &id(key), kind, before)
-            .await
-            .unwrap()
-    };
-    assert_eq!(expired(0xbb, 30_166, 200).await, 0, "another key");
-    assert_eq!(expired(0xaa, 10_166, 200).await, 0, "another kind");
-    assert_eq!(expired(0xaa, 30_166, 101).await, 1);
+    let expired = async |kind, before| own_events::expire(pg, kind, before).await.unwrap();
+    assert_eq!(expired(10_166, 200).await, 0, "another kind");
+    assert_eq!(expired(30_166, 101).await, 1);
     assert_eq!(
         own_events::read(pg, &id(0xaa), &b.addr).await.unwrap(),
         None
     );
-    assert_eq!(expired(0xaa, 30_166, 102).await, 1);
+    assert_eq!(expired(30_166, 102).await, 1);
     assert_eq!(sends(pg).await, Vec::<String>::new());
 }
 

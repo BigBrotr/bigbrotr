@@ -397,7 +397,7 @@ async fn probe_and_publish() {
     )
     .await;
     let before = (T0 - 3 * HOUR) / 1_000;
-    let expired = own_events::expire(pg, &[identity; 32], 30_166, before).await;
+    let expired = own_events::expire(pg, 30_166, before).await;
     assert_eq!(expired.unwrap(), 1);
     // A NIP-85 publication, and the profile of the probe key.
     put(service, "0:", 6, T0 - HOUR, &[sent(T0 - HOUR), None]).await;

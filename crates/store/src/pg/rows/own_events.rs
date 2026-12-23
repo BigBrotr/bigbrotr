@@ -252,17 +252,12 @@ pub async fn tried(
     Ok(rows == 1)
 }
 
-/// Removes the events of `kind` of `pubkey` whose `created_at` is below `before`, with their sends. Returns their
+/// Removes the events of `kind` whose `created_at` is below `before`, of every key, with their sends. Returns their
 /// number.
-pub async fn expire(
-    c: &impl GenericClient,
-    pubkey: &[u8; 32],
-    kind: i32,
-    before: i64,
-) -> Result<u64, Error> {
+pub async fn expire(c: &impl GenericClient, kind: i32, before: i64) -> Result<u64, Error> {
     c.execute(
-        "DELETE FROM own_events WHERE pubkey = $1 AND kind = $2 AND created_at < $3",
-        &[&&pubkey[..], &kind, &before],
+        "DELETE FROM own_events WHERE kind = $1 AND created_at < $2",
+        &[&kind, &before],
     )
     .await
     .map_err(pg_error("remove the expired own events"))

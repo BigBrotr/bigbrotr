@@ -162,14 +162,16 @@ pub async fn rounds<R: Resolve + Sync>(
         let told = std::mem::take(&mut judged);
         let closed = async {
             let publish = async {
-                if let Some(monitor) = &net.monitor
-                    && stored.await
-                {
-                    let judged = told.as_deref().map(|vantage| Judged {
+                if !stored.await {
+                    return;
+                }
+                own::expire(store, clock.now_ms()).await;
+                if let (Some(monitor), Some(vantage)) = (&net.monitor, told.as_deref()) {
+                    let judged = Judged {
                         judge: &judge,
                         editions: &editions,
                         vantage,
-                    });
+                    };
                     monitor.round(net, store, clock, of, judged).await;
                 }
             };
