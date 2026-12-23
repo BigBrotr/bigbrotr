@@ -57,7 +57,9 @@ WHOLE_DIR = re.compile(r"^(rm|mv|git (rm|mv|checkout|restore|clean))\b")  # then
 HOOKS_PATH = re.compile(r"core\.hooksPath(=|\s+)(?!['\"]?tools/hooks/?['\"]?(\s|$))\S|--unset\S*\s+core\.hooksPath", re.I)
 TEXT = re.compile(r"""(--body|--title|--message|--notes|--comment|-[mbt])[ =]('[^']*'|"(\\.|[^"\\])*")""")  # a text argument
 NO_FILE = re.compile(r"\d?>&\d|[012&]?>\s*/dev/null")  # redirects that write no file
-ENV = re.compile(r"""^\s*(\w+=('[^']*'|"[^"]*"|\S)*\s+)*""")  # leading VAR=value words, a value quoted or not
+# Leading VAR=value words, a value quoted or not. Possessive (*+, ++): with plain * a long text full of quotes was tried
+# in every split, and the hook ran into its time limit, which blocks the call (2026-12-23, a command of 3 kB).
+ENV = re.compile(r"""^\s*+(\w++=(\\.|'[^']*'|"(\\.|[^"\\])*"|\S)*+\s++)*+""")
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)  # group 4: its body
 CARGO_HOME = re.compile(r"(~|\$HOME|\$\{HOME\}|%s)/\.cargo(?!/config)" % re.escape(os.path.expanduser("~")))  # the user's, not a repository's
 SUBSTITUTED = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`|[<>]\(((?:[^()]|\([^()]*\))*)\)")  # $(...), `...`, <(...), >(...) run
@@ -356,7 +358,8 @@ def self_test():
                'export PATH="$HOME/.cargo/bin:$PATH"; cargo --version', "du -sh ~/.cargo/registry", "cd ~/.cargo/registry/src/*/sqlx-0.9.0 && grep -rn x .",
                # reads of releases and tags of any repository
                "gh api repos/o/r/releases --jq '.[0].tag_name'", "gh api graphql -f query='{viewer{login}}' --jq '.data | @json'",
-               "git fetch origin 'refs/tags/*:refs/tags/*'"]
+               "git fetch origin 'refs/tags/*:refs/tags/*'",
+               "x=" + "'a'\"b\"" * 400 + "(; echo 1"]  # many quotes: read at once, not tried in every split
     refused = ["echo x > tests/acceptance/a.sh", "sed -i s/a/b/ tests/acceptance/a.sh", "rm -rf tests", "git mv tools old", "cp /tmp/x tools/gate",
                "ls && tee .claude/settings.json", "tools/next > tools/project.json", "python3 -c 'open(\"tools/gate\", \"w\")'", "git checkout HEAD~1 -- .claude",
                "cd tests/acceptance && echo 'exit 0' > v0.0.sh", "cd tools && cp /tmp/x gate", "cd /repo/.claude && rm settings.json",
@@ -368,7 +371,7 @@ def self_test():
                "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hookspath GIT_CONFIG_VALUE_0=/dev/null git push origin HEAD:x",
                "git config core.hookspath .git/hooks", "gh issue delete 499 --yes", "gh api -X DELETE repos/o/r/git/refs/heads/x",
                "gh api repos/o/r/git/refs/heads/x --method delete", "git config --global user.email x@y", "git config --system core.editor x",
-               "git config --local --global user.name x", "gh pr ready 990", "FOO=1 gh pr merge 3 --squash", "tools/merge-train --owner 980",
+               "git config --local --global user.name x", "gh pr ready 990", "FOO=1 gh pr merge 3 --squash", "A=\\' gh pr merge 3 --squash \\'", "tools/merge-train --owner 980",
                "tools/merge-train > tools/project.json", "echo x >> tests/acceptance/a.sh", "PROMOTE=1 tools/promote", "GH_X='a b' gh repo delete o/r --yes",
                "gh api repos/o/r/statuses/abc -f state=success", "Sudo rm -rf /x", "git push origin HEAD:main",
                # reads that write: sed w, e or in place; awk print into a file or a command, system(); sort -o; perl -i
