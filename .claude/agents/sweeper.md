@@ -30,9 +30,8 @@ since the last comment with your word on the issue (none: 7 days).
 
 Bounds. Run `gh pr list --state open --json files --jq '.[].files[].path'`
 and `tools/next --locks`. Never touch a file of an open PR; a path under a
-lock only when no in-flight issue holds it; never a settled or frozen format
-(`docs/ARCHITECTURE.md`) or a core file (`PROTECTED` in `tools/profile`):
-those are boxes. The gate passes before and after. A move or a split shows
+lock only when no in-flight issue holds it; never a stored or printed
+format or a core file (`PROTECTED` in `tools/profile`): those are boxes. The gate passes before and after. A move or a split shows
 the same test list and equal outputs before and after.
 
 **code**: start from the `Simpler:` and `Comments:` lines (not "none") of
@@ -75,7 +74,7 @@ box; the workflows change under the lock `ci`.
 
 **soak** (no PR): read the staging instance, never change it:
 `docker compose -p bigbrotr-staging exec -T collect bigbrotr status --json`
-and `doctor --json`, the alert lines of
+and, in `/work/staging/current`, `docker compose run --rm -T cli doctor --json`, the alert lines of
 `docker compose -p bigbrotr-staging logs --since <the last Soak: comment> collect`,
 and the newest oracle result under `/work/staging/`. A defect: an invariant
 above 0, a failed `doctor` check, an alert that fired, a failed oracle
