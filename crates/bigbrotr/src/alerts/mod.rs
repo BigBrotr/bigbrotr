@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bigbrotr_core::doc::Health;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
-use bigbrotr_store::pg::rows::alert_state::Alert;
+use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
 use bigbrotr_store::pg::rows::governor::Live;
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, Role, RoleStatus, Sessions, State};
@@ -44,8 +44,8 @@ const DAY_MS: i64 = 86_400_000;
 pub(crate) const RESTARTS: usize = 3;
 const RESTARTS_MS: i64 = 600_000;
 /// `RoleDown` for a role whose process lives and gives no tick for this long. A guard, not a measure (start value): a
-/// healthy role ends a tick in seconds, and an engine that holds it for a minute has its own alert (`EngineDown`), so
-/// after this time the process hangs and a restart costs less than more waiting.
+/// healthy role ends a tick in seconds, and while an engine that holds it has its own alert (`EngineDown`) no time makes
+/// it down, so after this time the process hangs and a restart costs less than more waiting.
 const LATE_MS: i64 = 600_000;
 /// `RoleDown` for a role with no row this long after the start of collect (start value): each role starts with it, and
 /// its first tick is 10 s after its start.
@@ -58,6 +58,7 @@ pub(crate) const NO_ROW: &str = "has no status row";
 const CHAIN: &str = "chain";
 /// `EngineDown`: ClickHouse has not answered for this long (start value); a normal restart ends before it.
 const ENGINE_MS: i64 = 60_000;
+const ENGINE_DOWN: &str = "EngineDown";
 /// The word of a `RoleDown` value that restarts fired: the stored row of an earlier maintain tells its cause by it.
 const RESTARTED: &str = "restarted";
 /// The rule that is `warn` where collect asks one relay: one relay that is down is no fault of the installation.
@@ -150,6 +151,9 @@ pub(crate) struct RoleRow {
     pub(crate) no_row: bool,
     /// What holds a role that does not tick, when it is known: a stage, by a row, or `PRUNE`, by its lock.
     pub(crate) held_by: Option<&'static str>,
+    /// `EngineDown` fires and the tick of the role reads ClickHouse: it can be late for as long as that lasts, and its
+    /// restart mends nothing.
+    pub(crate) engine_down: bool,
     /// The row says the role stopped cleanly: its operator stopped it, so it is not down.
     pub(crate) stopped: bool,
     /// The start of this run of the role, Unix ms: a new value is a start.
@@ -166,7 +170,7 @@ impl RoleRow {
         let most = if self.no_row { FIRST_TICK_MS } else { STALE_MS };
         if self.stopped || self.waits() || self.age_ms <= most {
             Life::Well
-        } else if self.alive && self.age_ms <= LATE_MS {
+        } else if self.alive && (self.engine_down || self.age_ms <= LATE_MS) {
             Life::Late
         } else {
             Life::Down
@@ -336,7 +340,7 @@ const NAMED: usize = 20;
 /// values.
 pub(crate) const RULES: &[Rule] = &[
     Rule {
-        name: "EngineDown",
+        name: ENGINE_DOWN,
         severity: Severity::Critical,
         when: "ClickHouse has not answered a tick of maintain for 60 s",
         condition: |i| {
@@ -758,6 +762,7 @@ fn role_rows(
             alive: sessions.contains_key(name),
             no_row: row.is_none(),
             held_by: None,
+            engine_down: false,
             stopped: row.is_some_and(|r| r.state == State::Stopped),
             since_ms,
             restarts: 0,
@@ -790,16 +795,18 @@ pub(crate) fn roles(
     let held = rows
         .open_epoch
         .is_some_and(|e| now_ms.saturating_sub(e) > STALE_MS);
-    // A collect that waits holds a session of its own, and one that died in the wait does not
-    // (docs/spec/collect.md#prune-pause).
-    let alive = rows.sessions.contains_key(COLLECT);
-    let prunes = alive && rows.sessions.contains_key(PRUNE_PAUSE);
     let at_ms = collect.map_or(0, |c| c.started_ms.map_or(c.at_ms, |s| s.max(c.at_ms)));
+    let age_ms = last_sign(&rows.sessions, COLLECT, at_ms, now_ms);
+    // A collect that waits holds a session of its own, a new one at each look, and one that died in the wait has none
+    // (docs/spec/collect.md#prune-pause). With an old one it hangs, and the prune is no excuse for it.
+    let alive = rows.sessions.contains_key(COLLECT);
+    let prunes = alive && age_ms <= LATE_MS && rows.sessions.contains_key(PRUNE_PAUSE);
+    let fires = |a: &Alert| a.alert == ENGINE_DOWN && a.state == AlertState::Firing;
     let since_ms = collect.map_or(now_ms, |c| c.since_ms);
     let mut roles: Vec<RoleRow> = collects
         .then(|| RoleRow {
             role: COLLECT,
-            age_ms: last_sign(&rows.sessions, COLLECT, at_ms, now_ms),
+            age_ms,
             alive,
             no_row: collect.is_none(),
             held_by: if prunes {
@@ -807,6 +814,7 @@ pub(crate) fn roles(
             } else {
                 held.then_some(CHAIN)
             },
+            engine_down: rows.alerts.iter().any(fires),
             stopped: collect.is_some_and(|c| c.stopped),
             since_ms,
             restarts: 0,
