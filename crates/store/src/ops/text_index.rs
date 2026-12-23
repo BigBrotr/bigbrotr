@@ -18,7 +18,7 @@ const ON_INSERT: &str = "exclude_materialize_skip_indexes_on_insert";
 /// The mutations of a build that are not done.
 const BUILDS: &str = "database = currentDatabase() AND table = 'events' AND NOT is_done \
                       AND position(command, 'MATERIALIZE INDEX content_text') > 0";
-/// Between two reads of `system.mutations` while a build that an earlier maintain started goes on.
+/// Between two reads of `system.mutations` while a clear, or a build that an earlier maintain started, goes on.
 const WAIT: Duration = Duration::from_secs(1);
 
 /// How far back `failed` reads the logs: more than the time from a tick of maintain to the next one.
@@ -136,8 +136,14 @@ impl<'a> TextIndex<'a> {
             self.exclude_inserts().await?;
         }
         if r.bytes > 0 && r.clears == 0 {
-            self.run("ALTER TABLE events CLEAR INDEX content_text")
-                .await?;
+            // The engine waits by default until every part is cleared, so also for the merges that run.
+            self.store
+                .clickhouse()
+                .query("ALTER TABLE events CLEAR INDEX content_text")
+                .with_setting("alter_sync", "0")
+                .execute()
+                .await
+                .map_err(ch_error("clear the text index"))?;
         }
         if r.is_off() {
             return Ok(r);
@@ -165,7 +171,9 @@ impl<'a> TextIndex<'a> {
     }
 
     /// The first insert into `events`, merge of it or build of the index that failed on memory since `since`, and in the
-    /// last 10 minutes: the engine writes the inserts into `query_log`, the others into `part_log`.
+    /// last 10 minutes: the engine writes the inserts into `query_log`, the others into `part_log`. The text of an insert
+    /// says where it writes: `tables` also has what it reads, and a statistics job reads `events` and cuts its slice when
+    /// that fails on memory; and `tables` is empty for an insert that failed before its first block.
     pub async fn failed(&self, since: SystemTime) -> Result<Option<TextIndexStop>, Error> {
         // The logs are written some seconds late, and a new server has no table of a log before its first flush.
         self.run("SYSTEM FLUSH LOGS query_log, part_log").await?;
@@ -183,8 +191,10 @@ impl<'a> TextIndex<'a> {
                  AND event_type IN ('MergeParts', 'MutatePart') AND error = {OUT_OF_MEMORY} \
                  UNION ALL \
                  SELECT 'insert', toInt64(toUnixTimestamp(event_time)) FROM system.query_log \
-                 WHERE {window} AND type = 'ExceptionWhileProcessing' AND query_kind = 'Insert' \
-                 AND exception_code = {OUT_OF_MEMORY} AND has(tables, concat(currentDatabase(), '.events'))\
+                 WHERE {window} AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing') \
+                 AND query_kind = 'Insert' AND exception_code = {OUT_OF_MEMORY} \
+                 AND current_database = currentDatabase() \
+                 AND match(replaceAll(query, '`', ''), '^INSERT INTO events[ (]')\
                  ) ORDER BY at LIMIT 1"
             ))
             .fetch_optional()
@@ -223,9 +233,14 @@ impl<'a> TextIndex<'a> {
     }
 
     /// Builds the index in the parts of the partition `id` that lack it, and waits for the end. One build runs at a
-    /// time: the memory of two is that of both. So a build that an earlier maintain started ends first.
+    /// time: the memory of two is that of both. So a build that an earlier maintain started ends first. So does a clear:
+    /// the engine takes a build behind it into the same mutation of a part, which then has no index.
     pub async fn build(&self, id: &str) -> Result<(), Error> {
-        while self.read().await?.builds > 0 {
+        loop {
+            let r = self.read().await?;
+            if r.builds == 0 && r.clears == 0 {
+                break;
+            }
             tokio::time::sleep(WAIT).await;
         }
         self.store

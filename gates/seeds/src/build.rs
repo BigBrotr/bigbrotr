@@ -587,14 +587,17 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
             .await
             .map_err(err("create"))?;
         // Wide parts: the engine counts the bytes of each column only there, and the text line needs `content`.
-        // A part of the record over 10 MB (min_bytes_for_wide_part) is wide already.
+        // A part of the record over 10 MB (min_bytes_for_wide_part) is wide already. The text index is no byte of the
+        // record: the binary adds it from the text line (docs/spec/config.md#search-cost).
         run(format!(
-            "ALTER TABLE {table} MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0"
+            "ALTER TABLE {table} MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, \
+             exclude_materialize_skip_indexes_on_merge = 'content_text'"
         ))
         .await
         .map_err(err("wide parts"))?;
         run(format!(
-            "INSERT INTO {table} SELECT * FROM {db}.events WHERE {kinds}"
+            "INSERT INTO {table} SELECT * FROM {db}.events WHERE {kinds} \
+             SETTINGS exclude_materialize_skip_indexes_on_insert = 'content_text'"
         ))
         .await
         .map_err(err("copy"))?;
@@ -628,7 +631,12 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
         text = (text.0 + raw, text.1 + packed);
     }
     let all: u64 = ch
-        .query("SELECT toUInt64(sum(bytes_on_disk)) FROM system.parts WHERE database = currentDatabase() AND active")
+        .query(
+            "SELECT toUInt64(sum(bytes_on_disk) - ifNull((SELECT sum(data_compressed_bytes) \
+                    FROM system.data_skipping_indices \
+                    WHERE database = currentDatabase() AND name = 'content_text'), 0)) \
+             FROM system.parts WHERE database = currentDatabase() AND active",
+        )
         .fetch_one()
         .await
         .map_err(err("parts of the record"))?;

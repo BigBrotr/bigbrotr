@@ -1,9 +1,9 @@
 //! The text index of `events` and its switch (docs/spec/config.md#search), as maintain works it: `off` or `on` at each
 //! tick, and the build of each partition.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::SearchSurface;
+use bigbrotr_core::doc::{IndexStep, SearchSurface};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 
@@ -178,4 +178,82 @@ async fn search_switch() {
         .await
         .unwrap();
     assert_eq!(at_once, 0, "two builds at once");
+}
+
+// Property: the off key does not wait for the end of the clear, which the engine starts only after the merges that run;
+// an on key that comes before that end builds the index of every part all the same. Source of truth:
+// docs/spec/config.md#search, docs/spec/code.md#maintain-jobs (a tick waits for no job), and the plan of the engine.
+#[tokio::test]
+async fn search_on_during_a_clear() {
+    let db = TempDb::new().await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    collect_inserts(&db, "a").await;
+    turn_on(&index).await;
+    assert_eq!(unindexed(&db).await, 0);
+
+    run(&db, "SYSTEM STOP MERGES events").await;
+    // With no merge the clear never ends: the time is only for an `off` that waits for it.
+    let off = tokio::time::timeout(Duration::from_secs(60), index.off()).await;
+    let off_waits = off.is_err();
+    assert_eq!(index.on().await.unwrap().state(), SearchSurface::Building);
+    let partitions = index.left(None).await.unwrap().0;
+    let behind_the_clear = async {
+        // The build reads the state once before its statement.
+        for _ in 0..10 {
+            index.read().await.unwrap();
+        }
+        let queued: u64 = db
+            .clickhouse()
+            .query(
+                "SELECT count() FROM system.mutations WHERE database = currentDatabase() AND NOT is_done \
+                 AND position(command, 'MATERIALIZE INDEX') > 0",
+            )
+            .fetch_one()
+            .await
+            .unwrap();
+        run(&db, "SYSTEM START MERGES events").await;
+        queued
+    };
+    let (first, queued) = tokio::join!(index.build(&partitions[0].0), behind_the_clear);
+    first.unwrap();
+    for (id, _) in &partitions[1..] {
+        index.build(id).await.unwrap();
+    }
+    index.built().await.unwrap();
+    assert_eq!((unindexed(&db).await, queued, off_waits), (0, 0, false));
+}
+
+// Property: an insert into `events` that fails on memory is found, also one that failed before its first block; an
+// insert into another table that reads `events`, as each statistics job does, is none, for a job over its memory cuts
+// its slice and goes on. Source of truth: docs/spec/config.md#search-guard, docs/spec/statistics.md#slice-cut, and the
+// two statements that the engine refuses here.
+#[tokio::test]
+async fn search_failed_inserts() {
+    let db = TempDb::new().await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    let since = SystemTime::now() - Duration::from_secs(60);
+    collect_inserts(&db, "a").await;
+    run(&db, "CREATE TABLE of_a_job (h UInt64) ENGINE = Memory").await;
+    let refused = async |ch: clickhouse::Client, sql: &str, bytes: &str| {
+        let ran = ch.query_raw(sql).with_setting("max_memory_usage", bytes);
+        let refused = ran.execute().await.unwrap_err().to_string();
+        assert!(refused.contains("Code: 241"), "{refused}");
+    };
+    refused(
+        db.clickhouse().clone(),
+        "INSERT INTO of_a_job SELECT cityHash64(e.id, n.number) FROM events AS e, numbers(1000) AS n GROUP BY 1",
+        "30000000",
+    )
+    .await;
+    assert_eq!(index.failed(since).await.unwrap(), None);
+    // The text of the insert as the client writes it for the writer of collect; that of a statement is in
+    // `maintain::search_memory_stop`.
+    refused(
+        db.clickhouse_as("collect"),
+        "INSERT INTO `events`(`kind`,`content`) SELECT 1, 'gm'",
+        "1",
+    )
+    .await;
+    let stop = index.failed(since).await.unwrap().unwrap();
+    assert_eq!(stop.step, IndexStep::Insert);
 }
