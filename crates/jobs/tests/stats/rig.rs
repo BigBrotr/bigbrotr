@@ -107,6 +107,14 @@ impl Rig {
         }
     }
 
+    /// The `batch` row of an epoch of `rows` rows on the insert day `ins`: a pass is cut by these numbers.
+    pub(crate) async fn epoch(&self, ins: i32, rows: i64) {
+        self.pg(&format!(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'collect', now(), {ins}, {rows}, 1)"
+        ))
+        .await;
+    }
+
     /// A statement of the test itself in ClickHouse.
     pub(crate) async fn ch(&self, sql: &str) {
         if let Err(e) = self.db.clickhouse().query_raw(sql).execute().await {

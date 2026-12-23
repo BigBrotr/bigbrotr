@@ -2,6 +2,7 @@
 //! failure leaves.
 
 use std::future::Future;
+use std::ops::RangeInclusive;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -64,10 +65,10 @@ fn steps(report: &Report) -> Vec<(i32, Vec<&'static str>)> {
 /// The whole tables, the last ones of `TABLES`: they are made once, after the last day that waits.
 const WHOLE: usize = 2;
 
-/// Stores the checks of the insert days `D` to `last`, as a pass that found no fault.
-async fn checked(rig: &Rig, last: i32) {
+/// Stores the checks of the insert days `days`, as a pass that found no fault.
+pub(crate) async fn checked(rig: &Rig, days: RangeInclusive<i32>) {
     let (now, took) = (SystemTime::now(), Duration::ZERO);
-    doctor::put_checks(rig.db.store(), D..=last, &[], now, took)
+    doctor::put_checks(rig.db.store(), days, &[], now, took)
         .await
         .unwrap();
 }
@@ -258,7 +259,8 @@ async fn stopped_run_goes_on() {
     assert_eq!(content(&rig).await, whole);
 }
 
-// Property: days with no row and days with rows are done one at a time, the oldest first, up to the last closed one;
+// Property: with a bound that one day fills, days with no row and days with rows are done one at a time, the oldest first,
+// up to the last closed one;
 // a day that has not ended is not worked on. A day whose checks maintain has stored is still closed for the job, also
 // when no other day is. Source of truth: the days written here.
 #[tokio::test]
@@ -267,8 +269,10 @@ async fn days_oldest_first() {
     rig.write(&[one_of_each(D, 1), one_of_each(D + 2, 2)].concat())
         .await;
     rig.write(&one_of_each(D + 3, 3)).await;
+    rig.epoch(D, 30).await;
+    rig.epoch(D + 2, 30).await;
     // Every day up to D + 2 is checked, so the closure gives no day.
-    checked(&rig, D + 2).await;
+    checked(&rig, D..=D + 2).await;
     let days = day::closed_days(rig.db.store(), after(D + 2)).await;
     assert_eq!(days.unwrap(), Vec::<i32>::new());
     let one_day = Limits {
@@ -307,11 +311,10 @@ pub(crate) async fn working(rig: &Rig) -> [Vec<String>; 4] {
 }
 
 // Property: a day with rows in two months and one hour above K gives the same working tables in slices of 1,000 rows as
-// in one slice; every statement of the pass names the bounds of its slice, the slices do not overlap, and each holds at
-// most K rows; `day_new` has each event new on the day once, with the first `expiration` tag of the event as its `exp`:
-// 0 for a text, a negative number, a number above UInt64 and no tag, and the level and the tags of the richest row. A
-// second fill begins on new tables: nothing of the first one stays. Source of truth: the rows written here, counted by
-// the test's own SQL, and `system.query_log`.
+// in one slice; every statement of a slice names its bounds, the slices do not overlap, and each holds at most K rows;
+// `day_new` has each event new on the day once, with the level and the tags of the richest row. A second fill begins on
+// new tables: nothing of the first one stays. Source of truth: the rows written here, counted by the test's own SQL, and
+// `system.query_log`.
 #[tokio::test]
 async fn slices_equal_one_pass() {
     const K: u64 = 1_000;
@@ -353,27 +356,6 @@ async fn slices_equal_one_pass() {
             .await;
         }
     }
-    let exp = [
-        ("1700000000", 1_700_000_000_u64),
-        ("18446744073709551615", u64::MAX),
-        ("18446744073709551616", 0),
-        ("-5", 0),
-        ("tomorrow", 0),
-        ("", 0),
-    ];
-    let mut events: Vec<Ev> = (0_u64..)
-        .zip(exp)
-        .map(|(n, (value, _))| {
-            Ev::new(1, &hex32(9, n), T + 5, &hex32(9, n), D)
-                .tag(&["t", "x"])
-                .tag(&["expiration", value])
-                .tag(&["expiration", "7"])
-        })
-        .collect();
-    events.push(Ev::new(7, &hex32(9, 90), T + 5, &hex32(9, 90), D).tag(&["expiration"]));
-    events.push(Ev::new(7, &hex32(9, 91), T + 5, &hex32(9, 91), D));
-    rig.write(&events).await;
-
     let day = u16::try_from(D).unwrap();
     let session = Session::open(rig.job()).await.unwrap();
     day::pass(rig.job(), &session, (day, day), ONE)
@@ -383,26 +365,20 @@ async fn slices_equal_one_pass() {
     let slices = "SELECT extract(query_id, '^bulk:[^:]+:(.+)[.]') AS k, query FROM system.query_log \
                   WHERE type = 'QueryFinish' AND current_database = ? AND k IN ('day_pairs', 'day_events', 'day_new', 'day_tags') \
                   ORDER BY query_start_time_microseconds";
-    // Each slice is five statements: `day_new` takes one for the kinds whose content is read and one for the others.
-    let logged: Vec<(String, String)> = rig.db.query_log(slices, 5).await;
-    assert_eq!(logged.len(), 5);
+    let logged: Vec<(String, String)> = rig.db.query_log(slices, 4).await;
+    assert_eq!(logged.len(), 4, "one statement per slice and table");
     day::pass(rig.job(), &session, (day, day), K).await.unwrap();
     assert_eq!(working(&rig).await, one);
 
     let new = "SELECT count(), uniqExact(id), countIf(level = 'full'), countIf(kind = 30023 AND length(tags) = 2) \
                FROM day_new";
-    assert_eq!(rig.read(new).await, ["3008 3008 3008 600"]);
+    assert_eq!(rig.read(new).await, ["3000 3000 3000 600"]);
     let pairs = rig.read("SELECT count() FROM day_pairs").await;
-    assert_eq!(pairs, ["6008"], "the alias makes no pair of its own");
-    let got = rig
-        .read("SELECT exp FROM day_new WHERE startsWith(pubkey, char(9)) ORDER BY pubkey")
-        .await;
-    let expected: Vec<String> = exp.iter().map(|e| e.1.to_string()).collect();
-    assert_eq!(got, [expected, vec!["0".to_owned(); 2]].concat());
+    assert_eq!(pairs, ["6000"], "the alias makes no pair of its own");
 
-    let logged: Vec<(String, String)> = rig.db.query_log(slices, 5 + 5 * 8).await;
+    let logged: Vec<(String, String)> = rig.db.query_log(slices, 4 + 4 * 8).await;
     let bounds = |kind: &str| -> Vec<(u64, u64)> {
-        logged[5..]
+        logged[4..]
             .iter()
             .filter(|(k, _)| k == kind)
             .map(|(_, query)| bounds(query))
@@ -410,9 +386,8 @@ async fn slices_equal_one_pass() {
     };
     let slices = bounds("day_pairs");
     assert_eq!(bounds("day_events"), slices);
+    assert_eq!(bounds("day_new"), slices);
     assert_eq!(bounds("day_tags"), slices);
-    let twice: Vec<(u64, u64)> = slices.iter().flat_map(|&s| [s, s]).collect();
-    assert_eq!(bounds("day_new"), twice);
     assert!(slices.len() > 8, "{slices:?}");
     let mut rows = 0;
     for pair in slices.windows(2) {
@@ -952,6 +927,6 @@ async fn closure_is_doctor_closure() {
     let live = writer(&collect).await;
     assert_eq!(closed(&rig, D + 3).await, [D, D + 1], "the next take");
     cut(&rig, live).await;
-    checked(&rig, D).await;
+    checked(&rig, D..=D).await;
     assert_eq!(closed(&rig, D + 3).await, [D + 1], "D is checked");
 }

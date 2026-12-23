@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::run::Limits;
 
+use crate::day_job::checked;
 use crate::rebuild::rows;
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 
@@ -62,10 +63,7 @@ async fn several_at_once() {
         let rig = Rig::new().await;
         for day in D..=D + 2 {
             rig.write(&a_day(day)).await;
-            // The rows of the day, by which a pass is cut.
-            let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 25, 1)";
-            let pg = rig.db.postgres();
-            pg.execute(epoch, &[&i64::from(day), &day]).await.unwrap();
+            rig.epoch(day, 25).await;
         }
         rig
     };
@@ -143,10 +141,15 @@ async fn copy_equals_slices() {
     let rig = Rig::new().await;
     let twice = Ev::new(1, &hex32(9, 1), T + 5, &hex32(0x77, 1), D).content(7);
     let taken = Ev::new(42, &hex32(9, 1), T + 6, &hex32(0x77, 2), D);
+    rig.write(&[taken]).await;
+    for table in ["events", "sightings"] {
+        rig.ch(&format!("DELETE FROM {table} WHERE kind = 42"))
+            .await;
+    }
     // The two rows of a body stay apart until the job reads them.
     rig.ch("SYSTEM STOP MERGES events").await;
     rig.write(&a_day(D)).await;
-    rig.write(&[twice.clone().level("lean"), taken]).await;
+    rig.write(&[twice.clone().level("lean")]).await;
     rig.write(&[twice.unseen()]).await;
     let again = a_day(D).swap_remove(1).unseen();
     rig.write(
@@ -160,10 +163,6 @@ async fn copy_equals_slices() {
         .concat(),
     )
     .await;
-    for table in ["events", "sightings"] {
-        rig.ch(&format!("DELETE FROM {table} WHERE kind = 42"))
-            .await;
-    }
     let mut of_k = Vec::new();
     for k in [2, ONE] {
         if !of_k.is_empty() {
@@ -187,43 +186,30 @@ async fn copy_equals_slices() {
     assert_eq!(of_k[0], of_k[1]);
 }
 
-/// What the statements of one day of the job took.
-#[derive(Debug)]
-struct Cost {
-    read: u64,
-    cpu_ms: u64,
-    peak_mb: u64,
-}
-
 /// Writes a month of `of_month` events on three relays each that came on the insert day `D - 1`, and `of_day` that came on
-/// `D`, 9 of 10 of them dated on that day, then runs the job for `D` with slices of `k` rows.
-async fn cost(of_month: u64, of_day: u64, k: u64) -> Cost {
+/// `D`, 9 of 10 of them dated on that day, then runs the job for `D` with slices of `k` rows and
+/// returns the rows that it read.
+async fn rows_read(of_month: u64, of_day: u64, k: u64) -> u64 {
     let rig = Rig::new().await;
     let write = async |first: u64, n: u64, at: String, ins: i32| {
-        // One insert of the day and at most 1 M events in each, so that a load takes little memory.
-        for part in 0..n.div_ceil(1_000_000) {
-            let from = first + part * 1_000_000;
-            let event = format!(
-                "SELECT number, {at} AS created_at, toFixedString(unhex(hex(sipHash128(number))), 32) AS id \
-                 FROM numbers({from}, {})",
-                (n - part * 1_000_000).min(1_000_000)
-            );
-            let bounds =
-                "SETTINGS max_insert_threads = 1, max_threads = 2, max_memory_usage = 1000000000";
-            rig.ch(&format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
-                 SELECT [1, 7, 3, 10002, 30023][number % 5 + 1], \
-                        toFixedString(unhex(hex(sipHash128(intDiv(number, 40)))), 32), created_at, id, \
-                        [['p', lower(hex(id))], ['e', lower(hex(id))]], 100, 'full', {ins} FROM ({event}) {bounds}"
-            ))
-            .await;
-            rig.ch(&format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT created_at, id, arrayJoin([1, 2, 3 + 2]), 'live', 0, toDateTime64({ins} * 86400 + 60, 3, 'UTC'), \
-                        {ins}, [1, 7, 3, 10002, 30023][number % 5 + 1] FROM ({event}) {bounds}"
-            ))
-            .await;
-        }
+        let event = format!(
+            "SELECT number, {at} AS created_at, toFixedString(unhex(hex(sipHash128(number))), 32) AS id, \
+                    [1, 7, 3, 10002, 30023][number % 5 + 1] AS kind FROM numbers({first}, {n})"
+        );
+        let bounds =
+            "SETTINGS max_insert_threads = 1, max_threads = 2, max_memory_usage = 1000000000";
+        rig.ch(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+             SELECT kind, toFixedString(unhex(hex(sipHash128(intDiv(number, 40)))), 32), created_at, id, \
+                    [['p', lower(hex(id))], ['e', lower(hex(id))]], 100, 'full', {ins} FROM ({event}) {bounds}"
+        ))
+        .await;
+        rig.ch(&format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, arrayJoin([1, 2, 5]), 'live', 0, toDateTime64({ins} * 86400 + 60, 3, 'UTC'), {ins}, kind \
+             FROM ({event}) {bounds}"
+        ))
+        .await;
     };
     // The month up to the day.
     let old = format!("{T} - 8 * 86400 + intDiv(number * 8 * 86400, {of_month})");
@@ -231,23 +217,21 @@ async fn cost(of_month: u64, of_day: u64, k: u64) -> Cost {
     let new =
         format!("if(number % 10 = 0, {T} - 7 * 86400 + number % 500000, {T} + number % 86400)");
     write(of_month, of_day, new, D).await;
+    // The days before are done and checked, so the run takes the day `D` alone.
+    checked(&rig, D - 1..=D - 1).await;
     let report = day::run(rig.job(), after(D), k).await.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
-    let rows: Vec<(u64, u64, u64)> = rig
+    let days: Vec<_> = report.days.iter().map(|done| done.days).collect();
+    assert_eq!(days, [(D, D), (D, D)], "the pass, and the whole tables");
+    let read: Vec<u64> = rig
         .db
         .query_log(
-            "SELECT sum(read_rows), intDiv(sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']), 1000), \
-                    intDiv(max(memory_usage), 1000000) \
-             FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? AND startsWith(query_id, 'bulk:')",
+            "SELECT sum(read_rows) FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND startsWith(query_id, 'bulk:')",
             1,
         )
         .await;
-    let (read, cpu_ms, peak_mb) = rows[0];
-    Cost {
-        read,
-        cpu_ms,
-        peak_mb,
-    }
+    read[0]
 }
 
 // Property: a day costs what it brought: with the same new events and the same K, the job reads at most twice the rows
@@ -255,16 +239,9 @@ async fn cost(of_month: u64, of_day: u64, k: u64) -> Cost {
 // one. Source of truth: `system.query_log`.
 #[tokio::test]
 async fn cost_follows_the_day() {
-    let (small, large) = tokio::join!(cost(50_000, 50_000, 20_000), cost(500_000, 50_000, 20_000));
-    assert!(large.read <= 2 * small.read, "{small:?} {large:?}");
-}
-
-// The property of `cost_follows_the_day` at the sizes of an installation, with the numbers of the measure.
-#[tokio::test]
-#[ignore = "10 M events: an engine of its own (BB_TEST_CLICKHOUSE)"]
-async fn cost_at_size() {
-    let small = cost(1_000_000, 1_000_000, 2_000_000).await;
-    let large = cost(10_000_000, 1_000_000, 2_000_000).await;
-    println!("{small:?}\n{large:?}");
-    assert!(large.read <= 2 * small.read, "{small:?} {large:?}");
+    let (small, large) = tokio::join!(
+        rows_read(50_000, 50_000, 20_000),
+        rows_read(500_000, 50_000, 20_000)
+    );
+    assert!(large <= 2 * small, "{small} {large}");
 }

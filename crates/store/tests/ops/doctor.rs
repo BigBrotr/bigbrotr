@@ -1458,6 +1458,39 @@ async fn stored_invariants() {
     assert_eq!(record_checks(&doctor_on(&db, today, true).await.1), (1, 1));
 }
 
+// Property: a closed day that no pass has checked is said and not read: a fault on it is in no count, the document names
+// the days, and from the second one on a warning does too, since one waits some minutes each night; `--full` reads the
+// days itself. Source of truth: docs/spec/cli.md#doctor, the fault seeded here with SQL.
+#[tokio::test]
+async fn closed_days_not_checked_are_said() {
+    let db = TempDb::new().await;
+    record(&db, &synthetic(5)).await;
+    lone_sighting(&db, D, 0xa1).await;
+    let left = |doc: &DoctorDoc| {
+        let days = doc.invariants_not_checked.as_ref();
+        days.map(|days| format!("{} {}", days.from, days.to))
+    };
+    let said = |doc: &DoctorDoc| -> Vec<bool> {
+        let of = doc.findings.iter();
+        of.filter(|f| f.key == "invariants_not_checked")
+            .map(|f| f.severity == Severity::Warning)
+            .collect()
+    };
+    let (exit, doc) = doctor_on(&db, D + 1, false).await;
+    assert_eq!((exit, record_checks(&doc)), (0, (0, 0)));
+    assert_eq!(left(&doc).as_deref(), Some("2026-12-09 2026-12-09"));
+    assert_eq!(said(&doc), Vec::<bool>::new());
+    let (exit, doc) = doctor_on(&db, D + 2, false).await;
+    assert_eq!((exit, record_checks(&doc)), (0, (0, 0)));
+    assert_eq!(left(&doc).as_deref(), Some("2026-12-09 2026-12-10"));
+    assert_eq!(said(&doc), [true]);
+    let (exit, full) = doctor_on(&db, D + 2, true).await;
+    assert_eq!((exit, record_checks(&full), left(&full)), (3, (1, 0), None));
+    check_closed(&db, D + 2).await;
+    let (exit, doc) = doctor_on(&db, D + 2, false).await;
+    assert_eq!((exit, record_checks(&doc), left(&doc)), (3, (1, 0), None));
+}
+
 /// The `config_log` row of a start of collect at `at_ms` with `provenance` (`all` or `off`).
 pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
     db.clickhouse()

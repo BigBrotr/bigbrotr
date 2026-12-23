@@ -1026,7 +1026,7 @@ CREATE TABLE bigbrotr.relay_declared (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- after each relay_list step: build relay_declared_next, then swap it in, as follows
+-- once at the end of a run: relay_declared_next, then an exchange of the two tables
 INSERT INTO bigbrotr.relay_declared_next
 SELECT ar.relay, sum(ar.n), sumIf(ar.n, d.relay IS NOT NULL), count(), countIf(d.relay IS NOT NULL)
 FROM (SELECT pk8, relay, sum(n) AS n FROM bigbrotr.author_relay FINAL GROUP BY pk8, relay HAVING n > 0) AS ar
@@ -1799,7 +1799,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 ```
 
-What the current relay lists declare, over all authors. Made at the end of a run of the day job from `relay_list`, `current`, `author_day` and the registry, one statement per class, with the swap of `follows`.
+What the current relay lists declare, over all authors. Made at the end of a run of the day job from `relay_list`, `current`, `author_day` and the registry, one statement per class, put in place at once.
 
 | Class | Key | Row |
 |---|---|---|
@@ -2226,7 +2226,7 @@ Release: v0.8
 <a id="day-tags"></a>
 ### The facets of an event and day_tags
 
-A facet is a name and a rule that gives an event zero or more values. The pass computes the facets of each new event once, in the statement that fills `day_new`, from the tags that it reads there (`facets`, [#day-job](#day-job)): no step reads `events` again for a tag. An event stored at `meta` has no facet, and a kind 1059 event has none: its key is no author.
+A facet is a name and a rule that gives an event zero or more values. The pass computes the facets of each new event once, in the statement that copies the bodies, from the tags that it reads there (`facets`, [#day-job](#day-job)): no step reads `events` again for a tag. An event stored at `meta` has no facet, and a kind 1059 event has none: its key is no author.
 
 | Facet | Value | Events | Read by |
 |---|---|---|---|
@@ -2290,7 +2290,7 @@ WHERE created_at >= {a} AND created_at <= {b} AND readded = 0 AND f.1 NOT IN ('r
 GROUP BY facet, value, pk8, day, kind, fi;
 ```
 
-`day_tags` is the fourth working table of the pass. It has no event id: a row is one key, day, kind and value with its count of events, so the steps count events with `sum(n)` and keys with the distinct `pk8`. Rows of one key from two slices stay apart and add up.
+`day_tags` is a working table of the pass with no event id: a row is one key, day, kind and value with its count of events, so the steps count events with `sum(n)` and keys with the distinct `pk8`. Rows of one key from two slices stay apart and add up.
 
 **The bound of free text.** A tag name, a hashtag, a client name, a protocol, a host and a report type are text that any key can write. A value is kept only among the 1,000 values with the most keys, and only where at least 3 keys used it (start values; a tie goes to the lower value), counted per insert day and month in `facet_month`, and per insert day and created day in `facet_day`. The 1,000 are what bounds a table: keys are free, so 3 keys are not 3 people, and that limit only keeps a value that one or two keys use out of every row. The day job and a rebuild keep the same values, because both see the same events of a month with the same first insert day. The count of a value is the events of the insert days on which it passed the bound. The uses of the other values count in the row with the value `''`, which the views give as NULL: for the facets with one value per event (`client`, `bridge`) it is a number of events; for `tag`, `hashtag`, `media_host` and `report_type` it counts (event, value) pairs, so it is no number of events. `note`, `reaction`, `nsec`, `size`, `hour` and `level` have a closed list of values and no bound.
 
@@ -2980,12 +2980,11 @@ Release: v0.1 to v0.10
 - `relay_removal_month`, the removal causes, `transitions` and `retention`: no live audit data yet.
 - The tables of v0.8 and v0.10: sizes and step times; each was run only on a fixture of the design pass (ClickHouse 26.8.59.11), where it equalled its direct query. The `samples` bytes per row on real rows.
 - Replay tests r4 to r8, the rebuild with `EXCHANGE TABLES` and the kept months of removed data, the roll-up under the day-job lock.
-- The day pass in slices at size, the slice value of 400 B a key on real rows, the `pubkey` join of `day_pairs`, and the rebuild of a `sum` table in slices ([#sum-once](#sum-once)).
-- The whole-table steps in 256 chunks, and the monthly statements in key order on real months (measured on a synthetic month only).
+- The slice value of 400 B a key on real rows at full size, and the rebuild of a `sum` table in slices ([#sum-once](#sum-once)).
+- The whole-table steps in 256 chunks, and one read of a month at full density.
 - The cost of `relays_collected(M)` and of the denominators at an earlier cut.
 - That `fsync_part_directory` keeps a statistics part across a real power loss, that an attach keeps its rows across one, and the rebuild of a `sum` table at full size.
 - The day pass on a day that touches every month at full density (an audit day).
-- The `day_new` check on the full `events` key, timed apart from the bodies step.
 - The tables of q-108 to q-145: every number marked "own engine" is one run on a loaded host, on address rows with no relay map; the pass with the facets in slices; `relay_first`, `restricted_served`, `gone_month`, `relay_census_day`, the `seen_on_relays` rows and the graph metrics of `author_dist`, the reads of q-143 and of `bb.retention_horizon`; `author_volume_month` and `holder_month` on a full-density month; the rebuild of the facet tables.
 
 Release: —
