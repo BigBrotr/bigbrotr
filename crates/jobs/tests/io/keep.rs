@@ -139,7 +139,18 @@ impl Rig {
             ))
             .await;
         }
+        rig.audited().await;
         rig
+    }
+
+    /// An audit found each event of the record gone from relay 1: one transition of each, the same one at every call.
+    async fn audited(&self) {
+        self.ch(&format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+             SELECT created_at, id, {}, fromUnixTimestamp64Milli({W_MS}), 'gone', 2 FROM events FINAL",
+            self.relays[1].0
+        ))
+        .await;
     }
 
     /// An epoch sealed at `seal_ms` with `events` of the month `name`, which relay 0 served.
@@ -152,6 +163,7 @@ impl Rig {
         }
         testkit::seal(&mut epoch, seal_ms, W_MS);
         self.db.writer().await.commit(&epoch).await.unwrap();
+        self.audited().await;
     }
 
     /// Merges every table, so that no merge of the engine changes the bytes between a read of the test and a round.
@@ -202,7 +214,7 @@ impl Rig {
 
     /// Takes the months `names` out of the record, with no trace of a prune.
     async fn drop(&self, names: &[&str]) {
-        for table in ["events", "sightings", "samples"] {
+        for table in ["events", "sightings", "transitions", "samples"] {
             for name in names {
                 self.ch(&format!("ALTER TABLE {table} DROP PARTITION {name}"))
                     .await;
@@ -266,7 +278,7 @@ impl Rig {
             .clickhouse()
             .query(
                 "SELECT DISTINCT table, partition_id FROM system.parts WHERE active AND database = currentDatabase() \
-                 AND table IN ('events', 'sightings', 'samples')",
+                 AND table IN ('events', 'sightings', 'transitions', 'samples')",
             )
             .fetch_all()
             .await
@@ -284,7 +296,7 @@ impl Rig {
             .filter(|(name, _)| kept(name))
             .map(|(_, e)| hex::encode(e.id.0))
             .collect();
-        for table in ["events", "sightings"] {
+        for table in ["events", "sightings", "transitions"] {
             let ids: Vec<String> = self
                 .db
                 .clickhouse()
@@ -322,7 +334,7 @@ impl Rig {
     async fn bytes_of(&self, names: &[&str]) -> u64 {
         self.number(&format!(
             "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase() \
-             AND table IN ('events', 'sightings', 'samples') AND partition_id IN ('{}')",
+             AND table IN ('events', 'sightings', 'transitions', 'samples') AND partition_id IN ('{}')",
             names.join("', '")
         ))
         .await
@@ -377,7 +389,7 @@ impl Rig {
         let tables: Vec<String> = ch
             .query(
                 "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree' \
-                 AND name NOT IN ('events', 'sightings', 'samples', 'prune_log', 'prune_keys', \
+                 AND name NOT IN ('events', 'sightings', 'transitions', 'samples', 'prune_log', 'prune_keys', \
                                   'id_index', 'tags', 'by_time', 'by_author')",
             )
             .fetch_all()

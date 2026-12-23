@@ -1743,13 +1743,16 @@ async fn uncovered_part_range() {
 // Property: a prune by kind empties each part of the record that held only that kind, and the merge then drops it: no
 // range is uncovered, with a daily snapshot from before the prune and with one from between the prune and the merge.
 // The other partitions keep their ranges, so a part lost there is still a problem (exit 3). Source of truth: the
-// `system.parts` rows after the merge (none of `events` and `sightings`), the samples part dropped here by hand, and
-// docs/spec/data.md#postgresql (`part_snapshot`).
+// `system.parts` rows after the merge (none of `events`, `sightings` and `transitions`), the samples part dropped here
+// by hand, and docs/spec/data.md#postgresql (`part_snapshot`).
 #[tokio::test]
 async fn an_emptied_part_is_not_lost() {
     for again in [false, true] {
         let db = TempDb::new().await;
-        record(&db, &synthetic(6)).await;
+        let events = synthetic(6);
+        let (relays, _) = record(&db, &events).await;
+        let gone: Vec<(&Event, u64)> = events.iter().map(|e| (e, 1)).collect();
+        super::prune::audited(&db, relays[0], &gone).await;
         let feb = super::prune::month("2025-02").start_s();
         sample(&db, feb + 10).await;
         compact::snapshot(db.store()).await.unwrap();
@@ -1764,10 +1767,10 @@ async fn an_emptied_part_is_not_lost() {
         if again {
             compact::snapshot(db.store()).await.unwrap();
         }
-        let sql = "SELECT count(*) FROM part_snapshot WHERE tbl IN ('events', 'sightings')";
+        let sql = "SELECT count(*) FROM part_snapshot WHERE tbl IN ('events', 'sightings', 'transitions')";
         let named: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
         assert_eq!(named, 0, "{again}");
-        for table in ["events", "sightings"] {
+        for table in ["events", "sightings", "transitions"] {
             db.clickhouse()
                 .query(&format!("OPTIMIZE TABLE {table} FINAL"))
                 .execute()
@@ -1778,7 +1781,7 @@ async fn an_emptied_part_is_not_lost() {
             .clickhouse()
             .query(
                 "SELECT count() FROM system.parts WHERE database = currentDatabase() AND active AND rows > 0 \
-                 AND table IN ('events', 'sightings')",
+                 AND table IN ('events', 'sightings', 'transitions')",
             )
             .fetch_one()
             .await
