@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::time::{Axis, Time};
+use bigbrotr_core::url::canonical;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,6 +14,49 @@ use super::LookupError;
 
 /// A filter as its hash reads it: each field that the caller gave, by name. The map writes the keys in their order.
 pub(crate) type Fields = BTreeMap<&'static str, Value>;
+
+/// The place of a relay in the order of the URLs. A relay with a secret path stands at its `/…` form, those of one host
+/// by their registry numbers (docs/spec/api.md#access): a cursor is text that a client reads and can write, so with
+/// the path in it, or in the order alone, a walk would find the path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "Written", into = "Written")]
+pub struct RelayPlace(String, u32);
+
+/// A place in a cursor: the URL alone, and the number beside it where the URL does not tell the relay.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Url(String),
+    Hidden(String, u32),
+}
+
+impl From<RelayPlace> for Written {
+    fn from(RelayPlace(url, id): RelayPlace) -> Written {
+        match id {
+            0 => Written::Url(url),
+            id => Written::Hidden(url, id),
+        }
+    }
+}
+
+impl From<Written> for RelayPlace {
+    fn from(written: Written) -> RelayPlace {
+        match written {
+            Written::Url(url) => RelayPlace(url, 0),
+            Written::Hidden(url, id) => RelayPlace(url, id),
+        }
+    }
+}
+
+impl RelayPlace {
+    /// The place of the relay of `url` with the registry number `id`.
+    pub fn of(url: &str, id: u32) -> RelayPlace {
+        match canonical(url) {
+            Ok(relay) if relay.secret_path() => RelayPlace(relay.shown(), id),
+            _ => RelayPlace(url.to_owned(), 0),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Cursor<K> {

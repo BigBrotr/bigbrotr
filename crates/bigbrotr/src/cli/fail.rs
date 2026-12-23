@@ -103,13 +103,13 @@ impl Failure {
             format!(
                 "a later version runs it; this one reads the arguments of {command} and does nothing"
             ),
-            vec!["bigbrotr --version".into()],
+            Vec::new(),
         )
     }
 
-    /// An error of the store: its problem and the class of its exit code (`main::store_exit`).
+    /// An error of the store: its problem and the class of its exit code.
     pub(crate) fn store(e: &bigbrotr_store::Error) -> Failure {
-        Failure::exit(crate::store_problem(e), crate::store_exit(e))
+        Failure::exit(e.problem(), e.exit_code())
     }
 
     /// An error of the query core.
@@ -130,14 +130,10 @@ impl Failure {
 
     /// A `--cursor` that no page of this list printed.
     pub(crate) fn cursor() -> Failure {
-        Failure::new(
-            Class::Usage,
-            ProblemType::CursorFilterMismatch,
-            "the cursor is not one of this list".into(),
-            "a cursor holds the filter of its list: give the filters of the page that printed it"
-                .into(),
-            vec!["run the command again without --cursor".into()],
-        )
+        Failure {
+            class: Class::Usage,
+            problem: Box::new(ProblemDoc::cursor_of_another_list()),
+        }
     }
 
     /// The object is not there and the index is complete (docs/spec/api.md#errors, `not-found`).

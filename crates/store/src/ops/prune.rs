@@ -30,8 +30,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
-use super::{Hooks, LOCATORS};
-use crate::calendar::{BEFORE_2020, FROM_2040, partition_name};
+use super::{APPLY, Hooks, LOCATORS};
+use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job;
@@ -40,7 +40,7 @@ use crate::pg::rows::open_epoch::BodyWriter;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
 use crate::writer::{Rewrite, Runs};
-use crate::{Error, Store, ch_error};
+use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
 pub use self::import::ImportDoc;
 use self::import::Undo;
@@ -63,6 +63,17 @@ pub enum History {
     LiveOnly,
     /// History asks from this second on, Unix seconds UTC: the first second of the day of `since`.
     From(u64),
+}
+
+impl History {
+    /// The value as the file writes it: a day or `none`. `None` for `all`, which refuses every month.
+    fn text(self) -> Option<String> {
+        match self {
+            History::All => None,
+            History::LiveOnly => Some("none".to_owned()),
+            History::From(s) => Some(date(s / 86_400)),
+        }
+    }
 }
 
 /// The level of `--to`: one poorer than `full` (docs/spec/data.md#levels).
@@ -369,6 +380,9 @@ pub struct PruneDoc {
     pub what: String,
     /// The first month kept, `YYYY-MM`, of `--before`; `null` without it.
     pub before: Option<String>,
+    /// `since` of the file, which lets history ask for none of the months of `--before` again: its day, `YYYY-MM-DD`, or
+    /// `none`. `null` for a form that does not read it.
+    pub since: Option<String>,
     /// Each kind of `--kinds`, in the order typed; empty for the other forms.
     pub kinds: Vec<KindDoc>,
     /// The level of `--to`: `lean` or `meta`.
@@ -861,10 +875,7 @@ fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Er
              Change [collect.kinds] first, then run prune",
             named.join(" and ")
         ),
-        fix: format!(
-            "{}   (then: bigbrotr config check, docker compose restart collect)",
-            rules.join(", ")
-        ),
+        fix: format!("{}\nthen: {APPLY}", rules.join(", ")),
     })
 }
 
@@ -905,9 +916,7 @@ fn collected(month: Month, since: History, also: &str) -> Result<(), Error> {
                 "bigbrotr.toml still collects this period: {also}{written} history for months before {month}. \
                  Deleting them now would let history fetch them again. Move since forward first, then run prune"
             ),
-            fix: format!(
-                "since = \"{month}-01\"   (then: bigbrotr config check, docker compose restart collect)"
-            ),
+            fix: format!("since = \"{month}-01\"\nthen: {APPLY}"),
         }),
         None => Ok(()),
     }
@@ -998,6 +1007,7 @@ impl Action {
             ok: true,
             what: String::new(),
             before: None,
+            since: None,
             kinds: Vec::new(),
             to: None,
             import: plans.iter().find_map(|p| p.import.clone()),
@@ -1015,12 +1025,18 @@ impl Action {
             free_bytes,
         };
         doc.what = match self {
-            Action::Before { month, .. } => {
+            Action::Before { month, since } => {
                 doc.before = Some(month.to_string());
+                doc.since = since.text();
                 "months"
             }
-            Action::Provenance { month, .. } => {
+            Action::Provenance {
+                month,
+                since,
+                sightings,
+            } => {
                 doc.before = Some(month.to_string());
+                doc.since = since.text().filter(|_| *sightings != Some(false));
                 "provenance"
             }
             Action::Kinds {
@@ -1383,6 +1399,26 @@ pub async fn pause_held(store: &Store) -> Result<bool, Error> {
             lock::held(pg, &Key::PRUNE_PAUSE).await
         })
         .await
+}
+
+/// The sign of life of a role that waits for a prune (docs/spec/flow.md#late-role): it holds neither the lock of its
+/// writer nor the schema lock then, so a session of its name holds `prune_waits`, which PostgreSQL ends with the process.
+pub struct Waiting {
+    _session: tokio_postgres::Client,
+}
+
+impl Waiting {
+    pub async fn open(store: &Store, role: &str) -> Result<Waiting, Error> {
+        let mut config = store.pg_config.clone();
+        config.application_name(format!("bigbrotr {role}"));
+        let (session, _) = postgres_client(&config).await?;
+        let take = format!("SELECT pg_advisory_lock_shared({})", Key::PRUNE_WAITS.sql());
+        session
+            .execute(&take, &[])
+            .await
+            .map_err(pg_error("take the lock prune_waits"))?;
+        Ok(Waiting { _session: session })
+    }
 }
 
 /// The pause of collect (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause` on a PostgreSQL session of
@@ -2080,7 +2116,7 @@ mod tests {
 
     use super::{
         Action, Args, FIRST, Form, History, KindList, Level, Month, Poorer, Rewrite, Select,
-        first_kept, kept_from, refuse, span,
+        collected, first_kept, kept_from, refuse, span,
     };
     use crate::Error;
     use bigbrotr_core::nip19::{self, Input};
@@ -2230,6 +2266,34 @@ mod tests {
         assert!(refuse(&id, None, true).is_ok());
     }
 
+    // Property: a prune that the file would undo, `--before` and `--kinds`, ends with the key to change and the one way
+    // to apply it. Source of truth: docs/spec/config.md#reload, the example of docs/spec/cli.md#prune.
+    #[test]
+    fn fix_names_the_one_way() {
+        let kinds = Action::Kinds {
+            list: KindList::parse("7").unwrap(),
+            to: None,
+            before: None,
+            stores: vec![Level::Meta],
+        };
+        let refusals = [
+            (
+                collected(Month::new(2025, 1), History::All, ""),
+                "since = \"2025-01-01\"",
+            ),
+            (refuse(&kinds, Some("7"), false), "\"7\" = \"skip\""),
+        ];
+        for (refused, key) in refusals {
+            let Err(Error::PruneRefused { fix, .. }) = refused else {
+                panic!("not refused: {key}")
+            };
+            assert_eq!(
+                fix,
+                format!("{key}\nthen: bigbrotr config env && docker compose up -d")
+            );
+        }
+    }
+
     // Property: the refusal of a list names each kind that the file stores richer than the target, with its level,
     // consecutive ones as a range, and gives the rule of each; a kind at the target is not named; another order or
     // another spelling of the list confirms nothing. Source of truth: docs/spec/config.md#prune (the stop of
@@ -2264,8 +2328,8 @@ mod tests {
         assert!(!reason.contains("1059"), "{reason}");
         assert_eq!(
             fix,
-            "\"4\" = \"meta\", \"30000-30001\" = \"meta\"   (then: bigbrotr config check, docker compose restart \
-             collect)"
+            "\"4\" = \"meta\", \"30000-30001\" = \"meta\"\n\
+             then: bigbrotr config env && docker compose up -d"
         );
         let meta = list(vec![Level::Meta; 5]);
         assert!(refuse(&meta, Some("4,1059,30000-30002"), false).is_ok());

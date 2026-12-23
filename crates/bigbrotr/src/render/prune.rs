@@ -51,6 +51,14 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
         "import" => import_plan(&mut s, doc, style),
         _ => rewrite_plan(&mut s, doc, style),
     }
+    // The forms that remove events (docs/spec/collect.md#prune-pause).
+    if doc.what != "provenance" && doc.to.is_none() {
+        let waits = [
+            "stands still until the prune ends: no relay is read;",
+            "then it asks the relays for the gap",
+        ];
+        s.row("collect", &waits.map(|line| vec![line.to_owned()]));
+    }
     s.end()
 }
 
@@ -155,6 +163,17 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
                 ],
                 vec!["bigbrotr rebuild <table> --drop-removed".to_owned()],
             ],
+        );
+    }
+    // History asks for none of these months again.
+    if let Some(since) = &doc.since {
+        let since = inert(since);
+        s.row(
+            "check",
+            &[vec![format!(
+                "bigbrotr.toml: since = \"{since}\" {}",
+                style.ok()
+            )]],
         );
     }
 }

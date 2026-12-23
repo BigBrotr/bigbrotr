@@ -6,7 +6,8 @@
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, RoleState,
+    SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_store::lookup::Candidates;
@@ -120,7 +121,18 @@ fn relay_references() -> Vec<Reference> {
         ),
         Reference::new("relay/show-largest", show_far, &largest, relay),
         Reference::new("relay/show-new", show, &new_relay(), relay),
-        Reference::new("relay/show-no-collect", show, &left_relay(), relay),
+        Reference::new(
+            "relay/show-no-collect",
+            show,
+            &left_relay(RoleState::Stale, 3_600),
+            relay,
+        ),
+        Reference::new(
+            "relay/show-late",
+            show,
+            &left_relay(RoleState::Late, 47),
+            relay,
+        ),
         Reference::new("relay/show-down", show, &down_relay(), relay),
         Reference::new("relay/show-paused", show, &refused_relay("paused"), relay),
         Reference::new(
@@ -206,11 +218,11 @@ fn refused_relay(words: &str) -> RelayShown {
 /// `relay` with what collect does with it now.
 fn shown(relay: RelayDoc) -> RelayShown {
     let now = relay.live.as_ref().map(|_| of_status::relay_now());
-    let collect_runs = relay.live.as_ref().map(|_| true);
+    let collect = relay.live.as_ref().map(|_| of_status::collect_now());
     RelayShown {
         relay,
         now,
-        collect_runs,
+        collect,
     }
 }
 
@@ -237,14 +249,16 @@ fn new_relay() -> RelayShown {
     RelayShown {
         relay: doc,
         now: None,
-        collect_runs: Some(true),
+        collect: Some(of_status::collect_now()),
     }
 }
 
-/// A relay that collect read until it stopped.
-fn left_relay() -> RelayShown {
+/// A relay of a collect that is in `state` and gave its last tick `age_s` ago; `chain` holds a late one.
+fn left_relay(state: RoleState, age_s: u64) -> RelayShown {
     let mut doc = shown(golden("relay"));
-    doc.collect_runs = Some(false);
+    let collect = doc.collect.as_mut().unwrap();
+    (collect.state, collect.heartbeat_age_s) = (state, age_s);
+    collect.held_by = (state == RoleState::Late).then(|| "chain".to_owned());
     doc
 }
 
@@ -280,9 +294,13 @@ fn alias() -> RelayShown {
     shown(doc)
 }
 
-/// A relay on a host with many, some of whose rounds the host answered with a limit.
+/// A relay on a host with many, some of whose rounds the host answered with a limit, and that is read once a day.
 fn limited_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
+    relay["live"] = json!({
+        "socket": "revisit", "revisit_reason": "address_cap", "sockets": { "live": 0, "history": 1 },
+        "session": null, "since_ms": null
+    });
     relay["limited"] = json!({
         "last": "24h", "count": 12, "answer": { "reason": "http", "http_status": 503, "retry_after": "120" }
     });
@@ -290,7 +308,11 @@ fn limited_relay() -> RelayShown {
         "interval_s": 3600, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
         "host_active_relays": 40, "host_ceiling_per_h": 60
     });
-    shown(serde_json::from_value(relay).unwrap())
+    let mut doc = shown(serde_json::from_value(relay).unwrap());
+    let now = doc.now.as_mut().unwrap();
+    // It has no live subscription.
+    (now.live_rate, now.live_filter) = (Some(0.0), None);
+    doc
 }
 
 /// A relay that refused every address for 30 days.
@@ -1178,14 +1200,15 @@ fn dropped(months: &[&str], rows: u64) -> Dropped {
         tables: Vec::new(),
         not_counted: Vec::new(),
         made_from: Vec::new(),
+        depends_on: None,
     }
 }
 
 const GONE: [&str; 2] = ["2024-11", "2024-12"];
 
 /// The plans of `rebuild --drop-removed`: of a table that loses its months for good, of one that takes other tables with
-/// it, and of one with no removed month.
-fn drop_plans() -> [(&'static str, &'static str, Dropped); 3] {
+/// it, of one whose rows need a row of another month, and of one with no removed month.
+fn drop_plans() -> [(&'static str, &'static str, Dropped); 4] {
     let source = Dropped {
         tables: names(&["active_authors", "relay_list_stats", "author_cohort"]),
         ..dropped(&GONE, 1_204_118)
@@ -1194,7 +1217,12 @@ fn drop_plans() -> [(&'static str, &'static str, Dropped); 3] {
         not_counted: names(&GONE),
         ..dropped(&[], 0)
     };
+    let others = Dropped {
+        depends_on: Some("the relay list of its author".to_owned()),
+        ..dropped(&GONE, 12_004)
+    };
     [
+        ("rebuild/drop-removed-others", "relay_lag", others),
         ("rebuild/drop-removed", "relay_day", dropped(&GONE, 184_201)),
         ("rebuild/drop-removed-source", "author_day", source),
         ("rebuild/drop-removed-none", "author_kind", no_month),
@@ -1313,6 +1341,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         ok: true,
         what: "level".to_owned(),
         before: None,
+        since: None,
         kinds: vec![
             of(4, 12_804_117, 9_800_000_000, &months, 7),
             of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
@@ -1344,6 +1373,7 @@ fn pruned_import() -> PruneDoc {
         ok: true,
         what: "import".to_owned(),
         before: None,
+        since: None,
         kinds: Vec::new(),
         to: None,
         import: Some(ImportDoc {

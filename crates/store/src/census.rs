@@ -26,6 +26,7 @@ use crate::pg::rows::registry as rows;
 use crate::pg::rows::relay_state::{self, Judged, Judgement};
 use crate::pg::rows::relay_status;
 use crate::pg::{Again, Ended, relay_key};
+use crate::reading::Reading;
 use crate::registry::{self, Validation};
 use crate::writer::{COLLECT_METHOD, ChainIds, Families, Form, RoundRow};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
@@ -350,9 +351,7 @@ impl Store {
     }
 
     /// The `rounds` row with the highest number; `None` before the first.
-    pub(crate) async fn newest_round(
-        ch: &clickhouse::Client,
-    ) -> Result<Option<StoredRound>, Error> {
+    pub(crate) async fn newest_round(ch: &Reading) -> Result<Option<StoredRound>, Error> {
         let newest: Option<RoundRecord> = ch
             .query(
                 "SELECT round AS number, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
@@ -369,7 +368,7 @@ impl Store {
     /// The ClickHouse part of `census_status`.
     async fn census_record(&self) -> Result<(Option<StoredRound>, Record), Error> {
         let at = "read the census record";
-        let newest = Store::newest_round(&self.ch).await?;
+        let newest = Store::newest_round(&self.reading()).await?;
         let record: Record = self
             .ch
             .query(

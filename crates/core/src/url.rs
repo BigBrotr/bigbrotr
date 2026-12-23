@@ -38,6 +38,16 @@ impl RelayUrl {
         self.secret_path
     }
 
+    /// The URL as a text that others read: `/…` stands for a secret path (docs/spec/api.md#access).
+    pub fn shown(&self) -> String {
+        // the host has its port behind it
+        let end = self.url.get(self.host.1..).and_then(|rest| rest.find('/'));
+        match end.and_then(|at| self.url.get(..self.host.1 + at)) {
+            Some(before) if self.secret_path => format!("{before}/…"),
+            _ => self.url.clone(),
+        }
+    }
+
     /// The scheme is `wss`.
     pub fn tls(&self) -> bool {
         self.tls

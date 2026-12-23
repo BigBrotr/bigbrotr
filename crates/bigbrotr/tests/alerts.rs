@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
@@ -68,7 +69,7 @@ fn secret(dir: &Path, name: &str, url: &str) -> String {
 }
 
 /// The `governor` row of a collect that ticks now, with 1.25% repeated bodies: `RepeatedBodies` fires at once, and
-/// its severity `warn` keeps the heartbeat.
+/// its severity `warn` keeps the heartbeat. Its census was stopped by the operator, so it is not down.
 async fn collect_ticks(db: &TempDb) {
     let now = SystemTime::now();
     let ms = i64::try_from(now.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
@@ -115,6 +116,14 @@ async fn collect_ticks(db: &TempDb) {
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),
     };
     row::upsert(db.postgres(), &g).await.unwrap();
+    let census = RoleStatus {
+        role: Role::Census,
+        at: now,
+        state: State::Stopped,
+        since: now,
+        fields: serde_json::Map::new(),
+    };
+    role_status::upsert(db.postgres(), &census).await.unwrap();
 }
 
 /// `docker compose` on the compose.yaml of this checkout.
@@ -151,6 +160,7 @@ async fn backup(db: &TempDb, dir: &Path, env: &[(&str, String)]) -> Vec<(String,
     assert!(ready, "the test S3 takes no object write");
     target.delete("backups/ready").await.unwrap();
 
+    common::copies(dir);
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["backup", "run"])
         .envs(env.iter().map(|(k, v)| (*k, v)))

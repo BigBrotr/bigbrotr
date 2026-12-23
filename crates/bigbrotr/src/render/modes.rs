@@ -19,7 +19,7 @@ fn shown() -> RelayShown {
     RelayShown {
         relay: golden("relay"),
         now: Some(super::status::tests::relay_now()),
-        collect_runs: Some(true),
+        collect: Some(super::status::tests::collect_now()),
     }
 }
 
@@ -123,7 +123,7 @@ fn pipe_is_tab_separated_words() {
         "collect\tpaused\tlive subscriptions closed\twhat live misses now is fetched again when it goes on",
         "stored\t857204118 events\t8301402211 sightings\ton 1702 relays\ttoday 401220\tyesterday 1104871",
         "backup\ts3\tlast ok 31 h ago warning:\tverified 41 of 112 partitions",
-        "alerts\tDiskLow\twarn\tsince 2027-07-06 11:20 UTC",
+        "alerts\tDiskLow\twarn\tsince 2027-07-06 11:20 UTC\t41 GB free, below 62 GB",
     ] {
         assert!(
             status_pipe.contains(&format!("{line}\n")),

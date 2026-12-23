@@ -7,7 +7,9 @@ pub(crate) mod build;
 mod census;
 mod changes;
 mod derived;
+pub(crate) mod edit;
 pub(crate) mod estimate;
+pub(crate) mod exposed;
 pub(crate) mod filters;
 mod identity;
 mod keys;
@@ -42,7 +44,6 @@ use toml::de::{DeTable, DeValue};
 
 use crate::cli::{COPY_FILE, out_of_sight};
 use crate::date::Date;
-use crate::init::answers::shown;
 use crate::key::{KeyFile, Needs};
 #[cfg(test)]
 pub(crate) use census::Vantage;
@@ -53,8 +54,8 @@ pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, Helpers, MAINTAIN, MESSAGE_POOL,
-    POOL_FLOOR, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
+    CENSUS, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Helpers, MAINTAIN,
+    MESSAGE_POOL, POOL_FLOOR, QuietHour, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload};
@@ -64,7 +65,9 @@ pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
-pub(crate) use role::{Start, for_role, start};
+pub(crate) use role::{
+    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, start,
+};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};
@@ -82,7 +85,7 @@ const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
 const BANDWIDTH: u64 = 5_000_000;
 
 /// `relays`: every relay that the registry holds, or a list (docs/spec/config.md#which-relays).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Relays {
     /// At v0.3 and v0.4 the relays of the seed list plus the relays the user adds.
     Discovered,
@@ -91,7 +94,7 @@ pub(crate) enum Relays {
 }
 
 /// The keys of the file, each with its value or its default. Every field is the value of a row of `keys::KEYS`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Config {
     pub(crate) relays: Relays,
     pub(crate) networks: Vec<Network>,
@@ -112,6 +115,7 @@ pub(crate) struct Config {
     pub(crate) serve: Settings,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
     pub(crate) memory: Option<u64>,
+    pub(crate) cores: Cores,
     pub(crate) disk_free_min: DiskFreeMin,
     /// Bytes a second; `None`: no limit (`"0"`).
     pub(crate) bandwidth: Option<u64>,
@@ -120,6 +124,8 @@ pub(crate) struct Config {
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: usize,
+    /// When the daily jobs of maintain start.
+    pub(crate) quiet_hour: QuietHour,
 }
 
 impl Default for Config {
@@ -139,11 +145,13 @@ impl Default for Config {
             rank: Rank::default(),
             serve: Settings::default(),
             memory: None,
+            cores: Cores::Auto,
             disk_free_min: DiskFreeMin::Auto,
             bandwidth: Some(BANDWIDTH),
             transfer_per_month: None,
             connections: Connections::Auto,
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
+            quiet_hour: QuietHour::default(),
         }
     }
 }
@@ -330,7 +338,7 @@ pub(crate) struct Finding {
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
-    /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
+    /// `bind-folder`, `generated-files`, `relay-state`, `machine-memory`,
     /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
     /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`, `access`,
     /// `origin`, `proxy-address`, `surface`.
@@ -363,12 +371,14 @@ pub(crate) struct Checked {
     /// Facts that never change the exit code (encrypted content not stored).
     pub(crate) notes: Vec<String>,
     /// The keys that the values need.
-    needs: Needs,
+    pub(crate) needs: Needs,
     /// The service key of the view of `[rank] seeds`, when `[rank.publish]` is on and `key_files` read its secret.
     pub(crate) service_key: Option<PubKey>,
     pub(crate) valid: Option<(Config, Derived)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
+    /// The file as it was read; empty when it was not.
+    pub(crate) text: String,
 }
 
 impl Checked {
@@ -455,7 +465,7 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<SetupGap>
         }
     };
     let gaps = crate::status::setup_gaps(
-        set("BIGBROTR_BACKUP_URL").is_some(),
+        set(BACKUP_URL).is_some(),
         on(crate::alerts::notify::NOTIFY_FILE),
         on(crate::alerts::notify::HEARTBEAT_FILE),
     );
@@ -518,6 +528,8 @@ const TOP_LEVEL: &str = "the top level";
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
+/// The most of `cores`: above every machine.
+const CORES_MAX: u64 = 1024;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).
 const ALERT_KEYS: &[&str] = &["notify_url", "heartbeat_url"];
 
@@ -661,6 +673,7 @@ impl File {
             .unwrap_or_default();
         Checked {
             hash: self.hash,
+            text: self.text,
             values,
             errors: File::sorted(self.errors),
             warnings: File::sorted(self.warnings),
@@ -754,7 +767,7 @@ impl File {
             _ => return self.written(item),
         };
         let hidden: &[char] = match url::typed(text) {
-            Ok(url) if url.secret_path() => return format!("\"{}\"", shown(&url)),
+            Ok(url) if url.secret_path() => return format!("\"{}\"", url.shown()),
             Ok(_) => &['?', '#'],
             Err(_) => &['/', '?', '#'],
         };
@@ -1030,7 +1043,7 @@ impl File {
                         let message = format!(
                             "{short}[{i}] = {written} is {short}[{j}] after normalization ({}); the second is \
                              ignored",
-                            shown(&u)
+                            u.shown()
                         );
                         let f = self.finding(&entry_key, Some(at), "duplicate-relay", message);
                         self.warnings.push(f);
@@ -1387,6 +1400,30 @@ impl File {
         None
     }
 
+    /// `cores`: `"auto"` or a whole number from 1 to `CORES_MAX`. Whether the machine has them is known where Compose
+    /// starts the services: `config env` compares.
+    fn cores(&mut self, item: &Item<'_>) -> Option<Cores> {
+        match item.get_ref() {
+            DeValue::String(s) if s == "auto" => return Some(Cores::Auto),
+            DeValue::Integer(i) => {
+                if let Some(n) = i64::from_str_radix(i.as_str(), i.radix())
+                    .ok()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .filter(|n| (1..=CORES_MAX).contains(n))
+                {
+                    return Some(Cores::Fixed(n));
+                }
+            }
+            _ => {}
+        }
+        let message = format!(
+            "cores = {}: write \"auto\", which leaves one core of the machine free, or a whole number of cores from 1",
+            self.written(item)
+        );
+        self.error_at("resources.cores", item.span().start, "type", message);
+        None
+    }
+
     fn connections(&mut self, item: &Item<'_>) -> Option<Connections> {
         let at = item.span().start;
         match item.get_ref() {
@@ -1431,6 +1468,20 @@ impl File {
             "type",
             message,
         );
+        None
+    }
+
+    fn quiet_hour(&mut self, item: &Item<'_>) -> Option<QuietHour> {
+        if let DeValue::String(text) = item.get_ref()
+            && let Some(hour) = QuietHour::parse(text)
+        {
+            return Some(hour);
+        }
+        let message = format!(
+            "quiet_hour = {}: write a time of the day in UTC, \"03:00\", or with your offset from UTC, \"03:00+09:00\"",
+            self.written(item)
+        );
+        self.error_at("resources.quiet_hour", item.span().start, "type", message);
         None
     }
 
@@ -1712,6 +1763,10 @@ mod role_tests;
 #[cfg(test)]
 #[path = "../../tests/config/changes.rs"]
 mod changes_tests;
+
+#[cfg(test)]
+#[path = "../../tests/config/edit.rs"]
+pub(crate) mod edit_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

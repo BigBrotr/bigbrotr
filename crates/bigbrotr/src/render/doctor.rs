@@ -2,9 +2,11 @@
 //! then one line for each group of checks, with the mark of the group first. In a pipe each check is a record of its
 //! own: the word of its mark, the group, the check and its value.
 
-use bigbrotr_store::ops::doctor::{Data, DoctorDoc, Finding, Severity};
+use bigbrotr_store::ops::doctor::{
+    ConfigState, Data, DoctorDoc, Finding, InvariantsPart, Severity,
+};
 
-use super::form::{count, disk_size, minute, span, thousands};
+use super::form::{count, counted, disk_size, minute, span, thousands};
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
@@ -51,6 +53,10 @@ fn answer(doc: &DoctorDoc) -> String {
         n => format!("{n} warnings"),
     };
     match (of.fail, of.warn) {
+        // A sample proves nothing of the events that it does not read.
+        (0, 0) if doc.invariants_part.is_some() => format!(
+            "No check found a problem: {checks} passed, and the open days by a sample. Nothing to do."
+        ),
         (0, 0) => format!("The record is whole: {checks} checks passed. Nothing to do."),
         (0, _) => format!("No check found a problem: {checks} passed, with {warnings}."),
         (1, 0) => format!("1 of {checks} checks found a problem."),
@@ -179,8 +185,10 @@ fn draw(s: &mut Screen<'_>, group: &Group, doc: &DoctorDoc, style: &Style) {
 
 fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
     let mut groups = vec![engines(doc), schema(doc)];
+    groups.extend(doc.config.as_ref().map(|c| config(doc, c)));
     groups.extend(doc.data.as_ref().map(data));
     groups.extend(invariants(doc));
+    groups.extend(doc.invariants_part.map(|part| open_day(part, style)));
     groups.extend(doc.detached_parts.map(|n| Group {
         name: "detached",
         keys: &["detached_parts"],
@@ -284,13 +292,68 @@ fn schema(doc: &DoctorDoc) -> Group {
     }
 }
 
+/// The file and whether the roles run it (docs/spec/config.md#reload). What is not so is a warning, whose finding has its
+/// mark and names the roles; with one that waits, the generated files stand under it, so that four roles fit 80 columns.
+fn config(doc: &DoctorDoc, c: &ConfigState) -> Group {
+    let item = |key, good, text: &str| match good {
+        true => Item::check(key, text.to_owned(), "true".to_owned(), true),
+        false => Item::fact(key, inert(text), format!("false\t{}", inert(text))),
+    };
+    let finding = doc.findings.iter().find(|f| f.key == "config");
+    let named = finding.and_then(|f| f.detail.split(" · ").find(|d| d.starts_with("not applied")));
+    let valid = if c.valid { "valid" } else { "not valid" };
+    let mut first = vec![item("valid", c.valid, valid)];
+    first.extend(c.config_applied.map(|applied| {
+        let text = if applied {
+            "applied to every role"
+        } else {
+            named.unwrap_or("not applied")
+        };
+        item("applied", applied, text)
+    }));
+    let files = c.generated_current.map(|current| {
+        let text = if current {
+            "generated files current"
+        } else {
+            "generated files stale"
+        };
+        item("generated", current, text)
+    });
+    let mut lines = vec![first];
+    match c.config_applied {
+        Some(false) => lines.extend(files.map(|item| vec![item])),
+        _ => lines[0].extend(files),
+    }
+    Group {
+        name: "config",
+        keys: &["config"],
+        lines,
+    }
+}
+
 fn data(d: &Data) -> Group {
-    let n = |key, n: u64, noun| Item::fact(key, format!("{} {noun}", thousands(n)), n.to_string());
-    let mut lines = vec![vec![
-        n("events", d.events, "events"),
-        n("sightings", d.sightings, "sightings"),
-        n("relays_with_sightings", d.relays_with_sightings, "relays"),
-    ]];
+    let exact =
+        |key, n: u64, noun| Item::fact(key, format!("{} {noun}", thousands(n)), n.to_string());
+    // Over the bound of a look (docs/spec/cli.md#doctor-bound), the rows of the parts.
+    let rows = |key, n: u64, noun| {
+        if d.exact {
+            return exact(key, n, noun);
+        }
+        Item::fact(
+            key,
+            format!("about {} {noun}", thousands(n)),
+            format!("{n}\tthe rows of the parts, not an exact count"),
+        )
+    };
+    let mut counts = vec![
+        rows("events", d.events, "events"),
+        rows("sightings", d.sightings, "sightings"),
+    ];
+    counts.extend(
+        d.relays_with_sightings
+            .map(|n| exact("relays_with_sightings", n, "relays")),
+    );
+    let mut lines = vec![counts];
     if let (Some(min), Some(max), Some(span_s)) = (&d.first_seen_min, &d.first_seen_max, d.span_s) {
         // `2027-05-12T09:11:41Z` to the minute.
         let at = |text: &str| inert(text.get(..16).unwrap_or(text)).replace('T', " ");
@@ -353,6 +416,41 @@ fn invariants(doc: &DoctorDoc) -> Option<Group> {
         keys: &["invariants", "invariants_checked_to"],
         lines,
     })
+}
+
+/// The sample that stands for a check of every event of the open days (docs/spec/cli.md#doctor-bound).
+fn open_day(part: InvariantsPart, style: &Style) -> Group {
+    let all = "bigbrotr doctor --full";
+    Group {
+        name: "open day",
+        keys: &["invariants_part"],
+        lines: vec![
+            vec![
+                Item::fact(
+                    "events_checked",
+                    format!(
+                        "a sample: {} events checked",
+                        thousands(part.events_checked)
+                    ),
+                    part.events_checked.to_string(),
+                ),
+                Item::fact(
+                    "epochs_checked",
+                    format!(
+                        "from {} of {}",
+                        count(style, part.epochs_checked),
+                        counted(style, part.epochs, "write", "writes")
+                    ),
+                    format!("{}\t{}", part.epochs_checked, part.epochs),
+                ),
+            ],
+            vec![Item::fact(
+                "all",
+                format!("{all} checks all"),
+                all.to_owned(),
+            )],
+        ],
+    }
 }
 
 /// The free space, then what stops at which free space.

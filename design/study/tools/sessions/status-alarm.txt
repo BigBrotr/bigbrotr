@@ -15,11 +15,12 @@ backup    s3 {dim}·{/} last ok 31 h ago {warn}!{/}
           verified 41 of 112 partitions
 alerts    CollectionPaused {dim}·{/} critical {dim}·{/} since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow {dim}·{/} warn {dim}·{/} since 2027-07-06 11:20 UTC
+          DiskLow {dim}·{/} warn {dim}·{/} since 2027-07-06 11:20 UTC {dim}·{/} 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero {dim}·{/} warn {dim}·{/} since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate {dim}·{/} warn {dim}·{/} since 04:40 UTC
+          BackupLate {dim}·{/} warn {dim}·{/} since 04:40 UTC {dim}·{/} last backup 31 h ago
             fix: bigbrotr backup run
 notify    on {dim}·{/} last alert sent 09:12 UTC {dim}·{/} heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup

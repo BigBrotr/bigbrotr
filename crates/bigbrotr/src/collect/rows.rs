@@ -43,6 +43,7 @@ use tokio::sync::watch;
 
 use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
+use super::relays;
 use super::scheduler::samples::After;
 use super::stages::States;
 use crate::alerts::{Starts, maintain_seen};
@@ -65,6 +66,8 @@ pub(super) struct Board {
     /// The `wanted` rows of each relay as the runner counted them at its last plan step, with those that the stage
     /// added since.
     wanted: Arc<Mutex<HashMap<RelayId, u64>>>,
+    /// The relays with no live place and why, as the runner last placed them.
+    revisit: Arc<Mutex<BTreeMap<RelayId, relays::Reason>>>,
     /// The start of the oldest live gap of each relay that no recovery answered, as its actors reported it, else as the
     /// start read it (docs/spec/collect.md#live, "Recovery after a gap"): where the next actor of the relay starts.
     gaps: Arc<Mutex<HashMap<RelayId, Option<i64>>>>,
@@ -269,6 +272,15 @@ impl Board {
     /// The relays that have no actor because of the 403 rule: the summary counts them beside the actors.
     pub(super) fn out(&self, relays: BTreeSet<RelayId>) {
         self.barred().out = relays;
+    }
+
+    fn revisit_of(&self) -> MutexGuard<'_, BTreeMap<RelayId, relays::Reason>> {
+        self.revisit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The runner gave `placed` no live place.
+    pub(super) fn revisit(&self, placed: &BTreeMap<RelayId, relays::Reason>) {
+        self.revisit_of().clone_from(placed);
     }
 
     fn wanted_of(&self) -> MutexGuard<'_, HashMap<RelayId, u64>> {
@@ -540,8 +552,10 @@ impl Rows {
             .map(|(relay, a)| (*relay, a.status()))
             .collect();
         let mut seen = self.write(at, running).await;
-        match self.coordination.role_statuses().await {
-            Ok(rows) => self.maintain = maintain_seen(&rows, &mut self.starts, unix_ms(at)),
+        match self.coordination.roles_alive().await {
+            Ok((rows, sessions)) => {
+                self.maintain = maintain_seen(&rows, &sessions, &mut self.starts, unix_ms(at));
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "the status row of maintain was not read; the next tick reads it");
             }
@@ -588,6 +602,7 @@ impl Rows {
         let cold = self.cold.borrow().clone();
         let shares = self.shares.of(unix_ms(at));
         let wanted = self.board.wanted_of().clone();
+        let revisit = self.board.revisit_of().clone();
         let mut invalid = self.board.invalid_on(at);
         let mut spots = self.board.spots_on(at);
         let judged = self.board.judgements().clone();
@@ -602,6 +617,7 @@ impl Rows {
                     spots: spots.remove(relay),
                     judged: judged.get(relay).copied(),
                     wanted: wanted.get(relay).copied(),
+                    revisit: revisit.get(relay).copied(),
                     no_other: shares
                         .as_ref()
                         .filter(|_| running.contains(relay))
@@ -805,7 +821,7 @@ impl Rows {
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
 /// the depth limit after failed sessions (`None`: no change, the row keeps its values), the `wanted` rows that the
-/// runner counted (`None`: not counted, the row keeps its value) and the seen-on-no-other share (`None`: no running
+/// runner counted (`None`: not counted, the row keeps its value), why it has no live place and the seen-on-no-other share (`None`: no running
 /// actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
@@ -814,6 +830,7 @@ struct Ours {
     spots: Option<serde_json::Value>,
     judged: Option<After>,
     wanted: Option<u64>,
+    revisit: Option<relays::Reason>,
     no_other: Option<f64>,
 }
 
@@ -870,6 +887,11 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         t.wanted = Some(i32::try_from(w).unwrap_or(i32::MAX));
     }
     t.seen_on_no_other = ours.no_other.map(real);
+    let reason = ours.revisit.filter(|_| s.socket == Socket::Revisit);
+    t.revisit_reason = reason.map(|r| match r {
+        relays::Reason::LiveBudget => relay_status::RevisitReason::LiveBudget,
+        relays::Reason::AddressCap => relay_status::RevisitReason::AddressCap,
+    });
     t
 }
 
@@ -1138,6 +1160,7 @@ pub(super) mod tests {
                 spots: None,
                 judged: None,
                 wanted: None,
+                revisit: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &s, ours);
@@ -1431,6 +1454,44 @@ pub(super) mod tests {
         assert_eq!(of(SpotKind::Probe, SpotResult::NotCheckable), 1);
     }
 
+    // Property: the row of a relay with no live place says why, live budget or address cap, as the runner placed it, and
+    // that of a relay in any other socket state says nothing, also when an older placement names it. Source of truth:
+    // docs/spec/collect.md#relays, rule 3, and the column in docs/spec/data.md#postgresql.
+    #[test]
+    fn revisit_says_its_reason() {
+        let of = |socket, reason: Option<relays::Reason>| {
+            let ours = Ours {
+                cold: 0,
+                pinned: None,
+                invalid: None,
+                spots: None,
+                judged: None,
+                wanted: None,
+                revisit: reason,
+                no_other: None,
+            };
+            tick(7, None, &snapshot(socket, Outcome::Answered), ours).revisit_reason
+        };
+        let (budget, cap) = (relays::Reason::LiveBudget, relays::Reason::AddressCap);
+        let words = [
+            (
+                Socket::Revisit,
+                Some(budget),
+                Some(relay_status::RevisitReason::LiveBudget),
+            ),
+            (
+                Socket::Revisit,
+                Some(cap),
+                Some(relay_status::RevisitReason::AddressCap),
+            ),
+            (Socket::Revisit, None, None),
+            (Socket::Connected, Some(cap), None),
+        ];
+        for (socket, reason, want) in words {
+            assert_eq!(of(socket, reason), want, "{socket:?} {reason:?}");
+        }
+    }
+
     // Property: what the failed sessions of a relay changed goes into its row as the class and the depth limit, and a
     // change that lifts a depth limit clears it. Source of truth: docs/spec/data.md#postgresql (`class`,
     // `depth_limit`), docs/spec/collect.md#spot-checks ("What a failed check does").
@@ -1455,6 +1516,7 @@ pub(super) mod tests {
                 spots: Some(serde_json::json!({"walk": {"failed": 1}})),
                 judged: Some(After { class, depth_limit }),
                 wanted: None,
+                revisit: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &no_attempt, ours);

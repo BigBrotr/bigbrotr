@@ -4,4 +4,7 @@ plan     drop 48 months, 2021-01 → 2024-12
 frees    412 GB at once
 keeps    the statistics, which count what was observed; to remove it there too:
          bigbrotr rebuild <table> --drop-removed
+check    bigbrotr.toml: since = "2025-01-01" ✓
+collect  stands still until the prune ends: no relay is read;
+         then it asks the relays for the gap
 dry run: nothing was changed

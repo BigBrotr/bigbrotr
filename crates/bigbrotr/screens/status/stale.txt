@@ -1,5 +1,7 @@
 $ bigbrotr status
-verdict   fail · RoleDown
+verdict   fail
+          RoleDown: collect status row 3600 s old, census status row 3660 s old,
+          maintain status row 3720 s old
           fix: docker compose up -d collect
 setup     heartbeat off · how: https://bigbrotr.com/docs/0.6/setup
 bigbrotr 0.6.0 · up 58 d 2 h · config 5e1d07c2 · 2027-07-09 09:40 UTC
@@ -21,7 +23,7 @@ traffic   1.5 of 6TB this month
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
 backup    s3 · last ok 31 h ago · verified 41 of 112 partitions
-alerts    DiskLow · warn · since 2027-07-06 11:20 UTC
+alerts    DiskLow · warn · since 2027-07-06 11:20 UTC · 41 GB free, below 62 GB
             fix: bigbrotr status disk
           ended in the last 24 h: RefusedHigh 15:40 → 22:10 UTC
 notify    on · last alert sent 09:12 UTC · heartbeat off

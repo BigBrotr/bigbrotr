@@ -21,6 +21,8 @@ use super::served::{listening, scrape};
 const POOLS: [&str; 3] = ["live", "history", "message"];
 /// The page that the probe of each relay names.
 const PAGE: i32 = 500;
+/// The reservation of that page: 2,500 B an event (docs/spec/flow.md#permits, item 3).
+const PAGE_BYTES: f64 = 1_250_000.0;
 /// The history corpus every relay holds: events of 2 days ago, so `since = "3 days"` asks them and their months are
 /// hot (docs/spec/flow.md#epoch): no row waits in a cold buffer for 300 s.
 const CORPUS: usize = 60;
@@ -206,11 +208,33 @@ async fn history_sessions(db: &TempDb, relays: &[u32]) -> (u64, u64) {
         .unwrap()
 }
 
-/// Every relay of `relays` has ended a history session and has none open.
-pub(super) async fn history_done(db: &TempDb, relays: &[u32]) -> bool {
+/// The history sessions of `relay` that run now, by the log of collect: the record has no row of one whose request has no
+/// answer yet (docs/spec/collect.md#asked).
+fn history_runs(c: &Collect, relay: u32) -> usize {
+    let lines = |what| {
+        c.count(&format!(
+            r#""msg":"history session {what}","relay":{relay},"#
+        ))
+    };
+    // The ends first: each has its start before it.
+    let ended = lines("ends");
+    lines("starts") - ended
+}
+
+/// The id of the newest history session of `relay`, by the log of collect.
+fn newest_run(c: &Collect, relay: u32) -> u64 {
+    let start = format!(r#""msg":"history session starts","relay":{relay},"#);
+    let log = c.log();
+    let line = log.lines().rev().find(|l| l.contains(&start)).unwrap();
+    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+    line["session"].as_u64().unwrap()
+}
+
+/// Every relay of `relays` has ended a history session, and none runs or is open in the record.
+pub(super) async fn history_done(db: &TempDb, c: &Collect, relays: &[u32]) -> bool {
     for &r in relays {
         let (open, ended) = history_sessions(db, &[r]).await;
-        if open > 0 || ended == 0 {
+        if open > 0 || ended == 0 || history_runs(c, r) > 0 {
             return false;
         }
     }
@@ -294,7 +318,7 @@ async fn pools_return_to_zero_when_idle() {
                 )
                 .await
                     == u64::try_from(RELAYS + 1).unwrap()
-                && history_done(&db, &relays.ids).await
+                && history_done(&db, &c, &relays.ids).await
         },
     )
     .await;
@@ -404,11 +428,12 @@ async fn pool_gauges_show_derived_sizes() {
 // out, and gives it back when 30 s of silence close it (docs/spec/flow.md#permits, item 3; docs/spec/collect.md,
 // "Silence"; docs/spec/code.md#replay, `Slow`). Of the 20 relays of the first test, the last writes 4 bytes a second
 // (hostile): its `EOSE` of the live `REQ` comes in seconds, the first `EVENT` of a history page in minutes. Once the
-// 19 others have ended their history and the slow relay's history session is open, a scrape shows
+// 19 others have ended their history and the slow relay's history session runs, a scrape shows
 // history bytes: only its request can hold them (a relay whose history ended asks no window again in the run). Then its session ends `interrupted` and, with the replay relays
 // still up, the history pool reads 0: the permit came back by the silence, not by a closed socket. After the
 // `Handle` is dropped every pool reads 0, as in the first test. Race: the silence ends the request while the other
-// relays' rows are acknowledged. Source of truth: the session rows of the record; the 30 s silence rule.
+// relays' rows are acknowledged. Source of truth: the session rows of the record; the starts and ends in the log of
+// collect, as a session with no answer has no row (docs/spec/collect.md#asked); the 30 s silence rule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_relay_gives_its_permit_back() {
     let db = TempDb::new().await;
@@ -418,9 +443,13 @@ async fn slow_relay_gives_its_permit_back() {
     let addr = listening(&c).await;
     live_open(&db, &c, u64::try_from(RELAYS).unwrap()).await;
 
-    // The scrape falls between two readings of the record that both find the slow request out and the others ended.
-    let only_slow_out =
-        || async { history_sessions(&db, slow).await.0 == 1 && history_done(&db, others).await };
+    // The scrape falls between two readings that both find the slow request out, with no row as nothing answered it,
+    // and the others ended.
+    let only_slow_out = || async {
+        history_runs(&c, slow[0]) == 1
+            && history_sessions(&db, slow).await.0 == 0
+            && history_done(&db, &c, others).await
+    };
     wait_until(
         "a scrape while only the slow relay has a history request out shows history bytes",
         &c,
@@ -483,7 +512,7 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
 // `ok`, `refused`, `interrupted` by the stop of their relay and with a failed fetch, and 2 whose dial waits for a place,
 // the history pool reads 0 once the relays are stopped and the store is idle. 14 paged replay relays on `FULL_AT` hold
 // 60 events of 2 days ago: 12 end `ok` and keep their idle history sockets, which hold the 12 places of the address for
-// 10 min, so the other 2 stay `open` with a dial that waits. On `RELAYS_AT`, with 5 other events: a NIP-77 relay that
+// 10 min, so the other 2 run with a dial that waits, and no row (docs/spec/collect.md#asked). On `RELAYS_AT`, with 5 other events: a NIP-77 relay that
 // announces them and serves none (`Hostile::AdvertisePopular`), whose session ends `ok` with `missing` after 3 failed
 // fetches of each (fewer than 10: no `violation`); a paged relay that writes 4 bytes a second (`Hostile::Slow`), whose
 // session is open when the test drops the servers; and a NIP-77 relay with 10 events of its own that refuses each
@@ -492,8 +521,9 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
 // stop of the relays while a request is out and while 2 dials wait. Source of truth: the pool's own count on
 // `/metrics` (`bb_core_permits_bytes{pool="history"}`) and the bytes that the session of each relay holds
 // (`relay_status.credit_bytes`), both 0, and in the message of a failure with each session; `sessions FINAL`; the spec rule that a leaked permit
-// never returns, so a leak fails at the deadline. On the code before #1878 the 2 waiting dials held 1,250,000 B each,
-// the page reservation of a walk, until the idle sockets closed 600 s later.
+// never returns, so a leak fails at the deadline. The 2 waiting dials are judged while they wait, before the stop: with
+// the reservation of a walk in each, the pool never holds the one page of the slow relay alone. After the stop the idle
+// sockets close, the dials get their places and fail, and what they held would come back too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_pool_returns_to_zero() {
     let db = TempDb::new().await;
@@ -583,7 +613,7 @@ async fn history_pool_returns_to_zero() {
     let addr = listening(&c).await;
 
     wait_until(
-        "12 full relays ok and 2 open, a refused session, a failed fetch",
+        "12 full relays ok and 2 that run with no row, a refused session, a failed fetch",
         &c,
         || async {
             let mut ok = 0;
@@ -593,7 +623,8 @@ async fn history_pool_returns_to_zero() {
                 let done = s.iter().any(|s| s == "ok");
                 ok += usize::from(done);
                 // On slow engines the credit can be 0 at first: then a session that ended `no_credit` comes before it.
-                waiting += usize::from(!done && s.last().is_some_and(|s| s == "open"));
+                let no_row = s.iter().all(|s| s == "no_credit");
+                waiting += usize::from(no_row && history_runs(&c, r) == 1);
             }
             let failed_fetch: u64 = db
                 .clickhouse()
@@ -610,25 +641,32 @@ async fn history_pool_returns_to_zero() {
     )
     .await;
     // The silence of 30 s ends each request of the slow relay, and the plan asks it again: the stop comes while one is
-    // out.
-    wait_until("a request of the slow relay out", &c, || async {
-        statuses(&db, slow)
-            .await
-            .last()
-            .is_some_and(|s| s == "open")
-    })
-    .await;
-    drop((full, others, refusing));
+    // out. The pool then holds the reservation of its page and no more: the 2 dials that wait hold nothing.
+    let session = std::cell::Cell::new(0);
     wait_until(
-        "the open session of the slow relay interrupted",
+        "a request of the slow relay out, its page alone in the pool while 2 dials wait",
         &c,
         || async {
-            statuses(&db, slow)
-                .await
-                .last()
-                .is_some_and(|s| s == "interrupted")
+            let waiting = full_ids.iter().filter(|r| history_runs(&c, **r) == 1);
+            if waiting.count() != 2 || history_runs(&c, slow) != 1 {
+                return false;
+            }
+            session.set(newest_run(&c, slow));
+            scrape(addr).await.unwrap().get(&bytes("history")) == Some(&PAGE_BYTES)
         },
     )
+    .await;
+    drop((full, others, refusing));
+    wait_until("that session of the slow relay interrupted", &c, || async {
+        let interrupted: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM sessions FINAL WHERE id = ? AND status = 'interrupted'")
+            .bind(session.get())
+            .fetch_one()
+            .await
+            .unwrap();
+        interrupted == 1
+    })
     .await;
 
     // The idle reading, with the bytes of each relay's history requests beside the pool's own count.

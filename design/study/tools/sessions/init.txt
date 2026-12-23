@@ -45,7 +45,7 @@ summary
   setup     backup none {dim}·{/} notify off {dim}·{/} heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 {ok}✓{/} wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-{ok}✓{/} wrote bigbrotr.toml   2 active lines (relays, memory) {dim}·{/} hash 6de114ec
+{ok}✓{/} wrote bigbrotr.toml   2 active lines (relays, memory) {dim}·{/} hash 56c18184
                         every other key as a comment
 {ok}✓{/} wrote .env            data ./data {dim}·{/} uid 1000 {dim}·{/} gid 1000 {dim}·{/} instance bigbrotr
 {ok}✓{/} wrote secrets/        6 engine passwords and the identity key, mode 0600

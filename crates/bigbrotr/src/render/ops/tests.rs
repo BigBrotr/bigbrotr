@@ -35,7 +35,9 @@ fn healthy() -> Value {
                      "postgres": { "reachable": true, "version": "18.1" } },
         "schema": { "clickhouse": { "applied": 14, "expected": 14, "hashes_match": true },
                     "postgres": { "applied": 9, "expected": 9, "hashes_match": true } },
-        "data": { "events": 857_204_118, "sightings": 8_301_557_004_u64, "relays_with_sightings": 1688,
+        "config": { "path": "bigbrotr.toml", "hash": "5e1d07c2", "valid": true, "config_applied": true,
+                    "generated_current": true },
+        "data": { "exact": true, "events": 857_204_118, "sightings": 8_301_557_004_u64, "relays_with_sightings": 1688,
                   "first_seen_min": "2027-05-12T09:11:41Z", "first_seen_max": "2027-05-18T07:40:09Z",
                   "span_s": 512_308 },
         "invariants": { "sightings_without_event": 0, "events_without_sighting": 0, "sessions_beyond_data": 0,
@@ -90,7 +92,7 @@ fn first_doctor() -> Value {
     let mut doc = with(
         healthy(),
         json!({
-            "data": { "events": 0, "sightings": 0, "relays_with_sightings": 0, "first_seen_min": null,
+            "data": { "exact": true, "events": 0, "sightings": 0, "relays_with_sightings": 0, "first_seen_min": null,
                       "first_seen_max": null, "span_s": null },
             "setup": [ { "id": "backup", "state": "none", "fix": [] }, { "id": "notify", "state": "off", "fix": [] },
                        { "id": "heartbeat", "state": "off", "fix": [] } ],
@@ -100,6 +102,51 @@ fn first_doctor() -> Value {
     for key in ["invariants_checked_to", "parts", "backup"] {
         doc.as_object_mut().unwrap().remove(key);
     }
+    doc
+}
+
+/// A record over the bound of a look, and a backup folder that Docker made (docs/spec/cli.md#doctor-bound).
+fn sampled() -> Value {
+    let folder = "/mnt/usb/bigbrotr-backups";
+    with(
+        healthy(),
+        json!({
+            "ok": false,
+            "data": { "exact": false, "events": 857_204_118, "sightings": 8_301_557_004_u64,
+                      "relays_with_sightings": null, "first_seen_min": null, "first_seen_max": null, "span_s": null },
+            "invariants_part": { "epochs": 4_012, "epochs_checked": 16, "events_checked": 512 },
+            "wrong_folders": [ folder ],
+            "findings": [
+                { "key": "wrong_folders", "severity": "problem",
+                  "detail": format!("the folder {folder} is owned by uid 0, not by BIGBROTR_UID 1000"),
+                  "fix": [ "is its disk mounted? If not, mount it, then: docker compose restart clickhouse maintain",
+                           format!("sudo chown -R 1000:1000 {folder}") ] }
+            ],
+            "summary": { "ok": 13, "warn": 0, "fail": 1 }
+        }),
+    )
+}
+
+/// An edit of the file that no role runs yet (docs/spec/config.md#reload).
+fn not_applied() -> Value {
+    let mut doc = healthy();
+    doc["config"]["config_applied"] = false.into();
+    doc["config"]["generated_current"] = false.into();
+    let left = "not applied: collect, census, serve, maintain · generated files stale";
+    let fix = bigbrotr_store::ops::apply_steps();
+    doc["findings"] =
+        json!([{ "key": "config", "severity": "warning", "detail": left, "fix": fix }]);
+    doc["summary"]["warn"] = 1.into();
+    doc
+}
+
+/// `sampled` with its folder right.
+fn sampled_well() -> Value {
+    let mut doc = sampled();
+    doc["ok"] = true.into();
+    doc["findings"] = json!([]);
+    doc["summary"]["fail"] = 0.into();
+    doc.as_object_mut().unwrap().remove("wrong_folders");
     doc
 }
 
@@ -114,7 +161,7 @@ fn largest_doctor() -> Value {
             "events_kept_by_prune": MOST, "detached_parts": MOST,
             "schema": { "clickhouse": { "applied": 13, "expected": 14, "hashes_match": false },
                         "postgres": { "applied": 8, "expected": 9, "hashes_match": false } },
-            "data": { "events": MOST, "sightings": MOST, "relays_with_sightings": MOST,
+            "data": { "exact": true, "events": MOST, "sightings": MOST, "relays_with_sightings": MOST,
                       "first_seen_min": "2020-01-01T00:00:00Z", "first_seen_max": "2039-12-31T23:59:59Z",
                       "span_s": 631_151_999 },
             "parts": { "snapshot_ms": 1_810_609_200_000_i64, "uncovered": MOST },
@@ -150,6 +197,9 @@ fn doctors() -> Vec<Reference> {
         of("doctor/doctor", healthy()),
         of("doctor/first", first_doctor()),
         of("doctor/problem", problem()),
+        of("doctor/sample", sampled_well()),
+        of("doctor/not-applied", not_applied()),
+        of("doctor/wrong-folder", sampled()),
         of("doctor/largest", largest_doctor()),
     ]
 }
@@ -418,7 +468,7 @@ fn before() -> Value {
         .flat_map(|y| (1..=12).map(move |m| y * 100 + m))
         .collect();
     json!({
-        "format": "bigbrotr.prune/1", "ok": true, "what": "months", "before": "2025-01", "kinds": [], "to": null,
+        "format": "bigbrotr.prune/1", "ok": true, "what": "months", "before": "2025-01", "since": "2025-01-01", "kinds": [], "to": null,
         "import": null, "author": null, "event": null, "dry_run": false, "months": months, "samples_months": [],
         "events": null, "rows": 3_120_904_771_u64, "bytes": 412_000_000_000_u64, "id": 8, "finished": [],
         "rebuilds": ["rebuild:id_index"], "free_bytes": 598_000_000_000_u64
@@ -437,7 +487,7 @@ fn of_an_author() -> Value {
     let npub = "npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m";
     with(
         before(),
-        json!({ "what": "author", "before": null, "author": npub, "months": [202_611, 202_612, 202_704],
+        json!({ "what": "author", "before": null, "since": null, "author": npub, "months": [202_611, 202_612, 202_704],
                 "events": 1_204, "rows": 41_118, "bytes": 2_100_000 }),
     )
 }
@@ -450,7 +500,7 @@ fn largest_prune() -> Value {
     };
     with(
         before(),
-        json!({ "what": "kind", "before": null, "kinds": [kind(65_535), kind(65_534)], "months": months,
+        json!({ "what": "kind", "before": null, "since": null, "kinds": [kind(65_535), kind(65_534)], "months": months,
                 "events": MOST, "rows": MOST, "bytes": MOST, "finished": [MOST], "free_bytes": MOST }),
     )
 }
@@ -541,6 +591,9 @@ ok\tengines\tpostgres\t18.1
 ok\tschema\tclickhouse\t14\t14
 ok\tschema\tpostgres\t9\t9
 ok\tschema\thashes_match\ttrue
+ok\tconfig\tvalid\ttrue
+ok\tconfig\tapplied\ttrue
+ok\tconfig\tgenerated\ttrue
 data\tevents\t857204118
 data\tsightings\t8301557004
 data\trelays_with_sightings\t1688

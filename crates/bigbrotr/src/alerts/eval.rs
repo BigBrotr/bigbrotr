@@ -5,10 +5,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{Verdict, VerdictState};
+use bigbrotr_core::doc::{Pending, Verdict, VerdictState};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
-use super::{Inputs, MAINTAIN, RESTARTS_MS, RULES, RoleRow, Rule, Severity, rule};
+use super::{
+    Inputs, MAINTAIN, NOTHING_LIVE, RESTARTS_MS, RULES, RoleRow, Rule, Severity, fix, rule,
+};
 
 /// The rule that compares an engine counter with its last reading, which its row keeps.
 const COUNTED: &str = "InsertRejected";
@@ -33,6 +35,11 @@ pub(crate) struct Starts {
 }
 
 impl Starts {
+    /// The first reading; `now_ms` is it when there is none.
+    pub(super) fn first(&mut self, now_ms: i64) -> i64 {
+        *self.first_ms.get_or_insert(now_ms)
+    }
+
     /// Takes the starts of `roles` as read at `now_ms`, and gives each its starts of the last 10 min. The first
     /// reading of a role is no start: nothing tells whether it is one.
     pub(super) fn count<'a>(
@@ -40,7 +47,7 @@ impl Starts {
         roles: impl IntoIterator<Item = &'a mut RoleRow>,
         now_ms: i64,
     ) {
-        let first = *self.first_ms.get_or_insert(now_ms);
+        let first = self.first(now_ms);
         for r in roles {
             let (since, seen) = self
                 .roles
@@ -155,6 +162,23 @@ impl Previous {
             .collect()
     }
 
+    /// The rules whose condition holds and has not fired them, in the order of `RULES`.
+    pub(crate) fn pending(&self) -> Vec<Pending> {
+        let firing = self.firing();
+        RULES
+            .iter()
+            .filter(|r| !firing.contains(&r.name))
+            .filter_map(|r| {
+                let since_ms = self.rules.get(r.name)?.onset?;
+                Some(Pending {
+                    name: r.name.to_owned(),
+                    since_ms,
+                    fires_ms: since_ms.saturating_add(hold_ms(r)),
+                })
+            })
+            .collect()
+    }
+
     /// The names of the rules that fire, in the order of `RULES`.
     pub(crate) fn firing(&self) -> Vec<&'static str> {
         RULES
@@ -208,7 +232,7 @@ impl Previous {
         let others = counted
             .roles
             .iter_mut()
-            .filter(|r| r.role != MAINTAIN && r.age_ms.is_some());
+            .filter(|r| r.role != MAINTAIN && !r.no_row);
         next.starts.count(others, now_ms);
         (counted, next)
     }
@@ -219,11 +243,17 @@ pub(super) fn at(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-fn severity(r: &Rule) -> alert_state::Severity {
+/// The severity of `r` on `i`: with one relay to ask, a relay that is down is no fault of the installation.
+fn severity(r: &Rule, i: &Inputs) -> alert_state::Severity {
+    let one = r.name == NOTHING_LIVE && i.live.is_some_and(|(_, asked)| asked == 1);
     match r.severity {
-        Severity::Critical => alert_state::Severity::Critical,
-        Severity::Warn | Severity::Warning => alert_state::Severity::Warn,
+        Severity::Critical if !one => alert_state::Severity::Critical,
+        _ => alert_state::Severity::Warn,
     }
+}
+
+fn hold_ms(r: &Rule) -> i64 {
+    i64::try_from(r.hold_s.saturating_mul(1000)).unwrap_or(i64::MAX)
 }
 
 /// Every rule on `i` at `now_ms` after `prev` (docs/spec/flow.md#alerts). A condition fires its rule once it has held
@@ -231,11 +261,10 @@ fn severity(r: &Rule) -> alert_state::Severity {
 /// not hold. `since` is the instant the rule fired and never moves while it fires; `resolved_at` the instant it ended.
 /// A rule that does not exist here (a backup rule with no target) has no row, and ends when it fired before. A rule
 /// that fires goes on, with its row as it was, at a tick that did not read its input (`Rule::read`). The verdict:
-/// `fail` when a `critical` rule fires (a stale role is `RoleDown`), `warn` when any other rule or warning fires, else
-/// `ok`; its reason is the first firing `critical` rule in the order of `RULES`, else the first firing one.
+/// `fail` when a row that fires is `critical` (a stale role is `RoleDown`), `warn` when any other rule or warning fires,
+/// else `ok`; its reason is the first firing `critical` row in the order of `RULES`, else the first firing one.
 pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
     let (i, mut next) = prev.count(i, now_ms);
-    let hold_ms = |r: &Rule| i64::try_from(r.hold_s.saturating_mul(1000)).unwrap_or(i64::MAX);
     let mut changes = Vec::new();
     for r in RULES {
         let held = next.rules.remove(r.name).unwrap_or_default();
@@ -253,14 +282,14 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
         let (notified_at, notify_error) = held.row.as_ref().map(kept).unwrap_or_default();
         let row = match (value, held.row) {
             (Some(value), Some(w)) if firing => Some(Alert {
-                severity: severity(r),
+                severity: severity(r, &i),
                 value: Some(value),
                 ..w
             }),
             (Some(value), _) => {
                 let row = Alert {
                     alert: r.name.to_owned(),
-                    severity: severity(r),
+                    severity: severity(r, &i),
                     state: State::Firing,
                     since: Some(at(now_ms)),
                     value: Some(value),
@@ -290,7 +319,7 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
             (None, Some(w)) => Some(w),
             (None, None) => exists.then(|| Alert {
                 alert: r.name.to_owned(),
-                severity: severity(r),
+                severity: severity(r, &i),
                 state: State::Resolved,
                 since: None,
                 value: None,
@@ -319,29 +348,34 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
 
 /// The verdict of the firing rows (docs/spec/flow.md#alerts, "Severity and verdict"), in the order of `RULES`.
 pub(crate) fn verdict(rows: &[&Alert]) -> Verdict {
-    let fires = |r: &&Rule| {
-        rows.iter()
-            .any(|w| w.state == State::Firing && w.alert == r.name)
+    let fires = |r: &'static Rule| {
+        let row = rows
+            .iter()
+            .find(|w| w.state == State::Firing && w.alert == r.name)?;
+        Some((r, *row))
     };
-    let firing: Vec<&'static Rule> = RULES.iter().filter(fires).collect();
+    let firing: Vec<(&Rule, &Alert)> = RULES.iter().filter_map(fires).collect();
+    let critical = |w: &Alert| w.severity == alert_state::Severity::Critical;
     let first = firing
         .iter()
-        .find(|r| r.severity == Severity::Critical)
+        .find(|(_, w)| critical(w))
         .or_else(|| firing.first());
     match first {
         None => Verdict {
             state: VerdictState::Ok,
             reason: None,
+            value: None,
             fix: Vec::new(),
         },
-        Some(r) => Verdict {
-            state: if r.severity == Severity::Critical {
+        Some((r, w)) => Verdict {
+            state: if critical(w) {
                 VerdictState::Fail
             } else {
                 VerdictState::Warn
             },
             reason: Some(r.name.to_owned()),
-            fix: r.commands(),
+            value: w.value.clone(),
+            fix: fix(r, w),
         },
     }
 }

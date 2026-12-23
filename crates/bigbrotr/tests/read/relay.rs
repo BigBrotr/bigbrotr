@@ -146,7 +146,7 @@ async fn reference_forms() {
 
 // Property: `relay show`, `relay block`, `relay unblock` and the question of `relay block` print the canonical URL and
 // the number of the relay, for each way to name it, and `relay show` prints what collect does with the relay now: here
-// its row says `connected`, and no collect gives a tick.
+// its row says `connected`, and no collect has given a tick.
 // Source of truth: docs/spec/cli.md#grammar ("the answer prints the canonical URL and the number") and the rows written
 // here.
 #[tokio::test]
@@ -170,7 +170,7 @@ async fn header_names_url_and_number() {
         let show = run(&["relay", "show", name], &env);
         assert!(
             show.starts_with(
-                "answer\tThis relay was not checked yet. Collect does not run: it reads no relay.\n\
+                "answer\tThis relay was not checked yet. Collect has not started yet: it reads no relay.\n\
                  fix\tdocker compose up -d collect\n"
             ),
             "{show}"
@@ -199,6 +199,51 @@ async fn header_names_url_and_number() {
         unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · dormant"),
         "{unblock}"
     );
+}
+
+// Property: `relay show` of a relay that collect does not read says why in its first sentence and exits 0; a URL that a
+// discovery named and the census has not checked exits 4 with the command that checks it, not with the one that adds it.
+// Source of truth: docs/spec/cli.md#relay and docs/spec/census.md#life-cycle, and the rows written here.
+#[tokio::test]
+async fn show_says_why_a_relay_is_not_read() {
+    let (db, env) = installed().await;
+    for (id, change, says) in [
+        (18, "state = 'blocked'", "blocked"),
+        (19, "state = 'alias', alias_of = 17", "another address"),
+        (20, "state = 'dormant'", "gave no answer for days"),
+    ] {
+        let sql = format!("UPDATE relay SET {change} WHERE id = {id}");
+        db.postgres().batch_execute(&sql).await.unwrap();
+        let out = bigbrotr(&["relay", "show", &id.to_string()], &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let show = text(&out.stdout);
+        let answer = show.lines().next().unwrap();
+        assert!(
+            answer.starts_with("answer\t") && answer.contains(says) && !answer.contains("up -d"),
+            "{answer}"
+        );
+    }
+    let url = "wss://added.example.org/e";
+    let waits = "INSERT INTO candidate \
+                   (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+                 VALUES ($1, 'clearnet', now(), 'event', now(), 'waiting')";
+    db.postgres().execute(waits, &[&url]).await.unwrap();
+    for (of, says, fix) in [
+        (url, "has not checked this URL yet", "check"),
+        ("wss://added.example.org/f", "no relay with this URL", "add"),
+    ] {
+        let out = bigbrotr(&["relay", "show", of], &env, "");
+        let said = text(&out.stderr);
+        assert_eq!(
+            (out.status.code(), text(&out.stdout).as_str()),
+            (Some(4), "")
+        );
+        assert!(said.contains(says), "{said}");
+        assert!(
+            said.contains(&format!("\n    bigbrotr relay {fix} {of}\n")),
+            "{said}"
+        );
+    }
 }
 
 // Property: `relay check` of a replay relay finds its class: the text holds the class, `--json` prints
@@ -444,7 +489,7 @@ async fn alias_refusals() {
         assert_eq!(text(&out.stdout), "", "{args:?}");
         (out.status.code().unwrap(), text(&out.stderr))
     };
-    let whole = format!("  bigbrotr relay alias {INBOX} --of {ROOT} --confirm={INBOX}");
+    let whole = format!("    bigbrotr relay alias {INBOX} --of {ROOT} --confirm={INBOX}");
     for given in [None, Some("relay.example.com"), Some("19")] {
         let (code, said) = refused(INBOX, &["--of", ROOT], given, &env);
         assert_eq!(code, 2, "{given:?}: {said}");

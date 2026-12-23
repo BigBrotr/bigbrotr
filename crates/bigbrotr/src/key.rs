@@ -29,7 +29,7 @@ use crate::date::{Date, unix_ms};
 use crate::render::form::minute;
 use crate::render::inert::inert;
 use crate::render::screen::{Screen, WIDTH, width, words};
-pub(crate) use load::{KeyFile, Keys, Need, Needs, identity, secret_mode};
+pub(crate) use load::{KeyFile, Keys, MOUNTED, Need, Needs, identity, secret_mode};
 
 /// The one mode of a file that a key command writes.
 const KEY_MODE: u32 = 0o600;

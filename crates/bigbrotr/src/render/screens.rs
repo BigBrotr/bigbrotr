@@ -128,6 +128,7 @@ pub(crate) fn all() -> Vec<Reference> {
     all.extend(super::ops::tests::references());
     all.extend(crate::cli::help::tests::references());
     all.extend(crate::config::check_tests::references());
+    all.extend(crate::config::edit_tests::references());
     all.extend(crate::init::tests::references());
     all.extend(crate::key::tests::references());
     all.extend(crate::probe::tests::references());
@@ -507,8 +508,13 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.doctor/1",
-        "the finding `prune` says it, and the line `setup` has the page that says how",
-        "/prune /setup/*/fix",
+        "the finding of each says it, and the line `setup` has the page that says how",
+        "/prune /wrong_folders /setup/*/fix",
+    ),
+    (
+        "bigbrotr.doctor/1",
+        "the command names the file, and the first screen of `status` has its hash",
+        "/config/path /config/hash",
     ),
     (
         "bigbrotr.key.new/1",
@@ -665,12 +671,8 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/lag/admit_s /lag/chain_s /lag/derived_s /lag/epoch_s /roles/census/relays/addresses \
          /roles/census/relays/addresses_cdn /roles/collect/bottleneck /roles/collect/governor \
          /roles/collect/history/end /roles/collect/ingest/dedupe_hit_share \
-         /roles/collect/ingest/received_per_s /roles/collect/ingest/repeated_bodies_share",
-    ),
-    (
-        "bigbrotr.status/1",
-        "the line `config` is not built: no role writes the hash of the file that it runs",
-        "/generated_current",
+         /roles/collect/ingest/received_per_s /roles/collect/ingest/repeated_bodies_share \
+         /memory/clickhouse/limit_bytes /memory/postgres/limit_bytes",
     ),
     (
         "bigbrotr.status/1",
@@ -711,13 +713,18 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.status.collect/1",
+        "the line `config` of `status` names the roles that run another file",
+        "/collect/config_applied",
+    ),
+    (
+        "bigbrotr.status.collect/1",
         "a late tick is in the state of collect",
         "/governor_tick_ms",
     ),
     (
         "bigbrotr.status.history/1",
         "a late tick is in the state of collect",
-        "/governor_tick_ms /collect/heartbeat_age_s",
+        "/governor_tick_ms",
     ),
     (
         "bigbrotr.status.history/1",
@@ -730,20 +737,15 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/transfer/month_bytes",
     ),
     (
-        "bigbrotr.status.relays/1",
-        "it has one value, the sentence of the line",
-        "/revisit/*/reason",
-    ),
-    (
         "bigbrotr.status.disk/1",
         "a part prints the state of its role, `status` and `status collect` its work",
-        "/collect/bottleneck /collect/governor /collect/history /collect/ingest /collect/relays \
-         /collect/since_ms",
+        "/collect/bottleneck /collect/config_applied /collect/governor /collect/history /collect/ingest \
+         /collect/relays /collect/since_ms",
     ),
     (
         "bigbrotr.status.history/1",
         "a part prints the state of its role, `status` and `status collect` its work",
-        "/collect/bottleneck /collect/governor /collect/history/days_left /collect/history/end \
+        "/collect/bottleneck /collect/config_applied /collect/governor /collect/history/days_left /collect/history/end \
          /collect/ingest /collect/since_ms",
     ),
     (
@@ -759,7 +761,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.relays/1",
         "a name is enough for `relay show`, which prints the rest",
-        "/backoff/*/relay /paused/*/relays /revisit/*/relay",
+        "/backoff/*/relay_id /paused/*/relays /revisit/*/relay_id",
     ),
 ];
 

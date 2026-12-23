@@ -13,6 +13,7 @@ Start:
 Configure:
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
+  token         new | list | remove
   notify        test
   open          Print the login link of the pages; it holds a secret
   completions   Print shell completions (bash, zsh, fish)

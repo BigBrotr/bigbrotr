@@ -337,7 +337,7 @@ async fn refuses_while_since_asks() {
     // The example of docs/spec/cli.md#prune, word for word.
     assert_eq!(
         fix,
-        "since = \"2025-01-01\"   (then: bigbrotr config check, docker compose restart collect)"
+        "since = \"2025-01-01\"\nthen: bigbrotr config env && docker compose up -d"
     );
 
     let cmd = OpsCmd::Prune(Args {
@@ -4279,7 +4279,7 @@ async fn refusals_exit_2() {
     // The steps of docs/spec/config.md#reload for `[collect.kinds]`.
     assert_eq!(
         fix,
-        "\"4\" = \"lean\"   (then: bigbrotr config check, docker compose restart collect)"
+        "\"4\" = \"lean\"\nthen: bigbrotr config env && docker compose up -d"
     );
     let e = command(db.store(), &["--kinds", "4", "--confirm=4"])
         .await

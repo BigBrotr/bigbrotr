@@ -23,7 +23,14 @@ const GROUPS: [(&str, &[&str]); 8] = [
     ("Start", &["init", "status", "doctor", "config check"]),
     (
         "Configure",
-        &["config env", "key", "notify", "open", "completions"],
+        &[
+            "config env",
+            "key",
+            "token",
+            "notify",
+            "open",
+            "completions",
+        ],
     ),
     ("Relays", &["relay"]),
     (
@@ -124,6 +131,19 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("open --token phone", "another token of the tokens file"),
         ],
     ),
+    (
+        "token new",
+        &[
+            ("token new phone", "it reads the pages and the API"),
+            (
+                "token new laptop --ops",
+                "the status and the configuration too",
+            ),
+            ("token new site --rows-per-minute 200M", ""),
+        ],
+    ),
+    ("token list", &[("token list", "")]),
+    ("token remove", &[("token remove phone", "")]),
     ("completions", &[("completions bash", "")]),
     (
         "relay list",

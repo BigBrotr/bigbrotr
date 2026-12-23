@@ -6,6 +6,7 @@
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::Error;
+use bigbrotr_store::applied::LOADED;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::governor::Clock;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
@@ -25,16 +26,18 @@ pub(super) struct Heartbeat {
     ticks: Coordination,
     last: Coordination,
     since: SystemTime,
+    loaded: String,
     fields: watch::Receiver<Map<String, Value>>,
     wait: Duration,
 }
 
 impl Heartbeat {
-    /// The heartbeat of the run that started at `since`, with the counts that the run read last (`cycle::Held::fields`)
-    /// and `wait` as the longest wait for one write (`WRITE_WAIT`).
+    /// The heartbeat of the run that started at `since` with the hash `loaded` (`config::Start`), with the counts that
+    /// the run read last (`cycle::Held::fields`) and `wait` as the longest wait for one write (`WRITE_WAIT`).
     pub(super) async fn connect(
         postgres_url: &str,
         since: SystemTime,
+        loaded: String,
         fields: watch::Receiver<Map<String, Value>>,
         wait: Duration,
     ) -> Result<Heartbeat, Error> {
@@ -42,6 +45,7 @@ impl Heartbeat {
             ticks: Coordination::connect(&limited(postgres_url, wait / 5 * 4)).await?,
             last: Coordination::connect(postgres_url).await?,
             since,
+            loaded,
             fields,
             wait,
         })
@@ -67,12 +71,14 @@ impl Heartbeat {
 
     /// One write of the row. One that fails is said in the log: the next tick writes again.
     async fn write(&self, on: &Coordination, at: SystemTime, state: State) {
+        let mut fields = self.fields.borrow().clone();
+        fields.insert(LOADED.into(), self.loaded.clone().into());
         let row = RoleStatus {
             role: Role::Census,
             at,
             state,
             since: self.since,
-            fields: self.fields.borrow().clone(),
+            fields,
         };
         let why = match tokio::time::timeout(self.wait, on.upsert_role_status(&row)).await {
             Ok(Ok(())) => return,

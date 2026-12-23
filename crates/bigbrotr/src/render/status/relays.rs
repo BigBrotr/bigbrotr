@@ -1,12 +1,14 @@
 //! `bigbrotr status relays` (docs/spec/cli.md#status, "Parts"): the relays that collect does not read live now, in
 //! three groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
 
+use bigbrotr_core::doc::RoleState;
+
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
-use super::{LABEL, NO_COLLECT, last_tick, relays as relay_count, runs, start};
+use super::{LABEL, NO_COLLECT, last_tick, reads_nothing, relays as relay_count, runs, start};
 use crate::cli::Style;
-use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, RevisitReason};
+use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit};
 
 /// The items of a group on a terminal.
 const SHOWN: usize = 10;
@@ -80,6 +82,15 @@ fn answer(s: &mut Screen<'_>, doc: &RelaysDoc, style: &Style) {
         );
         return;
     }
+    let tick_age_s = doc.heartbeat_age_s.unwrap_or(0);
+    if let Some((why, fix)) = reads_nothing(state, tick_age_s, doc.held_by.as_deref()) {
+        let old = match state {
+            RoleState::Late => " The lists are of its last tick.",
+            _ => "",
+        };
+        s.answer(&format!("{why}{old}"), fix.as_slice());
+        return;
+    }
     let hosts = |state: PauseState| {
         let of = doc.paused.iter().filter(|p| p.state == state);
         of.map(|p| n(p.relays.len())).sum::<u64>()
@@ -146,13 +157,18 @@ fn group(
     }
 }
 
+/// Why a relay has no live socket, from the word of its row.
+pub(crate) fn beyond(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("live_budget") => "over the limit of live relays",
+        Some("address_cap") => "over the limit of live relays at one address",
+        _ => "over the limit of live relays, or of live relays at one address",
+    }
+}
+
 fn revisit(r: &Revisit) -> Item {
-    let reason = match r.reason {
-        RevisitReason::LiveBudgetOrAddressCap => {
-            "over the limit of live relays, or of live relays at one address"
-        }
-    };
-    (inert(&r.url), vec![reason.to_owned()])
+    let reason = beyond(r.reason.as_deref()).to_owned();
+    (inert(&r.url), vec![reason])
 }
 
 fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {

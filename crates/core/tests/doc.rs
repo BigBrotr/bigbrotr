@@ -1068,7 +1068,8 @@ fn value_without_source_is_null() {
                 "/config_hash",
                 "/config_applied",
                 "/generated_current",
-                "/schema/clickhouse",
+                "/config_fix",
+                "/roles/collect/config_applied",
                 "/schema/postgres",
                 "/seen",
                 "/traffic/month_bytes",
@@ -1084,8 +1085,6 @@ fn value_without_source_is_null() {
                 "/lag/derived_s",
                 "/lag/live_p95_s",
                 "/memory/collect/used_bytes",
-                "/memory/clickhouse/used_bytes",
-                "/memory/postgres/used_bytes",
                 "/backup",
                 "/notify",
                 "/heartbeat",
@@ -1463,7 +1462,6 @@ const V02: &[(&str, &str)] = &[
     ("as_of_ms", "integer"),
     ("config_hash", "null|string"),
     ("schema", "object"),
-    ("schema.clickhouse", "integer|null"),
     ("schema.postgres", "integer|null"),
     ("roles", "object"),
     ("roles.collect", "object"),
@@ -1540,6 +1538,8 @@ fn status_keeps_the_keys_of_v02() {
         "config_applied",
         "generated_current",
         "collects",
+        "config_fix",
+        "roles.collect.config_applied",
         "roles.collect.bottleneck",
         "roles.census.relays.addresses_cdn",
         "roles.serve.access_mode",
@@ -1552,7 +1552,7 @@ fn status_keeps_the_keys_of_v02() {
         "roles.maintain.next[].job",
         "roles.maintain.text_index",
         "roles.maintain.rank",
-        "memory.clickhouse.used_bytes",
+        "memory.clickhouse.limit_bytes",
         "backup.verify.cycle_done",
         "notify.on",
         "heartbeat.last_error",
@@ -1684,11 +1684,14 @@ fn relay_lines_are_fields() {
     );
 
     // An alias: its address, `state` alias, its target, and no pace: the census does not measure it.
-    let head = screen_line("relay/show-alias", "wss://relay.example.com/inbox · ");
+    let head = screen_line(
+        "relay/show-alias",
+        "relay       wss://relay.example.com/inbox",
+    );
     let state = screen_line("relay/show-alias", "state       ○ alias ");
     let target = between(&state, " of ", "\n");
     let doc = relay_with(|d| {
-        d["url"] = json!(head.split(" · ").next().unwrap());
+        d["url"] = json!(head.split_whitespace().last().unwrap());
         d["state"] = json!("alias");
         d["alias_of"] = json!(target);
         d["pace"] = Value::Null;
@@ -5213,6 +5216,7 @@ mod problem {
             "cut-not-kept" => &["as_of", "available", "methods"],
             "not-found" => &["what"],
             "query-too-broad" => &["budget", "estimate"],
+            "store-unavailable" => &["engine", "address"],
             _ => &[],
         }
     }

@@ -11,6 +11,7 @@ use bigbrotr_store::pg::rows::relay_status::{Listed, Outcome, RelayStatus, Socke
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::CollectNow;
 use crate::date::unix_ms;
 
 /// `bigbrotr.status.relays/1`: the relays that collect does not read live now, and why.
@@ -26,6 +27,8 @@ pub(crate) struct RelaysDoc {
     pub(crate) collect: Option<RoleState>,
     /// The age of that tick.
     pub(crate) heartbeat_age_s: Option<u64>,
+    /// What holds a collect that is late or waits, when it is known (`held_by` of `bigbrotr.status/1`).
+    pub(crate) held_by: Option<String>,
     /// The relays without a live socket: the daily `req` revisit reads them.
     pub(crate) revisit: Vec<Revisit>,
     /// The hosts whose pause has not ended, the first to end first. Their relays are in no other list.
@@ -39,16 +42,10 @@ format_word!(RelaysFormat, "bigbrotr.status.relays/1");
 pub(crate) struct Revisit {
     /// The canonical URL (URL rules v1).
     pub(crate) url: String,
-    pub(crate) relay: i32,
-    pub(crate) reason: RevisitReason,
-}
-
-/// Why a relay has no live socket (docs/spec/collect.md#relays).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RevisitReason {
-    /// Beyond the live budget, or beyond the live sockets of one address: the rows do not tell which.
-    LiveBudgetOrAddressCap,
+    /// Its number in the registry.
+    pub(crate) relay_id: i32,
+    /// `live_budget` or `address_cap` (docs/spec/collect.md#relays, rule 3); null in a row that does not say it.
+    pub(crate) reason: Option<String>,
 }
 
 /// One paused host (docs/spec/collect.md#backoff).
@@ -80,7 +77,8 @@ pub(crate) enum PauseState {
 #[schemars(transform = every_key_required)]
 pub(crate) struct Backoff {
     pub(crate) url: String,
-    pub(crate) relay: i32,
+    /// Its number in the registry.
+    pub(crate) relay_id: i32,
     /// The failed attempts in a row.
     pub(crate) attempts: i32,
     pub(crate) next_attempt_ms: Option<i64>,
@@ -90,12 +88,12 @@ pub(crate) struct Backoff {
 
 /// The document of `rows` (`Coordination::out_of_live`) at `now_ms`. `only`: the URLs of an explicit `[collect] relays`
 /// list, because the row of a relay that left the list keeps its last state, as each row does where no collect runs
-/// (`collects`). `collect`: its state and the age of its tick.
+/// (`collects`). `collect`: how it is now.
 pub(crate) fn document(
     rows: &[Listed],
     only: Option<&BTreeSet<String>>,
     collects: bool,
-    collect: Option<(RoleState, u64)>,
+    collect: Option<CollectNow>,
     now_ms: i64,
 ) -> RelaysDoc {
     let pauses = pauses(rows, now_ms);
@@ -110,25 +108,26 @@ pub(crate) fn document(
     let mut backoff: Vec<Backoff> = of(Socket::Backoff)
         .map(|l| Backoff {
             url: l.url.clone(),
-            relay: l.row.tick.relay,
+            relay_id: l.row.tick.relay,
             attempts: l.row.tick.attempts,
             next_attempt_ms: l.row.tick.next_attempt.map(unix_ms),
             reason: l.row.tick.last_error.clone(),
         })
         .collect();
-    backoff.sort_by_key(|b| (b.next_attempt_ms, b.relay));
+    backoff.sort_by_key(|b| (b.next_attempt_ms, b.relay_id));
     RelaysDoc {
         format: RelaysFormat::V1,
         ok: true,
         as_of_ms: now_ms,
         collects,
-        collect: collect.map(|(state, _)| state),
-        heartbeat_age_s: collect.map(|(_, age_s)| age_s),
+        collect: collect.as_ref().map(|c| c.state),
+        heartbeat_age_s: collect.as_ref().map(|c| c.heartbeat_age_s),
+        held_by: collect.and_then(|c| c.held_by),
         revisit: of(Socket::Revisit)
             .map(|l| Revisit {
                 url: l.url.clone(),
-                relay: l.row.tick.relay,
-                reason: RevisitReason::LiveBudgetOrAddressCap,
+                relay_id: l.row.tick.relay,
+                reason: l.row.tick.revisit_reason.map(|r| r.as_str().to_owned()),
             })
             .collect(),
         paused: paused_hosts(&paused, &pauses, now_ms),

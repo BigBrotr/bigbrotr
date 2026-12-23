@@ -29,6 +29,7 @@ mod restore;
 mod upgrade;
 
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_replay::{Config, Rate, Server};
@@ -76,8 +77,14 @@ async fn env(db: &TempDb, config: &std::path::Path) -> Vec<(&'static str, String
 
 /// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once).
 fn bigbrotr(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
+    bigbrotr_in(Path::new("."), args, env, stdin)
+}
+
+/// `bigbrotr` in the folder `dir`.
+fn bigbrotr_in(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(args)
+        .current_dir(dir)
         .env_remove("BIGBROTR_CLICKHOUSE_URL")
         .env_remove("BIGBROTR_POSTGRES_URL")
         .env_remove("BIGBROTR_CONFIG")

@@ -29,7 +29,7 @@ mod reference;
 pub(crate) use args::{
     EventArgs, InitArgs, KeyCmd, NewKey, PresenceWord, RebuildArgs, RelayAddArgs, RelayAliasArgs,
     RelayBlockArgs, RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell,
-    UpgradeArgs,
+    TokenCmd, UpgradeArgs,
 };
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
@@ -121,6 +121,9 @@ pub(crate) enum Command {
         #[arg(long, value_name = "NAME")]
         token: Option<String>,
     },
+    /// new | list | remove
+    #[command(subcommand)]
+    Token(TokenCmd),
     /// Print shell completions (bash, zsh, fish)
     #[command(after_help = "Install:
   bash  bigbrotr completions bash \\
@@ -686,6 +689,9 @@ pub(crate) fn terminal_width(env: &impl Fn(&str) -> Option<String>, size: Option
 pub(crate) fn no_color() -> bool {
     std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
 }
+
+#[cfg(test)]
+mod fixes;
 
 #[cfg(test)]
 mod tests {

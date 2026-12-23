@@ -4,6 +4,7 @@
 //! router, its shared rules and the listener; `web` holds the pages; `settings` are the values of `[serve]`
 //! and `tokens` the file of the tokens.
 
+pub mod access;
 pub mod http;
 pub mod settings;
 pub mod tokens;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 
 use axum::Router;
 
-use http::{App, Routes};
+use http::{App, Mark, Pages, Routes};
 use settings::Surface;
 
 /// `bigbrotr serve`, the role. It takes no argument besides the global options (docs/spec/cli.md#short-commands).
@@ -23,17 +24,22 @@ pub enum ServeCmd {
     Serve,
 }
 
-/// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others. No route here
-/// reads the record: a route that does joins with the check of the caller's token (docs/spec/api.md#access).
+/// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others.
 pub fn router(app: Arc<App>, surfaces: &[Surface]) -> Router {
+    let (api, pages) = mounted(surfaces);
+    http::router(app, api, pages)
+}
+
+/// Each path of `router`, with who it answers.
+pub fn marks(surfaces: &[Surface]) -> Vec<(String, Mark)> {
+    let (api, pages) = mounted(surfaces);
+    let api = api.as_ref().map(Routes::marks).unwrap_or_default();
+    [api, pages.marks()].concat()
+}
+
+fn mounted(surfaces: &[Surface]) -> (Option<Routes>, Pages) {
     let on = |surface| surfaces.contains(&surface);
-    http::router(
-        app,
-        on(Surface::Api).then(Routes::default),
-        if on(Surface::Web) {
-            web::router()
-        } else {
-            Router::new()
-        },
-    )
+    let api = on(Surface::Api).then(Routes::default);
+    let pages = on(Surface::Web).then(web::pages);
+    (api, pages.unwrap_or_default())
 }

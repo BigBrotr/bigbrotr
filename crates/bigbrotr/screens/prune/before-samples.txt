@@ -2,4 +2,7 @@ $ bigbrotr prune --before 2025-01 --confirm=2025-01
 plan     drop the samples asked in 2024-12
          no event before 2025-01 is stored
 frees    41 MB at once
+check    bigbrotr.toml: since = "2025-01-01" ✓
+collect  stands still until the prune ends: no relay is read;
+         then it asks the relays for the gap
 ✓ dropped the samples: 9,412 rows, 598 GB are free now

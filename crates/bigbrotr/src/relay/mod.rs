@@ -39,7 +39,7 @@ use crate::login::User;
 use crate::render;
 use crate::render::form::Listing;
 use crate::render::inert::inert_line;
-use crate::status::{self, RelayNow};
+use crate::status::{self, CollectNow, RelayNow};
 
 /// What the file of `-c` says of collect: whether it runs, and on which relays.
 pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
@@ -194,9 +194,9 @@ pub(crate) struct RelayShown {
     pub(crate) relay: d::RelayDoc,
     /// Null for a relay that is not collected, and while collect has written no row for it.
     pub(crate) now: Option<RelayNow>,
-    /// Whether collect gave a tick in the last 30 s; with `false`, `live` and `now` are what it left. Null for a relay
-    /// that is not collected.
-    pub(crate) collect_runs: Option<bool>,
+    /// The state of collect: `live` and `now` are of its last tick. Null for a relay that is not collected, and while no
+    /// collect has given a tick.
+    pub(crate) collect: Option<CollectNow>,
 }
 
 /// What `relay show` read: the relay document, or a page of its sessions or of its checks.
@@ -283,13 +283,13 @@ pub(crate) async fn shown(
 ) -> Result<Shown, Failure> {
     let limit = args.page.rows();
     if let Some(file) = file {
-        let relay = lookup::relay(store, url, &file.collect, now_ms)
-            .await
-            .map_err(|e| refused(&e, Some(url)))?;
-        let (collect_runs, now) = if relay.live.is_some() {
+        let relay = match lookup::relay(store, url, &file.collect, now_ms).await {
+            Err(LookupError::NoRelay) => return Err(no_relay(&file.postgres_url, url).await),
+            relay => relay.map_err(|e| refused(&e, Some(url)))?,
+        };
+        let (collect, now) = if relay.live.is_some() {
             status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
                 .await
-                .map(|(runs, now)| (Some(runs), now))
                 .map_err(|e| Failure::store(&e))?
         } else {
             (None, None)
@@ -297,7 +297,7 @@ pub(crate) async fn shown(
         return Ok(Shown::Relay(Box::new(RelayShown {
             relay,
             now,
-            collect_runs,
+            collect,
         })));
     }
     let shown = if args.sessions {
@@ -325,6 +325,28 @@ pub(crate) async fn shown(
             .map(|p| Shown::Checks(Box::new(p)))
     };
     shown.map_err(|e| refused(&e, Some(url)))
+}
+
+/// The failure for a URL of no relay: one that waits for its validation is a relay only after it, so to add it again
+/// changes nothing.
+async fn no_relay(postgres_url: &str, url: &RelayUrl) -> Failure {
+    let waits = async {
+        let c = Coordination::connect(postgres_url).await?;
+        c.waits_for_validation(url).await
+    };
+    match waits.await {
+        Ok(false) => refused(&LookupError::NoRelay, Some(url)),
+        Ok(true) => Failure::not_found(
+            Sought::Relay,
+            "not found: the census has not checked this URL yet".into(),
+            format!(
+                "{} waits for its first check, and collect reads a relay after it",
+                inert_line(url.as_str())
+            ),
+            vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))],
+        ),
+        Err(e) => Failure::store(&e),
+    }
 }
 
 /// The failure of a lookup; `url` is the relay that the command named.

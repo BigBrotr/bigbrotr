@@ -313,7 +313,7 @@ impl Answers {
             Which::Seeds(n) => flag("--relays", &format!("seeds:{n}")),
             Which::Own(own) => {
                 for url in own {
-                    flag("--relay", &shown(url));
+                    flag("--relay", &url.shown());
                 }
             }
         }
@@ -346,7 +346,7 @@ impl Answers {
         own.iter()
             .filter(|url| url.secret_path())
             .fold(text.to_owned(), |text, url| {
-                text.replace(url.as_str(), &shown(url))
+                text.replace(url.as_str(), &url.shown())
             })
     }
 
@@ -372,15 +372,4 @@ impl Draft {
             Err(why) => Err(why),
         }
     }
-}
-
-/// A relay URL in a text for people: the path of a secret one is `/…` (docs/spec/data.md, `export --public`).
-pub(crate) fn shown(url: &RelayUrl) -> String {
-    if !url.secret_path() {
-        return url.as_str().to_owned();
-    }
-    let host = url.as_str().find(url.host()).unwrap_or(0);
-    let path = url.as_str()[host..].find('/');
-    let end = path.map_or(url.as_str().len(), |at| host + at);
-    format!("{}/…", &url.as_str()[..end])
 }

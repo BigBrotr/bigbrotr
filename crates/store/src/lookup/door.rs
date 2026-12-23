@@ -5,16 +5,19 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::url::RelayUrl;
 use clickhouse::error::Error as Engine;
 
 use super::LookupError;
+use crate::reading::Reading;
 use crate::{Error, Store};
 
 /// The limits of one request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The rows that one statement may read.
-    pub max_rows_to_read: u64,
+    /// The rows that one statement may read. `None`: the profile of the user holds the limits of a statement and takes
+    /// no setting (`readonly = 1`), so a statement carries none.
+    pub max_rows_to_read: Option<u64>,
     /// The time of all the statements together: each carries what is left of it.
     pub max_time: Duration,
 }
@@ -63,7 +66,9 @@ impl LookupError {
 pub struct Door<'s> {
     pub(super) store: &'s Store,
     /// `max_rows_to_read`, and the end of the time.
-    limits: Option<(u64, Instant)>,
+    limits: Option<(Option<u64>, Instant)>,
+    /// Whether the reader sees no secret path of a relay (docs/spec/api.md#access).
+    pub(super) hides_paths: bool,
 }
 
 impl<'s> From<&'s Store> for Door<'s> {
@@ -71,6 +76,7 @@ impl<'s> From<&'s Store> for Door<'s> {
         Door {
             store,
             limits: None,
+            hides_paths: false,
         }
     }
 }
@@ -81,24 +87,38 @@ impl<'s> Door<'s> {
         Door {
             store,
             limits: Some((limits.max_rows_to_read, Instant::now() + limits.max_time)),
+            hides_paths: false,
         }
+    }
+
+    /// For a reader who sees no secret path: a part of one finds nothing. The documents hold the paths as they are.
+    #[must_use]
+    pub fn hiding_paths(self) -> Door<'s> {
+        Door {
+            hides_paths: true,
+            ..self
+        }
+    }
+
+    /// `NoRelay`, the answer for a URL that the registry does not hold, when the reader sees no secret path and `url` has
+    /// one. It takes no read, so it is one answer for a relay that the registry holds and for any other.
+    pub fn finds(&self, url: &RelayUrl) -> Result<(), LookupError> {
+        if self.hides_paths && url.secret_path() {
+            return Err(LookupError::NoRelay);
+        }
+        Ok(())
     }
 
     /// The ClickHouse client of the store for the next statement, which it sends with the limits: the rows, and the
     /// time that is left.
-    pub(crate) fn clickhouse(&self) -> clickhouse::Client {
-        let client = self.store.clickhouse().clone();
-        let Some((rows, ends)) = self.limits else {
-            return client;
-        };
-        // whole seconds, at least 1: 0 is no limit, and the profile of `reader` refuses it
-        let left = ends.saturating_duration_since(Instant::now());
-        let seconds = left.as_secs_f64().ceil().max(1.0);
-        client
-            .with_setting("max_rows_to_read", rows.to_string())
-            .with_setting("read_overflow_mode", "throw")
-            .with_setting("max_execution_time", format!("{seconds}"))
-            .with_setting("timeout_overflow_mode", "throw")
+    pub(crate) fn clickhouse(&self) -> Reading {
+        let client = self.store.reading();
+        match self.limits {
+            Some((Some(rows), ends)) => {
+                client.limited(ends.saturating_duration_since(Instant::now()), Some(rows))
+            }
+            _ => client,
+        }
     }
 
     /// What `lookup` gives, or `Limit::Time` at the end of the time: also the reads of PostgreSQL end with it. A

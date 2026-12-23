@@ -1,14 +1,19 @@
 //! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): whether there is room, what stops at which
 //! free space, what a prune can drop now, and the ways forward.
 
+use bigbrotr_core::doc::RoleState;
+use bigbrotr_store::ops::APPLY;
+
 use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
 use super::super::inert::{inert, inert_line};
 use super::super::screen::Screen;
-use super::{LABEL, NOTHING_LOST, days_words, last_tick, runs, start, state_mark};
+use super::{
+    LABEL, NOTHING_LOST, WAITS_FOR_PRUNE, days_words, last_tick, late, runs, start, state_mark,
+};
 use crate::cli::Style;
 use crate::site::docs;
-use crate::status::STALE_MS;
 use crate::status::parts::{DiskDoc, Months};
+use crate::status::{PRUNE, STALE_MS};
 
 /// The columns of the table of thresholds, after an indent of two spaces.
 const WHEN: usize = 21;
@@ -72,7 +77,18 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
 
 /// Whether there is room, and what the disk stops now.
 fn answer(s: &mut Screen<'_>, doc: &DiskDoc) {
-    let runs = doc.collect.as_ref().is_some_and(|c| runs(c.state)) && !old(doc);
+    let held_by = doc.collect.as_ref().and_then(|c| c.held_by.as_deref());
+    if held_by == Some(PRUNE) {
+        s.answer::<&str>(
+            &format!(
+                "A prune runs, and the numbers below are not yet of its end. {WAITS_FOR_PRUNE}"
+            ),
+            &[],
+        );
+        return;
+    }
+    let ticks = |state| runs(state) && state != RoleState::Late;
+    let runs = doc.collect.as_ref().is_some_and(|c| ticks(c.state)) && !old(doc);
     let text = if history_stops(doc) {
         let stops = match (runs, collection_stops(doc)) {
             (false, _) => "",
@@ -100,6 +116,14 @@ fn answer(s: &mut Screen<'_>, doc: &DiskDoc) {
         return;
     }
     let text = text.trim_end_matches(" Nothing to do.");
+    if let Some((late, fix)) = doc
+        .collect
+        .as_ref()
+        .and_then(|c| late(c.state, c.heartbeat_age_s, c.held_by.as_deref()))
+    {
+        s.answer(&format!("{text} {late}"), &[fix]);
+        return;
+    }
     let collect = if doc.collect.is_some() {
         "Collect does not run: nothing new is stored."
     } else {
@@ -285,8 +309,8 @@ fn ways(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
         ));
     }
     ways.push((
-        "a lower level in [collect.kinds], then bigbrotr config check".to_owned(),
-        "keep less from now on".to_owned(),
+        "a lower level in [collect.kinds]".to_owned(),
+        format!("keep less from now on, after\n{APPLY}"),
     ));
     ways.push((
         "move the data to a bigger disk".to_owned(),
@@ -298,9 +322,11 @@ fn ways(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
     for (way, effect) in ways {
         if style.tty {
             s.line(&format!("    {way}"));
-            s.text(&" ".repeat(EFFECT), &effect);
+            for part in effect.lines() {
+                s.text(&" ".repeat(EFFECT), part);
+            }
         } else {
-            s.line(&format!("way\t{way}\t{effect}"));
+            s.line(&format!("way\t{way}\t{}", effect.replace('\n', " ")));
         }
     }
 }

@@ -14,7 +14,7 @@ use crate::pg::rows::migration_announce::{self, Announce};
 use crate::{Error, Store, pg_error, postgres_client};
 
 /// The key of the schema lock, "bbschema".
-const SCHEMA: i64 = 0x6262_7363_6865_6d61;
+pub(crate) const SCHEMA: i64 = 0x6262_7363_6865_6d61;
 
 /// The longest wait of `migrate` for the schema lock (start value, `DECISIONS.md`): it holds a cancel of a running
 /// `BACKUP` by maintain, measured at 81 s and 97 s on ClickHouse 26.8.59.11.

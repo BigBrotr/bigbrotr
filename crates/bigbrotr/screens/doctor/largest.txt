@@ -21,6 +21,7 @@ $ bigbrotr doctor
 ✗ schema      clickhouse 0013, and this release has 0014
               postgres 0008, and this release has 0009
               hashes differ in clickhouse and postgres
+✓ config      valid · applied to every role · generated files current
   data        9,999,999,999,999 events · 9,999,999,999,999 sightings
               9,999,999,999,999 relays
               received 2020-01-01 00:00 → 2039-12-31 23:59 UTC, in 7305 d

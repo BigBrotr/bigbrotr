@@ -1,13 +1,11 @@
-//! Property: each committed schema of a settled document, in any crate of the workspace, is what `bigbrotr schema
-//! json` prints, and the printed schema only adds keys to it (docs/spec/cli.md#json-contract,
-//! docs/spec/code.md#migrations). Source of truth: the committed files `crates/*/schemas/<name>-<major>.json`; the
-//! planted copy is built from one of them, not from the check.
+//! Property: each committed schema of a document, in any crate of the workspace, is what `bigbrotr schema json` prints
+//! (docs/spec/cli.md#json-contract, docs/spec/code.md#migrations). Source of truth: the committed files
+//! `crates/*/schemas/<name>-<major>.json`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use bigbrotr_core::doc::removed_or_retyped;
 use serde_json::Value;
 
 fn workspace() -> PathBuf {
@@ -62,44 +60,14 @@ fn printed(file: &str) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-/// The keys that the printed schemas remove or retype, per committed file.
-fn broken(files: &[(String, Value)]) -> Vec<String> {
-    files
-        .iter()
-        .flat_map(|(file, schema)| {
-            removed_or_retyped(schema, &printed(file))
-                .into_iter()
-                .map(move |k| format!("{file}: {k}"))
-        })
-        .collect()
-}
-
 #[test]
-fn frozen_documents_are_additive() {
+fn committed_equals_printed() {
     let files = committed(&schema_dirs());
     assert!(
         files.iter().any(|(f, _)| f == "status-1.json"),
-        "status-1.json is settled from v0.2"
+        "status-1.json is committed"
     );
-    assert_eq!(broken(&files), Vec::<String>::new());
-
-    // A committed schema with a key that the printed one lacks: the check fails and names the key.
-    let (file, mut schema) = files
-        .into_iter()
-        .find(|(f, _)| f == "status-1.json")
-        .unwrap();
-    schema["properties"]
-        .as_object_mut()
-        .unwrap()
-        .insert("planted_key".into(), serde_json::json!({"type": "string"}));
-    let found = broken(&[(file, schema)]);
-    assert_eq!(found, ["status-1.json: planted_key: removed (was string)"]);
-}
-
-/// The open box of #1052: the committed file equals the schema that `bigbrotr schema json status` prints.
-#[test]
-fn committed_equals_printed() {
-    for (file, schema) in committed(&schema_dirs()) {
+    for (file, schema) in files {
         assert!(
             schema == printed(&file),
             "{file} differs from what bigbrotr schema json prints"
@@ -344,6 +312,7 @@ mod schema {
             ("keep", "months, years or bytes"),
             ("max_event_size", "bytes"),
             ("memory", "bytes"),
+            ("cores", "cores"),
             ("connections", "sockets"),
             ("disk_free_min", "bytes or percent"),
             ("bandwidth", "bytes per second"),
@@ -490,7 +459,7 @@ mod schema {
         let (code, stdout, stderr) = run(&["schema", "openapi"]);
         assert_eq!((code, stdout.as_str()), (Some(2), ""));
         assert!(
-            stderr.contains("schema openapi is not in this build"),
+            stderr.contains("schema openapi does not run yet"),
             "{stderr}"
         );
     }

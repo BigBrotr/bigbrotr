@@ -10,7 +10,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 /// The most bytes of a secret file.
-const MOST_BYTES: u64 = 4096;
+pub const MOST_BYTES: u64 = 4096;
 
 /// `O_NONBLOCK` of Linux on x86_64 and aarch64, the platforms of docs/spec/deploy.md (`asm-generic/fcntl.h`). std names
 /// no open flag, and the workspace takes no `libc` for one constant. On a FIFO put in place of the checked file after

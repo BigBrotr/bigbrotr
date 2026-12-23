@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use clap::Parser;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cli::{Cli, Command, ConfigCmd, Style};
 use crate::config::seeds::Seeds;
@@ -123,14 +123,16 @@ fn dir() -> PathBuf {
 }
 
 /// The root folder of a machine with `available` kB of `MemAvailable` and, in the cgroup of the process, `memory.max`.
-fn machine(name: &str, available: u64, limit: Option<&str>) -> PathBuf {
+/// A machine with `total` kB of RAM, half of it free, and the limit of the cgroup of this process.
+fn machine(name: &str, total: u64, limit: Option<&str>) -> PathBuf {
     let root = dir().join(format!("machine-{name}"));
     let write = |path: &str, text: String| {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     };
-    let info = format!("MemTotal: 2000000000 kB\nMemAvailable: {available} kB\n");
+    let free = total / 2;
+    let info = format!("MemTotal: {total} kB\nMemAvailable: {free} kB\n");
     write("proc/meminfo", info);
     write("proc/self/cgroup", "0::/\n".into());
     if let Some(limit) = limit {
@@ -305,6 +307,82 @@ fn new_connections_pace_is_checked() {
         assert_eq!(errors[0]["key"], "resources.new_connections_per_second");
         assert_eq!(errors[0]["rule"], "type");
         assert_eq!(errors[0]["line"], 5);
+    }
+}
+
+// Property: `[resources] cores` and `quiet_hour` have their defaults, take each form that docs/spec/config.md#resources
+// names, and refuse every other text or number with one `type` error on the key and its line (exit 2). Source of truth:
+// the row of each key there, #cores and #quiet-hour.
+#[test]
+fn cores_and_quiet_hour_are_checked() {
+    let head = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n";
+    let value = |doc: &Value, key: &str| {
+        let values = doc["values"].as_array().unwrap();
+        let row = values.iter().find(|v| v["key"] == key).unwrap();
+        (row["value"].clone(), row["origin"].clone())
+    };
+    let (code, doc) = check(&named("machine-default", head), &[]);
+    assert_eq!(code, 0, "{doc}");
+    for (key, default) in [
+        ("resources.cores", "auto"),
+        ("resources.quiet_hour", "03:00"),
+    ] {
+        assert_eq!(value(&doc, key), (json!(default), json!("default")));
+    }
+    for (n, (key, written, read)) in [
+        ("cores", "1", json!(1)),
+        ("cores", "1024", json!(1024)),
+        ("cores", "\"auto\"", json!("auto")),
+        ("quiet_hour", "\"00:00\"", json!("00:00")),
+        ("quiet_hour", "\"23:59-14:00\"", json!("23:59-14:00")),
+        ("quiet_hour", "\"03:00+05:45\"", json!("03:00+05:45")),
+        ("quiet_hour", "\"03:00+0900\"", json!("03:00+09:00")),
+        ("quiet_hour", "\"03:00+00:00\"", json!("03:00")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{head}{key} = {written}\n");
+        let (code, doc) = check(&named(&format!("machine-{n}"), &text), &[]);
+        assert_eq!(code, 0, "{text}: {doc}");
+        let line = json!("bigbrotr.toml:5");
+        assert_eq!(
+            value(&doc, &format!("resources.{key}")),
+            (read, line),
+            "{text}"
+        );
+    }
+    for (n, (key, written)) in [
+        ("cores", "0"),
+        ("cores", "-1"),
+        ("cores", "1025"),
+        ("cores", "2.5"),
+        ("cores", "\"4\""),
+        ("quiet_hour", "3"),
+        ("quiet_hour", "\"\""),
+        ("quiet_hour", "\"24:00\""),
+        ("quiet_hour", "\"03:60\""),
+        ("quiet_hour", "\"3:00\""),
+        ("quiet_hour", "\"03:00 UTC\""),
+        ("quiet_hour", "\"03:00+15:00\""),
+        ("quiet_hour", "\"03:00+é\""),
+        ("quiet_hour", "\"03:00 Europe/Rome\""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{head}{key} = {written}\n");
+        let (code, doc) = check(&named(&format!("machine-wrong-{n}"), &text), &[]);
+        assert_eq!(code, 2, "{text}: {doc}");
+        let errors = doc["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{text}: {doc}");
+        let error = (&errors[0]["key"], &errors[0]["rule"], &errors[0]["line"]);
+        let want = (
+            &json!(format!("resources.{key}")),
+            &json!("type"),
+            &json!(5),
+        );
+        assert_eq!(error, want, "{text}");
     }
 }
 
@@ -513,6 +591,7 @@ fn example_file_passes_with_origins() {
         ("rank.seeds", "default".to_owned()),
         ("rank.publish.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
+        ("resources.cores", "default".to_owned()),
         (
             "resources.connections",
             "computed: listed relays, bandwidth".to_owned(),
@@ -524,6 +603,7 @@ fn example_file_passes_with_origins() {
         ("resources.bandwidth", "default".to_owned()),
         ("resources.transfer_per_month", "default".to_owned()),
         ("resources.new_connections_per_second", "default".to_owned()),
+        ("resources.quiet_hour", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -1517,21 +1597,21 @@ pub(crate) fn references() -> Vec<Reference> {
         ("config/check-missing", "", on_terminal(missing, &[]).0),
     ]
     .into_iter()
-    .map(|(name, flags, doc)| {
-        Reference::fixed(
-            name,
-            format!("bigbrotr config check{flags}"),
-            move |style| {
-                // The screens of every command are of the release 0.5.0.
-                let version = env!("CARGO_PKG_VERSION");
-                let minor = version.rsplit_once('.').unwrap().0;
-                crate::render::config_check(&doc, style)
-                    .replace(&format!("bigbrotr/{version}"), "bigbrotr/0.5.0")
-                    .replace(&format!("docs/{minor}/"), "docs/0.5/")
-            },
-        )
-    })
+    .map(|(name, flags, doc)| screen(name, flags, doc))
     .collect()
+}
+
+/// The screen `name` of `config check` with `flags`, which prints `doc`.
+pub(crate) fn screen(name: &'static str, flags: &str, doc: ConfigCheckDoc) -> Reference {
+    let typed = format!("bigbrotr config check{flags}");
+    Reference::fixed(name, typed, move |style| {
+        // The screens of every command are of the release 0.5.0.
+        let version = env!("CARGO_PKG_VERSION");
+        let minor = version.rsplit_once('.').unwrap().0;
+        crate::render::config_check(&doc, style)
+            .replace(&format!("bigbrotr/{version}"), "bigbrotr/0.5.0")
+            .replace(&format!("docs/{minor}/"), "docs/0.5/")
+    })
 }
 
 /// The default file of docs/spec/config.md#example-default.
@@ -2178,21 +2258,17 @@ fn keep_lines() {
     assert_eq!(announced, 0);
 }
 
-/// Property: a `memory` above the memory of the machine is a warning with both values, at it and below it there is
-/// none; the limit of the container counts when it is the smaller, and `max` is no limit; without `/proc/meminfo`
+/// Property: a `memory` above the RAM of the machine is a warning with both values, at it and below it there is none;
+/// neither the free part of the RAM nor the limit of the container of this command counts; without `/proc/meminfo`
 /// there is a note. Source of truth: docs/spec/config.md#detection; the files of the machine are written by hand.
 #[test]
 fn memory_above_ram() {
     // 20,000,000,000 B = 19,531,250 kB.
     let cases = [
-        (
-            "available",
-            machine("available", 19_531_250, None),
-            Some("20.0 GB"),
-        ),
+        ("total", machine("total", 19_531_250, None), Some("20.0 GB")),
         (
             "limit",
-            machine("limit", 58_000_000, Some("20000000000")),
+            machine("limit", 19_531_250, Some("300000000")),
             Some("20.0 GB"),
         ),
         (
@@ -2242,7 +2318,7 @@ fn memory_above_ram() {
         let warning = &doc["warnings"][0];
         assert_eq!(
             (&warning["rule"], &warning["line"]),
-            (&"available-memory".into(), &4.into())
+            (&"machine-memory".into(), &4.into())
         );
         let message = warning["message"].as_str().unwrap();
         assert!(
@@ -3105,4 +3181,217 @@ fn kind_lines_at_the_edges() {
         assert_eq!(code, 0, "{rules}: {doc}");
         assert_eq!(doc["kinds"][0]["level"], level, "{rules}: {doc}");
     }
+}
+
+/// The block `exposed` of a text on a terminal.
+fn exposed(text: &str) -> String {
+    let block = text.lines().skip_while(|l| *l != "exposed");
+    let rest = |(i, l): &(usize, &str)| *i == 0 || l.starts_with(' ');
+    block
+        .enumerate()
+        .take_while(rest)
+        .map(|(_, l)| format!("{l}\n"))
+        .collect()
+}
+
+/// The file `name` with the table `[serve]` of these lines.
+fn serving(name: &str, serve: &str) -> PathBuf {
+    let text = format!(
+        "[collect]\nrelays = \"discovered\"\n\n[serve]\n{serve}\n\n[resources]\nmemory = \"11GB\"\n"
+    );
+    named(&format!("exposed-{name}"), &text)
+}
+
+const PUBLIC: &str = "access = \"public\"";
+
+/// Property: in `private` mode the block says that nobody reads without a token, names no limit of an anonymous reader,
+/// and has a line of what goes out only when something does. Source of truth: docs/spec/config.md#config-check.
+#[test]
+fn exposed_block_private() {
+    let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
+    let only = "exposed\n  pages, api    with a token only\n";
+    assert_eq!(exposed(&text), only);
+    let json = serde_json::to_value(&doc).unwrap();
+    assert_eq!(json["exposed"]["access"], "private");
+    assert_eq!(json["exposed"]["anonymous"], Value::Null);
+    assert_eq!(json["exposed"]["proxy"], Value::Null);
+
+    let (mut doc, _) = on_terminal(&serving("api", "surfaces = [\"api\"]"), &[]);
+    let api = "exposed\n  api           with a token only\n";
+    assert_eq!(exposed(&self::text(&doc, true)), api);
+    for (nip66, nip85, says) in [
+        (true, false, "NIP-66 on"),
+        (false, true, "NIP-85 on"),
+        (true, true, "NIP-66 on · NIP-85 on"),
+    ] {
+        let block = doc.exposed.as_mut().unwrap();
+        (block.publishes_nip66, block.publishes_nip85) = (nip66, nip85);
+        let says = format!("{api}  published     {says}\n");
+        assert_eq!(exposed(&self::text(&doc, true)), says);
+    }
+    let pipe = self::text(&doc, false);
+    assert!(
+        pipe.contains("\nexposed\tapi\twith a token only\n"),
+        "{pipe}"
+    );
+}
+
+/// Property: the file of the example prints its block, line by line, with no warning, also under `--strict`; what
+/// stands in front is named as it is, with `!` when nothing gives HTTPS; one surface is named alone. Source of truth: the
+/// second example of docs/spec/config.md#config-check, read from the spec text.
+#[test]
+fn exposed_block_public() {
+    let spec = spec("config.md");
+    let part = spec
+        .split("Example, the change to public mode")
+        .nth(1)
+        .unwrap();
+    let example = part.split("```").nth(1).unwrap();
+    let path = serving("public", PUBLIC);
+    let (code, doc) = check(&path, &["--strict"]);
+    assert_eq!(
+        (code, &doc["warnings"]),
+        (0, &serde_json::json!([])),
+        "{doc}"
+    );
+
+    let (mut doc, _) = on_terminal(&path, &[]);
+    let mut with = |profile, domain, trusted_proxies| {
+        let proxy = crate::config::exposed::ProxyPlan {
+            profile,
+            domain,
+            trusted_proxies,
+        };
+        doc.exposed.as_mut().unwrap().proxy = Some(proxy);
+        let text = text(&doc, true);
+        assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
+        exposed(&text)
+    };
+    assert_eq!(with(true, true, 0), exposed(example));
+    let last = |block: String| block.lines().last().unwrap().to_owned();
+    for (block, says) in [
+        (with(false, false, 0), "  proxy         ! none, so no HTTPS"),
+        (
+            with(true, false, 0),
+            "  proxy         ! COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is empty",
+        ),
+        (with(false, false, 2), "  proxy         ✓ your own"),
+    ] {
+        assert!(last(block.clone()).starts_with(says), "{block}");
+    }
+
+    let api = serving("public-api", &format!("{PUBLIC}\nsurfaces = [\"api\"]"));
+    let block = exposed(&on_terminal(&api, &[]).1);
+    assert!(
+        block.starts_with("exposed\n  api           to anyone, read-only"),
+        "{block}"
+    );
+    assert!(!block.contains("pages"), "{block}");
+}
+
+/// Property: each number of the block is the one that is enforced: the limits of one request and the requests at once
+/// are those that ClickHouse holds for `reader_public`, the others those of the quotas of serve, whose window is a
+/// minute; the paths behind a token are the ones that the router marks, all of them of the two resources that the text
+/// names. Source of truth: the settings of `reader_public` on the engine, `Limits::START` and the marks of the router.
+#[tokio::test]
+async fn exposed_limits_are_those_of_serve() {
+    use bigbrotr_serve::http::{Limits, Mark};
+    let (doc, _) = on_terminal(&serving("limits", PUBLIC), &[]);
+    let block = doc.exposed.unwrap();
+    let plan = block.anonymous.unwrap();
+
+    let db = bigbrotr_store::testkit::TempDb::new().await;
+    let sql = "SELECT toUInt64(getSetting('max_rows_to_read')), toUInt64(getSetting('max_execution_time')), \
+               toUInt64(getSetting('max_memory_usage')), toUInt64(getSetting('max_concurrent_queries_for_user'))";
+    let public = db.clickhouse_as(&db.reader_public().await);
+    let held: (u64, u64, u64, u64) = public.query(sql).fetch_one().await.unwrap();
+    let said = (
+        plan.request_rows,
+        plan.request_s,
+        plan.request_memory_bytes,
+        u64::try_from(plan.requests).unwrap(),
+    );
+    assert_eq!(said, held);
+
+    let serve = Limits::START;
+    assert_eq!(serve.window, std::time::Duration::from_secs(60));
+    assert_eq!(
+        (
+            plan.address_rows_per_minute,
+            plan.address_requests,
+            plan.rows_per_minute,
+            plan.waiting
+        ),
+        (
+            serve.address_rows,
+            serve.address_open,
+            serve.anonymous_rows,
+            serve.waiting
+        )
+    );
+
+    let marks = bigbrotr_serve::marks(&bigbrotr_serve::settings::Surface::ALL);
+    let ops = |mark: Mark| mark == Mark::Ops;
+    let marked: Vec<String> = marks
+        .into_iter()
+        .filter(|m| ops(m.1))
+        .map(|m| m.0)
+        .collect();
+    assert_eq!(block.needs_ops, marked);
+    let named = ["/status", "/config", "/v1/status", "/v1/config"];
+    assert!(
+        marked.iter().all(|path| named.contains(&path.as_str())),
+        "{marked:?}"
+    );
+}
+
+/// Property: with `access = "public"` the line `events` says that a marked event is served as it is stored and which
+/// command takes its content out, in the text and in `--json`, as its schema has it. Source of truth: the
+/// second example of docs/spec/config.md#config-check.
+#[test]
+fn public_says_marked() {
+    let line = |block: &str| -> String {
+        let lines = block.lines().skip_while(|l| !l.starts_with("  events "));
+        let own = |(i, l): &(usize, &str)| *i == 0 || l.starts_with("   ");
+        let words = lines
+            .enumerate()
+            .take_while(own)
+            .flat_map(|(_, l)| l.split_whitespace());
+        words.skip(1).collect::<Vec<_>>().join(" ")
+    };
+    let spec = spec("config.md");
+    let part = spec
+        .split("Example, the change to public mode")
+        .nth(1)
+        .unwrap();
+    let path = serving("marked", PUBLIC);
+    let says = line(&exposed(&on_terminal(&path, &[]).1));
+    assert_eq!(says, line(&exposed(part.split("```").nth(1).unwrap())));
+    let (_, json) = check(&path, &[]);
+    assert_eq!(json["exposed"]["events"], Value::String(says));
+    // The block has the keys of its schema and no other, and the field is a text or `null`.
+    let schema = serde_json::to_value(schemars::schema_for!(ConfigCheckDoc)).unwrap();
+    let schema = &schema["$defs"]["ExposedDoc"]["properties"];
+    let keys = |value: &Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&json["exposed"]), keys(schema));
+    assert_eq!(
+        schema["events"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+}
+
+/// Property: in `private` mode the text has no line `events`, and its field is `null`. Source of truth: the box of the
+/// line in docs/spec/config.md#config-check ("in `public` mode only").
+#[test]
+fn private_says_nothing() {
+    let path = serving("private", "access = \"private\"");
+    assert!(!on_terminal(&path, &[]).1.contains("deleted, vanished"));
+    assert_eq!(check(&path, &[]).1["exposed"]["events"], Value::Null);
 }

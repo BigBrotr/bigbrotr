@@ -4,14 +4,16 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, NextJob, RoleState, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, NextJob, Pending, RoleState, StatusDoc,
 };
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
 use serde_json::{Value, json};
 
 use super::super::census::{self, tests::example as census_doc};
 use super::super::examples::{cli_status, golden};
 use super::super::mark::Mark;
+use super::super::screen::{WIDTH, width};
 use super::super::screens::{PIPE, Reference, TTY};
 use super::*;
 use crate::cli::Style;
@@ -20,7 +22,7 @@ use crate::status::backup::{BackupDoc, FailedProof, Running};
 use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
 use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, derived, governor, monitor_only, part, rows};
-use crate::status::{RelayNow, build};
+use crate::status::{CollectNow, PRUNE, RelayNow, build};
 
 /// The document of the first example of docs/spec/cli.md#status.
 fn first_screen() -> StatusDoc {
@@ -82,21 +84,28 @@ fn paused() -> StatusDoc {
     doc
 }
 
-/// The roles gave no tick for an hour, a changed file is not applied, and an alert stands beside them.
+/// The roles gave no tick for an hour, so none is compared with the file, and an alert stands beside them.
 fn stale() -> StatusDoc {
     let mut doc: StatusDoc = golden("status");
     let hour = 3_600;
     let roles = &mut doc.roles;
     let c = roles.collect.as_mut().unwrap();
-    (c.state, c.heartbeat_age_s) = (RoleState::Stale, hour);
+    (c.state, c.heartbeat_age_s, c.config_applied) = (RoleState::Stale, hour, None);
     let c = roles.census.as_mut().unwrap();
-    (c.state, c.heartbeat_age_s) = (RoleState::Stale, hour + 60);
+    (c.state, c.heartbeat_age_s, c.config_applied) = (RoleState::Stale, hour + 60, None);
     let m = roles.maintain.as_mut().unwrap();
-    (m.state, m.heartbeat_age_s) = (RoleState::Stale, hour + 120);
-    doc.config_applied = Some(false);
+    (m.state, m.heartbeat_age_s, m.config_applied) = (RoleState::Stale, hour + 120, None);
+    doc.config_applied = None;
     let alert = doc.alerts.as_mut().unwrap().remove(1);
     doc.verdict.state = VerdictState::Fail;
-    doc.verdict.reason = Some("RoleDown".to_owned());
+    doc.verdict.reason = Some(alerts::ROLE_DOWN.to_owned());
+    let old = |role: &str, s: u64| format!("{role} status row {s} s old");
+    let old = [
+        old("collect", hour),
+        old("census", hour + 60),
+        old("maintain", hour + 120),
+    ];
+    doc.verdict.value = Some(old.join(", "));
     doc.verdict.fix = start("collect").to_vec();
     doc.alerts = Some(vec![alert]);
     doc
@@ -111,6 +120,7 @@ fn warned() -> StatusDoc {
     ];
     doc.verdict.state = VerdictState::Warn;
     doc.verdict.reason = Some("PartsHigh".to_owned());
+    doc.verdict.value = Some("parts 312".to_owned());
     doc.verdict.fix.clone_from(&fix);
     doc.warnings = Some(vec![Alert {
         name: "PartsHigh".to_owned(),
@@ -119,6 +129,69 @@ fn warned() -> StatusDoc {
         value: "parts 312".to_owned(),
         fix,
         doc: "https://bigbrotr.com/docs/0.5/alerts#parts-high".to_owned(),
+    }]);
+    doc
+}
+
+/// Collect lives and gives no tick, because PostgreSQL holds a write; what it wrote before holds a value that it never
+/// writes. No rule reads a value of a collect that is late, so none waits to fire.
+fn late_collect() -> StatusDoc {
+    let mut doc = first_screen();
+    let c = doc.roles.collect.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Late, 47);
+    c.held_by = Some("chain".to_owned());
+    doc.verdict.state = VerdictState::Warn;
+    doc.verdict.reason = Some(alerts::ROLE_LATE.to_owned());
+    let value = "collect late 47 s: a write takes long";
+    doc.verdict.fix = alerts::role_fix(alerts::ROLE_LATE, value);
+    doc.verdict.value = Some(value.to_owned());
+    doc.lag.live_p95_s = Some(16.8);
+    let c = doc.roles.collect.as_mut().unwrap();
+    (c.relays.history_done, c.history.days_left) = (c.relays.history, None);
+    let wrong = "relays.history_done 1813 is above relays.history 1812";
+    doc.wrong_values = Some(vec![wrong.to_owned()]);
+    doc
+}
+
+/// The first screen after an edit of the file that no role runs yet.
+fn not_applied() -> StatusDoc {
+    let mut doc = first_screen();
+    doc.config_hash = Some("7a1d0e4b".to_owned());
+    (doc.config_applied, doc.generated_current) = (Some(false), Some(false));
+    doc.config_fix = Some(vec![
+        "bigbrotr config env".to_owned(),
+        "docker compose up -d".to_owned(),
+    ]);
+    let r = &mut doc.roles;
+    r.collect.as_mut().unwrap().config_applied = Some(false);
+    r.census.as_mut().unwrap().config_applied = Some(false);
+    r.maintain.as_mut().unwrap().config_applied = Some(false);
+    doc
+}
+
+/// Maintain was stopped a minute ago: nobody looks.
+fn nobody_looks() -> StatusDoc {
+    let mut doc = first_start();
+    doc.verdict.state = VerdictState::Unknown;
+    doc.verdict.value = Some("maintain does not run".to_owned());
+    doc.verdict.fix = start("maintain").to_vec();
+    let m = doc.roles.maintain.as_mut().unwrap();
+    (m.state, m.heartbeat_age_s) = (RoleState::Stopped, 60);
+    doc
+}
+
+/// The first minute: no relay answers yet.
+fn no_answer_yet() -> StatusDoc {
+    let mut doc = first_start();
+    let now = doc.as_of_ms;
+    let c = doc.roles.collect.as_mut().unwrap();
+    (c.relays.connecting, c.relays.backoff) = (1812, 0);
+    (c.relays.live, c.ingest.events_per_s) = (0, 0.0);
+    (doc.seen, doc.lag.live_p95_s) = (None, None);
+    doc.pending = Some(vec![Pending {
+        name: NOTHING_LIVE.to_owned(),
+        since_ms: now - 40_000,
+        fires_ms: now + 560_000,
     }]);
     doc
 }
@@ -166,6 +239,42 @@ fn behind() -> CollectDoc {
     let mut doc = stages();
     doc.lag.live_p95_s = Some(31.2);
     doc.collect.as_mut().unwrap().bottleneck = "engine".to_owned();
+    doc
+}
+
+/// `collect` as `late_collect` has it.
+fn late(collect: &mut Option<CollectStatus>) {
+    let c = collect.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Late, 47);
+    c.held_by = Some("chain".to_owned());
+}
+
+/// `collect` waits for a prune that began half an hour ago (docs/spec/collect.md#prune-pause).
+fn waits(collect: &mut Option<CollectStatus>) {
+    let c = collect.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Paused, 1_800);
+    c.held_by = Some(PRUNE.to_owned());
+}
+
+/// The first screen while a prune runs, with the verdict that `status` gives then.
+fn a_prune_runs() -> StatusDoc {
+    let mut doc = first_screen();
+    waits(&mut doc.roles.collect);
+    doc.verdict.state = VerdictState::Warn;
+    doc.verdict.reason = None;
+    doc.verdict.value =
+        Some("collect waits for a prune: no relay is read until it ends".to_owned());
+    doc
+}
+
+/// The memory of history is full, and a history whose collect is late.
+fn full_memory(is_late: bool) -> HistoryDoc {
+    let mut doc = history_with_credit();
+    doc.memory_bytes = doc.memory_limit_bytes.map(|limit| limit / 100 * 93);
+    doc.held_by = vec![Input::Memory];
+    if is_late {
+        late(&mut doc.collect);
+    }
     doc
 }
 
@@ -247,6 +356,15 @@ fn room(first: bool) -> DiskDoc {
     doc
 }
 
+/// A collect that runs, in `relay show`.
+pub(in crate::render) fn collect_now() -> CollectNow {
+    CollectNow {
+        state: RoleState::Running,
+        heartbeat_age_s: 2,
+        held_by: None,
+    }
+}
+
 /// `now` of `relay show`.
 pub(in crate::render) fn relay_now() -> RelayNow {
     serde_json::from_value(json!({
@@ -268,12 +386,13 @@ pub(in crate::render) fn relay_now() -> RelayNow {
 
 pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let min = 60_000;
-    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
+    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
-        "collects": true, "collect": "running", "heartbeat_age_s": 4,
+        "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
         "revisit": [
-            { "url": "wss://small.example.net", "relay": 1741, "reason": "live_budget_or_address_cap" }
+            { "url": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
+            { "url": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
         ],
         "paused": [
             {
@@ -374,7 +493,12 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/first-start", &first_start()),
         first("status/paused", &paused()),
         first("status/stale", &stale()),
+        first("status/late", &late_collect()),
+        first("status/prune-runs", &a_prune_runs()),
+        first("status/not-applied", &not_applied()),
+        first("status/unknown", &nobody_looks()),
         first("status/warning", &warned()),
+        first("status/first-minute", &no_answer_yet()),
         first("status/largest", &largest_first_screen()),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
@@ -399,7 +523,13 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         relays_part,
     ));
     let detail = "bigbrotr status collect -v";
+    let mut late_stages = stages();
+    late(&mut late_stages.collect);
+    let mut waiting = stages();
+    waits(&mut waiting.collect);
     for (name, typed, doc) in [
+        ("status/collect-late", part, late_stages),
+        ("status/collect-prune-runs", part, waiting),
         ("status/collect", part, stages()),
         ("status/collect-first", part, no_stages()),
         ("status/collect-behind", part, behind()),
@@ -413,14 +543,21 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/history", "", slow_history()),
         ("status/history-first", "", first_history()),
         ("status/history-with-credit", "", history_with_credit()),
+        ("status/history-memory", "", full_memory(false)),
+        ("status/history-late", "", full_memory(true)),
         ("status/history-largest", "", largest_history()),
         ("status/history-detail", " -v", slow_history()),
     ] {
         let typed = format!("bigbrotr status history{typed}");
         all.push(Reference::new(name, typed, &doc, history));
     }
+    let mut late_disk = room(false);
+    late(&mut late_disk.collect);
+    // Its governor ticks no more than it does.
+    late_disk.governor_tick_ms = late_disk.as_of_ms - 47_000;
     for (name, doc) in [
         ("status/disk", full_disk()),
+        ("status/disk-late", late_disk),
         ("status/disk-room", room(false)),
         ("status/disk-first", room(true)),
         ("status/disk-largest", largest_disk()),
@@ -428,8 +565,12 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         all.push(Reference::new(name, "bigbrotr status disk", &doc, disk));
     }
     let part = "bigbrotr status relays";
+    let mut late_relays = out_of_live();
+    (late_relays.collect, late_relays.heartbeat_age_s) = (Some(RoleState::Late), Some(47));
+    late_relays.held_by = Some("chain".to_owned());
     for (name, doc) in [
         ("status/relays", out_of_live()),
+        ("status/relays-late", late_relays),
         ("status/relays-live", all_live(false)),
         ("status/relays-first", all_live(true)),
         ("status/relays-largest", largest_relays()),
@@ -461,7 +602,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     all
 }
 
-// render::status_first_start. Property: for the first 24 hours of the record, and while nothing is in it, the screen
+// render::status_first_start. Property: for the first hour of the record, and while nothing is in it, the screen
 // has its own form: the verdict says it, `stored` its start, and `try` three commands; after them neither. Source of
 // truth: the rule in words of docs/spec/cli.md#status.
 #[test]
@@ -470,11 +611,7 @@ fn status_first_start() {
 
     let mut later = doc.clone();
     let hour = 3_600_000;
-    for (age, first) in [
-        (24 * hour - 1, true),
-        (24 * hour, false),
-        (25 * hour, false),
-    ] {
+    for (age, first) in [(hour - 1, true), (hour, false), (25 * hour, false)] {
         later.seen.as_mut().unwrap().since_ms = later.as_of_ms - age;
         let text = status(&later, &TTY);
         assert_eq!(text.contains("\ntry "), first, "{age}: {text}");
@@ -488,6 +625,47 @@ fn status_first_start() {
     assert!(text.starts_with("verdict   ok · first start\n"), "{text}");
     assert!(text.contains("\nstored    nothing yet\n"), "{text}");
     assert!(text.contains("\ntry       bigbrotr relay list\n"), "{text}");
+}
+
+// render::status_config_line. Property: the roles that do not run the files stand on one line and the stale generated
+// files on the next, over the one way; four roles fit 80 columns; stale files alone have the one line; with nothing to
+// do there is no line, and the version line says `applied`. Source of truth: the example of
+// docs/spec/config.md#reload.
+#[test]
+fn status_config_line() {
+    let doc = first_screen();
+    assert!(status(&doc, &TTY).contains("config 5e1d07c2 applied"));
+    assert!(!status(&doc, &TTY).contains("\nconfig "));
+    let spec = include_str!("../../../../../docs/spec/config.md");
+    let (_, example) = spec.split_once(" · config 7a1d0e4b · ").unwrap();
+    let (version, example) = example.split_once('\n').unwrap();
+    let (example, _) = example.split_once("```").unwrap();
+
+    let mut doc = not_applied();
+    let text = status(&doc, &TTY);
+    assert!(text.contains(example), "{text}");
+    assert!(
+        text.contains(&format!(" · config 7a1d0e4b · {version}\n")),
+        "{text}"
+    );
+
+    let paused: StatusDoc = golden("status");
+    doc.roles.serve = paused.roles.serve;
+    doc.roles.serve.as_mut().unwrap().config_applied = Some(false);
+    let text = status(&doc, &TTY);
+    let four = "config    not applied: collect, census, serve, maintain !\n          generated files stale !\n";
+    assert!(text.contains(four), "{text}");
+    assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
+
+    let mut stale = first_screen();
+    stale.generated_current = Some(false);
+    stale.config_fix.clone_from(&doc.config_fix);
+    let text = status(&stale, &TTY);
+    assert!(text.contains("config 5e1d07c2 applied"), "{text}");
+    assert!(
+        text.contains("\nconfig    generated files stale !\n          fix: "),
+        "{text}"
+    );
 }
 
 // render::dedupe_map_line (#2126). Property: the dedupe stage shows the ids of the dedupe map: with its separators at
@@ -548,6 +726,7 @@ fn largest_first_screen() -> StatusDoc {
         alert("TextIndexStopped", "x"),
         alert("RecordPartBroken", "x"),
     ]);
+    doc.verdict.value = Some("a value of many words ".repeat(12));
     doc.warnings.clone_from(&doc.alerts);
     let ended = doc.alerts_ended.as_mut().unwrap();
     *ended = vec![ended[0].clone(); 5];
@@ -574,14 +753,8 @@ fn largest_first_screen() -> StatusDoc {
     traffic.cap_reached_ms = Some(doc.as_of_ms + 1);
     let disk = &mut doc.disk;
     (disk.used_bytes, disk.volume_bytes) = (999_000_000_000_000, 999_000_000_000_000);
-    let memory = &mut doc.memory;
-    for m in [
-        &mut memory.collect,
-        &mut memory.clickhouse,
-        &mut memory.postgres,
-    ] {
-        m.used_bytes = Some(m.limit_bytes);
-    }
+    let memory = &mut doc.memory.collect;
+    memory.used_bytes = Some(memory.limit_bytes);
     let backup = doc.backup.as_mut().unwrap();
     backup.verify.last_failure_ms = Some(1);
     (backup.verify.cycle_done, backup.verify.cycle_total) = (u32s, u32s);
@@ -618,9 +791,6 @@ fn largest_stages() -> CollectDoc {
     (doc.credit_bytes, doc.marked_days) = (1, LARGEST);
     doc.collect.as_mut().unwrap().governor.wanted = LARGEST;
     doc.limits.wanted_max = LARGEST;
-    for m in [&mut doc.memory.clickhouse, &mut doc.memory.postgres] {
-        m.used_bytes = Some(m.limit_bytes);
-    }
     doc
 }
 
@@ -658,6 +828,34 @@ fn largest_census() -> CensusStatusDoc {
     doc.checks.canary_now[0] = format!("wss://relay.example.org/{}", "a".repeat(176));
     doc.round.as_mut().unwrap().status = RoundStatus::Unknown;
     doc
+}
+
+// Property: up to 10 min a part says why a late collect gives no tick and names its log; after them it can hang, so with
+// no stage that holds it no cause is said, and the way on is the first screen, whose verdict has the restart. Source of
+// truth: docs/spec/flow.md#late-role.
+#[test]
+fn a_late_collect_can_hang() {
+    let logs = "docker compose logs collect --tail 50";
+    for (age_s, held_by, why, fix) in [
+        (
+            600,
+            None,
+            "10 min ago: an engine or the disk is slow.",
+            logs,
+        ),
+        (601, None, "10 min ago.", "bigbrotr status"),
+        (
+            601,
+            Some("chain"),
+            "10 min ago: a write takes long.",
+            "bigbrotr status",
+        ),
+    ] {
+        let (says, to) = super::late(RoleState::Late, age_s, held_by).unwrap();
+        assert_eq!(says, format!("Collect runs, and its last tick was {why}"));
+        assert_eq!(to, fix);
+    }
+    assert_eq!(super::late(RoleState::Running, 601, None), None);
 }
 
 fn largest_history() -> HistoryDoc {
@@ -960,6 +1158,33 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
     (first, v.collect_part(), v.history_part(), disk, relays)
 }
 
+// Property: while a prune has collect wait, each part that is about collect says that it waits and goes on by itself: it
+// gives no command, and none says that nothing was deleted, for the prune deletes. Source of truth:
+// docs/spec/collect.md#prune-pause.
+#[test]
+fn a_prune_is_named_in_each_part() {
+    let (mut histories, mut disks, mut relays, mut stages) =
+        (slow_history(), full_disk(), out_of_live(), stages());
+    waits(&mut histories.collect);
+    waits(&mut disks.collect);
+    waits(&mut stages.collect);
+    let held = stages.collect.as_ref().unwrap();
+    (relays.collect, relays.heartbeat_age_s) = (Some(held.state), Some(held.heartbeat_age_s));
+    relays.held_by.clone_from(&held.held_by);
+    for text in [
+        status(&a_prune_runs(), &PIPE),
+        collect(&stages, &PIPE),
+        history(&histories, &PIPE),
+        disk(&disks, &PIPE),
+        relays_part(&relays, &PIPE),
+    ] {
+        let (first, rest) = text.split_once('\n').unwrap();
+        assert!(first.contains("for a prune"), "{text}");
+        assert!(!rest.starts_with("fix\t"), "{text}");
+        assert!(!text.contains(NOTHING_LOST), "{text}");
+    }
+}
+
 // Property: with a file that runs no collect, the first screen and each part that names collect say so or leave it out,
 // also over the part and the counts that a collect of an earlier file left: no command starts it, nothing waits for a
 // first tick or a first start. What an earlier collect stored stays. `status relays` keeps the paused hosts, which the
@@ -1069,7 +1294,8 @@ fn each_hold_has_its_fix() {
         (Input::Wanted, None),
         (Input::Disk, Some("bigbrotr status disk")),
         (Input::Cold, Some("bigbrotr config check")),
-        (Input::Transfer, None),
+        (Input::Memory, Some("bigbrotr config check")),
+        (Input::Transfer, Some(APPLY)),
     ] {
         doc.held_by = vec![input];
         let text = history(&doc, &PIPE);

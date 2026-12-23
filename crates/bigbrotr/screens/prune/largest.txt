@@ -13,6 +13,8 @@ frees    about 10 TB (estimate), as maintain compacts
          statistics keep these rows until the next rebuild
 check    bigbrotr.toml stores kind 65535 as skip ✓
 check    bigbrotr.toml stores kind 65534 as skip ✓
+collect  stands still until the prune ends: no relay is read;
+         then it asks the relays for the gap
 ✓ finished prune 9999999999999, which had stopped in the middle
 ✓ removed 9,999,999,999,999 rows of kind 65535
 ✓ removed 9,999,999,999,999 rows of kind 65534

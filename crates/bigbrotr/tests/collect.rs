@@ -412,6 +412,31 @@ async fn second_instance_exits_1() {
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 }
 
+// Property: collect with a wrong ClickHouse password exits 2 at once with the problem that every command prints, and
+// does not wait for an engine that answers. Source of truth: docs/spec/cli.md#exit-codes (2: a retry without a change
+// fails again); the engine of compose.yaml, which refuses the password.
+#[tokio::test]
+async fn refused_login_exits_2() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let mut env = env(&db, &urls(&net));
+    for (key, value) in &mut env {
+        if *key == "BIGBROTR_CLICKHOUSE_URL" {
+            *value = value.replacen(&format!(":{}@", db.clickhouse_password()), ":wrong-pw@", 1);
+        }
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .arg("collect")
+        .envs(env)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("ClickHouse refused the login"), "{stderr}");
+    assert!(!stderr.contains("collect tries again"), "{stderr}");
+    assert!(!stderr.contains("wrong-pw"), "{stderr}");
+}
+
 /// The pid of the backend that holds the collect lock of the test database, if one does. A bigint advisory key is in
 /// `pg_locks` as `classid`, its high half, and `objid`, its low half, with `objsubid` 1 (PostgreSQL manual, "Advisory
 /// Locks"); the key is the one of docs/spec/collect.md#role.
@@ -1686,8 +1711,8 @@ async fn restart_gap_hostile_answers() {
     let db = TempDb::new().await;
     let net = replay(4, Vec::new(), Rate::off()).await;
     let all = urls(&net);
-    // Relay 3 joins at the restart: the first collect sends it no request, so its live `REQ` is its first request in
-    // a minute, which it serves, and its gap `REQ` the second, which it refuses.
+    // Relay 3 joins at the restart with a class: the first collect sends it no request and the second no probe, so its
+    // live `REQ` is its first request in a minute, which it serves, and its gap `REQ` the second, which it refuses.
     let first = live_only(&db, &all[..3]);
     live_open(&db, &first, 3).await;
     let (status, log) = first.term().await;
@@ -1716,6 +1741,7 @@ async fn restart_gap_hostile_answers() {
     )
     .unwrap();
 
+    flow::probed(&db, &all[3..], &[bigbrotr_replay::Class::Paged]).await;
     let second = live_only(&db, &all);
     wait_until("every relay has ended its gap session", &second, || async {
         let rows = gap_rows(&db).await;

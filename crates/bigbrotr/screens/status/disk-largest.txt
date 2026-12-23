@@ -29,7 +29,8 @@ ways forward
                       what dropping the months before 2027-02 frees (move since
                       forward first); the other prune forms free space only
                       above the history guard
-    a lower level in [collect.kinds], then bigbrotr config check
-                      keep less from now on
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env && docker compose up -d
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move

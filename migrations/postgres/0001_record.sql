@@ -153,7 +153,8 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   wanted         integer,
   invalid        jsonb,                  -- counts by reject reason today
   silence_closes integer,
-  seen_on_no_other real                  -- share of the bodies that live made new and that no other relay gave, last 24 h
+  seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
+  revisit_reason text CHECK (revisit_reason IN ('live_budget', 'address_cap'))  -- why socket is 'revisit' (collect.md#relays, rule 3); NULL in every other state
 );
 
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)
@@ -349,7 +350,7 @@ CREATE TABLE role_status (               -- v0.3: one row per role but collect, 
   at     timestamptz NOT NULL,           -- the heartbeat: the time of the last tick of the role
   state  text NOT NULL CHECK (state IN ('running', 'idle', 'stopped')),  -- never 'stale': a reader judges that from at
   since  timestamptz NOT NULL,           -- the start of this run of the role: since_ms of api.md#res-status
-  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them
+  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them; and config_loaded, the hash of what the role runs (config.md#reload)
 );
 
 -- Only the rows that the census has not copied to ClickHouse yet, so the read of each round stays small

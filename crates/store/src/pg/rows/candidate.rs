@@ -63,6 +63,19 @@ pub struct Attempt {
     pub status: Status,
 }
 
+/// Whether `url` waits for its validation: a relay that the census has not tried or that has not passed yet.
+pub async fn waits(c: &impl GenericClient, url: &str) -> Result<bool, Error> {
+    let at = "read whether a relay waits for its validation";
+    let row = c
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM candidate WHERE url = $1 AND status = 'waiting')",
+            &[&url],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
 /// A mention of `cand.url`: a new URL gets the whole row of `cand`; a URL that has a row only moves its
 /// `last_mentioned_at` to the later of the two (docs/spec/census.md#sources), so a mention never changes the attempt
 /// schedule or the status. Returns whether the row is new. Two writers of one new URL at once give one row: the second

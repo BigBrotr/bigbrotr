@@ -1,0 +1,35 @@
+$ bigbrotr status disk
+The disk has room, for about 6 years at this growth. Collect runs, and its last
+tick was 47 s ago: a write takes long.
+fix: docker compose logs collect --tail 50
+disk      3.19 TB free of 3.64 TB
+          read 47 s ago
+used by   clickhouse 412 GB (11 %) · other files 13 GB (0 %)
+growth    clickhouse +1.4 GB/day over 7 days · about 6 years left
+guard     disk_free_min = auto: 1.2 × the largest record partition
+          (events/202705, 26 GB), 10 GB at least = 31 GB
+
+  when free space is   what stops                           then
+    below 62 GB        alert DiskLow                        3.13 TB above it
+    below 52 GB        history, audit, rebuild, compaction  3.14 TB above it
+    below 41 GB        every live subscription              3.15 TB above it
+    below 31 GB        ClickHouse refuses inserts           3.16 TB above it
+
+whole months that prune --before can drop at once
+  2026-11      events 22 GB · sightings 4.9 GB
+  2026-12      events 23 GB · sightings 5.2 GB
+  2027-01      events 23 GB · sightings 5.1 GB
+  3 more       events 70 GB · sightings 16 GB
+
+ways forward
+    free space on this file system, or grow it
+                      more room before each threshold
+    bigbrotr prune --before 2027-02 --dry-run
+                      what dropping the months before 2027-02 frees (move since
+                      forward first); the other prune forms free space only
+                      above the history guard
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env && docker compose up -d
+    move the data to a bigger disk
+                      https://bigbrotr.com/docs/0.5/disk#move

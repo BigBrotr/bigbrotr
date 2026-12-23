@@ -11,8 +11,8 @@ use clap::Parser;
 
 use super::*;
 use crate::cli::{Cli, Command};
-use crate::config::GB;
 use crate::config::check_tests::{block, fixture, large_machine, spec};
+use crate::config::{GB, QuietHour};
 use crate::render::screens::{Reference, TTY};
 
 /// The bytes of a release `compose.yaml` that is no other file.
@@ -33,6 +33,7 @@ fn host(seeds: &Seeds) -> Host<'_> {
     Host {
         version: "0.3.0",
         today: Date::parse_day("2027-05-12").unwrap(),
+        quiet_hour: QuietHour::default(),
         cores: 16,
         memory: Memory {
             total: 64 * GB,
@@ -237,6 +238,13 @@ fn planned(flags: &[&str], host: &Host<'_>) -> String {
     let answers = Answers::of(&args(flags), host.seeds).unwrap();
     let draft = draft(&answers, host).unwrap();
     files::plan(&answers, &draft, host, None).unwrap().toml
+}
+
+/// The checked file of `init FLAGS --yes`, for a test of a role.
+pub(crate) fn checked_file(flags: &[&str]) -> crate::config::Checked {
+    let seeds = fixture(3_000_000);
+    let host = host(&seeds);
+    crate::config::check_text(planned(flags, &host), host.today, &seeds)
 }
 
 /// The answers of question 1 with the golden copy of their file at the defaults of the others.
@@ -479,15 +487,9 @@ fn enter_at_every_question() {
         text_of("bigbrotr")
     );
 
-    let hash = crate::config::hash(text_of("bigbrotr.toml").as_bytes());
+    let checked = crate::config::check_text(text_of("bigbrotr.toml"), host.today, host.seeds);
     let again = crate::deploy::env::write(crate::deploy::env::Run::Again, || {
-        Ok((
-            hash.clone(),
-            (
-                11 * GB,
-                crate::config::Split::of(11 * GB, Default::default()),
-            ),
-        ))
+        Ok(Toml::of(&checked).unwrap())
     });
     assert_eq!(again.unwrap().files, Vec::<String>::new());
 }
@@ -1061,8 +1063,9 @@ fn relays_flag_names_relay() {
     assert!(both.is_err());
 }
 
-/// Property: the secret path of a relay is in the list of `bigbrotr.toml`, which only its owner can read, and in no
-/// other line, file, document or command. Source of truth: docs/spec/cli.md#init, and the public
+/// Property: the secret path of a relay is in the list of `bigbrotr.toml`, in the files that `config env` takes from it
+/// (the copy for a backup, and the services that read the list), which only their owner can read, and in no other line,
+/// file, document or command. Source of truth: docs/spec/cli.md#init, docs/spec/deploy.md#compose, and the public
 /// form of such a URL in docs/spec/data.md#export; the path is written here.
 #[test]
 fn secret_path_is_only_in_the_list() {
@@ -1092,7 +1095,9 @@ fn secret_path_is_only_in_the_list() {
         assert_eq!(doc.same, None);
         for (name, (bytes, mode)) in files() {
             let holds = String::from_utf8_lossy(&bytes).matches(path).count();
-            let list = name == "bigbrotr.toml";
+            let of = |service: &str| name.starts_with(&format!("deploy/roles/{service}."));
+            let list = name.ends_with("bigbrotr.toml")
+                || ["collect", "census", "maintain"].into_iter().any(of);
             assert_eq!(holds, usize::from(list), "{name}");
             assert!(!list || mode == 0o600, "{mode:o}");
         }
@@ -1253,4 +1258,60 @@ fn keep_line() {
     let (summary, _, line) = of(3_600 * GB);
     assert!(line.starts_with("# keep = \"off\"  "), "{line}");
     assert!(!summary.contains("keep = "), "{summary}");
+}
+
+/// Property: `.env` names the Compose project after the install folder, as Compose names a folder: lower-case letters,
+/// digits, `-` and `_`, none of the last two at the start, and `bigbrotr` for a folder that has none of them; it has the
+/// SQL port, and `config env` takes both. The offset of the host from UTC, in the form of `date +%z`, stands in
+/// `quiet_hour`, which `config check` reads back; a zone name gives the default. Sources of truth: the rule of the
+/// Compose specification for a project name, docs/spec/deploy.md#two-installations, docs/spec/config.md#quiet-hour.
+#[test]
+fn env_names_the_project() {
+    let seeds = fixture(3_000_000);
+    for (n, (folder, project)) in [
+        ("bigbrotr", "bigbrotr"),
+        ("bigbrotr-new", "bigbrotr-new"),
+        ("My Relays.2", "myrelays2"),
+        ("_-_archive_7", "archive_7"),
+        ("Ärchiv", "rchiv"),
+        ("数据", "bigbrotr"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        empty(&format!("project-{n}"));
+        let named = Host {
+            instance: folder.into(),
+            ..host(&seeds)
+        };
+        yes(&[], &named).doc.unwrap();
+        let env = own_env();
+        assert!(
+            env.contains(&format!("\nCOMPOSE_PROJECT_NAME={project} ")),
+            "{env}"
+        );
+        assert!(env.contains("\nBIGBROTR_SQL_PORT=8123 "), "{env}");
+    }
+    for (n, (zone, line)) in [
+        ("+0900", "\nquiet_hour = \"03:00+09:00\" "),
+        ("-0330", "\nquiet_hour = \"03:00-03:30\" "),
+        ("+0000", "\n# quiet_hour = \"03:00\" "),
+        ("Europe/Rome", "\n# quiet_hour = \"03:00\" "),
+        ("", "\n# quiet_hour = \"03:00\" "),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        empty(&format!("zone-{n}"));
+        let quiet_hour = QuietHour::at_offset(zone).unwrap_or_default();
+        let there = Host {
+            quiet_hour,
+            ..host(&seeds)
+        };
+        yes(&[], &there).doc.unwrap();
+        let toml = text_of("bigbrotr.toml");
+        assert!(toml.contains(line), "{zone}: {toml}");
+        let checked = crate::config::check_text(toml, there.today, &seeds);
+        assert_eq!(checked.valid.unwrap().0.quiet_hour, quiet_hour, "{zone}");
+    }
 }

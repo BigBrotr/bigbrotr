@@ -1,17 +1,17 @@
 //! `bigbrotr status collect` (docs/spec/flow.md#status): whether collect keeps up and what sets the speed of history;
 //! with `-v` each stage of the flow and the bottleneck, then what the engine feels of it.
 
-use bigbrotr_core::doc::{CollectStatus, MemoryUse, RoleState};
+use bigbrotr_core::doc::{CollectStatus, MemoryLimit, MemoryUse, RoleState};
 
 use super::super::form::{
-    DASH, age, age_between, bytes, clock, count, float, or_dash, percent, percent_whole, ratio,
+    DASH, age, age_between, bytes, clock, count, float, gb, or_dash, percent, percent_whole, ratio,
     whole, word,
 };
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, LIVE_LAG_S, NO_COLLECT, NOTHING_LOST, last_tick, memory_high, memory_use, relay_facts,
+    LABEL, LIVE_LAG_S, NO_COLLECT, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
     runs, start, state_mark,
 };
 use crate::cli::Style;
@@ -81,11 +81,8 @@ fn answer(s: &mut Screen<'_>, doc: &CollectDoc) {
         );
         return;
     }
-    if c.state == RoleState::Paused {
-        s.answer(
-            &format!("Collect waits: the disk is almost full. {NOTHING_LOST}"),
-            &["bigbrotr status disk"],
-        );
+    if let Some((why, fix)) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
+        s.answer(&why, fix.as_slice());
         return;
     }
     let lag = doc.lag.live_p95_s;
@@ -162,13 +159,13 @@ fn own_bandwidth(doc: &CollectDoc, c: &CollectStatus) -> Option<u64> {
     })
 }
 
-/// The state of collect; that of one that does not run has the age of its numbers.
+/// The state of collect; that of one that gives no tick has the age of its numbers.
 fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
     let Some(c) = &doc.collect else {
         return;
     };
     let tick = last_tick(c.heartbeat_age_s);
-    let facts = if down(doc) {
+    let facts = if down(doc) || c.state == RoleState::Late {
         vec![tick, "the numbers below are of that tick".to_owned()]
     } else {
         vec![
@@ -205,7 +202,7 @@ fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     s.row("more", &[vec!["bigbrotr status collect -v".to_owned()]]);
 }
 
-/// The memory of the three services beside its limit.
+/// The memory of collect beside its limit, and the limits of the engines: no role reads the memory of an engine.
 fn memory(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     let of = |name: &str, m: &MemoryUse| {
         let high = if memory_high(m) {
@@ -215,13 +212,15 @@ fn memory(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
         };
         vec![format!("{name} {}{high}", memory_use(m))]
     };
+    let limit =
+        |name: &str, m: MemoryLimit| vec![format!("{name} at most {} GB", gb(m.limit_bytes))];
     let m = &doc.memory;
     s.row(
         "memory",
         &[
             of("collect", &m.collect),
-            of("clickhouse", &m.clickhouse),
-            of("postgres", &m.postgres),
+            limit("clickhouse", m.clickhouse),
+            limit("postgres", m.postgres),
         ],
     );
 }
