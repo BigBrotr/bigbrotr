@@ -697,7 +697,20 @@ pub(crate) fn inputs(
         s if now_ms.saturating_sub(s.since_ms) >= DAY_MS => Some(0.0),
         _ => None,
     };
-    let shares = beside.collected.iter().map(|r| (*r, share(r))).collect();
+    // A relay with no actor because of the 403 rule gets no share for as long as the rule holds its host, up to weeks:
+    // collect asks it no more (docs/spec/collect.md#backoff, rule 7).
+    let barred: BTreeSet<i32> = relays
+        .iter()
+        .filter(|l| l.row.refused_daily)
+        .map(|l| l.row.tick.relay)
+        .collect();
+    let enough = sample.is_some_and(|s| s.enough);
+    let shares = beside
+        .collected
+        .iter()
+        .map(|r| (*r, share(r)))
+        .filter(|(r, share)| !(enough && share.is_none() && barred.contains(r)))
+        .collect();
     let listed_down = beside
         .listed
         .iter()

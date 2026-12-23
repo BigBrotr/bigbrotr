@@ -7,6 +7,7 @@ use bigbrotr_core::doc::{
     self, AvailableDays, Instead, ProblemDoc, ProblemField, ProblemType, Sought,
 };
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_store::locator::Incomplete;
 
 use crate::{Budget, Plan};
 
@@ -110,10 +111,11 @@ pub enum ReadError {
         cause: TooBroad,
         fix: Vec<String>,
     },
-    /// `503 index-incomplete`: a miss while `locator` is marked for a rebuild on these insert days (days since
-    /// 1970-01-01), or a list read through it then: the record may hold what the locator misses.
+    /// `503 index-incomplete`: a miss in a `locator` that can lack rows, or a list read through it then: the record may
+    /// hold what the locator misses.
     IndexIncomplete {
         locator: &'static str,
+        /// The insert days marked for a rebuild, days since 1970-01-01; empty when the whole table is rebuilt.
         days: Vec<i32>,
     },
     /// `404 not-found`, with every locator complete.
@@ -198,15 +200,22 @@ impl ReadError {
             }
             ReadError::IndexIncomplete { locator, days } => {
                 let days: Vec<String> = days.iter().map(|d| date(*d)).collect();
+                let (state, end) = if days.is_empty() {
+                    ("is being rebuilt".to_owned(), "it is rebuilt")
+                } else {
+                    (
+                        format!(
+                            "is marked for a rebuild of the insert day {}",
+                            days.join(", ")
+                        ),
+                        "maintain has rebuilt the day",
+                    )
+                };
                 ProblemDoc::new(
                     ProblemType::IndexIncomplete,
                     "Not found yet: the index is incomplete".to_owned(),
-                    format!(
-                        "the locator {locator} is marked for a rebuild of the insert day {}: the record may hold what \
-                         it misses",
-                        days.join(", ")
-                    ),
-                    vec!["ask again after maintain has rebuilt the day".to_owned()],
+                    format!("the locator {locator} {state}: the record may hold what it misses"),
+                    vec![format!("ask again after {end}")],
                 )
             }
             ReadError::NotFound { what } => ProblemDoc::not_found(
@@ -256,6 +265,15 @@ impl ReadError {
 impl From<bigbrotr_store::Error> for ReadError {
     fn from(e: bigbrotr_store::Error) -> ReadError {
         ReadError::Store(e)
+    }
+}
+
+impl From<Incomplete> for ReadError {
+    fn from(e: Incomplete) -> ReadError {
+        ReadError::IndexIncomplete {
+            locator: e.locator.as_str(),
+            days: e.days,
+        }
     }
 }
 

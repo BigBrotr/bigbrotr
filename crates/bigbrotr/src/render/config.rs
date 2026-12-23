@@ -49,11 +49,10 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         );
         if refused {
             let _ = write!(count, " in {}.", file(doc, style));
-            // The checks across keys give `collect-share`, `this-build` comes after them, and `secret-file` and the
-            // rules of the install folder are no errors of the file: with these alone they ran.
+            // The checks across keys give `collect-share`; `secret-file` and the rules of the install folder are no
+            // errors of the file: with these alone they ran.
             let ran = |rule| {
-                ["collect-share", "this-build", "secret-file"].contains(&rule)
-                    || deploy::RULES.contains(&rule)
+                ["collect-share", "secret-file"].contains(&rule) || deploy::RULES.contains(&rule)
             };
             if doc.errors.iter().any(|f| !ran(f.rule.as_str())) {
                 count.push_str(" Checks across keys did not run.");

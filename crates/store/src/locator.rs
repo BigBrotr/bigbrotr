@@ -1,0 +1,148 @@
+//! What a miss in a locator proves (docs/spec/data.md#locators, docs/spec/statistics.md#rebuild, "Locators"). A
+//! locator can lack the row of a stored event while an insert day of it is marked, and while a rebuild fills the table
+//! from empty, also one that stopped or failed. A `Look` reads both signs, so no reader knows one of them alone.
+//!
+//! One look proves nothing about a read beside it: a rebuild can end between a read and a later look, or empty the
+//! table between an earlier look and the read. So a reader looks before it reads, and again when a row is missing
+//! (`Look::proves_miss`).
+
+use std::time::SystemTime;
+
+use tokio_postgres::Client;
+
+use crate::coordination::Coordination;
+use crate::pg::Again;
+use crate::pg::rows::derived::{self, State};
+use crate::pg::rows::marked_day::{self, Locator};
+use crate::{Error, Store};
+
+/// The two signs of one locator at one time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub locator: Locator,
+    /// The marked insert days, days since 1970-01-01.
+    days: Vec<i32>,
+    /// What the last rebuild wrote, and when: at its start and at its end. `None` before the first one.
+    rebuild: Option<(State, SystemTime)>,
+}
+
+/// A locator that can lack rows of stored events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Incomplete {
+    pub locator: Locator,
+    /// The marked insert days, days since 1970-01-01; empty when the whole table is rebuilt.
+    pub days: Vec<i32>,
+}
+
+impl Look {
+    async fn take(pg: &Client, locator: Locator) -> Result<Look, Error> {
+        // one trip for the two: `tokio-postgres` sends them in a pipeline
+        let (marks, row) =
+            tokio::try_join!(marked_day::list(pg), derived::get(pg, locator.as_str()))?;
+        let marks = marks.into_iter().filter(|m| m.tbl == locator);
+        Ok(Look {
+            locator,
+            days: marks.map(|m| m.ins).collect(),
+            rebuild: row.map(|r| (r.state, r.updated)),
+        })
+    }
+
+    /// `Err` when the locator can lack rows at this look.
+    pub fn complete(&self) -> Result<(), Incomplete> {
+        let is_filled = matches!(self.rebuild, None | Some((State::Ok, _)));
+        if self.days.is_empty() && is_filled {
+            return Ok(());
+        }
+        Err(Incomplete {
+            locator: self.locator,
+            days: self.days.clone(),
+        })
+    }
+
+    /// Whether a row that a read between this look and the `later` one missed is the row of no stored event: `Ok` when
+    /// the locator was complete at both looks and no rebuild ran between them.
+    pub fn proves_miss(&self, later: &Look) -> Result<(), Incomplete> {
+        self.complete()?;
+        later.complete()?;
+        if self.rebuild == later.rebuild {
+            return Ok(());
+        }
+        Err(Incomplete {
+            locator: self.locator,
+            days: Vec::new(),
+        })
+    }
+}
+
+impl Store {
+    /// The two signs of `locator` now.
+    pub(crate) async fn look(&self, locator: Locator) -> Result<Look, Error> {
+        self.postgres_run(Again::Always, |pg| Look::take(pg, locator))
+            .await
+    }
+}
+
+impl Coordination {
+    /// The two signs of `locator` now.
+    pub async fn look(&self, locator: Locator) -> Result<Look, Error> {
+        self.run(Again::Always, |pg| async move {
+            let look = Look::take(&pg, locator).await;
+            (pg, look)
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::{Incomplete, Locator, Look, State};
+
+    /// A look with the marks `days`, and a rebuild that wrote its state at the second `at`.
+    fn look(days: &[i32], rebuild: Option<(State, u64)>) -> Look {
+        Look {
+            locator: Locator::Tags,
+            days: days.to_vec(),
+            rebuild: rebuild.map(|(state, at)| (state, UNIX_EPOCH + Duration::from_secs(at))),
+        }
+    }
+
+    // Property: a miss stands only between two looks at a complete locator that no rebuild touched. Each other pair is a
+    // read that could meet a table with a gap: a mark or a rebuild at one of the looks (it began, or it ended, between
+    // them), and a whole rebuild between them, the first one of the table too. Source of truth: the order of a rebuild in
+    // docs/spec/statistics.md#rebuild, `rebuilding` before the table is emptied and `ok` after its last row, each with a
+    // new time, by hand.
+    #[test]
+    fn a_miss_stands_between_two_equal_looks() {
+        let (ok, begun) = (Some((State::Ok, 10)), Some((State::Rebuilding, 20)));
+        let ended = Some((State::Ok, 30));
+        for state in [None, ok] {
+            assert_eq!(look(&[], state).proves_miss(&look(&[], state)), Ok(()));
+        }
+        let gap = |days: &[i32]| {
+            Err(Incomplete {
+                locator: Locator::Tags,
+                days: days.to_vec(),
+            })
+        };
+        let failed = Some((State::Failed, 30));
+        for (before, later, days) in [
+            (look(&[], failed), look(&[], failed), &[][..]),
+            (look(&[], ok), look(&[], begun), &[]),
+            (look(&[], begun), look(&[], begun), &[]),
+            (look(&[], begun), look(&[], ended), &[]),
+            (look(&[], ok), look(&[], ended), &[]),
+            (look(&[], None), look(&[], ended), &[]),
+            (look(&[7, 9], ok), look(&[], ok), &[7, 9]),
+            (look(&[], ok), look(&[9], ok), &[9]),
+            (look(&[7], begun), look(&[], ended), &[7]),
+        ] {
+            assert_eq!(
+                before.proves_miss(&later),
+                gap(days),
+                "{before:?} {later:?}"
+            );
+        }
+    }
+}

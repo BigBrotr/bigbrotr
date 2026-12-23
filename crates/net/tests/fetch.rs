@@ -1247,9 +1247,10 @@ mod fetch {
         }
     }
 
-    /// Property: the 1% rule counts over all the copies of one fetch, as over those of a session
+    /// Property: the 1% rule counts over the copies of one fetch, but the first copy of a bad body in each repeat
     /// (docs/spec/collect.md#verification): 10 bad signatures in 1,000 copies are 1%, not more, and the fetch ends
-    /// with no `violation`; 10 in 999 are more than 1%, and it reports `violation`. Each counts its 10 bad copies in
+    /// with no `violation`; 10 in 999 are more than 1%, and it reports `violation`. In the first case the relay sends
+    /// 1,010 copies, 20 of them bad: the repeat for the 10 bad ids counts none. Each counts its 10 bad copies in
     /// `rejected` and names their ids `missed`, as no admitted copy answered them. The fetch asks the ids newest first,
     /// so its second filter gets the oldest, and the bad ones, the oldest 10, are the last copies of the fetch: the rule
     /// holds at no copy before them. Source of truth: the order of the replay server's answer (newest first, then the

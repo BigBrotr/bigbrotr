@@ -115,7 +115,7 @@ impl SpotKind {
         SpotKind::Probe,
     ];
 
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             SpotKind::Need => "need",
             SpotKind::Have => "have",
@@ -141,7 +141,7 @@ impl SpotResult {
         SpotResult::NotCheckable,
     ];
 
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             SpotResult::Passed => "passed",
             SpotResult::Failed => "failed",
@@ -175,7 +175,6 @@ pub(crate) struct BigbrotrMetrics {
     pub(crate) live_lag_seconds: Gauge<f64, AtomicU64>,
     pub(crate) relays_without_live: Gauge,
     pub(crate) dedupe_hit_ratio: Gauge<f64, AtomicU64>,
-    /// At 0 until the checks count into it (#586).
     pub(crate) spot_checks: Family<SpotLabel, Counter>,
 }
 

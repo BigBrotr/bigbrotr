@@ -5,7 +5,7 @@
 //! local set of each window.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -26,6 +26,7 @@ use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain;
+use bigbrotr_store::coverage::Held;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Ack;
@@ -40,8 +41,9 @@ use super::metrics;
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Wanted};
 use super::scheduler::plan::{self, Assign, Inputs};
-use super::scheduler::samples::{self, Held};
+use super::scheduler::samples;
 use super::scheduler::unserved::Tally;
+use super::scheduler::ways::Ways;
 use crate::date::now_ms;
 
 /// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01 and 2023-12-01 at 00:00.
@@ -184,7 +186,6 @@ impl<'a> Harness<'a> {
         let stage = tokio::spawn(admit::stage(
             stage_rx,
             stage_tx.clone(),
-            HashMap::new(),
             items,
             acks.clone(),
             admission,
@@ -310,7 +311,8 @@ impl<'a> Harness<'a> {
 
         let mut fetched = HashSet::new();
         let ended = loop {
-            let step = self.fetch.step(&BTreeMap::new(), &self.actors, FETCH_SLOTS);
+            let mut ways = Ways::open(FETCH_SLOTS, self.actors.iter().copied());
+            let step = self.fetch.step(&BTreeMap::new(), &mut ways, FETCH_SLOTS);
             for (s, id) in step.failed {
                 if s == session {
                     tally.failed(id);
@@ -566,7 +568,7 @@ async fn unserved_id_covers_window() {
         }],
         open: Vec::new(),
         credit: 1,
-        slots: 1,
+        ways: Ways::free(1),
         nip77: true,
         wanted_start: 1_000_000,
         memory: u64::MAX,

@@ -92,6 +92,7 @@ fn credit_in_each_step(runner: &mut Runner, stepped: mpsc::UnboundedSender<()>) 
         neg,
         Arc::clone(&runner.parts.actors),
         Shares::default(),
+        config::COLD_PER_RELAY,
     );
     runner.parts.neg = to_runner;
     runner.setup.every = HOUR;

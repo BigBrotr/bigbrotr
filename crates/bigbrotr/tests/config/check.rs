@@ -193,8 +193,8 @@ fn shares_match_spec() {
 }
 
 // Property (#1828): `[resources] new_connections_per_second` is 20 by default, a whole number from 1 to 1,000 from the
-// file with its line as origin, and marked as not applied by collect of this build (#1918); 0, a negative number,
-// 1,001, a string and a float are each one `type` error on the key (exit 2). The collect plan holds the cold quota of
+// file with its line as origin, and applied by this build; 0, a negative number, 1,001, a string and a float are each
+// one `type` error on the key (exit 2). The collect plan holds the cold quota of
 // one relay: 1/8 of the cold total. Source of truth: docs/spec/config.md#resources (the row of the key) and #defaults,
 // docs/spec/flow.md#permits (row "cold per relay"), `bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND` (the start value
 // of the pace).
@@ -218,10 +218,7 @@ fn new_connections_pace_is_checked() {
         bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND
     );
     assert_eq!(row["origin"], "default");
-    assert!(
-        row["not_applied"].as_str().unwrap().contains("#1918"),
-        "{row}"
-    );
+    assert!(row["not_applied"].is_null(), "{row}");
     let plan = &doc["collect"];
     let total = plan["cold_total_bytes"].as_u64().unwrap();
     assert_eq!(plan["cold_per_relay_bytes"].as_u64().unwrap(), total / 8);
@@ -909,8 +906,10 @@ fn disk_free_min_forms() {
 }
 
 /// Property: `bandwidth` and `transfer_per_month` take their unit or "0" for no limit; the history pool follows
-/// `bandwidth` at 80 sockets per MB/s; expected live traffic above `transfer_per_month` is a warning. Source of truth:
-/// docs/spec/config.md#resources and #constants ("History pool"), the 2.2 TB a month of live at 3 M a day.
+/// `bandwidth` at 80 sockets per MB/s and never goes below the history floor, so the smallest `bandwidth` still gives
+/// history its sockets, one per relay when there are fewer relays; expected live traffic above `transfer_per_month` is
+/// a warning. Source of truth: docs/spec/config.md#resources, #shares and #constants ("History pool"), the 2.2 TB a
+/// month of live at 3 M a day.
 #[test]
 fn network_limits() {
     let (code, doc) = check(
@@ -932,6 +931,13 @@ fn network_limits() {
     assert_eq!(code, 0, "{doc}");
     assert_eq!(doc["collect"]["history_pool"], 500);
     assert!(doc["traffic"]["bandwidth_bytes_per_s"].is_null());
+    // 10 KB/s feeds 0.8 of a socket.
+    for (relays, pool) in [(500, 20), (3, 3)] {
+        let path = relays_file_with("small", relays, "16GB", "bandwidth = \"10KB/s\"\n");
+        let (code, doc) = check(&path, &[]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["collect"]["history_pool"], pool, "{relays} relays");
+    }
 
     let (code, doc) = check(
         &relays_file_with("transfer", 500, "16GB", "transfer_per_month = \"1TB\"\n"),
@@ -1142,14 +1148,7 @@ fn shares_worked_cases() {
             assert!(message.contains(&format!("({named},")), "{case}: {message}");
             continue;
         }
-        // Collect of this build reads only a list (#1410): `"discovered"` is the one error, and the plan is printed.
-        if relays_of(case).contains("discovered") {
-            assert_eq!(code, 2, "{case}: {doc}");
-            assert_eq!(doc["errors"].as_array().unwrap().len(), 1, "{case}: {doc}");
-            assert_eq!(doc["errors"][0]["rule"], "this-build", "{case}");
-        } else {
-            assert_eq!(code, 0, "{case}: {doc}");
-        }
+        assert_eq!(code, 0, "{case}: {doc}");
         let c = &doc["collect"];
         assert_eq!(c["socket_room"].as_f64().unwrap(), number(room), "{case}");
         let sockets = format!("{} + {} = {}", c["live"], c["history_pool"], c["sockets"]);
@@ -1401,31 +1400,19 @@ fn default_file() -> String {
     block(&spec("config.md"), "example-default", "```toml")
 }
 
-/// Property: the default file prints the example of the specification, line by line. Collect of this build refuses its
-/// `relays = "discovered"` (`this-build`, the one error, and all that the command prints) and does not apply each value
-/// yet, so the text compared is the one of the same document without that error and those marks, in the install folder
-/// of the example (its files on a real folder: tests/deploy/config_env.rs). Source of truth: the
-/// example of docs/spec/config.md#config-check and the table of its later lines, read from the spec text; the hash is
-/// the SHA-256 of the file, computed here.
+/// Property: the default file passes `--strict` and prints the example of the specification, line by line, in the
+/// install folder of the example (its files on a real folder: tests/deploy/config_env.rs). Source of truth: the example
+/// of docs/spec/config.md#config-check and the table of its later lines, read from the spec text; the hash is the
+/// SHA-256 of the file, computed here.
 #[test]
 fn default_example() {
     use sha2::{Digest, Sha256};
     let text = default_file();
     let path = named("default", &text);
     let (code, doc) = check(&path, &["--strict"]);
-    assert_eq!(code, 2, "{doc}");
-    assert_eq!(doc["errors"].as_array().unwrap().len(), 1, "{doc}");
-    assert_eq!(doc["errors"][0]["rule"], "this-build");
-    assert_eq!(doc["errors"][0]["line"], 9);
+    assert_eq!(code, 0, "{doc}");
     assert_eq!(doc["warnings"], serde_json::json!([]));
-    let (mut doc, shown) = on_terminal(&path, &[]);
-    assert!(shown.starts_with("error: bigbrotr.toml:9:10: "), "{shown}");
-    assert!(!shown.contains("\n[collect]\n"), "{shown}");
-
-    doc.errors.clear();
-    for value in &mut doc.values {
-        value.not_applied = None;
-    }
+    let (mut doc, _) = on_terminal(&path, &[]);
     doc.files = Some(crate::deploy::FilesPlan {
         generated_current: true,
         data: "./data".into(),
@@ -1446,7 +1433,6 @@ fn default_example() {
 #[test]
 fn text_fits_80_columns() {
     let spec = spec("config.md");
-    let mut examples = 0;
     for anchor in [
         "examples",
         "example-default",
@@ -1460,19 +1446,9 @@ fn text_fits_80_columns() {
             .filter(|l| !l.starts_with("keep = ")) // from v0.4
             .map(|l| format!("{l}\n"))
             .collect();
-        for text in [
-            text.clone(),
-            text.replace("\"discovered\"", "[\"wss://relay.example.com\"]"),
-        ] {
-            let (doc, shown) = on_terminal(&named(anchor, &text), &[]);
-            assert!(
-                doc.errors.iter().all(|e| e.rule == "this-build"),
-                "{anchor}: {shown}"
-            );
-            examples += usize::from(doc.errors.is_empty());
-        }
+        let (doc, shown) = on_terminal(&named(anchor, &text), &[]);
+        assert!(doc.errors.is_empty(), "{anchor}: {shown}");
     }
-    assert!(examples >= 6, "{examples} files print their values");
 
     let many = relays_file("many", 200, "16GB", None);
     let (_, shown) = on_terminal(&many, &[]);
@@ -1745,17 +1721,13 @@ fn values_print_as_written() {
 }
 
 /// Property: `--kinds 1,4,20001` prints the example of the specification, line by line; `--kind 1` is a usage error.
-/// Source of truth: the example of docs/spec/config.md#kinds, read from the spec text; the file is the default one
-/// with a listed relay, as collect of this build refuses `"discovered"`.
+/// Source of truth: the example of docs/spec/config.md#kinds, read from the spec text, on the default file.
 #[test]
 fn kinds_flag() {
     let example = block(&spec("config.md"), "kinds", "```");
     let (command, want) = example.split_once('\n').unwrap();
     assert_eq!(command, "$ bigbrotr config check --kinds 1,4,20001");
-    let path = named(
-        "kinds-flag",
-        &default_file().replace("\"discovered\"", "[\"wss://relay.example.com\"]"),
-    );
+    let path = named("kinds-flag", &default_file());
     let (doc, text) = on_terminal(&path, &[1, 4, 20001]);
     let hash = doc.hash.as_deref().unwrap();
     assert_eq!(text, want.replace("5e1d07c2", hash));
@@ -1767,17 +1739,14 @@ fn kinds_flag() {
 }
 
 /// Property: the `setup` line names only the open gaps and is not there when all are closed; `relays_see` is the
-/// `User-Agent` of net with no operator contact; the default file with a listed relay passes `--strict` (exit 0), and
-/// with `provenance = "off"` it exits 3. Source of truth: docs/spec/config.md#setup-gaps and #config-check (`--strict`),
-/// the default file of #example-default, `bigbrotr_net::USER_AGENT`.
+/// `User-Agent` of net with no operator contact; the default file passes `--strict` (exit 0), and with `provenance =
+/// "off"` it exits 3. Source of truth: docs/spec/config.md#setup-gaps and #config-check (`--strict`), the default file
+/// of #example-default, `bigbrotr_net::USER_AGENT`.
 #[test]
 fn setup_line_names_the_open_gaps() {
-    let listed_text = default_file().replace(
-        "relays = \"discovered\"",
-        "relays = [\"wss://relay.example.com\"]",
-    );
-    let listed = named("default-listed", &listed_text);
-    let (code, doc) = check(&listed, &["--strict"]);
+    let file_text = default_file();
+    let path = named("setup-gaps", &file_text);
+    let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(code, 0, "{doc}");
     assert_eq!(
         doc["setup"],
@@ -1803,9 +1772,9 @@ fn setup_line_names_the_open_gaps() {
             env.push(("BIGBROTR_HEARTBEAT_URL_FILE", secret.as_path()));
         }
         let host = Host { env: &env, ..PLAIN };
-        let (code, json) = run(&listed, &["--strict"], true, &host);
+        let (code, json) = run(&path, &["--strict"], true, &host);
         assert_eq!(code, 0);
-        let (_, shown) = run(&listed, &[], false, &host);
+        let (_, shown) = run(&path, &[], false, &host);
         let doc: Value = serde_json::from_str(&json).unwrap();
         (doc["setup"].clone(), shown)
     };
@@ -1831,7 +1800,7 @@ fn setup_line_names_the_open_gaps() {
     // provenance = "off": a warning, so --strict exits 3.
     let off = named(
         "provenance-off",
-        &listed_text.replace("# provenance = \"all\"", "provenance = \"off\""),
+        &file_text.replace("# provenance = \"all\"", "provenance = \"off\""),
     );
     let (code, doc) = check(&off, &["--strict"]);
     assert_eq!(code, 3, "{doc}");

@@ -1,0 +1,354 @@
+//! The live budget (docs/spec/collect.md#relays, "The live budget. No rotation"): which of the relays that collect
+//! reads hold a live socket, and why each other one does not. Pure: the history runner gives it what it knows of the
+//! relays at each read of the registry, and starts and stops the live parts that it says.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::IpAddr;
+
+use bigbrotr_core::RelayId;
+
+use crate::config::{self, HISTORY_FLOOR};
+
+/// The sockets of the collect share (docs/spec/flow.md#permits, "Sockets are computed"), as `config check` prints
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Sockets {
+    pub(super) live: usize,
+    pub(super) history: usize,
+}
+
+impl Sockets {
+    pub(super) fn of(share: &config::Collect) -> Sockets {
+        let count = |n| usize::try_from(n).unwrap_or(usize::MAX);
+        Sockets {
+            live: count(share.live),
+            history: count(share.history_pool),
+        }
+    }
+
+    /// The live budget and the history pool with `relays` active relays. The configuration counts the relays of the
+    /// file or of the seed list; when the registry has more, live takes sockets of the history pool down to its floor,
+    /// and both together stay what the share holds.
+    pub(super) fn split(self, relays: usize) -> Sockets {
+        let all = self.live.saturating_add(self.history);
+        let floor = usize::try_from(HISTORY_FLOOR).unwrap_or(usize::MAX);
+        let live = relays.min(all.saturating_sub(floor)).max(self.live);
+        Sockets {
+            live,
+            history: self.history.min(all - live),
+        }
+    }
+}
+
+/// What the placement knows of a relay with regard to live sockets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Standing {
+    /// It holds a live place: its live socket is on this address, or was at its last connection. `None`: no address
+    /// that a cap holds (it has not connected yet, a CDN, a proxy).
+    Live(Option<IpAddr>),
+    /// No dial of this run said that its addresses are full.
+    Free,
+    /// Its dial found no live place on any of its addresses, which are these; none while they are looked up.
+    Full(Vec<IpAddr>),
+}
+
+/// A relay that collect reads now.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Candidate {
+    pub(super) relay: RelayId,
+    pub(super) standing: Standing,
+    /// Its share of the last 7 days (`flow::Shares::week`); 0 with no sample.
+    pub(super) alone: f64,
+    /// Its line in the seed list.
+    pub(super) seed: Option<usize>,
+}
+
+/// Why a relay has socket state `revisit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reason {
+    /// The collect share holds no more live sockets.
+    LiveBudget,
+    /// Each of its addresses has all its live sockets: more memory gives it none.
+    AddressCap,
+}
+
+impl Reason {
+    /// The words of docs/spec/collect.md#relays, rule 3.
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Reason::LiveBudget => "live budget",
+            Reason::AddressCap => "address cap",
+        }
+    }
+}
+
+/// The relays with a live place, and the others, each with its reason.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Placement {
+    pub(super) live: BTreeSet<RelayId>,
+    pub(super) revisit: BTreeMap<RelayId, Reason>,
+}
+
+/// The placement of `candidates` with at most `budget` live sockets in all and `per_address` on one address. A relay
+/// that holds a place keeps it, whatever comes, also past a budget that a new start made smaller. A free place goes to
+/// the highest `alone`, then in the order of the seed list, relays outside it last, then by relay id. A relay whose
+/// addresses are all full takes none, so the next one gets it.
+pub(super) fn place(candidates: &[Candidate], budget: usize, per_address: usize) -> Placement {
+    let mut placed = Placement::default();
+    let mut on: HashMap<IpAddr, usize> = HashMap::new();
+    let mut waits = Vec::new();
+    for c in candidates {
+        match &c.standing {
+            Standing::Live(address) => {
+                placed.live.insert(c.relay);
+                if let Some(a) = address {
+                    *on.entry(*a).or_default() += 1;
+                }
+            }
+            Standing::Free | Standing::Full(_) => waits.push(c),
+        }
+    }
+    let line = |c: &Candidate| c.seed.unwrap_or(usize::MAX);
+    waits.sort_by(|a, b| {
+        b.alone
+            .total_cmp(&a.alone)
+            .then_with(|| line(a).cmp(&line(b)))
+            .then_with(|| a.relay.cmp(&b.relay))
+    });
+    for c in waits {
+        let room = match &c.standing {
+            Standing::Full(addresses) => {
+                let free = |a: &&IpAddr| on.get(*a).copied().unwrap_or(0) < per_address;
+                let Some(a) = addresses.iter().find(free) else {
+                    placed.revisit.insert(c.relay, Reason::AddressCap);
+                    continue;
+                };
+                Some(*a)
+            }
+            Standing::Live(_) | Standing::Free => None,
+        };
+        if placed.live.len() >= budget {
+            placed.revisit.insert(c.relay, Reason::LiveBudget);
+            continue;
+        }
+        placed.live.insert(c.relay);
+        if let Some(a) = room {
+            *on.entry(a).or_default() += 1;
+        }
+    }
+    placed
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    const A: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1));
+    const B: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 2));
+
+    fn relay(id: u32, standing: Standing, alone: f64, seed: Option<usize>) -> Candidate {
+        Candidate {
+            relay: RelayId(id),
+            standing,
+            alone,
+            seed,
+        }
+    }
+
+    fn free(id: u32, alone: f64, seed: Option<usize>) -> Candidate {
+        relay(id, Standing::Free, alone, seed)
+    }
+
+    // Property: a case table of the live budget: the relays with a live place and the reason of each other one. Source
+    // of truth: docs/spec/collect.md#relays, rules 1 to 3 (a relay with a live socket keeps it; a free place goes to
+    // the highest share of the last 7 days, then in the order of the seed list, then by relay id; the reasons `live
+    // budget` and `address cap`); the sets by hand. Restricted: a budget of 0, and one smaller than the places in use.
+    // Hostile: a relay on a full address with the highest share takes no place from the others.
+    #[test]
+    fn live_budget_order() {
+        use Reason::{AddressCap, LiveBudget};
+        struct Case {
+            name: &'static str,
+            candidates: Vec<Candidate>,
+            budget: usize,
+            live: &'static [u32],
+            revisit: &'static [(u32, Reason)],
+        }
+        let cases = [
+            Case {
+                name: "no relay",
+                candidates: vec![],
+                budget: 5,
+                live: &[],
+                revisit: &[],
+            },
+            Case {
+                name: "room for all",
+                candidates: vec![free(1, 0.0, None), free(2, 0.0, None)],
+                budget: 2,
+                live: &[1, 2],
+                revisit: &[],
+            },
+            Case {
+                name: "a budget of 0",
+                candidates: vec![free(1, 0.9, Some(1))],
+                budget: 0,
+                live: &[],
+                revisit: &[(1, LiveBudget)],
+            },
+            Case {
+                name: "the share before the seed list",
+                candidates: vec![
+                    free(1, 0.0, Some(1)),
+                    free(2, 0.1, Some(9)),
+                    free(3, 0.2, None),
+                ],
+                budget: 2,
+                live: &[2, 3],
+                revisit: &[(1, LiveBudget)],
+            },
+            Case {
+                name: "the seed list at the same share, a relay outside it last",
+                candidates: vec![
+                    free(1, 0.0, None),
+                    free(2, 0.0, Some(7)),
+                    free(3, 0.0, Some(2)),
+                ],
+                budget: 2,
+                live: &[2, 3],
+                revisit: &[(1, LiveBudget)],
+            },
+            Case {
+                name: "the relay id at the same line",
+                candidates: vec![free(9, 0.0, None), free(4, 0.0, None), free(6, 0.0, None)],
+                budget: 1,
+                live: &[4],
+                revisit: &[(6, LiveBudget), (9, LiveBudget)],
+            },
+            Case {
+                name: "a place in use stays, whatever comes",
+                candidates: vec![
+                    relay(5, Standing::Live(Some(A)), 0.0, None),
+                    free(1, 1.0, Some(1)),
+                ],
+                budget: 1,
+                live: &[5],
+                revisit: &[(1, LiveBudget)],
+            },
+            Case {
+                name: "a smaller budget takes no place back",
+                candidates: vec![
+                    relay(1, Standing::Live(None), 0.0, None),
+                    relay(2, Standing::Live(Some(A)), 0.0, None),
+                    free(3, 1.0, Some(1)),
+                ],
+                budget: 1,
+                live: &[1, 2],
+                revisit: &[(3, LiveBudget)],
+            },
+            Case {
+                name: "full addresses take no place, so the next relay gets it",
+                candidates: vec![
+                    relay(1, Standing::Live(Some(A)), 0.0, None),
+                    relay(2, Standing::Live(Some(A)), 0.0, None),
+                    relay(3, Standing::Full(vec![A]), 1.0, Some(1)),
+                    free(4, 0.0, None),
+                ],
+                budget: 3,
+                live: &[1, 2, 4],
+                revisit: &[(3, AddressCap)],
+            },
+            Case {
+                name: "an address with room again, up to its cap",
+                candidates: vec![
+                    relay(1, Standing::Live(Some(A)), 0.0, None),
+                    relay(2, Standing::Full(vec![A]), 0.1, None),
+                    relay(3, Standing::Full(vec![A]), 0.2, None),
+                    relay(4, Standing::Full(vec![A, B]), 0.0, None),
+                ],
+                budget: 9,
+                live: &[1, 3, 4],
+                revisit: &[(2, AddressCap)],
+            },
+            Case {
+                name: "addresses not known yet",
+                candidates: vec![relay(1, Standing::Full(vec![]), 1.0, Some(1))],
+                budget: 9,
+                live: &[],
+                revisit: &[(1, AddressCap)],
+            },
+            Case {
+                name: "the address before the budget: more memory gives it none",
+                candidates: vec![
+                    relay(1, Standing::Live(Some(A)), 0.0, None),
+                    relay(2, Standing::Live(Some(A)), 0.0, None),
+                    relay(3, Standing::Full(vec![A]), 0.0, None),
+                    relay(4, Standing::Full(vec![B]), 0.0, None),
+                ],
+                budget: 2,
+                live: &[1, 2],
+                revisit: &[(3, AddressCap), (4, LiveBudget)],
+            },
+        ];
+        for c in cases {
+            let want = Placement {
+                live: c.live.iter().map(|&r| RelayId(r)).collect(),
+                revisit: c
+                    .revisit
+                    .iter()
+                    .map(|&(r, why)| (RelayId(r), why))
+                    .collect(),
+            };
+            assert_eq!(place(&c.candidates, c.budget, 2), want, "{}", c.name);
+            // The order in which the registry gives the relays changes nothing.
+            let reversed: Vec<Candidate> = c.candidates.into_iter().rev().collect();
+            assert_eq!(place(&reversed, c.budget, 2), want, "{}, reversed", c.name);
+        }
+        assert_eq!(LiveBudget.as_str(), "live budget");
+        assert_eq!(AddressCap.as_str(), "address cap");
+    }
+
+    // Property: at "8GB", 5 MB/s and 1,812 active relays, the first 806 of the seed list hold a live socket beside a
+    // history pool of 20, and each other relay is in `revisit` for the live budget. The `config check` half at "6GB" is
+    // in tests/config/check.rs. Source of truth: the worked case "a shared machine, discovered" and the test sentence
+    // of docs/spec/config.md#shares, by hand. Restricted: a machine that holds less than half of the relays live.
+    #[test]
+    fn live_first_under_memory() {
+        let share = config::Split::of(8_000_000_000).collect;
+        let auto = config::Connections::Auto;
+        let share = config::Collect::of(share, 1_812, 3_000_000, Some(5_000_000), auto);
+        let sockets = Sockets::of(&share).split(1_812);
+        assert_eq!((sockets.live, sockets.history), (806, 20));
+        // The registry ids go against the order of the seed list.
+        let relays: Vec<Candidate> = (1..=1_812)
+            .map(|line| free(2_000 - u32::try_from(line).unwrap(), 0.0, Some(line)))
+            .collect();
+        let placed = place(&relays, sockets.live, 32);
+        let first: BTreeSet<RelayId> = relays[..806].iter().map(|c| c.relay).collect();
+        assert_eq!(placed.live, first);
+        assert_eq!(placed.revisit.len(), 1_006);
+        assert!(placed.revisit.values().all(|r| *r == Reason::LiveBudget));
+    }
+
+    // Property: with more relays in the registry than the configuration counted, live takes sockets of the history pool
+    // down to 20, and both together stay what the share holds; with fewer, both keep the values that `config check`
+    // prints. Source of truth: docs/spec/flow.md#permits ("Live comes first", the history floor of 20 sockets); the
+    // numbers by hand. Restricted: `connections = 12`, below the floor, which leaves no live socket.
+    #[test]
+    fn sockets_follow_the_registry() {
+        let of = |live, history| Sockets { live, history };
+        let share = of(100, 50);
+        assert_eq!(share.split(0), share);
+        assert_eq!(share.split(100), share);
+        assert_eq!(share.split(101), of(101, 49));
+        assert_eq!(share.split(130), of(130, 20));
+        assert_eq!(share.split(5_000), of(130, 20));
+        assert_eq!(of(806, 20).split(1_812), of(806, 20));
+        assert_eq!(of(0, 12).split(1_812), of(0, 12));
+        assert_eq!(of(3, 3).split(9), of(3, 3));
+    }
+}
