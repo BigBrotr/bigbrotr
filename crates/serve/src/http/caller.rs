@@ -14,9 +14,11 @@ use axum::response::{IntoResponse, Response};
 use bigbrotr_query::{Budget, Query, RowCount};
 
 use super::client::{Client, Trust};
+use super::origins::Operator;
 use super::problem::Problem;
 use super::share::{Limits, Pass, Shares, Standing};
 use crate::access::{Access, Holder};
+use crate::settings::Origin;
 use crate::tokens::Scope;
 use crate::web::{self, Reader};
 
@@ -31,6 +33,8 @@ pub struct App {
     /// As `reader_public`; `None` in `private` mode, in which nobody asks without a token.
     anonymous: Option<Arc<Query>>,
     trust: Trust,
+    /// `[serve] allowed_origins`.
+    origins: Vec<Origin>,
     shares: Arc<Shares>,
 }
 
@@ -43,6 +47,7 @@ impl App {
             ops: Arc::new(operator),
             anonymous: None,
             trust: Trust::default(),
+            origins: Vec::new(),
             shares: Arc::new(Shares::new(Limits::START)),
         }
     }
@@ -59,6 +64,23 @@ impl App {
     #[must_use]
     pub fn trusting(self, trust: Trust) -> App {
         App { trust, ..self }
+    }
+
+    /// The origins whose pages may send a token or a cookie. None without this.
+    #[must_use]
+    pub fn allowing(self, origins: Vec<Origin>) -> App {
+        App { origins, ..self }
+    }
+
+    pub(super) fn lists(&self, origin: &HeaderValue) -> bool {
+        self.origins
+            .iter()
+            .any(|listed| listed.as_str().as_bytes() == origin.as_bytes())
+    }
+
+    /// Whether a request with no token is one of an anonymous reader.
+    pub(super) fn is_public(&self) -> bool {
+        self.anonymous.is_some()
     }
 
     /// Other limits than `Limits::START`.
@@ -89,7 +111,7 @@ impl App {
         address: IpAddr,
         now_s: u64,
     ) -> Result<Option<Caller>, Problem> {
-        let public = self.anonymous.is_some();
+        let public = self.is_public();
         let visit = Arc::new(Visit {
             shares: Arc::clone(&self.shares),
             address,
@@ -120,7 +142,7 @@ impl App {
 
     /// The reader of a page for a request that has no caller.
     pub(super) fn nobody(&self) -> Reader {
-        if self.anonymous.is_some() {
+        if self.is_public() {
             Reader::Visitor
         } else {
             Reader::Stranger
@@ -235,5 +257,6 @@ pub(super) async fn ops_only(request: Request, next: Next) -> Response {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.extensions_mut().insert(Operator);
     response
 }

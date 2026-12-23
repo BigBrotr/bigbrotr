@@ -140,7 +140,8 @@ async fn run(
             App::public(access, operator, anonymous.map_err(|e| Failure::read(&e))?)
         }
     };
-    let app = Arc::new(app.trusting(trust));
+    let origins = config.serve.allowed_origins.clone();
+    let app = Arc::new(app.trusting(trust).allowing(origins));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
             Class::Runtime,

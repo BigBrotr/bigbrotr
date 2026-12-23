@@ -163,6 +163,11 @@ fn bearer(value: &HeaderValue) -> Option<&[u8]> {
         .then(|| secret.trim_ascii())
 }
 
+/// Whether a request names a token, right or wrong: in its `authorization` header or in a session cookie.
+pub(crate) fn has_credential(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION) || cookies(headers).next().is_some()
+}
+
 /// The values of the session cookie: a browser can send two of one name. Each cookie is read alone: a browser sends
 /// those of every other service of this host in the same line, and one of them can hold any byte.
 fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {

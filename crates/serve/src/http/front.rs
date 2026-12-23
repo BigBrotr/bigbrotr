@@ -20,6 +20,7 @@ use tracing::Instrument;
 use super::caller::App;
 use super::conn::Peer;
 use super::document;
+use super::origins::{Crossing, Operator, is_preflight};
 use super::params;
 use super::problem::Problem;
 use super::relay_path;
@@ -98,19 +99,25 @@ pub(super) async fn front(
         .as_ref()
         .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |p| p.addr().ip());
     let client = app.client(address, request.headers());
+    let api = is_api(request.uri().path());
+    let is_preflight = api && is_preflight(request.method(), request.headers());
     // The head first: its limits bound the work of the check. The check comes before the path is read, so in `private`
     // mode a stranger learns nothing of which paths exist.
     let admitted = refused(&request).map_or_else(
         || {
+            // A browser sends no credential with a preflight. It meets the routes without a caller, so none answers it.
+            if is_preflight {
+                return Ok(None);
+            }
             let (headers, path) = (request.headers(), request.uri().path());
             app.admit(headers, path, client.address, now_ms() / 1000)
         },
         Err,
     );
+    let answers_preflight = is_preflight && admitted.is_ok();
     let caller = admitted.as_ref().ok().cloned().flatten();
     let token = caller.as_ref().and_then(|c| c.name()).map(str::to_owned);
     let reader = caller.as_ref().map_or_else(|| app.nobody(), |c| c.reader());
-    let api = is_api(request.uri().path());
     let head = Head {
         method: request.method().clone(),
         api,
@@ -122,6 +129,11 @@ pub(super) async fn front(
             _ => "no-store",
         },
         takes_zstd: takes_zstd(request.headers()),
+        crossing: if api {
+            Crossing::of(&app, request.headers(), is_preflight)
+        } else {
+            Crossing::Nobody
+        },
     };
     if let Some(peer) = &peer {
         tracing::debug!(parent: &span, client = %peer.addr(), "request");
@@ -152,6 +164,12 @@ pub(super) async fn front(
                 None => answer(request).await,
             }
         }
+    };
+    let response = if answers_preflight {
+        // The routes said of which kind the path is.
+        head.crossing.preflight(is_operators(&response))
+    } else {
+        response
     };
     let standing = caller.and_then(|c| c.leave());
     let response = head
@@ -187,12 +205,14 @@ struct Head {
     /// `cache-control` of an answer that states what a resource is.
     cache: &'static str,
     takes_zstd: bool,
+    crossing: Crossing,
 }
 
 impl Head {
     /// The body of a problem, `304`, the headers of every answer (docs/spec/api.md#conventions) and its compression.
     /// `standing`: the quota of the token of the request.
     async fn finish(&self, response: Response, id: &str, standing: Option<Standing>) -> Response {
+        let is_ops = is_operators(&response);
         let status = response.status();
         let failed = status.is_client_error() || status.is_server_error();
         let (response, problem) = match response.extensions().get::<Arc<Problem>>().cloned() {
@@ -223,6 +243,7 @@ impl Head {
         if let Some(standing) = standing {
             standing.tell(headers);
         }
+        self.crossing.write(is_ops, headers);
         headers.extend(HeaderValue::from_str(id).ok().map(|v| (REQUEST_ID, v)));
         headers.insert(
             header::X_CONTENT_TYPE_OPTIONS,
@@ -300,6 +321,11 @@ impl Head {
         parts.headers.remove(header::CONTENT_LENGTH);
         Response::from_parts(parts, Body::from(body))
     }
+}
+
+/// Whether an operator route gave `response`, or refused it.
+fn is_operators(response: &Response) -> bool {
+    response.extensions().get::<Operator>().is_some()
 }
 
 /// The request with its whole body in memory. A `GET` has none that a route reads.

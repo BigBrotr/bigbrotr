@@ -1,13 +1,14 @@
 //! The HTTP surface (docs/spec/api.md): one router, and the rules that every route shares. A route is one handler that
 //! asks the query core one question. The rest is here once: the parameters (`params`), the path of a relay
 //! (`relay_path`), the document and its `etag` (`document`), the errors (`problem`), who asks (`caller`), from where
-//! (`client`) and how much (`share`), the headers and the log (`front`), the listener and its limits (`conn`).
+//! (`client`, `origins`) and how much (`share`), the headers and the log (`front`), the listener and its limits (`conn`).
 
 mod caller;
 mod client;
 mod conn;
 mod document;
 mod front;
+mod origins;
 pub mod params;
 mod problem;
 mod relay_path;

@@ -20,7 +20,7 @@ use bigbrotr_query::{
 };
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{
-    self, App, Caller, Document, Limits, Pages, Problem, Routes, Trust, params,
+    self, App, Asked, Caller, Document, Limits, Pages, Problem, Routes, Trust, params,
 };
 use bigbrotr_serve::{tokens, web};
 use bigbrotr_store::testkit::TempDb;
@@ -1233,4 +1233,207 @@ async fn global_cap() {
     // 2 M rows of at least 50,000 each: 40 answers at most, and fewer by the few rows of the other reads.
     assert!((30..=40).contains(&answered), "{answered}");
     assert_eq!(asked(addr, "/v1/probe/relays", OPS).await.status, 200);
+}
+
+/// A listed origin and one that is not.
+const FRIEND: &str = "https://app.example.org";
+const STRANGER: &str = "https://evil.example.net";
+const EXPOSED: &str =
+    "etag, link, retry-after, ratelimit, ratelimit-policy, x-request-id, x-bigbrotr-as-of-ms";
+
+/// The word of an answer on other origins: allowed origin, credentials, exposed headers.
+type Cross<'a> = [Option<&'a str>; 3];
+const CLOSED: Cross<'static> = [None; 3];
+const OPEN: Cross<'static> = [Some("*"), None, Some(EXPOSED)];
+const NAMED: Cross<'static> = [Some(FRIEND), Some("true"), Some(EXPOSED)];
+
+fn cross(answer: &Answer) -> Cross<'_> {
+    [
+        "access-control-allow-origin",
+        "access-control-allow-credentials",
+        "access-control-expose-headers",
+    ]
+    .map(|name| answer.header(name))
+}
+
+/// The two modes with `FRIEND` in `allowed_origins`: `private`, then `public`.
+async fn both_modes(db: &TempDb) -> [SocketAddr; 2] {
+    #[utoipa::path(get, path = "/v1/events")]
+    async fn events(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
+        let _ = (caller, asked);
+        Ok(Document(json!({})))
+    }
+    #[utoipa::path(post, path = "/v1/events/query")]
+    async fn by_body(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
+        let _ = (caller, asked);
+        Ok(Document(json!({})))
+    }
+    let mut addrs = Vec::new();
+    for is_public in [false, true] {
+        let (api, pages) = surfaces();
+        let api = api
+            .public(__path_events, events)
+            .public(__path_by_body, by_body);
+        let operator = query(db, "bigbrotr").await;
+        let app = if is_public {
+            App::public(access(), operator, query(db, "bigbrotr").await)
+        } else {
+            App::private(access(), operator)
+        };
+        let app = app.allowing(vec![FRIEND.parse().unwrap()]);
+        addrs.push(start(Arc::new(app), api, pages).await);
+    }
+    addrs.try_into().unwrap()
+}
+
+// Property: in `public` mode any page reads the answer of an anonymous reader, with no credential; an answer to a
+// request that names a token, one of an operator resource, a page of the web interface and everything in `private` mode
+// is for a listed origin only. Source of truth: docs/spec/api.md#access ("Other origins").
+#[tokio::test]
+async fn public_cors_is_anonymous_only() {
+    let db = TempDb::unmigrated().await;
+    let [private, public] = both_modes(&db).await;
+    let login = get(public, &format!("/login?token={OPS}")).await;
+    let cookie = login.header("set-cookie").unwrap();
+    let session = format!("cookie: {}", cookie.split(';').next().unwrap());
+    let ended = "cookie: a=b; bigbrotr_session=ops.1.00".to_owned();
+    let (none, wrong) = (String::from("accept: */*"), bearer("bbt_0"));
+    let query = r#"{"kinds":[1]}"#;
+    for (origin, listed) in [
+        (FRIEND, NAMED),
+        (STRANGER, CLOSED),
+        ("null", CLOSED),
+        ("https://app.example.org.evil.example.net", CLOSED),
+        ("http://app.example.org", CLOSED),
+    ] {
+        let from = format!("origin: {origin}");
+        for (method, target, who, status, open) in [
+            ("GET", "/v1/events?kinds=1", &none, 200, true),
+            ("HEAD", "/v1/events?kinds=1", &none, 200, true),
+            ("POST", "/v1/events/query", &none, 200, true),
+            ("GET", "/openapi.json", &none, 200, true),
+            ("GET", "/v1/events?kinds=1", &bearer(OPS), 200, false),
+            ("GET", "/v1/events?kinds=1", &bearer(READ), 200, false),
+            ("GET", "/v1/events?kinds=1", &session, 200, false),
+            ("GET", "/v1/events?kinds=1", &ended, 200, false),
+            ("GET", "/v1/events?kinds=1", &wrong, 401, false),
+            ("POST", "/v1/events/query", &session, 200, false),
+            ("GET", "/v1/status", &none, 401, false),
+            ("GET", "/v1/status", &bearer(READ), 403, false),
+            ("GET", "/v1/status", &bearer(OPS), 200, false),
+        ] {
+            let body = if method == "POST" { query } else { "" };
+            let answer = send(public, method, target, &[&from, who], body).await;
+            let what = format!("{method} {target} {who} from {origin}");
+            assert_eq!(answer.status, status, "{what}: {}", answer.text());
+            assert_eq!(cross(&answer), if open { OPEN } else { listed }, "{what}");
+
+            let answer = send(private, method, target, &[&from, who], body).await;
+            assert_eq!(cross(&answer), listed, "private, {what}");
+        }
+        for page in ["/events", "/status", "/login", "/none"] {
+            for (addr, who) in [(public, &none), (public, &session), (private, &session)] {
+                let answer = send(addr, "GET", page, &[&from, who], "").await;
+                assert_eq!(cross(&answer), CLOSED, "{page} {who} from {origin}");
+            }
+        }
+    }
+    // A shared cache keeps one answer for every anonymous reader, so it does not hang on the header.
+    assert_eq!(cross(&get(public, "/v1/events?kinds=1").await), OPEN);
+}
+
+// Property: a preflight in `public` mode allows the request of an anonymous reader and never a token; a listed origin
+// may send one, in both modes; every other preflight gets `204` with no allow header, and says nothing of which paths
+// exist in `private` mode. No handler runs. Source of truth: docs/spec/api.md#access ("Other origins").
+#[tokio::test]
+async fn preflight_never_allows_authorization() {
+    let db = TempDb::unmigrated().await;
+    let [private, public] = both_modes(&db).await;
+    let allowed = |answer: &Answer| {
+        assert_eq!((answer.status, answer.body.len()), (204, 0));
+        [
+            "access-control-allow-origin",
+            "access-control-allow-credentials",
+            "access-control-allow-methods",
+            "access-control-allow-headers",
+            "access-control-max-age",
+        ]
+        .map(|name| answer.header(name).map(str::to_owned))
+    };
+    let words = |origin, credentials: Option<&str>, names| {
+        let methods = Some("GET, HEAD, POST");
+        [origin, credentials, methods, names, Some("600")].map(|v| v.map(str::to_owned))
+    };
+    let open = words(Some("*"), None, Some("content-type"));
+    let named = words(
+        Some(FRIEND),
+        Some("true"),
+        Some("authorization, content-type"),
+    );
+    let closed: [Option<String>; 5] = Default::default();
+    let method = "access-control-request-method: POST";
+    for (names, wants_token) in [
+        ("content-type", false),
+        ("authorization", true),
+        ("content-type, Authorization", true),
+        ("content-type,authorization", true),
+    ] {
+        let names = format!("access-control-request-headers: {names}");
+        for (target, is_ops) in [
+            ("/v1/events", false),
+            ("/v1/events/query", false),
+            ("/v1/status", true),
+            ("/v1/none", false),
+        ] {
+            let ask = async |addr, origin: &str| {
+                let origin = format!("origin: {origin}");
+                let headers = [origin.as_str(), method, &names];
+                allowed(&send(addr, "OPTIONS", target, &headers, "").await)
+            };
+            let stranger = if is_ops || wants_token {
+                &closed
+            } else {
+                &open
+            };
+            assert_eq!(&ask(public, STRANGER).await, stranger, "{target} {names}");
+            assert_eq!(ask(public, FRIEND).await, named, "{target} {names}");
+            assert_eq!(ask(private, STRANGER).await, closed, "{target} {names}");
+            assert_eq!(ask(private, FRIEND).await, named, "{target} {names}");
+        }
+    }
+    // An `OPTIONS` that is no preflight is a request like another.
+    let from = format!("origin: {STRANGER}");
+    let plain = send(private, "OPTIONS", "/v1/events", &[&from], "").await;
+    assert_eq!((plain.status, cross(&plain)), (401, CLOSED));
+    let plain = send(public, "OPTIONS", "/v1/events", &[&from], "").await;
+    assert_eq!((plain.status, cross(&plain)), (405, OPEN));
+}
+
+// Property: a problem crosses origins as the answer in its place does, so a page of another origin reads what is wrong
+// and how long to wait. Source of truth: docs/spec/api.md#access ("on a `200` and on a problem alike").
+#[tokio::test]
+async fn problem_crosses_origins() {
+    let db = TempDb::unmigrated().await;
+    let from = format!("origin: {STRANGER}");
+    let [_, public] = both_modes(&db).await;
+    let long = format!("/v1/events?{}", "a".repeat(20_000));
+    for (target, status) in [
+        ("/v1/events?kinds=x", 400),
+        ("/v1/none", 404),
+        (long.as_str(), 414),
+    ] {
+        let answer = send(public, "GET", target, &[&from], "").await;
+        assert_eq!((answer.status, cross(&answer)), (status, OPEN), "{status}");
+        assert_eq!(answer.json()["status"], status);
+    }
+    let limits = Limits {
+        address_open: 0,
+        ..HOUR
+    };
+    let app = limited(&db, limits, Trust::default()).await;
+    let api = Routes::default().public(__path_relays, relays);
+    let addr = start(app, api, Pages::default()).await;
+    let answer = send(addr, "GET", "/v1/probe/relays", &[&from], "").await;
+    assert_eq!((answer.status, cross(&answer)), (429, OPEN));
+    assert!(answer.header("retry-after").is_some());
 }
