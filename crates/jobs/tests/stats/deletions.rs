@@ -164,8 +164,9 @@ async fn deletion_compliance_equals_direct() {
     monthly_rows(&rig).await;
     rig.checkpoint("relay_day", D + 9, "ok").await;
     relays(&rig, 90).await;
-    let author = |n: u64| hex32(0xa0, n);
-    let id = |n: u64| hex32(0xe0, n);
+    // Each key ends in a zero byte, which a cast of the engine from bytes to text drops.
+    let author = |n: u64| hex32(0xa0, n << 8);
+    let id = |n: u64| hex32(0xe0, n << 8);
     // Each relay of `on` gave the event at `at`.
     let given = |ev: Ev, on: &[u32], at: u64| {
         on.iter()

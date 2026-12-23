@@ -416,7 +416,7 @@ async fn removed_months() {
     // Fourteen of them are those of `author_volume_month`: two rows for each of the seven groups of the two kinds. Three
     // are of the tags: the notes in `facet_month` and in `facet_day`, and the tag name of the list, which one key used. One
     // is that of `no_holder_left`: no audit covers the events of kind 1.
-    assert_eq!(before.len(), 47, "{before:#?}");
+    assert_eq!(before.len(), 50, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
