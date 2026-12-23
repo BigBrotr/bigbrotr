@@ -37,8 +37,8 @@ pub enum Error {
     NoSql {
         name: String,
     },
-    /// The rebuild of `table` failed, so that of a table that reads it did not run.
-    NotRebuilt {
+    /// `table` has no rebuild that ended, or its rebuild of this run failed, so a table that reads it was not made.
+    NotBuilt {
         table: String,
     },
     /// The name is of no statistics table.
@@ -62,7 +62,7 @@ impl std::fmt::Display for Error {
             Error::NoMonth { month } => write!(f, "{month} is no month of created_at"),
             Error::NoOverlap { month } => write!(f, "overlap has no run of the month {month}"),
             Error::NoSql { name } => write!(f, "no job SQL file is named {name:?}"),
-            Error::NotRebuilt { table } => write!(f, "it reads {table}, whose rebuild failed"),
+            Error::NotBuilt { table } => write!(f, "it reads {table}, whose rebuild did not end"),
             Error::NoTable { name } => write!(f, "no statistics table is named {name:?}"),
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
             Error::Store(e) => std::fmt::Display::fmt(e, f),
@@ -81,7 +81,7 @@ impl std::error::Error for Error {
             | Error::NoMonth { .. }
             | Error::NoOverlap { .. }
             | Error::NoSql { .. }
-            | Error::NotRebuilt { .. }
+            | Error::NotBuilt { .. }
             | Error::NoTable { .. }
             | Error::LostLock { .. } => None,
         }

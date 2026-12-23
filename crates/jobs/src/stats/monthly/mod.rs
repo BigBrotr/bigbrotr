@@ -116,7 +116,10 @@ impl Reads {
                     .unzip();
                 Ok(vec![("relays", relays.into()), ("groups", groups.into())])
             }
-            Reads::Restricted => Ok(vec![("restricted", RESTRICTED.map(|k| k.0).to_vec().into())]),
+            Reads::Restricted => Ok(vec![(
+                "restricted",
+                RESTRICTED.map(|k| k.0).to_vec().into(),
+            )]),
         }
     }
 }
@@ -277,7 +280,9 @@ async fn locked(
     let mut runs = last_runs(session, table.name).await?;
     runs.insert(month, d);
     let position = serde_json::to_value(&runs).map_err(Error::Json)?;
-    session.set_position(&position_of(table.name), &position).await?;
+    session
+        .set_position(&position_of(table.name), &position)
+        .await?;
     Ok(Run::Done { as_of: day })
 }
 
@@ -303,7 +308,7 @@ async fn keep(
 
 /// The last insert day of a run: the last one that `relay_day` holds. A run compares the pairs of a month with those of
 /// its last run in that table, so both read the same days. `None`: `relay_day` is not built yet.
-pub(super) async fn as_of(session: &Session) -> Result<Option<Day>, Error> {
+async fn as_of(session: &Session) -> Result<Option<Day>, Error> {
     let row = derived::get(&session.pg, "relay_day").await?;
     Ok(row.map(|row| row.done_ins))
 }

@@ -18,12 +18,7 @@ pub(in crate::stats) const NEW: &str = "day_new";
 
 /// Makes the working tables new and fills them with the insert days `d1` to `d2`, one slice of at most `k` rows of
 /// those days at a time. `session` holds the job lock `day_pass`.
-pub async fn pass(
-    job: Job<'_>,
-    session: &Session,
-    days: (u16, u16),
-    k: u64,
-) -> Result<(), Error> {
+pub async fn pass(job: Job<'_>, session: &Session, days: (u16, u16), k: u64) -> Result<(), Error> {
     fill(job, session, &TABLES, days, 0..=u64::MAX, k).await
 }
 

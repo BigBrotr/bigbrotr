@@ -4,10 +4,10 @@
 -- are left out. The version of a list that held at created_at is the last one before it: the spans of an author touch.
 -- An author with no such version, or one that is stored with no tags, declared nothing that is known.
 INSERT INTO seen_only_here_slice
-SELECT one.relay AS relay, {m:UInt32},
-       multiIf(list.known = 0, 'unknown', has(list.relays, one.relay), 'yes', 'no') AS declared, count(), {d:UInt16}
+SELECT one.r AS relay, {m:UInt32},
+       multiIf(list.known = 0, 'unknown', has(list.relays, one.r), 'yes', 'no') AS declared, count(), {d:UInt16}
 FROM (
-  SELECT created_at, id, any(dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canon) AS relay
+  SELECT created_at, id, any(dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canon) AS r
   FROM sightings
   WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
     AND ins <= {d:UInt16}

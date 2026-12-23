@@ -34,7 +34,7 @@ pub struct Report {
     pub day: Day,
     /// The months of the record, as partition values, that were read through the working tables, each with its time.
     pub months: Vec<(u32, Duration)>,
-    /// The tables that failed. Each one keeps its rows and the state `rebuilding`, so the next `trigger` starts it again.
+    /// The tables that failed. Each one stays `rebuilding`, so the next `trigger` starts it again.
     pub failed: Vec<Failure>,
 }
 
@@ -138,7 +138,7 @@ pub async fn run(
         job,
         session: &session,
         removed,
-        last: u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?,
+        last: insert_day(day)?,
         canon: loaded(&session).await?,
         k,
     }
@@ -168,9 +168,18 @@ pub async fn run(
 pub async fn trigger(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>, Error> {
     let session = Session::open(job).await?;
     let pg = &session.pg;
+    let tables = tables()?;
+    let names = tables.iter().map(|t| t.name()).chain(pass::TABLES);
+    // A `running` row whose process is dead is as good as a queued one, and that of a live one has its lock.
+    let asked: Vec<String> = job::states(pg, &names.map(lock_of).collect::<Vec<_>>())
+        .await?
+        .into_iter()
+        .filter(|(_, state)| matches!(state, job::State::Queued | job::State::Running))
+        .map(|(name, _)| name)
+        .collect();
     // A broken part of a working table asks for nothing: each pass makes these tables new.
-    for (name, state) in job::states(pg, &pass::TABLES.map(lock_of)).await? {
-        if state == job::State::Queued {
+    for name in pass::TABLES.map(lock_of) {
+        if asked.contains(&name) {
             let rows = job::take(pg, &name, SystemTime::now()).await?;
             job::end(pg, &rows, true, SystemTime::now()).await?;
         }
@@ -181,20 +190,15 @@ pub async fn trigger(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Rep
     let canon = loaded(&session).await?;
     let mut due = Vec::new();
     let mut raises = Vec::new();
-    for table in tables()? {
+    for table in tables {
         let name = table.name();
         let stands = derived::get(pg, name).await?.is_some_and(|row| {
             row.state != State::Rebuilding
                 && !(table.is_sum() && row.state == State::Failed)
                 && !(table.relays() && row.canon != canon)
         });
-        // A `running` row whose process died before it wrote the state of the table is as good as a queued one.
-        let asked = job::states(pg, &[lock_of(name)])
-            .await?
-            .iter()
-            .any(|(_, state)| matches!(state, job::State::Queued | job::State::Running));
         let marks = level_raise::due(&session, name, now).await?;
-        if !stands || asked || !marks.is_empty() {
+        if !stands || asked.contains(&lock_of(name)) || !marks.is_empty() {
             due.push(name);
         }
         raises.push((name, marks));
@@ -232,8 +236,8 @@ struct Gone {
 struct Filled {
     step: &'static Step,
     next: Next,
-    /// Its checkpoint before the rebuild.
-    old: Derived,
+    /// The last insert day that it held before the rebuild.
+    done: Day,
     /// The removed months whose rows are copied.
     copied: Vec<u32>,
     canon_removed: i32,
@@ -263,22 +267,24 @@ impl Rebuild<'_> {
         for table in wanted {
             old.insert(table.name(), self.begin(table.name()).await?);
         }
-        let (by_month, others): (Vec<Table>, Vec<Table>) = wanted
+        let by_month: Vec<&'static Step> = wanted
             .iter()
-            .partition(|t| matches!(t, Table::Day(step) if step.by_month()));
+            .filter_map(|table| match table {
+                Table::Day(step) if step.by_month() => Some(*step),
+                _ => None,
+            })
+            .collect();
         if !by_month.is_empty() {
             self.by_month(&by_month, &old, &mut report).await?;
         }
-        for table in others {
+        for &table in wanted {
             let name = table.name();
-            let ran = match table.after().iter().find(|t| report.has_failed(t)) {
-                Some(&failed) => Err(Error::NotRebuilt {
-                    table: failed.to_owned(),
-                }),
-                None => match table {
-                    Table::Day(step) => self.by_step(step).await,
-                    Table::Month(table) => self.monthly(table, &old[name]).await,
-                },
+            let failed = table.after().iter().find(|t| report.has_failed(t));
+            let ran = match (table, failed) {
+                (Table::Day(step), _) if step.by_month() => continue,
+                (_, Some(&failed)) => Err(not_built(failed)),
+                (Table::Day(step), None) => self.by_step(step).await,
+                (Table::Month(table), None) => self.monthly(table, &old[name]).await,
             };
             if let Err(error) = ran {
                 report.fail(name, error);
@@ -323,16 +329,16 @@ impl Rebuild<'_> {
         })
     }
 
-    /// Fills `tables` month by month, then puts each one in place.
+    /// Fills the tables of `steps` month by month, then puts each one in place.
     async fn by_month(
         &self,
-        tables: &[Table],
+        steps: &[&'static Step],
         old: &BTreeMap<&'static str, Derived>,
         report: &mut Report,
     ) -> Result<(), Error> {
         let filled = loop {
             let gone = self.gone().await?;
-            let filled = self.fill(tables, old, &gone, report).await?;
+            let filled = self.fill(steps, old, &gone, report).await?;
             // A prune action writes its row before it removes the first one. So with no new row here, every month that
             // was not copied was read whole.
             if self.gone().await? == gone {
@@ -352,17 +358,16 @@ impl Rebuild<'_> {
         Ok(())
     }
 
-    /// Steps 2, 4 and 5 for `tables`. A table whose statement fails is in the report, and the others go on.
+    /// Steps 2, 4 and 5 for the tables of `steps`. A table whose statement fails is in the report, and the others go on.
     async fn fill(
         &self,
-        tables: &[Table],
+        steps: &[&'static Step],
         old: &BTreeMap<&'static str, Derived>,
         gone: &Gone,
         report: &mut Report,
     ) -> Result<Vec<Filled>, Error> {
         let mut filled = Vec::new();
-        for table in tables {
-            let Table::Day(step) = table else { continue };
+        for &step in steps {
             match self.new_table(step, &old[step.table], gone).await {
                 Ok(table) => filled.push(table),
                 Err(error) => report.fail(step.table, error),
@@ -370,11 +375,12 @@ impl Rebuild<'_> {
         }
         for month in self.months().await? {
             let start = Instant::now();
-            // The rows of a copied month have every row up to the last day of the table: only the days after it are new.
+            // The copied rows of a month hold every insert day up to the last one of the table: only the days after it are
+            // read.
             let mut from: BTreeMap<u16, Vec<&Filled>> = BTreeMap::new();
             for table in &filled {
                 let first = if table.copied.contains(&month) {
-                    u16::try_from(table.old.done_ins + 1).unwrap_or(0)
+                    insert_day(table.done + 1)?
                 } else {
                     0
                 };
@@ -384,13 +390,16 @@ impl Rebuild<'_> {
             }
             for (first, tables) in from {
                 let days = (first, self.last);
-                let working: Vec<&str> =
-                    tables.iter().flat_map(|t| t.step.pass).copied().collect();
+                let working: Vec<&str> = tables.iter().flat_map(|t| t.step.pass).copied().collect();
                 let seconds = monthly::seconds(month)?;
                 pass::fill(self.job, self.session, &working, days, seconds, self.k).await?;
                 for table in tables {
                     let name = table.step.table;
-                    let part = if summed(name).is_some() { "part" } else { "next" };
+                    let part = if summed(name).is_some() {
+                        "part"
+                    } else {
+                        "next"
+                    };
                     let rows = Rows {
                         days,
                         into: &format!("{name}_{part}"),
@@ -432,36 +441,44 @@ impl Rebuild<'_> {
         let mut filled = Filled {
             step,
             next,
-            old: old.clone(),
+            done: old.done_ins,
             copied: Vec::new(),
             canon_removed: 0,
-        };
-        let Some(month) = step.month.filter(|_| self.removed == Removed::Keep) else {
-            return Ok(filled);
         };
         let gone = if step.pass == [pass::NEW] {
             &gone.events
         } else {
             &gone.sightings
         };
-        filled.copied.clone_from(gone);
-        let copy = format!(
-            "INSERT INTO {name}_next SELECT * FROM {name} WHERE {month} IN {{months:Array(UInt32)}}"
-        );
-        let params = [("months", gone.clone().into())];
-        let kind = format!("{name}.copy");
-        run::statement(self.job, self.session, &copy, &params, &kind).await?;
-        filled.canon_removed = self
-            .canon_removed(old, &format!("{name}_next"), "1")
-            .await?;
+        if let Some(month) = step.month
+            && self.removed == Removed::Keep
+            && !gone.is_empty()
+        {
+            filled.canon_removed = self.canon_removed(old, name, month, gone).await?;
+            filled.copied.clone_from(gone);
+            let copy = format!(
+                "INSERT INTO {name}_next SELECT * FROM {name} WHERE {month} IN {{months:Array(UInt32)}}"
+            );
+            let params = [("months", gone.clone().into())];
+            let kind = format!("{name}.copy");
+            run::statement(self.job, self.session, &copy, &params, &kind).await?;
+        }
         Ok(filled)
     }
 
-    /// The oldest map version of the rows of `table` that `filter` names, which a build before this one wrote; 0 with no
-    /// such row.
-    async fn canon_removed(&self, old: &Derived, table: &str, filter: &str) -> Result<i32, Error> {
-        let sql = format!("SELECT 1 FROM {table} WHERE {filter} LIMIT 1");
-        let rows: Vec<u8> = run::rows(self.job, &sql, &[], &format!("{table}.kept")).await?;
+    /// The oldest map version of the rows of `table` in the months `gone`, which a build before this one wrote; 0 with
+    /// no such row. `month`: the month of a row.
+    async fn canon_removed(
+        &self,
+        old: &Derived,
+        table: &str,
+        month: &str,
+        gone: &[u32],
+    ) -> Result<i32, Error> {
+        let sql =
+            format!("SELECT 1 FROM {table} WHERE {month} IN {{months:Array(UInt32)}} LIMIT 1");
+        let params = [("months", gone.into())];
+        let rows: Vec<u8> = run::rows(self.job, &sql, &params, &format!("{table}.kept")).await?;
         Ok(match old.canon_removed {
             _ if rows.is_empty() => 0,
             0 => old.canon,
@@ -478,7 +495,9 @@ impl Rebuild<'_> {
         }
         self.session.prove().await?;
         place::exchange(self.job.store, filled.next).await?;
-        place::drop_part(self.job.store, name).await?;
+        if summed(name).is_some() {
+            place::drop_part(self.job.store, name).await?;
+        }
         let fold = format!("OPTIMIZE TABLE {name} FINAL");
         let kind = format!("{name}.optimize");
         run::statement(self.job, self.session, &fold, &[], &kind).await?;
@@ -488,19 +507,13 @@ impl Rebuild<'_> {
     /// Makes the table of `step` whole by the step itself: from every row of the tables that it reads, or from every
     /// session.
     async fn by_step(&self, step: &'static Step) -> Result<(), Error> {
-        let mut done = i32::from(self.last);
-        for table in step.after {
-            done = done.min(self.done(table).await?);
-        }
+        let done = self.done(step.after).await?;
         let without = match self.removed {
             Removed::Keep => Vec::new(),
             Removed::Drop => self.gone().await?.events,
         };
         let rows = Rows {
-            days: (
-                0,
-                u16::try_from(done).map_err(|_| Error::NoInsertDay { day: done })?,
-            ),
+            days: (0, insert_day(done)?),
             into: &format!("{}_next", step.table),
             without: &without,
         };
@@ -513,7 +526,7 @@ impl Rebuild<'_> {
 
     /// Runs every month of `table` again, but the removed ones.
     async fn monthly(&self, table: monthly::Table, old: &Derived) -> Result<(), Error> {
-        let done = self.done("relay_day").await?;
+        let done = self.done(table.after()).await?;
         let gone = self.gone().await?.sightings;
         if self.removed == Removed::Drop {
             for &month in &gone {
@@ -530,19 +543,20 @@ impl Rebuild<'_> {
                 .await;
             return Err(error);
         }
-        let months: Vec<String> = gone.iter().map(u32::to_string).collect();
-        let filter = format!("has([{}], month)", months.join(", "));
-        let canon_removed = self.canon_removed(old, table.name, &filter).await?;
+        let canon_removed = self.canon_removed(old, table.name, "month", &gone).await?;
         self.end(table.name, done, canon_removed).await
     }
 
-    /// The last insert day that `table` holds.
-    async fn done(&self, table: &str) -> Result<Day, Error> {
-        let row = derived::get(&self.session.pg, table).await?;
-        row.map(|row| row.done_ins)
-            .ok_or_else(|| Error::NoCheckpoint {
-                table: table.to_owned(),
-            })
+    /// The last insert day that each table of `after` holds: a table made from them holds no later one. The day 0: the
+    /// first rebuild of the table did not end.
+    async fn done(&self, after: &[&str]) -> Result<Day, Error> {
+        let mut done = Day::from(self.last);
+        for &table in after {
+            let row = derived::get(&self.session.pg, table).await?;
+            let row = row.filter(|row| row.done_ins > 0);
+            done = done.min(row.ok_or_else(|| not_built(table))?.done_ins);
+        }
+        Ok(done)
     }
 
     async fn end(&self, table: &str, done: Day, canon_removed: i32) -> Result<(), Error> {
@@ -555,6 +569,16 @@ impl Rebuild<'_> {
             })
             .await
     }
+}
+
+fn not_built(table: &str) -> Error {
+    Error::NotBuilt {
+        table: table.to_owned(),
+    }
+}
+
+fn insert_day(day: Day) -> Result<u16, Error> {
+    u16::try_from(day).map_err(|_| Error::NoInsertDay { day })
 }
 
 /// The key of a table of which two months of `created_at` can write the same key, while its engine keeps one row of a key:

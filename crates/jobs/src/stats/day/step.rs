@@ -81,8 +81,7 @@ pub(in crate::stats) struct Rows<'a> {
     pub(in crate::stats) without: &'a [u32],
 }
 
-const OF_DAY: &str =
-    "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
+const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
 const OF_MONTH: &str = "multiIf(month < 202001, 0, month >= 204001, 1, month)";
 
 /// Every step, each one below the steps of `after`.
@@ -324,7 +323,10 @@ pub(in crate::stats) async fn fill(
             send(job, session, file, &params).await
         }
         Fill::Periods(file) => {
-            let every = [("every", (d1 == 0).into()), ("without", rows.without.into())];
+            let every = [
+                ("every", (d1 == 0).into()),
+                ("without", rows.without.into()),
+            ];
             for period in ["day", "week", "month"] {
                 let params = [&days[..], &every, &[("period", period.into())]].concat();
                 send(job, session, file, &params).await?;
@@ -483,7 +485,11 @@ async fn insert<T: Serialize>(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::super::pass::{EVENTS, NEW, PAIRS, TABLES};
     use super::STEPS;
+    use crate::stats::sql;
 
     // Property: a table is in the order once, and below every table that its step reads, so one walk of the list runs
     // each step after its predecessors. Source of truth: the order of docs/spec/statistics.md#day-job, written here.
@@ -506,6 +512,36 @@ mod tests {
         ] {
             let step = STEPS.iter().find(|s| s.table == table);
             assert!(step.is_some_and(|s| s.after.contains(&after)), "{table}");
+        }
+    }
+
+    // Property: a step names in `pass` each working table that a file of it reads, so a rebuild never runs a file on a
+    // working table that it left empty, and it fills no table for nothing; only `current` also needs the tables that
+    // give an event its arrival. Source of truth: the files of `sql/`, and docs/spec/statistics.md#rebuild.
+    #[test]
+    fn a_step_names_the_working_tables_of_its_files() {
+        for step in STEPS {
+            let mut files = vec![sql::load(step.table).unwrap()];
+            if step.table == "deletion" {
+                files.push(sql::load("deletion_vanish").unwrap());
+            }
+            let code: Vec<&str> = files
+                .iter()
+                .flat_map(|file| file.lines())
+                .filter(|line| !line.starts_with("--"))
+                .collect();
+            let reads = |table: &&str| {
+                code.iter()
+                    .any(|line| line.contains(&format!("FROM {table}")))
+            };
+            let read: Vec<&str> = TABLES.into_iter().filter(reads).collect();
+            let expected: &[&str] = match step.table {
+                "current" => &[PAIRS, EVENTS, NEW],
+                "replication" => &[PAIRS, EVENTS],
+                _ => &read,
+            };
+            assert_eq!(step.pass, expected, "{}", step.table);
+            assert!(read.iter().all(|t| step.pass.contains(t)), "{}", step.table);
         }
     }
 }
