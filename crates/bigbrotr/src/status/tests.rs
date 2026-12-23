@@ -1256,6 +1256,114 @@ async fn alert_targets() {
     }
 }
 
+// status::migration_line. Property: `maintain.migration` of the document is that of the row of maintain, through
+// PostgreSQL alone, and the text has one line for it: `waiting` with its partitions and size and the command that it asks
+// for, `queued` with none, with no room the bytes that are missing, `running` with the partitions done, `failed` with
+// the command again; a name with control characters prints inert. No line with `null`, with a row of an older build that
+// has no such key, and with a value of another shape. The document holds to its schema. Source of truth:
+// docs/spec/cli.md#status (the line `migration`), docs/spec/api.md#res-status (`maintain.migration`).
+#[tokio::test]
+async fn migration_line() {
+    let db = TempDb::postgres_only().await;
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let d = derived();
+    row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let of = async |value: Option<Value>, style: &Style| {
+        let mut row = maintain(None);
+        if let Some(value) = value {
+            row.fields.insert(MIGRATION.to_owned(), value);
+        }
+        c.upsert_role_status(&row).await.unwrap();
+        let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+        let shown = v.doc.roles.maintain.as_ref().unwrap().migration.clone();
+        let text = text::status(&v.doc, style);
+        let lines: Vec<String> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("migration"))
+            .enumerate()
+            .take_while(|(i, l)| *i == 0 || l.starts_with("fix\t") || l.starts_with(' '))
+            .map(|(_, l)| l.to_owned())
+            .collect();
+        (shown, lines)
+    };
+    let value = |state: &str, done: u64, missing: Option<u64>| {
+        json!({
+            "name": "0014_tags_codec", "state": state, "partitions": 88, "partitions_done": done,
+            "bytes": 310_000_000_000_u64, "missing_free_bytes": missing
+        })
+    };
+    let confirm = "fix\tbigbrotr migrate --confirm=0014_tags_codec";
+    let room = Some(2_400_000_000);
+    for (state, done, missing, want) in [
+        (
+            "waiting",
+            0,
+            None,
+            vec![
+                "migration\t0014_tags_codec waiting\t88 partitions\t310 GB",
+                confirm,
+            ],
+        ),
+        (
+            "queued",
+            0,
+            None,
+            vec!["migration\t0014_tags_codec queued\t88 partitions\t310 GB"],
+        ),
+        (
+            "queued",
+            0,
+            room,
+            vec![
+                "migration\t0014_tags_codec queued\t88 partitions\t310 GB\tneeds 2.4 GB more free space",
+            ],
+        ),
+        (
+            "running",
+            0,
+            None,
+            vec!["migration\t0014_tags_codec running\t0 of 88 partitions\t310 GB"],
+        ),
+        (
+            "running",
+            12,
+            None,
+            vec!["migration\t0014_tags_codec running\t12 of 88 partitions\t310 GB"],
+        ),
+        (
+            "failed",
+            12,
+            None,
+            vec![
+                "migration\t0014_tags_codec failed\t12 of 88 partitions\t310 GB",
+                confirm,
+            ],
+        ),
+    ] {
+        let (shown, lines) = of(Some(value(state, done, missing)), &PIPE).await;
+        assert_eq!(json!(shown), value(state, done, missing));
+        assert_eq!(lines, want, "{state}");
+    }
+    let (_, lines) = of(Some(value("waiting", 0, None)), &TTY).await;
+    assert_eq!(
+        lines[..2],
+        [
+            "migration 0014_tags_codec waiting · 88 partitions · 310 GB",
+            "          fix: bigbrotr migrate --confirm=0014_tags_codec"
+        ]
+    );
+    let mut hostile = value("waiting", 0, None);
+    hostile["name"] = json!("0014_\u{1b}[31mx\ny");
+    let (_, lines) = of(Some(hostile), &PIPE).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains('\u{1b}')), "{lines:?}");
+    for none in [None, Some(Value::Null), Some(json!("waiting"))] {
+        assert_eq!(of(none, &PIPE).await, (None, Vec::new()));
+    }
+}
+
 // status::maintain_down_printed. Property: a fresh part of collect that names maintain down gives the verdict line,
 // alone with `-q`, and under it on the first screen the fix for maintain, and nothing of the stored value,
 // which a foreign writer of the row may have made; an old part says nothing of maintain: the reason is collect's own

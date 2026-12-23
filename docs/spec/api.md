@@ -1465,7 +1465,7 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
       "listen": "127.0.0.1:7070", "access_mode": "private", "requests": 1204 },
     "maintain": { "state": "idle", "since_ms": 1810107600000, "heartbeat_age_s": 9,
       "next": [ { "job": "backup", "at_ms": 1815126720000 }, { "job": "backup_verify", "at_ms": 1815128520000 } ],
-      "keep": null, "text_index": null, "rank": null } },
+      "keep": null, "text_index": null, "rank": null, "migration": null } },
   "seen": { "events": 857204118, "sightings": 8301402211, "relays": 1702, "since_ms": 1801563120000,
             "events_today": 401220, "events_yesterday": 1104871 },
   "traffic": { "month_bytes": 1500000000000, "cap_bytes": 6000000000000, "cap_reached_ms": null },

@@ -549,7 +549,8 @@ async fn backup_verify_restores_counts() {
 // Property (test `restore::refuses_non_empty`): ClickHouse with a row, or PostgreSQL with a row, is exit 2 and the
 // engines are as before; a backup of a newer schema than this binary (the files of this binary and one more) is exit
 // 2 and changes nothing. Engines that `migrate` alone has filled count as empty: a restore stopped after its
-// migrations runs again and passes. Restricted: the SQL user `collect` cannot restore into the empty B: its first DDL
+// migrations runs again and passes, and a heavy migration that `migrate` wrote `done` there has no row after it, so it
+// waits for consent as it did in A. Restricted: the SQL user `collect` cannot restore into the empty B: its first DDL
 // is refused, nothing of the backup is written into B, and the error is no success. Source of truth: the rows and
 // tables of B read before and after, the manifest rewritten here, and the grants of migration 0001.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -640,9 +641,19 @@ async fn refuses_non_empty() {
         .await
         .unwrap();
 
+    t.case("PostgreSQL holds a rewrite that was asked for");
+    let heavy = "INSERT INTO job (name, state) VALUES ('migrate:clickhouse/0099_heavy_probe', $1)";
+    b.postgres().execute(heavy, &[&"queued"]).await.unwrap();
+    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    b.postgres().execute("DELETE FROM job", &[]).await.unwrap();
+
     // B holds the tables of every migration and the rows that migrate itself writes, those of a write of `kinds` that
-    // stopped among them, as after a restore killed after its migrations: it runs again and passes.
+    // stopped among them, as after a restore killed after its migrations: it runs again and passes. The `done` row of a
+    // heavy migration, which migrate writes on empty tables, goes with it: the record of A, which the restore brings,
+    // is not in the new form.
     t.case("the engines hold what migrate wrote");
+    b.postgres().execute(heavy, &[&"done"]).await.unwrap();
     for sql in [
         "CREATE TABLE kinds_next AS kinds",
         "INSERT INTO kinds_next SELECT * FROM kinds",
@@ -652,6 +663,9 @@ async fn refuses_non_empty() {
     let doc = restore::run(b.store(), &target, &r).await.unwrap();
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &kept).await, want(&kept));
+    let sql = "SELECT count(*) FROM job WHERE starts_with(name, 'migrate:')";
+    let rewrites: i64 = b.postgres().query_one(sql, &[]).await.unwrap().get(0);
+    t.eq(rewrites, 0);
     // Now B holds rows of a restore that ended.
     t.case("a second restore");
     let e = restore::run(b.store(), &target, &r).await.unwrap_err();

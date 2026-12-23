@@ -10,14 +10,16 @@
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
 //! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
 //! released its shared hold (`lock`), applies, and deletes the announcement. Each run that applies, also with nothing
-//! pending, ends with the two steps that no file can hold, and each writes only when it has something to change: the
-//! clean-stop mark of a database where collect never ran (docs/spec/data.md#postgresql), and the table `kinds` when its
-//! rows are not those of this build (`kinds`).
+//! pending, ends with the three steps that no file can hold, and each writes only when it has something to change: the
+//! clean-stop mark of a database where collect never ran (docs/spec/data.md#postgresql), the table `kinds` when its
+//! rows are not those of this build (`kinds`), and the `done` row of a heavy migration with nothing to rewrite
+//! (`rewrite`).
 
 mod cmd;
 mod kinds;
 mod limits;
 mod lock;
+pub mod rewrite;
 pub mod schema;
 pub mod secret;
 pub mod users;
@@ -50,7 +52,7 @@ pub struct Migration {
 
 /// What a file declares in its first line, `-- online` or `-- heavy` (docs/spec/data.md#migrations). A heavy file
 /// rewrites old data of ClickHouse: `migrate` applies the part before its line `-- rewrite`, and the statements after it
-/// wait for `migrate --confirm=<its full name>`; maintain runs them.
+/// wait for `migrate --confirm=<its full name>`; maintain runs them (`rewrite`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -205,6 +207,9 @@ pub struct Options<'a> {
     /// The version of this binary: the backup before its migrations has the tag `pre-<release>`, with no suffix
     /// (`pre-0.2.0` for `0.2.0-next`).
     pub release: &'a str,
+    /// `restore` runs the files on empty engines: the `job` rows of the backup say which rewrite is done, so the run
+    /// writes none.
+    pub restore: bool,
     /// The longest wait for the schema lock in exclusive mode.
     pub wait: Duration,
     pub clock: &'a dyn Clock,
@@ -221,6 +226,7 @@ impl Options<'static> {
             backup: None,
             no_backup: false,
             release: env!("CARGO_PKG_VERSION"),
+            restore: false,
             wait: SCHEMA_WAIT,
             clock: &Wall,
         }
@@ -267,7 +273,8 @@ struct Done<'a> {
 
 /// Under the lock of `migrate`: the ledgers, the backup check, then with a migration pending the announcement, the
 /// schema lock, the files, and the end of the announcement; then the clean-stop mark of a database where collect never
-/// ran, the kinds of this build, and the rewrite that `--confirm` names.
+/// ran, the kinds of this build, the `done` row of each rewrite with nothing to rewrite, and the rewrite that `--confirm`
+/// names.
 async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let pg = store.postgres();
     pg.execute("SELECT pg_advisory_lock($1)", &[&LOCK])
@@ -308,8 +315,11 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     if !o.files.clickhouse.is_empty() {
         kinds::set(store, o.kinds).await?;
     }
+    if !o.restore {
+        rewrite::settle(store, o.files).await?;
+    }
     if let Some(m) = confirm {
-        cmd::queue(store, m).await?;
+        rewrite::queue(store, m).await?;
     }
     Ok(Done {
         applied: todo,
