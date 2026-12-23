@@ -2127,7 +2127,7 @@ Release: v0.8
 "Answers to id checks": what a relay did when a spot check asked it for an id by id ([data.md#samples](data.md#samples)). The claims select different ids, so the table keeps them apart and the read publishes two rates, never one pooled rate:
 
 - **announced and not served**: of claim `announced`, `not_served / (served + not_served)`. The relay listed the id in its NIP-77 set and did not give it.
-- **claimed absent and served by id**: of claims `known` and `elsewhere`, `served / (served + not_served)`. The walk or the set said "not here", and the relay gave the id when asked by id. A `not_served` answer here is the expected outcome (most such ids are gone, or were never sent to the relay), so only `served` carries information.
+- **claimed absent and served by id**: of claims `known` and `elsewhere`, `served / (served + not_served)`. The walk or the set said "not here", and the relay gave the id when asked by id. A `not_served` answer here is the expected outcome (most such ids are gone, or were never sent to the relay), so only `served` carries information. The spot checks take for these two claims no id of a replaceable or addressable kind ([collect.md#spot-checks](collect.md#spot-checks)), because a relay lists the newest version only and may serve an old one by id. So the rate is about the other kinds: `served` is an event that the relay has and did not list, never a replaced version, and the rate says nothing about how a relay lists profiles, follow lists and other kinds with versions.
 
 Claim `deleted_target` is read by `deletion_compliance` only. A rate is printed only with at least 20 classified answers (`served + not_served`); `not_checkable` is printed beside it and is never a zero.
 
