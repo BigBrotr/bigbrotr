@@ -3066,8 +3066,9 @@ WITH
                   -- live REQ have a req session with no until, which asked no window.
                   JSONHas(filter, 'until') AND ca >= JSONExtractUInt(filter, 'since')
                     AND ca <= JSONExtractUInt(filter, 'until') AS asked,
-                  -- the relay announced the id and did not serve it: in unserved, or one of the ids past its 100
-                  method = 'neg' AND (has(unserved, eid) OR missing > length(unserved)) AS unserved_e,
+                  -- the relay announced the id and did not serve it: in unserved, or one of the ids past its 100.
+                  -- has(unserved, eid) would drop the zero bytes at the end of an id
+                  method = 'neg' AND (arrayExists(u -> u = eid, unserved) OR missing > length(unserved)) AS unserved_e,
                   t_from <= ca AND ca < t_to AND NOT skipped AND NOT saturated AND NOT unserved_e AS proves
            FROM (SELECT s.*, x.c AS c FROM bigbrotr.sessions AS s FINAL INNER JOIN addr AS x ON x.a = s.relay
                  WHERE (s.relay, s.method, s.id) IN (

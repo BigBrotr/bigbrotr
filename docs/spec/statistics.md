@@ -2685,8 +2685,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 INSERT INTO bigbrotr.author_counts
 WITH n AS (SELECT kind, pubkey, created_at, level, fi, facets FROM bigbrotr.day_new WHERE readded = 0),
 x AS (
-  SELECT pubkey AS k, fi, min(created_at) AS f, 0 AS po, 0 AS re, 0 AS rr, 0 AS pr, 0 AS ps FROM n WHERE kind != 1059 GROUP BY k, fi
-  UNION ALL SELECT pubkey, fi, 18446744073709551615,
+  SELECT substring(pubkey, 1, 32) AS k, fi, min(created_at) AS f, 0 AS po, 0 AS re, 0 AS rr, 0 AS pr, 0 AS ps FROM n WHERE kind != 1059 GROUP BY k, fi
+  UNION ALL SELECT substring(pubkey, 1, 32), fi, 18446744073709551615,      -- a union of pubkey with f.2 drops trailing zero bytes
                    countIf(has(facets, ('note', 'note')) OR has(facets, ('note', 'quote'))), countIf(has(facets, ('note', 'reply'))),
                    0, 0, countIf(kind = 1984 AND level != 'meta')
             FROM n WHERE kind IN (1, 1984) GROUP BY pubkey, fi
@@ -2695,7 +2695,7 @@ x AS (
 SELECT toFixedString(k, 32), fi, min(f), sum(po), sum(re), sum(rr), sum(pr), sum(ps) FROM x GROUP BY k, fi;   -- fi: the insert day
 ```
 
-Rules: a reply is a kind 1 with an `e` tag whose NIP-10 marker is not `mention`: a marked reply (`root`, `reply`) or a positional one (no marker); a kind 1 that only mentions events, or quotes one with a `q` tag, is no reply and counts in `posts`. A reaction counts for the key of its last `p` tag (NIP-25), whatever its content (`+`, `-`, an emoji); self-reactions and self-reports do not count. The step reads the `facets` of `day_new` (`note`, `reacted`, `reported`, [#day-tags](#day-tags)), which the pass computed from the tags it read once: no statement reads `events` again. A key with no stored event has no `first_ca`. A kind stored at `meta` does not keep the tags that these counts read, so its events count only in `first_ca`; `config check` says so for kinds 1, 7 and 1984. Questions: q-7, q-21, q-22. Needs: `lean` or `full` for kinds 1, 7 and 1984. Size and step time not measured. Test: `author_counts_equals_direct` (a fixture with a marked reply, a positional reply, a note whose only `e` tag is a `mention` (no reply), a quote, a reaction with two `p` tags, a self-reaction, two reports of one author against one key, a gift wrap, an event re-added in a removed month).
+Rules: a reply is a kind 1 with an `e` tag whose NIP-10 marker is not `mention`: a marked reply (`root`, `reply`) or a positional one (no marker); a kind 1 that only mentions events, or quotes one with a `q` tag, is no reply and counts in `posts`. A reaction counts for the key of its last `p` tag (NIP-25), whatever its content (`+`, `-`, an emoji); self-reactions and self-reports do not count. The step reads the `facets` of `day_new` (`note`, `reacted`, `reported`, [#day-tags](#day-tags)), which the pass computed from the tags it read once: no statement reads `events` again. A key with no stored event has no `first_ca`. A kind stored at `meta` does not keep the tags that these counts read, so its events count only in `first_ca`; `config check` says so for kinds 1, 7 and 1984. Questions: q-7, q-21, q-22. Needs: `lean` or `full` for kinds 1, 7 and 1984. Size and step time not measured. Test: `author_counts_equals_direct` (a fixture with a marked reply, a positional reply, a note whose only `e` tag is a `mention` (no reply), a quote, a reaction with two `p` tags, a self-reaction, two reports of one author against one key, a gift wrap, an event re-added in a removed month, a key that ends with a zero byte).
 
 Release: v0.10
 

@@ -1,12 +1,13 @@
 -- The counts of each key per insert day (docs/spec/statistics.md#author-counts), from day_new and its facets: the notes
 -- and reports that it signed, and the reactions and reports of others that name it. A key that others name can have no
 -- event: then its first_ca is the largest number. A gift wrap has no author, and an event of a removed month that came
--- again counts in nothing. {into}: author_counts_next, or the author_counts_part of a rebuild
+-- again counts in nothing. The key is a substring: a cast of the FixedString cuts the zero bytes at its end, and the key
+-- that others name keeps them. {into}: author_counts_next, or the author_counts_part of a rebuild
 -- (docs/spec/statistics.md#rebuild).
 INSERT INTO {into:Identifier}
 WITH signed AS (SELECT kind, pubkey, created_at, level, fi, facets FROM day_new WHERE readded = 0 AND kind != 1059),
 counts AS (
-  SELECT CAST(pubkey AS String) AS key, fi, min(created_at) AS first, countIf(hasAny(facets, [('note', 'note'), ('note', 'quote')])) AS posts,
+  SELECT substring(pubkey, 1, 32) AS key, fi, min(created_at) AS first, countIf(hasAny(facets, [('note', 'note'), ('note', 'quote')])) AS posts,
          countIf(has(facets, ('note', 'reply'))) AS replies, 0 AS reactions, 0 AS reports,
          countIf(kind = 1984 AND level != 'meta') AS sent
   FROM signed GROUP BY key, fi

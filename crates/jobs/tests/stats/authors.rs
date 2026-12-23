@@ -330,7 +330,7 @@ FROM author_counts FINAL WHERE ins <= {x} GROUP BY pubkey ORDER BY pubkey";
 // author against one key count twice; nobody reacts to or reports himself; a gift wrap and an event of a removed month
 // that came again count in nothing, and a key that only others name has no first time. A rebuild gives the same rows,
 // one per key and insert day though the events of a key lie in several months. Source of truth: the direct query over
-// `events`, and the rows written here.
+// `events`, which reads the keys in hex, and the rows written here.
 #[tokio::test]
 async fn author_counts_equals_direct() {
     let rig = Rig::new().await;
@@ -338,7 +338,9 @@ async fn author_counts_equals_direct() {
         "INSERT INTO prune_log VALUES (1, now64(3), 'keep', '[202605]', ['events', 'sightings'], 'done', 1, 1, now64(3))",
     )
     .await;
-    let [a, b, c, named] = [1_u8, 2, 3, 0xab].map(|n| hex32(n, u64::from(n)));
+    // a ends with a zero byte; it signs, and others name it, on one insert day
+    let a = hex32(1, 0x100);
+    let [b, c, named] = [2_u8, 3, 0xab].map(|n| hex32(n, u64::from(n)));
     let id = hex32(4, 4);
     let mut events: Vec<Ev> = Vec::new();
     let mut add = |ev: Ev| {
@@ -406,4 +408,30 @@ async fn author_counts_equals_direct() {
     assert_eq!(rig.read(every).await, of_the_job);
     let rows = "SELECT count() = uniqExact(pubkey, ins) FROM author_counts";
     assert_eq!(rig.read(rows).await, ["1"]);
+}
+
+// Property: a key that ends with a zero byte keeps its own events and those that name it, in the day job as in a rebuild.
+// Source of truth: the events written here.
+#[tokio::test]
+async fn author_counts_of_a_key_that_ends_with_zero() {
+    let rig = Rig::new().await;
+    let (key, other) = (hex32(1, 0x100), hex32(2, 2));
+    let ev = |kind: u16, by: &str, n: u64| Ev::new(kind, by, T + n, &hex32(0xe0, n), D);
+    rig.write(&[
+        ev(1, &key, 1),
+        ev(7, &other, 2).tag(&["p", &key]),
+        ev(1984, &other, 3).tag(&["p", &key]),
+    ])
+    .await;
+    rig.run(D).await;
+    let want = [
+        format!("{key} {} 1 0 1 1 0", T + 1),
+        format!("{other} {} 0 0 0 0 1", T + 2),
+    ];
+    let rows = AUTHOR_COUNTS.replace("{x}", &D.to_string());
+    let of_the_job = rig.read(&rows).await;
+    let ran = rebuild::run(rig.job(), &["author_counts"], Removed::Keep, after(D), ONE).await;
+    assert!(ran.unwrap().unwrap().failed.is_empty());
+    assert_eq!(rig.read(&rows).await, want, "a rebuild");
+    assert_eq!(of_the_job, want, "the day job");
 }
