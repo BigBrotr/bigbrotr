@@ -17,6 +17,11 @@ pub struct EventsDoc {
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
     /// `kinds`.
     pub skipped_kinds: Vec<u16>,
+    /// The asked ids (hex), then the asked coordinates (`kind:pubkey:d`), with no stored event, in the order of the
+    /// request; absent when the filter has neither, or when nothing was read because every kind is skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub not_found: Option<Vec<String>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub page: Page,

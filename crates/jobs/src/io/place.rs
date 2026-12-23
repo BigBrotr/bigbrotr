@@ -15,14 +15,19 @@ const OWN: [&str; 4] = ["/", "/tmp", "/dev", "/dev/shm"];
 /// The most links that a path goes through, as the kernel has it.
 const LINKS_MAX: usize = 40;
 
+/// The command runs in the `cli` service, which sees the install folder alone: its working folder is `INSTALL`, that of
+/// a static binary or a CI runner is not.
+pub fn in_cli_service() -> bool {
+    std::env::current_dir().is_ok_and(|here| here == Path::new(INSTALL))
+}
+
 /// Refuses `path` when the command runs in the `cli` service and the path is on a file system of the container.
 pub(super) fn check(path: &Path, command: &str) -> Result<(), Error> {
-    let here = std::env::current_dir().unwrap_or_default();
-    if here != Path::new(INSTALL) {
+    if !in_cli_service() {
         return Ok(());
     }
     let own: BTreeSet<u64> = OWN.iter().filter_map(|p| device(Path::new(p))).collect();
-    let Some(path) = outside(&here.join(path), &own) else {
+    let Some(path) = outside(&Path::new(INSTALL).join(path), &own) else {
         return Ok(());
     };
     // A folder over `/`, `/tmp` or `/dev` of the container would hide the files that the command needs.

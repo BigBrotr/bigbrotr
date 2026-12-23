@@ -52,7 +52,7 @@ async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
 async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
     let url = db.postgres_url();
     let mut m = maintain(db, &url, courier(None, None)).await;
-    m.target = facts.backup_url.is_some();
+    m.target = facts.backup_url.is_some().then_some("file");
     m.jobs = Jobs::new(
         &TABLE,
         db.store_as(&name(db)).await,

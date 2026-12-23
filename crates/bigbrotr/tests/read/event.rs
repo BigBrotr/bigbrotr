@@ -29,9 +29,9 @@ async fn sessions_of_each(db: &TempDb, n: u32, (from, to): (u64, u64), ended: i6
 
 // Property: `event <ref> --relays --presence absent --all` gives each of the 250 relays whose session covered the event
 // without it, and not the relay that served it: 250 rows, 3 page documents with `--json`. A cursor holds in the next
-// command although the record grew between the two: with no `--at` each page is at the newest instant. A cursor of
-// another event exits 2 as one of another list, never as a wrong reference. Source of truth:
-// docs/spec/data.md#presence, docs/spec/api.md#pagination, and the rows written here.
+// command although the record grew between the two: with no `--at` each page is at the newest instant, and with a span
+// as `--at` at the instant of page 1. A cursor of another event exits 2 as one of another list, never as a wrong
+// reference. Source of truth: docs/spec/data.md#presence, docs/spec/api.md#pagination, and the rows written here.
 #[tokio::test]
 async fn absent_relays_all() {
     let now = record::now_ms();
@@ -69,6 +69,18 @@ async fn absent_relays_all() {
     assert_eq!(absent, urls);
     let rows = pages::printed(&[&args[..], &["--all"]].concat(), &env);
     assert_eq!(rows.lines().count(), 250, "{rows}");
+
+    // Page 2 is a command of its own, later than page 1: the span as written is the filter of the cursor, and the instant
+    // that it had on page 1 is the instant of page 2.
+    let at_12h = |more: &[&str]| -> Value {
+        let page = [&args[..], &["--at", "12h", "--json"], more].concat();
+        serde_json::from_str(&pages::printed(&page, &env)).unwrap()
+    };
+    let first = at_12h(&[]);
+    let second = at_12h(&["--cursor", first["next"].as_str().unwrap()]);
+    assert_eq!(second["at_ms"], first["at_ms"]);
+    assert_eq!(first["items"], walk[0]["items"]);
+    assert_eq!(second["items"], walk[1]["items"]);
 
     let at = now - HOUR;
     record::pg(

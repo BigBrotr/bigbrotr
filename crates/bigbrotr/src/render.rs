@@ -12,6 +12,7 @@ use bigbrotr_store::ops::scrub::ScrubDoc;
 use bigbrotr_store::ops::{Marks, OpsReport};
 
 use self::form::Listing;
+use self::screen::Screen;
 use crate::cli::Style;
 
 pub(crate) mod backup;
@@ -23,10 +24,12 @@ pub(crate) mod inert;
 pub(crate) mod mark;
 pub(crate) mod migrate;
 pub(crate) mod plan;
+pub(crate) mod query;
 pub(crate) mod relay;
 pub(crate) mod screen;
 pub(crate) mod sql;
 pub(crate) mod status;
+pub(crate) mod upgrade;
 
 #[cfg(test)]
 mod examples;
@@ -193,6 +196,14 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
         } else {
             let _ = writeln!(s, "disk\tfree_bytes\t{}", doc.disk.free_bytes);
             let _ = writeln!(s, "disk\tfree_ratio\t{}", doc.disk.free_ratio);
+        }
+        // A gap is a choice of the user: no warning, and in no count.
+        let gaps = doc.setup.as_deref().unwrap_or_default();
+        let facts = status::setup_facts(gaps, env!("CARGO_PKG_VERSION"));
+        if !facts.is_empty() {
+            let mut line = Screen::new(style, 12);
+            line.row("setup", &[facts]);
+            s.push_str(&line.end());
         }
     }
     let summary = &doc.summary;
@@ -395,11 +406,13 @@ mod tests {
         tty: true,
         color: false,
         quiet: false,
+        width: 80,
     };
     const PIPE: Style = Style {
         tty: false,
         color: false,
         quiet: false,
+        width: 80,
     };
 
     fn quiet(style: Style) -> Style {
@@ -469,6 +482,7 @@ mod tests {
                 history_guard_bytes: Some(51_700_000_000),
             },
             backup: None,
+            setup: None,
             prune: None,
             findings,
             summary: Summary {

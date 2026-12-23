@@ -135,9 +135,18 @@ impl Guards {
         }
     }
 
-    /// The `disk` object of `bigbrotr.status/1`. The days to the history guard need the 7-day growth (v0.3): null
-    /// until then.
-    pub fn status(&self, used_bytes: u64, volume: Volume) -> doc::Disk {
+    /// The `disk` object of `bigbrotr.status/1`. `growth_per_day`: the bytes a day of the last 7 days
+    /// (docs/spec/flow.md#growth). The days to the history guard are `None` while it is not known, and while the tables
+    /// do not grow: they never reach the guard.
+    pub fn status(
+        &self,
+        used_bytes: u64,
+        volume: Volume,
+        growth_per_day: Option<u64>,
+    ) -> doc::Disk {
+        let days = growth_per_day
+            .and_then(|growth| volume.free.saturating_sub(self.history).checked_div(growth))
+            .map(|days| u32::try_from(days).unwrap_or(u32::MAX));
         doc::Disk {
             used_bytes,
             free_bytes: volume.free,
@@ -145,7 +154,7 @@ impl Guards {
             refuse_bytes: self.refuse,
             collection_guard_bytes: self.collection,
             history_guard_bytes: self.history,
-            days_to_history_guard: None,
+            days_to_history_guard: days,
         }
     }
 }
