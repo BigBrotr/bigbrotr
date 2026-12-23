@@ -82,7 +82,7 @@ use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
 use bigbrotr_net::actor::status::{Outcome, Socket};
 use bigbrotr_net::actor::{Ids, LocalSet, Report, SessionEnd, Stop, Stored};
-use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
+use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table, VISIT};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
 use bigbrotr_store::coverage::{Held, HistoryEnd};
@@ -95,7 +95,7 @@ use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream, WantedKeys};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use super::admit::{Body, Hub, SharedMap, SpotCheck, Toward};
 use super::flow::{Acting, Actors, Shares, read_actors};
@@ -287,10 +287,10 @@ struct Sweep {
     /// would take the rows of a new session (`Store::unwant`, "The order of the caller").
     delete: JoinSet<()>,
     deletes: BTreeSet<RelayId>,
-    /// The relays that the sweep serves now, each on a place of the history pool: the pages give the fetch the rows of
-    /// these alone, so one visit of a socket brings all bodies of its relay that it has time for, and not the few of one
-    /// page.
-    serves: BTreeSet<RelayId>,
+    /// The relays that the sweep serves now, with the start of their turn, each on a place of the history pool: the
+    /// pages give the fetch the rows of these alone, so one connection brings all bodies of its relay that a turn has
+    /// time for, and not the few of one page.
+    serves: BTreeMap<RelayId, Instant>,
     /// The relays that had their turn in this round, those of `serves` too: a round gives each relay one.
     turns: BTreeSet<RelayId>,
     /// The pages of this pass have rows of relays that wait for their turn: another pass of the round follows.
@@ -594,7 +594,7 @@ impl Runner {
             {
                 sweep.at = Some(None);
                 (sweep.gave, sweep.sent, sweep.left) = (false, false, false);
-                sweep.turns = sweep.serves.clone();
+                sweep.turns = sweep.serves.keys().copied().collect();
             }
             self.sweep().await;
         }
@@ -962,7 +962,7 @@ impl Runner {
             .map(|r| r.relay)
             .chain(self.asked.keys().copied())
             .chain(self.probing.iter().copied())
-            .chain(self.sweep.serves.iter().copied())
+            .chain(self.sweep.serves.keys().copied())
             .collect();
         for relay in works {
             if let Some((reach, host)) = self.reach(relay) {
@@ -2210,24 +2210,29 @@ impl Runner {
     }
 
     /// The turn of a relay in the sweep ends, and its place is free, when the pages of the pass are read and none of
-    /// its rows is open; at the end of the visit of its socket, whatever it has left, as other relays wait; and when
-    /// its next request would wait for a connection or its host is paused. The rows it has left get the next round.
+    /// its rows is open; after `VISIT`, whatever it has left, as other relays wait; and when its next request would wait
+    /// for a connection or its host is paused. The rows it has left get the next round.
     fn end_turns(&mut self) {
-        let over = |r: &RelayId| {
+        let over = |(r, start): (&RelayId, &Instant)| {
             let session = self.sweep.sessions.get(r);
             let open = session.map_or(0, |s| self.fetch.open(*s));
-            (self.sweep.at.is_none() && open == 0)
-                || !matches!(self.reach(*r), Some((Reach::Visit | Reach::Dial(_), _)))
-                || self
-                    .parts
-                    .board
-                    .url(*r)
-                    .is_none_or(|u| self.parts.table.paused(&u).is_some())
+            let paused = |u: RelayUrl| self.parts.table.paused(&u).is_some();
+            let over = (self.sweep.at.is_none() && open == 0)
+                || start.elapsed() >= VISIT
+                || matches!(self.reach(*r), None | Some((Reach::Wait, _)))
+                || self.parts.board.url(*r).is_none_or(paused);
+            over.then_some(*r)
         };
-        let over: Vec<RelayId> = self.sweep.serves.iter().copied().filter(over).collect();
+        let over: Vec<RelayId> = self.sweep.serves.iter().filter_map(over).collect();
         for relay in over {
             self.sweep.serves.remove(&relay);
         }
+    }
+
+    /// The relays with a turn of the sweep that one more relay would wait for: not those whose request waits.
+    fn serving(&self, waiting: &BTreeSet<RelayId>) -> usize {
+        let serves = self.sweep.serves.keys();
+        serves.filter(|r| !waiting.contains(r)).count()
     }
 
     /// The sweep of `wanted` (docs/spec/collect.md#sweep): pages, at most `SWEEP_READS`, while `sweep_page` reads one. A
@@ -2235,7 +2240,7 @@ impl Runner {
     /// table, and one slow relay does not hold it.
     async fn sweep(&mut self) {
         self.end_turns();
-        let free = self.sweep.serves.difference(&self.waiting()).count() <= self.sweep_most() / 2;
+        let free = self.serving(&self.waiting()) <= self.sweep_most() / 2;
         if self.sweep.at.is_none() && self.sweep.later && free {
             self.sweep.at = Some(None);
             self.sweep.later = false;
@@ -2345,13 +2350,12 @@ impl Runner {
         let turn = |r: &RelayId| !self.sweep.turns.contains(r) && !busy.contains(r);
         let mut next: Vec<RelayId> = askable.iter().copied().filter(turn).collect();
         next.sort_by_key(|r| (!ways.visits(*r), *r));
-        let serving = self.sweep.serves.difference(&waiting).count();
-        let mut turns = self.sweep_most().saturating_sub(serving);
+        let mut turns = self.sweep_most().saturating_sub(self.serving(&waiting));
         next.retain(|r| {
             let gets = turns > 0 && ways.take(*r);
             if gets {
                 turns -= 1;
-                self.sweep.serves.insert(*r);
+                self.sweep.serves.insert(*r, Instant::now());
                 self.sweep.turns.insert(*r);
             }
             !gets
@@ -2398,7 +2402,7 @@ impl Runner {
                     .unwrap_or(0),
             };
             // A relay whose request waits has its rows of an earlier page.
-            let serves = |r: &RelayId| self.sweep.serves.contains(r) && !waiting.contains(r);
+            let serves = |r: &RelayId| self.sweep.serves.contains_key(r) && !waiting.contains(r);
             let own: Vec<RelayId> = holders.into_iter().filter(serves).collect();
             given += usize::from(!own.is_empty());
             for relay in own {
