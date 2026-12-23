@@ -1,7 +1,7 @@
 #!/bin/sh
 # v1.0 exit, row 18 of docs/EXIT.md#v1.0: import at size. The export folder of the size data set
 # (docs/spec/flow.md#size-data-set: the staging record after row 2, topped up by the event generator, at least 1 G
-# events, start value) imported with `import export` into an empty installation (docs/spec/data.md#import,
+# events, start value) imported with `import` into an empty installation (docs/spec/data.md#import,
 # docs/spec/api.md#reference-analyses). The empty installation is the install folder /work/staging/import (its own
 # Compose project); the export folder lies inside it, at /work/staging/import/size-export, because the `cli` container
 # sees only the install folder (docs/spec/cli.md#import). Two modes:
@@ -9,7 +9,7 @@
 #                                              holds no event and runs no collect, writes RUN_COMMIT (the label
 #                                              org.opencontainers.image.revision of the BigBrotr image that
 #                                              $INSTALL/compose.yaml pins: the build that imports), the start and end
-#                                              time and the exit code of `./bigbrotr import export size-export` into
+#                                              time and the exit code of `./bigbrotr import size-export` into
 #                                              the run folder /work/staging/run-import, and every 60 s
 #                                              "<unix s> <bytes>" of its data folder to disk.tsv
 #   sh tests/acceptance/v1.0-import.sh         the check, after the import
@@ -20,10 +20,10 @@
 #   (docs/spec/data.md#export);
 # - the reference analyses A01 to A08 give in ClickHouse the numbers that DuckDB gives on the export folder with its
 #   views.sql: each analysis, as written in api.md#reference-analyses (A06 in the form of each engine; T in A08 is
-#   cut.as_of_ms / 1000 of the manifest), returns the same rows in both engines; ClickHouse runs them as `admin` (the
+#   the first second after the day cut.as_of of the manifest), returns the same rows in both engines; ClickHouse runs them as `admin` (the
 #   row; `reader` has a 4 GB memory limit, docs/spec/api.md#sql-limits, and A01 counts the distinct pairs of 1 G
-#   events); the set S (the keys of A05) is not empty, else A04 to A08 compare nothing;
-# - `./bigbrotr import export size-export` exited 0;
+#   events), after maintain has closed the insert day of the end of the import; the set S (the keys of A05) is not empty, else A04 to A08 compare nothing;
+# - `./bigbrotr import size-export` exited 0;
 # - the import report equals the manifest: in imports/<N>.json of this import (bigbrotr.import/1, the newest report
 #   of the install folder, docs/spec/cli.md#import), `manifest.events` and `manifest.sightings` equal
 #   `tables.events.rows` and `tables.sightings.rows` of MANIFEST.json, `events.new` equals `manifest.events` and
@@ -61,7 +61,7 @@ if [ "${1:-}" = start ]; then
   echo "$rc" | grep -qxE '[0-9a-f]{40}' || fail "the image $img is not on this host or has no commit in its label org.opencontainers.image.revision"
   echo "$rc" > "$RUN_LOG/RUN_COMMIT"; echo "$img" > "$RUN_LOG/RUN_IMAGE"
   date +%s > "$RUN_LOG/import.start"
-  ./bigbrotr import export size-export > "$RUN_LOG/import.out" 2>&1 &
+  ./bigbrotr import size-export > "$RUN_LOG/import.out" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2> /dev/null; do echo "$(date +%s) $(du -sb "$data" | cut -f1)" >> "$RUN_LOG/disk.tsv"; sleep 60; done
   code=0; wait "$pid" || code=$?
@@ -85,9 +85,10 @@ fi
 echo "$name: import build $(cat "$RUN_LOG/RUN_IMAGE" 2> /dev/null || echo unknown), commit $rc (commit under test $under);" \
   "export written by $(jq -r '.software | "\(.version) (\(.commit))"' "$EXPORT/MANIFEST.json"); import exit $(cat "$RUN_LOG/import.exit")"
 
-check "$(cat "$RUN_LOG/import.exit")" == 0 "exit code of ./bigbrotr import export size-export"
+check "$(cat "$RUN_LOG/import.exit")" == 0 "exit code of ./bigbrotr import size-export"
 m_events=$(jq -e '.tables.events.rows' "$EXPORT/MANIFEST.json") || fail "the manifest has no tables.events.rows"
-T=$(jq -e '.cut.as_of_ms / 1000 | floor' "$EXPORT/MANIFEST.json") || fail "the manifest has no cut.as_of_ms"
+as_of=$(jq -er '.cut.as_of' "$EXPORT/MANIFEST.json") || fail "the manifest has no cut.as_of"
+T=$(date -u -d "$as_of + 1 day" +%s)
 echo "$name: manifest: events $m_events, T $T"
 [ "$m_events" -ge 1000000000 ] || fail "the data set holds $m_events events, under 1,000,000,000"
 
@@ -107,6 +108,9 @@ check "$(jq -r '.manifest.sightings' "$rep_f")" == "$m_sightings" "manifest.sigh
 check "$(jq -r '.events.new' "$rep_f")" == "$(jq -r '.manifest.events' "$rep_f")" "events.new of $rep_f against its manifest.events"
 check "$(jq -r '.sightings.written' "$rep_f")" == "$(jq -r '.manifest.sightings' "$rep_f")" "sightings.written of $rep_f against its manifest.sightings"
 
+# `current` holds the import when maintain has run its job for the insert day of the end of the import (A06, A07).
+closed_day "$INSTALL" "$(($(cat "$RUN_LOG/import.end") / 86400))"
+
 # A01 to A08: one line per analysis, "<name><TAB><engine: both, ch or duckdb><TAB><SQL>", the SQL of
 # api.md#reference-analyses on one line.
 duck() { (cd "$EXPORT" && printf '.read views.sql\n%s\n' "$1" | duckdb -batch -noheader -list -separator '	' -nullvalue '\N'); }
@@ -121,14 +125,14 @@ while IFS="$tab" read -r a engine sql; do
   if cmp -s "$RUN_LOG/$a.ch.tsv" "$RUN_LOG/$a.duckdb.tsv"; then echo "$name: $a equal, $(grep -c . "$RUN_LOG/$a.ch.tsv") rows"
   else echo "$name: $a differs: $RUN_LOG/$a.ch.tsv and $RUN_LOG/$a.duckdb.tsv" >&2; fails=1; fi
 done <<'SQL'
-A01	both	SELECT (SELECT count(*) FROM bb.event) AS events, (SELECT count(DISTINCT relay_url) FROM bb.sighting) AS relays_with_events, (SELECT count(*) FROM (SELECT DISTINCT id, relay_url FROM bb.sighting)) AS event_relay_pairs
+A01	both	SELECT (SELECT count(*) FROM bb.event) AS events, (SELECT count(DISTINCT relay) FROM bb.sighting) AS relays_with_events, (SELECT count(*) FROM (SELECT DISTINCT id, relay FROM bb.sighting)) AS event_relay_pairs
 A02	both	SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors FROM bb.event WHERE content ILIKE '%nsec1%' GROUP BY kind ORDER BY kind
 A03	both	SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors FROM bb.event WHERE CAST(tags AS VARCHAR) ILIKE '%nsec1%' GROUP BY kind ORDER BY kind
-A04	both	WITH hits AS (SELECT id FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%') SELECT relays, count(*) AS events FROM (SELECT id, count(DISTINCT relay_url) AS relays FROM bb.sighting WHERE id IN (SELECT id FROM hits) GROUP BY id) GROUP BY relays ORDER BY relays
+A04	both	WITH hits AS (SELECT id FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%') SELECT relays, count(*) AS events FROM (SELECT id, count(DISTINCT relay) AS relays FROM bb.sighting WHERE id IN (SELECT id FROM hits) GROUP BY id) GROUP BY relays ORDER BY relays
 A05	both	{S} SELECT pubkey, count(*) AS events, min(created_at) AS first, max(created_at) AS last FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s) GROUP BY pubkey ORDER BY pubkey
 A06	ch	{S} SELECT t[2] AS pubkey, count(DISTINCT f.pubkey) AS followers FROM bb.current_follows AS f ARRAY JOIN f.tags AS t WHERE t[1] = 'p' AND t[2] IN (SELECT pubkey FROM s) GROUP BY pubkey ORDER BY pubkey
 A06	duckdb	{S} SELECT t[2] AS pubkey, count(DISTINCT follower) AS followers FROM (SELECT pubkey AS follower, unnest(tags) AS t FROM bb.current_follows) WHERE t[1] = 'p' AND t[2] IN (SELECT pubkey FROM s) GROUP BY t[2] ORDER BY pubkey
-A07	both	{S} SELECT pubkey, created_at, id, CAST(deleted AS INTEGER) AS deleted FROM bb.current_profile WHERE pubkey IN (SELECT pubkey FROM s) ORDER BY pubkey
+A07	both	{S} SELECT pubkey, created_at, id, CAST(deletion_requested AS INTEGER) AS deletion_requested FROM bb.current_profile WHERE pubkey IN (SELECT pubkey FROM s) ORDER BY pubkey
 A08	both	{S} SELECT pubkey, count(*) AS events FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s) AND created_at >= 1796813892 - 7776000 AND created_at < 1796813892 GROUP BY pubkey ORDER BY pubkey
 SQL
 if cmp -s "$RUN_LOG/A06.ch.tsv" "$RUN_LOG/A06.duckdb.tsv"; then echo "$name: A06 equal (each engine's form), $(grep -c . "$RUN_LOG/A06.ch.tsv") rows"
@@ -138,7 +142,7 @@ s=$(grep -c . "$RUN_LOG/A05.ch.tsv" || true)
 [ "$s" -gt 0 ] || fail "the set S is empty: A04 to A08 compare nothing (api.md#reference-analyses)"
 
 echo "$name: reported:"
-part2=$(duck "SELECT count(DISTINCT id) FROM bb.sighting WHERE relay_url LIKE 'import:%'")
+part2=$(duck "SELECT count(DISTINCT id) FROM bb.sighting WHERE relay LIKE 'import:%'")
 echo "  events of part 1 (the staging record): $((m_events - part2)); of part 2 (the event generator): $part2"
 echo "  size of S (A05): $s keys"
 echo "  import time: $(($(cat "$RUN_LOG/import.end") - $(cat "$RUN_LOG/import.start"))) s"

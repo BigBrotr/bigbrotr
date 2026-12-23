@@ -13,7 +13,7 @@ ACC_WORK=${ACC_WORK:-/work/scratch/acceptance}
 ACC_DIRS=""
 # The paths whose change makes another build or another test: a load report or a run of an older commit counts only when
 # none of them changed since (the record path of docs/EXIT.md#runs is a part of them).
-ACC_BUILD_PATHS="crates migrations compose.yaml Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy .github/workflows tests/load gates config"
+ACC_BUILD_PATHS="crates design/study/system migrations compose.yaml Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy .github/workflows tests/load gates config"
 ACC_RECORD_PATHS="crates/core crates/net crates/store crates/bigbrotr/src/collect migrations Cargo.toml Cargo.lock"
 ACC_SUBNETS=""
 
@@ -171,6 +171,27 @@ bb_counts() {
   for v in $(ch "$1" "SELECT name FROM system.tables WHERE database = 'bb' AND engine = 'View'
                        AND position(create_table_query, '{') = 0 ORDER BY name"); do
     echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\`")"
+  done
+}
+
+# day_window: an export holds only closed insert days (docs/spec/data.md#export), so v0.4 rows 3 and 4 collect at the end
+# of a UTC day and export after its statistics job of 00:15 UTC. Outside their start window they stop at once.
+day_window() {
+  hm=$(date -u +%H%M)
+  { [ "$hm" -ge 2220 ] && [ "$hm" -lt 2315 ]; } || acc_fail "starts only between 22:20 and 23:15 UTC (now $(date -u +%H:%M)): it exports the insert day of its collect after the job of 00:15 UTC"
+}
+
+# closed_day DIR DAY: wait until maintain of that installation has run its job for the insert day DAY (days since
+# 1970-01-01): every `derived` row has state ok and `done_ins` at least DAY, less the locators, whose row holds only a
+# state, and relay_health_day, which follows the census checks. At most until 02:00 UTC of the next day.
+closed_day() {
+  while :; do
+    [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR (done_ins < $2 AND tbl NOT IN
+                    ('id_index', 'tags', 'by_time', 'by_author', 'by_arrival', 'relay_health_day'))),
+                  count(*) FILTER (WHERE tbl = 'current') FROM derived")" != "0 1" ] || return 0
+    [ "$(date -u +%s)" -lt $((($2 + 1) * 86400 + 7200)) ] \
+      || acc_fail "maintain has not closed the insert day $(date -u -d "@$(($2 * 86400))" +%F) on $(basename "$1") at $(date -u '+%F %R') UTC (a derived row not ok or behind)"
+    sleep 30
   done
 }
 

@@ -163,7 +163,7 @@ done
 sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=$target|" .env
 ./bigbrotr config env > config-env.log 2>&1 || { tail -n 20 config-env.log >&2; fail "config env failed"; }
 docker compose up -d --wait clickhouse postgres > /dev/null 2>&1 || fail "the engines of the new install do not start"
-./bigbrotr restore --list | grep -q -F "$id" || fail "restore --list does not name the backup $id"
+./bigbrotr backup list | grep -q -F "$id" || fail "backup list does not name the backup $id"
 # The merges stop on every volume, so they stay stopped for the tables that restore creates.
 vols=$(ch "$dir" "SELECT DISTINCT concat(policy_name, '.', volume_name) FROM system.storage_policies ORDER BY 1") \
   || fail "system.storage_policies of the new install cannot be read"

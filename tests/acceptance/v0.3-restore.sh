@@ -36,7 +36,7 @@
 #   partition the rows on disk (count() with `apply_deleted_mask = 0`, the rows that the orphan DELETE masked
 #   included) equal `rows`, and over the table `orphans_removed` equals the rows on disk less the visible rows;
 # - the removed rows are the orphans of docs/spec/data.md "After a restore", by the script's own SQL on B: no visible
-#   event with `ins` at or after the cut (BACKUP.json `epoch.ins`) lacks a restored sighting with `ins` at or after
+#   event with `ins` at or after the cut (BACKUP.json `epoch.insert_day`) lacks a restored sighting with `ins` at or after
 #   the cut, and every masked row (`_row_exists` 0, read with `apply_deleted_mask = 0`) has `ins` at or after the cut
 #   and no restored sighting; the cleanup acts on the insert days with provenance `all`, so every `config_log` row of
 #   B must say `all` (the default of init --yes);
@@ -87,7 +87,7 @@ pg "$a" "SELECT tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 
 LC_ALL=C sort -u "$a/pg.tables" > "$a/pg.want"
 test -s "$a/pg.want" || acc_fail "the old host has no PostgreSQL table"
 # The backup this script made: its id from `backup run --json` (bigbrotr.backup.run/1, docs/spec/cli.md#json-contract; the id
-# key as in the items of bigbrotr.backup.list/1, docs/spec/cli.md#backup), never the newest of the list, which can be
+# key as in the items of bigbrotr.backups/1, docs/spec/cli.md#backup), never the newest of the list, which can be
 # a daily backup of maintain that ended later.
 id=$(jq -r 'select(.format == "bigbrotr.backup.run/1" and .ok == true) | .id // empty' "$a/backup.json")
 test -n "$id" || acc_fail "backup run --json printed no bigbrotr.backup.run/1 with ok true and an id"
@@ -110,8 +110,9 @@ sr=$(jq '[.tables[] | select(.table == "samples") | .rows] | add // 0' "$manifes
 if [ "$sr" -gt 0 ] 2> /dev/null; then echo "$ACC_NAME: BACKUP.json holds $sr samples rows (row 18): compared below, partition by partition"
 else echo "$ACC_NAME: BACKUP.json holds no samples row: no spot check ran in the 10 minutes, so this run does not show row 18's samples clause"; fi
 echo "$ACC_NAME: BACKUP.json names the $(grep -c . "$a/parts.want") partitions and $(grep -c . "$a/pg.want") PostgreSQL tables of the old host"
-cut=$(jq -r '.epoch.ins // empty' "$manifest")
-echo "$cut" | grep -qxE '[0-9]+' || acc_fail "BACKUP.json has no epoch.ins (the insert day of the cut)"
+cut=$(jq -r '.epoch.insert_day // empty' "$manifest")
+echo "$cut" | grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || acc_fail "BACKUP.json has no epoch.insert_day (the insert day of the cut)"
+cut=$(($(date -u -d "$cut" +%s) / 86400))  # the raw tables hold the day as a number
 (cd "$a" && docker compose down > /dev/null 2>&1)
 
 install restore-b; b=$DIR
@@ -132,7 +133,7 @@ volumes() {
   done < "$b/volumes.tsv"
 }
 volumes STOP
-bb "$b" restore --list > /dev/null || acc_fail "restore --list exited $?"
+bb "$b" backup list > /dev/null || acc_fail "backup list exited $?"
 restore_start=$(date +%s)
 rc=0; bb "$b" restore "$id" --confirm="$id" --json > "$b/restore.json" 2> "$b/restore.err" || rc=$?
 [ "$rc" -eq 0 ] || { tail -n 20 "$b/restore.err" >&2; acc_fail "restore $id --json exited $rc (want 0)"; }

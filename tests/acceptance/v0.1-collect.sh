@@ -32,7 +32,7 @@ test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: run the start mode 
 start=$(cat "$RUN_LOG/RUN_START")
 want="bigbrotr $(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 # a build that is not a release adds "+" and the first 7 digits of its commit (docs/spec/collect.md#user-agent)
-$BB --version | grep -Eqx "$(printf %s "$want" | sed 's/\./\\./g')(\+[0-9a-f]{7})?" || fail "the staging binary is not $want"
+$BB --version | cut -d' ' -f1,2 | grep -Eqx "$(printf %s "$want" | sed 's/\./\\./g')(\+[0-9a-f]{7})?" || fail "the staging binary is not $want"
 test "$(grep -c '^wss\?://' config/tracer-relays.txt)" -eq 20 || fail "config/tracer-relays.txt does not hold 20 relays"
 counts=$($CH --query "SELECT uniqExact(id), count(), uniqExact(relay), toInt64(toUnixTimestamp64Milli(max(fs)) - toUnixTimestamp64Milli(min(fs)))
   FROM (SELECT id, relay, min(first_seen) AS fs FROM bigbrotr.sightings WHERE src = 0

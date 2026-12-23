@@ -1,6 +1,7 @@
 #!/bin/sh
 # v0.4 exit, row 3 of docs/EXIT.md#v0.4: round trip between two installations (docs/spec/data.md#import, the reference
 # analyses of docs/spec/api.md#reference-analyses).
+# Starts between 22:20 and 23:15 UTC, else exit 1 at once; ends in at most about 2 h.
 # 1. oracle/events.py makes keys and signs events with them: kind 1 notes with the string nsec1 in the content or in a
 #    tag, the kind 0 profile of each such key, and kind 3 lists of other made keys that tag them (kinds that a default
 #    installation keeps `full`).
@@ -11,38 +12,33 @@
 # 3. Installation A: init --yes, the replay relay added, and before the collect a path address wss://<host>/acceptance-alias
 #    added for active root relays of A, so these addresses collect sightings; 10 minutes of collect; then each path
 #    address with sightings is made an alias of its root with `relay alias <url> --of <url> --confirm=<url>` (at least
-#    3); then collect and census stop, so the export holds every row of A; `export --out`.
+#    3); then collect and census stop before 00:00 UTC, and the script waits until maintain has run its job for that insert
+#    day (00:15 UTC), so the export holds every row of A; `export --out`.
 # 4. Installation B: collect and census never start (a Compose profile never turned on), so B has no record rows; the
 #    import runs without collect (docs/spec/flow.md#governor); its registry holds two active addresses of A, one of
 #    them blocked with `relay block <url> --confirm=<host>` (another state, not an alias decision); both must be
-#    relays of B before the import. Then `import export` of A's folder into B: exit 0.
-# 5. The relay map: after the alias decisions on A, and after the import on B, `maintain rebuild relay_day` on each
+#    relays of B before the import. Then `import` of A's folder into B: exit 0.
+# 5. The relay map: after the alias decisions on A, and after the import on B, `rebuild relay_day` on each
 #    (exit 0). A rebuild of a relay table first reloads the relay map when changes wait, and the reload rebuilds every
 #    relay table (docs/spec/cli.md#rebuild, trigger 3 of docs/spec/data.md#canonical). So the map never waits for the
 #    hour of heavy jobs. A rebuild ends at step 7 of docs/spec/statistics.md#rebuild: its `derived` row has
 #    state ok and canon = the loaded map version. The script waits, at most 60 min after B's rebuild, until on A and
 #    on B the map has a version (max(version) of relay_canon, above 0: both hold aliases) and every `derived` row of a
 #    relay table (the list of statistics.md#rebuild) has state ok and canon equal to it, relay_day among them.
-# 6. `current` is computed per closed insert day (docs/spec/statistics.md#current, #day-job): the script waits until the
-#    UTC day D of the end of the import has ended and maintain has run its job for D on A and on B: A and B have the
-#    same set of `derived` rows, and every one has state ok and `done_ins` at least D (own SQL), less the locators,
-#    whose row holds only a state, and relay_health_day, which follows the UTC days of census checks (B runs no
-#    census); and A and B map every address of the folder to the same canonical URL through the loaded relay map
+# 6. A and B map every address of the folder to the same canonical URL through the loaded relay map
 #    (dictGetOrDefault('bigbrotr.canon', ...)), with each alias address of A mapped to its root.
-#    maintain checks the closed days at 00:15 UTC and then every 5 minutes (statistics.md#day-job), so the wait is
-#    at most until 03:00 UTC of D + 1. A's collect and B's import end on or before D, so every insert day of both is
-#    closed then. So the wall time is up to about 24 h: started between 22:00 and 23:15 UTC, the script ends in
-#    about 2 h.
 # Pass:
 # - A holds every made event at level full (the script's own SQL), so the replay relay was collected; at least 3
 #   alias addresses have sightings on A before their alias decision;
-# - each of A01 to A08 returns the same rows on A and on B (A06 in its ClickHouse form; T = cut.as_of_ms / 1000 of the
-#   manifest in place of 1796813892 in A08); A06 returns, on both, every made key with nsec1 with `followers` equal to
+# - each of A01 to A05 and A08 returns the same rows on A and on B (T, the first second after the day cut.as_of of the
+#   manifest, in place of 1796813892 in A08); A06 and A07 return the same rows on A and in DuckDB on the folder with its
+#   views.sql (each engine its form of A06), because `current` of B holds the import only when its day is closed: v1.0
+#   row 18 compares them on the importing installation; A06 returns, on both, every made key with nsec1 with `followers` equal to
 #   the number of made follower keys; A07 returns, on both, every made key with nsec1 with the id of its made kind 0;
 #   S (the authors that A02 or A03 find) holds every made key with nsec1, on both; the script prints the size of S;
 # - every address of A's relays file is one relay of B, each with its own id (no address merged into another);
 # - an address new to B (docs/spec/data.md#import), with discovered_source = 'import:<N>' (N the `import` of the
-#   report): an alias in the folder (state alias) is an alias in B, alias_of naming the relay of its alias_of_url and
+#   report): an alias in the folder (state alias) is an alias in B, alias_of naming the relay of its alias_of and
 #   alias_method = 'import'; any other address is `active` when the folder's checks hold an `open` with status ok for
 #   it, else `dormant` (A was installed by this script, so every check of the folder is in the last 30 days of the cut);
 # - each address that the script made an alias on A is an alias of its root in the folder, is new to B, and is an
@@ -58,6 +54,7 @@ ACC_NAME=v0.4-roundtrip
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need "docker compose" docker gh git jq duckdb python3
+day_window
 td=$(artefact candidate-test-dial)
 candidate "$td"
 s=$(sha)
@@ -113,31 +110,30 @@ done < "$a/aliases.txt"
 n=$(grep -c . "$a/aliased.txt") || true
 [ "$n" -ge 3 ] || acc_fail "only $n path addresses have sightings on A to make an alias of (want at least 3)"
 [ "$(pg "$a" "SELECT count(*) FROM relay WHERE state = 'alias' AND alias_method = 'operator'")" -ge 3 ] || acc_fail "A holds fewer than 3 operator aliases"
-bb "$a" maintain rebuild relay_day < /dev/null > "$a/rebuild.out" 2>&1 \
-  || { tail -n 20 "$a/rebuild.out" >&2; acc_fail "maintain rebuild relay_day on A after the alias decisions exited non-zero"; }
+bb "$a" rebuild relay_day < /dev/null > "$a/rebuild.out" 2>&1 \
+  || { tail -n 20 "$a/rebuild.out" >&2; acc_fail "rebuild relay_day on A after the alias decisions exited non-zero"; }
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1) || acc_fail "docker compose stop collect census failed on A"
+day=$(($(date -u +%s) / 86400)); as_of=$(date -u -d "@$((day * 86400))" +%F)
+[ "$(ch "$a" "SELECT min(ins), max(ins) FROM bigbrotr.events" | tr '\t' ' ')" = "$day $day" ] || acc_fail "the events of A are not all of the insert day $as_of"
+closed_day "$a" "$day"
+echo "$ACC_NAME: maintain closed the insert day $as_of on A"
 bb "$a" export --out exports/a > "$a/export.out" || acc_fail "export exited $?"
 ex="$a/exports/a"
 jq -e '.format == "bigbrotr.export/1"' "$ex/MANIFEST.json" > /dev/null || acc_fail "no bigbrotr.export/1 manifest"
-t=$(jq '.cut.as_of_ms / 1000 | floor' "$ex/MANIFEST.json")
+[ "$(jq -r .cut.as_of "$ex/MANIFEST.json")" = "$as_of" ] || acc_fail "the cut of the export is not the insert day of A's collect, $as_of"
+t=$(date -u -d "$as_of + 1 day" +%s)
 dq() { duckdb -noheader -csv :memory: "$@"; }
-dq -c "COPY (SELECT url, state, coalesce(alias_of_url, '') FROM read_parquet('$ex/relays/*.parquet') ORDER BY url) TO '$a/folder-relays.csv' (HEADER false)" \
-  || acc_fail "DuckDB cannot read url, state and alias_of_url of the relays file"
+dq -c "COPY (SELECT url, state, coalesce(alias_of, '') FROM read_parquet('$ex/relays/*.parquet') ORDER BY url) TO '$a/folder-relays.csv' (HEADER false)" \
+  || acc_fail "DuckDB cannot read url, state and alias_of of the relays file"
 python3 -c 'import csv, sys; [print(r[0]) for r in csv.reader(open(sys.argv[1]))]' "$a/folder-relays.csv" > "$a/folder-urls.txt"
-# The addresses with a successful open in the folder's checks (type open, status ok; text or enum number).
+# The addresses with a successful open in the folder's checks (type open, status ok).
 nck=$(jq '.tables.checks.files // -1' "$ex/MANIFEST.json")
 [ "$nck" -ge 0 ] || acc_fail "the manifest of A's export has no table checks (docs/spec/data.md#export): the start state of a new address cannot be judged"
 if [ "$nck" -eq 0 ]; then
   : > "$a/folder-open.txt"
 else
   ck="read_parquet('$ex/checks/**/*.parquet', hive_partitioning = true)"
-  cols=$(dq -c "SELECT column_name FROM (DESCRIBE SELECT * FROM $ck)") || acc_fail "DuckDB cannot read the checks of the folder"
-  if echo "$cols" | grep -qx relay_url; then rel="c.relay_url"; join=""
-  elif echo "$cols" | grep -qx relay; then rel="r.url"; join="JOIN read_parquet('$ex/relays/*.parquet') AS r ON r.relay_id = c.relay"
-  else acc_fail "the checks of the folder have no column relay_url or relay"
-  fi
-  dq -c "COPY (SELECT DISTINCT $rel FROM $ck AS c $join WHERE CAST(c.type AS VARCHAR) IN ('open', '1')
-                AND CAST(c.status AS VARCHAR) IN ('ok', '1') ORDER BY 1) TO '$a/folder-open.txt' (HEADER false)" \
+  dq -c "COPY (SELECT DISTINCT url FROM $ck WHERE type = 'open' AND status = 'ok' ORDER BY 1) TO '$a/folder-open.txt' (HEADER false)" \
     || acc_fail "DuckDB cannot read the open checks of the folder"
 fi
 pg "$a" "SELECT r.url, coalesce(t.url, '') FROM relay AS r LEFT JOIN relay AS t ON t.id = r.alias_of ORDER BY r.url" > "$a/registry.txt"
@@ -160,14 +156,14 @@ for u in "$1" "$2"; do
   awk -v u="$u" '$1 == u { f = 1 } END { exit !f }' "$b/registry-before.txt" || acc_fail "$u is not a relay of B before the import (relay add left it a candidate?): the held case is not tested"
 done
 cp -r "$ex" "$b/export-a"
-rc=0; bb "$b" import export export-a > "$b/import.out" 2>&1 || rc=$?
-[ "$rc" -eq 0 ] || { tail -n 20 "$b/import.out" >&2; acc_fail "import export exited $rc (want 0)"; }
+rc=0; bb "$b" import export-a > "$b/import.out" 2>&1 || rc=$?
+[ "$rc" -eq 0 ] || { tail -n 20 "$b/import.out" >&2; acc_fail "import exited $rc (want 0)"; }
 rep=""
 for f in "$b"/imports/*.json; do [ -f "$f" ] && rep=$f; done
 test -n "$rep" || acc_fail "the import wrote no report imports/<N>.json in $b"
 jq -e '.format == "bigbrotr.import/1"' "$rep" > /dev/null || acc_fail "$rep is not bigbrotr.import/1"
-bb "$b" maintain rebuild relay_day < /dev/null > "$b/rebuild.out" 2>&1 \
-  || { tail -n 20 "$b/rebuild.out" >&2; acc_fail "maintain rebuild relay_day on B after the import exited non-zero"; }
+bb "$b" rebuild relay_day < /dev/null > "$b/rebuild.out" 2>&1 \
+  || { tail -n 20 "$b/rebuild.out" >&2; acc_fail "rebuild relay_day on B after the import exited non-zero"; }
 
 # 5. Wait until the map reloads have ended on A and B: every relay table rebuilt with the loaded map version.
 relay_tables="'relay_day', 'relay_kind_month', 'relay_span', 'replication', 'seen_only_here', 'replication_month',
@@ -188,19 +184,7 @@ for x in "$a" "$b"; do
 done
 echo "$ACC_NAME: the relay map reloaded on A and B; every relay table rebuilt with it"
 
-# 6. Wait until maintain has closed the insert day of the import, and so every insert day of A's collect, on A and B.
-d=$(( $(date -u +%s) / 86400 ))
-for x in "$a" "$b"; do
-  m=$(ch "$x" "SELECT max(ins) FROM bigbrotr.events") || acc_fail "cannot read max(ins) on $(basename "$x")"
-  [ "$m" -le "$d" ] || acc_fail "$(basename "$x") has events with insert day $m after the day $d of the end of the import"
-done
-deadline=$(( (d + 1) * 86400 + 3 * 3600 ))
-echo "$ACC_NAME: import ended on insert day $d; waiting until maintain has run day $d on A and B and both load the same relay map (at most until $(date -u -d "@$deadline" '+%F %R') UTC)"
-day_done() {  # day_done DIR: every derived row ok, at insert day d or later but the locators and relay_health_day; current among them
-  [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR (done_ins < $d AND tbl NOT IN
-                  ('id_index', 'tags', 'by_time', 'by_author', 'by_arrival', 'relay_health_day'))) FROM derived")" = 0 ] \
-    && [ "$(pg "$1" "SELECT count(*) FROM derived WHERE tbl = 'current'")" = 1 ]
-}
+# 6. The same relay map on A and B.
 canon_q="SELECT r.url, c.url FROM (SELECT id, argMax(url, discovered_at) AS url,
                                           dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS cid
                                    FROM bigbrotr.relays GROUP BY id) AS r
@@ -214,29 +198,24 @@ same_map() {  # same_map: A and B map each folder address to the same canonical 
   cmp -s "$a/canon.tsv" "$b/canon.tsv" || return 1
   while read -r au u; do grep -qxF "$(printf '%s\t%s' "$au" "$u")" "$a/canon.tsv" || return 1; done < "$a/aliased.txt"
 }
-while :; do
-  why=""
-  day_done "$a" || why="maintain has not closed insert day $d on A (a derived row not ok or behind)"
-  [ -n "$why" ] || day_done "$b" || why="maintain has not closed insert day $d on B (a derived row not ok or behind)"
-  [ -n "$why" ] || [ "$(pg "$a" "SELECT string_agg(tbl, ' ' ORDER BY tbl) FROM derived")" = "$(pg "$b" "SELECT string_agg(tbl, ' ' ORDER BY tbl) FROM derived")" ] \
-    || why="A and B have other sets of derived tables"
-  [ -n "$why" ] || same_map || why="the relay maps of A and B differ on the folder addresses, or A does not map its aliases to their roots"
-  [ -n "$why" ] || break
-  [ "$(date -u +%s)" -lt "$deadline" ] || acc_fail "$why at $(date -u '+%F %R') UTC"
-  sleep 60
+until same_map; do
+  [ "$(date -u +%s)" -lt "$end" ] || acc_fail "the relay maps of A and B differ on the folder addresses, or A does not map its aliases to their roots, 60 min after the rebuild on B"
+  sleep 30
 done
 
-# The reference analyses A01 to A08 (docs/spec/api.md#reference-analyses), A06 in its ClickHouse form.
+# The reference analyses A01 to A08 (docs/spec/api.md#reference-analyses): on A and on B, A06 and A07 on A and in
+# DuckDB on the folder.
+duck() { (cd "$ex" && printf '.read views.sql\n%s\n' "$1" | duckdb -batch -noheader -list -separator '	' -nullvalue '\N'); }
 S="WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')"
 analyses() {
   cat <<EOF
-SELECT (SELECT count(*) FROM bb.event) AS events, (SELECT count(DISTINCT relay_url) FROM bb.sighting) AS relays_with_events, (SELECT count(*) FROM (SELECT DISTINCT id, relay_url FROM bb.sighting)) AS event_relay_pairs
+SELECT (SELECT count(*) FROM bb.event) AS events, (SELECT count(DISTINCT relay) FROM bb.sighting) AS relays_with_events, (SELECT count(*) FROM (SELECT DISTINCT id, relay FROM bb.sighting)) AS event_relay_pairs
 SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors FROM bb.event WHERE content ILIKE '%nsec1%' GROUP BY kind ORDER BY kind
 SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors FROM bb.event WHERE CAST(tags AS VARCHAR) ILIKE '%nsec1%' GROUP BY kind ORDER BY kind
-WITH hits AS (SELECT id FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%') SELECT relays, count(*) AS events FROM (SELECT id, count(DISTINCT relay_url) AS relays FROM bb.sighting WHERE id IN (SELECT id FROM hits) GROUP BY id) GROUP BY relays ORDER BY relays
+WITH hits AS (SELECT id FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%') SELECT relays, count(*) AS events FROM (SELECT id, count(DISTINCT relay) AS relays FROM bb.sighting WHERE id IN (SELECT id FROM hits) GROUP BY id) GROUP BY relays ORDER BY relays
 $S SELECT pubkey, count(*) AS events, min(created_at) AS first, max(created_at) AS last FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s) GROUP BY pubkey ORDER BY pubkey
 $S SELECT t[2] AS pubkey, count(DISTINCT f.pubkey) AS followers FROM bb.current_follows AS f ARRAY JOIN f.tags AS t WHERE t[1] = 'p' AND t[2] IN (SELECT pubkey FROM s) GROUP BY pubkey ORDER BY pubkey
-$S SELECT pubkey, created_at, id, CAST(deleted AS INTEGER) AS deleted FROM bb.current_profile WHERE pubkey IN (SELECT pubkey FROM s) ORDER BY pubkey
+$S SELECT pubkey, created_at, id, CAST(deletion_requested AS INTEGER) AS deletion_requested FROM bb.current_profile WHERE pubkey IN (SELECT pubkey FROM s) ORDER BY pubkey
 $S SELECT pubkey, count(*) AS events FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s) AND created_at >= $t - 7776000 AND created_at < $t GROUP BY pubkey ORDER BY pubkey
 EOF
 }
@@ -245,9 +224,14 @@ analyses > "$a/analyses.sql"
 while IFS= read -r q; do
   i=$((i + 1))
   ch "$a" "$q" > "$a/A0$i.tsv" || acc_fail "A0$i fails on A"
-  ch "$b" "$q" > "$b/A0$i.tsv" || acc_fail "A0$i fails on B"
-  cmp -s "$a/A0$i.tsv" "$b/A0$i.tsv" || { diff "$a/A0$i.tsv" "$b/A0$i.tsv" | head -n 10 >&2; acc_fail "A0$i returns other rows on B than on A"; }
-  echo "$ACC_NAME: A0$i equal on A and B ($(wc -l < "$a/A0$i.tsv") rows)"
+  other=B
+  case $i in
+    6) other="the folder"; duck "$S SELECT t[2] AS pubkey, count(DISTINCT follower) AS followers FROM (SELECT pubkey AS follower, unnest(tags) AS t FROM bb.current_follows) WHERE t[1] = 'p' AND t[2] IN (SELECT pubkey FROM s) GROUP BY t[2] ORDER BY pubkey" > "$b/A06.tsv" ;;
+    7) other="the folder"; duck "$q" > "$b/A07.tsv" ;;
+    *) ch "$b" "$q" > "$b/A0$i.tsv" ;;
+  esac || acc_fail "A0$i fails on $other"
+  cmp -s "$a/A0$i.tsv" "$b/A0$i.tsv" || { diff "$a/A0$i.tsv" "$b/A0$i.tsv" | head -n 10 >&2; acc_fail "A0$i returns other rows on $other than on A"; }
+  echo "$ACC_NAME: A0$i equal on A and $other ($(wc -l < "$a/A0$i.tsv") rows)"
 done < "$a/analyses.sql"
 # The made keys with nsec1, their kind 0 ids and the number of made followers, from the made files.
 awk '$1 != "follower" { print $2 }' "$a/made/keys.tsv" | sort > "$a/made-nsec1.txt"
@@ -260,12 +244,12 @@ for x in "$a" "$b"; do
   [ "$missing" -eq 0 ] || acc_fail "S on $side lacks $missing of the made keys with nsec1"
   missing=$(awk -F '\t' -v n="$followers" 'NR == FNR { w[$1] = 1; next } $2 == n { delete w[tolower($1)] } END { for (k in w) print k }' \
               "$a/made-nsec1.txt" "$x/A06.tsv" | wc -l)
-  [ "$missing" -eq 0 ] || acc_fail "A06 on $side lacks $missing made keys with nsec1, or gives them other than $followers followers"
+  [ "$missing" -eq 0 ] || acc_fail "A06 on $side (roundtrip-b: DuckDB on the folder) lacks $missing made keys with nsec1, or gives them other than $followers followers"
   missing=$(awk -F '\t' 'NR == FNR { split($0, f, " "); w[f[1] " " f[2]] = 1; next } { delete w[tolower($1) " " tolower($3)] } END { for (k in w) print k }' \
               "$a/made-kind0.txt" "$x/A07.tsv" | wc -l)
-  [ "$missing" -eq 0 ] || acc_fail "A07 on $side lacks $missing made keys with nsec1 with the id of their made kind 0"
+  [ "$missing" -eq 0 ] || acc_fail "A07 on $side (roundtrip-b: DuckDB on the folder) lacks $missing made keys with nsec1 with the id of their made kind 0"
 done
-echo "$ACC_NAME: A06 and A07 return every made key with nsec1 ($followers followers each, the made kind 0) on A and B; S holds $(wc -l < "$b/S.txt") keys on B"
+echo "$ACC_NAME: A06 and A07 return every made key with nsec1 ($followers followers each, the made kind 0) on A and in the folder; S holds $(wc -l < "$b/S.txt") keys on B"
 
 # The registry of B against the relays file of A.
 pg "$b" "SELECT r.url, r.id, r.state, coalesce(a.url, ''), coalesce(r.alias_method, ''), r.discovered_source FROM relay AS r LEFT JOIN relay AS a ON a.id = r.alias_of ORDER BY r.url" \
@@ -312,7 +296,7 @@ for u, (state, alias_url) in folder.items():
     else:
         if state == "alias":
             if not alias_url:
-                bad.append("%s: state alias in the folder without alias_of_url" % u)
+                bad.append("%s: state alias in the folder without alias_of" % u)
             if st != "alias" or alias_of != alias_url or method != "import":
                 bad.append("%s: %s, alias of %r (%s) in B; the folder: alias of %r" % (u, st, alias_of, method, alias_url))
         else:
