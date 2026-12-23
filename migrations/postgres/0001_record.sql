@@ -255,7 +255,7 @@ CREATE TABLE level_raise (               -- a derived table to rebuild after a l
   kind       integer,
   raised     timestamptz NOT NULL,       -- the config_log time of the raise
   state      text NOT NULL CHECK (state IN ('waiting', 'rebuilding', 'done')),
-  late       bigint NOT NULL DEFAULT 0,  -- richer rows of the kind written after the last rebuild (import, refetch)
+  late       bigint NOT NULL DEFAULT 0,  -- richer rows of the kind written after the last rebuild (import, refetch, a live copy treated as new)
   rebuilt_at timestamptz,
   PRIMARY KEY (tbl, kind)
 );
