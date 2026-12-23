@@ -5,5 +5,5 @@ kind   level  rule                          origin   class
 1      full   default = "full"              default  regular
 4      lean   encrypted = "lean"            default  regular
 20001  skip   ephemeral: skip unless named  default  ephemeral
-filters     live and history ask for all kinds;
+filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission

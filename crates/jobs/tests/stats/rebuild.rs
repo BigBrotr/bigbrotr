@@ -456,6 +456,30 @@ async fn removed_months() {
     assert_eq!(rig.read(cohorts).await, [of_new]);
 }
 
+// Property: a request that came into a month that `prune --before` removed is in `deletion`, after its day and after a
+// rebuild, so the marks of a stored event see it. Source of truth: the two requests written here, and
+// docs/spec/data.md#current-state.
+#[tokio::test]
+async fn requests_of_a_removed_month() {
+    let rig = rig().await;
+    rig.ch("INSERT INTO prune_log VALUES (1, now64(3), 'months', '[202610]', ['events'], 'done', 3, 1, now64(3))")
+        .await;
+    let (author, at, target) = (hex32(0xa1, 1), START - 5 * DAY, hex32(1, 1));
+    let request = |kind: u16, n: u64| Ev::new(kind, &author, at, &hex32(1, n), D);
+    rig.write(&[
+        request(5, 2).tag(&["e", &target]),
+        request(62, 3).tag(&["relay", "ALL_RELAYS"]),
+    ])
+    .await;
+    let rows =
+        "SELECT concat(toString(tk), ' ', lower(hex(target))) FROM deletion FINAL ORDER BY tk";
+    let want = [format!("e {target}"), format!("v {author}")];
+    rig.run(D).await;
+    assert_eq!(rig.read(rows).await, want);
+    run(&rig, &["deletion"], Removed::Keep, D, ONE).await;
+    assert_eq!(rig.read(rows).await, want);
+}
+
 /// Rebuilds `table` at 00:15 UTC after the insert day `day` as a person asks for it, without the rows of the removed
 /// months `drop`: how it ended, the rows that it counted, and what it said, each month with no time.
 async fn asked(rig: &Rig, table: &str, drop: &[u32], day: i32) -> ((Ended, u64), Vec<Said>) {

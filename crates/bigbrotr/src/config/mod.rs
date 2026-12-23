@@ -39,6 +39,8 @@ use crate::cli::{COPY_FILE, out_of_sight};
 use crate::date::Date;
 use crate::init::answers::shown;
 use crate::key::KeyFile;
+#[cfg(test)]
+pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
 #[cfg(test)]
 pub(crate) use derived::COLD_PER_RELAY;

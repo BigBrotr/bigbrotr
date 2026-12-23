@@ -267,6 +267,18 @@ pub(crate) struct RelayAddArgs {
     pub(crate) file: Option<PathBuf>,
 }
 
+/// `relay discover [--dry-run] [--since D]`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct RelayDiscoverArgs {
+    /// Print what the pass finds and write nothing
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Read again the events that arrived from here on: a day, a month, 24h, 30d or a time; default: what the last pass
+    /// left
+    #[arg(long, value_name = "D", value_parser = clock_since)]
+    pub(crate) since: Option<Time>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Scope {
     Collected,

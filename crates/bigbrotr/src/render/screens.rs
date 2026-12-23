@@ -131,6 +131,7 @@ pub(crate) fn all() -> Vec<Reference> {
     all.extend(crate::init::tests::references());
     all.extend(crate::key::tests::references());
     all.extend(crate::probe::tests::references());
+    all.extend(crate::relay::discover::tests::references());
     all.extend(crate::upgrade::tests::references());
     all
 }

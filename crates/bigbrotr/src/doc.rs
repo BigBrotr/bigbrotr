@@ -66,6 +66,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::relay::NormalizeDoc),
         },
         Document {
+            name: "relay.discover",
+            major: 1,
+            schema: || schemars::schema_for!(crate::relay::DiscoverDoc),
+        },
+        Document {
             name: "keys",
             major: 1,
             schema: || schemars::schema_for!(crate::key::ShowDoc),
@@ -218,8 +223,11 @@ pub(crate) struct KindLine {
 /// The filters of docs/spec/config.md#filters.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct FilterPlan {
-    /// The kinds that live asks for; `null`: all kinds, the skipped ones dropped at admission.
+    /// The kinds that live asks for; `null`: the known kinds with `live_known`, else all kinds, the skipped ones
+    /// dropped at admission.
     pub(crate) live_kinds: Option<Vec<u16>>,
+    /// Live asks for the known kinds: those that a NIP names and those of the record.
+    pub(crate) live_known: bool,
     /// The kinds that history asks for; `null`: all kinds; `[]`: history sends no request.
     pub(crate) history_kinds: Option<Vec<u16>>,
     /// Ephemeral kinds stored from live only: history never asks for them.
@@ -467,6 +475,7 @@ impl ConfigCheckDoc {
             .unwrap_or_default();
         let filters = read.map(|(_, d)| FilterPlan {
             live_kinds: d.filters.live.clone(),
+            live_known: d.filters.known,
             history_kinds: d.filters.history.clone(),
             live_only: d.filters.live_only.clone(),
             live: d.filters.live_text(),

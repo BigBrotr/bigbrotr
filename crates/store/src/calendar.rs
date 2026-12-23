@@ -38,7 +38,7 @@ pub(crate) fn days_in_month(y: u64, m: u64) -> u64 {
 }
 
 /// `YYYY-MM-DD` of days since 1970-01-01.
-pub(crate) fn date(days: u64) -> String {
+pub fn date(days: u64) -> String {
     let (y, m, d) = civil(days);
     format!("{y:04}-{m:02}-{d:02}")
 }

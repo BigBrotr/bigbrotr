@@ -16,7 +16,7 @@ Configure:
   notify        test
   completions   Print shell completions (bash, zsh, fish)
 Relays:
-  relay         list | show | add | block | unblock | normalize
+  relay         list | show | add | block | unblock | normalize | discover
 Read (read-only ClickHouse user):
   event         One event with its provenance (hex, note, nevent, naddr)
   query         Run a NIP-01 filter through the query core

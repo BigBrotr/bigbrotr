@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::policy::{KindClass, Kinds};
+use bigbrotr_core::policy::{KindClass, KindList, Kinds, LiveLists};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
@@ -548,6 +548,10 @@ pub struct Shared<R> {
     /// The level of each kind: a copy of a kind at `skip` is counted `skipped` before any check. Fixed for the life
     /// of the process: a change of the file applies at a restart (docs/spec/config.md#reload).
     pub policy: Arc<KindPolicy>,
+    /// The kinds that live lists while they are known (docs/spec/collect.md#live-filter): each live `REQ` takes
+    /// the newest value, so a kind that joined is in the next one. `None`: live asks what the policy says
+    /// (`core::policy::Kinds::of`).
+    pub live_lists: Option<watch::Receiver<Arc<LiveLists>>>,
     pub fingerprints: Fingerprints,
     /// The pool that checks every copy (`verify`); collect reads its worked time for the bottleneck rule.
     pub verify: Verify,
@@ -581,6 +585,7 @@ impl<R> Clone for Shared<R> {
             limits: self.limits,
             lists: self.lists.clone(),
             policy: Arc::clone(&self.policy),
+            live_lists: self.live_lists.clone(),
             fingerprints: Arc::clone(&self.fingerprints),
             verify: self.verify.clone(),
             bandwidth: self.bandwidth.clone(),
@@ -856,6 +861,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         sink,
         broad: Arc::new(watch::channel(broad).0),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
+        probed: Arc::new(AtomicBool::new(false)),
         page: Arc::new(AtomicU32::new(probe::PAGE_START)),
         kinds,
         history_kinds,
@@ -909,6 +915,8 @@ struct Ctx<R> {
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
+    /// A probe gave a result since the last live `REQ`: the next one tries the known kinds again (`Actor::filter`).
+    probed: Arc<AtomicBool>,
     /// The relay's page (docs/spec/collect.md#class), the `limit` of each page of a walk and of the live recovery: the
     /// history part lowers it to the cut that a walk measured, and a probe sets it back.
     page: Arc<AtomicU32>,
@@ -934,6 +942,7 @@ impl<R> Clone for Ctx<R> {
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
+            probed: Arc::clone(&self.probed),
             page: Arc::clone(&self.page),
             kinds: Arc::clone(&self.kinds),
             history_kinds: Arc::clone(&self.history_kinds),
@@ -957,6 +966,8 @@ struct Running {
     /// (docs/spec/data.md#presence); and an ephemeral kind kept at `full` or `meta` is skipped in the note of a `req`
     /// or `neg` row, as its history coverage stays unknown (docs/spec/collect.md#levels).
     kinds: Arc<Kinds>,
+    /// The list of the kinds of `filter`, on the live socket: the row names it, as its kinds are too many for a row.
+    listed: Option<KindList>,
     /// The levels of admission: `Shared::policy`, but in a spot check of the probe, whose copies pass the full
     /// verification whatever their kind (`history::probe`).
     policy: Arc<KindPolicy>,
@@ -1000,7 +1011,17 @@ struct Running {
 impl Running {
     /// The `filter` column: the members of the filter asked, then the notes.
     fn filter_json(&self) -> String {
-        let mut members = vec![self.filter.members(), self.kinds.note()];
+        let mut members = match &self.listed {
+            Some(list) => {
+                let rest = Filter {
+                    kinds: None,
+                    ..self.filter.clone()
+                };
+                vec![rest.members(), format!(r#""listed":"{}""#, list.name())]
+            }
+            None => vec![self.filter.members()],
+        };
+        members.push(self.kinds.note());
         if let Some(start) = self.start {
             members.push(format!(r#""start":"{start}""#));
         }
@@ -1145,6 +1166,7 @@ impl<R> Ctx<R> {
             method,
             filter,
             kinds: Arc::clone(kinds),
+            listed: None,
             policy: Arc::clone(&self.shared.policy),
             start: None,
             revisit: false,

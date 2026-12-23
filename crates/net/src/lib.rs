@@ -1,4 +1,4 @@
-//! Everything that talks to a relay: the dial guard and the NIP-11 GET through it, the SOCKS5 proxy of Tor relays, the per-address table, one actor per relay with its live session, the verify pool that checks its copies, the message codec, the REQ walk, the NIP-77 client, the class probe, the validation of a candidate, NIP-42 AUTH, and the delivery of one signed event.
+//! Everything that talks to a relay: the dial guard and the NIP-11 GET through it, the SOCKS5 proxy of Tor relays, the per-address table, one actor per relay with its live session, the verify pool that checks its copies, the message codec, the REQ walk, the NIP-77 client, the class probe, the validation of a candidate, the DNS records and the TLS handshake of the census checks, NIP-42 AUTH, and the delivery of one signed event.
 
 pub mod actor;
 pub mod addr;
@@ -13,8 +13,10 @@ pub mod msg;
 pub mod neg;
 pub mod probe;
 pub mod publish;
+pub mod records;
 pub mod refused;
 pub mod socks;
+pub mod ssl;
 pub mod validate;
 pub mod verify;
 pub mod walk;

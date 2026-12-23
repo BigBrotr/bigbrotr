@@ -19,7 +19,7 @@ use super::kept;
 use super::keys::{self, PARTITION, Rows};
 use super::{Form, Lock, POINTERS, Plan, Stop, freed, parts, room, window};
 use crate::calendar::{date, day};
-use crate::ops::{OFF_DAYS, rebuild};
+use crate::ops::{OFF_DAYS, PER_PARTITION, rebuild};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job::{self, State};
 use crate::pg::rows::open_epoch::BodyWriter;
@@ -49,13 +49,20 @@ pub struct ImportDoc {
 }
 
 /// What `--import` undoes, as `arg` of its `prune_log` row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::ops) struct Undo {
     pub(super) import: NonZeroU16,
     /// The insert day on which a run that did not end started: it can have events with no sighting, as an export folder
     /// brings every event before the first sighting. `None` for a run that is done: each of its events has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     since: Option<u16>,
+    /// The kinds that an import stored at `meta` and that have such an event still (`name_left`); `None` until the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meta: Option<Vec<u16>>,
+    /// Those of the kinds 5 and 62 that `meta` names no more: `deletion` lacks the tags that another import gave to such
+    /// an event until its next rebuild.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<u16>,
 }
 
 impl Undo {
@@ -65,7 +72,12 @@ impl Undo {
         let open = row.filter(|row| row.state != State::Done);
         // `Store::import` alone writes the row, with the time of its start; day 0 takes every event with no sighting.
         let since = open.map(|row| row.started.map_or(0, |at| day(unix_ms(at))));
-        Ok(Undo { import, since })
+        Ok(Undo {
+            import,
+            since,
+            meta: None,
+            unread: Vec::new(),
+        })
     }
 }
 
@@ -122,7 +134,7 @@ fn unseen(since: u16, p: u32) -> String {
 
 /// The keys of the events of the partition `p` that no other source has, by whether collect can have received them too:
 /// those that are not `local` go with the run of `undo`, and the others stay.
-fn keys_sql(undo: Undo, p: u32, local: bool) -> String {
+fn keys_sql(undo: &Undo, p: u32, local: bool) -> String {
     let not = if local { "" } else { "NOT " };
     let seen = format!(
         "SELECT created_at, id FROM ({}) WHERE only AND {not}local",
@@ -155,7 +167,7 @@ async fn sighted(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
 }
 
 /// The partitions with a sighting of the run of `undo`, or an event that it can have brought with none.
-async fn partitions(store: &Store, undo: Undo) -> Result<Vec<u32>, Error> {
+async fn partitions(store: &Store, undo: &Undo) -> Result<Vec<u32>, Error> {
     let mut all = sighted(store, undo.import).await?;
     if let Some(since) = undo.since {
         let brought: Vec<u32> = store
@@ -227,7 +239,7 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
     let (mut events, mut sightings, mut transitions) = (Vec::new(), Vec::new(), Vec::new());
     let at = "count the rows of the import";
     let mut kept = 0;
-    for p in partitions(store, undo).await? {
+    for p in partitions(store, &undo).await? {
         let (seen, mut n, mut stay): (u64, u64, u64) = ch
             .query(&format!(
                 "SELECT sum(n), countIf(only AND NOT local), countIf(local) FROM ({}) {IN_ORDER}",
@@ -258,7 +270,7 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
                     "SELECT uniqExact({key}) FROM {} WHERE {} AND (created_at, id) IN ({}) {IN_ORDER}",
                     table.as_str(),
                     window(p),
-                    keys_sql(undo, p, false)
+                    keys_sql(&undo, p, false)
                 ))
                 .fetch_one()
                 .await
@@ -308,7 +320,7 @@ pub(super) async fn cut_off(store: &Store, lock: &Lock, run: NonZeroU16) -> Resu
 
 /// Step 1: the keys of the events that go, into `prune_keys` with `run` = `id`, and those of the events that stay with no
 /// sighting, into `prune_kept`; one partition at a time.
-pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: Undo) -> Result<(), Error> {
+pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: &Undo) -> Result<(), Error> {
     for p in partitions(store, undo).await? {
         lock.prove().await?;
         store
@@ -396,7 +408,7 @@ pub(super) async fn left(store: &Store, lock: &Lock, id: u64) -> Result<(), Erro
 pub(super) async fn next(
     store: &Store,
     id: u64,
-    undo: Undo,
+    undo: &Undo,
     step: u8,
 ) -> Result<Option<(&'static str, u32)>, Error> {
     if step == 0 {
@@ -413,6 +425,62 @@ pub(super) async fn next(
         _ => vec![sightings, transitions],
     };
     keys::first_left(store, &steps).await
+}
+
+/// Puts into `undo` the kinds of which the record holds an event at `meta` now, of those that the `imports` row of the
+/// run and the last prune of an import name: an event that another source has too stays when its import goes, with no
+/// tags, and then no `imports` row says so. A row that is not there, or whose kinds are not known, stands for any kind.
+/// After a stop the row of this action names them, as the `imports` row can be gone.
+pub(super) async fn name_left(store: &Store, id: u64, undo: &mut Undo) -> Result<(), Error> {
+    let at = "read the kinds at meta of the imports";
+    let ch = store.clickhouse();
+    let kinds: Option<Vec<u16>> = match &undo.meta {
+        Some(kinds) => Some(kinds.clone()),
+        None => {
+            let row: Option<Vec<Option<u16>>> = ch
+                .query("SELECT meta_kinds FROM imports FINAL WHERE id = ?")
+                .bind(undo.import.get())
+                .fetch_optional()
+                .await
+                .map_err(ch_error(at))?;
+            let last: Option<String> = ch
+                .query(
+                    "SELECT arg FROM prune_log FINAL WHERE what = 'import' AND id < ? ORDER BY id DESC LIMIT 1",
+                )
+                .bind(id)
+                .fetch_optional()
+                .await
+                .map_err(ch_error(at))?;
+            let of_last = last.map_or(Some(Vec::new()), |arg| {
+                serde_json::from_str::<Undo>(&arg).ok()?.meta
+            });
+            let of_run: Option<Vec<u16>> = row.and_then(|kinds| kinds.into_iter().collect());
+            of_run.zip(of_last).map(|(run, last)| [run, last].concat())
+        }
+    };
+    let of = match &kinds {
+        Some(kinds) if kinds.is_empty() => {
+            undo.meta = Some(Vec::new());
+            return Ok(());
+        }
+        Some(kinds) => {
+            let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
+            format!(" AND kind IN ({})", kinds.join(", "))
+        }
+        None => String::new(),
+    };
+    let left: Vec<u16> = ch
+        .query(&format!(
+            "SELECT DISTINCT kind FROM events FINAL WHERE level = 'meta'{of} ORDER BY kind {PER_PARTITION}"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the kinds with an event at meta"))?;
+    let is_named = |kind: &u16| kinds.as_ref().is_none_or(|kinds| kinds.contains(kind));
+    undo.unread
+        .extend([5, 62].iter().filter(|k| is_named(k) && !left.contains(k)));
+    undo.meta = Some(left);
+    Ok(())
 }
 
 /// The end: the rebuild jobs of the statistics tables, and then the `imports` row, by which the cut of an answer names

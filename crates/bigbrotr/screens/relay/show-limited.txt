@@ -14,6 +14,7 @@ pace        checked every 60 min, not 30: host relay.example.com has 40 active
 live        socket connected · sockets live 1, history 1
             session 4,118,022 open since 2026-12-09 04:20:00 UTC
             412 events/s now · 3.40 GB of history today
+            asks the known kinds
             0.4 % of the new events of the last 24 h came from no other relay
 received    544,918 in the sessions of the last 24 h · 0 announced
             1,733,207 in all sessions · 9,104,331 announced · 0 rejected

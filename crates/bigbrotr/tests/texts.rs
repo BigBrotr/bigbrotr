@@ -256,6 +256,9 @@ fn no_build_phase_text() {
 #[test]
 fn docs_urls_of_one_place() {
     no_text(&["bigbrotr.com", "site!"], |path| {
-        !path.ends_with("net/src/lib.rs") && !path.ends_with("bigbrotr/src/site.rs")
+        // The NIP-66 events name pages with no version: they are read for longer than one release.
+        !path.ends_with("net/src/lib.rs")
+            && !path.ends_with("bigbrotr/src/site.rs")
+            && !path.ends_with("census/src/nip66.rs")
     });
 }

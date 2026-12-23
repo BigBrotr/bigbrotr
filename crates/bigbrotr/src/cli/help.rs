@@ -143,6 +143,13 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("relay unblock", &[("relay unblock nos.lol", "")]),
+    (
+        "relay discover",
+        &[(
+            "relay discover --dry-run --since 24h",
+            "what a pass finds, written nowhere",
+        )],
+    ),
     ("relay check", &[("relay check nos.lol", "")]),
     (
         "relay normalize",

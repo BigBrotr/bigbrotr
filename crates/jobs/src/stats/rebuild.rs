@@ -460,8 +460,9 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 
 /// Rebuilds in one run every table that needs it at `now` (docs/spec/statistics.md#rebuild, "When a table is rebuilt"):
 /// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one whose rows count canonical
-/// relays by another relay map than the loaded one, one with a level raise after its wait, and one with a queued job row
-/// `rebuild:<table>`. `None`: no table needs it, no insert day is closed, or another process rebuilds one of them.
+/// relays by another relay map than the loaded one, one with a level raise after its wait, `deletion` once a refetch of
+/// requests has ended, and one with a queued job row `rebuild:<table>`. `None`: no table needs it, no insert day is
+/// closed, or another process rebuilds one of them.
 pub async fn trigger(
     job: Job<'_>,
     now: SystemTime,
@@ -526,6 +527,7 @@ async fn needed(
         return Ok(needed);
     }
     let canon = loaded(session).await?;
+    let lacks_refetched = job::lacks_refetched(&session.pg).await?;
     for table in tables()? {
         let name = table.name();
         let stands = derived::get(&session.pg, name).await?.is_some_and(|row| {
@@ -534,7 +536,8 @@ async fn needed(
                 && !(table.relays() && row.canon != canon)
         });
         let marks = level_raise::due(session, name, now).await?;
-        if !stands || asked.contains(&lock_of(name)) || !marks.is_empty() {
+        let is_asked = asked.contains(&lock_of(name)) || (name == "deletion" && lacks_refetched);
+        if !stands || is_asked || !marks.is_empty() {
             needed.tables.push(name);
         }
         needed.raises.push((name, marks));

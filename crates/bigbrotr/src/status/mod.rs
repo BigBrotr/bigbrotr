@@ -750,6 +750,9 @@ pub(crate) struct RelayNow {
     /// The text of the last error; it can hold bytes of the relay.
     pub(crate) last_error: Option<String>,
     pub(crate) live_rate: Option<f32>,
+    /// The kinds of the last live subscription that the relay took: `kept`, `known`, `public` or `all`
+    /// (docs/spec/collect.md#live-filter); null before the first.
+    pub(crate) live_filter: Option<String>,
     pub(crate) bucket: Option<f32>,
     pub(crate) read_pause_ms: Option<i64>,
     pub(crate) credit_bytes: Option<i64>,
@@ -833,6 +836,7 @@ impl RelayNow {
             next_attempt_ms: t.next_attempt.map(unix_ms),
             last_error: t.last_error.clone(),
             live_rate: t.live_rate,
+            live_filter: t.live_filter.map(|f| f.as_str().to_owned()),
             bucket: t.bucket,
             read_pause_ms: t.read_pause_ms,
             credit_bytes: t.credit_bytes,

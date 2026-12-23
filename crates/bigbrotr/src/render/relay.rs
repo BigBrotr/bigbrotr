@@ -500,6 +500,17 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     s.state("state", mark, &word(&doc.state), &[beside]);
 }
 
+/// What live asks of the relay, by the word of `live_filter` (docs/spec/collect.md#live-filter).
+fn asks(filter: &str) -> String {
+    match filter {
+        "kept" => "the kinds of the configuration".to_owned(),
+        "known" => "the known kinds".to_owned(),
+        "public" => "the known kinds but the private ones".to_owned(),
+        "all" => "all kinds".to_owned(),
+        other => inert_line(other),
+    }
+}
+
 /// What collect does with the relay: its socket and session, then what comes in now, and why nothing does.
 fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
     let Some(l) = &shown.relay.live else {
@@ -531,6 +542,12 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
             .map(|b| format!("{} of history today", bytes(unsigned(b)))),
     );
     lines.push(comes);
+    lines.push(
+        now.live_filter
+            .iter()
+            .map(|f| format!("asks {}", asks(f)))
+            .collect(),
+    );
     if now.attempts > 0 {
         let mut wait = vec![counted(
             style,

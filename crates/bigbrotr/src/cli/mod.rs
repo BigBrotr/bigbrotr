@@ -26,7 +26,8 @@ mod reference;
 
 pub(crate) use args::{
     EventArgs, InitArgs, KeyCmd, NewKey, PresenceWord, RebuildArgs, RelayAddArgs, RelayAliasArgs,
-    RelayBlockArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, UpgradeArgs,
+    RelayBlockArgs, RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell,
+    UpgradeArgs,
 };
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
@@ -253,6 +254,8 @@ pub(crate) enum RelayCmd {
         #[arg(required = true)]
         urls: Vec<String>,
     },
+    /// Find the relay URLs of the stored events and add the new ones as candidates
+    Discover(RelayDiscoverArgs),
 }
 
 #[derive(Subcommand, Debug)]

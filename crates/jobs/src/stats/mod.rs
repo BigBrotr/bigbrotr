@@ -2,6 +2,7 @@
 //! of its own.
 
 pub mod day;
+pub mod health;
 mod level_raise;
 pub mod monthly;
 pub mod rebuild;

@@ -822,7 +822,10 @@ impl Role {
             Arc::new(Loopback { down: wiring.down }),
             Guard::default(),
             Arc::clone(&ids),
-            (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
+            (
+                (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
+                None,
+            ),
             admit::fingerprints(&map),
             (
                 None,
@@ -1609,22 +1612,30 @@ async fn registry_change_interrupts() {
 }
 
 /// Writes a `req` sighting of each event on its relay, `src` 0, through the writer: one acknowledged epoch.
-async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
+pub(crate) async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
     sightings_by_writer_as(db, copies, Method::Req).await;
 }
 
-/// `sightings_by_writer` with the method `method`.
+/// `sightings_by_writer` with the method `method`: each relay gave its copy 10 min ago, so before a session that starts
+/// now (docs/spec/collect.md#spot-checks, "Only settled ids").
 async fn sightings_by_writer_as(db: &TempDb, copies: &[(&Event, RelayId)], method: Method) {
+    let before = crate::date::now_ms() - 600_000;
+    let copies: Vec<_> = copies.iter().map(|&(e, r)| (e, r, before)).collect();
+    sightings_given(db, &copies, method).await;
+}
+
+/// `sightings_by_writer_as` with the instant at which each relay gave its copy, in Unix ms.
+async fn sightings_given(db: &TempDb, copies: &[(&Event, RelayId, i64)], method: Method) {
     let mut writer = db.writer().await;
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
     let mut epoch = testkit::epoch(1);
-    for (e, relay) in copies {
+    for (e, relay, recv_ms) in copies {
         let r = Received {
             relay: *relay,
             session: SessionId(1),
             method,
             raw: e.to_json().into(),
-            recv_ms: crate::date::now_ms(),
+            recv_ms: *recv_ms,
             permit: pool.try_take(PoolKind::Live, 1).unwrap(),
         };
         let copy = verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();

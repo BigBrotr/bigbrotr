@@ -11,6 +11,8 @@ Commands:
   unblock    Make a blocked relay dormant and check it again now
   check      Test one relay now: its class, nip77, paged or live
   normalize  Print the canonical form of URLs under URL rules v1; writes nothing
+  discover   Find the relay URLs of the stored events and add the new ones as
+             candidates
 
 Global options:
   -c, --config <FILE>  The configuration file [env: BIGBROTR_CONFIG]

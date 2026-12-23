@@ -334,6 +334,10 @@ fn filter_lines(f: &FilterPlan) -> Vec<String> {
         _ => "live and history ask",
     };
     let mut text = match &f.live_kinds {
+        None if f.live_known => vec![
+            "live asks for the known kinds, history for all;".to_owned(),
+            "skipped kinds are dropped at admission".to_owned(),
+        ],
         None => vec![
             format!("{who} for all kinds;"),
             "skipped kinds are dropped at admission".to_owned(),

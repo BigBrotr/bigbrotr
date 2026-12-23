@@ -1,0 +1,18 @@
+$ bigbrotr relay discover --dry-run --since 24h
+525 new relay URLs in the events that arrived 2026-12-08 → 2026-12-09 UTC.
+Nothing was written: dry run.
+  source              events read   urls found   distinct
+  nip65 (10002)            41,207      388,912      9,114
+  kind 3 content            2,016       21,544      1,903
+  nip66 (30166)            34,880       34,880      1,977
+  links in tags           611,402       73,018      3,446
+  after URL rules v1                               12,742
+  rejected                                          1,388
+    private or reserved address 612 · bad host 401 · bad scheme 203
+    userinfo 97 · invalid overlay name 75
+  capped per event        2 events (kept the first 100 URLs)
+  capped per host         3 hosts, 1,140 URLs dropped
+    bots.example.com 1,020 · relay.example.net 88 · many.example.org 32
+  already known                                    11,077
+  new candidates                                      525
+    clearnet 503 · tor 19 · i2p 3 · loki 0

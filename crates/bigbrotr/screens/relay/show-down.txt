@@ -10,6 +10,7 @@ twin        same host also as ws://relay.example.com
 live        socket backoff · sockets live 0, history 0
             no live session
             3.40 GB of history today
+            asks the known kinds
             4 attempts failed · next attempt 2026-12-09 10:45:17 UTC
             last error: timeout: no TCP connect in 10 s
             0.4 % of the new events of the last 24 h came from no other relay

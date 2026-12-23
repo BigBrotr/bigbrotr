@@ -455,6 +455,12 @@ async fn rows_go_out_at_the_end_of_a_walk() {
         ..by_step()
     };
     let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    // The first step is the runner's own. `step` would take one that did not begin yet for its own, and wake none.
+    let steps = Arc::clone(&role.steps);
+    role.until("the first step", || async {
+        steps.load(Ordering::SeqCst) == 1
+    })
+    .await;
     for _ in 0..3 {
         role.step_and_epoch().await;
     }

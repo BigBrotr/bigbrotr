@@ -10,6 +10,7 @@ twin        same host also as ws://relay.example.com
 live        socket connected · sockets live 1, history 1
             session 4,118,022 open since 2026-12-09 04:20:00 UTC
             412 events/s now · 3.40 GB of history today
+            asks the known kinds
             0.4 % of the new events of the last 24 h came from no other relay
 host        requests today 8,204 (at most 20 a minute) · refusals today 0
             no pause

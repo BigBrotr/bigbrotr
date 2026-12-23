@@ -15,6 +15,7 @@ limited     1 round in 24 h: new connections fail while the sockets of this
 live        socket refused · sockets live 1, history 1
             session 4,118,022 open since 2026-12-09 04:20:00 UTC
             412 events/s now · 3.40 GB of history today
+            asks the known kinds
             0.4 % of the new events of the last 24 h came from no other relay
 received    544,918 in the sessions of the last 24 h · 0 announced
             1,733,207 in all sessions · 9,104,331 announced · 0 rejected

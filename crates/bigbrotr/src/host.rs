@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
+use bigbrotr_net::records::Records;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -150,6 +151,13 @@ impl Resolve for Resolver {
         match self.fixed.get(host) {
             Some(ips) => Ok(ips.clone()),
             None => self.host.lookup(host).await,
+        }
+    }
+
+    async fn records(&self, guard: &Guard, host: &str) -> Records {
+        match self.fixed.get(host) {
+            Some(ips) => Records::of_addresses(Ok(ips.clone())),
+            None => self.host.records(guard, host).await,
         }
     }
 }

@@ -228,7 +228,8 @@ fn room(first: bool) -> DiskDoc {
 /// `now` of `relay show`.
 pub(in crate::render) fn relay_now() -> RelayNow {
     serde_json::from_value(json!({
-        "at_ms": NOW - 5_000, "attempts": 0, "next_attempt_ms": null, "last_error": null, "live_rate": 412.0, "bucket": 1840.0, "read_pause_ms": 41_000,
+        "at_ms": NOW - 5_000, "attempts": 0, "next_attempt_ms": null, "last_error": null, "live_rate": 412.0,
+        "live_filter": "known", "bucket": 1840.0, "read_pause_ms": 41_000,
         "credit_bytes": 2_100_000, "served_today_bytes": 3_400_000_000_u64, "cold_bytes": 6_200_000,
         "cold_per_relay_bytes": 32_000_000, "pinned_ms": NOW - 241_000, "wanted": 0, "invalid": {},
         "silence_closes": 0, "seen_on_no_other": 0.004,
