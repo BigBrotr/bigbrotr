@@ -13,6 +13,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::{self, Guards};
+use bigbrotr_store::governor::WANTED_MAX;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::Governor;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
@@ -109,6 +110,9 @@ pub(crate) struct GovernorRow {
     pub(crate) commit_limit_ms: Option<u64>,
     pub(crate) disk_free: u64,
     pub(crate) wanted: u64,
+    /// The bound on `wanted` of the last governor tick, from `stages.store.wanted_max`: collect takes it from its
+    /// PostgreSQL share (docs/spec/flow.md#wanted-share). A row with no such key: `governor::WANTED_MAX`.
+    pub(crate) wanted_max: u64,
     /// `none`, `history` or `collection`.
     pub(crate) guard: String,
     /// The reason of the governor's last change.
@@ -190,6 +194,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         commit_limit_ms: store("commit_limit_ms"),
         disk_free: unsigned(g.disk_free),
         wanted: unsigned(g.wanted),
+        wanted_max: store("wanted_max").unwrap_or(WANTED_MAX),
         guard: g.guard.as_str().to_owned(),
         reason: g.reason.clone(),
         record_bytes: size("record_bytes")?,
@@ -357,6 +362,7 @@ fn inputs(
         fallback: u64::from(c.stages.dedupe.fallback),
         verify_busy: c.stages.admission.verify_busy_ratio,
         wanted: g.wanted,
+        wanted_max: g.wanted_max,
         live_bytes: c.stages.permits.live_bytes,
         live_pool: limits.live_pool,
         history_bytes: c.stages.permits.history_bytes,

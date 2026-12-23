@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::verify;
 use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
@@ -181,6 +182,8 @@ struct Wiring {
     /// A governor with this bound on `wanted` (`Governor::with_wanted_max`) ticks at each `every` and gives the runner
     /// its `neg`, as the flow of the role does; else new NIP-77 sessions may always start.
     wanted_max: Option<u64>,
+    /// The bounds of `wanted` that the stage and the plan take.
+    wanted: WantedRows,
     /// At most this many `wanted` keys wait in the writer (`Writer::with_wanted_limit`), and its chain runs on
     /// `OneStatement`.
     wanted_limit: Option<usize>,
@@ -192,6 +195,10 @@ struct Wiring {
     discovered: bool,
     /// What the dedupe map may hold.
     room: Room,
+    /// The PostgreSQL URL of the store of the runner, else that of the test: the stage has a store of its own.
+    runner_pg: Option<String>,
+    /// The hosts of these relays are paused for the whole test: the sweep leaves their `wanted` rows.
+    paused: Vec<RelayUrl>,
 }
 
 /// Room for every window that a test does not bound.
@@ -225,11 +232,14 @@ impl Default for Wiring {
             first_step: 0,
             fail_first: Vec::new(),
             wanted_max: None,
+            wanted: WantedRows::of(u64::MAX),
             wanted_limit: None,
             credit: CREDIT,
             policy: KindPolicy::all(Level::Full),
             discovered: false,
             room: ROOM,
+            runner_pg: None,
+            paused: Vec::new(),
         }
     }
 }
@@ -465,7 +475,8 @@ impl Role {
         }
         let keys = writer.wanted_keys();
         let waiting = keys.clone();
-        let store = Arc::new(db.store_as("collect").await);
+        let pg = wiring.runner_pg.unwrap_or_else(|| db.postgres_url());
+        let store = Arc::new(db.store_on("collect", &pg).await);
         let (items, mut items_rx) = mpsc::channel::<Item>(512);
         let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
         let (hold_chain, mut held) = watch::channel(false);
@@ -499,10 +510,20 @@ impl Role {
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
         let (hub, toward, checks) = Hub::new();
+        let (neg_tx, neg) = watch::channel(if wiring.wanted_max.is_some() {
+            governor::State::START.neg
+        } else {
+            governor::Neg::MayStart
+        });
+        let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
-            want: admit::want_of(Arc::clone(&store)),
-            announcers: admit::announcers_of(Arc::clone(&store)),
+            want,
+            announcers,
+            bounds: admit::Bounds {
+                per_relay: wiring.wanted.per_relay,
+                neg: neg.clone(),
+            },
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
@@ -680,6 +701,13 @@ impl Role {
             shared.table = Table::new(clock(true), &NetMetrics::default());
             shared.clock = clock(false);
         }
+        for url in &wiring.paused {
+            let pause = Pause {
+                until_ms: crate::date::now_ms() + 10 * 365 * 86_400_000,
+                wait_s: 3_600,
+            };
+            shared.table.pause(url, pause);
+        }
         let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
         pool.credit().set(wiring.credit);
         let actors: Actors = Arc::new(RwLock::new(
@@ -751,11 +779,6 @@ impl Role {
                 }
             })
         };
-        let (neg_tx, neg) = watch::channel(if wiring.wanted_max.is_some() {
-            governor::State::START.neg
-        } else {
-            governor::Neg::MayStart
-        });
         let wanted = Pool::new(0, CREDIT, 0).credit();
         wanted.set(wiring.credit);
         let steer = Arc::new(Steer::new(
@@ -846,6 +869,7 @@ impl Role {
                 every: wiring.every,
                 clock: plan_clock,
                 room: wiring.room,
+                wanted: wiring.wanted,
             },
         );
         drop(sink);
@@ -2433,6 +2457,8 @@ async fn broad_flag_after_restart() {
 mod asks;
 mod credit;
 mod endpoints;
+mod failed;
+mod line;
 mod months;
 mod neg;
 mod room;

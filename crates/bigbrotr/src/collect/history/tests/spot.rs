@@ -711,8 +711,7 @@ fn known_reads_are_bounded() {
 
 // spot::known_set_of_wide_window. Property: the known ids of a relay in the window before 2020, which holds 18,262
 // days, come from 32 reads of `sightings`, not from one read for each day, and they are the relay's own ids of the
-// window, in `created_at` then id order; every id of the window enters the map. The record holds as `live` sightings
-// of R: 3 events of 1970, 3 of 2000, 3 of the last 3 s of 2019 and 1 of the first second of 2020, which is outside the
+// window, in `created_at` then id order. The record holds as `live` sightings of R: 3 events of 1970, 3 of 2000, 3 of the last 3 s of 2019 and 1 of the first second of 2020, which is outside the
 // window; of X: 4 events of 2010. Oracles: `system.query_log` of ClickHouse for the reads, and the events that the
 // test wrote; docs/spec/collect.md#dedupe-map (the local set of a relay: the ids it served to this installation).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -731,29 +730,21 @@ async fn known_set_of_wide_window() {
         .collect();
     sightings_by_writer_as(&db, &copies, Method::Live).await;
 
-    let map = admit::SharedMap::default();
     let window = Window {
         t_from: 0,
         t_to: Y2020,
     };
-    let set = relay_set(db.store(), &map, window, r, true).await.unwrap();
+    let set = relay_set(db.store(), window, r).await.unwrap();
 
     let mut expected: Vec<(u64, EventId)> = own.iter().map(|e| (e.created_at, e.id)).collect();
     expected.sort_unstable();
     assert_eq!(set, expected);
-    {
-        let known = admit::read_map(&map);
-        for e in own.iter().chain(&others) {
-            assert!(known.known_id(&e.id).is_some(), "an id of the window");
-        }
-        assert!(known.known_id(&outside[0].id).is_none(), "2020-01-01");
-    }
     let reads: Vec<String> = db
         .query_log(
             &format!(
                 "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
                  AND query_kind = 'Select' AND has(tables, '{}.sightings') \
-                 AND startsWith(query, 'SELECT created_at, id, relay, src, kind')",
+                 AND startsWith(query, 'SELECT created_at, id FROM sightings')",
                 db.name()
             ),
             32,
