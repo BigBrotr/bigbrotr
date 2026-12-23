@@ -88,7 +88,7 @@ mod live {
     /// One case of `kept_kinds_filter`: the rules and the default, the `kinds` of the live `REQ`, the note of its rows.
     type Case = (Vec<(Selector, Level)>, Level, Option<String>, String);
 
-    /// The live filter from the kind levels (docs/spec/collect.md#live, "The filter"; #sessions, the `filter`
+    /// The live filter from the kind levels (docs/spec/collect.md#live-filter; #sessions, the `filter`
     /// column). When at most 64 kinds are at a level other than `skip` (with `default = "skip"` and a short list, or
     /// an open default whose rules skip all other kinds), the live `REQ` lists them and the session row carries
     /// `kept`; with 65, the `REQ` asks for all kinds and the row carries `skipped`, every kind at `skip`, the
@@ -597,7 +597,7 @@ mod live {
     }
 
     /// The `req` rows of the live socket note the kinds as a history row does. Kinds 1 and 24133 are kept: the live
-    /// `REQ` and its recovery ask both (docs/spec/collect.md#live, "The filter"), and the live row notes both kept. But
+    /// `REQ` and its recovery ask both (docs/spec/collect.md#live-filter), and the live row notes both kept. But
     /// relays do not store ephemeral events, so the history coverage of kind 24133 stays unknown
     /// (docs/spec/collect.md#levels): the rows of the early events and of the recovery note kind 1 only. Hostile: the
     /// relay answers `limit:0` with an event of kind 24133, and serves one to the recovery too. Each is a `req` copy

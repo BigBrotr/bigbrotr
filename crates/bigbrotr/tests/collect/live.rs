@@ -28,7 +28,8 @@ fn listed(frame: &str) -> Option<BTreeSet<u16>> {
 // live::new_kind_joins_the_list. Property: two kinds that no NIP names join the list of the live subscriptions after
 // the record holds an event of each: one came live from a relay that refuses every list and so gets the open filter, one
 // from the history of the other relay. A restart reads them from the record. The session row names the list, and
-// `bb.kind_list` gives its kinds: those of the `REQ`. `relay_status` tells which filter each relay took.
+// `bb.kind_list` gives its kinds: those of the `REQ`. `relay_status` tells which filter each relay took. Of three events
+// that the listing relay gets, the two of kept kinds have their live sighting, and the ephemeral one never comes.
 // Source of truth: the `REQ` frames of the taps; docs/spec/collect.md#live-filter, #sessions. Hostile: the open-filter
 // relay closes each list with `error: too many kinds`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -113,7 +114,7 @@ async fn new_kind_joins_the_list() {
     let named: Vec<Vec<u16>> = db
         .clickhouse_as(&db.reader().await)
         .query(&target.statement(&format!(
-            "SELECT k.kinds FROM bb.session AS s INNER JOIN bb.kind_list AS k ON k.name = \
+            "SELECT k.kinds FROM bb.session AS s INNER JOIN bb.kind_list AS k ON k.kind_list = \
              JSONExtractString(s.filter, 'listed') WHERE s.method = 'live' AND s.started >= fromUnixTimestamp64Milli({started})"
         )))
         .fetch_all()
@@ -133,6 +134,33 @@ async fn new_kind_joins_the_list() {
         filters == [Some("all".to_owned()), Some("known".to_owned())]
     })
     .await;
+    // The ephemeral event goes out first: with the open filter it would come before the others.
+    let kept = [event(1, 0), event(OF_LIVE, 1)];
+    serves.publish(0, event(21_421, 0));
+    for e in &kept {
+        serves.publish(0, e.clone());
+    }
+    let of_serves = format!(
+        "relay IN (SELECT id FROM relays WHERE url LIKE 'ws://serves.%') AND id IN (unhex('{}'), unhex('{}'))",
+        hex::encode(kept[0].id.0),
+        hex::encode(kept[1].id.0)
+    );
+    let live = format!("SELECT uniqExact(id) FROM sightings WHERE method = 'live' AND {of_serves}");
+    wait_until("each kept event has its live sighting", &c, || async {
+        count(&db, &live).await == 2
+    })
+    .await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let received: (u64, u64) = db
+        .clickhouse()
+        .query(&format!(
+            "SELECT sum(found), sum(length(rejected)) FROM sessions FINAL WHERE method = 'live' \
+             AND relay IN (SELECT id FROM relays WHERE url LIKE 'ws://serves.%') \
+             AND started >= fromUnixTimestamp64Milli({started})"
+        ))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(received, (2, 0), "the two kept events, nothing dropped");
 }

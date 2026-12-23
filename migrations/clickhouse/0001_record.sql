@@ -1507,10 +1507,10 @@ SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0
 COMMENT 'One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Slow: give a relay_id. Exact: rows merged with FINAL.';
 
 CREATE OR REPLACE VIEW bb.kind_list (
-  name  String        COMMENT 'The name that listed of bb.session.filter gives.',
-  kinds Array(UInt16) COMMENT 'The kinds, ascending.'
+  kind_list String        COMMENT 'The name of the list: the listed of bb.session.filter.',
+  kinds     Array(UInt16) COMMENT 'The kinds, ascending.'
 ) AS
-SELECT name, kinds
+SELECT k.name AS kind_list, k.kinds AS kinds
 FROM bigbrotr.kind_lists AS k FINAL
 COMMENT 'One row per list of kinds that a live subscription named. A live session with a list says nothing of a kind outside it.';
 
@@ -3420,7 +3420,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
   ('bb.kind_list', 'scan', NULL,
    'Which kinds did a live session ask for?',
    'ms: one row per list',
-   'SELECT name, length(kinds) AS kinds, has(kinds, 1) AS notes FROM bb.kind_list ORDER BY name'),
+   'SELECT kind_list, length(kinds) AS kinds_n, has(kinds, 1) AS notes FROM bb.kind_list ORDER BY kind_list'),
   ('bb.derived_state', 'scan', NULL,
    'Up to which insert day is each derived table built?',
    'ms: one row per derived table',
