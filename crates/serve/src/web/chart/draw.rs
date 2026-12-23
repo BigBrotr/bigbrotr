@@ -445,9 +445,17 @@ pub(super) struct Scale {
 }
 
 impl Scale {
-    /// The lowest round top over `most` with about `steps` steps between 0 and it. A scale of whole counts has whole
-    /// steps.
-    pub(super) fn over(most: f64, whole: bool, steps: f64, y: f64, height: f64) -> Scale {
+    /// The lowest round top over the largest of `values` with about `steps` steps between 0 and it. A scale of whole
+    /// counts has whole steps.
+    pub(super) fn over(
+        values: impl Iterator<Item = f64>,
+        steps: f64,
+        y: f64,
+        height: f64,
+    ) -> Scale {
+        let (most, whole) = values.fold((0.0, true), |(most, whole), v| {
+            (v.max(most), whole && v.fract() == 0.0)
+        });
         let (top, step) = round_top(most * 1.04, whole, steps);
         let unit = match top {
             t if t >= 1e13 => (1e12, "T", "T is a trillion"),

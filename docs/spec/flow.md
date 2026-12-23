@@ -262,7 +262,7 @@ In every step: 0 delayed and 0 rejected inserts; ClickHouse tracked memory at mo
 
 **The epoch length.** 2 s (`EPOCH_MIN`); not a configuration key. Only the governor makes it longer, up to 10 s: when the credit is already 0 and parts stay above 300, and when the measured chain needs a longer epoch to be calm (the chain floor, [#chain-floor](#chain-floor)). It never goes below 2 s.
 
-**Disk stall.** On the development disk, a first run of 34 GB of buffered writes stalled every fsync for about 8 minutes (one fsync took 12 to 17 s), then recovered (measured). Bulk work must not build large dirty buffers: import runs in blocks of at most 1,000,000 rows and waits for the governor between blocks. A bulk import runs with fsync off and one final sync, because with fsync on one import stream reaches only about 30,000 events/s (measured; [cli.md](cli.md)).
+**Disk stall.** On the development disk, a first run of 34 GB of buffered writes stalled every fsync for about 8 minutes (one fsync took 12 to 17 s), then recovered (measured). Bulk work must not build large dirty buffers: import runs in blocks of at most 1,000,000 rows and waits for the governor between blocks. Each insert of an import is synced, so a block leaves no dirty buffer behind; one import stream reaches about 30,000 events/s so (measured; [data.md#import](data.md#import)).
 
 Tests: `chain::samples_with_final_row` (v0.3: a refused `sessions` leaves neither the final rows nor a sample; a refused `samples` leaves the final rows, and the journal row holds the samples), `chain::step_4_crash_repaired_at_start` (v0.3: collect killed before `sessions` is acknowledged, between `sessions` and `samples`, and after both: after the start repair every session is `interrupted` with no sample, or has its final status with every sample, and the journal is empty), `chain::start_repair_stopped_in_its_completion`, `chain::completion_stops_a_running_final_rows_insert` (v0.3: the `sessions` insert of the killed process still runs at the next start); `chain::by_arrival_never_skipped` (the other locators have more than 300 parts in a partition and skip; `by_arrival` holds a row for every body row of every acknowledged epoch, also after a page-cache loss; a client cursor over `sort=arrived_ms` misses no row); `chain::cold_total_holds_history` (v0.2: the total quota set to 64 MB, 40 replay relays serve 242 months by history and live: the cold bytes never pass the quota, no history permit is given while it holds, permits return below 3/4 of it, the buffers go out without the 300 s wait, and no live session ends while the live pool has room); `chain::cold_flush_and_session_order` (v0.2: a cold month goes out at 8,192 rows or after 300 s, oldest first; a final session row and its cursor move land only with the older cold rows of its relay; a crash before that leaves the open row, closed at `pinned`; sessions beyond data and cursors beyond acknowledged stay 0 over 200 random epochs with failures).
 
@@ -448,6 +448,8 @@ A guard resumes when free space is above it by 1/15 of `disk_free_min` (12 GB wi
 
 `bigbrotr status disk` lists the partitions that can be dropped now, with their sizes, and says which prune forms free space now and which only above the history guard ([cli.md#status](cli.md#status)).
 
+The governor writes the two facts of that screen that no guard needs into the `store` part of its row ([#status](#status)). `clickhouse_bytes` is every part on the disk of the ClickHouse server, of every database: the engine's own logs and the parts that a merge has replaced are in it, so "other files" is the volume less the free space less this number. `months` is the oldest `created_at` months before the current one, at most 3 (start value), each with its partition value and the bytes of its `events` and `sightings` partitions; the value 0 is every `created_at` before 2020, printed `before 2020-01`. `prune --before` names the month after the last of them.
+
 ```
 01:02:10 alert DiskLow firing · history guard in 9 days at 6.1 GB/day · free 355 GB of 1.8 TB
 03:31:40 governor credit 0 (disk free 299 GB < 300 GB, history guard) · history, audit, import stop
@@ -548,6 +550,8 @@ Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no 
 | compaction | partition received rows → compacted | hours | `bb_jobs_lag_seconds{job="compact"}` | gauge | seconds |
 | backup | rows received → in a successful backup | < 24 h | `bb_jobs_lag_seconds{job="backup"}` | gauge | seconds |
 
+What each job of maintain measures: `stats`, the time since the end of the oldest closed insert day that a statistics table has not done (the lowest `done_ins` of `derived`; no series before a statistics table has a row); `compact`, the time since the end of the first daily run that left a partition which the rule of the compaction names ([data.md#compaction](data.md#compaction)), kept in the checkpoint of the job row `compact`; `backup`, the time since the start of the newest complete backup (no series without a backup target).
+
 Metrics per stage:
 
 | Stage | Metric | Type | Unit | Question |
@@ -597,7 +601,7 @@ Metrics per stage:
 
 The memory and the CPU of the cgroup, which the machine question also reads, have no row yet: a metric of them gets its row first.
 
-Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.5 (discovery metrics).
+Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.4 (the lag of each job of maintain), v0.5 (discovery metrics).
 
 <a id="alerts"></a>
 ## Alerts

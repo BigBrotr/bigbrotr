@@ -756,6 +756,17 @@ async fn on_stack<T>(
     })
 }
 
+/// What every run says of its stack in `setup`.
+fn setup(memory: &str, relays: usize, shape: &Shape) -> Value {
+    json!({
+        "memory": memory,
+        "relays": relays,
+        "live_sockets": shape.live,
+        "connections": shape.sockets,
+        "bandwidth_bytes_s": stack::BANDWIDTH_BYTES_S,
+    })
+}
+
 /// The `loadtest/1` document of a run of `--scale` or `--read-load`: its flags, times, setup, measures and OOM kills.
 fn report_doc(started_ms: u64, ran: &Ran<impl Sized>, setup: Value, measures: &[Measure]) -> Value {
     json!({
@@ -1148,13 +1159,7 @@ fn render(run: &Report, wanted: &[u8]) -> (Value, String, u32) {
         folder.join("report.md").display()
     );
 
-    let mut setup = json!({
-        "memory": args.memory(),
-        "relays": RELAYS,
-        "live_sockets": shape.live,
-        "connections": shape.sockets,
-        "bandwidth_bytes_s": stack::BANDWIDTH_BYTES_S,
-    });
+    let mut setup = setup(args.memory(), RELAYS, shape);
     if let Some(m) = machine {
         setup["machine"] = m.clone();
         let _ = writeln!(md, "machine {m}");

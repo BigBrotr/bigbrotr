@@ -7,7 +7,7 @@
 //! map in `Shared`, and the history queue (`history`) with the paged REQ walk and its spot checks, the NIP-77
 //! session, and the refused class: a refusal pauses the whole host, halves its request rate and never moves the
 //! failure ladder. Every request of both parts goes out through `request`, with its slot of the host ceiling. The
-//! live filter from the kind policy (`live::Kinds`). The brakes of the live reads (the token bucket, the live permit,
+//! live filter from the kind policy (`core::policy::Kinds`). The brakes of the live reads (the token bucket, the live permit,
 //! the message pool before a large message, `Handle::hold_reads`, which stops the history requests too, a full channel
 //! to collect) with the pause limit, the 60 s restart and the no-thrash hour, `Handle::live`, and the 24 h renewal.
 //! The bandwidth budget of the history reads (`crate::bandwidth`), and the count of the bytes read per method. The
@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::policy::{KindClass, Kinds};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
@@ -50,7 +50,6 @@ use tracing::Span;
 use crate::addr::{Clock, Kind, RequestSlot, Table};
 use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
-use crate::live::Kinds;
 use crate::msg::{Filter, RelayMsg};
 use crate::neg;
 use crate::probe::{self, Probed};

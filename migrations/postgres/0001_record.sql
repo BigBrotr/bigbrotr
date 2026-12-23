@@ -43,12 +43,17 @@ CREATE TABLE cursor (
 );
 
 CREATE TABLE batch (                     -- one row per acknowledged epoch: the history of W
-  epoch    bigint PRIMARY KEY,
+  epoch    bigint PRIMARY KEY,           -- the number that the writer took in open_epoch: the millisecond of the seal
   writer   text NOT NULL,                -- collect | import:<id>
   w        timestamptz NOT NULL,         -- all rows of this writer up to w are written
   ins      integer NOT NULL,             -- insert day of the rows of this epoch
   rows     bigint NOT NULL,
   chain_ms integer NOT NULL
+);
+
+CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
+  epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
+  writer   text NOT NULL                 -- collect | import:<id>
 );
 
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'
