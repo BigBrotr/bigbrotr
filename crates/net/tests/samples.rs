@@ -491,9 +491,9 @@ async fn no_ids_pass() {
     assert!(asked(&net).is_empty());
 }
 
-/// The session reserves the answers of its samples at its start beside its local set, and holds both for its life: at
-/// the samples the history pool holds the reservation and 40 B per local id (docs/spec/flow.md#permits, item 4),
-/// and at its end nothing. At credit 0 the samples still go out and are
+/// The session reserves the answers of its samples at its start and holds them for its life: at the samples the history
+/// pool holds that reservation alone, the local set nothing of it (docs/spec/flow.md#neg-lists), and at its end
+/// nothing. At credit 0 the samples still go out and are
 /// read from it: a served need id passes and a served have id ends the session `inconsistent`. A relay whose first
 /// message is larger than the reservation (`Huge`) ends a session at credit 0 `no_credit`; with credit the same answer
 /// takes a top-up and the session passes.
@@ -509,8 +509,7 @@ async fn samples_read_the_reservation_at_credit_0() {
     run.actor
         .history(W, Class::Nip77, SessionId(101), Some(local(&seen)));
     let (_, reply) = to_samples(&mut run, SessionId(101)).await;
-    let set_bytes = 40 * u64::try_from(seen.len()).unwrap();
-    assert_eq!(run.pool.in_use(PoolKind::History), ANSWERS + set_bytes);
+    assert_eq!(run.pool.in_use(PoolKind::History), ANSWERS);
     run.pool.credit().set(0);
     reply
         .send(Samples {
@@ -556,8 +555,8 @@ async fn samples_read_the_reservation_at_credit_0() {
 
 /// The second request of the samples must dial: the host of the relay resets the history connection right after the
 /// answer to the first one, so the `CLOSE` before the second fails and the socket is gone. The governor removed the
-/// credit while the session waited for collect. The dial gives the reservation of the answers and the permit of the
-/// local set back, and at credit 0 they do not come back: the second request does not go out, and the session ends
+/// credit while the session waited for collect. The dial gives the reservation of the answers back,
+/// and at credit 0 it does not come back: the second request does not go out, and the session ends
 /// `no_credit` with no wait for credit (docs/spec/collect.md#spot-checks), holding no permit. Before the fix the
 /// session waited for credit with no end. The need id is one that the relay lacks, so it is asked again.
 #[tokio::test(start_paused = true)]

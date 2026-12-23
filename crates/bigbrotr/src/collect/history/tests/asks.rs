@@ -810,7 +810,12 @@ pub(super) async fn runner_alone(
         ),
         admit::fingerprints(&map),
         // No stage reads the reports, so no NIP-77 session waits for samples that nobody gives.
-        (None, Duration::ZERO, false),
+        (
+            None,
+            Duration::ZERO,
+            false,
+            bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
+        ),
         (Arc::new(TokioClock::default()), &NetMetrics::default()),
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);

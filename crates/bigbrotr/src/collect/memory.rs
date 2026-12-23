@@ -24,9 +24,9 @@ pub(super) const ANNOUNCED: u64 = 48;
 /// What a walk takes from its start to its end: the copies of the pages between two spot checks.
 #[allow(clippy::as_conversions)] // from u32, in a const
 pub(super) const WALK: u64 = CHECK_EVERY as u64 * PAGE_START as u64 * WALKED;
-/// An id of the local set of a NIP-77 session: 40 B in the set that its actor holds, and as many in the copy that the
-/// client of each piece takes (`net::neg`).
-pub(super) const LOCAL_ID: u64 = 80;
+/// An id of the local set of a NIP-77 session, which its actor holds: `created_at` and the id. The client of each piece
+/// reads the set in place (`net::neg::Local`).
+pub(super) const LOCAL_ID: u64 = 40;
 /// What a NIP-77 session takes from its start to its end beside its local set: the wanted ids of one body request. So
 /// each session can want some ids, however little is left.
 #[allow(clippy::as_conversions)] // from u32, in a const

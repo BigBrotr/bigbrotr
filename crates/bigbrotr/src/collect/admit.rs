@@ -1009,7 +1009,7 @@ impl Stage {
         match r {
             Report::Copy { copy, permit } => self.copy(copy, permit).await,
             Report::Skipped(k) => self.skipped(k).await,
-            Report::Need { session, ids } => {
+            Report::Need { session, ids, .. } => {
                 self.need(session, ids);
                 Ok(())
             }
@@ -1065,7 +1065,7 @@ impl Stage {
                 Ok(())
             }
             // The have list is sampled here; the gone records of v0.5 come from it too.
-            Report::Have { session, ids } => {
+            Report::Have { session, ids, .. } => {
                 let claims = self
                     .sessions
                     .get_mut(&session)

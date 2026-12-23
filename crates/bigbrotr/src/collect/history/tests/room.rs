@@ -850,6 +850,34 @@ async fn hold_ends_whatever_one_relay_does() {
     role.stop().await;
 }
 
+// room::local_set_counts_once. Property: while a NIP-77 session reconciles, the account holds its local set once, 40 B
+// an id, beside its first 500 wanted ids. The relay has 500 ids of the set and 10 new ones. Restricted: collect reads
+// nothing of the relay from its need list on, so the session does not end. Source of truth:
+// docs/spec/flow.md#history-memory ("In the account"), 500 × 40 B and 500 × 630 B by hand; that the actor has one set in
+// memory: `net::neg`, `pieces_read_the_local_set_in_place`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_set_counts_once() {
+    let db = TempDb::new().await;
+    let all = synthetic_at(510, DEC_1 + DAY);
+    let (_net, relay) = a_relay(&db, 0, all.clone(), Class::Nip77, None).await;
+    let own = all[..500].iter().map(|e| (e, relay.0));
+    sightings_by_writer(&db, &own.collect::<Vec<_>>()).await;
+    let wiring = Wiring {
+        hold_from: vec![(relay.0, Trigger::Need)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, std::slice::from_ref(&relay), DEC_1, wiring).await;
+    let (account, tapped) = (role.account.clone(), Arc::clone(&role.tapped));
+    role.until("the need list of the session", || async {
+        !tapped.lock().unwrap().held_from.is_empty()
+    })
+    .await;
+    assert_eq!(account.lists(Lists::Neg), 500 * 40 + 500 * 630);
+    role.release(relay.0);
+    covered(&db, &mut role, &[relay.0], DEC_1).await;
+    role.stop().await;
+}
+
 // room::lists_leave_with_their_holder. Property: a NIP-77 session that waits only for its bodies holds its own 500 ids
 // and nothing else: the local set went with the reconciliation, and the held sightings with the verdict of its samples.
 // After its final row it holds nothing. 500 ids of the relay are in its local set, 500 others are known from elsewhere,

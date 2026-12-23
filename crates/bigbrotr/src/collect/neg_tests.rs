@@ -235,6 +235,7 @@ impl<'a> Harness<'a> {
                 clock,
                 ids: self.ids.clone(),
                 limits: Limits::start(512 << 10),
+                lists: bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
                 policy: Arc::new(KindPolicy::all(Level::Full)),
                 fingerprints: admit::fingerprints(&self.map),
                 verify: bigbrotr_net::verify::Verify::per_core(),
@@ -272,7 +273,9 @@ impl<'a> Harness<'a> {
         let mut need = Vec::new();
         let reconciled = loop {
             match self.flow.next().await {
-                Report::Need { session: s, ids } if s == session => need.extend(ids),
+                Report::Need {
+                    session: s, ids, ..
+                } if s == session => need.extend(ids),
                 Report::Piece {
                     session: s,
                     need: n,

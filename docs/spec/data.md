@@ -360,7 +360,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 | `interrupted` | Socket dropped, crash, generic `CLOSED`; a live recovery, also at its `EOSE` ([collect.md#live](collect.md#live)) | up to the point reached; a live recovery: no |
 | `saturated` | More events in one second than the page limit, even split by kind | all except that second |
 | `refused_auth` | `CLOSED` with `auth-required` or `restricted` | no |
-| `refused_size` | NIP-77 refused for too many results even at the smallest window | no |
+| `refused_size` | Too many results for NIP-77 even at the smallest window | no |
 | `refused_age` | NIP-77 refused for the age of the window | no |
 | `refused` | The host pause began (`CLOSED rate-limited:`, or a refusal that stopped the next request, [collect.md#backoff](collect.md#backoff)) | up to the point reached |
 | `violation` | Events outside the filter above 1% of a page, more than 1% bad ids or signatures, unserved ids above 1% of the need ids and at least 10 in a `neg` session, or a sampled NIP-77 need id not served | no |

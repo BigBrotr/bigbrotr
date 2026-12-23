@@ -26,6 +26,7 @@ use crate::actor::{Running, created_at, unix_s};
 use crate::dial::Resolve;
 use crate::live::Stored;
 use crate::msg::{ClientMsg, Filter};
+use crate::neg::Local;
 use crate::probe::{self, Answers, End, Probed, Reconciliation, Step};
 use crate::walk::Fate;
 
@@ -242,7 +243,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             count: None,
         };
         let mut s = self.measure(Method::Neg);
-        let reconciled = self.reconcile(&piece, &[], &mut s).await;
+        let reconciled = self.reconcile(&piece, &Local::default(), &mut s).await;
         let ms = self.took(&s);
         let done = match reconciled {
             Reconciled::Done {
@@ -258,7 +259,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             // `refused`: the relay refused, or the host pause began; `no_credit`: no credit, so it did not go out.
             Reconciled::End(Status::Refused | Status::NoCredit) => return Err(NoResult),
             _ if self.stopping() => return Err(NoResult),
-            Reconciled::Blocked(_) | Reconciled::End(_) => None,
+            Reconciled::Blocked(_) | Reconciled::Above | Reconciled::End(_) => None,
         };
         Ok(ms.map(|ms| Step::Nip77 { done, ms }))
     }

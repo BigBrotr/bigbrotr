@@ -113,7 +113,7 @@ pub struct Status {
     pub live_event_at_ms: Option<i64>,
     /// The events that the live token bucket holds, from 0 to its burst.
     pub bucket: f64,
-    /// The history permits that the actor holds now: the reservations of its request and its NIP-77 local set.
+    /// The history permits that the actor holds now: the reservations of its request and of its samples.
     pub credit_bytes: u64,
     /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
     pub broad_filters_refused: Option<bool>,

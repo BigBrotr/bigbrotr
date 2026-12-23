@@ -51,7 +51,7 @@ use crate::addr::{Clock, Kind, RequestSlot, Table};
 use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::msg::{Filter, RelayMsg};
-use crate::neg;
+use crate::neg::{self, ListPermit, ListRoom};
 use crate::probe::{self, Probed};
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
@@ -91,6 +91,9 @@ pub struct Limits {
     pub neg_message_max: usize,
     /// The largest relay set of one NIP-77 window: a larger window is cut (docs/spec/collect.md#nip77, "Windows").
     pub neg_set_max: usize,
+    /// The need and have ids that a reconciliation keeps at most before its window is cut
+    /// (docs/spec/flow.md#neg-lists).
+    pub neg_kept_max: usize,
     /// Seconds without an answer inside a request: a history request ends `interrupted`
     /// (docs/spec/collect.md#req-walk, rule 8). `silent_tor_s` is the limit of a Tor relay.
     pub silent_s: u32,
@@ -112,6 +115,7 @@ impl Limits {
                 .saturating_add(MESSAGE_SLACK),
             neg_message_max: 2 << 20,
             neg_set_max: neg::SET_MAX,
+            neg_kept_max: neg::KEPT_MAX,
             silent_s: 30,
             silent_tor_s: 90,
             invalid_permille: 10,
@@ -219,14 +223,18 @@ pub enum Report {
         permit: Permit,
     },
     /// NIP-77: the relay has these ids and we did not see them there; NIP-77 sends ids only, so no `created_at`.
+    /// `room`: their room in the share of the lists (docs/spec/flow.md#neg-lists), which travels with the ids and is
+    /// free when collect has read them.
     Need {
         session: SessionId,
         ids: Vec<EventId>,
+        room: ListPermit,
     },
-    /// NIP-77: we saw these ids there, and the relay no longer has them.
+    /// NIP-77: we saw these ids there, and the relay no longer has them. `room` as in `Need`.
     Have {
         session: SessionId,
         ids: Vec<(EventId, u64)>,
+        room: ListPermit,
     },
     /// NIP-77: one piece of the window of `session` is reconciled; its `Need` and `Have` came before it. `window` is
     /// its bounds `[t_from, t_to)` on `created_at`; `count` the relay's `COUNT` of it, `None` when the session asked
@@ -501,8 +509,8 @@ const SAMPLE_MAX: usize = 20;
 
 /// The local set of a NIP-77 session: the ids this installation saw on the relay in the window, with their
 /// `created_at` (docs/spec/collect.md#nip77). The actor sorts it by `(created_at, id)`, so the slice of each piece
-/// of the window is found by its bounds; its bytes hold a history permit for the session's life
-/// (docs/spec/flow.md#permits, item 4).
+/// of the window is found by its bounds. Collect counts its bytes for the session's life
+/// (docs/spec/flow.md#history-memory).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalSet(pub Vec<(u64, EventId)>);
 
@@ -520,6 +528,8 @@ pub struct Shared<R> {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn Ids>,
     pub limits: Limits,
+    /// The room for the lists of the running reconciliations: one per process (docs/spec/flow.md#neg-lists).
+    pub lists: ListRoom,
     /// The level of each kind: a copy of a kind at `skip` is counted `skipped` before any check. Fixed for the life
     /// of the process: a change of the file applies at a restart (docs/spec/config.md#reload).
     pub policy: Arc<KindPolicy>,
@@ -554,6 +564,7 @@ impl<R> Clone for Shared<R> {
             clock: Arc::clone(&self.clock),
             ids: Arc::clone(&self.ids),
             limits: self.limits,
+            lists: self.lists.clone(),
             policy: Arc::clone(&self.policy),
             fingerprints: Arc::clone(&self.fingerprints),
             verify: self.verify.clone(),

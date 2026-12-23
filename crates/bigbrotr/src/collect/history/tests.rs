@@ -739,7 +739,7 @@ impl Role {
                         Report::SessionEnd(e) if e.method == Method::Req => {
                             tapped.lock().unwrap().walked.push((e.relay, e.window));
                         }
-                        Report::Need { session, ids } => {
+                        Report::Need { session, ids, .. } => {
                             let mut t = tapped.lock().unwrap();
                             t.need
                                 .entry(*session)
@@ -775,7 +775,12 @@ impl Role {
             Arc::clone(&ids),
             (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
             admit::fingerprints(&map),
-            (None, Duration::ZERO, true),
+            (
+                None,
+                Duration::ZERO,
+                true,
+                bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
+            ),
             (Arc::new(TokioClock::default()), &NetMetrics::default()),
         );
         if wiring.plan_net {

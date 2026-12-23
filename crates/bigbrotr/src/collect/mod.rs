@@ -48,6 +48,7 @@ use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::{Map, fallback};
@@ -252,9 +253,15 @@ struct Started {
     map: Map,
 }
 
-/// The byte pools of the actors, the limits of the governor that sets their credit, `bandwidth` with the gap between
-/// two opens of the role, and the cold quota of the chain with the part of it that one relay may hold.
-type Pools = (Pool, governor::Limits, (Option<u64>, Duration), (u64, u64));
+/// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
+/// `bandwidth` with the gap between two opens of the role, and the cold quota of the chain with the part of it that one
+/// relay may hold.
+type Pools = (
+    (Pool, ListRoom),
+    governor::Limits,
+    (Option<u64>, Duration),
+    (u64, u64),
+);
 
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
 /// admits its copies with beside the map, the limits and the kind policy; and the `Pools`, which count
@@ -288,7 +295,10 @@ async fn run(
     let resolver = Resolver::new().map_err(|e| Ended::Host("the DNS resolver", e))?;
     // After the handlers: a scrape that lists the pools shows a role that a SIGTERM stops cleanly.
     let pools = (
-        flow::pools(derived, &handles.core),
+        (
+            flow::pools(derived, &handles.core),
+            ListRoom::of_rest(derived.collect.rest),
+        ),
         flow::limits(derived, disk_free_min),
         (derived.bandwidth, derived.collect_gap),
         (derived.collect.cold_total, derived.collect.cold_per_relay),
@@ -330,7 +340,8 @@ impl Inputs<'_> {
     /// One start of the role and its run, to a signal or to the pause of an announcement or a prune.
     async fn once(&self, signals: &mut Signals) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
-        let (pool, governed, (bandwidth, gap), (cold_quota, cold_per_relay)) = self.pools.clone();
+        let ((pool, lists), governed, (bandwidth, gap), (cold_quota, cold_per_relay)) =
+            self.pools.clone();
         let provenance = self.setup.provenance;
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
@@ -381,7 +392,7 @@ impl Inputs<'_> {
             }),
             self.admitting.clone(),
             admit::fingerprints(&map),
-            (bandwidth, gap, provenance),
+            (bandwidth, gap, provenance, lists),
             (Arc::new(TokioClock::default()), &handles.net),
         );
 
@@ -765,14 +776,15 @@ fn test_build() -> bool {
 /// start, on the clock of the table. Every open over all addresses waits for its turn, one each `gap`, never zero in
 /// the role (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With
 /// `samples` each NIP-77 session asks the samples of its spot checks, which provenance `off` has not
-/// (docs/spec/collect.md#nip77). The role and the tests build it here.
+/// (docs/spec/collect.md#nip77); `lists` has the room for the ids of its reconciliations (docs/spec/flow.md#neg-lists).
+/// The role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
     (limits, policy): (Limits, Arc<KindPolicy>),
     fingerprints: Fingerprints,
-    (bandwidth, gap, samples): (Option<u64>, Duration, bool),
+    (bandwidth, gap, samples, lists): (Option<u64>, Duration, bool, ListRoom),
     (clock, net): (Arc<dyn Clock>, &NetMetrics),
 ) -> Shared<R> {
     let table = Table::new(Arc::clone(&clock), net);
@@ -785,6 +797,7 @@ pub(super) fn shared<R>(
         clock,
         ids,
         limits,
+        lists,
         policy,
         fingerprints,
         verify: bigbrotr_net::verify::Verify::per_core(),
@@ -1713,7 +1726,10 @@ mod tests {
             urls: Vec::new(),
             admitting: (Limits::start(512 * 1024), Arc::clone(&kinds)),
             pools: (
-                flow::pools(&derived, &handles.core),
+                (
+                    flow::pools(&derived, &handles.core),
+                    ListRoom::of_rest(derived.collect.rest),
+                ),
                 flow::limits(&derived, config.disk_free_min),
                 (None, derived.collect_gap),
                 (derived.collect.cold_total, derived.collect.cold_per_relay),

@@ -596,6 +596,7 @@ async fn need_of(s: &mut Stage, n: u64, ids: &[EventId]) {
     let need = Report::Need {
         session: SessionId(n),
         ids: ids.to_vec(),
+        room: bigbrotr_net::neg::ListPermit::default(),
     };
     assert!(s.report(need).await.is_ok());
 }
@@ -1642,6 +1643,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
     let need = |id| Report::Need {
         session: SessionId(3),
         ids: vec![id],
+        room: bigbrotr_net::neg::ListPermit::default(),
     };
     assert!(s.report(need(waits.id)).await.is_ok());
     for e in &events {
@@ -2010,6 +2012,7 @@ impl Actors {
             clock,
             ids: Arc::new(Counter::default()),
             limits: Limits::start(MAX_EVENT_SIZE),
+            lists: bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
             policy: Arc::new(policy),
             fingerprints: fingerprints(&run.map),
             verify: bigbrotr_net::verify::Verify::per_core(),
@@ -2493,6 +2496,7 @@ async fn need_split() {
     let need = Report::Need {
         session: SessionId(3),
         ids: vec![stored.id, unknown, fresh.id, skipped.id, made_up, unknown],
+        room: bigbrotr_net::neg::ListPermit::default(),
     };
     assert!(s.report(need).await.is_ok());
     assert_eq!(written.load(Ordering::SeqCst), 0, "no report waits");
@@ -2575,6 +2579,7 @@ async fn need_written_through_a_stop() {
     run.send(Report::Need {
         session: SessionId(4),
         ids: ids.clone(),
+        room: bigbrotr_net::neg::ListPermit::default(),
     })
     .await;
     run.send(end_with(4, a, Method::Neg, (now, now), 0, BTreeMap::new()))

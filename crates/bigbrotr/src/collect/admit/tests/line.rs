@@ -44,6 +44,7 @@ async fn row_on_disk_before_a_later_body_reads() {
     run.send(Report::Need {
         session: SessionId(3),
         ids: vec![e.id, e.id],
+        room: bigbrotr_net::neg::ListPermit::default(),
     })
     .await;
     let recv = now_ms();

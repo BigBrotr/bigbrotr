@@ -119,7 +119,12 @@ fn shared(ids: Arc<dyn Ids>, net: &NetMetrics, map: &admit::SharedMap) -> Shared
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(map),
-        (None, Duration::ZERO, true),
+        (
+            None,
+            Duration::ZERO,
+            true,
+            bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
+        ),
         (Arc::new(TokioClock::default()), net),
     )
 }
@@ -2876,7 +2881,12 @@ async fn bandwidth_caps_history() {
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(&map),
-        (derived.bandwidth, Duration::ZERO, true),
+        (
+            derived.bandwidth,
+            Duration::ZERO,
+            true,
+            bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
+        ),
         (Arc::new(TokioClock::default()), &net_metrics),
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);

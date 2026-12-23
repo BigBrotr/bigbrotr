@@ -22,6 +22,7 @@ use std::time::Duration;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::{Admitted, Reject};
 use bigbrotr_core::{Access, EventId, Method, Received, SessionId, Window};
 use bytes::Bytes;
@@ -33,7 +34,7 @@ use super::{
     Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, report_ends,
     request, stop_signal, write,
 };
-use crate::addr::{Kind, RequestSlot};
+use crate::addr::{Kind, RequestSlot, Table};
 use crate::auth::{self, Nip42};
 use crate::bandwidth::Take;
 use crate::dial::{DialError, Resolve, Socket};
@@ -95,9 +96,9 @@ pub(super) struct History<R> {
     /// The largest negentropy frame of the client, in bytes before hex (docs/spec/collect.md#class): halved, down to
     /// `neg::FRAME_MIN`, by a close or a `NOTICE` that refuses nothing right after one of our NIP-77 frames.
     frame_limit: usize,
-    /// The history permit of the local set of the running NIP-77 session, with the answers of its samples until its
-    /// spot checks take them (`sync`).
-    local: Option<Permit>,
+    /// The reservation of the running NIP-77 session for the answers of its samples, until its spot checks take it
+    /// (`sync`).
+    samples: Standing,
     /// What the history socket received in the bucket that runs (`Report::Delivered`), shared with `report_ends`.
     delivered: Arc<watch::Sender<Deliveries>>,
     /// The NIP-42 state of the history socket: new with each dial.
@@ -115,6 +116,15 @@ struct Sub {
     id: String,
     used: bool,
     open: bool,
+}
+
+/// A history permit that a session holds beside the reservation of its request; `bytes` is 0 when it needs none. A
+/// session that waits for the pool holds nothing of it (`Ctx::take`), so `permit` is gone while it waits, and while
+/// the history socket dials.
+#[derive(Default)]
+struct Standing {
+    bytes: u64,
+    permit: Option<Permit>,
 }
 
 /// One read of the history socket (`History::read`).
@@ -224,7 +234,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             socket: None,
             subs: 0,
             frame_limit: FRAME_START,
-            local: None,
+            samples: Standing::default(),
             delivered: Arc::default(),
             nip42: Nip42::default(),
             held: Cost::default(),
@@ -798,6 +808,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// ceiling, and only then, the relay counts in `Table::holding` (`Status::host_wait`). `None`: `stop`, or the end
     /// of the `Handle`.
     async fn slot(&mut self) -> Option<Result<RequestSlot, Pause>> {
+        self.unheld(Table::history_request).await
+    }
+
+    /// The end of `wait` on the ceiling of the host while collect does not hold the relay, as `slot` says.
+    async fn unheld<T>(&mut self, wait: impl AsyncFn(&Table, &RelayUrl) -> T) -> Option<T> {
         let (table, url) = (&self.ctx.shared.table, &self.ctx.url);
         loop {
             tokio::select! {
@@ -809,24 +824,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 biased;
                 () = stop_signal(&mut self.stopped) => return None,
                 _ = self.control.wait_for(|c| c.hold) => {}
-                slot = table.history_request(url) => return Some(slot),
+                got = wait(table, url) => return Some(got),
             }
         }
     }
 
     /// A history permit of `bytes`, at most the whole pool, waited for under the credit: for the answer of a request
-    /// (a request larger than the pool reserves the pool, and its answer takes top-ups), for a local set, or for the
-    /// permits that a dial gave back (`open`). Waiting for room is not silence. The wait ends at credit 0, also when
-    /// the credit falls to 0 while it waits: the governor removed the credit, and a history session closes `no_credit`
-    /// at the point reached (docs/spec/collect.md#scheduler, "Budget"). `Err`: `NoPermit` at credit 0, `Lost` at
-    /// `stop`.
+    /// (a request larger than the pool reserves the pool, and its answer takes top-ups), or for the permits that a
+    /// dial gave back (`open`). Waiting for room is not silence. The wait ends at credit 0, also when the credit falls
+    /// to 0 while it waits: the governor removed the credit, and a history session closes `no_credit` at the point
+    /// reached (docs/spec/collect.md#scheduler, "Budget"). `Err`: `NoPermit` at credit 0, `Lost` at `stop`.
     async fn reserve(&mut self, bytes: usize) -> Result<Permit, Answer> {
         let size = self.ctx.pool.size(PoolKind::History);
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX).min(size);
         let taken = tokio::select! {
             biased;
             () = stop_signal(&mut self.stopped) => return Err(Answer::Lost),
-            taken = self.ctx.take(bytes) => taken,
+            taken = self.ctx.take(&mut self.samples, bytes) => taken,
         };
         match taken {
             Carved::Permit(permit) => Ok(permit),
@@ -1104,7 +1118,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let permit = tokio::select! {
             biased;
             () = stop_signal(&mut self.stopped) => return Read::Stopped,
-            p = self.ctx.carve(reserve, text.len()) => p,
+            p = self.ctx.carve(&mut self.samples, reserve, text.len()) => p,
         };
         // The wait for the permit of the frame is our own brake, not silence.
         *deadline += clock.now().saturating_sub(before);
@@ -1170,9 +1184,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// The history socket for the next request, dialled when there is none. A dial can wait long in the per-address
     /// table, for a place of the address or for the new connections of the hour, and relays that are gone keep it
     /// waiting, so the actor holds no history permit while it dials (docs/spec/flow.md#idle-pools): `reserve` and the
-    /// local set give their bytes back for the dial and take them again once the socket is open, so the request
-    /// still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). That take is a new take
-    /// under the credit (`reserve`): it ends at credit 0, so no request waits for credit there
+    /// answers of the samples give their bytes back for the dial and take them again once the socket is open, so the
+    /// request still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). That take is a new
+    /// take under the credit (`reserve`): it ends at credit 0, so no request waits for credit there
     /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). `Err` as `dial`; `NoPermit` at
     /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back, and when the socket that
     /// sent its `AUTH` is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
@@ -1184,24 +1198,21 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Err(Answer::Lost);
         }
         // The permits drop here, their bytes back in the pool for the dial.
-        let (held, local) = (
-            reserve.take().map(|p| p.bytes()),
-            self.local.take().map(|p| p.bytes()),
-        );
+        let held = reserve.take().map(|p| p.bytes());
+        self.samples.permit = None;
         self.credit(&None);
         let socket = self.dial().await?;
+        if held.is_none() && self.samples.bytes == 0 {
+            return Ok(socket);
+        }
         // A permit that the actor held fits the pool.
-        let bytes = |b: u64| usize::try_from(b).unwrap_or(usize::MAX);
-        let mut back = Ok(());
-        if let Some(b) = local {
-            back = self.reserve(bytes(b)).await.map(|p| self.local = Some(p));
-        }
-        if let (Ok(()), Some(b)) = (&back, held) {
-            back = self.reserve(bytes(b)).await.map(|p| *reserve = Some(p));
-        }
-        self.credit(reserve);
-        match back {
-            Ok(()) => Ok(socket),
+        let bytes = usize::try_from(held.unwrap_or(0)).unwrap_or(usize::MAX);
+        match self.reserve(bytes).await {
+            Ok(permit) => {
+                *reserve = held.map(|_| permit);
+                self.credit(reserve);
+                Ok(socket)
+            }
             Err(answer) => {
                 if matches!(answer, Answer::NoPermit) {
                     self.keep(socket);
@@ -1246,12 +1257,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// The history permits that the actor holds now: `reserve` and the local set (`Status::credit_bytes`).
+    /// The history permits that the actor holds now: `reserve` and the answers of the samples (`Status::credit_bytes`).
     fn credit(&self, reserve: &Option<Permit>) {
         let held = reserve
             .as_ref()
             .map_or(0, Permit::bytes)
-            .saturating_add(self.local.as_ref().map_or(0, Permit::bytes));
+            .saturating_add(self.samples.permit.as_ref().map_or(0, Permit::bytes));
         self.ctx.note(|s| s.credit_bytes = held);
     }
 
@@ -1280,31 +1291,52 @@ impl<R> Ctx<R> {
     /// goes. A message that the rest of the reservation does not cover gives that rest back and waits for a take of
     /// its whole size, the top-up: without room the socket is not read (docs/spec/flow.md#permits, item 3), and at
     /// credit 0 none comes.
-    async fn carve(&self, reserve: &mut Option<Permit>, len: usize) -> Carved {
+    async fn carve(
+        &self,
+        standing: &mut Standing,
+        reserve: &mut Option<Permit>,
+        len: usize,
+    ) -> Carved {
         let bytes = u64::try_from(len).unwrap_or(u64::MAX);
         if let Some(permit) = reserve.as_mut().and_then(|r| r.split(bytes)) {
             return Carved::Permit(permit);
         }
         drop(reserve.take());
-        self.take(bytes).await
+        self.take(standing, bytes).await
     }
 
     /// A take of `bytes` from the history pool, waited for under the credit. The wait ends at credit 0, which only
-    /// the governor raises: a drop of the credit wakes the wait (`Credit::set`).
-    async fn take(&self, bytes: u64) -> Carved {
+    /// the governor raises: a drop of the credit wakes the wait (`Credit::set`). Without room at once, the permit of
+    /// `standing` goes back for the wait, and comes again in one take with `bytes`: sessions that kept such permits
+    /// while each waited for bytes of the others would wait for ever.
+    async fn take(&self, standing: &mut Standing, bytes: u64) -> Carved {
         let spent = || self.pool.credit().get() == 0;
-        std::future::poll_fn(|cx| {
+        if standing.permit.is_some()
+            && !spent()
+            && let Some(permit) = self.pool.try_take(PoolKind::History, bytes)
+        {
+            return Carved::Permit(permit);
+        }
+        standing.permit = None;
+        let all = standing.bytes.saturating_add(bytes);
+        let mut taken = std::future::poll_fn(|cx| {
             if spent() {
                 return Poll::Ready(Carved::NoCredit);
             }
-            match self.pool.poll_take(PoolKind::History, bytes, cx) {
+            match self.pool.poll_take(PoolKind::History, all, cx) {
                 // The read above and `poll_take` hold the pool lock one after the other: a drop to 0 between them
                 // woke no one, as this waker was not in the list yet, so the credit is read again once it is.
                 Poll::Pending if spent() => Poll::Ready(Carved::NoCredit),
                 p => p.map(|p| p.map_or(Carved::TooLarge, Carved::Permit)),
             }
         })
-        .await
+        .await;
+        if standing.bytes > 0
+            && let Carved::Permit(permit) = &mut taken
+        {
+            standing.permit = permit.split(standing.bytes);
+        }
+        taken
     }
 }
 

@@ -10,7 +10,7 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -25,11 +25,13 @@ use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stop};
 use bigbrotr_net::addr::{Clock, REQUESTS_PER_MINUTE, Table};
 use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
 use bigbrotr_net::neg::{
-    self, Caps, Client, MESSAGE_MAX, NegError, Refused, SET_MAX, ServerSet, Step,
+    self, Caps, Client, ListRoom, MESSAGE_MAX, NegError, Refused, SET_MAX, ServerSet, Step,
 };
 use bigbrotr_replay::{Class as ReplayClass, Nip77};
 use common::DAY;
-use common::actor::{BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn_limits, turn};
+use common::actor::{
+    BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn_limits, spawn_rooms, turn,
+};
 use common::tap::{Frame, Play, Tap, Up};
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
 use proptest::collection;
@@ -107,7 +109,7 @@ fn exchange(
     frame: u64,
     mut answer: impl FnMut(&[u8]) -> Vec<u8>,
 ) -> Lists {
-    let local = local.iter().map(|(at, id)| (*at, EventId(*id))).collect();
+    let local: Vec<_> = local.iter().map(|(at, id)| (*at, EventId(*id))).collect();
     let frame_limit = usize::try_from(frame).unwrap();
     let mut client = Client::new(of(window.clone()), local, frame_limit, SET_MAX).unwrap();
     let sub = sub(&window);
@@ -346,11 +348,11 @@ fn over_limit_closes() {
 }
 
 /// The client of the fuzz target `neg_msg`: 64 ids at seconds 0, 7, …, 441 of the window `[0, 1000)`.
-fn hostile_client(set_max: usize) -> Client {
-    let local = (0u8..64)
+fn hostile_client(kept_max: usize) -> Client {
+    let local: Vec<(u64, EventId)> = (0u8..64)
         .map(|i| (u64::from(i) * 7, EventId([i; 32])))
         .collect();
-    Client::new(of(0..1_000), local, 4_096, set_max).unwrap()
+    Client::new(of(0..1_000), local, 4_096, kept_max).unwrap()
 }
 
 /// A negentropy varint: base 128, most significant group first, the high bit set on every byte but the last.
@@ -365,8 +367,8 @@ fn varint(mut n: u64) -> Vec<u8> {
     out
 }
 
-/// Round `r` of a hostile relay: an id list up to second 0 with `ids` new ids, then a fingerprint range that never
-/// matches, up to second `top` (0: the open end).
+/// Round `r` of a hostile relay: an id list up to second 0 with `ids` new ids, the same ones for the same `r`, then a
+/// fingerprint range that never matches, up to second `top` (0: the open end).
 fn hostile_payload(r: u32, ids: u32, top: u64) -> Vec<u8> {
     let mut out = vec![0x61, 1, 0, 2];
     out.extend(varint(u64::from(ids)));
@@ -385,14 +387,15 @@ fn hostile_payload(r: u32, ids: u32, top: u64) -> Vec<u8> {
 }
 
 /// A relay that names a new bound each round makes a new client frame each round, so the repeat check never fires.
-/// Under a largest set of 20,000, with 1,000 new ids each round the session ends when `need` passes it, in round 21;
-/// without ids, when the rounds pass 64 + (64 local ids + 20,000) / 16 = 1,318, the bound of `Client`.
+/// With 20,000 ids kept at most and 1,000 new ids each round, the session ends when `need` passes them, in round 21;
+/// without ids, when the rounds pass 64 + (64 local ids + 20,000) / 16 = 1,318, the bound of `Client`. The same 1,000
+/// ids in each round are 1,000 ids kept, not 21,000 in round 21: only the rounds end that session.
 #[test]
 fn endless_relay_is_cut() {
-    let run = |ids: u32| {
+    let run = |ids: u32, same: bool| {
         let mut client = hostile_client(20_000);
         for r in 0..10_000u32 {
-            let payload = hostile_payload(r, ids, 2_000 + u64::from(r));
+            let payload = hostile_payload(if same { 0 } else { r }, ids, 2_000 + u64::from(r));
             match client.on_msg(&relay_frame("neg-0-1000", &payload)) {
                 Step::Send(_) => {}
                 end => return (r + 1, end),
@@ -400,8 +403,10 @@ fn endless_relay_is_cut() {
         }
         panic!("no end after 10,000 rounds");
     };
-    assert_eq!(run(1_000), (21, Step::Error(NegError::SetTooLarge)));
-    assert_eq!(run(0), (1_319, Step::Error(NegError::TooManyRounds)));
+    let rounds = (1_319, Step::Error(NegError::TooManyRounds));
+    assert_eq!(run(1_000, false), (21, Step::Error(NegError::TooManyIds)));
+    assert_eq!(run(1_000, true), rounds);
+    assert_eq!(run(0, false), rounds);
 }
 
 #[test]
@@ -1080,8 +1085,11 @@ fn server_answers_the_largest_set() {
 const HOUR: u64 = 3_600;
 /// The start of the windows of the session tests.
 const T0: u64 = 1_698_796_800;
-/// The live permits are apart: these are the bytes of one local id that the session holds (flow.md#permits, item 4).
-const LOCAL_ID_BYTES: u64 = 40;
+/// The bytes of one id in the room of the NIP-77 lists (docs/spec/flow.md#neg-lists).
+const ID_BYTES: u64 = 40;
+/// The reservation of a NIP-77 session for the answers of its samples: 3 × 20 events of 2,500 B
+/// (docs/spec/collect.md#spot-checks).
+const SAMPLES_BYTES: u64 = 150_000;
 
 /// `n` events with made-up ids (`salt` first), `created_at` spread evenly over `w`: members of the relay's NIP-77
 /// set, which no `REQ` asks, so they need no signature.
@@ -1117,16 +1125,91 @@ async fn nip77(
     play: Play,
     limits: Limits,
 ) -> (bigbrotr_replay::Handle, Tap, Run) {
-    let mut config = config(corpus, 1, Vec::new());
-    config.classes = vec![ReplayClass::Nip77(Nip77 {
-        max_sync,
-        frame_max: 500_000,
-    })];
-    let net = replay(config).await;
-    let tap = Tap::play(net.addr(0), play).await;
+    let (net, tap) = tapped(corpus, max_sync, play).await;
     let mut run = spawn_limits(Some(tap.addr), None, limits);
     assert_eq!(run.open().await.method, Method::Live);
     (net, tap, run)
+}
+
+async fn tapped(corpus: Vec<Event>, max_sync: usize, play: Play) -> (bigbrotr_replay::Handle, Tap) {
+    let nip77 = Nip77 {
+        max_sync,
+        frame_max: 500_000,
+    };
+    served(corpus, nip77, play).await
+}
+
+/// A replay relay of the class `nip77` with `corpus`, and the tap before it.
+async fn served(corpus: Vec<Event>, nip77: Nip77, play: Play) -> (bigbrotr_replay::Handle, Tap) {
+    let mut config = config(corpus, 1, Vec::new());
+    config.classes = vec![ReplayClass::Nip77(nip77)];
+    let net = replay(config).await;
+    let tap = Tap::play(net.addr(0), play).await;
+    (net, tap)
+}
+
+/// The relay, the tap and the actor of a session that shares its rooms with other actors.
+struct Beside {
+    _net: bigbrotr_replay::Handle,
+    tap: Tap,
+    run: Run,
+}
+
+impl Beside {
+    /// The history part of an actor of its own relay with `corpus`, in the process whose history pool and room of the
+    /// NIP-77 lists are `rooms`.
+    async fn new(
+        corpus: Vec<Event>,
+        play: Play,
+        limits: Limits,
+        rooms: &(Pool, ListRoom),
+        samples: bool,
+    ) -> Self {
+        Self::behind(
+            tapped(corpus, 1_000_000, play).await,
+            limits,
+            rooms,
+            samples,
+        )
+    }
+
+    /// `new` for a relay of the test.
+    fn behind(
+        (_net, tap): (bigbrotr_replay::Handle, Tap),
+        limits: Limits,
+        rooms: &(Pool, ListRoom),
+        samples: bool,
+    ) -> Self {
+        let run = spawn_rooms(tap.addr, limits, rooms.clone(), samples);
+        Self { _net, tap, run }
+    }
+
+    /// `NEG-OPEN`s sent so far.
+    fn opened(&self) -> usize {
+        frames(&self.tap, "NEG-OPEN", true).len()
+    }
+
+    /// Its session `SessionId(101)` of `w` starts; it has reported its open.
+    async fn start(&mut self, w: Window, local: Option<LocalSet>) {
+        self.run
+            .actor
+            .history(w, Class::Nip77, SessionId(101), local);
+        assert_eq!(self.run.open().await.session, SessionId(101));
+    }
+}
+
+/// The history pool of one process with `bytes`, all of it the credit.
+fn history_pool(bytes: u64) -> Pool {
+    let pool = Pool::new(POOL_BYTES, bytes, POOL_BYTES);
+    pool.credit().set(bytes);
+    pool
+}
+
+/// Turns of the runtime with the clock held: what can go on without time goes on.
+async fn settle() {
+    for _ in 0..1_000 {
+        turn().await;
+    }
 }
 
 /// What one NIP-77 session reported.
@@ -1141,19 +1224,31 @@ struct Session {
     end: SessionEnd,
 }
 
+/// `Run::until_end`; a `Samples` of the session gets no id, so no sample is asked.
+async fn unsampled(run: &mut Run) -> (Vec<Report>, SessionEnd) {
+    let mut before = Vec::new();
+    loop {
+        match run.next().await {
+            Report::SessionEnd(e) => return (before, e),
+            Report::Samples { reply, .. } => drop(reply),
+            other => before.push(other),
+        }
+    }
+}
+
 async fn session(run: &mut Run, id: SessionId) -> Session {
     let open = run.open().await;
     assert_eq!((open.session, open.method), (id, Method::Neg));
-    let (before, end) = run.until_end().await;
+    let (before, end) = unsampled(run).await;
     let (mut need, mut have, mut refused) = (Vec::new(), BTreeSet::new(), Vec::new());
     let mut pieces = Vec::new();
     for r in before {
         match r {
-            Report::Need { session, ids } => {
+            Report::Need { session, ids, .. } => {
                 assert_eq!(session, id);
                 need.push(ids);
             }
-            Report::Have { session, ids } => {
+            Report::Have { session, ids, .. } => {
                 assert_eq!(session, id);
                 for h in ids {
                     assert!(have.insert(h), "{h:?} twice");
@@ -1174,6 +1269,8 @@ async fn session(run: &mut Run, id: SessionId) -> Session {
         }
     }
     assert_eq!((end.session, end.method), (id, Method::Neg));
+    // Whatever ended it, and its reports are read: the actor is alone in its room.
+    assert_eq!(run.lists().in_use(), 0, "{end:?}");
     if end.status != Status::Ok {
         // All or nothing: a session that did not complete covers nothing.
         assert_eq!(end.window.t_from, end.window.t_to, "{end:?}");
@@ -1442,28 +1539,419 @@ async fn window_cut_by_count() {
     assert!(largest > limits().message_max, "{largest}");
 }
 
-/// Hostile: a relay whose `COUNT` of a set of 1,000 is 250, under a largest set of 300. The window goes out whole, and
-/// the session ends `interrupted` when the relay names more ids than the largest set, with no list and no window.
-/// Source of truth: the corpus of the replay relay; the `COUNT` that the tap writes.
+/// Property: a set above the largest one, 1,000 ids under 300, that no `COUNT` showed is cut as a `NEG-ERR blocked`
+/// with no maximum is: each window whose lists pass the 300 halves, and the session covers the whole window. Rows: a
+/// relay that answers no `COUNT`; hostile, one whose `COUNT` of each larger set is 250. Source of truth: the corpus
+/// spread evenly over 8 days, so 500 ids in each half and 250 in each quarter; the tap's log.
 #[tokio::test(start_paused = true)]
-async fn set_above_its_count_ends() {
+async fn set_above_the_largest_is_cut() {
+    let w = eight_days();
+    let rows: [(Play, &[u64]); 2] = [
+        (count_answered(no_count), &[]),
+        (count_above(250, None, cut_at_250), &[250; 7]),
+    ];
+    for (play, answered) in rows {
+        let mut small = limits();
+        small.neg_set_max = 300;
+        let corpus = spread(1_000, w, 42);
+        let (_net, tap, mut run) = nip77(corpus.clone(), 1_000_000, play, small).await;
+        run.actor.history(w, Class::Nip77, SessionId(101), None);
+        let got = session(&mut run, SessionId(101)).await;
+        assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+        assert_eq!(got.end.remote_ids, 1_000);
+        let need: BTreeSet<EventId> = got.need.iter().flatten().copied().collect();
+        assert_eq!(need, corpus.iter().map(|e| e.id).collect());
+        let pieces: Vec<Window> = got.pieces.iter().map(|p| p.0).collect();
+        assert_tiles(&pieces, w);
+        assert!(got.pieces.iter().all(|p| p.2 == 250), "{:?}", got.pieces);
+        assert_eq!(counts(&tap), answered);
+        // The whole window, each half and each quarter went out, once each.
+        let opened: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+        assert_eq!(opened.len(), 7);
+        assert_eq!(opened.iter().collect::<HashSet<_>>().len(), 7);
+    }
+}
+
+/// The `CLOSED` of a relay that serves no `COUNT`.
+fn no_count(sub: &str) -> String {
+    format!(r#"["CLOSED","{sub}","error: COUNT is not served"]"#)
+}
+
+/// Property (case table): a `COUNT` cuts a window for the lists before its first `NEG-OPEN`, by the ids that the local
+/// set does not have: of 1,000 ids none is local, so 300 a list make 4 pieces; of 900 local ones 100 are left, so 100 a
+/// list make one piece. Source of truth: the corpus spread evenly over 8 days; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn new_ids_cut_by_count() {
+    let w = eight_days();
+    let corpus = spread(1_000, w, 44);
+    let known: Vec<(u64, EventId)> = local_of(&corpus)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, id)| (i % 10 != 0).then_some(id))
+        .collect();
+    for (local, kept, want) in [(Vec::new(), 300, 4), (known, 100, 1)] {
+        let mut small = limits();
+        small.neg_kept_max = kept;
+        let (_net, tap, mut run) = nip77(corpus.clone(), 1_000_000, Play::pass(), small).await;
+        let need = 1_000 - local.len();
+        run.actor
+            .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+        let got = session(&mut run, SessionId(101)).await;
+        assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+        assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), need);
+        let opened: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+        assert_eq!(opened.len(), want);
+        assert_tiles(&opened, w);
+        assert_eq!(counts(&tap)[0], 1_000);
+    }
+}
+
+/// Property (case table): a window of 1 h, which no cut makes shorter, whose 500 ids pass the 100 that a
+/// reconciliation keeps at first goes out once more with all the room it can get. When that holds a set of 1,000, the
+/// session covers its window; when it holds 300, the session ends `refused_size`, covers nothing and asks the hour no
+/// third time. Source of truth: the corpus; the tap's log.
+#[tokio::test(start_paused = true)]
+async fn hour_above_the_lists_gets_all_the_room() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + HOUR,
+    };
+    for (largest, status, need) in [(1_000, Status::Ok, 500), (300, Status::RefusedSize, 0)] {
+        let mut small = limits();
+        small.neg_kept_max = 100;
+        small.neg_set_max = largest;
+        let (_net, tap, mut run) = nip77(spread(500, w, 43), 1_000_000, Play::pass(), small).await;
+        run.actor.history(w, Class::Nip77, SessionId(101), None);
+        let got = session(&mut run, SessionId(101)).await;
+        assert_eq!(got.end.status, status);
+        assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), need);
+        assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 2);
+    }
+}
+
+/// Property: of 6 sessions at once whose need lists are 90 ids each, only as many reconcile as the room of the lists
+/// holds, 250 ids at 100 a reconciliation: 2. The room of a list stays taken until collect reads it, so the third
+/// session goes on when the reports of one before it are read, and so each in the order they came; each covers its
+/// window in the end, and all the room comes back. Source of truth: the `NEG-OPEN`s in the logs of the 6 taps, and the
+/// corpus of each relay.
+#[tokio::test(start_paused = true)]
+async fn more_sessions_than_the_room() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let mut small = limits();
+    small.neg_kept_max = 100;
+    let rooms = (history_pool(POOL_BYTES), ListRoom::new(250 * ID_BYTES));
+    let mut all = Vec::new();
+    for salt in 50..56 {
+        let mut one = Beside::new(spread(90, w, salt), Play::pass(), small, &rooms, false).await;
+        one.start(w, None).await;
+        all.push(one);
+        settle().await;
+    }
+    for read in 0..6 {
+        let opened: Vec<usize> = all.iter().map(Beside::opened).collect();
+        let want: Vec<usize> = (0..6).map(|i| usize::from(i < read + 2)).collect();
+        assert_eq!(opened, want, "the lists of {read} sessions are read");
+        assert!(rooms.1.in_use() <= rooms.1.ids());
+        let (reports, end) = all[read].run.until_end().await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        let need = reports.iter().find_map(|r| match r {
+            Report::Need { ids, .. } => Some(ids.len()),
+            _ => None,
+        });
+        assert_eq!(need, Some(90));
+        drop(reports);
+        settle().await;
+    }
+    assert_eq!(rooms.1.in_use(), 0);
+    assert_eq!(rooms.0.in_use(PoolKind::History), 0);
+}
+
+/// A process whose room of the lists holds one reconciliation of 100 ids, and the actor that has it: its session is at
+/// its end, and nobody reads its need list of 90 ids. Then a second session, on a relay with 80 ids, that waits for
+/// the room on its open socket.
+async fn waits_for_the_room(w: Window, samples: bool) -> ((Pool, ListRoom), Beside, Beside) {
+    let mut small = limits();
+    small.neg_kept_max = 100;
+    let rooms = (history_pool(POOL_BYTES), ListRoom::new(100 * ID_BYTES));
+    let mut first = Beside::new(spread(90, w, 57), Play::pass(), small, &rooms, false).await;
+    first.start(w, None).await;
+    logged(&first.tap, "NEG-CLOSE").await;
+    let mut second = Beside::new(spread(80, w, 58), Play::pass(), small, &rooms, samples).await;
+    second.start(w, None).await;
+    settle().await;
+    assert_eq!(counts(&second.tap), [80]);
+    assert_eq!(second.opened(), 0);
+    // While it waits it holds no history permit, also not that of its samples.
+    assert_eq!(rooms.0.in_use(PoolKind::History), 0);
+    (rooms, first, second)
+}
+
+/// Property: the relay closes the history socket of a session that waits for the room of its lists: the session keeps
+/// its place, dials once more when its turn comes, and covers its window. Source of truth: the connections in the tap's
+/// log.
+#[tokio::test(start_paused = true)]
+async fn relay_closes_while_the_session_waits() {
+    let w = eight_days();
+    let (rooms, mut first, mut second) = waits_for_the_room(w, false).await;
+    second.tap.reset.notify_waiters();
+    settle().await;
+    assert_eq!(second.opened(), 0);
+    assert_eq!(first.run.until_end().await.1.status, Status::Ok);
+    let (_, end) = second.run.until_end().await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+    let conns = |kind| -> Vec<usize> {
+        let sent = frames(&second.tap, kind, true);
+        sent.iter().map(|f| f.conn).collect()
+    };
+    assert_eq!((conns("COUNT"), conns("NEG-OPEN")), (vec![0], vec![1]));
+    assert_eq!(rooms.1.in_use(), 0);
+}
+
+/// Property (case table): a session that waits for the room of its lists ends at a clean stop at that instant,
+/// `interrupted`, and at credit 0 within a second, `no_credit`; it asks nothing more, and its place goes. Source of
+/// truth: the clock and the credit that the test sets; the tap's log; the room's own count once the first session's list
+/// is read.
+#[tokio::test(start_paused = true)]
+async fn wait_for_the_room_ends() {
+    let w = eight_days();
+    for stop in [true, false] {
+        let (rooms, mut first, mut second) = waits_for_the_room(w, true).await;
+        let from_ms = second.run.clock.unix_ms();
+        let end = if stop {
+            let rest = second.run.stop(Stop::Clean).await;
+            match rest.into_iter().next() {
+                Some(Report::SessionEnd(e)) => e,
+                other => panic!("want the end of the session, got {other:?}"),
+            }
+        } else {
+            rooms.0.credit().set(0);
+            second.run.until_end().await.1
+        };
+        let (status, most_ms) = if stop {
+            (Status::Interrupted, 0)
+        } else {
+            (Status::NoCredit, 1_000)
+        };
+        assert_eq!(end.status, status);
+        assert!(end.window.is_empty());
+        assert!(end.ended_ms - from_ms <= most_ms, "{status:?}");
+        assert!(frames(&second.tap, "NEG-OPEN", true).is_empty());
+        first.run.until_end().await;
+        assert_eq!(rooms.1.in_use(), 0);
+        assert_eq!(rooms.0.in_use(PoolKind::History), 0);
+    }
+}
+
+/// A relay whose `COUNT` of 80 comes after 5 s.
+fn late_count() -> Play {
+    Play {
+        up: Box::new(|text| {
+            if !text.starts_with(r#"["COUNT""#) {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let answer = format!(r#"["COUNT","{sub}",{{"count":80}}]"#);
+            Up::Later(vec![(Duration::from_secs(5), answer)])
+        }),
+        ..Play::pass()
+    }
+}
+
+/// Race: collect holds the relay (`Handle::hold_reads`) between the `COUNT` of a session and its `NEG-OPEN`: the session
+/// waits out the hold with no room of the lists, so no other session waits for it; after the hold it covers its window.
+/// Source of truth: the room's own count; the tap, which answers the `COUNT` 5 s late.
+#[tokio::test(start_paused = true)]
+async fn held_relay_has_no_room() {
+    let w = eight_days();
+    let rooms = (history_pool(POOL_BYTES), ListRoom::new(POOL_BYTES));
+    let mut one = Beside::new(spread(80, w, 63), late_count(), limits(), &rooms, false).await;
+    one.start(w, None).await;
+    logged(&one.tap, "COUNT").await;
+    one.run.actor.hold_reads(true);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    settle().await;
+    assert_eq!((counts(&one.tap), one.opened()), (vec![80], 0));
+    assert_eq!(rooms.1.in_use(), 0);
+    one.run.actor.hold_reads(false);
+    let (_, end) = one.run.until_end().await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+}
+
+/// Property: a session whose host is at its request ceiling waits for the host before it takes the room of its lists, so
+/// a session of another host gets the only room, covers its window and ends while the first still waits; that one goes
+/// on when its host has a place. It counts as one that waits for its host meanwhile (`Status::host_wait`). Race: the
+/// ceiling fills between the `COUNT` of the session and its `NEG-OPEN`. Source of truth: the room's own count; the
+/// clock, held below the minute of the ceiling; the taps' logs.
+#[tokio::test(start_paused = true)]
+async fn full_host_has_no_room() {
     let w = eight_days();
     let mut small = limits();
-    small.neg_set_max = 300;
-    let play = count_above(250, None, cut_at_250);
-    let (_net, tap, mut run) = nip77(spread(1_000, w, 42), 1_000_000, play, small).await;
-    run.actor.history(w, Class::Nip77, SessionId(101), None);
-    let got = session(&mut run, SessionId(101)).await;
-    assert_eq!(got.end.status, Status::Interrupted);
-    assert_eq!(got.end.window.t_from, got.end.window.t_to);
-    assert_eq!(counts(&tap), [250]);
-    assert!(got.need.is_empty() && got.pieces.is_empty());
+    small.neg_kept_max = 100;
+    let rooms = (history_pool(POOL_BYTES), ListRoom::new(100 * ID_BYTES));
+    let play = late_count();
+    let mut crowded = Beside::new(spread(80, w, 64), play, small, &rooms, false).await;
+    crowded.start(w, None).await;
+    logged(&crowded.tap, "COUNT").await;
+    let run = &crowded.run;
+    while run.table.try_request(&run.url).is_ok() {}
+    let full_ms = run.clock.unix_ms();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    settle().await;
+    assert_eq!((counts(&crowded.tap), crowded.opened()), (vec![80], 0));
+    assert_eq!(rooms.1.in_use(), 0);
+    assert!(crowded.run.actor.status().host_wait);
+
+    let mut other = Beside::new(spread(90, w, 65), Play::pass(), small, &rooms, false).await;
+    other.start(w, None).await;
+    let (_, end) = other.run.until_end().await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+    assert_eq!(crowded.opened(), 0);
+
+    let (_, end) = crowded.run.until_end().await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+    assert!(
+        end.ended_ms - full_ms >= 55_000,
+        "{}",
+        end.ended_ms - full_ms
+    );
+    assert_eq!(rooms.1.in_use(), 0);
+}
+
+/// Hostile: a relay that answers each round after 25 s and never ends, with a new bound each time, has the whole room of
+/// the lists. Its reconciliation is cut once the relay took 10 min for its answers, so the session that waits behind it
+/// has its turn then and covers its window. The endless one ends `refused_size` at 1 h, covering nothing. Source of
+/// truth: the clock of the test; the windows of the `NEG-OPEN`s in the tap's log.
+#[tokio::test(start_paused = true)]
+async fn endless_relay_gives_the_room_back() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + 2 * HOUR,
+    };
+    let round = AtomicU64::new(0);
+    let play = Play {
+        up: Box::new(move |text| {
+            if !text.starts_with(r#"["NEG-OPEN""#) && !text.starts_with(r#"["NEG-MSG""#) {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let r = round.fetch_add(1, Ordering::SeqCst);
+            let payload = hostile_payload(u32::try_from(r).unwrap(), 0, 2_000 + r);
+            let answer = format!(r#"["NEG-MSG","{sub}","{}"]"#, hex(&payload));
+            Up::Later(vec![(Duration::from_secs(25), answer)])
+        }),
+        ..Play::pass()
+    };
+    let mut small = limits();
+    small.neg_kept_max = 100;
+    let rooms = (history_pool(POOL_BYTES), ListRoom::new(100 * ID_BYTES));
+    let mut endless = Beside::new(spread(10, w, 59), play, small, &rooms, false).await;
+    endless.start(w, None).await;
+    logged(&endless.tap, "NEG-OPEN").await;
+    let mut honest = Beside::new(spread(80, w, 60), Play::pass(), small, &rooms, false).await;
+    honest.start(w, None).await;
+    let (_, end) = honest.run.until_end().await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+    // 25 answers of 25 s are the first above 10 min.
+    let waited_ms = end.ended_ms - end.started_ms;
+    assert!((600_000..630_000).contains(&waited_ms), "{waited_ms}");
+    let (reports, end) = endless.run.until_end().await;
+    assert_eq!(end.status, Status::RefusedSize);
+    assert!(end.window.is_empty() && reports.is_empty());
+    let newer = Window {
+        t_from: T0 + HOUR,
+        ..w
+    };
+    let opened: Vec<Window> = frames(&endless.tap, "NEG-OPEN", true)
+        .iter()
+        .map(asked)
+        .collect();
+    assert_eq!(opened, [w, newer]);
+    assert_eq!(rooms.1.in_use(), 0);
+}
+
+/// Property: two sessions at once whose reservations for samples leave no room for the largest answer in the history
+/// pool both end `ok`: the one that waits for the permit of an answer holds none of the pool meanwhile. Race: both
+/// have their samples reserved before either asks for its answer. Source of truth: the pool, 2 MiB of an answer and
+/// 200,000 B, less than two reservations of 150,000 B beside it.
+#[tokio::test(start_paused = true)]
+async fn two_sessions_in_a_small_pool() {
+    let w = eight_days();
+    let answer = u64::try_from(limits().neg_message_max).unwrap();
+    let rooms = (history_pool(answer + 200_000), ListRoom::new(POOL_BYTES));
+    let session = |salt| {
+        let rooms = &rooms;
+        async move {
+            let mut one =
+                Beside::new(spread(80, w, salt), Play::pass(), limits(), rooms, true).await;
+            one.start(w, None).await;
+            unsampled(&mut one.run).await.1
+        }
+    };
+    let (first, second) = tokio::join!(session(61), session(62));
+    for end in [first, second] {
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+    }
+    assert_eq!(rooms.0.in_use(PoolKind::History), 0);
+}
+
+/// Property: ten sessions that start at once, each with a set of many rounds, all cover their windows, though the
+/// history pool has room for two answers and the lists for five reconciliations: a session holds no frame that it read
+/// while it waits for the permit of the next answer. Else two that each have a frame above half of the largest answer
+/// wait for each other, and no session of more than one round ends (the measure of #2270 with 64 relays). Race: the
+/// frames of the first two come while both hold the permit of an answer. Source of truth: the corpus of each relay,
+/// 2,000 ids in frames of at most 500; the pool, read by the taps at each frame of a relay; the ids of each list.
+#[tokio::test(start_paused = true)]
+async fn ten_sessions_start_at_once() {
+    let w = eight_days();
+    let mut small = limits();
+    // A frame of 500 ids is 32,000 bytes of hex: more than half of the largest answer.
+    small.neg_message_max = 40_000;
+    small.neg_kept_max = 2_500;
+    let answer = u64::try_from(small.neg_message_max).unwrap();
+    let rooms = (
+        history_pool(2 * answer),
+        ListRoom::new(5 * 2_500 * ID_BYTES),
+    );
+    let nip77 = Nip77 {
+        frame_max: 16_000,
+        ..Nip77::default()
+    };
+    let mut all = Vec::new();
+    for salt in 70..80 {
+        let corpus = spread(2_000, w, salt);
+        let relay = served(corpus, nip77, Play::pass()).await;
+        all.push(Beside::behind(relay, small, &rooms, false));
+    }
+    let ends = all.iter_mut().map(|one| async move {
+        one.start(w, None).await;
+        let (reports, end) = one.run.until_end().await;
+        let need = reports.iter().map(|r| match r {
+            Report::Need { ids, .. } => ids.len(),
+            _ => 0,
+        });
+        (end.status, end.window, need.sum::<usize>())
+    });
+    for end in futures_util::future::join_all(ends).await {
+        assert_eq!(end, (Status::Ok, w, 2_000));
+    }
+    for one in &all {
+        let rounds = frames(&one.tap, "NEG-MSG", false).len();
+        assert!(rounds >= 4, "{rounds}");
+    }
+    assert_eq!(rooms.1.in_use(), 0);
+    assert_eq!(rooms.0.in_use(PoolKind::History), 0);
 }
 
 /// One row of `blocked_halves_to_one_hour`: 1,000 events over 8 days, a relay that blocks a set above `max_sync`,
-/// and the tap's `play`. The session's report and the tap.
+/// and the tap's `play`. The lists have room for the largest set, so only the relay's answers cut a window. The
+/// session's report and the tap.
 async fn blocked_row(events: Window, max_sync: usize, play: Play) -> (Session, Tap) {
-    let (_net, tap, mut run) = nip77(spread(1_000, events, 5), max_sync, play, limits()).await;
+    let mut wide = limits();
+    wide.neg_kept_max = wide.neg_set_max;
+    let (_net, tap, mut run) = nip77(spread(1_000, events, 5), max_sync, play, wide).await;
     run.actor
         .history(eight_days(), Class::Nip77, SessionId(101), None);
     let got = session(&mut run, SessionId(101)).await;
@@ -1954,7 +2442,7 @@ async fn stop_mid_halving() {
     run.actor.history(w, Class::Nip77, SessionId(101), None);
     assert_eq!(run.open().await.method, Method::Neg);
     let need = match run.next().await {
-        Report::Need { session, ids } => {
+        Report::Need { session, ids, .. } => {
             assert_eq!(session, SessionId(101));
             ids
         }
@@ -2496,8 +2984,8 @@ async fn pause_mid_session_refuses_next_piece() {
 }
 
 /// Property: `stop` in the middle of a reconciliation ends the session `interrupted` at that instant, covering
-/// nothing, with no `NEG-CLOSE`; the permits of the local set and of the answer return. Source of truth: the tap,
-/// whose relay never answers the `NEG-OPEN`, and the pools.
+/// nothing, with no `NEG-CLOSE`; the permit of the answer and the room of the lists return. Source of truth: the tap,
+/// whose relay never answers the `NEG-OPEN`, the pools and the room.
 #[tokio::test(start_paused = true)]
 async fn stop_mid_reconciliation() {
     let w = Window {
@@ -2515,7 +3003,9 @@ async fn stop_mid_reconciliation() {
     let open = run.open().await;
     assert_eq!(open.method, Method::Neg);
     logged(&tap, "NEG-OPEN").await;
-    assert!(run.pool.in_use(PoolKind::History) >= 1_000 * LOCAL_ID_BYTES);
+    assert!(run.pool.in_use(PoolKind::History) > 0);
+    let lists = run.lists().clone();
+    assert_eq!(lists.in_use(), limits().neg_kept_max);
     let stopped_ms = run.clock.unix_ms();
     let pool = run.pool.clone();
     let rest = run.stop(Stop::Removed).await;
@@ -2530,55 +3020,49 @@ async fn stop_mid_reconciliation() {
     assert_eq!(end.window.t_from, end.window.t_to);
     assert_eq!(end.ended_ms, stopped_ms);
     assert!(frames(&tap, "NEG-CLOSE", true).is_empty());
+    assert_eq!(lists.in_use(), 0);
     for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
         assert_eq!(pool.in_use(kind), 0, "{kind:?}");
     }
 }
 
-/// Property: the local set holds history permits of 40 B per id while its session runs (docs/spec/flow.md#permits,
-/// item 4), and a local set that leaves no room for one answer beside it in the whole history pool ends `no_credit`
-/// with no request. Source of truth: the pool, read by the tap at the relay's first `NEG-MSG`, and the tap's log.
+/// Property: a running reconciliation holds room for its lists alone (docs/spec/flow.md#neg-lists), and of the history
+/// pool the permit of the answer alone: its local set, larger than the whole share here, counts in neither, and the
+/// session covers its window like any other. Source of truth: the room and the pool, read by the tap at the first
+/// `NEG-MSG` of the relay; the 2,000 ids of the relay, of which the local set lacks each 50th.
 #[tokio::test(start_paused = true)]
-async fn local_set_holds_permits() {
+async fn local_set_holds_no_room() {
     let w = Window {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let pool: Arc<OnceLock<Pool>> = Arc::new(OnceLock::new());
-    let held = Arc::new(AtomicU64::new(0));
-    let (seen, read) = (pool.clone(), held.clone());
+    let corpus = spread(2_000, w, 14);
+    let (local, lacks): (Vec<_>, Vec<_>) = corpus.iter().zip(0..).partition(|(_, i)| i % 50 != 0);
+    let local = local.iter().map(|(e, _)| (e.created_at, e.id)).collect();
+    let mut small = limits();
+    small.neg_kept_max = 100;
+    let answer = u64::try_from(small.neg_message_max).unwrap();
+    let rooms = (history_pool(POOL_BYTES), ListRoom::new(1_000 * ID_BYTES));
+    let seen = Arc::new(OnceLock::new());
+    let (read, of) = (seen.clone(), rooms.clone());
     let play = at_first_msg(1_000_000, move || {
-        read.store(
-            seen.get().unwrap().in_use(PoolKind::History),
-            Ordering::SeqCst,
-        );
+        let _ = read.set((of.1.in_use(), of.0.in_use(PoolKind::History)));
     });
-    let (_net, tap, mut run) = nip77(spread(100, w, 14), 1_000_000, play, limits()).await;
-    assert!(pool.set(run.pool.clone()).is_ok());
-    let local = local_of(&spread(10_000, w, 15));
-    run.actor
-        .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
-    let got = session(&mut run, SessionId(101)).await;
-    assert_eq!(got.end.status, Status::Ok);
-    assert!(held.load(Ordering::SeqCst) >= 10_000 * LOCAL_ID_BYTES);
-    assert_eq!(run.pool.in_use(PoolKind::History), 0);
-
-    let fits = (POOL_BYTES - u64::try_from(limits().neg_message_max).unwrap()) / LOCAL_ID_BYTES;
-    let too_many = spread(fits + 1, w, 16);
-    let asked = tap.log().len();
-    run.actor.history(
-        w,
-        Class::Nip77,
-        SessionId(102),
-        Some(LocalSet(local_of(&too_many))),
-    );
-    let got = session(&mut run, SessionId(102)).await;
-    assert_eq!(got.end.status, Status::NoCredit);
-    let requests = tap.log()[asked..]
+    let mut one = Beside::new(corpus.clone(), play, small, &rooms, false).await;
+    one.start(w, Some(LocalSet(local))).await;
+    let (reports, end) = one.run.until_end().await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+    let need: Vec<EventId> = reports
         .iter()
-        .filter(|f| f.out && matches!(f.head().0, "COUNT" | "NEG-OPEN"))
-        .count();
-    assert_eq!(requests, 0);
+        .flat_map(|r| match r {
+            Report::Need { ids, .. } => ids.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(need, lacks.iter().map(|(e, _)| e.id).collect::<Vec<_>>());
+    assert_eq!(seen.get(), Some(&(100, answer)));
+    drop(reports);
+    assert_eq!(rooms.1.in_use(), 0);
 }
 
 /// Property: with no history credit the session asks nothing and ends `no_credit`, its local set unheld; with credit
@@ -2917,27 +3401,27 @@ async fn history_dial_refused() {
 }
 
 /// A NIP-77 relay whose first session ran `ok` and left the history socket open, then every request slot of its host
-/// taken for the minute: the next session's `COUNT`, against `local`, waits for a slot with no dial and no read on the
-/// way. The tap, the run, and the number of `COUNT`s sent so far.
-async fn waiting_for_a_slot(
-    w: Window,
-    local: Option<LocalSet>,
-) -> (bigbrotr_replay::Handle, Tap, Run, usize) {
+/// taken for the minute: the next session's `COUNT` waits for a slot with no dial and no read on the way. The tap, the
+/// run, and the number of `COUNT`s sent so far.
+async fn waiting_for_a_slot(w: Window) -> (bigbrotr_replay::Handle, Tap, Run, usize) {
     let (net, tap, mut run) = nip77(spread(100, w, 22), 1_000_000, Play::pass(), limits()).await;
+    let counts = queue_for_a_slot(&tap, &mut run, w).await;
+    (net, tap, run, counts)
+}
+
+/// `waiting_for_a_slot` on an actor of the test; the number of `COUNT`s sent so far.
+async fn queue_for_a_slot(tap: &Tap, run: &mut Run, w: Window) -> usize {
     run.actor.history(w, Class::Nip77, SessionId(101), None);
-    assert_eq!(
-        session(&mut run, SessionId(101)).await.end.status,
-        Status::Ok
-    );
+    assert_eq!(session(run, SessionId(101)).await.end.status, Status::Ok);
     while run.table.try_request(&run.url).is_ok() {}
-    let counts = frames(&tap, "COUNT", true).len();
-    run.actor.history(w, Class::Nip77, SessionId(102), local);
+    let counts = frames(tap, "COUNT", true).len();
+    run.actor.history(w, Class::Nip77, SessionId(102), None);
     let open = run.held().await;
     assert!(matches!(open, Report::SessionOpen(o) if o.session == SessionId(102)));
     for _ in 0..100 {
         turn().await;
     }
-    (net, tap, run, counts)
+    counts
 }
 
 /// Property: the credit falls to 0 while the `COUNT` of a session waits for a slot of the host ceiling: when the slot
@@ -2951,7 +3435,7 @@ async fn credit_0_while_waiting_for_a_slot() {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let (_net, tap, mut run, counts) = waiting_for_a_slot(w, None).await;
+    let (_net, tap, mut run, counts) = waiting_for_a_slot(w).await;
     run.pool.credit().set(0);
     let (before, end) = run.until_end().await;
     assert_eq!(
@@ -2965,19 +3449,21 @@ async fn credit_0_while_waiting_for_a_slot() {
 }
 
 /// Property: while the `COUNT` of a session waits for a slot of the host ceiling on the open history socket, the
-/// status snapshot holds the permit of its local set (`credit_bytes`, docs/spec/flow.md#status); before, it held 0 up
-/// to the first read. Source of truth: the pool's own count, and 40 B per id of the set.
+/// status snapshot holds the permit of its samples (`credit_bytes`, docs/spec/flow.md#status); before, it held 0 up
+/// to the first read. Source of truth: the pool's own count, and the reservation of the samples.
 #[tokio::test(start_paused = true)]
 async fn credit_while_waiting_for_a_slot() {
     let w = Window {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let local = LocalSet(local_of(&spread(1_000, w, 23)));
-    let (_net, tap, run, counts) = waiting_for_a_slot(w, Some(local)).await;
+    let (_net, tap) = tapped(spread(100, w, 22), 1_000_000, Play::pass()).await;
+    let rooms = (history_pool(POOL_BYTES), ListRoom::new(POOL_BYTES));
+    let mut run = spawn_rooms(tap.addr, limits(), rooms, true);
+    let counts = queue_for_a_slot(&tap, &mut run, w).await;
     assert_eq!(frames(&tap, "COUNT", true).len(), counts);
     let held = run.pool.in_use(PoolKind::History);
-    assert_eq!(held, 1_000 * LOCAL_ID_BYTES);
+    assert_eq!(held, SAMPLES_BYTES);
     assert_eq!(run.actor.status().credit_bytes, held);
 }
 
@@ -2991,7 +3477,7 @@ async fn pause_while_waiting_for_a_slot() {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let (_net, tap, mut run, counts) = waiting_for_a_slot(w, None).await;
+    let (_net, tap, mut run, counts) = waiting_for_a_slot(w).await;
     run.table
         .refused(&run.url, Refusal::ClosedRateLimited, Some(120), 0);
     let (before, end) = run.until_end().await;
@@ -3010,7 +3496,7 @@ async fn stop_while_waiting_for_a_slot() {
         t_from: T0,
         t_to: T0 + DAY,
     };
-    let (_net, tap, run, counts) = waiting_for_a_slot(w, None).await;
+    let (_net, tap, run, counts) = waiting_for_a_slot(w).await;
     let stopped_ms = run.clock.unix_ms();
     let pool = run.pool.clone();
     let rest = run.stop(Stop::Removed).await;
