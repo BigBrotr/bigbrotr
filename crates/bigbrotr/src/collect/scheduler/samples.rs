@@ -123,18 +123,19 @@ pub(crate) struct After {
 /// serves. `class` is the one of its row: the class that the probe gave, or the one that this rule left there, which
 /// the same sessions leave again; and a probe clears the depth limit. `IN_A_ROW` sessions in a row of the method of the
 /// class that end `violation` or `inconsistent` move `nip77` to `paged` and `paged` to `live`; any other final status
-/// ends the run. An `inconsistent` `req` session whose asked window lies below the window of an `ok` `req` session that
-/// ended in the `RECENT_OK_S` before it does not count: its top becomes the depth limit and the class stays
-/// (docs/spec/collect.md#spot-checks).
+/// ends the run. The revisits of the recent window have a run of their own: an `ok` of the newest hours says nothing of
+/// older windows that fail each time. An `inconsistent` `req` session of history whose asked window lies below the
+/// window of an `ok` `req` session that ended in the `RECENT_OK_S` before it does not count: its top becomes the depth
+/// limit and the class stays (docs/spec/collect.md#spot-checks).
 pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> After {
     let mut class = class;
-    let mut run = 0;
+    let (mut of_history, mut of_revisits) = (0, 0);
     let mut depth_limit: Option<u64> = None;
     for (i, e) in ends.iter().enumerate() {
         if e.ended < probed_at {
             continue;
         }
-        if e.method == Method::Req && e.status == Status::Inconsistent {
+        if e.method == Method::Req && e.status == Status::Inconsistent && !e.revisit {
             let below_recent_ok = ends[..i].iter().any(|o| {
                 o.method == Method::Req
                     && o.status == Status::Ok
@@ -146,7 +147,7 @@ pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> 
                 continue;
             }
         }
-        // A `live` relay has no class below; its daily 48 h walk still meets the depth-limit rule above.
+        // A `live` relay has no class below.
         let method = match class {
             Class::Nip77 => Method::Neg,
             Class::Paged => Method::Req,
@@ -155,20 +156,25 @@ pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> 
         if e.method != method {
             continue;
         }
+        let run = if e.revisit {
+            &mut of_revisits
+        } else {
+            &mut of_history
+        };
         match e.status {
             Status::Violation | Status::Inconsistent => {
-                run += 1;
-                if run == IN_A_ROW {
+                *run += 1;
+                if *run == IN_A_ROW {
                     class = if class == Class::Nip77 {
                         Class::Paged
                     } else {
                         Class::Live
                     };
-                    run = 0;
+                    (of_history, of_revisits) = (0, 0);
                 }
             }
             Status::Open => {}
-            _ => run = 0,
+            _ => *run = 0,
         }
     }
     After { class, depth_limit }
@@ -447,7 +453,8 @@ mod tests {
     // and `paged` to `live`; any other final status ends the run; an `inconsistent` `req` window below a recent `ok`
     // `req` window writes a depth limit (the highest top), keeps the class and does not count in the run. A session
     // that ended before the probe, 10 days ago here, counts in no run and gives no depth limit; an `ok` one of the 7
-    // days before the inconsistent window still says what the relay serves.
+    // days before the inconsistent window still says what the relay serves. The revisits of the recent window have a run
+    // of their own.
     // Source of truth: docs/spec/collect.md#spot-checks ("What a failed check does", "Depth limit") and #class.
     #[test]
     fn class_after_case_table() {
@@ -459,7 +466,9 @@ mod tests {
                 t_to: t_from + DAY,
             },
             ended,
+            revisit: false,
         };
+        let again = |e: HistoryEnd| HistoryEnd { revisit: true, ..e };
         let (neg, req) = (Method::Neg, Method::Req);
         let (bad, odd, ok) = (Status::Violation, Status::Inconsistent, Status::Ok);
         let deep = NOW - 200 * DAY;
@@ -658,6 +667,58 @@ mod tests {
                     s(neg, odd, deep, NOW),
                 ],
                 after(Class::Paged, None),
+            ),
+            (
+                "an ok revisit after each failed month ends no run",
+                Class::Nip77,
+                vec![
+                    s(neg, bad, deep, NOW),
+                    again(s(neg, ok, recent, NOW)),
+                    s(neg, bad, deep, NOW),
+                    again(s(neg, ok, recent, NOW)),
+                    s(neg, bad, deep, NOW),
+                ],
+                after(Class::Paged, None),
+            ),
+            (
+                "revisits that fail each time beside history that does not",
+                Class::Paged,
+                vec![
+                    again(s(req, bad, recent, NOW)),
+                    s(req, ok, deep, NOW),
+                    again(s(req, odd, recent, NOW)),
+                    s(req, ok, deep, NOW),
+                    again(s(req, bad, recent, NOW)),
+                ],
+                after(Class::Live, None),
+            ),
+            (
+                "an ok revisit ends the run of revisits, and 2 of each make no 3",
+                Class::Nip77,
+                vec![
+                    again(s(neg, bad, recent, NOW)),
+                    s(neg, bad, deep, NOW),
+                    s(neg, bad, deep, NOW),
+                    again(s(neg, ok, recent, NOW)),
+                    again(s(neg, bad, recent, NOW)),
+                    again(s(neg, bad, recent, NOW)),
+                ],
+                after(Class::Nip77, None),
+            ),
+            (
+                "the rest of a revisit below an ok window is no depth limit",
+                Class::Paged,
+                vec![
+                    s(req, ok, recent, NOW),
+                    again(s(req, odd, recent - DAY, NOW)),
+                ],
+                after(Class::Paged, None),
+            ),
+            (
+                "an ok daily walk shows the depth of an older month",
+                Class::Paged,
+                vec![again(s(req, ok, recent, NOW)), s(req, odd, deep, NOW)],
+                after(Class::Paged, Some(deep + DAY)),
             ),
         ];
         for (name, probed, ends, want) in cases {

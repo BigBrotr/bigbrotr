@@ -1414,3 +1414,107 @@ async fn history_sums_while_sessions_close() {
     let ((), seen) = tokio::join!(write, read);
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
 }
+
+// Property: a revisit, the row whose `filter` says `"revisit":true`, is told from a history session by that note alone.
+// Refused, it is no refused session, also when its top lies inside the window of a later live recovery; it counts in
+// no sum; what it covers is covered; it is an end of its relay with its mark. The last revisit of a relay is its newest
+// closed one by its start, with the asked window of its filter also when it covered a part; an open one, one that ended
+// before the instant and one whose filter names no window are not it. A note that is no `true` marks nothing. Read as the
+// user `collect`. Source of truth: the rows below, by hand from docs/spec/collect.md#sessions and #recent-walk.
+#[tokio::test]
+async fn revisits_apart() {
+    use bigbrotr_store::coverage::Revisited;
+    let db = TempDb::new().await;
+    let at_s = u64::try_from(AT / 1000).unwrap();
+    let hour = |h: u64| at_s - h * 3_600;
+    let asked = |mark: &str, since: u64, until: u64| {
+        format!(r#"{{"since":{since},"until":{until}{mark}}}"#)
+    };
+    let mark = r#","revisit":true"#;
+    // A session that asked `[from, to)` hours before `AT` and started at `to`.
+    let row = |id, relay, mark: &str, (from, to): (u64, u64), t_from: u64, status| Row {
+        filter: asked(mark, hour(from), hour(to) - 1),
+        started_ms: AT - i64::try_from(to).unwrap() * H,
+        ended_ms: AT - i64::try_from(to).unwrap() * H + 60_000,
+        ..req(id, relay, t_from, hour(to), 0, status)
+    };
+    let rows = [
+        // Relay 1: history refused at 90 h; then three revisits, the newest one stopped at 20 h.
+        row(1, 1, "", (900, 90), hour(90), "refused_age"),
+        row(2, 1, mark, (100, 52), hour(100), "ok"),
+        row(3, 1, mark, (53, 28), hour(28), "refused_auth"),
+        row(4, 1, mark, (29, 4), hour(20), "interrupted"),
+        // Relay 2: a refused revisit whose top is inside the recovery window [10 h, 6 h), and a later one still open.
+        row(5, 2, mark, (56, 8), hour(8), "refused_size"),
+        Row {
+            started_ms: AT - 6 * H - 1_000,
+            ..row(6, 2, "", (10, 6), hour(6), "interrupted")
+        },
+        Row {
+            ended_ms: 0,
+            ..row(7, 2, mark, (50, 2), hour(2), "open")
+        },
+        // Relay 3: no mark, a revisit too old for the read, and one that names no window.
+        row(
+            8,
+            3,
+            r#","revisit":false"#,
+            (60, 12),
+            hour(12),
+            "refused_age",
+        ),
+        row(9, 3, mark, (120, 72), hour(120), "ok"),
+        Row {
+            filter: r#"{"revisit":true}"#.to_owned(),
+            ..row(10, 3, mark, (60, 11), hour(11), "interrupted")
+        },
+    ];
+    insert_unmerged(&db, &rows).await;
+    let collect = db.store_as("collect").await;
+
+    let tops = |r: Vec<Refused>| r.iter().map(|r| r.t_to).collect::<Vec<u64>>();
+    let refused: BTreeMap<RelayId, Vec<u64>> = (collect.refused().await.unwrap())
+        .into_iter()
+        .map(|(relay, r)| (relay, tops(r)))
+        .collect();
+    assert_eq!(
+        refused,
+        BTreeMap::from([(RelayId(1), vec![hour(90)]), (RelayId(3), vec![hour(12)])])
+    );
+    assert_eq!(collect.covered().await.unwrap(), covered(&rows));
+    assert_eq!(covered(&rows)[&RelayId(1)].len(), 2);
+    let sessions = |relay| {
+        let of = |m: BTreeMap<u32, HistorySum>| m.values().map(|s| s.sessions).sum::<u64>();
+        let sums = collect.history_sums();
+        async move { sums.await.unwrap().remove(&RelayId(relay)).map(of) }
+    };
+    assert_eq!(sessions(1).await, Some(1));
+    assert_eq!(sessions(2).await, None);
+
+    let since = UNIX_EPOCH + Duration::from_secs(hour(60));
+    let ends: Vec<(u64, bool)> = (collect.history_ends(RelayId(1), UNIX_EPOCH).await.unwrap())
+        .iter()
+        .map(|e| (e.asked.t_to, e.revisit))
+        .collect();
+    let marks = [(90, false), (52, true), (28, true), (4, true)];
+    assert_eq!(ends, marks.map(|(h, revisit)| (hour(h), revisit)));
+    let last = |status, (from, reached, to)| Revisited {
+        status,
+        asked: Window {
+            t_from: hour(from),
+            t_to: hour(to),
+        },
+        written: Window {
+            t_from: hour(reached),
+            t_to: hour(to),
+        },
+        started: hour(to),
+    };
+    assert_eq!(
+        collect.revisits(since).await.unwrap(),
+        BTreeMap::from([
+            (RelayId(1), last(Status::Interrupted, (29, 20, 4))),
+            (RelayId(2), last(Status::RefusedSize, (56, 8, 8))),
+        ])
+    );
+}

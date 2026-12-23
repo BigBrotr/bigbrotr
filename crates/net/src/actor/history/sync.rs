@@ -119,12 +119,21 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// The local set holds a history permit to the end, and with `Shared::samples` so do the answers of its samples,
     /// but for the dials of the history socket (`History::open`); a set that leaves no room in the whole history pool
     /// for one answer beside them can never run: `no_credit`, as at credit 0 before its permit comes.
-    pub(super) async fn sync(&mut self, w: Window, session: SessionId, local: LocalSet) {
+    /// `revisit`: the note of its row.
+    pub(super) async fn sync(
+        &mut self,
+        w: Window,
+        session: SessionId,
+        local: LocalSet,
+        revisit: bool,
+    ) {
         // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
         // set of those kinds only, so a local id of another kind is no `have` id.
         let kinds = self.ctx.history_kinds.asked();
         let no_kind = kinds.as_ref().is_some_and(|k| k.is_empty());
-        let mut s = self.open_window(w, session, None, Method::Neg, kinds).await;
+        let mut s = self
+            .open_window(w, (session, None), Method::Neg, kinds, revisit)
+            .await;
         if no_kind {
             // No history kind is kept (each kept kind is ephemeral, or none is): no `COUNT` and no `NEG-OPEN`, as a walk
             // of no kind asks no page (`Walk::new`), since some relays read `"kinds":[]` as every kind. The window holds

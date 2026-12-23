@@ -79,7 +79,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::permit::Credit;
@@ -91,7 +91,7 @@ use bigbrotr_net::actor::{Ids, LocalSet, Report, SessionEnd, Stop, Stored};
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table, VISIT};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::{Held, HistoryEnd};
+use bigbrotr_store::coverage::{Held, HistoryEnd, Revisited};
 use bigbrotr_store::dedupe::{self, WindowId};
 use bigbrotr_store::disk::{self, PartitionSize};
 use bigbrotr_store::governor::Neg;
@@ -491,8 +491,9 @@ pub(super) struct Runner {
     revisit_reads: Arc<Semaphore>,
     ready_tx: mpsc::UnboundedSender<(RelayId, Revisit, Ready)>,
     ready_rx: mpsc::UnboundedReceiver<(RelayId, Revisit, Ready)>,
-    /// What the last revisit of a relay left, while it left something.
-    after: HashMap<RelayId, revisit::After>,
+    /// The last revisit of each relay that had one in the last 48 h: of the record at the first step, then as each ends;
+    /// `None` before that step.
+    revisited: Option<BTreeMap<RelayId, Revisited>>,
     walks: revisit::Walks,
     /// The relays of the last line about cut daily walks.
     cut_walks: usize,
@@ -551,12 +552,12 @@ impl Runner {
             revisit_reads: Arc::new(Semaphore::new(REVISIT_READS)),
             ready_tx,
             ready_rx,
-            after: HashMap::new(),
+            revisited: None,
             walks: revisit::Walks::default(),
             cut_walks: 0,
             ready: Vec::new(),
             sweep: Sweep::default(),
-            now: SystemTime::UNIX_EPOCH,
+            now: UNIX_EPOCH,
             spread: RandomState::new(),
         }
     }
@@ -1230,7 +1231,7 @@ impl Runner {
             ladder::End {
                 at_ms,
                 status,
-                asked: None,
+                of: ladder::Of::Other,
                 covered,
                 own_close: failed,
                 spread,
@@ -1304,12 +1305,19 @@ impl Runner {
             })
             .collect();
         held_back(&mut self.refused, &mut refused, |s, r| s == r);
+        let recent = clock.saturating_sub(revisit::RECENT_S);
+        if self.revisited.is_none() {
+            let since = UNIX_EPOCH + Duration::from_secs(recent);
+            self.revisited = Some(self.parts.store.revisits(since).await?);
+        }
+        if let Some(revisited) = &mut self.revisited {
+            revisited.retain(|_, r| r.started >= recent);
+        }
         let actors: Vec<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
         let placed = |r: &RelayId| actors.contains(r) || self.ending.contains_key(r);
         self.written.retain(|r, _| placed(r));
         self.recovered.retain(|r, _| placed(r));
         self.refused.retain(|r, _| placed(r));
-        self.after.retain(|r, _| placed(r));
         self.refused_low = actors
             .iter()
             .filter_map(|&r| Some((r, refused.get(&r)?.iter().map(|x| x.top).min()?)))
@@ -1808,8 +1816,8 @@ impl Runner {
         let sent = read_actors(&self.parts.actors)
             .get(&relay)
             .map(|h| match &revisit {
-                Some(r) if r.walks.is_some() => h.recent(window, session, r.pages),
-                _ => h.history(window, class, session, local.map(LocalSet)),
+                Some(r) => h.recent(window, class, session, local.map(LocalSet), r.pages),
+                None => h.history(window, class, session, local.map(LocalSet)),
             });
         if sent.is_none() {
             self.parts.hub.end(session, Vec::new(), Vec::new());
@@ -1892,8 +1900,8 @@ impl Runner {
             // The next session of history goes up to the clock: it is the first walk of the recent window.
             .filter(|r| left.get(&r.id).is_none_or(|gap| gap.t_to < clock))
             .filter_map(|r| {
-                let after = self.after.get(&r.id).copied().unwrap_or_default();
-                let last = revisit::Last::of(r, after);
+                let revisited = self.revisited.as_ref().and_then(|all| all.get(&r.id));
+                let last = revisit::Last::of(r, revisited);
                 let window = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock)?;
                 Some((r, window))
             })
@@ -2008,8 +2016,13 @@ impl Runner {
                 let failed = read_actors(&self.parts.actors)
                     .get(&relay)
                     .is_some_and(|a| matches!(a.status().outcome, Some(Outcome::Failed(_))));
-                self.ladder_end(relay, Status::Interrupted, None, (false, failed));
-                self.after.entry(relay).or_default().failed = Some(revisit.at);
+                let nothing = Window {
+                    t_from: revisit.window.t_to,
+                    ..revisit.window
+                };
+                let of = ladder::Of::Revisit(nothing);
+                self.ladder_end(relay, Status::Interrupted, of, (false, failed));
+                self.revisited(relay, &revisit, Status::Interrupted, nothing);
                 return;
             }
             Ready::Set(..) | Ready::Count(_) | Ready::Nothing => return,
@@ -2018,39 +2031,15 @@ impl Runner {
             .await;
     }
 
-    /// The end `e` of the session of `revisit`: what it left of its window is asked next, but what the quarter of the
-    /// host cut off, and what a relay refused for another cause than its host pause.
-    fn revisited(&mut self, relay: RelayId, revisit: &Revisit, e: &SessionEnd) {
-        let mut rest = Window {
-            t_from: revisit.window.t_from,
-            t_to: e.window.t_from,
+    /// The last revisit of `relay` is `revisit`, which ended `status` and covered `written` (`revisit::Last`).
+    fn revisited(&mut self, relay: RelayId, revisit: &Revisit, status: Status, written: Window) {
+        let last = Revisited {
+            status,
+            asked: revisit.window,
+            written,
+            started: revisit.at,
         };
-        if let Some(host) = &revisit.walks {
-            self.walks.takes(host, revisit.at, e.pages);
-            if e.status == Status::NoCredit && e.pages >= revisit.pages {
-                self.walks.cuts(relay, revisit.at);
-                rest.t_to = rest.t_from;
-            }
-        }
-        let refused = matches!(
-            e.status,
-            Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
-        );
-        let after = self.after.entry(relay).or_default();
-        if e.window.is_empty() {
-            after.failed = Some(revisit.at);
-            if refused {
-                after.rest = None;
-            }
-        } else {
-            *after = revisit::After {
-                rest: Some(rest).filter(|w| !w.is_empty()),
-                failed: None,
-            };
-        }
-        if *after == revisit::After::default() {
-            self.after.remove(&relay);
-        }
+        self.revisited.get_or_insert_default().insert(relay, last);
     }
 
     async fn toward(&mut self, t: Toward) {
@@ -2301,10 +2290,15 @@ impl Runner {
             .collect();
         self.parts.hub.cut_unproved(&mut e);
         let covered = !e.window.is_empty();
-        if matches!(
-            e.status,
-            Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
-        ) {
+        let history = run.revisit.is_none();
+        // A refused revisit stops nothing: its top is the clock, and all of history lies below it
+        // (docs/spec/collect.md#history-asks).
+        if history
+            && matches!(
+                e.status,
+                Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
+            )
+        {
             self.refused
                 .entry(run.relay)
                 .or_default()
@@ -2337,7 +2331,8 @@ impl Runner {
                     wanted: Vec::new(),
                 });
             }
-        } else if matches!(e.status, Status::Violation | Status::Inconsistent)
+        } else if history
+            && matches!(e.status, Status::Violation | Status::Inconsistent)
             && run.window.t_to <= top
         {
             // The range of a relay with no cursor ends at its first session (docs/spec/collect.md#history-asks): with
@@ -2353,10 +2348,20 @@ impl Runner {
             missing = e.missing,
             "history session ends"
         );
-        if let Some(revisit) = &run.revisit {
-            self.revisited(run.relay, revisit, &e);
+        if let Some(mut revisit) = run.revisit.clone() {
+            if let Some(host) = &revisit.walks {
+                self.walks.takes(host, revisit.at, e.pages);
+                if e.status == Status::NoCredit && e.pages >= revisit.pages {
+                    self.walks.cuts(run.relay, revisit.at);
+                    if covered {
+                        // As its row (`net::actor::Handle::recent`): what the quarter cut stays unknown.
+                        revisit.window = e.window;
+                    }
+                }
+            }
+            self.revisited(run.relay, &revisit, e.status, e.window);
         }
-        let status = e.status;
+        let (status, written) = (e.status, e.window);
         if matches!(status, Status::Violation | Status::Inconsistent) {
             let ended = u64::try_from(e.ended_ms.div_euclid(1_000)).unwrap_or(0);
             self.failed.insert(run.relay, ended);
@@ -2374,11 +2379,14 @@ impl Runner {
             }
         }
         if !run.stopped {
-            // A revisit that failed is no failed window of history: the next one asks its window again.
-            let asked = (covered || run.revisit.is_none()).then_some((run.of, run.window));
-            self.ladder_end(run.relay, status, asked, (covered, run.own_close));
+            let of = if history {
+                ladder::Of::History(run.of, run.window)
+            } else {
+                ladder::Of::Revisit(written)
+            };
+            self.ladder_end(run.relay, status, of, (covered, run.own_close));
         }
-        if run.revisit.is_some() {
+        if !history {
             return;
         }
         let clock = unix_s(self.now);
@@ -2392,13 +2400,13 @@ impl Runner {
         }
     }
 
-    /// The end of a session of `relay` for its history wait (`ladder::End`): what it asked, whether it covered a window,
+    /// The end of a session of `relay` for its history wait (`ladder::End`): what ended, whether it covered a window,
     /// and whether the relay's own connection ended it.
     fn ladder_end(
         &mut self,
         relay: RelayId,
         status: Status,
-        asked: Option<(Class, Window)>,
+        of: ladder::Of,
         (covered, own_close): (bool, bool),
     ) {
         let at_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
@@ -2408,7 +2416,7 @@ impl Runner {
             ladder::End {
                 at_ms,
                 status,
-                asked,
+                of,
                 covered,
                 own_close,
                 spread,
@@ -2444,7 +2452,7 @@ impl Runner {
             ladder::End {
                 at_ms,
                 status: Status::Violation,
-                asked: None,
+                of: ladder::Of::Other,
                 covered: false,
                 own_close: false,
                 spread,

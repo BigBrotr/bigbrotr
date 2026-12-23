@@ -57,8 +57,8 @@ pub(super) enum Work {
     Window {
         w: Window,
         session: SessionId,
-        /// The walk asks no page after so many answers with `EOSE` (`Handle::recent`).
-        pages: u64,
+        /// Of a revisit (`Handle::recent`): the walk asks no page after so many answers with `EOSE`.
+        revisit: Option<u64>,
     },
     /// The relay's `COUNT` of a window (`Handle::count`).
     Count {
@@ -70,6 +70,8 @@ pub(super) enum Work {
         w: Window,
         session: SessionId,
         local: LocalSet,
+        /// `Handle::recent`.
+        revisit: bool,
     },
     Fetch {
         ids: Vec<EventId>,
@@ -292,9 +294,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             drop(idle);
             match work {
-                Some(Work::Window { w, session, pages }) => self.window(w, session, pages).await,
+                Some(Work::Window {
+                    w,
+                    session,
+                    revisit,
+                }) => self.window(w, session, revisit).await,
                 Some(Work::Count { w, reply }) => self.count_of(w, reply).await,
-                Some(Work::Sync { w, session, local }) => self.sync(w, session, local).await,
+                Some(Work::Sync {
+                    w,
+                    session,
+                    local,
+                    revisit,
+                }) => self.sync(w, session, local, revisit).await,
                 Some(Work::Fetch { ids, session }) => self.fetch(&ids, session).await,
                 Some(Work::Probe { ids, reply }) => self.probe(&ids, reply).await,
                 None => break,
@@ -351,13 +362,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// id and `access = auth`: the refused session covers nothing, so its pages before the refusal count for no
     /// session. No other `AUTH` and no other walk follow, whatever the second walk ends with. A socket that sent an
     /// `AUTH` closes at the end of the window, so every later request reads anonymously on a new one. The walks
-    /// ask no page after `pages` requests together.
-    async fn window(&mut self, w: Window, session: SessionId, pages: u64) {
-        let (status, asked) = self.walk(w, session, None, pages).await;
+    /// of a revisit ask no page after `revisit` requests together.
+    async fn window(&mut self, w: Window, session: SessionId, revisit: Option<u64>) {
+        let (status, asked) = self.walk(w, session, None, revisit).await;
         if status == Status::RefusedAuth && self.authenticate().await && !self.stopping() {
             let next = self.ctx.shared.ids.next().await;
-            self.walk(w, next, Some(session), pages.saturating_sub(asked))
-                .await;
+            let left = revisit.map(|pages| pages.saturating_sub(asked));
+            self.walk(w, next, Some(session), left).await;
         }
         if self.nip42.sent() {
             self.close().await;
@@ -400,21 +411,27 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One walk of window `w`: its session opens, the walk reads it page by page with its spot checks, and the session
     /// ends with the status and the written window of the walk (docs/spec/collect.md#sessions); the asked window is in
     /// the filter. `retries`: the anonymous session that the relay refused before the `AUTH` of this socket; `None`
-    /// walks anonymously. `most`: the requests with an `EOSE` after which no page goes out, as at credit 0. The status
-    /// of the session, and its requests with an `EOSE`.
+    /// walks anonymously. `revisit`: the requests with an `EOSE` after which no page of a revisit goes out, as at credit
+    /// 0; the row then asks no more than it covers. The status of the session, and its requests with an `EOSE`.
     async fn walk(
         &mut self,
         w: Window,
         session: SessionId,
         retries: Option<SessionId>,
-        most: u64,
+        revisit: Option<u64>,
     ) -> (Status, u64) {
         // A short list of the kept kinds of history is asked by name (docs/spec/config.md#filters). A relay that
         // ignores `kinds` sends the others all the same: admission counts those of a kind at `skip` (rule 2), and a
         // kept ephemeral kind, which history does not list, is a copy (`Walk::on_page`).
         let kinds = self.ctx.history_kinds.asked();
         let mut s = self
-            .open_window(w, session, retries, Method::Req, kinds.clone())
+            .open_window(
+                w,
+                (session, retries),
+                Method::Req,
+                kinds.clone(),
+                revisit.is_some(),
+            )
             .await;
         let page = usize::try_from(self.ctx.page.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
         let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), page);
@@ -422,6 +439,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
         let mut reserve = None;
+        let mut cuts = false;
         let outcome = loop {
             match walk.next() {
                 Step::Done(outcome) => break outcome,
@@ -431,8 +449,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         walk.on_refused();
                         continue;
                     }
-                    if self.ctx.pool.credit().get() == 0 || s.cost.pages >= most {
+                    let cut = revisit.is_some_and(|pages| s.cost.pages >= pages);
+                    if cut || self.ctx.pool.credit().get() == 0 {
                         walk.on_no_credit();
+                        cuts |= cut;
                         continue;
                     }
                     drop(reserve.take());
@@ -516,22 +536,25 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         s.window = outcome.window;
         s.saturated = outcome.saturated;
+        if cuts && outcome.status == Status::NoCredit && !outcome.window.is_empty() {
+            s.filter.since = Some(outcome.window.t_from);
+        }
         let asked = s.cost.pages;
         self.ctx.end(s, outcome.status, ended).await;
         (outcome.status, asked)
     }
 
     /// The session of the history window `w` opens (docs/spec/collect.md#sessions), with `access = auth` when it
-    /// `retries` a refused one. The asked window is in its filter, where `since` and `until` are both included:
-    /// `[t_from, t_to)` ends at `t_to` − 1, with the `kinds` asked, `None` for every kind; its row notes the history
-    /// kinds (`Kinds::history`). Its own window covers nothing until its end writes one.
+    /// `retries` a refused one, and the note of a `revisit`. The asked window is in its filter, where `since` and `until`
+    /// are both included: `[t_from, t_to)` ends at `t_to` − 1, with the `kinds` asked, `None` for every kind; its row
+    /// notes the history kinds (`Kinds::history`). Its own window covers nothing until its end writes one.
     pub(super) async fn open_window(
         &mut self,
         w: Window,
-        session: SessionId,
-        retries: Option<SessionId>,
+        (session, retries): (SessionId, Option<SessionId>),
         method: Method,
         kinds: Option<Arc<[bigbrotr_core::Kind]>>,
+        revisit: bool,
     ) -> Running {
         let asked = Filter {
             kinds,
@@ -546,6 +569,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let mut s = self.ctx.running(session, access, method, asked, at);
         s.retries = retries;
+        s.revisit = revisit;
         s.cost = std::mem::take(&mut self.held);
         s.window = Window {
             t_from: w.t_to,

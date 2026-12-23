@@ -631,27 +631,47 @@ impl Handle {
     /// Every other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
     /// `check`; `local` is not read.
     pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
+        self.window(w, class, session, local, None);
+    }
+
+    /// A revisit of the recent window `w` (docs/spec/collect.md#recent-walk), for `session`: as `history`, and the row
+    /// says so in its `filter` (`revisit`). A walk asks no page once `pages` requests of it had their `EOSE`: it then
+    /// ends `no_credit` at the point reached, after the spot check of what it walked, and the `since` of its final row
+    /// is that point, as nothing asked what is older. A NIP-77 session does not read `pages`.
+    pub fn recent(
+        &self,
+        w: Window,
+        class: Class,
+        session: SessionId,
+        local: Option<LocalSet>,
+        pages: u64,
+    ) {
+        self.window(w, class, session, local, Some(pages));
+    }
+
+    fn window(
+        &self,
+        w: Window,
+        class: Class,
+        session: SessionId,
+        local: Option<LocalSet>,
+        revisit: Option<u64>,
+    ) {
         let work = match class {
             Class::Nip77 => Work::Sync {
                 w,
                 session,
                 local: local.unwrap_or_default(),
+                revisit: revisit.is_some(),
             },
             Class::Paged | Class::Live => Work::Window {
                 w,
                 session,
-                pages: u64::MAX,
+                revisit,
             },
         };
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
         let _ = self.work.send(work);
-    }
-
-    /// The daily walk of the recent window `w` (docs/spec/collect.md#recent-walk), for `session`: a paged `REQ` walk as
-    /// that of `history`, which asks no page once `pages` requests of it had their `EOSE`: it then ends `no_credit` at
-    /// the point reached, after the spot check of what it walked.
-    pub fn recent(&self, w: Window, session: SessionId, pages: u64) {
-        let _ = self.work.send(Work::Window { w, session, pages });
     }
 
     /// The relay's `COUNT` (NIP-45) of the events of the history kinds in `w`, in the same queue, on the history socket:
@@ -931,6 +951,9 @@ struct Running {
     policy: Arc<KindPolicy>,
     /// How a live session started; `None` for `req`.
     start: Option<&'static str>,
+    /// The session asks the recent window again (`Handle::recent`): its row says so, so that a reader of the record
+    /// tells it from a session of the relay's history.
+    revisit: bool,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
     message_limit: bool,
     /// The saturated seconds of a walk inside its written window (docs/spec/collect.md#req-walk).
@@ -969,6 +992,9 @@ impl Running {
         let mut members = vec![self.filter.members(), self.kinds.note()];
         if let Some(start) = self.start {
             members.push(format!(r#""start":"{start}""#));
+        }
+        if self.revisit {
+            members.push(r#""revisit":true"#.to_owned());
         }
         if self.message_limit {
             members.push(r#""gap":"message_limit""#.to_owned());
@@ -1110,6 +1136,7 @@ impl<R> Ctx<R> {
             kinds: Arc::clone(kinds),
             policy: Arc::clone(&self.shared.policy),
             start: None,
+            revisit: false,
             message_limit: false,
             saturated: Vec::new(),
             started_ms: at,

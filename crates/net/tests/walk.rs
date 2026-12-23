@@ -1678,7 +1678,8 @@ async fn recent_walk_stops_at_its_pages() {
     let unknown = EventId([0xee; 32]);
     let mut before = 0;
     for (session, pages) in [(101, 0), (102, 3), (103, 100)] {
-        run.actor.recent(w, SessionId(session), pages);
+        run.actor
+            .recent(w, Class::Paged, SessionId(session), None, pages);
         let (reports, checkpoints, end) =
             walk_to_end(&mut run, SessionId(session), &[unknown]).await;
         let history = tap.history();
@@ -1778,7 +1779,7 @@ async fn count_of_a_window() {
             assert_eq!(counts(), 1, "none goes out in the pause of the host");
             continue;
         }
-        run.actor.recent(w, SessionId(101), 10);
+        run.actor.recent(w, Class::Paged, SessionId(101), None, 10);
         let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
         assert_eq!((end.status, end.window), (Status::Ok, w), "{case}");
         let copies = reports.iter().filter(|r| matches!(r, Report::Copy { .. }));
