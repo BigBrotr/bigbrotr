@@ -85,7 +85,8 @@ async fn author_kind_equals_direct() {
     rig.write(&three_days()).await;
     let direct = rig.read(AUTHOR_KIND_DIRECT).await;
     assert!(direct.len() > 20, "{direct:?}");
-    assert_eq!(rig.run(D + 2).await.days.len(), 3);
+    // One pass for the three days, then the whole tables.
+    assert_eq!(rig.run(D + 2).await.days.len(), 2);
     assert_eq!(rig.read(AUTHOR_KIND).await, direct);
     assert!(rig.run(D + 2).await.days.is_empty());
     assert_eq!(rig.read(AUTHOR_KIND).await, direct);
