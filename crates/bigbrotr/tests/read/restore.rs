@@ -44,7 +44,7 @@ impl Hosts {
         secret(&dir, "backup_credentials", CREDENTIALS);
         for user in USERS {
             // The password that the shared engine already gives every user, so the restore changes no login.
-            secret(&dir, &format!("ch_{user}"), &new.clickhouse_password());
+            secret(&dir, &format!("ch_{user}"), new.clickhouse_password());
         }
         std::fs::write(
             dir.join("bigbrotr.toml"),
