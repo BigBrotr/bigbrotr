@@ -69,7 +69,7 @@ use crate::host::{
 };
 use crate::metrics::Handles;
 
-pub(crate) use health::{health, readiness};
+pub(crate) use health::readiness;
 pub(crate) use scheduler::samples;
 
 /// The reports of the actors and the rows of the chain wait in channels of this many messages; a full channel stops

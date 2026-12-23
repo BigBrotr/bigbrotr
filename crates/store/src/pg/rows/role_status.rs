@@ -91,6 +91,17 @@ pub async fn start(c: &impl GenericClient, role: Role, at: SystemTime) -> Result
     Ok(())
 }
 
+/// Takes `field` out of the `fields` of the row of `role`, and leaves its heartbeat as it is.
+pub async fn forget(c: &impl GenericClient, role: Role, field: &str) -> Result<(), Error> {
+    c.execute(
+        "UPDATE role_status SET fields = fields - $2::text WHERE role = $1",
+        &[&role.as_str(), &field],
+    )
+    .await
+    .map_err(pg_error("take a field out of a role status row"))?;
+    Ok(())
+}
+
 /// Every row, in role order, in one statement. `status` runs it in the transaction of its snapshot, so the rows come
 /// from the committed state of the `governor` row it reads (docs/spec/data.md#postgresql). A role that never ran has
 /// no row.

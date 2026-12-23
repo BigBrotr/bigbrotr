@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, verify};
+use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Level, Method, RelayId, verify};
 use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::{self, LookupError};
@@ -20,13 +20,14 @@ use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::role_status::{RoleStatus, State};
 use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::{Block, Checkpoint};
+use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
 
 use super::*;
 use crate::alerts::notify::tests::courier;
+use crate::maintain::keep as maintain_keep;
 use crate::maintain::tick::Maintain;
 use crate::maintain::tick::tests::{checked, maintain, stored_row, unlock};
-use crate::status::tests::{NOW, at, governor, part};
+use crate::status::tests::{NOW, at, derived_of, governor, part};
 
 const TICK_MS: i64 = 10_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -50,7 +51,14 @@ async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
     let url = db.postgres_url();
     let mut m = maintain(db, &url, courier(None, None)).await;
     m.target = facts.backup_url.is_some();
-    m.jobs = Jobs::new(&TABLE, db.store_as(&name(db)).await, url, checked(), facts);
+    m.jobs = Jobs::new(
+        &TABLE,
+        db.store_as(&name(db)).await,
+        url,
+        checked(),
+        facts,
+        maintain_keep(),
+    );
     m
 }
 
@@ -410,14 +418,19 @@ async fn logged(db: &TempDb, of: &str) -> Vec<(String, i64, i64)> {
     .await
 }
 
-/// The heavy statements: a rewrite, a backup, the restore of a verify step, a rebuild of a locator.
-const HEAVY: &str = "query_kind IN ('Optimize', 'Backup', 'Restore') \
-                     OR match(query, '^INSERT INTO (id_index|tags|by_time|by_author) ')";
+/// The heavy statements: a rewrite, a backup, the restore of a verify step, a fill of a locator or a statistics table.
+const HEAVY: &str = "query_kind IN ('Optimize', 'Backup', 'Restore', 'Insert')";
+/// The mark of a collect that stopped clean: the days before the running one are closed.
+async fn clean_stop(db: &TempDb) {
+    let sql = "UPDATE collect_stop SET clean = true";
+    db.postgres().batch_execute(sql).await.unwrap();
+}
+
 /// How often `logged` ran in this process, so each of its marks is another statement.
 static MARKS: AtomicU64 = AtomicU64::new(0);
 
 // maintain::no_heavy_step_without_go_ahead. Property: with a backup, its verify, the rebuild of a locator and of a marked
-// day of another one, a compaction and a scrub due, no heavy
+// day of another one, the statistics tables of a closed day and of the month end, a compaction and a scrub due, no heavy
 // statement of maintain reaches the engine while a collect runs and its `governor` row is missing, is 31 s old, or
 // gives `pause` or `stop`; the relay map and the part snapshot, which need no go-ahead, are written. With a fresh
 // go-ahead each due job runs once, one after the other, and no two heavy statements overlap. The daily backup has no
@@ -428,11 +441,20 @@ async fn no_heavy_step_without_go_ahead() {
     let db = TempDb::new().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let yesterday = [seen(&synthetic_at(5, JANUARY - 1000), relay)];
+    Box::pin(import_at(&db, NOW - DAY_MS, yesterday)).await;
     events(&db, JANUARY, 200).await;
     repeats(&db).await;
     queue(&db, Locator::Tags).await;
     mark(&db, Locator::ByTime).await;
     let _lock = db.store().collect_lock().await.unwrap();
+    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)";
+    let today = i32::try_from(TODAY).unwrap();
+    db.postgres()
+        .execute(epoch, &[&(NOW - HOUR_MS), &today])
+        .await
+        .unwrap();
     let mut m = working(&db, s3.facts.clone()).await;
     let mut now = NOW;
     for row in [
@@ -446,7 +468,7 @@ async fn no_heavy_step_without_go_ahead() {
         }
         let (started, _) = until_idle(&mut m, now).await;
         let free: &[&str] = match row {
-            None => &["relay_map", "compaction"],
+            None => &["relay_map", "keep", "compaction"],
             Some(_) => &["compaction"],
         };
         assert_eq!(started, free, "{row:?}");
@@ -465,6 +487,8 @@ async fn no_heavy_step_without_go_ahead() {
             "backup_verify",
             "marked_days",
             "locators",
+            "rebuilds",
+            "monthly",
             "compaction",
             "scrub"
         ]
@@ -603,7 +627,7 @@ async fn a_lost_lock_holds_back_no_alert() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let store = db.store_as("census").await;
     assert!(bulk::cancel(&store).await.is_err());
-    m.jobs = Jobs::new(&[], store, url, checked(), no_target());
+    m.jobs = Jobs::new(&[], store, url, checked(), no_target(), maintain_keep());
     collect(&db, 0, Bulk::MayStart, NOW).await;
     m.tick(at(NOW)).await;
     let row = stored_row(&db, "RoleDown").await;
@@ -697,7 +721,7 @@ async fn locators_after_a_restore() {
         }
         names
     });
-    assert_eq!(first.await, ["relay_map", "day_checks", "locators"]);
+    assert_eq!(first.await, ["relay_map", "keep", "day_checks", "locators"]);
     assert_eq!(open().await, ["by_author", "by_time", "tags"]);
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
@@ -708,12 +732,14 @@ async fn locators_after_a_restore() {
         started,
         [
             "relay_map",
+            "keep",
             "day_checks",
             "backup",
             "backup_verify",
             "locators",
             "locators",
             "locators",
+            "monthly",
             "compaction",
             "scrub"
         ]
@@ -742,7 +768,17 @@ async fn queued_locator_is_rebuilt() {
     let _lock = db.store().collect_lock().await.unwrap();
     let mut m = working(&db, no_target()).await;
     let (started, now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
-    assert_eq!(started, ["relay_map", "day_checks", "compaction", "scrub"]);
+    assert_eq!(
+        started,
+        [
+            "relay_map",
+            "keep",
+            "day_checks",
+            "monthly",
+            "compaction",
+            "scrub"
+        ]
+    );
 
     lose_id_index(&db).await;
     queue(&db, Locator::IdIndex).await;
@@ -934,8 +970,10 @@ async fn marked_days_close() {
         started.await,
         [
             "relay_map",
+            "keep",
             "day_checks",
             "marked_days",
+            "monthly",
             "compaction",
             "scrub"
         ]
@@ -945,7 +983,8 @@ async fn marked_days_close() {
 // maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job at once: the relay map with
 // one alias is loaded and the part snapshot written. Over the 24 h after it, each daily job runs once, at 03:00 UTC:
 // the part snapshot is replaced in one transaction, and the relay map, which has no change, is not loaded again. The
-// checks of the insert day that ended run first at 00:15 UTC, once. Source of truth: docs/spec/code.md#maintain-jobs
+// checks of the insert day that ended run first at 00:15 UTC, once, and so do the rebuilds of the statistics tables,
+// which have no row yet. Source of truth: docs/spec/code.md#maintain-jobs
 // and docs/spec/statistics.md#day-job (the times), the `xmin` of the rows of `part_snapshot`, `invariant_day`, the
 // `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
 #[tokio::test]
@@ -963,10 +1002,7 @@ async fn daily_jobs() {
         .execute(sql, &[&relays[0], &relays[1]])
         .await
         .unwrap();
-    db.postgres()
-        .batch_execute("UPDATE collect_stop SET clean = true")
-        .await
-        .unwrap();
+    clean_stop(&db).await;
     events(&db, JANUARY, 10).await;
     let checked_days = async || -> Vec<i32> {
         let sql = "SELECT DISTINCT ins FROM invariant_day";
@@ -977,7 +1013,17 @@ async fn daily_jobs() {
 
     let mut m = working(&db, no_target()).await;
     let (started, _) = until_idle(&mut m, NOW).await;
-    assert_eq!(started, ["relay_map", "day_checks", "compaction", "scrub"]);
+    assert_eq!(
+        started,
+        [
+            "relay_map",
+            "keep",
+            "day_checks",
+            "monthly",
+            "compaction",
+            "scrub"
+        ]
+    );
     assert_eq!(logged(&db, RELOAD).await.len(), 1);
     let first = snapshots(&db).await;
     assert_eq!(first.len(), 1);
@@ -1012,7 +1058,14 @@ async fn daily_jobs() {
     }
     assert_eq!(
         daily,
-        [(180, "relay_map"), (180, "compaction"), (180, "scrub")]
+        [
+            (15, "rebuilds"),
+            (180, "relay_map"),
+            (180, "keep"),
+            (180, "monthly"),
+            (180, "compaction"),
+            (180, "scrub")
+        ]
     );
     assert_eq!(
         checks,
@@ -1035,10 +1088,18 @@ async fn a_failing_job_stops_no_other() {
     };
     let mut m = working(&db, facts).await;
     let (started, after) = until_idle(&mut m, NOW).await;
-    let all = ["relay_map", "day_checks", "backup", "compaction", "scrub"];
+    let all = [
+        "relay_map",
+        "keep",
+        "day_checks",
+        "backup",
+        "monthly",
+        "compaction",
+        "scrub",
+    ];
     assert_eq!(started, all);
-    // The tick that took the result of the backup, the third one started, is 30 s after the first.
-    let failed = NOW + 3 * TICK_MS;
+    // The tick that took the result of the backup, the fourth one started, is 40 s after the first.
+    let failed = NOW + 4 * TICK_MS;
     let due = |rows: Vec<(String, i64)>| rows.into_iter().find(|(j, _)| j == "backup").unwrap().1;
     assert_eq!(due(next(&db).await), failed + HOUR_MS);
     let row = stored_row(&db, "BackupLate").await;
@@ -1097,12 +1158,22 @@ async fn two_maintains_run_one_heavy_job() {
     let job = first.jobs.with.session().await.unwrap();
     assert!(job.try_lock("maintain:heavy").await.unwrap());
     let (started, after) = until_idle(&mut second, NOW).await;
-    assert_eq!(started, ["relay_map", "day_checks", "compaction", "scrub"]);
+    assert_eq!(
+        started,
+        [
+            "relay_map",
+            "keep",
+            "day_checks",
+            "monthly",
+            "compaction",
+            "scrub"
+        ]
+    );
     assert_eq!(snapshots(&db).await, Vec::<String>::new());
     job.unlock("maintain:heavy").await.unwrap();
 
     let (started, after) = until_idle(&mut first, after).await;
-    assert_eq!(started, ["day_checks", "compaction", "scrub"]);
+    assert_eq!(started, ["day_checks", "monthly", "compaction", "scrub"]);
     let written = snapshots(&db).await;
     assert_eq!(written.len(), 1);
     until_idle(&mut second, after + 5 * MINUTE_MS).await;
@@ -1191,5 +1262,302 @@ fn due_times() {
             ..l
         });
         assert!(due(every, last, minute(500)) <= minute(500));
+    }
+}
+
+/// 2027-06-01 00:00 UTC, and minutes after it.
+const JUNE: i64 = 1_811_808_000_000;
+
+/// A block of `events`, each seen on `relay`.
+fn seen(events: &[Event], relay: RelayId) -> Block {
+    let mut block = block(events);
+    for e in events {
+        block.push_sighting(ImportSighting {
+            id: e.id,
+            created_at: e.created_at,
+            kind: e.kind,
+            relay,
+            method: Method::Import,
+            access: Access::Anon,
+            first_seen_ms: i64::try_from(e.created_at).unwrap() * 1000,
+        });
+    }
+    block
+}
+
+/// The number of the relay `name`.example.com.
+async fn relay(db: &TempDb, name: &str) -> RelayId {
+    let url = canonical(&format!("wss://{name}.example.com")).unwrap();
+    db.store().relay_id(&url, "operator").await.unwrap()
+}
+
+/// The last insert day of each table of `tables` in `derived`.
+async fn done(db: &TempDb, tables: &[&str]) -> Vec<i64> {
+    let sql = "SELECT done_ins FROM derived WHERE tbl = ANY($1) ORDER BY tbl";
+    let rows = db.postgres().query(sql, &[&tables]).await.unwrap();
+    rows.iter().map(|r| i64::from(r.get::<_, i32>(0))).collect()
+}
+
+/// The months that `monthly:<table>` has run.
+async fn months_of(db: &TempDb, table: &str) -> Vec<String> {
+    let sql = "SELECT k FROM job, jsonb_object_keys(checkpoint) k WHERE name = $1 ORDER BY k";
+    let name = format!("monthly:{table}");
+    let rows = db.postgres().query(sql, &[&name]).await.unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
+}
+
+// maintain::statistics_jobs. Property: with no `derived` row the rebuilds make the statistics tables on the first closed
+// day, 2027-05-31, at 00:15 UTC. On the next day the day job runs once, at 00:15, and brings the tables to 2027-06-01;
+// at the checks after it nothing is due and no job of the tables runs. A day that an import holds open runs at the first
+// check after its end, and on a day with no closed one the job does not run. The monthly runner computes May on
+// 2027-06-02, the day on which 2027-06-01 is closed, and not on the day before; it and `keep` run once a day, at the hour
+// for heavy jobs. The status row lists each job. Source of truth: docs/spec/statistics.md#day-job and #monthly (the
+// times), docs/spec/code.md#maintain-jobs, `derived` and the `job` rows read here.
+#[tokio::test]
+async fn statistics_jobs() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let may = u64::try_from(JUNE / 1000).unwrap() - 20 * 86_400;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let bring = async |from: u64, at_ms: i64| {
+        let events = synthetic_at(5, may + from);
+        Box::pin(import_at(&db, at_ms, [seen(&events, relay)])).await;
+    };
+    bring(0, day(-1) + 12 * HOUR_MS).await;
+
+    let mut m = working(&db, no_target()).await;
+    until_idle(&mut m, day(-1) + 13 * HOUR_MS).await;
+    let ours = ["statistics", "rebuilds", "monthly", "keep"];
+    // The starts of the four jobs at these minutes after `from`.
+    let watch = async |m: &mut Maintain<'_>, from: i64, minutes: &[i64]| {
+        let mut starts = Vec::new();
+        for &minute in minutes {
+            let (names, _) = until_idle(m, from + minute * MINUTE_MS).await;
+            let names = names.into_iter().filter(|n| ours.contains(n));
+            starts.extend(names.map(|n| (minute, n)));
+        }
+        starts
+    };
+    let minutes = [0, 14, 15, 20, 60, 179, 180, 185, 300, 1430];
+    let tables = ["relay_day", "kind_day", "current"];
+    let first = watch(&mut m, JUNE, &minutes).await;
+    let hour = [(180, "keep"), (180, "monthly")];
+    assert_eq!(first, [&[(15, "rebuilds")][..], &hour].concat());
+    assert_eq!(done(&db, &tables).await, [JUNE / DAY_MS - 1; 3]);
+    assert_eq!(months_of(&db, "overlap").await, Vec::<String>::new());
+
+    bring(100, day(0) + 12 * HOUR_MS).await;
+    let second = watch(&mut m, day(1), &minutes).await;
+    assert_eq!(second, [&[(15, "statistics")][..], &hour].concat());
+    assert_eq!(done(&db, &tables).await, [JUNE / DAY_MS; 3]);
+    for table in ["overlap", "replication_month", "author_volume_month"] {
+        assert_eq!(months_of(&db, table).await, ["202705"], "{table}");
+    }
+
+    // An import that writes on 2027-06-02 and ends on the next day, at 00:22.
+    let start = Checkpoint::new();
+    let writer = db.store().import(NonZeroU16::MIN, &start).await.unwrap();
+    let writer = writer.with_clock(Arc::new(Manual::new(day(1) + 23 * HOUR_MS)));
+    let late = seen(&synthetic_at(5, may + 200), relay);
+    Box::pin(writer.block(late, |_| Checkpoint::new()))
+        .await
+        .unwrap();
+    assert_eq!(watch(&mut m, day(2), &[0, 15, 20]).await, []);
+    writer.finish().await.unwrap();
+    let third = watch(&mut m, day(2), &[23, 25, 30, 60]).await;
+    assert_eq!(third, [(25, "statistics")]);
+    assert_eq!(done(&db, &tables).await, [JUNE / DAY_MS + 1; 3]);
+
+    let listed: Vec<String> = next(&db).await.into_iter().map(|(job, _)| job).collect();
+    for job in ours {
+        assert!(listed.iter().any(|l| l == job), "{job}: {listed:?}");
+    }
+}
+
+/// The rows of the statistics table `table` as a reader sees them, without the day of their last write.
+async fn table_rows(db: &TempDb, table: &str) -> Vec<String> {
+    let read = async |sql: &str| -> Vec<String> {
+        db.clickhouse()
+            .query(sql)
+            .bind(table)
+            .fetch_all()
+            .await
+            .unwrap()
+    };
+    let columns = "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = ? \
+                   AND name != 'as_of' ORDER BY position";
+    let columns = read(columns).await.join(", ");
+    let engine = "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = ?";
+    let whole = if read(engine).await == ["MergeTree"] {
+        ""
+    } else {
+        "FINAL"
+    };
+    let sql = format!(
+        "SELECT toValidUTF8(toString(({columns}, 0))) AS r FROM {table} {whole} ORDER BY r"
+    );
+    db.clickhouse().query(&sql).fetch_all().await.unwrap()
+}
+
+// maintain::jobs_without_collect. Property: on a new database where collect never ran, with no row in `governor`, the
+// day of an import closes with no collect: the statistics tables are built, and the day job brings them the day of the
+// next import. Each of its tables then has the rows that a rebuild from the record gives. Source of truth:
+// docs/spec/statistics.md#day-job ("A database where collect never ran"), the rebuild of the same tables, whose path
+// reads the record month by month and not day by day.
+#[tokio::test]
+async fn jobs_without_collect() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let (a, b) = (relay(&db, "a").await, relay(&db, "b").await);
+    let may = u64::try_from(JUNE / 1000).unwrap() - 20 * 86_400;
+    let first = [
+        seen(&synthetic_at(20, may), a),
+        seen(&synthetic_at(10, may), b),
+    ];
+    Box::pin(import_at(&db, JUNE, first)).await;
+    let governor = "SELECT count(*) FROM governor";
+    let governor: i64 = db.postgres().query_one(governor, &[]).await.unwrap().get(0);
+    assert_eq!(governor, 0);
+    let mut m = working(&db, no_target()).await;
+    let quarter = 15 * MINUTE_MS;
+    let (started, _) = until_idle(&mut m, JUNE + DAY_MS + quarter).await;
+    assert!(started.contains(&"rebuilds"), "{started:?}");
+    // A copy on another relay of an event that is there, new events, and a month before.
+    let second = [
+        seen(&synthetic_at(15, may), b),
+        seen(&synthetic_at(5, may + 1000), a),
+        seen(&synthetic_at(3, JANUARY), a),
+    ];
+    Box::pin(import_at(&db, JUNE + DAY_MS, second)).await;
+    let now = JUNE + 2 * DAY_MS + quarter;
+    let (started, _) = until_idle(&mut m, now).await;
+    assert!(started.contains(&"statistics"), "{started:?}");
+    assert!(!started.contains(&"rebuilds"), "{started:?}");
+    // The tables of the monthly runner count a month at the day of its last run (docs/spec/statistics.md#monthly).
+    let monthly = monthly::tables().unwrap().map(|t| t.name);
+    let monthly = [&monthly[..], &whole::TABLES.map(|t| t.name)].concat();
+    let sql = "SELECT tbl FROM derived WHERE done_ins = $1 AND state = 'ok' ORDER BY tbl";
+    let day = i32::try_from(JUNE / DAY_MS + 1).unwrap();
+    let rows = db.postgres().query(sql, &[&day]).await.unwrap();
+    let reached: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    let names = tables::names().unwrap();
+    let names: Vec<&str> = names
+        .into_iter()
+        .filter(|n| reached.iter().any(|r| r == n) && !monthly.contains(n))
+        .collect();
+    for table in [
+        "relay_day",
+        "kind_day",
+        "author_kind",
+        "current",
+        "replication",
+    ] {
+        assert!(names.contains(&table), "{table}: {names:?}");
+    }
+    let mut before = Vec::new();
+    for table in &names {
+        before.push(table_rows(&db, table).await);
+    }
+    assert!(before.iter().any(|rows| rows.len() > 1));
+    let job = m.jobs.with.job(db.store());
+    let removed = tables::Removed::Keep;
+    let report = Box::pin(tables::run(job, &names, removed, at(now), m.jobs.with.k())).await;
+    assert!(report.unwrap().unwrap().failed.is_empty());
+    for (table, before) in names.iter().zip(before) {
+        assert_eq!(table_rows(&db, table).await, before, "{table}");
+    }
+}
+
+// maintain::slice_size_from_shares. Property: the jobs get K = a third of the ClickHouse share ÷ 400 B, of the share that
+// `memory` of the file gives. Source of truth: docs/spec/statistics.md#slices (4.5 M rows at "11GB", 2.0 M at "6GB"), and
+// the arithmetic of this test on the derived shares.
+#[tokio::test]
+async fn slice_size_from_shares() {
+    let db = TempDb::new().await;
+    let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml");
+    let example = std::fs::read_to_string(seeds).unwrap();
+    for (memory, about) in [("11GB", 4_500_000_u64), ("6GB", 2_000_000)] {
+        let path = std::env::temp_dir().join(format!("{}-{memory}.toml", db.name()));
+        let lines = example.lines().filter(|l| !l.starts_with("memory ="));
+        let mut file: Vec<String> = lines.map(str::to_owned).collect();
+        let at = file.iter().position(|l| l == "[resources]");
+        let at = at.unwrap_or_else(|| {
+            file.push("[resources]".to_owned());
+            file.len() - 1
+        });
+        file.insert(at + 1, format!("memory = \"{memory}\""));
+        std::fs::write(&path, file.join("\n")).unwrap();
+        let split = derived_of(&path).split;
+        std::fs::remove_file(&path).unwrap();
+        let config = Checked {
+            clickhouse_share: split.clickhouse,
+            ..checked()
+        };
+        let store = db.store_as("census").await;
+        let jobs = Jobs::new(
+            &[],
+            store,
+            db.postgres_url(),
+            config,
+            no_target(),
+            maintain_keep(),
+        );
+        let k = jobs.with.k();
+        assert_eq!(k, split.clickhouse / 3 / 400, "{memory}");
+        assert!(k.abs_diff(about) < 100_000, "{memory}: {k}");
+    }
+}
+
+/// The `job` rows of `keep`, for the message of a failure.
+async fn keep_rows(db: &TempDb) -> Vec<String> {
+    let sql = "SELECT name || ' ' || state || ' ' || coalesce(checkpoint::text, '') FROM job WHERE name LIKE '%keep'";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
+}
+
+// Property: a round of `keep` that starts seconds after 03:00 UTC announces the oldest month, and the first tick at
+// 03:00 of the next day removes it, though that tick is a little less than 24 h after the round before. It announces the
+// next one: one month goes a day, also with a collect that gives no go-ahead to start. The three newest months stay.
+// Source of truth: docs/spec/config.md#keep, the months planted here, `system.parts`.
+#[tokio::test]
+async fn keep_removes_a_month_a_day() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    // A month goes only when it is one of the past by the clock of the host too, so this is June of 2026.
+    let june = JUNE - 365 * DAY_MS;
+    let start = |days: i64| u64::try_from(june / 1000 - days * 86_400).unwrap();
+    let blocks = [140, 110, 80, 50, 20].map(|days| block(&synthetic_at(5, start(days))));
+    Box::pin(import_at(&db, june, blocks)).await;
+    let months = async || -> Vec<String> {
+        let sql = "SELECT DISTINCT partition FROM system.parts WHERE active AND database = currentDatabase() \
+                   AND table = 'events' ORDER BY 1";
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    let all = ["202601", "202602", "202603", "202604", "202605"];
+    let mut m = working(&db, no_target()).await;
+    let keep = Keep {
+        written: "3 months".to_owned(),
+        limit: keep::Limit::Months(3),
+    };
+    let store = db.store_as(&name(&db)).await;
+    m.jobs = Jobs::new(
+        &TABLE,
+        store,
+        db.postgres_url(),
+        checked(),
+        no_target(),
+        keep,
+    );
+    let hour = june + DAY_MS + HEAVY_FROM_MS;
+    for (now, left) in [
+        (hour + 7_000, &all[..]),
+        (hour + DAY_MS, &all[1..]),
+        (hour + 2 * DAY_MS + 3_000, &all[2..]),
+        (hour + 3 * DAY_MS, &all[2..]),
+    ] {
+        let (started, _) = until_idle(&mut m, now).await;
+        assert_eq!(started.iter().filter(|n| **n == "keep").count(), 1);
+        assert_eq!(months().await, left, "{:?}", keep_rows(&db).await);
     }
 }

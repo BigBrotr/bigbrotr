@@ -22,14 +22,19 @@ pub(crate) const NOW: i64 = 1_810_112_043_000;
 
 /// The limits of the shipped example file, with a two-line seed list.
 pub(crate) fn derived() -> Derived {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml");
+    derived_of(std::path::Path::new(path))
+}
+
+/// `derived` of the file at `path`.
+pub(crate) fn derived_of(path: &std::path::Path) -> Derived {
     let seeds = config::seeds::parse(
         "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\n\
          wss://relay.damus.io  # 0.178 1\nwss://nos.lol  # 0.3 1.2\n",
     )
     .unwrap();
-    let path = format!("{}/../../config/example.toml", env!("CARGO_MANIFEST_DIR"));
     let checked = config::check(
-        std::path::Path::new(&path),
+        path,
         Date::parse_day("2027-01-21").unwrap(),
         Some(Ok(seeds)),
     );

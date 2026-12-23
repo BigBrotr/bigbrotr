@@ -525,7 +525,7 @@ fn mode(bits: u32) -> String {
 
 /// A path as the person typed it in the install folder: relative to the working folder when it lies inside it
 /// (`secrets/identity_key` in the `cli` service, whose working folder is the install folder).
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     std::env::current_dir()
         .ok()
         .and_then(|cwd| path.strip_prefix(cwd).ok().map(Path::to_path_buf))

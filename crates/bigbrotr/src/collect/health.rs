@@ -6,29 +6,12 @@
 
 use bigbrotr_store::Store;
 
-use crate::cli::Out;
 use crate::date::now_ms;
 use crate::host::cause;
 use crate::render::form::thousands;
 
 /// The oldest W that is still ready, as an age in milliseconds.
 const READY_MS: i64 = 30_000;
-
-/// Exit 0 when ready; 1 with one line on stderr when not ready or an engine does not answer. One try: Compose runs
-/// the check again.
-pub(crate) fn health(out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    match runtime.block_on(readiness(&ch, &pg)) {
-        Ok(()) => 0,
-        Err(line) => {
-            out.line(&line);
-            1
-        }
-    }
-}
 
 /// The check: `Err` is the line that says why collect is not ready, with each cause under an engine error. Each check
 /// connects anew, so an engine that went away and came back is seen at the next check.

@@ -501,7 +501,7 @@ impl Run<'_> {
 
 /// K, the rows of one slice: the memory of a job, a third of the ClickHouse share, at 400 B for each row
 /// (docs/spec/statistics.md#limits).
-fn slice_rows(clickhouse_share: u64) -> u64 {
+pub(crate) fn slice_rows(clickhouse_share: u64) -> u64 {
     clickhouse_share / 3 / 400
 }
 
