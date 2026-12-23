@@ -475,13 +475,18 @@ fn running(now: SystemTime) -> u32 {
         .unwrap_or(EPOCH)
 }
 
-/// The announced month and its time. `None` with none, with one that this build cannot read, and with one whose time
-/// is not near `now`: more than 24 h ahead (the clock was set back) or long past (`LATE_MS`).
-async fn announced(session: &Session, now: SystemTime) -> Result<Option<(u32, i64)>, Error> {
+/// The announcement in the job row. `None` with none, and with one that this build cannot read.
+pub async fn announcement(session: &Session) -> Result<Option<KeepNext>, Error> {
     let args = job::queued_args(&session.pg, JOB)
         .await
         .map_err(Error::Store)?;
-    let args: Option<KeepNext> = args.and_then(|args| serde_json::from_value(args).ok());
+    Ok(args.and_then(|args| serde_json::from_value(args).ok()))
+}
+
+/// The announced month and its time. `None` with no announcement, and with one whose time is not near `now`: more than
+/// 24 h ahead (the clock was set back) or long past (`LATE_MS`).
+async fn announced(session: &Session, now: SystemTime) -> Result<Option<(u32, i64)>, Error> {
+    let args = announcement(session).await?;
     let now = unix_ms(now);
     let near = now.saturating_sub(LATE_MS)..=now.saturating_add(DAY_MS);
     Ok(args.filter(|a| near.contains(&a.at_ms)).and_then(|a| {

@@ -488,8 +488,8 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.record_parts_broken.is_some(),
         says: "the engine set record rows aside; a record row cannot be rebuilt",
-        fix: "delete nothing; `bigbrotr doctor --json` into an issue; if the rows matter, restore into a new data folder \
-              ([deploy.md#restore](deploy.md#restore))",
+        fix: "delete nothing; `bigbrotr doctor --json` into an issue; if the rows matter, restore a backup into \
+              a new data folder",
     },
     Rule {
         name: "ScrubFailed",

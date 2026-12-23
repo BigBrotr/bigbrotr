@@ -468,8 +468,7 @@ impl Jobs {
     async fn load(&mut self) -> Result<(), Error> {
         let session = self.with.session().await?;
         for job in self.table {
-            let row = session.position(&job.row()).await?;
-            if let Some(last) = row.as_ref().and_then(Last::of_row) {
+            if let Some(last) = last_run(&session, job, &self.with.keep).await? {
                 self.last.insert(job.name, last);
             }
         }
@@ -650,6 +649,20 @@ impl Jobs {
     }
 }
 
+/// The run in the `job` row of `job`. That of `keep` counts only while the key is the one of the announcement: after a
+/// change the round is due at once, and takes the announcement back or gives it the new value. Else `status` would name
+/// a removal that does not come, until the round of the next day.
+async fn last_run(session: &Session, job: &Job, keep: &Keep) -> Result<Option<Last>, Error> {
+    if job.work == Work::Keep {
+        let announced = keep::announcement(session).await?;
+        if announced.is_some_and(|a| a.keep != keep.written) {
+            return Ok(None);
+        }
+    }
+    let row = session.position(&job.row()).await?;
+    Ok(row.as_ref().and_then(Last::of_row))
+}
+
 /// One run of `job` at `now`. A failure is logged here: it ends no tick and no other job.
 async fn once(job: &'static Job, with: &With, now: SystemTime) -> Ran {
     locked(job, with, now)
@@ -676,9 +689,7 @@ async fn locked(job: &'static Job, with: &With, now: SystemTime) -> Result<Ran, 
             end: End::Again(TAKEN_MS),
         });
     }
-    let row = job.row();
-    let last = session.position(&row).await?;
-    let ran = match last.as_ref().and_then(Last::of_row) {
+    let ran = match last_run(&session, job, &with.keep).await? {
         Some(last) if due(job.every, Some(last), started_ms) > started_ms => {
             tracing::debug!(job = job.name, "another maintain ran the job");
             Ran {
@@ -691,7 +702,7 @@ async fn locked(job: &'static Job, with: &With, now: SystemTime) -> Result<Ran, 
                 Ok(end) => Ran { started_ms, end },
                 Err(e) => failed(job, now, &e),
             };
-            if let Err(e) = session.set_position(&row, &ran.row()).await {
+            if let Err(e) = session.set_position(&job.row(), &ran.row()).await {
                 tracing::warn!(job = job.name, error = %e, "the run of a job was not written: a restart runs it again");
             }
             ran

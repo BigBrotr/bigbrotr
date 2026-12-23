@@ -991,8 +991,8 @@ fn rules_file_matches_code() {
         rules.next().is_none(),
         "a rule in the file that the list lacks"
     );
-    // The fix of `RecordPartBroken` holds brackets and parentheses; that of `ClockOffset` a parenthesis and backticks.
-    assert!(file.contains("[deploy.md#restore](deploy.md#restore)"));
+    // The fix of `ClockOffset` holds parentheses and backticks.
+    assert!(file.contains("(`timedatectl status`)"));
 }
 
 // Property: `ListedRelayDown` names each listed relay that is `flaky` or `down` by its id and health, and no input of the

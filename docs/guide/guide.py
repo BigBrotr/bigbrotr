@@ -225,8 +225,8 @@ def check(guide, root=ROOT, binary=None):
 # ---------- the references, generated from the binary ----------
 
 
-def run(binary, *args, env=None):
-    r = subprocess.run([str(binary), *args], capture_output=True, text=True, env=env or clean_env(), timeout=HELP_TIMEOUT)
+def run(binary, *args):
+    r = subprocess.run([str(binary), *args], capture_output=True, text=True, env=clean_env(), timeout=HELP_TIMEOUT)
     if r.returncode != 0:
         raise SystemExit("build: bigbrotr %s exited %d: %s" % (" ".join(args), r.returncode, r.stderr.strip()))
     return r.stdout
