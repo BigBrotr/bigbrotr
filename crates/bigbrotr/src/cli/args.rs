@@ -292,7 +292,7 @@ pub(crate) struct UpgradeArgs {
     pub(crate) confirm: Option<String>,
 }
 
-/// `rebuild <table> [--drop-removed]` (docs/spec/cli.md#rebuild).
+/// `rebuild <table> [--drop-removed [--confirm=<table>] [--dry-run]]` (docs/spec/cli.md#rebuild).
 #[derive(clap::Args, Debug)]
 pub(crate) struct RebuildArgs {
     /// A locator (id_index, tags, by_time, by_author) or a statistics table
@@ -300,6 +300,12 @@ pub(crate) struct RebuildArgs {
     /// Leave out the months whose record rows prune or keep removed
     #[arg(long)]
     pub(crate) drop_removed: bool,
+    /// The table, in a script
+    #[arg(long, value_name = "TABLE", requires = "drop_removed")]
+    pub(crate) confirm: Option<String>,
+    /// Print the months and the rows that would go, and change nothing
+    #[arg(long, requires = "drop_removed")]
+    pub(crate) dry_run: bool,
 }
 
 /// The shells of `completions` (docs/spec/cli.md#short-commands).

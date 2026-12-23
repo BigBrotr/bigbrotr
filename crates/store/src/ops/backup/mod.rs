@@ -852,9 +852,13 @@ async fn backup(
     })
 }
 
-/// Every table of the PostgreSQL database, `COPY ... TO STDOUT` in text format, in one `REPEATABLE READ READ ONLY`
-/// transaction, so all come from one instant; with the ledger version, the fingerprints of the ledger by version, and
-/// the last acknowledged epoch of that instant.
+/// The PostgreSQL table that no backup holds: its block ranges are those of this ClickHouse, and `RESTORE` gives each
+/// part new block numbers, so on another host `doctor` would take every range for a lost part.
+const NOT_COPIED: &str = "part_snapshot";
+
+/// Every table of the PostgreSQL database but `NOT_COPIED`, `COPY ... TO STDOUT` in text format, in one
+/// `REPEATABLE READ READ ONLY` transaction, so all come from one instant; with the ledger version, the fingerprints of
+/// the ledger by version, and the last acknowledged epoch of that instant.
 async fn copy_postgres(
     pg: &tokio_postgres::Client,
     target: &Target,
@@ -873,8 +877,8 @@ async fn copy_postgres(
         .map_err(pg_error("begin the PostgreSQL copy"))?;
     let tables: Vec<String> = pg
         .query(
-            "SELECT tablename::text FROM pg_tables WHERE schemaname = current_schema() ORDER BY 1",
-            &[],
+            "SELECT tablename::text FROM pg_tables WHERE schemaname = current_schema() AND tablename <> $1 ORDER BY 1",
+            &[&NOT_COPIED],
         )
         .await
         .map_err(pg_error("list the PostgreSQL tables"))?
