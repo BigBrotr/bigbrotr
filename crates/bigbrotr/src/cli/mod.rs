@@ -102,6 +102,9 @@ pub(crate) enum Command {
     /// show | new | import
     #[command(subcommand)]
     Key(KeyCmd),
+    /// test
+    #[command(subcommand)]
+    Notify(NotifyCmd),
     /// Print shell completions
     #[command(after_help = "Install:
   bash  bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr
@@ -151,6 +154,13 @@ impl Command {
             _ => None,
         }
     }
+}
+
+/// `notify` (docs/spec/cli.md#short-commands).
+#[derive(Subcommand, Debug)]
+pub(crate) enum NotifyCmd {
+    /// Send a test alert to notify_url and a test request to heartbeat_url now
+    Test,
 }
 
 /// The roles with endpoints, which `health` checks.

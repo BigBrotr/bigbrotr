@@ -43,7 +43,9 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
 
-use cli::{Class, Cli, Command, ConfigCmd, Failure, Global, Out, RelayCmd, Role, SchemaCmd};
+use cli::{
+    Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, RelayCmd, Role, SchemaCmd,
+};
 use config::Service;
 use doc::ConfigCheckDoc;
 
@@ -162,6 +164,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, out),
+        Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
         // #705: the decision and the reload of the relay map.
         Command::Relay(RelayCmd::Alias(args)) => ended(relay::alias(&args), out),
         // #702: the documents of the query core.

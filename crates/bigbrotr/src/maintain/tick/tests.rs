@@ -325,14 +325,10 @@ async fn state_survives_a_restart() {
     m.tick(at(second)).await;
     let first = doc(&got.recv().await.unwrap());
     assert_eq!(
-        (first.kind, first.alert.as_str(), &first.since, &first.at),
-        (
-            Kind::Firing,
-            "RepeatedBodies",
-            &"2027-05-12T08:54:03Z".to_owned(),
-            &"2027-05-12T08:54:03Z".to_owned()
-        )
+        (first.kind, first.alert.as_str(), first.since.as_deref()),
+        (Kind::Firing, "RepeatedBodies", Some(first.at.as_str()))
     );
+    assert_eq!(first.at, "2027-05-12T08:54:03Z");
     answered(&mut m).await;
     m.stop(at(second + 5_000)).await;
     assert!(beat.try_recv().is_err(), "a heartbeat 60 s after the last");
@@ -1132,8 +1128,8 @@ async fn no_governor_row_waits() {
     m.tick(at(next)).await;
     let d = doc(&got.recv().await.unwrap());
     assert_eq!(
-        (d.alert.as_str(), d.kind, d.since.as_str()),
-        ("RepeatedBodies", Kind::Firing, "2027-05-12T08:53:03Z")
+        (d.alert.as_str(), d.kind, d.since.as_deref()),
+        ("RepeatedBodies", Kind::Firing, Some("2027-05-12T08:53:03Z"))
     );
     assert_eq!(beat.recv().await.unwrap().method, "GET");
     assert_eq!(

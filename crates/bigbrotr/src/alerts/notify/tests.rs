@@ -182,6 +182,11 @@ async fn notify_delivers() {
     assert_eq!(firing.user_agent, bigbrotr_net::USER_AGENT);
     let doc: NotifyDoc = serde_json::from_slice(&firing.body).unwrap();
     let rule = super::super::rule("RecordPartBroken").unwrap();
+    let line = format!(
+        "[attic] critical · RecordPartBroken: 1 broken or unexpected parts of record tables · \
+         fix: bigbrotr doctor --json · {}",
+        anchor("RecordPartBroken")
+    );
     assert_eq!(
         doc,
         NotifyDoc {
@@ -192,10 +197,12 @@ async fn notify_delivers() {
             verdict: VerdictState::Fail,
             instance: "attic".into(),
             bigbrotr: env!("CARGO_PKG_VERSION").into(),
-            since: "2027-05-12T08:54:03Z".into(),
+            since: Some("2027-05-12T08:54:03Z".into()),
             at: "2027-05-12T08:54:03Z".into(),
             value: "1 broken or unexpected parts of record tables".into(),
             says: rule.says.into(),
+            text: line.clone(),
+            content: line,
             fix: vec!["bigbrotr doctor --json".into()],
             doc: anchor("RecordPartBroken"),
         }
@@ -223,13 +230,13 @@ async fn notify_delivers() {
         (
             resolved.kind,
             resolved.verdict,
-            resolved.since.as_str(),
+            resolved.since.as_deref(),
             resolved.at.as_str()
         ),
         (
             Kind::Resolved,
             VerdictState::Ok,
-            "2027-05-12T08:54:03Z",
+            Some("2027-05-12T08:54:03Z"),
             "2027-05-12T08:54:13Z"
         )
     );
@@ -511,6 +518,49 @@ async fn heartbeat_row() {
     let mut off = courier(None, None);
     assert!(!off.beats(Some(&ok), NOW));
     assert_eq!(off.heartbeat_row(), None);
+}
+
+// alerts::notify_text_for_chat. Property: with a relay in the registry whose URL and last error hold markers, `text` and
+// `content` of the post that `BackupLate` starts with and of the one that it ends with are one line, equal to each
+// other: the instance, the severity or `resolved`, the alert with its value, the first fix and the page, and no byte of
+// the relay. Source of truth: docs/spec/deploy.md#monitoring, the lines written here.
+#[tokio::test]
+async fn notify_text_for_chat() {
+    let db = TempDb::new().await;
+    let hostile = hostile_relay(&db).await;
+    row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let mut coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let rows = read(&mut coordination).await.unwrap();
+    let relays = coordination.relay_statuses().await.unwrap();
+    let mut previous = Previous::default();
+    let mut posts = Vec::new();
+    for (hours, now) in [(31, NOW), (1, NOW + 10_000)] {
+        let beside = Beside {
+            backup: Some(Backup {
+                age_ms: Some(hours * 3_600_000),
+                none_done: false,
+                chain_bad: None,
+            }),
+            ..asked(&relays)
+        };
+        let i = inputs(&rows, &relays, &derived(), &beside, now).unwrap();
+        let e = evaluate(&i, &previous, now);
+        let change = e.changes.iter().find(|c| c.rule.name == "BackupLate");
+        posts.push(NotifyDoc::of(change.unwrap(), &e.verdict, "attic"));
+        previous = e.next;
+    }
+    let page = anchor("BackupLate");
+    for (post, word) in posts.iter().zip(["warn", "resolved"]) {
+        let line = format!(
+            "[attic] {word} · BackupLate: last backup 31 h ago · fix: bigbrotr backup run · {page}"
+        );
+        assert_eq!((&post.text, &post.content), (&line, &line));
+        for marker in [hostile.host(), "a%20b", "x=1", "\u{1b}", "\u{202e}"] {
+            assert!(!line.contains(marker), "{marker:?} in {line}");
+        }
+    }
 }
 
 // notify_has_no_relay_bytes. Property: with markers in a relay URL (host, path and query), in its last error (a NOTICE
