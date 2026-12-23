@@ -16,6 +16,7 @@ use bigbrotr_core::{
 };
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::testkit::{self, TempDb};
@@ -1222,6 +1223,129 @@ async fn newest_id_reads_backwards() {
 mod writer {
     use super::*;
 
+    // Property: a transition or a horizon goes only into the epoch that holds the `ok` final row of its session on its
+    // relay. With another final status, the open row alone, no row, or the row of another relay, the commit refuses the
+    // epoch: no row in either engine, and nothing acknowledged, also when it is sent again. With the `ok` row, both
+    // tables and `sessions.compared` land with it. A chain that gets a transition of another relay than its session's
+    // ends with that error. Source of truth: docs/spec/data.md#transitions and the rows read by SQL against the values
+    // sent.
+    #[tokio::test]
+    async fn transitions_need_ok_final_row() {
+        use bigbrotr_core::doc::TransitionState::{Back, Gone};
+        use bigbrotr_store::Error;
+
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 2).await;
+        let events = synthetic(2);
+        let r = relays[0];
+        let mut w = db.writer().await;
+        let epoch = |last: Option<(RelayId, Status)>| {
+            let mut e = testkit::epoch(1);
+            e.push(copy(&events[0], r, 1_796_860_000_000), Seen::New);
+            if let Some((relay, status)) = last {
+                e.push_session(SessionRow {
+                    compared: 12_345,
+                    ..session(7, relay, 0, 1_800_000_000, status)
+                });
+            }
+            e
+        };
+        let gone = transition(&events[0], r, 7, ENDED_MS, Gone);
+        let back = transition(&events[1], r, 7, ENDED_MS, Back);
+        let horizon = retention(r, 7, (1_600_000_000, 1_600_000_500), 3);
+        for last in [
+            Some((r, Status::Interrupted)),
+            Some((r, Status::Inconsistent)),
+            Some((r, Status::Open)),
+            Some((relays[1], Status::Ok)),
+            None,
+        ] {
+            let (mut a, mut b) = (epoch(last), epoch(last));
+            a.push_transition(gone);
+            b.push_retention(horizon);
+            for (mut e, refused) in [(a, "transitions"), (b, "retention")] {
+                testkit::seal(&mut e, SEAL_MS, W_MS);
+                for _ in 0..2 {
+                    let error = w.commit(&e).await.unwrap_err();
+                    assert!(
+                        matches!(error, Error::NoOkFinalRow { table, session: 7 } if table == refused),
+                        "{last:?} {refused}: {error}"
+                    );
+                    assert_eq!(error.exit_code(), 1);
+                }
+            }
+        }
+        for table in [
+            "relays",
+            "by_arrival",
+            "events",
+            "sightings",
+            "transitions",
+            "retention",
+            "sessions",
+        ] {
+            assert_eq!(
+                ch_count(&db, &format!("SELECT count() FROM {table}")).await,
+                0,
+                "{table}"
+            );
+        }
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+
+        let mut good = epoch(Some((r, Status::Ok)));
+        good.push_transition(gone);
+        good.push_transition(back);
+        good.push_retention(horizon);
+        testkit::seal(&mut good, SEAL_MS, W_MS);
+        w.commit(&good).await.unwrap();
+        let mut want = vec![transition_row(&gone), transition_row(&back)];
+        want.sort();
+        assert_eq!(transitions(&db).await, want);
+        assert_eq!(
+            retentions(&db).await,
+            [(
+                r.0,
+                ENDED_MS,
+                7,
+                "anon".to_owned(),
+                1_600_000_000,
+                1_600_000_500,
+                3
+            )]
+        );
+        assert_eq!(
+            ch_count(
+                &db,
+                "SELECT compared FROM sessions FINAL WHERE id = 7 AND status = 'ok'"
+            )
+            .await,
+            12_345
+        );
+
+        let run = Run::start(&db, SEAL_MS, bigbrotr_store::chain::COLD_QUOTA_MAX).await;
+        run.send(Item::Transition(transition(
+            &events[0], relays[1], 8, ENDED_MS, Gone,
+        )))
+        .await;
+        run.send(Item::Session(session(8, r, 0, 1, Status::Ok), Change::Keep))
+            .await;
+        drop(run.tx);
+        let error = run.chain.await.unwrap().unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::NoOkFinalRow {
+                    table: "transitions",
+                    session: 8
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!(transitions(&db).await, want);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+    }
+
     // Property: the `pos` statement of a start sets the live `pos` of each relay to the earliest of W, its `pinned`
     // time and its `pos`: a relay with no cursor row or no position gets W, an older gap keeps its start, a `pinned`
     // time before W wins and stays. A relay outside the run with a live cursor gets the same, and is not returned.
@@ -2282,10 +2406,10 @@ async fn provenance_off_writes_no_sightings() {
     assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 30);
 }
 
-// Property: an epoch with provenance `off` that holds a sighting row, or a sample beside its final row, is refused
-// before any step: an error, no row in either engine and no `batch` row, also when it is sent again (a retry after a
-// kill); the writer then commits an epoch with provenance `off` and no sighting. Source of truth: docs/spec/collect.md#levels (no sighting with
-// provenance `off`) and the rows read by SQL.
+// Property: an epoch with provenance `off` that holds a sighting row, or a sample, a transition or a horizon beside its
+// final row, is refused before any step: an error, no row in either engine and no `batch` row, also when it is sent
+// again (a retry after a kill); the writer then commits an epoch with provenance `off` and no sighting. Source of
+// truth: docs/spec/collect.md#levels (no sighting with provenance `off`) and the rows read by SQL.
 #[tokio::test]
 async fn refuses_sighting_when_off() {
     let db = TempDb::without_fsync().await;
@@ -2325,12 +2449,27 @@ async fn refuses_sighting_when_off() {
         ),
         "{e}"
     );
+    // A transition and a horizon beside their `ok` final row: refused the same way.
+    let state = bigbrotr_core::doc::TransitionState::Gone;
+    let mut gone = walk_off(1, &events[..1], &relays, 9_000);
+    gone.push_transition(transition(&events[0], relays[0], 9_000, ENDED_MS, state));
+    let mut horizon = walk_off(1, &events[..1], &relays, 9_000);
+    horizon.push_retention(retention(relays[0], 9_000, (0, 1), 1));
+    for (epoch, refused) in [(gone, "transitions"), (horizon, "retention")] {
+        let e = w.commit(&epoch).await.unwrap_err();
+        assert!(
+            matches!(e, bigbrotr_store::Error::ProvenanceOffRow { table, rows: 1 } if table == refused),
+            "{refused}: {e}"
+        );
+    }
     for table in [
         "by_arrival",
         "events",
         "sightings",
         "sessions",
         "samples",
+        "transitions",
+        "retention",
         "relays",
         "id_index",
     ] {
@@ -2367,11 +2506,12 @@ fn off_sample(relay: RelayId, ev: &Event) -> bigbrotr_store::writer::SampleRow {
 }
 
 // Property: a chain whose writer has provenance `off` ends with `Err(ProvenanceOffRow)` at the first `Item::Announced`
-// (table `sightings`) or `Item::Sample` (table `samples`), in a release build too: the refusal is at intake, before any
-// epoch holds the row. It never sends an epoch again, so collect exits 1, and no row of its open epoch is written in
-// either engine. The same `Item::Announced` to a writer with provenance `all` is a `neg` sighting. Source of truth:
-// docs/spec/collect.md#nip77 (with provenance `off`: no `neg` sightings, no samples), docs/spec/code.md#errors (a
-// broken invariant is fatal: exit 1) and the rows read by SQL.
+// (table `sightings`), `Item::Sample` (`samples`), `Item::Transition` (`transitions`) or `Item::Retention`
+// (`retention`), in a release build too: the refusal is at intake, before any epoch holds the row. It never sends an
+// epoch again, so collect exits 1, and no row of its open epoch is written in either engine. The same `Item::Announced`
+// to a writer with provenance `all` is a `neg` sighting. Source of truth: docs/spec/collect.md#nip77 (with provenance
+// `off`: no `neg` sightings, no samples), docs/spec/code.md#errors (a broken invariant is fatal: exit 1) and the rows
+// read by SQL.
 #[tokio::test]
 async fn chain_refuses_per_relay_rows_when_off() {
     let db = TempDb::without_fsync().await;
@@ -2391,6 +2531,20 @@ async fn chain_refuses_per_relay_rows_when_off() {
         (
             bigbrotr_store::chain::Item::Sample(off_sample(served[0], ev)),
             "samples",
+        ),
+        (
+            Item::Transition(transition(
+                ev,
+                served[0],
+                9_000,
+                ENDED_MS,
+                bigbrotr_core::doc::TransitionState::Gone,
+            )),
+            "transitions",
+        ),
+        (
+            Item::Retention(retention(served[0], 9_000, (0, 1), 1)),
+            "retention",
         ),
     ];
     for (item, table) in cases {

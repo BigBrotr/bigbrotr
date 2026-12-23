@@ -10,6 +10,7 @@
 //! (`skipped`).
 
 pub mod fallback;
+mod removed;
 mod table;
 mod window;
 
@@ -22,6 +23,7 @@ use crate::{Error, Store};
 
 use table::Table;
 
+pub use removed::RelayIds;
 pub use window::{Window, relay_ids};
 
 /// An id that arrived holds 48 h: the live stream and the recovery after a reconnection.
@@ -287,10 +289,17 @@ impl Map {
     }
 
     /// The set that a NIP-77 session of `relay` in the window compares, sorted by `created_at` then id: the ids that
-    /// the relay served to this installation, or with provenance `off` every id of the window. `None` for a closed
-    /// window, or a relay that had no history session in it when it was loaded.
+    /// the relay gave this installation and that no `ok` session recorded as removed there before the window was loaded
+    /// (`RelayIds::held`), or with provenance `off` every id of the window. `None` for a closed window, or a relay that
+    /// had no history session in it when it was loaded.
     pub fn local_set(&self, w: WindowId, relay: RelayId) -> Option<Vec<(u64, EventId)>> {
         self.windows.get(&w)?.local_set(relay)
+    }
+
+    /// The ids that `local_set` leaves out as removed (`RelayIds::removed`), in the same order: one that the relay has
+    /// now is a return. None of them with provenance `off`.
+    pub fn removed(&self, w: WindowId, relay: RelayId) -> Option<Vec<(u64, EventId)>> {
+        self.windows.get(&w)?.removed(relay)
     }
 
     /// The ids that the map holds, of every fill rule: the value of `bb_store_dedupe_entries`.

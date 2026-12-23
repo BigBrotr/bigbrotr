@@ -1910,6 +1910,7 @@ async fn body_fetch_order() {
             unserved: Vec::new(),
             tls: false,
             status: Status::Interrupted,
+            compared: 0,
         });
     }
     testkit::seal(&mut epoch, start_ms, start_ms);
