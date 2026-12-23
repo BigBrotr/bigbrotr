@@ -2885,6 +2885,7 @@ async fn strict_counts_warnings() {
         };
         (code, doc)
     };
+    collect_ran(&db).await;
     batch_on(&mut db.writer().await, 1, D).await;
     let (code, doc) = doctor(false).await;
     assert_eq!((code, doc.ok), (0, true), "{:?}", doc.findings);
