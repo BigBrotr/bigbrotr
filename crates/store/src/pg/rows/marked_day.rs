@@ -5,8 +5,9 @@
 use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
+use tokio_postgres::types::{FromSql, Type};
 
-use super::{get, text_enum};
+use super::{BoxError, get, text_enum};
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -17,6 +18,23 @@ text_enum! {
         ByTime = "by_time",
         ByAuthor = "by_author",
         ByArrival = "by_arrival",
+    }
+}
+
+/// The locator of a mark: a read of one of `by_arrival` fails, as the rebuild of one day would give a body a second
+/// number there.
+struct Marked(Locator);
+
+impl<'a> FromSql<'a> for Marked {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Marked, BoxError> {
+        match Locator::from_sql(ty, raw)? {
+            Locator::ByArrival => Err("by_arrival is never marked".into()),
+            tbl => Ok(Marked(tbl)),
+        }
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        Locator::accepts(ty)
     }
 }
 
@@ -59,7 +77,7 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Mark>, Error> {
     rows.iter()
         .map(|r| {
             Ok(Mark {
-                tbl: get(r, 0, at)?,
+                tbl: get::<Marked>(r, 0, at)?.0,
                 ins: get(r, 1, at)?,
                 since: get(r, 2, at)?,
             })
