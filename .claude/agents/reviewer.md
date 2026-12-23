@@ -23,19 +23,17 @@ Read the PR text and commit messages only after you formed your findings.
    `git range-diff origin/dev...<Head sha> origin/dev...FETCH_HEAD`, or
    `git diff $(git merge-base origin/dev FETCH_HEAD) FETCH_HEAD` beside the
    diff at that sha. Code that reached `dev` by other PRs is not yours.
-2. First, each change under `docs/spec/` and its `Spec change:` line (a claim
-   to check, not evidence): the section is the one the issue cites, the reason holds
-   against the code and the measured facts, and it touches no settled or frozen
-   item (`docs/ARCHITECTURE.md`) and no `DECISIONS.md` row. A spec change without
-   its line, or outside these limits, is a must-fix.
+2. First, each change under `docs/spec/`: it holds against the code and the
+   measured facts, and touches no settled or frozen item
+   (`docs/ARCHITECTURE.md`) and no `DECISIONS.md` row, else a must-fix.
 3. Report. First line `Review: no must-fix` or `Review: must-fix`; second
    line `Head: <the sha you reviewed>`. Then:
    - Must fix: defects of correctness or safety, each with file, line and a
      failing input; also a gate test that waits on the wall clock (a
      sleep, or a deadline as its verdict), not a fact or test clock. A
      defect in the diff is a must-fix here, never a new issue.
-   - Acceptance: each box of each issue, "met", "not met" or "cannot tell",
-     with the reason. Two new leftover issues of one lane in the PR body: a
+   - Acceptance: only the boxes that are not met or that you cannot tell,
+     with the reason; else "all met". Two new leftover issues of one lane in the PR body: a
      must-fix (one per lane and PR). A small finding never becomes an issue
      of its own: in the diff it is a must-fix; outside it, you write one comment
      on the open issue "<lane>: the ordinary gaps ..." that nobody works on (no
@@ -64,10 +62,7 @@ Read the PR text and commit messages only after you formed your findings.
    none for that lane: its second lane; never the "Close" issue; none at
    all, or an issue with no lane: the case is built now, a must-fix). In
    doubt, the case is normal use: a must-fix (a reconnect or a retry of a
-   collector is normal use). Check each line under "Moved to hardening" of
-   the PR body: it is on the move-out list, and a comment of H has it word
-   for word (`gh issue view <H> --comments`); a line that is the feature,
-   or that H lacks or rewords, is a must-fix. An artefact of a parked issue
+   collector is normal use). A moved box that is the feature is a must-fix. An artefact of a parked issue
    (a pinned schema, a settled list or manifest, a held-out script, an exit
    row) that the PR body names under "Left for the harden phase" is no
    must-fix.
