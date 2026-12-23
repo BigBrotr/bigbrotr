@@ -14,7 +14,7 @@ use bigbrotr_core::policy::KindClass;
 use super::{Body, Group, Reads, join};
 use crate::ReadError;
 use crate::filter::Filter;
-use crate::presence::{DELETION, VANISH};
+use crate::presence::{DELETION, Periods, VANISH};
 
 /// The part of the budget of a page that its other reads leave for the marks.
 const KEPT: u64 = 16;
@@ -134,8 +134,10 @@ impl Body {
 
     /// Its NIP-40 time: a text that is no number, 0 and a number over 64 bits are none that can pass.
     fn expiration(&self) -> Option<u64> {
-        let at = self.first_tag("expiration")?.parse().ok()?;
-        (at > 0).then_some(at)
+        let at = self.first_tag("expiration")?;
+        // `parse` takes a sign too
+        let is_number = at.bytes().all(|b| b.is_ascii_digit());
+        at.parse().ok().filter(|at| is_number && *at > 0)
     }
 }
 
@@ -190,8 +192,8 @@ fn conditions(columns: &str, mut terms: Vec<Term>) -> Vec<String> {
         .collect()
 }
 
-/// The reads of the marks of `rows`: those of `deletion`, each with a row of no kind that has the last closed insert day
-/// of the table, then those of `current`.
+/// The reads of the marks of `rows`: those of `deletion`, each with a row `day` that has the last closed insert day of
+/// the table and the rows `levels` of `Periods`, then those of `current`.
 fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
     let requests = rows.iter().flat_map(|b| of(b).requests()).collect();
     let winners = rows.iter().filter_map(|b| of(b).winner()).collect();
@@ -201,8 +203,9 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
             format!(
                 "SELECT toString(tk), lower(hex(BLAKE3(target))), max(del_ca) \
                  FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target \
-                 UNION ALL SELECT '', '', toUInt64(max(done_ins)) \
-                 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion'"
+                 UNION ALL SELECT 'day', '', toUInt64(max(done_ins)) \
+                 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion' \
+                 UNION ALL SELECT DISTINCT 'levels', levels, toUInt64(0) FROM bigbrotr.config_log"
             )
         });
     let winners = conditions("kind, pubkey, d", winners).into_iter().map(|c| {
@@ -243,17 +246,20 @@ impl Reads<'_> {
         let rows = &rows[..n?];
         let (of_requests, of_winners) = reads(rows);
         let mut requests = Requests::new();
-        let mut is_known = false;
+        let (mut is_known, mut levels) = (false, Vec::new());
         for sql in of_requests {
             for (tk, target, at) in self.fetch::<(String, String, u64)>(&sql, f).await? {
-                if tk.is_empty() {
-                    is_known = at > 0;
-                } else {
-                    requests.insert((tk, target), at);
+                match tk.as_str() {
+                    "day" => is_known = at > 0,
+                    "levels" => levels.push(target),
+                    _ => {
+                        requests.insert((tk, target), at);
+                    }
                 }
             }
         }
         let requests = is_known.then_some(&requests);
+        let periods = Periods::of(&levels);
         let mut winners = Winners::new();
         for sql in of_winners {
             let rows = self.fetch::<(u16, String, String, u64, String)>(&sql, f);
@@ -269,8 +275,12 @@ impl Reads<'_> {
             .map(|b| {
                 let marks = of(b).marks(now, requests, &winners);
                 Marks {
-                    deletion_requested: self.q.requested(marks.deletion_requested, DELETION).ok(),
-                    vanish_requested: self.q.requested(marks.vanish_requested, VANISH).ok(),
+                    deletion_requested: self.q.requested(
+                        marks.deletion_requested,
+                        DELETION,
+                        &periods,
+                    ),
+                    vanish_requested: self.q.requested(marks.vanish_requested, VANISH, &periods),
                     ..marks
                 }
             })

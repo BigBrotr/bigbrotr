@@ -293,10 +293,11 @@ async fn month_outside_the_window() {
     assert!(matches!(&got.of[1], Denominator::Of(m) if m.month == "2025-10"));
 }
 
-// Property: at the turn of a month, with the job of `coverage_month` still at the last day of November, December is "not
+// Property: a month in which collect read no relay has 0 of 0 relays, no weighted share and low coverage, with a kind and
+// with none. At the turn of a month, with the job of `coverage_month` still at the last day of November, December is "not
 // yet" and never "not asked": the job has no day of it. The answer has the day of its numbers, and at that day it is the
-// same answer again. Once the job has the first of December, the month has its denominators. Source of truth: the sessions
-// of `record`, all of 2026-12-09, are not there yet at these cuts, so the relays are counted by hand from the two here.
+// same answer again. Once the job has the first of December, the month has its denominators. Source of truth: the
+// two sessions written here, counted by hand.
 #[tokio::test]
 async fn turn_of_a_month() {
     /// 2026-11-30.
@@ -307,9 +308,20 @@ async fn turn_of_a_month() {
         "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)",
     )
     .await;
+    let q = query(&db).await;
+    let empty = MonthCoverage {
+        month: "2026-11".to_owned(),
+        weighted_share: None,
+        ..of_month((0, 0), 0.0, true)
+    };
+    let of = kindless(&q, &[202_611], LAST).await;
+    assert_eq!(of, at(LAST, [Denominator::Of(empty)]));
+    let of = month(&q, &[(202_611, 1)], LAST, Rest::of(ANSWER)).await;
+    assert!(matches!(&of.unwrap().of[0], Denominator::Of(m)
+            if (m.relays_covered, m.relays_collected, m.weighted_share, m.low_coverage) == (0, 0, None, true)));
+
     session(&db, 1, LAST, SEPTEMBER, "ok").await;
     done(&db, "coverage_month", LAST, "ok").await;
-    let q = query(&db).await;
     let asked = [202_611, 202_612, 202_701];
 
     let behind = kindless(&q, &asked, LAST).await;

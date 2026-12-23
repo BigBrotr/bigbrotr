@@ -2,7 +2,7 @@
 //! checks and the sessions of a relay. Each is a lookup of the store, which holds its statements and its cursor: a
 //! method here gives it the limits of the request and turns its refusal into an error of the core.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
@@ -20,15 +20,25 @@ use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 /// What a client changes in every lookup that does not fit its budget.
 pub(crate) const USE_SQL: &str = "use SQL for scans";
 
+/// The limits of SQL, those of the profile `bb_reader`: no row limit, and its `max_execution_time`.
+const SQL: Budget = Budget {
+    max_rows_to_read: u64::MAX,
+    max_time: Duration::from_secs(600),
+};
+
 impl Query {
     /// The event `id` from a read of `events` by `created_at` from `since` (Unix seconds): the way to an event while
     /// `id_index` is rebuilt (`event --scan`, docs/spec/api.md#res-event). It reads whole months, so it has no budget:
     /// the limits are those of SQL (docs/spec/api.md#budget).
     pub async fn event_scan(&self, id: &EventId, since: u64) -> Result<EventDoc, ReadError> {
-        lookup::event_scan(&self.store, id, since, None, Wall.now_ms())
+        let refused = |e| refused(e, Sought::Event, None, vec!["a later since".to_owned()]);
+        let mut doc = lookup::event_scan(&self.store, id, since, None, Wall.now_ms())
             .await
-            .map(|found| found.doc)
-            .map_err(|e| refused(e, Sought::Event, None, vec!["a later since".to_owned()]))
+            .map_err(refused)?
+            .doc;
+        let whole = self.complete(&mut doc, true, Rest::of(SQL)).await;
+        whole.map_err(refused)?;
+        Ok(doc)
     }
 
     /// The relay of `url`, any address of it (docs/spec/api.md#res-relay).

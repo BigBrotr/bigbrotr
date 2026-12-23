@@ -1,14 +1,14 @@
 //! One event (docs/spec/api.md#presence, #res-event, #res-sightings): its document and the page of its relays. The
-//! lookups of the store give the body, the sightings and the presence words, which `bb.presence_of` reads from
-//! `coverage_span`; the core adds what the document has beside them from v0.4: the marks of the event, and the counts
-//! of the stored events that cite it.
+//! lookups of the store give the body, the sightings and the presence words of `bb.presence_of`; the core adds what the
+//! document has beside them from v0.4: the marks of the event, and the counts of the stored events that cite it.
 
 use bigbrotr_core::doc::{
     EventDoc, EventItem, Missing, MissingWord, References, SightingsDoc, Sought,
 };
 use bigbrotr_core::nip19::Input;
-use bigbrotr_core::{EventId, Kind, Level};
+use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
 use bigbrotr_store::chain::{Clock, Wall};
+use bigbrotr_store::config_log::policy;
 use bigbrotr_store::lookup::{self, LookupError, Word};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
@@ -21,6 +21,24 @@ pub(crate) const DELETION: u16 = 5;
 pub(crate) const VANISH: u16 = 62;
 /// The kinds that `references` counts: notes, reposts, reactions, reposts of other kinds and zaps.
 const CITING: [u16; 5] = [1, 6, 7, 16, 9735];
+
+/// The levels of each period of `config_log`, a row of it for each start of collect. A raise from `meta` leaves the
+/// stored rows of the kind with no tags (docs/spec/config.md#change-level), so the level of today does not say that the
+/// record has them.
+pub(crate) struct Periods(Vec<Option<KindPolicy>>);
+
+impl Periods {
+    /// From the values of `config_log.levels`.
+    pub(crate) fn of(levels: &[String]) -> Periods {
+        Periods(levels.iter().map(|text| policy(text)).collect())
+    }
+
+    /// Whether a period stored `kind` with no tags, or has levels that this build does not read.
+    fn left_out_tags(&self, kind: u16) -> bool {
+        let is_meta = |p: &KindPolicy| p.level(Kind(kind)) == Level::Meta;
+        self.0.iter().any(|p| p.as_ref().is_none_or(is_meta))
+    }
+}
 
 impl Query {
     /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`), with its presence at `at_ms`, by default
@@ -43,17 +61,38 @@ impl Query {
             .await
             .map_err(refused)?
             .doc;
-        rest.within(self.mark(&mut doc, input, rest))
-            .await
-            .map_err(refused)?;
-        match CITING.iter().find_map(|k| self.not_kept(*k)) {
-            Some(word) => doc.missing.0.push(("references".to_owned(), word)),
-            None => {
-                let count = self.references(&doc.event.id, rest).await;
-                doc.references = count.map_err(refused)?;
-            }
-        }
+        // An address finds its event by the key of `events`, also while `id_index` lacks it.
+        let by_key = matches!(input, Input::Address(_));
+        let whole = self.complete(&mut doc, by_key, rest).await;
+        whole.map_err(refused)?;
         Ok(doc)
+    }
+
+    /// Fills what the lookup leaves out of its document: the marks, read by the key of `events` or by `id_index`, and the
+    /// references.
+    pub(crate) async fn complete(
+        &self,
+        doc: &mut EventDoc,
+        by_key: bool,
+        rest: Rest,
+    ) -> Result<(), LookupError> {
+        let periods = rest
+            .within(async {
+                let levels = "SELECT DISTINCT levels FROM bigbrotr.config_log";
+                let levels = self.read(levels, "levels of the periods", rest).await?;
+                let periods = Periods::of(&levels);
+                self.mark(doc, by_key, &periods, rest).await?;
+                Ok(periods)
+            })
+            .await?;
+        match CITING.iter().find(|k| !self.has_tags(**k, &periods)) {
+            Some(kind) => {
+                let word = self.not_known(*kind);
+                doc.missing.0.push(("references".to_owned(), word));
+            }
+            None => doc.references = self.references(&doc.event.id, rest).await?,
+        }
+        Ok(())
     }
 
     /// The page of the collected relays of the event `id` whose word at `at_ms` is `word`, with the summary of all of
@@ -77,15 +116,21 @@ impl Query {
     /// Fills the marks that the lookup leaves out: `expired` from the tags of the event, the other two from the
     /// requests that the statistics job has read (`deletion`). One of these that is not known is `null`, with its word
     /// in `missing`.
-    async fn mark(&self, doc: &mut EventDoc, input: &Input, rest: Rest) -> Result<(), LookupError> {
+    async fn mark(
+        &self,
+        doc: &mut EventDoc,
+        by_key: bool,
+        periods: &Periods,
+        rest: Rest,
+    ) -> Result<(), LookupError> {
         let event = &doc.event;
-        let view = match input {
-            // An address finds its event by the key of `events`, also while `id_index` lacks it.
-            Input::Address(_) => format!(
+        let view = if by_key {
+            format!(
                 "bb.events_of(author = '{}', kinds = [{}])",
                 event.pubkey, event.kind
-            ),
-            _ => format!("bb.event_by_id(id = '{}')", event.id),
+            )
+        } else {
+            format!("bb.event_by_id(id = '{}')", event.id)
         };
         let sql = format!(
             "SELECT deletion_requested, expired, vanish_requested FROM {view} WHERE id = '{}'",
@@ -113,24 +158,25 @@ impl Query {
                 VANISH,
             ),
         ] {
-            match self.requested(found, kind) {
-                Ok(is_requested) => *mark = Some(is_requested),
-                Err(word) => doc.missing.0.push((field.to_owned(), word)),
+            *mark = self.requested(found, kind, periods);
+            if mark.is_none() {
+                let word = self.not_known(kind);
+                doc.missing.0.push((field.to_owned(), word));
             }
         }
         Ok(())
     }
 
     /// A mark by a request of the kind `kind`, from what the statistics job has: `None` before its first closed day. No
-    /// request found is an answer only where the installation keeps the tags of such a request
+    /// request found is an answer only where the record has the tags of each stored one
     /// (docs/spec/data.md#current-state, "Levels").
-    pub(crate) fn requested(&self, found: Option<bool>, kind: u16) -> Result<bool, MissingWord> {
-        match (found, self.not_kept(kind)) {
-            (Some(true), _) => Ok(true),
-            (_, Some(word)) => Err(word),
-            (None, None) => Err(MissingWord::NotMeasured),
-            (Some(false), None) => Ok(false),
-        }
+    pub(crate) fn requested(
+        &self,
+        found: Option<bool>,
+        kind: u16,
+        periods: &Periods,
+    ) -> Option<bool> {
+        found.filter(|is_requested| *is_requested || self.has_tags(kind, periods))
     }
 
     /// The marks that are `null` in some item of a page, with the reason that they share.
@@ -148,19 +194,24 @@ impl Query {
                 items.iter().any(|i| i.marks.vanish_requested.is_none()),
             ),
         ] {
-            if is_null && let Err(word) = self.requested(None, kind) {
-                missing.0.push((field.to_owned(), word));
+            if is_null {
+                missing.0.push((field.to_owned(), self.not_known(kind)));
             }
         }
         missing
     }
 
-    /// Why an answer over the tags of the events of this kind would lack some; `None` when the installation keeps them.
-    fn not_kept(&self, kind: u16) -> Option<MissingWord> {
+    /// Whether the installation stores the events of this kind and the record has the tags of each.
+    fn has_tags(&self, kind: u16, periods: &Periods) -> bool {
+        let is_kept = matches!(self.kinds.level(Kind(kind)), Level::Lean | Level::Full);
+        is_kept && !periods.left_out_tags(kind)
+    }
+
+    /// Why an answer over the tags of the events of this kind is not known.
+    fn not_known(&self, kind: u16) -> MissingWord {
         match self.kinds.level(Kind(kind)) {
-            Level::Skip => Some(MissingWord::NotCollected),
-            Level::Meta => Some(MissingWord::NotMeasured),
-            Level::Lean | Level::Full => None,
+            Level::Skip => MissingWord::NotCollected,
+            _ => MissingWord::NotMeasured,
         }
     }
 
