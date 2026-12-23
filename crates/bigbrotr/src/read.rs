@@ -13,7 +13,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 
-use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsCmd};
+use crate::cli::read::{AuthorArgs, CoverageArgs, QueryArgs, Range, StatsCmd};
 use crate::cli::{Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::now_ms;
@@ -122,10 +122,12 @@ fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
 }
 
 pub(crate) fn stats(cmd: &StatsCmd) -> Result<u8, Failure> {
-    let (question, asked) = cmd.asked();
+    let (question, range, as_of) = cmd.asked();
     let command = format!("stats {}", question.word());
-    range_in_order(&asked.range)?;
-    kept_per_insert_day(question, asked, &command)?;
+    if let Some(range) = range {
+        range_in_order(range)?;
+    }
+    kept_per_insert_day(question, as_of, &command)?;
     let relays = match cmd {
         StatsCmd::Relay { url, .. } => [Some(url), None, None],
         StatsCmd::Overlap {
@@ -253,8 +255,12 @@ fn invalid_filter(
 }
 
 /// Refuses `--as-of` for a question that keeps only its last state (docs/spec/api.md#cut, "Where it is not").
-fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Result<(), Failure> {
-    let Some(day) = asked.as_of.filter(|_| !question.per_insert_day()) else {
+fn kept_per_insert_day(
+    question: Question,
+    as_of: Option<Date>,
+    command: &str,
+) -> Result<(), Failure> {
+    let Some(day) = as_of.filter(|_| !question.per_insert_day()) else {
         return Ok(());
     };
     let ask = format!("bigbrotr {command}");

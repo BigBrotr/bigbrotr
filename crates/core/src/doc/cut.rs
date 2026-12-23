@@ -51,6 +51,7 @@ pub enum Question {
     Events,
     Replication(CountBy),
     Authors,
+    Cited,
     /// v0.5.
     Delay,
     Deletions,
@@ -73,6 +74,7 @@ impl Question {
             Question::Events => "events",
             Question::Replication(_) => "replication",
             Question::Authors => "authors",
+            Question::Cited => "cited",
             Question::Delay => "delay",
             Question::Deletions => "deletions",
             Question::Overlap => "overlap",
@@ -101,6 +103,7 @@ impl Question {
             | Question::SelectiveAbsence
             | Question::RelayReach => false,
             Question::Events
+            | Question::Cited
             | Question::Delay
             | Question::Deletions
             | Question::Relay

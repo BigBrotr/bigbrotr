@@ -4,6 +4,7 @@
 
 mod ask;
 mod authors;
+mod cited;
 mod collection;
 mod cursor;
 mod deletions;
@@ -15,6 +16,7 @@ mod replication;
 
 pub use ask::{Paging, Range, When};
 pub use authors::{AuthorsAsk, authors};
+pub use cited::{CitedAsk, cited};
 pub(crate) use collection::collections;
 pub use deletions::{DeletionsAsk, deletions};
 pub use events::{EventsAsk, events};
