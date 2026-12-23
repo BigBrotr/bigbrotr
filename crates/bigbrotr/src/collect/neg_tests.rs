@@ -159,10 +159,12 @@ impl<'a> Harness<'a> {
         let mut registry = Registry::default();
         let store = Arc::new(db.store_as("collect").await);
         let map = admit::SharedMap::default();
+        let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
-            want: admit::want_of(Arc::clone(&store)),
-            announcers: admit::announcers_of(Arc::clone(&store)),
+            want,
+            announcers,
+            bounds: admit::Bounds::default(),
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
@@ -566,6 +568,7 @@ async fn unserved_id_covers_window() {
         credit: 1,
         slots: 1,
         nip77: true,
+        wanted_start: 1_000_000,
         memory: u64::MAX,
         floor: 0,
         density: Vec::new(),

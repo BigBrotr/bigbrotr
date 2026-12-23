@@ -271,7 +271,7 @@ fn rules_match_spec() {
     // The parser on the forms of the table: a hold time, one before a parenthesis, a second clause, a multiple, the
     // seconds of the ticks.
     assert_eq!(
-        clause("live lag p95 > 5 s for 5 min", 0, 1.0),
+        clause("live lag > 5 s for 5 min", 0, 1.0),
         (Start::Above(5.0), 300)
     );
     assert_eq!(
@@ -398,7 +398,7 @@ fn conditions_at_start_values() {
             "LiveLagHigh",
             |i| i.live_lag_p95_s = Some(5.01),
             |i| i.live_lag_p95_s = Some(5.0),
-            "live lag p95 5.01 s",
+            "live lag 5.01 s",
         ),
         (
             "HistoryCreditZero",

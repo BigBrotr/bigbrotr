@@ -1,33 +1,16 @@
-//! The storage level of every kind by the precedence of docs/spec/config.md#kinds, the NIP-01 class of a kind, the
-//! encrypted group of docs/spec/config.md#encrypted, the restricted set of docs/spec/collect.md#restricted, and the
-//! kinds that the requests of collect ask for by a policy.
+//! The storage level of every kind by the precedence of docs/spec/config.md#kinds, the NIP-01 class of a kind, and the
+//! kinds that the requests of collect ask for by a policy. The encrypted group and the restricted set are lines of the
+//! kind registry (`kinds`).
 
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+pub use crate::kinds::{ENCRYPTED, RESTRICTED};
 use crate::{Kind, Level};
 
-/// The kinds that relays serve only to a party of the event, so absence is never claimed for them
-/// (docs/spec/collect.md#restricted). Settled at the v0.2 close, frozen at v1.0.
-pub const RESTRICTED: [Kind; 4] = [Kind(4), Kind(78), Kind(1059), Kind(30078)];
-
-/// The kinds whose content is ciphertext by their NIP (docs/spec/config.md#encrypted): a storage group only. It decides
-/// how much of an event is stored, never what a session proves: that is `RESTRICTED`, which this group leaves as it is.
-pub const ENCRYPTED: [Kind; 12] = [
-    Kind(4),
-    Kind(13),
-    Kind(445),
-    Kind(1059),
-    Kind(1234),
-    Kind(7374),
-    Kind(7375),
-    Kind(7376),
-    Kind(10013),
-    Kind(17375),
-    Kind(30024),
-    Kind(31234),
-];
+/// The ephemeral kinds of NIP-01.
+pub const EPHEMERAL: RangeInclusive<u16> = 20000..=29999;
 
 /// The most kinds that a live `REQ` lists (start value, docs/spec/config.md#filters).
 pub const KEPT_MAX: usize = 64;
@@ -57,9 +40,23 @@ impl Kind {
             _ => None,
         }
     }
+}
 
-    pub fn is_restricted(self) -> bool {
-        RESTRICTED.contains(&self)
+impl Level {
+    /// The tags that an event of `kind` keeps at this level (docs/spec/data.md#levels): all of them, at `meta` the
+    /// first `d` of an addressable kind and the first `expiration`, each cut to its name and value.
+    pub fn tags(self, kind: Kind, tags: &[Vec<String>]) -> Vec<Vec<String>> {
+        let names: &[&str] = match (self, kind.class()) {
+            (Level::Full | Level::Lean, _) => return tags.to_vec(),
+            (Level::Meta, Some(KindClass::Addressable)) => &["d", "expiration"],
+            (Level::Meta, _) => &["expiration"],
+            (Level::Skip, _) => &[],
+        };
+        names
+            .iter()
+            .filter_map(|name| tags.iter().find(|t| t.first().is_some_and(|n| n == name)))
+            .map(|t| t.iter().take(2).cloned().collect())
+            .collect()
     }
 }
 
@@ -88,8 +85,6 @@ pub enum PolicyError {
     /// One left side twice: its level would depend on the order of the rules.
     Repeated(Selector),
 }
-
-const EPHEMERAL: (u16, u16) = (20000, 29999);
 
 /// The level of each kind, resolved once for all 65,536 kinds, so `level` is one lookup.
 #[derive(Clone, PartialEq, Eq)]
@@ -123,7 +118,7 @@ impl KindPolicy {
                 }
                 Selector::Range(lo, hi) => (lo.0, hi.0),
             };
-            if level == Level::Lean && lo <= EPHEMERAL.1 && EPHEMERAL.0 <= hi {
+            if level == Level::Lean && lo <= *EPHEMERAL.end() && *EPHEMERAL.start() <= hi {
                 return Err(PolicyError::EphemeralLean(selector));
             }
             if let Selector::Range(..) = selector {

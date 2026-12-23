@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::Level;
-use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -30,6 +30,7 @@ use toml::de::{DeTable, DeValue};
 
 use crate::date::Date;
 use derived::Load;
+pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
     COLD_PER_RELAY, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR,
     SOCKET, Split, WORKING_MEMORY, census_gap,
@@ -1042,8 +1043,8 @@ impl File {
             };
             if let Some((a, b)) = left.span()
                 && level == Level::Lean
-                && a <= 29999
-                && 20000 <= b
+                && a <= *EPHEMERAL.end()
+                && *EPHEMERAL.start() <= b
             {
                 self.error_at(
                     &path,

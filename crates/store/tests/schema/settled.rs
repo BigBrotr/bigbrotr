@@ -12,7 +12,7 @@ use bigbrotr_store::migrations::{Files, Migration, Options, Target, list, run, s
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
-use crate::statistics::{STATISTICS, WORKING};
+use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, STATISTICS, WORKING};
 
 /// The tables of the logical model settled at the v0.2 close: the record tables of v0.1 (docs/spec/data.md#freeze).
 /// A table added later is not in the list, so it leaves the hash as it is.
@@ -430,7 +430,7 @@ async fn tables_match_data_md() {
         .await
         .unwrap();
     let built = V03.iter().chain(&V04).chain(&STATISTICS).chain(&WORKING);
-    for name in built {
+    for name in built.chain(&QUESTIONS).chain(&BESIDE_QUESTIONS) {
         t.ok(
             objects.iter().any(|o| o == name),
             format!("{name} is not migrated"),

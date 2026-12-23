@@ -21,14 +21,15 @@ pub(crate) struct Collect {
     pub(crate) stages: Stages,
 }
 
-/// The lags that collect measures, each a p95 of the last minute, in seconds.
+/// The lags that collect measures, each a p95 of the last minute but as said here, in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Lag {
     pub(crate) admit_s: f64,
     /// The slower of the locator steps of an epoch (`Ack.locators_ms`).
     pub(crate) derived_s: f64,
-    /// From receipt to acknowledged write.
+    /// From receipt to acknowledged write; the age of the oldest live copy with no acknowledged write when that is
+    /// larger (docs/spec/api.md#res-status).
     pub(crate) live_p95_s: f64,
 }
 
@@ -214,8 +215,6 @@ impl Collect {
 
 /// The fallback queue of the dedupe map holds at most this many ids (docs/spec/flow.md#path).
 pub(crate) const DEDUPE_FALLBACK: u64 = 50_000;
-/// `wanted` halves the credit above this many ids (docs/spec/flow.md#governor).
-pub(crate) const WANTED_HOT: u64 = 5_000_000;
 /// The governor's thresholds of docs/spec/flow.md#governor: P halves above 300 and stops above 600, M halves above
 /// 0.9, L above 0.5; calm below 150 parts, 0.7 of merges and 0.25 of the epoch.
 pub(crate) const PARTS_HOT: f64 = 300.0;
@@ -283,6 +282,8 @@ pub(crate) struct Inputs {
     pub(crate) fallback: u64,
     pub(crate) verify_busy: f64,
     pub(crate) wanted: u64,
+    /// The bound of `wanted` that the governor of the row ran with (`GovernorRow::wanted_max`).
+    pub(crate) wanted_max: u64,
     pub(crate) live_bytes: u64,
     pub(crate) live_pool: u64,
     pub(crate) history_bytes: u64,
@@ -335,7 +336,7 @@ impl Inputs {
             (Stage::Writer, self.cold_full()),
             (Stage::Dedupe, ninety(self.fallback, DEDUPE_FALLBACK)),
             (Stage::Admission, self.verify_busy >= 0.9),
-            (Stage::Wanted, self.wanted > WANTED_HOT),
+            (Stage::Wanted, self.wanted > self.wanted_max),
             (
                 Stage::Permits,
                 (self.live_pool > 0 && ninety(self.live_bytes, self.live_pool))
@@ -397,6 +398,7 @@ mod tests {
             fallback: 1_204,
             verify_busy: 0.2,
             wanted: 12_408,
+            wanted_max: 1_142_086,
             live_bytes: 4 * MB,
             live_pool: 152 * MB,
             history_bytes: 100 * MB,
@@ -521,18 +523,18 @@ mod tests {
                 false,
             ),
             (
-                "wanted above 5 M",
+                "wanted above the bound of the row",
                 Inputs {
-                    wanted: 5_000_001,
+                    wanted: 1_142_087,
                     ..calm()
                 },
                 Stage::Wanted,
                 false,
             ),
             (
-                "wanted at 5 M",
+                "wanted at the bound of the row",
                 Inputs {
-                    wanted: 5_000_000,
+                    wanted: 1_142_086,
                     ..calm()
                 },
                 Stage::Sockets,
@@ -650,7 +652,13 @@ mod tests {
                 prop_oneof![Just(None), (0..3u64).prop_map(Some)],
                 share(),
             ),
-            (big(), big(), 0..100_000u64, 0.0..1.0f64, big()),
+            (
+                big(),
+                big(),
+                0..100_000u64,
+                0.0..1.0f64,
+                (big(), 0..=5_000_000u64),
+            ),
             (
                 big(),
                 big(),
@@ -671,7 +679,8 @@ mod tests {
                 cold_quota: c.1,
                 fallback: c.2,
                 verify_busy: c.3,
-                wanted: c.4,
+                wanted: c.4.0,
+                wanted_max: c.4.1,
                 live_bytes: d.0,
                 live_pool: d.1,
                 history_bytes: d.2,
