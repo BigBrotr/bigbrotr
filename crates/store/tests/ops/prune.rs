@@ -1,7 +1,8 @@
 //! `prune` (docs/spec/cli.md#prune, docs/spec/data.md#prune): the months `--before` drops, the refusals, the restart
 //! after a kill, the `removed` marker as `bb.presence` reads it, a second prune and collect beside it, and the SQL
-//! users that may not drop; then the forms of v0.5 (`--provenance`, `--kind [--to]`, `--author`, `--id`). The record is planted through the writer and with SQL written here; the checks read the
-//! engine (`system.parts`, the tables, `prune_log`, `job`) with SQL written here.
+//! users that may not drop; then the forms of v0.5 (`--provenance`, `--kinds [--to]`, `--author`, `--id`). The record
+//! is planted through the writer and with SQL written here; the checks read the engine (`system.parts`, the tables,
+//! `prune_log`, `job`) with SQL written here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -14,14 +15,14 @@ use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Map, Seen};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc, Severity};
-use bigbrotr_store::ops::prune::{self, Action, Args, History, Month, Poorer, PruneDoc};
+use bigbrotr_store::ops::prune::{self, Action, Args, History, KindList, Month, Poorer, PruneDoc};
 use bigbrotr_store::ops::{Hooks, Marks, OpsCmd, OpsReport};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
 use bigbrotr_store::{Error, Store};
 
 use super::doctor::within;
-use super::{SEAL_MS, W_MS, another_store, copy, end_session, record, session};
+use super::{SEAL_MS, W_MS, another_store, copy, end_session, random_rows, record, session};
 
 /// The month of `--before` in these tests.
 pub(crate) const M: &str = "2025-01";
@@ -295,7 +296,7 @@ async fn refuses_while_since_asks() {
     let cmd = OpsCmd::Prune(Args {
         before: Some(month(M)),
         provenance: false,
-        kind: None,
+        kinds: None,
         to: None,
         author: None,
         id: None,
@@ -318,7 +319,7 @@ async fn refuses_while_since_asks() {
 // write chain (after step 2 the events of the months have no sighting); maintain's start (`finish_running`) runs the
 // next steps, also on a store whose PostgreSQL session ended meanwhile (#1574); after it the row is `done`, both
 // invariants are 0, `prune_keys` holds no row of the run, and the record and the row equal those of the same prune
-// without a kill on a twin record. `--kind`: `restart_after_crash_kind`, a test of its own so that each stays under
+// without a kill on a twin record. `--kinds`: `restart_after_crash_kind`, a test of its own so that each stays under
 // the hard limit of one test (docs/spec/code.md#test-budget). Source of truth: docs/spec/data.md#prune-restart (the
 // test `prune::restart_after_crash`), the twin record pruned here without a kill.
 #[tokio::test]
@@ -416,27 +417,76 @@ fn answers(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
         .collect()
 }
 
-// Property (the v0.3 form of `prune_keeps_statistics`): after `prune --before`, `bb.presence` answers `unknown` with
-// the reason `removed` for an event of a pruned month on a relay that served it and on a relay whose closed `req`
-// session covered its second without it (`absent` before the prune); a sighting of the event written after the prune,
-// with an insert day after the day of the `prune_log` row, answers `served` on its relay, and the other relay stays
-// `unknown`, `removed`. Source of truth: docs/spec/data.md#presence (removed data, a sighting written after the prune
-// wins over the marker), the sessions and sightings planted here.
+/// The tables that a prune or `keep` changes: the record of the events, the row of the action and its keys, and the
+/// locators, which maintain rebuilds after it (docs/spec/data.md#prune).
+const PRUNED: [&str; 9] = [
+    "events",
+    "sightings",
+    "samples",
+    "prune_log",
+    "prune_keys",
+    "id_index",
+    "tags",
+    "by_time",
+    "by_author",
+];
+
+/// The rows and the sum of the row hashes of every other table of the record.
+async fn kept_tables(db: &TempDb) -> BTreeMap<String, (u64, u64)> {
+    let ch = db.clickhouse();
+    let tables: Vec<String> = ch
+        .query(
+            "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree' \
+             AND NOT has(?, name)",
+        )
+        .bind(&PRUNED[..])
+        .fetch_all()
+        .await
+        .unwrap();
+    let mut out = BTreeMap::new();
+    for table in tables {
+        let rows = ch
+            .query(&format!(
+                "SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM `{table}`"
+            ))
+            .fetch_one()
+            .await
+            .unwrap();
+        out.insert(table, rows);
+    }
+    out
+}
+
+// Property: after `keep` of 2024-11, `prune --before 2025-01` and a `prune --kinds` before 2025-02, every statistics
+// table (3 random rows in each) and every other table that a removal does not name equals its value before. For an
+// event of each removed window `bb.presence` answers `unknown` with the reason `removed`, on a relay that served it and
+// on a relay whose closed `req` session covered its second without it (`absent` before); a sighting of the event
+// written after the removals, with an insert day after the day of the `prune_log` row, answers `served` on its relay,
+// and the other relay stays `unknown`, `removed`. Source of truth: docs/spec/config.md#prune ("every statistics table
+// equals its value before"), docs/spec/data.md#presence (removed data, a sighting written after the prune wins over the
+// marker), the tables that `system.tables` lists, and the sessions and sightings planted here.
 #[tokio::test]
 async fn prune_keeps_statistics() {
     let (db, events, relays) = setup().await;
     canon_loader(&db).await;
-    let e = &events[0];
+    // One event of each window: the month of `keep`, the last month before `M`, and the month `M`, by its kind.
+    let gone = [&events[0], &events[5], &events[10]];
+    assert!(gone[0].created_at < month("2024-12").start_s());
+    assert!((month("2024-12").start_s()..m_start()).contains(&gone[1].created_at));
+    assert!((m_start()..month("2025-02").start_s()).contains(&gone[2].created_at));
+    let e = gone[0];
     let url = canonical("wss://relay-quiet.example.com").unwrap();
     let quiet = db.store().relay_id(&url, "operator").await.unwrap();
     let mut writer = db.writer().await;
     let mut ids = writer.session_ids();
     let mut epoch = testkit::epoch(2);
-    epoch.push_session(SessionRow {
-        t_from: e.created_at - 10,
-        t_to: e.created_at + 10,
-        ..session(ids.next().await.unwrap(), quiet, SessionMethod::Req)
-    });
+    for e in gone {
+        epoch.push_session(SessionRow {
+            t_from: e.created_at - 10,
+            t_to: e.created_at + 10,
+            ..session(ids.next().await.unwrap(), quiet, SessionMethod::Req)
+        });
+    }
     testkit::seal(&mut epoch, SEAL_MS + 1_000, W_MS + 1_000);
     writer.commit(&epoch).await.unwrap();
 
@@ -445,25 +495,50 @@ async fn prune_keeps_statistics() {
     let r0 = "wss://relay0.example.com";
     let r1 = "wss://relay1.example.com";
     let rq = "wss://relay-quiet.example.com";
-    assert_eq!(
-        presence(&db, e, at).await,
-        answers(&[(rq, "absent", ""), (r0, "served", ""), (r1, "served", "")])
-    );
+    for e in gone {
+        assert_eq!(
+            presence(&db, e, at).await,
+            answers(&[(rq, "absent", ""), (r0, "served", ""), (r1, "served", "")])
+        );
+    }
+    let empty: Vec<String> = kept_tables(&db)
+        .await
+        .into_iter()
+        .filter(|(_, (rows, _))| *rows == 0)
+        .map(|(table, _)| table)
+        .collect();
+    for table in &empty {
+        random_rows(&db, table).await;
+    }
+    let before = kept_tables(&db).await;
+    assert!(before.contains_key("relay_day") && before.values().all(|(rows, _)| *rows > 0));
 
+    let kept = prune::keep(db.store(), month("2024-11")).await.unwrap();
+    assert_eq!(kept.id, Some(1));
     prune_m(db.store()).await.unwrap();
-    assert_eq!(
-        presence(&db, e, at).await,
-        answers(&[
-            (rq, "unknown", "removed"),
-            (r0, "unknown", "removed"),
-            (r1, "unknown", "removed")
-        ])
+    let of_kind = kinds(
+        &gone[2].kind.0.to_string(),
+        None,
+        Some(month("2025-02")),
+        Level::Skip,
     );
+    assert_eq!(confirmed(db.store(), of_kind).await.kinds[0].id, Some(3));
+    assert_eq!(kept_tables(&db).await, before);
+    for e in gone {
+        assert_eq!(
+            presence(&db, e, at).await,
+            answers(&[
+                (rq, "unknown", "removed"),
+                (r0, "unknown", "removed"),
+                (r1, "unknown", "removed")
+            ])
+        );
+    }
 
     // The event arrives again on relay 0 the day after the prune: a new body and a sighting with that insert day.
     let pruned_ms: i64 = db
         .clickhouse()
-        .query("SELECT toUnixTimestamp64Milli(any(at)) FROM prune_log FINAL")
+        .query("SELECT toUnixTimestamp64Milli(max(at)) FROM prune_log FINAL")
         .fetch_one()
         .await
         .unwrap();
@@ -479,6 +554,133 @@ async fn prune_keeps_statistics() {
             (r1, "unknown", "removed")
         ])
     );
+}
+
+// Property: `keep` of 2024-11, the oldest of the four months of the record, removes that month from `events`,
+// `sightings` and `samples` and nothing else: every row left is one of before, none is of 2024-11, and each other month
+// has its rows of before. It writes one `prune_log` row `keep` with that month, `done` at step 3, with the rows counted
+// here; each locator is queued for rebuild; `doctor` exits 0. The same call again finds nothing and writes no row. One
+// that stopped after step 2 is finished by `finish_running` (maintain's start) to the same record. Two at once give one
+// row. The SQL user `collect` is refused and changes nothing. Source of truth: docs/spec/config.md#keep (what a month
+// removal takes), docs/spec/data.md#small-record (`what`, `arg`), and the rows read here with SQL.
+#[tokio::test]
+async fn keep_form() {
+    let old = month("2024-11");
+    let (db, _, _) = setup().await;
+    let before = record_rows(&db).await;
+    let e = prune::keep(&db.store_as("collect").await, old)
+        .await
+        .unwrap_err();
+    assert_may_not_drop(&e, &db.user("collect"));
+    assert_eq!(record_rows(&db).await, before);
+    assert!(log(&db).await.is_empty());
+
+    let in_old = "FROM {} WHERE {} >= toDateTime('2024-11-01 00:00:00', 'UTC') AND {} < toDateTime('2024-12-01 00:00:00', 'UTC')";
+    let of_old = async |db: &TempDb| {
+        let mut rows = 0;
+        for (table, time) in [
+            ("events", "toDateTime(created_at)"),
+            ("sightings", "toDateTime(created_at)"),
+            ("samples", "asked_at"),
+        ] {
+            let window = in_old.replacen("{}", table, 1).replace("{}", time);
+            rows += db
+                .clickhouse()
+                .query(&format!("SELECT count() {window}"))
+                .fetch_one::<u64>()
+                .await
+                .unwrap();
+        }
+        rows
+    };
+    let gone = of_old(&db).await;
+    assert!(gone > 0);
+    let kept = prune::keep(db.store(), old).await.unwrap();
+    assert_eq!((kept.id, kept.rows, kept.finished), (Some(1), gone, vec![]));
+    assert_eq!(of_old(&db).await, 0);
+    let after = record_rows(&db).await;
+    assert!(after.iter().all(|r| before.contains(r)));
+    assert_eq!(u64::try_from(before.len() - after.len()).unwrap(), gone);
+    assert_eq!(
+        partitions(&db).await,
+        expect(&["202412", "202501", "202502"])
+    );
+    assert_eq!(
+        forms_logged(&db).await,
+        vec![(
+            "keep".to_owned(),
+            "[202411]".to_owned(),
+            "sightings,samples,events".to_owned(),
+            "done".to_owned(),
+            3
+        )]
+    );
+    assert_eq!(jobs(&db).await.len(), 4);
+    doctor_clean(&db).await;
+
+    let again = prune::keep(db.store(), old).await.unwrap();
+    assert_eq!((again.id, again.rows), (None, 0));
+    assert_eq!(log(&db).await.len(), 1);
+
+    let (db, _, _) = setup().await;
+    prune::keep_with(db.store(), old, Hooks::killed(2))
+        .await
+        .unwrap();
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert_eq!(
+        doc.findings
+            .iter()
+            .map(|f| f.detail.as_str())
+            .collect::<Vec<_>>(),
+        ["prune in progress: keep 2024-11, step 2 of 3"]
+    );
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_eq!(record_rows(&db).await, after);
+    doctor_clean(&db).await;
+
+    let (db, _, _) = setup().await;
+    let (a, b) = (another_store(&db).await, another_store(&db).await);
+    let (a, b) = tokio::join!(prune::keep(&a, old), prune::keep(&b, old));
+    for ran in [a, b] {
+        assert!(
+            matches!(ran, Ok(_) | Err(Error::PruneRunning { .. })),
+            "{ran:?}"
+        );
+    }
+    assert_eq!(log(&db).await.len(), 1);
+    assert_eq!(record_rows(&db).await, after);
+}
+
+// Property: `keep` of each of the 3 newest months of the record, of the running month, of a month of the future, and of
+// a month inside an overflow partition is refused with exit 2: no `prune_log` row, no job, nothing removed. Source of
+// truth: docs/spec/config.md#keep ("the 3 newest months are never removed", "the two overflow partitions … are never
+// touched") and the four months of the record.
+#[tokio::test]
+async fn keep_refuses_new_months() {
+    let (db, _, _) = setup().await;
+    let before = record_rows(&db).await;
+    let today: String = db
+        .clickhouse()
+        .query("SELECT formatDateTime(now('UTC'), '%Y-%m')")
+        .fetch_one()
+        .await
+        .unwrap();
+    for new in [
+        "2024-12", "2025-01", "2025-02", &today, "2039-12", "2040-01", "2019-12",
+    ] {
+        let e = prune::keep(db.store(), month(new)).await.unwrap_err();
+        assert!(matches!(e, Error::PruneRefused { .. }), "{new}: {e}");
+        assert_eq!(e.exit_code(), 2, "{new}");
+        assert!(
+            e.to_string()
+                .contains(&format!("keep does not remove {new}")),
+            "{e}"
+        );
+    }
+    assert_eq!(record_rows(&db).await, before);
+    assert!(log(&db).await.is_empty());
+    assert!(jobs(&db).await.is_empty());
 }
 
 // Property: one action at a time. While another session holds the lock `prune`, `prune` exits 1 and changes nothing,
@@ -1919,19 +2121,19 @@ async fn pause_freed_only_by_its_session() {
     assert!(!prune::pause_held(db.store()).await.unwrap());
 }
 
-// The forms of v0.5 (#764): `--provenance --before`, `--kind [--to] [--before]`, `--author`, `--id`.
+// The forms of v0.5: `--provenance --before`, `--kinds [--to] [--before]`, `--author`, `--id`.
 
 /// The months of the record of the v0.5 forms.
 const FORM_MONTHS: [&str; 4] = ["2024-11", "2024-12", "2025-01", "2025-02"];
 
-/// Per month of `FORM_MONTHS`, per author of the first three test keys and per kind 1 and 4, one event with content
-/// and two tags: 24 events, at distinct seconds.
-fn form_events() -> Vec<Event> {
+/// Per month of `FORM_MONTHS`, per author of the first three test keys and per kind of `kinds`, one event with content
+/// and two tags, at distinct seconds: 12 events of each kind.
+fn form_events(kinds: &[u16]) -> Vec<Event> {
     let keys = bigbrotr_replay::fixtures::keys();
     let mut out = Vec::new();
     for m in FORM_MONTHS {
         for (k, key) in (0u64..).zip(keys.iter().take(3)) {
-            for kind in [1u16, 4] {
+            for &kind in kinds {
                 out.push(bigbrotr_replay::fixtures::signed(
                     key,
                     month(m).start_s() + 1_000 + 10 * k + u64::from(kind),
@@ -1948,10 +2150,15 @@ fn form_events() -> Vec<Event> {
     out
 }
 
-/// The record of `form_events()` as collect writes it: two relays serve every event, at level full.
+/// The record of the kinds 1 and 4 of `form_events` as collect writes it: two relays serve every event, at level full.
 pub(crate) async fn form_setup() -> (TempDb, Vec<Event>) {
+    form_setup_of(&[1, 4]).await
+}
+
+/// `form_setup` with `kinds`.
+async fn form_setup_of(kinds: &[u16]) -> (TempDb, Vec<Event>) {
     let db = TempDb::new().await;
-    let events = form_events();
+    let events = form_events(kinds);
     record(&db, &events).await;
     (db, events)
 }
@@ -2004,6 +2211,22 @@ fn marks(tables: &[&str], parts: &[i32]) -> BTreeSet<(String, i32)> {
         .collect()
 }
 
+/// `--kinds <typed> [--to <to>] [--before <before>]`, with every kind at `stores` in the file.
+pub(super) fn kinds(
+    typed: &str,
+    to: Option<Poorer>,
+    before: Option<Month>,
+    stores: Level,
+) -> Action {
+    let list = KindList::parse(typed).unwrap();
+    Action::Kinds {
+        stores: vec![stores; list.kinds().len()],
+        list,
+        to,
+        before,
+    }
+}
+
 /// The prune of `action`, confirmed with its name.
 async fn confirmed(store: &Store, action: Action) -> PruneDoc {
     let name = action.name();
@@ -2012,8 +2235,18 @@ async fn confirmed(store: &Store, action: Action) -> PruneDoc {
         .unwrap()
 }
 
-/// `prune` from the command tree with `flags`, as the binary passes them with the facts of the file.
+/// `prune` from the command tree with `flags`, as the binary passes them with the facts of the file but the levels of
+/// the kinds.
 async fn command(store: &Store, flags: &[&str]) -> Result<PruneDoc, Error> {
+    command_at(store, flags, None).await
+}
+
+/// `command` with a file that stores every kind at `stores`.
+async fn command_at(
+    store: &Store,
+    flags: &[&str],
+    stores: Option<Level>,
+) -> Result<PruneDoc, Error> {
     #[derive(clap::Parser)]
     struct Cli {
         #[command(flatten)]
@@ -2025,6 +2258,9 @@ async fn command(store: &Store, flags: &[&str]) -> Result<PruneDoc, Error> {
     .unwrap()
     .args;
     args.since = Some(History::LiveOnly);
+    if let (Some(list), Some(level)) = (&args.kinds, stores) {
+        args.stores = Some(vec![level; list.kinds().len()]);
+    }
     match OpsCmd::Prune(args).run(store).await? {
         OpsReport::Prune(doc) => Ok(doc),
         other => panic!("not a prune document: {}", super::json(&other)),
@@ -2226,7 +2462,7 @@ async fn author_and_id_exact() {
 async fn id_while_index_incomplete() {
     let (db, events) = form_setup().await;
     let unknown = Action::Id(bigbrotr_core::EventId([0xab; 32]));
-    assert_eq!(confirmed(db.store(), unknown).await.id, None);
+    assert_eq!(confirmed(db.store(), unknown.clone()).await.id, None);
     bigbrotr_store::pg::rows::marked_day::mark(
         db.postgres(),
         bigbrotr_store::pg::rows::marked_day::Locator::IdIndex,
@@ -2246,24 +2482,19 @@ async fn id_while_index_incomplete() {
     assert_eq!(forms_logged(&db).await.len(), 1);
 }
 
-// Property: the `--kind` part of `prune::restart_after_crash` (v0.5): a `prune --kind 4` killed after step 0, 1, 2 or 3
-// leaves a `running` row; `doctor` then exits 0 with the warning `prune in progress: kind 4, step <n> of 3` and does
+// Property: the `--kinds` part of `prune::restart_after_crash` (v0.5): a `prune --kinds 4` killed after step 0, 1, 2 or
+// 3 leaves a `running` row; `doctor` then exits 0 with the warning `prune in progress: kind 4, step <n> of 3` and does
 // not count the two invariants (after step 2 the events of kind 4 have no sighting); the start of maintain
-// (`finish_running`), on a store whose PostgreSQL session ended, finishes it: the row is `done`, both invariants are
-// 0, `prune_keys` holds no row, and the record and the row equal those of the same prune without a kill on a twin
-// record. Source of truth: docs/spec/data.md#prune-restart (the test `prune::restart_after_crash` with `--kind`), the
-// twin pruned here without a kill.
+// (`finish_running`), on a store whose PostgreSQL session ended, finishes it: the row is `done`, both invariants are 0,
+// `prune_keys` holds no row, and the record and the row equal those of the same prune without a kill on a twin record.
+// Source of truth: docs/spec/data.md#prune-restart (the test `prune::restart_after_crash` with `--kinds`), the twin
+// pruned here without a kill.
 #[tokio::test]
 async fn restart_after_crash_kind() {
-    let action = Action::Kind {
-        kind: 4,
-        to: None,
-        before: None,
-        stores: bigbrotr_core::Level::Skip,
-    };
+    let action = kinds("4", None, None, Level::Skip);
     let (twin, events) = form_setup().await;
     let before = record_rows(&twin).await;
-    confirmed(twin.store(), action).await;
+    confirmed(twin.store(), action.clone()).await;
     let want = record_rows(&twin).await;
     assert_eq!(want, without(&before, &of(&events, |e| e.kind.0 == 4)));
     let want_log = log(&twin).await;
@@ -2271,7 +2502,7 @@ async fn restart_after_crash_kind() {
 
     for stop in [0u8, 1, 2, 3] {
         let (db, _) = form_setup().await;
-        prune::apply_with(db.store(), action, Hooks::killed(stop))
+        prune::apply_with(db.store(), action.clone(), Hooks::killed(stop))
             .await
             .unwrap();
         let (code, doc) = doctor(&db).await;
@@ -2332,7 +2563,7 @@ async fn sightings_rows(db: &TempDb) -> Vec<String> {
         .collect()
 }
 
-// Property: `--kind 4 --to lean` writes each row of kind 4 again at `lean`: after the merge each of the 12 rows has
+// Property: `--kinds 4 --to lean` writes each row of kind 4 again at `lean`: after the merge each of the 12 rows has
 // no content and keeps its tags, signature, `content_len` and `ins`; kind 1 and the sightings are as before; its plan
 // names `full → lean`, 12 rows in 4 partitions, and changes nothing. Then `--to meta` takes them from `lean` to `meta`
 // (none of the tags `t` and `e`, a signature of zeros) and queues the rebuild of `tags`; a third run finds
@@ -2344,21 +2575,19 @@ async fn level_rewrites_in_place() {
     let (db, _) = form_setup().await;
     let before = bodies(&db).await;
     let sightings = sightings_rows(&db).await;
-    let to = |to, stores| Action::Kind {
-        kind: 4,
-        to: Some(to),
-        before: None,
-        stores,
-    };
-    let lean = to(Poorer::Lean, bigbrotr_core::Level::Lean);
-    let plan = prune::apply(db.store(), lean, None, true).await.unwrap();
+    let to = |to, stores| kinds("4", Some(to), None, stores);
+    let lean = to(Poorer::Lean, Level::Lean);
+    let plan = prune::apply(db.store(), lean.clone(), None, true)
+        .await
+        .unwrap();
     assert_eq!(
-        (plan.what.as_str(), plan.events, plan.from.clone()),
+        (plan.what.as_str(), plan.events, plan.kinds[0].from.clone()),
         ("level", Some(12), vec!["full".to_owned()])
     );
     let text = plan.render(Marks::PIPE);
     assert!(
-        text.contains("plan     kind 4 full → lean · 12 rows in 4 partitions (2024-11 → 2025-02)"),
+        text.contains("plan     kind 4 full → lean · 12 rows in 4 partitions\n")
+            && text.contains("4 partitions (2024-11 → 2025-02),\n"),
         "{text}"
     );
     assert!(
@@ -2393,15 +2622,15 @@ async fn level_rewrites_in_place() {
         marks(&["events"], &[202_411, 202_412, 202_501, 202_502])
     );
 
-    let meta = to(Poorer::Meta, bigbrotr_core::Level::Skip);
-    let doc = confirmed(db.store(), meta).await;
+    let meta = to(Poorer::Meta, Level::Skip);
+    let doc = confirmed(db.store(), meta.clone()).await;
     assert_eq!(
-        (doc.rows, doc.from.clone(), doc.rebuilds.clone()),
+        (doc.rows, doc.kinds[0].from.clone(), doc.rebuilds.clone()),
         (12, vec!["lean".to_owned()], vec!["rebuild:tags".to_owned()])
     );
     let want: Vec<Body> = before.iter().map(|b| at("meta", b)).collect();
     assert_eq!(bodies(&db).await, want);
-    assert_eq!(confirmed(db.store(), meta).await.id, None);
+    assert_eq!(confirmed(db.store(), meta).await.kinds[0].id, None);
     assert_eq!(
         forms_logged(&db).await,
         vec![
@@ -2424,6 +2653,210 @@ async fn level_rewrites_in_place() {
     doctor_clean(&db).await;
 }
 
+// Property: `prune --kinds 4,1059 --to lean --confirm=4,1059` rewrites every row of the two kinds at `lean` and leaves
+// each row of the kinds 1 and 7 and every sighting as it was, with one `prune_log` row per kind in the order typed, and
+// names the 12 rows of each kind. A confirmation that is one kind of the list, the list in another order, or none is
+// exit 2 and changes nothing; so is, as the SQL user `collect`, the whole command. Then `--kinds 1000-60000 --before
+// 2025-01` removes the kind 1059 of the first two months and no other row: the kinds of the range that the record does
+// not hold are 0 rows and write no row. Source of truth: docs/spec/cli.md#prune (one action per kind, the name is the
+// kinds as typed), docs/spec/data.md#levels, and the rows read before the prunes.
+#[tokio::test]
+async fn kinds_list() {
+    let (db, events) = form_setup_of(&[1, 4, 7, 1059]).await;
+    let before = bodies(&db).await;
+    let sightings = sightings_rows(&db).await;
+    let lean = ["--kinds", "4,1059", "--to", "lean"];
+    let confirm = |name: &'static str| [&lean[..], &[name]].concat();
+    for flags in [
+        lean.to_vec(),
+        confirm("--confirm=4"),
+        confirm("--confirm=1059,4"),
+    ] {
+        let e = command_at(db.store(), &flags, Some(Level::Lean))
+            .await
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{flags:?}: {e}");
+    }
+    let named = confirm("--confirm=4,1059");
+    let collect = db.store_as("collect").await;
+    let e = command_at(&collect, &named, Some(Level::Lean))
+        .await
+        .unwrap_err();
+    assert_may_not_drop(&e, &db.user("collect"));
+    assert_eq!(bodies(&db).await, before);
+    assert!(log(&db).await.is_empty());
+
+    let doc = command_at(db.store(), &named, Some(Level::Lean))
+        .await
+        .unwrap();
+    assert_eq!(
+        doc.kinds
+            .iter()
+            .map(|k| (k.kind, k.events, k.id))
+            .collect::<Vec<_>>(),
+        [(4, 12, Some(1)), (1059, 12, Some(2))]
+    );
+    let want: Vec<Body> = before
+        .iter()
+        .map(|b| match b.kind {
+            4 | 1059 => Body {
+                level: "lean".to_owned(),
+                content: String::new(),
+                ..b.clone()
+            },
+            _ => b.clone(),
+        })
+        .collect();
+    assert_eq!(bodies(&db).await, want);
+    assert_eq!(sightings_rows(&db).await, sightings);
+    let logged = |kinds: &str| {
+        (
+            "level".to_owned(),
+            format!(r#"{{"kinds":[{kinds}],"to":"lean"}}"#),
+            "events".to_owned(),
+            "done".to_owned(),
+            3,
+        )
+    };
+    assert_eq!(forms_logged(&db).await, [logged("4"), logged("1059")]);
+    doctor_clean(&db).await;
+
+    let rows = record_rows(&db).await;
+    let range = [
+        "--kinds",
+        "1000-60000",
+        "--before",
+        "2025-01",
+        "--confirm=1000-60000",
+    ];
+    let doc = command_at(db.store(), &range, Some(Level::Skip))
+        .await
+        .unwrap();
+    assert_eq!(doc.events, Some(6));
+    assert_eq!(doc.kinds.len(), 59_001);
+    let gone = of(&events, |e| e.kind.0 == 1059 && e.created_at < m_start());
+    assert_eq!(record_rows(&db).await, without(&rows, &gone));
+    assert_eq!(log(&db).await.len(), 3);
+    doctor_clean(&db).await;
+}
+
+// Property: `--kinds 4,1059` with no `--to` removes both kinds in one command, events and sightings, and leaves every
+// row of kind 1 as it was: one `prune_log` row per kind, each `done`, no key left in `prune_keys`, `prune_pause` free
+// and `doctor` clean. Each kind has a pause of its own: the token of the collect fence after step 3 of kind 4 is not
+// the one before the command, and kind 1059 writes a third one. Source of truth: docs/spec/cli.md#prune (one action per
+// kind), docs/spec/collect.md#prune-pause (every form that removes events takes the lock and replaces the token, and
+// frees the lock before its row says `done`), the fixture's events, and `record_rows` before the prune.
+#[tokio::test]
+async fn kinds_list_removes_two_stored_kinds() {
+    let (db, events) = form_setup_of(&[1, 4, 1059]).await;
+    let rows = record_rows(&db).await;
+    let before = fence_token(&db).await;
+    let mut first = String::new();
+    let doc = prune::apply_with(
+        db.store(),
+        kinds("4,1059", None, None, Level::Skip),
+        Hooks::awaiting(3, async {
+            assert!(prune::pause_held(db.store()).await.unwrap());
+            first = fence_token(&db).await;
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        doc.kinds
+            .iter()
+            .map(|k| (k.kind, k.events, k.id))
+            .collect::<Vec<_>>(),
+        [(4, 12, Some(1)), (1059, 12, Some(2))]
+    );
+    let gone = of(&events, |e| e.kind.0 != 1);
+    assert_eq!(gone.len(), 24);
+    assert_eq!(record_rows(&db).await, without(&rows, &gone));
+    let logged = |kind: &str| {
+        (
+            "kind".to_owned(),
+            format!(r#"{{"kinds":[{kind}]}}"#),
+            "sightings,events".to_owned(),
+            "done".to_owned(),
+            3,
+        )
+    };
+    assert_eq!(forms_logged(&db).await, [logged("4"), logged("1059")]);
+    let left: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM prune_keys")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    assert_ne!(first, before);
+    assert_ne!(fence_token(&db).await, first);
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+    doctor_clean(&db).await;
+}
+
+// Property (restricted: the disk fills during the command): `--kinds 4,1059 --to lean` that finds no room for kind 1059
+// exits 1, and its problem names 4 as done and 1059 as left; the rows of 4 are `lean`, those of 1059 are as before, and
+// 1059 has no `prune_log` row. The same command with room does the rest: kind 4 has 0 rows left, 1059 is `lean`. A
+// list whose first kind stops inside its steps names every kind as left, its row stays `running`, and the same command
+// finishes it and goes on with the next one. Source of truth: docs/spec/cli.md#prune ("the problem names the kinds done
+// and the kinds left, and the same command goes on"), docs/spec/data.md#prune ("Rewrites under a full disk"), and the
+// rows read here.
+#[tokio::test]
+async fn kinds_stop_names_what_is_left() {
+    let levels = async |db: &TempDb, kind: u16| -> BTreeSet<String> {
+        let bodies = bodies(db).await;
+        let of = bodies.into_iter().filter(|b| b.kind == kind);
+        of.map(|b| b.level).collect()
+    };
+    let one = |level: &str| BTreeSet::from([level.to_owned()]);
+    let full = async |db: &TempDb| engine_refusal(db, u64::MAX / 2).await;
+
+    let (db, _) = form_setup_of(&[4, 1059]).await;
+    let list = || kinds("4,1059", Some(Poorer::Lean), None, Level::Lean);
+    let e = prune::apply_with(db.store(), list(), Hooks::awaiting(3, full(&db)))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::PruneNoRoom { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    let text = e.to_string();
+    assert!(text.contains("; kinds done: 4; kinds left: 1059"), "{text}");
+    assert!(!text.contains("nothing was changed"), "{text}");
+    assert_eq!(levels(&db, 4).await, one("lean"));
+    assert_eq!(levels(&db, 1059).await, one("full"));
+    assert_eq!(log(&db).await.len(), 1);
+    engine_refusal(&db, 0).await;
+    let doc = confirmed(db.store(), list()).await;
+    assert_eq!(
+        doc.kinds.iter().map(|k| k.events).collect::<Vec<_>>(),
+        [0, 12]
+    );
+    assert!(doc.render(Marks::PIPE).contains("kind 4 · 0 rows"));
+    assert_eq!(levels(&db, 1059).await, one("lean"));
+    doctor_clean(&db).await;
+
+    let (db, _) = form_setup_of(&[4, 1059]).await;
+    let list = || kinds("1059,4", Some(Poorer::Lean), None, Level::Lean);
+    let e = prune::apply_with(db.store(), list(), Hooks::awaiting(2, full(&db)))
+        .await
+        .unwrap_err();
+    let text = e.to_string();
+    assert!(
+        text.contains("; kinds done: none; kinds left: 1059, 4"),
+        "{text}"
+    );
+    assert!(
+        text.contains("prune_log row 1 stays running at step 2 of 3"),
+        "{text}"
+    );
+    engine_refusal(&db, 0).await;
+    let doc = confirmed(db.store(), list()).await;
+    assert_eq!(doc.finished, [1]);
+    assert_eq!(levels(&db, 4).await, one("lean"));
+    assert_eq!(levels(&db, 1059).await, one("lean"));
+    doctor_clean(&db).await;
+}
+
 /// The rows of `events` after a merge, each column of a row in one text.
 async fn event_rows(db: &TempDb) -> Vec<String> {
     db.clickhouse()
@@ -2437,7 +2870,7 @@ async fn event_rows(db: &TempDb) -> Vec<String> {
         .unwrap()
 }
 
-// Property: the rows that `--kind K --to meta` writes from `full` rows and from `lean` rows equal, column by column, those
+// Property: the rows that `--kinds <list> --to meta` writes from `full` rows and from `lean` rows equal, column by column, those
 // that the writer stores for the same events at `meta`: with a `d` and an `expiration` in any order, with a second one of
 // each, with more elements, with no value, with an empty tag, and with neither, for an addressable kind and for kinds
 // that keep no `d`. Source of truth: the rows of the writer, read by SQL from a second database.
@@ -2489,15 +2922,12 @@ async fn to_meta_equals_writer() {
         stored([Level::Full, Level::Lean]).await,
         stored([Level::Meta, Level::Meta]).await,
     );
-    for kind in [1, 10_002, 30_000, 39_999] {
-        let action = Action::Kind {
-            kind,
-            to: Some(Poorer::Meta),
-            before: None,
-            stores: Level::Meta,
-        };
-        assert_eq!(confirmed(rewritten.store(), action).await.rows, 7);
-    }
+    let list = kinds("1,10002,30000,39999", Some(Poorer::Meta), None, Level::Meta);
+    let doc = confirmed(rewritten.store(), list).await;
+    assert_eq!(
+        doc.kinds.iter().map(|k| k.events).collect::<Vec<_>>(),
+        [7; 4]
+    );
     let want = event_rows(&written).await;
     assert_eq!(want.len(), 28);
     assert_eq!(event_rows(&rewritten).await, want);
@@ -2607,17 +3037,12 @@ async fn only_forms_that_remove_events_pause() {
 
     for action in [
         provenance(M),
-        Action::Kind {
-            kind: 4,
-            to: Some(Poorer::Lean),
-            before: None,
-            stores: bigbrotr_core::Level::Lean,
-        },
+        kinds("4", Some(Poorer::Lean), None, Level::Lean),
     ] {
-        let doc = prune::apply_with(db.store(), action, Hooks::bounded(Duration::ZERO))
+        let doc = prune::apply_with(db.store(), action.clone(), Hooks::bounded(Duration::ZERO))
             .await
             .unwrap();
-        assert!(doc.id.is_some(), "{action:?}");
+        assert!(doc.ok, "{action:?}");
     }
     assert_eq!(
         forms_logged(&db)
@@ -2630,9 +3055,9 @@ async fn only_forms_that_remove_events_pause() {
     drop(lock);
 }
 
-// Property: `--kind 4 --to lean` while the file stores kind 4 `full`, `--kind 4` while it stores kind 4 `lean`,
-// `--provenance --before M` while `provenance = "all"` and `since` asks history for months before M, `--kind` from the
-// command tree without the level of the file, a confirmation that is not the name, and (restricted) `--author` and
+// Property: `--kinds 4 --to lean` while the file stores kind 4 `full`, `--kinds 4` while it stores kind 4 `lean`,
+// `--provenance --before M` while `provenance = "all"` and `since` asks history for months before M, `--kinds` from the
+// command tree without the levels of the file, a confirmation that is not the name, and (restricted) `--author` and
 // `--to lean` as the SQL user `collect`, each exit 2 and change nothing: no row, no job, no mark, the record as
 // before. Source of truth: docs/spec/config.md#prune (the stops of
 // `prune`), docs/spec/cli.md#exit-codes (2: `prune` refused).
@@ -2640,15 +3065,10 @@ async fn only_forms_that_remove_events_pause() {
 async fn refusals_exit_2() {
     let (db, events) = form_setup().await;
     let before = record_rows(&db).await;
-    let kind = |to, stores| Action::Kind {
-        kind: 4,
-        to,
-        before: None,
-        stores,
-    };
+    let kind = |to, stores| kinds("4", to, None, stores);
     let cases = [
-        (kind(Some(Poorer::Lean), bigbrotr_core::Level::Full), "4"),
-        (kind(None, bigbrotr_core::Level::Lean), "4"),
+        (kind(Some(Poorer::Lean), Level::Full), "4"),
+        (kind(None, Level::Lean), "4"),
         (
             Action::Provenance {
                 month: month(M),
@@ -2661,7 +3081,7 @@ async fn refusals_exit_2() {
         (Action::Id(events[0].id), "4"),
     ];
     for (action, confirm) in cases {
-        let e = prune::apply(db.store(), action, Some(confirm), false)
+        let e = prune::apply(db.store(), action.clone(), Some(confirm), false)
             .await
             .unwrap_err();
         assert!(matches!(e, Error::PruneRefused { .. }), "{action:?}: {e}");
@@ -2669,7 +3089,7 @@ async fn refusals_exit_2() {
     }
     let Error::PruneRefused { reason, fix } = prune::apply(
         db.store(),
-        kind(Some(Poorer::Lean), bigbrotr_core::Level::Full),
+        kind(Some(Poorer::Lean), Level::Full),
         Some("4"),
         false,
     )
@@ -2683,7 +3103,7 @@ async fn refusals_exit_2() {
         fix,
         "\"4\" = \"lean\"   (then: bigbrotr config check, docker compose restart collect)"
     );
-    let e = command(db.store(), &["--kind", "4", "--confirm=4"])
+    let e = command(db.store(), &["--kinds", "4", "--confirm=4"])
         .await
         .unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
@@ -2691,7 +3111,7 @@ async fn refusals_exit_2() {
     let collect = db.store_as("collect").await;
     for action in [
         Action::Author(events[0].pubkey),
-        kind(Some(Poorer::Lean), bigbrotr_core::Level::Lean),
+        kind(Some(Poorer::Lean), Level::Lean),
     ] {
         let name = action.name();
         let e = prune::apply(&collect, action, Some(&name), false)
@@ -2708,8 +3128,8 @@ async fn refusals_exit_2() {
 
 // Property: each form writes its `prune_log` row with its `what` and `arg`, and each form with a lightweight delete
 // marks exactly the partitions of the tables where it removed rows: `--provenance --before 2024-12` drops the
-// sightings of 2024-11 and marks nothing; `--kind 1 --before 2025-01` marks the events of 2024-11 and 2024-12 and the
-// sightings of 2024-12 only; `--kind 4 --to lean --before 2024-12` rewrites the 3 rows of 2024-11; `--author` of
+// sightings of 2024-11 and marks nothing; `--kinds 1 --before 2025-01` marks the events of 2024-11 and 2024-12 and the
+// sightings of 2024-12 only; `--kinds 4 --to lean --before 2024-12` rewrites the 3 rows of 2024-11; `--author` of
 // author 2 adds the events and sightings of 2025-01 and 2025-02; `--id` of an event of 2025-02 adds nothing new. Source of truth: the arg shapes of docs/spec/data.md#small-record, "Every form with a lightweight delete
 // sets repeats.pruned_at for each partition it touched" (docs/spec/data.md#prune), and the fixture.
 #[tokio::test]
@@ -2718,27 +3138,13 @@ async fn removed_marker() {
     let a2 = events[4].pubkey;
     confirmed(db.store(), provenance("2024-12")).await;
     assert!(marked(&db).await.is_empty());
-    confirmed(
-        db.store(),
-        Action::Kind {
-            kind: 1,
-            to: None,
-            before: Some(month(M)),
-            stores: bigbrotr_core::Level::Skip,
-        },
-    )
-    .await;
+    confirmed(db.store(), kinds("1", None, Some(month(M)), Level::Skip)).await;
     let mut want = marks(&["events"], &[202_411, 202_412]);
     want.extend(marks(&["sightings"], &[202_412]));
     assert_eq!(marked(&db).await, want);
     let lean = confirmed(
         db.store(),
-        Action::Kind {
-            kind: 4,
-            to: Some(Poorer::Lean),
-            before: Some(month("2024-12")),
-            stores: bigbrotr_core::Level::Lean,
-        },
+        kinds("4", Some(Poorer::Lean), Some(month("2024-12")), Level::Lean),
     )
     .await;
     assert_eq!((lean.rows, lean.months.clone()), (3, vec![202_411]));
@@ -2789,7 +3195,7 @@ async fn engine_refusal(db: &TempDb, bytes: u64) {
 }
 
 // Property (restricted: a full disk; the reviews of #2192): with the engine refusal of `events` above the free space,
-// so free space is under the collection guard, `--kind 4 --to lean` and `--author` are refused with exit 1 (not
+// so free space is under the collection guard, `--kinds 4 --to lean` and `--author` are refused with exit 1 (not
 // enough disk), as a dry run too, and write no row. A `--to lean` stopped after step 0 then waits for room: `prune
 // --before 2024-12` drops its month beside it, the start of maintain (`finish_running`) finishes nothing and returns,
 // and `doctor` exits 0 with the warning. A third prune while the drop runs exits 1 and names both rows: the drop
@@ -2803,18 +3209,13 @@ async fn engine_refusal(db: &TempDb, bytes: u64) {
 async fn level_on_a_full_disk() {
     let (db, events) = form_setup().await;
     let before = bodies(&db).await;
-    let lean = Action::Kind {
-        kind: 4,
-        to: Some(Poorer::Lean),
-        before: None,
-        stores: bigbrotr_core::Level::Lean,
-    };
+    let lean = kinds("4", Some(Poorer::Lean), None, Level::Lean);
     let author = Action::Author(events[2].pubkey);
     engine_refusal(&db, u64::MAX / 2).await;
-    for action in [lean, author] {
+    for action in [lean.clone(), author.clone()] {
         for dry_run in [true, false] {
             let name = action.name();
-            let e = prune::apply(db.store(), action, Some(&name), dry_run)
+            let e = prune::apply(db.store(), action.clone(), Some(&name), dry_run)
                 .await
                 .unwrap_err();
             assert!(matches!(e, Error::PruneNoRoom { .. }), "{action:?}: {e}");
@@ -2827,12 +3228,12 @@ async fn level_on_a_full_disk() {
     assert_eq!(bodies(&db).await, before);
 
     engine_refusal(&db, 0).await;
-    prune::apply_with(db.store(), lean, Hooks::killed(0))
+    prune::apply_with(db.store(), lean.clone(), Hooks::killed(0))
         .await
         .unwrap();
     engine_refusal(&db, u64::MAX / 2).await;
     let third = async {
-        let e = prune::apply(db.store(), author, Some(&author.name()), false)
+        let e = prune::apply(db.store(), author.clone(), Some(&author.name()), false)
             .await
             .unwrap_err();
         assert!(matches!(e, Error::PruneRunning { .. }), "{e}");
@@ -3032,12 +3433,7 @@ async fn level_writes_only_missing_copies() {
         (fours_at(&db, "lean").await, fours_at(&db, "full").await),
         (4, 12)
     );
-    let lean = Action::Kind {
-        kind: 4,
-        to: Some(Poorer::Lean),
-        before: None,
-        stores: bigbrotr_core::Level::Lean,
-    };
+    let lean = kinds("4", Some(Poorer::Lean), None, Level::Lean);
     let e = prune::apply_with(
         db.store(),
         lean,
@@ -3088,12 +3484,7 @@ async fn fours_merged(db: &TempDb) -> BTreeMap<String, usize> {
 async fn level_stops_for_room_before_its_deletes() {
     let (db, _) = form_setup().await;
     merges(&db, "STOP").await;
-    let lean = Action::Kind {
-        kind: 4,
-        to: Some(Poorer::Lean),
-        before: None,
-        stores: bigbrotr_core::Level::Lean,
-    };
+    let lean = kinds("4", Some(Poorer::Lean), None, Level::Lean);
     let copied = async {
         assert_eq!(
             (fours_at(&db, "full").await, fours_at(&db, "lean").await),

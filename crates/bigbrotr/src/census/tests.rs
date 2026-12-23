@@ -141,7 +141,9 @@ async fn checks_dial() {
         gap,
     );
     let store = db.store_as("census").await;
-    let held = cycle::start(&store, &Wall).await.unwrap();
+    let held = cycle::start(&store, &Wall, Installation::new(1))
+        .await
+        .unwrap();
     let metrics = CensusMetrics::default();
     // An `active` `unknown` relay is due at once, so the first round checks the three.
     let last = cycle::slice_end(now) / 1_000;

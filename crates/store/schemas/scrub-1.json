@@ -41,6 +41,17 @@
     "ok": {
       "description": "No bad row.",
       "type": "boolean"
+    },
+    "stop": {
+      "description": "Whether a person may stop the run, and what a stop leaves; absent in the sample of a restore (v0.3).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Stop"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -57,6 +68,37 @@
       "type": "string",
       "enum": [
         "bigbrotr.scrub/1"
+      ]
+    },
+    "Stop": {
+      "description": "The key `stop` of the document of a command that runs long.",
+      "type": "object",
+      "properties": {
+        "detail": {
+          "description": "What a stop leaves and how to go on, one sentence.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/StopState"
+        }
+      },
+      "required": [
+        "state",
+        "detail"
+      ]
+    },
+    "StopState": {
+      "oneOf": [
+        {
+          "description": "Ctrl-C or a lost terminal loses no work that cannot go on.",
+          "type": "string",
+          "const": "safe"
+        },
+        {
+          "description": "The work starts again at zero.",
+          "type": "string",
+          "const": "not_safe"
+        }
       ]
     }
   }

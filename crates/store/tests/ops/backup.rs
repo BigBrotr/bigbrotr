@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_store::Error;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
@@ -18,8 +17,9 @@ use bigbrotr_store::ops::backup::{
     BackupCmd, ConfigFile, Expired, Point, Report, Run, run, run_with,
 };
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::{Checked, Facts, Hooks};
+use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::{Error, Store};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper_util::client::legacy::Client;
@@ -2354,8 +2354,11 @@ async fn backup_run_needs_disk_free_min() {
         facts: facts.clone(),
     };
     for (command, e) in [
-        ("backup run", backup_run(&facts).run(db.store()).await),
-        ("backup verify", verify.run(db.store()).await),
+        (
+            "backup run",
+            backup_run(&facts).run(db.store(), &mut |_| {}).await,
+        ),
+        ("backup verify", verify.run(db.store(), &mut |_| {}).await),
     ] {
         let e = e.unwrap_err();
         assert_eq!(e.exit_code(), 2, "{e}");
@@ -2374,7 +2377,7 @@ async fn backup_run_needs_disk_free_min() {
         .join(format!("{}-bigbrotr.toml", db.name()));
     std::fs::write(&file, "[collect]\n").unwrap();
     let Report::Run(done) = backup_run(&checked(&facts, &file))
-        .run(db.store())
+        .run(db.store(), &mut |_| {})
         .await
         .unwrap()
     else {
@@ -2386,6 +2389,24 @@ async fn backup_run_needs_disk_free_min() {
         2
     );
     assert_eq!(backup_jobs(&db).await, 1);
+    // `--all` runs long, so its plan and its document say whether a person may stop it; one step has neither
+    // (docs/spec/cli.md#output).
+    for all in [true, false] {
+        let verify = BackupCmd::Verify {
+            id: Some(done.id.clone()),
+            all,
+            facts: checked(&facts, &file),
+        };
+        let mut plans = 0;
+        let doc = verify.run(db.store(), &mut |_| plans += 1).await.unwrap();
+        assert_eq!(plans, u32::from(all));
+        let doc = serde_json::to_value(&doc).unwrap();
+        let stop = serde_json::json!({
+            "state": "safe",
+            "detail": "the proofs of the partitions done stay; run again, it proves the others first"
+        });
+        assert_eq!(doc.get("stop"), all.then_some(&stop), "{doc}");
+    }
     std::fs::remove_file(&file).unwrap();
     std::fs::remove_file(&credentials_file).unwrap();
     clean(&target).await;
@@ -2416,12 +2437,16 @@ async fn backup_run_copies_the_checked_file() {
         );
     };
 
-    let gone = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    let gone = backup_run(&checked(&facts, &file))
+        .run(db.store(), &mut |_| {})
+        .await;
     refused(gone.unwrap_err(), std::io::ErrorKind::NotFound);
     let bytes = format!("# the file of -c, {}\n[collect]\n", db.name()).into_bytes();
     std::fs::write(&file, &bytes).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let unreadable = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    let unreadable = backup_run(&checked(&facts, &file))
+        .run(db.store(), &mut |_| {})
+        .await;
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     refused(
         unreadable.unwrap_err(),
@@ -2431,7 +2456,7 @@ async fn backup_run_copies_the_checked_file() {
     assert_eq!(backup_jobs(&db).await, 0);
 
     let Report::Run(done) = backup_run(&checked(&facts, &file))
-        .run(db.store())
+        .run(db.store(), &mut |_| {})
         .await
         .unwrap()
     else {
@@ -2492,7 +2517,9 @@ async fn backup_run_copies_only_a_regular_file() {
     assert_eq!(read, bytes, "the check reads the pipe");
     let stdin = std::path::PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
     for path in [stdin.as_path(), std::path::Path::new("/dev/null")] {
-        let e = backup_run(&checked(&facts, path)).run(db.store()).await;
+        let e = backup_run(&checked(&facts, path))
+            .run(db.store(), &mut |_| {})
+            .await;
         refused(e.unwrap_err(), path, not_regular);
     }
     drop(reader);
@@ -2519,7 +2546,9 @@ async fn backup_run_copies_only_a_regular_file() {
         let file = file.clone();
         move || std::fs::write(file, later)
     });
-    let e = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    let e = backup_run(&checked(&facts, &file))
+        .run(db.store(), &mut |_| {})
+        .await;
     refused(e.unwrap_err(), &file, not_regular);
     assert_eq!(
         std::fs::read(&file).unwrap(),
@@ -2531,7 +2560,9 @@ async fn backup_run_copies_only_a_regular_file() {
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, bytes).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let e = backup_run(&checked(&facts, &file)).run(db.store()).await;
+    let e = backup_run(&checked(&facts, &file))
+        .run(db.store(), &mut |_| {})
+        .await;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let denied = std::io::ErrorKind::PermissionDenied;
     refused(e.unwrap_err(), &file, &format!("cannot be read: {denied}"));
@@ -2560,13 +2591,14 @@ async fn credentials_refused(db: &TempDb, target: &Target, facts: &Facts, rule: 
         (
             "backup list",
             BackupCmd::List {
+                from: None,
                 page: Page::default(),
                 facts: facts.clone(),
             },
         ),
     ];
     for (name, command) in commands {
-        let Err(e) = command.run(db.store()).await else {
+        let Err(e) = command.run(db.store(), &mut |_| {}).await else {
             panic!("{name}, {rule}: the file was used");
         };
         assert_eq!(e.exit_code(), 2, "{name}: {e}");
@@ -2651,7 +2683,11 @@ async fn key_file_rules() {
     mode(0o640);
     credentials_refused(&db, &target, &facts, "mode 0640: ").await;
     mode(0o600);
-    let Report::Run(done) = backup_run(&facts).run(db.store()).await.unwrap() else {
+    let Report::Run(done) = backup_run(&facts)
+        .run(db.store(), &mut |_| {})
+        .await
+        .unwrap()
+    else {
         panic!("not the document of backup run")
     };
     assert!(done.ok);
@@ -2822,7 +2858,9 @@ async fn json_matches_schema() {
     let target = target(&a).await;
     let done = run(a.store(), &target, plan(start())).await.unwrap();
     let id = done.id.clone();
-    let listed = list::run(a.store(), &target).await.unwrap();
+    let listed = list::page(a.store(), &target, usize::MAX, None)
+        .await
+        .unwrap();
     assert_eq!(listed.items.len(), 1);
     let manifest = target
         .get(&format!("backups/{id}/BACKUP.json"))
@@ -2994,4 +3032,52 @@ fn schemas_hold_the_read_keys() {
             "backup-1.json: format: no value bigbrotr.backup/1",
         ]
     );
+}
+
+// Property: before `.env` names a target (`BIGBROTR_BACKUP_URL` unset, or empty as Compose gives a line that `.env`
+// does not have), `backup list --from s3://...` lists the backups at that target, on engines with no table too; with a
+// target set, a `--from` that names another one exits 2 and one that names the same lists it, by the rule of `restore
+// --from`. `restore --list` is no command: exit 2. Source of truth: docs/spec/cli.md#backup, the id of the backup made
+// here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_from_before_env() {
+    use super::restore::command;
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let done = run(db.store(), &target, plan(start())).await.unwrap();
+    let (set, credentials_file) = binary_facts(&db);
+    let url = target_url(&db);
+    let fresh = TempDb::unmigrated().await;
+    let listed = async |store: &Store, backup_url: Option<&str>| {
+        let facts = Facts {
+            backup_url: backup_url.map(str::to_owned),
+            ..set.clone()
+        };
+        match command(store, &["backup", "list", "--from", &url], &facts).await {
+            Ok(OpsReport::Backup(Report::List(doc))) => {
+                doc.items.into_iter().map(|i| i.id).collect::<Vec<_>>()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    for (store, backup_url) in [
+        (db.store(), None),
+        (db.store(), Some("")),
+        (fresh.store(), None),
+        (db.store(), Some(url.as_str())),
+    ] {
+        assert_eq!(listed(store, backup_url).await, [done.id.as_str()]);
+    }
+
+    let other = url.replacen("bigbrotr-test", "bigbrotr-other", 1);
+    for args in [
+        &["backup", "list", "--from", &other][..],
+        &["restore", "--list"],
+    ] {
+        let (code, text) = command(db.store(), args, &set).await.unwrap_err();
+        assert_eq!(code, 2, "{args:?}: {text}");
+    }
+    std::fs::remove_file(&credentials_file).unwrap();
+    clean(&target).await;
 }

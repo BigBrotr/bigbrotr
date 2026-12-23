@@ -187,6 +187,28 @@ pub async fn another_store(db: &TempDb) -> Store {
     .unwrap()
 }
 
+/// Writes 3 rows of `generateRandom` with a fixed seed into `table`.
+pub async fn random_rows(db: &TempDb, table: &str) {
+    let structure: String = db
+        .clickhouse()
+        .query(
+            "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', type)), ', ') FROM system.columns \
+             WHERE database = currentDatabase() AND table = ? AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
+        )
+        .bind(table)
+        .fetch_one()
+        .await
+        .unwrap();
+    db.clickhouse()
+        .query(&format!(
+            "INSERT INTO `{table}` SELECT * FROM generateRandom('{}', 618, 8, 2) LIMIT 3",
+            structure.replace('\'', "\\'")
+        ))
+        .execute()
+        .await
+        .unwrap();
+}
+
 /// The JSON of a report, as `--json` prints it.
 pub fn json(report: &OpsReport) -> String {
     serde_json::to_string(report).unwrap()

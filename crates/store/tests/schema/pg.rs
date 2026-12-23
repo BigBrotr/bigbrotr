@@ -1033,7 +1033,7 @@ async fn checkpoint_rows() {
         done_ins: 20_796,
         epoch: 2,
         canon: 3,
-        canon_removed: 0,
+        canon_removed: Some(0),
         kept_months: vec![202_611, 202_612],
         rolled: 20_700,
         state: derived::State::Rebuilding,
@@ -1041,6 +1041,7 @@ async fn checkpoint_rows() {
     };
     derived::put(pg, &d).await.unwrap();
     let done = Derived {
+        canon_removed: None,
         kept_months: vec![],
         state: derived::State::Ok,
         ..d.clone()
@@ -1049,7 +1050,7 @@ async fn checkpoint_rows() {
     assert_eq!(derived::get(pg, "relay_day").await.unwrap(), Some(done));
     assert_eq!(
         dump(pg, "derived").await,
-        ["(relay_day,20796,2,3,0,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
+        ["(relay_day,20796,2,3,,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
     );
 
     // level_raise

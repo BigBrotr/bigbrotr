@@ -782,7 +782,7 @@ def runner(jobs, gh="gh"):
     finally:
         os.rmdir(lock)
 
-def self_test():
+def self_test(scope_case=True):
     global ROOT, NEXT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, READY, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, PAUSE, IDLE, CACHE, DOCKER, POLL, GRACE, available, clock
     real = declared(JOBS, MEM_KB, STACK_KB, PAUSE)  # before the cases below replace the tables
     real_idle = (sorted(IDLE - set(JOBS)), sorted(IDLE & PAUSE), {j: shell_line(j, "true")[0] for j in JOBS})
@@ -1119,7 +1119,9 @@ def self_test():
         # --user reads), go comes at the kill and that act is not checked. A scope with no memory.max or no
         # memory.swap.max (no memory controller, no swap accounting) holds no bound while bound() says systemd and each
         # result line says limit=systemd: the job fails, and so does the case.
-        if bound()[1] != "systemd":
+        if not scope_case:
+            print("not run: --no-scope-case")
+        elif bound()[1] != "systemd":
             print("not run: no systemd-run here")
         else:
             kept, MEM_KB = MEM_KB, 65536
@@ -1171,8 +1173,8 @@ def self_test():
 
             def holds(got):
                 st, seen, hog_exit, sibling, events, result = got
-                assert hog_exit == ["137"], "no kill of the hog seen by the job in %s (its scope has no bound, or the kill ended it): %s" % (
-                    words(cg) or "no scope", got)
+                assert hog_exit == ["137"], "no kill of the hog seen by the job in %s (its scope has no bound, or the kill ended it): %s\nthe calls, with the output of the job: %s" % (
+                    words(cg) or "no scope", got, open(os.path.join(ROOT, "calls")).read()[-600:])
                 # The line is known by its id, the filter of killed(): its words changed in systemd 259 (#1817).
                 assert seen is None or seen[:1] and seen[0][0] and seen[0][1] == "active", \
                     "the user manager logged no kill, or stopped the job at it: %s" % (got,)
@@ -1732,9 +1734,10 @@ def main():
     ap.add_argument("job", nargs="?")
     ap.add_argument("rest", nargs=argparse.REMAINDER, help="add mutants: COMMIT [--base COMMIT] [--issue N] FILE...")
     ap.add_argument("--self-test", action="store_true", help="offline test with fake jobs")
+    ap.add_argument("--no-scope-case", action="store_true", help="the self-test without its case of a kill in a systemd scope")
     opt = ap.parse_args()
     if opt.self_test:
-        return self_test()
+        return self_test(not opt.no_scope_case)
     bad = declared(JOBS, MEM_KB, STACK_KB, PAUSE)
     if bad:
         sys.exit("tools/longrun: wrong memory declaration: " + "; ".join(bad))

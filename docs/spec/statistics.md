@@ -269,7 +269,7 @@ CREATE TABLE bigbrotr.derived_state (
   done_ins UInt16,
   epoch    UInt32,
   canon    UInt32,                         -- relay map version the table was built with
-  canon_removed UInt32,                    -- oldest map version of the rows kept for removed months; 0: none
+  canon_removed Nullable(UInt32),          -- oldest map version of the rows that a rebuild kept for removed months; NULL: none
   kept_months Array(UInt32),               -- months (YYYYMM) a monthly job keeps because their source was removed (#month-kept)
   state    Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3),
   updated  DateTime64(3)
@@ -291,12 +291,12 @@ Rebuild of one table:
 1. In PostgreSQL: `state = 'rebuilding'`, `epoch = epoch + 1`. Reads keep reading the current table, its last good state, and say "rebuilding since T" with the day of that state: the documents answer `200` with `rebuilding` on every surface ([api.md#res-stats](api.md#res-stats)).
 2. `DROP TABLE IF EXISTS <table>_next`, then create it as the table ([#in-place](#in-place)).
 3. D = the last closed insert day at the start; the relay map is the loaded one.
-4. For each `created_at` month of the record that still has record rows and that step 5 does not copy: fill the working tables with the slices of the month, with no key filter and `ins ≤ D`, then run the step file of the table with `d1 = 0`, `d2 = D` into `<table>_next`. The tables keyed by the first `ins` of a key get that `ins`, rolled up as [#roll-up](#roll-up) does for the insert days up to `rolled`. `author_relay` and `author_counts` have no `created_at` in their key, so two months can write one key: their months go into `<table>_part`, which the rebuild makes new as it makes `<table>_next` (`CREATE TABLE <table>_part AS <table> ENGINE = MergeTree ORDER BY` the key of the table; no migration holds it), and one statement sums `<table>_part` by the key into `<table>_next`.
-5. For tables keyed by `created_at` day or month: copy into `<table>_next`, unchanged, the rows of the months removed as a whole: `prune_log.what` = `months` or `keep` for every such table, and also `provenance` for the tables that read `sightings`. Those rows hold the re-added counts of the month too (`readded`). So a rebuild never erases what the statistics observed (rule 10); only `bigbrotr rebuild <table> --drop-removed` skips this step ([cli.md#rebuild](cli.md#rebuild)). Nothing else is copied: the months of a partial `prune` are computed again, and a removed import is in no row (rule 10). The copied rows keep the relay map of the build that wrote them: `canon_removed` = the oldest map version among the copied months (0 when step 5 copies nothing), and the cut names it apart from `canon` ([#reads](#reads)). The entity tables (`relay_span`, `author_kind`, `author_relay`, `current`, `deletion`) have no month in their key: every rebuild computes them from the record as it is, so after `prune` or `keep` they cover only the months still in the record; `author_dist` reads two of them and covers the same months; their `bb.*` views print "since <oldest kept month>", the rebuild report names the removed months they no longer count, and `config check` prints this limit when `keep` is set ([config.md#keep](config.md#keep)).
+4. For each `created_at` month of the record that still has record rows and that step 5 does not copy: fill the working tables with the slices of the month, with no key filter and `ins ≤ D`, then run the step file of the table with `d1 = 0`, `d2 = D` into `<table>_next`. A month that step 5 copies holds what the table saw up to its old `done_ins`, so only the insert days after it are read for that table, with the key filter: they add its re-added counts. The tables keyed by the first `ins` of a key get that `ins`, rolled up as [#roll-up](#roll-up) does for the insert days up to `rolled`. `author_relay` and `author_counts` have no `created_at` in their key, so two months can write one key: their months go into `<table>_part`, which the rebuild makes new as it makes `<table>_next` (`CREATE TABLE <table>_part AS <table> ENGINE = MergeTree ORDER BY` the key of the table; no migration holds it), and one statement sums `<table>_part` by the key into `<table>_next`.
+5. For tables keyed by `created_at` day or month: copy into `<table>_next`, unchanged, the rows of the months removed as a whole: `prune_log.what` = `months` or `keep` for every such table, and also `provenance` for the tables that read `sightings`. Those rows hold the re-added counts of the month too (`readded`). So a rebuild never erases what the statistics observed (rule 10); only `bigbrotr rebuild <table> --drop-removed` skips this step ([cli.md#rebuild](cli.md#rebuild)); what came again after the removal still counts in `readded` alone, as the day job counts it. The rebuild reads `prune_log` again after the last month: when a prune began meanwhile, it starts again from step 2, because the rows of a month can be gone before they were read. Nothing else is copied: the months of a partial `prune` are computed again, and a removed import is in no row (rule 10). The copied rows keep the relay map of the build that wrote them: `canon_removed` = the oldest map version among the copied rows: the one of the rebuild before when it kept some too, else the `canon` of the table before this rebuild. It is NULL when step 5 copies no row, and never 0 for that: 0 is the map before the first alias decision ([data.md#canonical](data.md#canonical)). The cut names it apart from `canon` ([#reads](#reads)). The entity tables (`relay_span`, `author_kind`, `author_relay`, `current`, `deletion`) have no month in their key: every rebuild computes them from the record as it is, so after `prune` or `keep` they cover only the months still in the record; `author_dist` reads two of them and covers the same months; their `bb.*` views print "since <oldest kept month>", the rebuild report names the removed months they no longer count, and `config check` prints this limit when `keep` is set ([config.md#keep](config.md#keep)).
 6. `EXCHANGE TABLES <table>_next AND <table>`, then drop the old table and `<table>_part`, `OPTIMIZE TABLE ... FINAL`. The drop and every `TRUNCATE` of a rebuild carry the drop settings of [data.md#drop-limits](data.md#drop-limits): `tags` passes the engine's 50 GB limit after about three full-density months (16.6 GB a month, measured, #523).
 7. `done_ins = D`, `canon` = the loaded map version, `canon_removed` as in step 5, `state = 'ok'`. The daily job continues at D + 1.
 
-A rebuild takes two job locks before step 1: the lock of the table, `rebuild:<table>`, and then `day_pass` ([#day-job](#day-job)). `bigbrotr rebuild` exits with an error when another process holds `rebuild:<table>`, and waits for `day_pass` while the day job of `maintain` holds it, with one line that says so; `maintain` starts no day while a rebuild holds `day_pass`. A rebuild asks the go-ahead before each month. A rebuild that stops is started again from step 1. `overlap`, `seen_only_here`, `replication_month`, `holder_month`, `author_volume_month` and the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`) are rebuilt by running the monthly job for every month; `follows`, `relay_list`, `write_relay_span`, `relay_declared`, `relay_list_stats`, `author_cohort`, `author_dist`, `follow_span` and `mutes` by their own step; `gone_month` by its step over every audit month; `relay_census_day` by its day step for every day, as `relay_reach`; `coverage_span` and `coverage_month` by their step ([#coverage](#coverage)) run once over the relays of every closed session that ended on or before D, with `as_of = D`; `relay_reach` by its day step for every day, from `relay_state_log` and `checks`. `rank` is not rebuilt: the next daily run writes it; `rank_runs` and `headline_log` are never rebuilt ([#rank](#rank), [#headline-log](#headline-log)).
+A rebuild takes two job locks before step 1: the lock of the table, `rebuild:<table>`, and then `day_pass` ([#day-job](#day-job)). `bigbrotr rebuild` exits with an error when another process holds `rebuild:<table>`, and waits for `day_pass` while the day job of `maintain` holds it, with one line that says so; `maintain` starts no day while a rebuild holds `day_pass`. A rebuild asks the go-ahead before each month. A rebuild that stops is started again from step 1: a table in state `rebuilding` whose lock `rebuild:<table>` is free is due. A table whose statement fails keeps its rows and that state, a table of the same run that reads it does not run, and the others go on. `overlap`, `seen_only_here`, `replication_month`, `holder_month`, `author_volume_month` and the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`) are rebuilt by running the monthly job for every month; `follows`, `relay_list`, `write_relay_span`, `relay_declared`, `relay_list_stats`, `author_cohort`, `author_dist`, `follow_span` and `mutes` by their own step; `active_authors` by its own step over every period of `author_day` (with `--drop-removed` without the days of the removed months); a table that is made from other tables is made after those of the same run, and its `done_ins` is their lowest; `gone_month` by its step over every audit month; `relay_census_day` by its day step for every day, as `relay_reach`; `coverage_span` and `coverage_month` by their step ([#coverage](#coverage)) run once over the relays of every closed session that ended on or before D, with `as_of = D`; `relay_reach` by its day step for every day, from `relay_state_log` and `checks`. `rank` is not rebuilt: the next daily run writes it; `rank_runs` and `headline_log` are never rebuilt ([#rank](#rank), [#headline-log](#headline-log)).
 
 **Locators** (`id_index`, `tags`, `by_time`, `by_author`) take steps 1, 3 and 7 directly on the table (after a `TRUNCATE`), and for step 4 one `INSERT ... SELECT` per `created_at` month that reads every row of `events` in the month, with no `ins` limit, because the chain keeps writing the locators during the rebuild (a duplicate row merges away); from v0.5 the read for `tags`, and that of a marked day ([data.md#locators](data.md#locators)), has `FINAL`, so a tag that a lowered row left out does not come back ([data.md#marked-gone](data.md#marked-gone)); their `derived` row is used only for `state`. While `state = 'rebuilding'`, a miss in the locator answers "index incomplete", as with an open mark ([data.md#locators](data.md#locators)).
 
@@ -313,7 +313,8 @@ When a table is rebuilt:
 | a release that moves a kind to another family or NIP of the kind registry ([data.md#kind-registry](data.md#kind-registry)) | `author_volume_month`, for the months with events of that kind |
 | a restore | every table but `rank`, `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)); the step `marked` has no table and goes on from the `done_ins` of the backup |
 | `prune --import N` ([data.md#prune](data.md#prune)) | every table but `rank`, `rank_runs` and `headline_log` |
-| a broken part of the table set aside by the engine ([data.md#unclean-stop](data.md#unclean-stop)) | that table |
+| a broken part of the table set aside by the engine ([data.md#unclean-stop](data.md#unclean-stop)) | that table; for a working table nothing: each pass makes it new |
+| a rebuild that stopped | that table |
 | a step of a `sum` table that did not end ([#sum-once](#sum-once)) | `author_kind`, `current` |
 | the user asks: `bigbrotr rebuild <table>` ([cli.md#rebuild](cli.md#rebuild)) | that table; with `--drop-removed` it is the one way to remove pruned rows from the statistics |
 
@@ -380,7 +381,7 @@ Four tables need the whole set of relays of each event of a month, so one job bu
 - <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, those that came again after a removal (`readded`) included, or `relay_removal_month` that the relays removed at least 1% of the month's pairs since then. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the oldest run first. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that. For `author_volume_month` the growth is 1% more events of M in `kind_day` ([#author-volume-rerun](#author-volume-rerun)): it reads no pair.
 - `overlap` covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)). `seen_only_here` and `replication_month` cover every relay.
 - It reads M in slices `[{a}, {b}]` of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
-- One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)). Every slice reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
+- One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)): M is not due for it before `overlap` ran for M, because with no pair every relay would be a group of one. What a run reads beside the record (the stored set of `overlap`, the content groups) it reads once, before the first slice, so every slice counts with the same set. Every slice reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
 - Each table keeps only its latest state per month (`as_of`), so a request with `as_of` gets `422 cut-not-kept` ([api.md#cut](api.md#cut)).
 - <a id="monthly-whole"></a>**The whole tables of the month end.** `author_cohort` ([#author-cohort](#author-cohort)) and `author_dist` ([#author-dist](#author-dist)) need every month, or the whole record, of each author. The job computes each of them whole, in chunks, on the first closed day after a month ends, and puts it in place with one exchange ([#in-place](#in-place)); a run that stops starts again from its first chunk. Between two runs they are up to a month old, and their `as_of` says so. They take no part in the re-run rule above.
 
@@ -398,7 +399,7 @@ Measured: top 1,000, densest month 2026-03, the pair count as a self join of the
 
 The v0.8 tables `deletion_compliance`, `no_holder_left`, `selective_absence` and `selective_absence_author` follow the same rules, each for its own month M: they run for M on the first closed day after M ends, and again for M when the last run is at least 30 days old and its inputs grew by at least 1% since then (start values): the sightings of M (`relay_day`), the `transitions`, `retention` and `samples` rows that name events of M, and the `ok` history sessions whose windows hold M. They read M in the same slices. A run replaces the month as [above](#month-replace): every cell of M with `as_of` = the day, and no cell of an earlier run.
 
-Open: the re-run values (30 days, 1%) are start values; the first live month sets them. The cost of `seen_only_here` and `replication_month` in the slice read, and the time of a month step of the v0.8 tables, are not measured.
+Open: the re-run values (30 days, 1%) are start values; the first live month sets them. The time of a whole month of `seen_only_here` and `replication_month` and of a month step of the v0.8 tables is not measured. One slice of 2.0 M events with 10.0 M sightings on 1,000 relays peaked at 487 MiB for `overlap`, 650 MiB for `seen_only_here` and 168 MiB for `replication_month`, each in under 3 s (measured on synthetic rows, ClickHouse 26.8.59.11, 4 threads, a limit of 763 MiB, a loaded host).
 
 Release: v0.4; the v0.8 tables v0.8
 
@@ -532,12 +533,9 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 
 INSERT INTO bigbrotr.replication
-SELECT month, kind, k, x, sum(delta) FROM (
-  SELECT toYYYYMM(toDateTime(least(created_at, 4294967295))) AS month, kind, x, k_before AS k, toInt64(-1) AS delta
-  FROM bigbrotr.day_events WHERE k_before > 0
-  UNION ALL
-  SELECT toYYYYMM(toDateTime(least(created_at, 4294967295))) AS month, kind, x, k_after AS k, toInt64(1) AS delta
-  FROM bigbrotr.day_events)
+SELECT toYYYYMM(toDateTime(least(created_at, 4294967295))) AS month, kind, b.1 AS k, x, sum(b.2)
+FROM bigbrotr.day_events
+ARRAY JOIN arrayFilter(b -> b.1 > 0, [(k_before, toInt64(-1)), (k_after, toInt64(1))]) AS b
 GROUP BY month, kind, k, x;   -- x: the insert day of the change; every day_events row is a change
 ```
 
@@ -1264,20 +1262,21 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 Built by the monthly job ([#monthly](#monthly)). Each slice writes every pair both ways, and one row per relay of the stored set with `r1 = r2`, where `n` is the events of that relay in the slice. `bb.overlap` publishes, per pair and month (rows with `r1 ≠ r2`), the columns `month, relay_url, r2_url, n, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`: `n` the shared events, `events_a` and `events_b` the events of r1 and of r2, the Jaccard index n / (events(r1) + events(r2) − n), and the containment of r1 in r2, `a_in_b` = n / events(r1), and of r2 in r1, `b_in_a` = n / events(r2). It takes events(r) from the row `r1 = r2 = r` of the same run. Why not from `relay_day`: the pairs are counted as of the `as_of` of the run. After the roll-up, `relay_day` with `ins ≤ as_of` is not exact when `as_of` is not a month end ([#roll-up](#roll-up)), and without the `ins` filter it counts pairs that came after the run. Then a relay could fall under the 0.99 threshold against its own stored pairs. The `r1 = r2` rows also keep the stored set, so a relay of the 1,000 that shares no event is still a group of one. They add at most 1,000 rows per month.
 
 ```sql
+-- once per run of month M: {top}, the stored set: the relays with the most events in M; a tie goes to the lower id
+SELECT relay FROM bigbrotr.relay_day FINAL
+WHERE multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day)) = {M} AND ins <= {d}   -- M is a partition value
+GROUP BY relay ORDER BY sum(n) DESC, relay LIMIT {top_relays};      -- 1,000 (#monthly)
+
 -- one slice of month M (monthly job): the events that two relays of the stored set share, each pair
 -- both ways, and one row per relay of the set with r1 = r2 and n = its events in the slice
 INSERT INTO bigbrotr.overlap_next
-WITH top AS (    -- the stored set: the relays with the most events in M; a tie goes to the lower id
-  SELECT relay FROM bigbrotr.relay_day FINAL
-  WHERE toYYYYMM(day) = {M} AND ins <= {d}
-  GROUP BY relay ORDER BY sum(n) DESC, relay LIMIT {top_relays})      -- 1,000 (#monthly)
 SELECT p.1 AS r1, {M} AS month, p.2 AS r2, count() AS n, {d} AS as_of
 FROM (SELECT arrayJoin(arrayFlatten(arrayMap(a -> arrayMap(b -> (a, b), rs), rs))) AS p   -- each pair both ways, and (r, r)
       FROM (SELECT groupUniqArray(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay)) AS rs
             FROM bigbrotr.sightings       -- per event, its canonical relays of the stored set, all sources
             WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
               AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
-              AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN (SELECT relay FROM top)
+              AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN {top}
             GROUP BY created_at, id))
 GROUP BY r1, r2
 SETTINGS optimize_aggregation_in_order = 1,   -- the events stream in the order of the sightings key
@@ -1345,30 +1344,28 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 
 -- one slice of month M (monthly job): the events with exactly one canonical relay, all sources
-SELECT relay, {M} AS month, declared, count() AS n, {d} AS as_of FROM (
-WITH one AS (
-  SELECT created_at, id, any(c) AS relay
-  FROM (SELECT created_at, id, kind, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
-        FROM bigbrotr.sightings
-        WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
-          AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import'))
-  GROUP BY created_at, id
-  HAVING uniqExact(c) = 1 AND any(kind) NOT IN ({restricted})),  -- restricted kinds: served only to a party
-a AS (SELECT created_at, id, any(pubkey) AS pubkey FROM bigbrotr.events
-      WHERE (created_at, id) IN (SELECT created_at, id FROM one) GROUP BY created_at, id),
-w AS (SELECT w.pubkey AS pubkey, w.url AS url, w.t_from AS t_from, w.t_to AS t_to, w.tags_known AS tags_known,
-             if(w.url = '', 0, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id)) AS relay
-      FROM bigbrotr.write_relay_span AS w LEFT JOIN bigbrotr.relays AS r ON r.url = w.url
-      WHERE w.pubkey IN (SELECT pubkey FROM a))
-SELECT one.relay AS relay,
-       multiIf(countIf(w.url = '') = 0 OR max(w.tags_known) = 0, 'unknown',   -- no version held, or it is at meta
-               countIf(w.relay = one.relay) > 0, 'yes', 'no') AS declared
-FROM one INNER JOIN a USING (created_at, id)
-LEFT JOIN w ON w.pubkey = a.pubkey AND w.t_from <= one.created_at AND one.created_at < w.t_to
-GROUP BY one.relay, one.created_at, one.id)
+INSERT INTO bigbrotr.seen_only_here_next
+SELECT one.r AS relay, {M} AS month,
+       multiIf(list.known = 0, 'unknown',          -- no version of its time, or it is at meta
+               has(list.relays, one.r), 'yes', 'no') AS declared, count() AS n, {d} AS as_of
+FROM (SELECT created_at, id, any(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c) AS r
+      FROM bigbrotr.sightings
+      WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
+        AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
+      GROUP BY created_at, id
+      HAVING uniqExact(c) = 1 AND NOT has({restricted}, any(kind))) AS one      -- restricted kinds: served only to a party
+INNER JOIN (SELECT DISTINCT created_at, id, pubkey FROM bigbrotr.events
+            WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}) AS e
+  ON e.created_at = one.created_at AND e.id = one.id
+ASOF LEFT JOIN (       -- the last version before the event: the spans of an author touch, and an empty one never held
+  SELECT w.pubkey AS pubkey, w.t_from AS t_from, max(w.tags_known) AS known,
+         groupUniqArrayIf(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id), r.id != 0) AS relays
+  FROM bigbrotr.write_relay_span AS w LEFT JOIN bigbrotr.relays AS r ON r.url = w.url
+  WHERE w.t_from < w.t_to AND w.pubkey IN (
+    SELECT pubkey FROM bigbrotr.events WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d})
+  GROUP BY w.pubkey, w.t_from) AS list ON list.pubkey = e.pubkey AND list.t_from <= e.created_at
 GROUP BY relay, declared
-SETTINGS join_use_nulls = 1;   -- an event with no version of its time gets NULL rows, so it reads unknown
--- the job sums the slices per (relay, month, declared) and inserts the month with as_of = d
+SETTINGS optimize_aggregation_in_order = 1;
 ```
 
 The statistic is named "seen only here": events of the month seen on this relay and on no other collected relay of this installation. It says what this installation saw, not what the network holds:
@@ -1401,21 +1398,20 @@ Built by the monthly job ([#monthly](#monthly)) from the same slices, beside `re
 - `held_at_last_audit`: the canonical relays that were seen holding it, less the relays whose latest removal of it (a `gone` transition, or a `retention` row whose range holds `created_at`) has no `back` after it. A relay that was never audited counts as holding. Release v0.5, with the audit.
 - `content_groups`: the distinct content groups among the relays seen holding it, with the default parameters of [#overlap](#overlap) and the `overlap` rows of M; a relay outside the 1,000 of `overlap` is a group of one. Release v0.4.
 
-The job runs this per slice after `overlap` of M is in place ([#monthly](#monthly)). `{content_groups}` is the content groups query of [#overlap](#overlap) for M with the start values (`{group_containment}` = 0.99, `{group_min_shared}` = 10,000). It counts every kind, as `replication` does. The groups are not stored; each slice computes them again from the `overlap` rows of M.
+The job runs this per slice after `overlap` of M is in place ([#monthly](#monthly)). The content groups are those of the query of [#overlap](#overlap) for M with the start values (`{group_containment}` = 0.99, `{group_min_shared}` = 10,000). It counts every kind, as `replication` does. The groups are not stored: a run computes them once from the `overlap` rows of M and gives them to each slice as two arrays, `{relays}` and `{groups}`: the relays that are not the lowest one of their group, and that lowest one for each.
 
 ```sql
 -- one slice of month M (monthly job): per event, the distinct content groups among its relays
 INSERT INTO bigbrotr.replication_month_next
-WITH groups AS ({content_groups})       -- (relay, grp) of M, start values
 SELECT {M} AS month, kind, 'content_groups' AS count_by, k, count() AS n, {d} AS as_of
 FROM (
-  SELECT any(s.kind) AS kind, uniqExact(if(g.grp = 0, s.c, g.grp)) AS k   -- outside the stored set: a group of one
-  FROM (SELECT created_at, id, kind, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
-        FROM bigbrotr.sightings
-        WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
-          AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')) AS s
-  LEFT JOIN groups AS g ON g.relay = s.c
-  GROUP BY s.created_at, s.id)
+  SELECT any(kind) AS kind,
+         uniqExact(transform(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
+                             {relays}, {groups}, c)) AS k      -- every other relay stands for itself
+  FROM bigbrotr.sightings
+  WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
+    AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
+  GROUP BY created_at, id)
 GROUP BY kind, k
 SETTINGS optimize_aggregation_in_order = 1;
 ```
@@ -2861,7 +2857,7 @@ GROUP BY relay_url, relay, day
 COMMENT 'New (event, relay) pairs per relay and created day. Exact as of insert day as_of.';
 ```
 
-**The cut.** Every statistics answer names the cut it rests on: `as_of` (the insert day of the table's `done_ins`), the installation that counted (`source`), the relay map version (`canon`), the oldest map version of the rows kept for removed months (`canon_removed`, when not 0, [#rebuild](#rebuild)), the import runs whose rows are in the counts (`imports`, the `src` values), the configuration hash of `config_log` and the schema version. The same query with the same cut gives the same number. Relay numbers depend on the relay map, so `canon` is part of the cut. The `cite` string that prints a cut has one format, owned by [api.md#cut](api.md#cut).
+**The cut.** Every statistics answer names the cut it rests on: `as_of` (the insert day of the table's `done_ins`), the installation that counted (`source`), the relay map version (`canon`), the oldest map version of the rows kept for removed months (`canon_removed`, `null` when a rebuild kept none, [#rebuild](#rebuild)), the import runs whose rows are in the counts (`imports`, the `src` values), the configuration hash of `config_log` and the schema version. The same query with the same cut gives the same number. Relay numbers depend on the relay map, so `canon` is part of the cut. The `cite` string that prints a cut has one format, owned by [api.md#cut](api.md#cut).
 
 **A number as of an insert day T** (q-78) is the same sum with `ins ≤ T`. It is exact for any T after `rolled` (so for any T in the last 90 days) and for the last day of every month up to `rolled` (the roll-up keeps that grain, [#roll-up](#roll-up)), for every per-period table: the tables of the roll-up list, `replication` included, also after a rebuild ([#rebuild](#rebuild)). The query core accepts it as `as_of` ([api.md#cut](api.md#cut)); in SQL it is `ins ≤ T` on the table. Some tables keep only their latest state and are not exact at an earlier cut: `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `holder_month`, `author_volume_month`, `author_cohort`, `author_dist`, `relay_list_stats`, `gone_month` and `relay_census_day` refuse `as_of` (`422 cut-not-kept`; a SQL recipe gives the number at a cut from the record), as do the month tables of v0.8, `relay_reach` (one row per relay and day, no insert day) and `rank`, and the coverage tables, so the denominators of a count with `as_of`, are computed again from `sessions` ([#coverage](#coverage)). Test: after a rebuild, `as_of` at each month end gives the same rows as before it.
 

@@ -566,6 +566,7 @@ async fn collect_runs_doctor() {
             .unwrap();
         let report = OpsCmd::Doctor {
             full,
+            strict: false,
             facts: Default::default(),
         }
         .run(&collect)

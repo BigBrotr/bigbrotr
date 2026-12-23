@@ -275,7 +275,8 @@ async fn no_sentinel() {
     db.clickhouse()
         .query(
             "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-             VALUES ('kind_day', 0, 1, 1, 0, [0, 1, 202610], 'rebuilding', now64(3))",
+             VALUES ('kind_day', 0, 1, 1, NULL, [0, 1, 202610], 'rebuilding', now64(3)), \
+                    ('relay_day', 20788, 2, 1, 0, [], 'ok', now64(3))",
         )
         .execute()
         .await
@@ -335,6 +336,11 @@ async fn no_sentinel() {
         )
         .await,
         text(&["kind_day ['1970-01-01','2040-01-01','2026-10-01']"])
+    );
+    assert_eq!(
+        null("SELECT table_name FROM bb.derived_state WHERE canon_removed = 0").await,
+        text(&["relay_day"]),
+        "0 is the relay map before the first alias decision"
     );
 
     // 2026-12-01 is day 20,788: INS_OLD, the day of the old sighting of E5, is before it; INS and INS_NEW are after it

@@ -1,8 +1,8 @@
 //! `bigbrotr prune` from the binary (docs/spec/cli.md#prune): the facts of the file of `-c` that the refusals of
 //! docs/spec/config.md#prune read go to the store with the form: `since` of `[collect]` resolved today, whether
-//! `provenance = "all"`, and the level at which `[collect.kinds]` stores the kind of `--kind`. On a terminal without
-//! `--confirm` the plan of a dry run comes first, then the object of the form is asked (the month, the kind, the npub
-//! or the id); in a script `--confirm=<name>` is the answer.
+//! `provenance = "all"`, and the level at which `[collect.kinds]` stores each kind of `--kinds`. On a terminal without
+//! `--confirm` the plan of a dry run comes first, then the object of the form is asked (the month, the kinds, the npub
+//! or the id), and the end prints only the result; in a script `--confirm=<name>` is the answer.
 
 use std::io::IsTerminal;
 
@@ -32,7 +32,7 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
         let store = Store::connect(&ch, &pg).await?;
         if ask {
             let action = args.action()?;
-            let object = object(&action);
+            let object = action.object();
             let plan = Args {
                 dry_run: true,
                 confirm: None,
@@ -40,7 +40,7 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
                 ..args.clone()
             };
             let plan = OpsCmd::Prune(plan).run(&store).await?;
-            let answer = out.ask(|style| render::ops(&plan, style), &prompt(object));
+            let answer = out.ask(|style| render::prune_plan(&plan, style), &prompt(object));
             match answer {
                 Some(answer) => args.confirm = Some(answer),
                 None => return Ok(Err(no_answer(&action, &args.name()))),
@@ -49,22 +49,34 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
         OpsCmd::Prune(args).run(&store).await.map(Ok)
     });
     match ran {
-        Ok(Ok(report)) => match out.document(&report, |style| render::ops(&report, style)) {
-            0 => report.exit_code(),
-            failed => failed,
-        },
+        Ok(Ok(report)) => {
+            let text = if ask {
+                render::prune_result
+            } else {
+                render::ops
+            };
+            match out.document(&report, |style| text(&report, style)) {
+                0 => report.exit_code(),
+                failed => failed,
+            }
+        }
         Ok(Err(failure)) => crate::ended(Err(failure), out),
         Err(e) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
     }
 }
 
 /// The facts of the file that the store reads for its refusals, set on `args` for every form: what `since` asks
-/// history for, whether collect writes sightings, and the level of the kind of `--kind` by the precedence of
+/// history for, whether collect writes sightings, and the level of each kind of `--kinds` by the precedence of
 /// docs/spec/config.md#kinds.
 fn file_facts(args: &mut Args, config: &Config, since: Window) {
     args.since = Some(history(since));
     args.sightings = Some(config.provenance);
-    args.stores = args.kind.map(|kind| config.kinds.level(kind));
+    args.stores = args.kinds.as_ref().map(|list| {
+        list.kinds()
+            .iter()
+            .map(|k| config.kinds.level(*k))
+            .collect()
+    });
 }
 
 /// What `since` asks history for, as the store reads it: a day as its first second. A day before 1970 asks for every
@@ -77,17 +89,7 @@ fn history(since: Window) -> History {
     }
 }
 
-/// What the name that confirms `action` is (docs/spec/cli.md#prune).
-fn object(action: &Action) -> &'static str {
-    match action {
-        Action::Before { .. } | Action::Provenance { .. } => "month",
-        Action::Kind { .. } => "kind",
-        Action::Author(_) => "npub",
-        Action::Id(_) => "id",
-    }
-}
-
-/// The question of a terminal: `Type the kind to confirm: ` for `--kind`.
+/// The question of a terminal: `Type the kinds to confirm: ` for `--kinds`.
 fn prompt(object: &str) -> String {
     format!("Type the {object} to confirm: ")
 }
@@ -95,7 +97,7 @@ fn prompt(object: &str) -> String {
 /// The input of the terminal ended before `name`, the name of `action`: nothing was changed.
 fn no_answer(action: &Action, name: &str) -> Failure {
     Failure::usage(
-        format!("prune needs the {} to go on", object(action)),
+        format!("prune needs the {} to go on", action.object()),
         "the input ended before an answer; nothing was changed".into(),
         vec![format!(
             "bigbrotr prune {} --confirm={name}",
@@ -129,10 +131,11 @@ mod tests {
     }
 
     // Property: the question names the object of the form and the answer it waits for is the name of the form: the
-    // month of `--before` and of `--provenance`, the kind of `--kind` also beside `--before`, the npub of an author
-    // given in hex, the id of `--id`. Source of truth: docs/spec/cli.md#prune ("Type the month to confirm: 2025-01",
-    // "Type the kind to confirm: 4"; name: the month, the import number, the kind, the npub or the id), #rules (a way
-    // forward is a whole command) and the key pair of the NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
+    // month of `--before` and of `--provenance`, the kinds of `--kinds` as typed, also beside `--before`, the npub of
+    // an author given in hex, the id of `--id`. Source of truth: docs/spec/cli.md#prune ("Type the month to confirm:
+    // 2025-01", "Type the kinds to confirm: 4"; name: the month, the import number, the kinds as typed, the npub or the
+    // id), #rules (a way forward is a whole command) and the key pair of the NIP-19 text (hex 3bf0c63f… is
+    // npub180cvv07t…).
     #[test]
     fn the_question_names_the_object() {
         let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -144,8 +147,12 @@ mod tests {
                 "month",
                 "2025-01",
             ),
-            (vec!["--kind", "4", "--to", "lean"], "kind", "4"),
-            (vec!["--kind", "4", "--before", "2025-01"], "kind", "4"),
+            (vec!["--kinds", "4", "--to", "lean"], "kinds", "4"),
+            (
+                vec!["--kinds", "1059,4,30000-30001", "--before", "2025-01"],
+                "kinds",
+                "1059,4,30000-30001",
+            ),
             (vec!["--author", hex], "npub", npub),
             (vec!["--id", hex], "id", hex),
         ] {
@@ -155,10 +162,13 @@ mod tests {
             .unwrap()
             .args;
             args.since = Some(History::LiveOnly);
-            args.stores = Some(bigbrotr_core::Level::Lean);
+            args.stores = args
+                .kinds
+                .as_ref()
+                .map(|list| vec![bigbrotr_core::Level::Lean; list.kinds().len()]);
             let action = args.action().unwrap();
             assert_eq!(
-                prompt(super::object(&action)),
+                prompt(action.object()),
                 format!("Type the {object} to confirm: "),
                 "{line:?}"
             );

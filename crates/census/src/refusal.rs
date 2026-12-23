@@ -1,0 +1,245 @@
+//! The refusal, `limited` and pace lines of a relay (docs/spec/census.md#reading), in their exact text: one place for
+//! every surface that prints them. They are built from the relay document alone, so a surface says what `--json` says;
+//! which words a run of refusals has is the rule of `core::relay_state::words`.
+
+use bigbrotr_core::doc::{Limited, Pace, Refused};
+use bigbrotr_core::relay_state::Words;
+
+/// How a surface writes the values of a line (docs/spec/cli.md#output).
+pub struct Form {
+    /// The UTC day of a time in ms: `2026-11-02`.
+    pub day: fn(i64) -> String,
+    /// The UTC time of day of a time in ms: `14:32:10`.
+    pub clock: fn(i64) -> String,
+    pub count: fn(u64) -> String,
+    /// A window word of a document (`24h`): `24 h`.
+    pub window: fn(&str) -> String,
+    /// A text that the relay sent, or that names it: inert on the surface.
+    pub inert: fn(&str) -> String,
+}
+
+/// The words of a run of 7 days or more, which take the place of the health word.
+pub const REFUSES: &str = "refuses this installation";
+
+/// The refusal line; `None` with no run of refusals. While no pause runs the line names none: the next connection of
+/// a role is free to go.
+pub fn refused(r: &Refused, form: &Form) -> Option<String> {
+    let words = r.words?;
+    let answer = r.answer.as_ref();
+    let http = answer.and_then(|a| a.http_status).map_or_else(
+        || "a rate-limited answer".to_owned(),
+        |status| format!("HTTP {status}"),
+    );
+    let retry = answer.and_then(|a| a.retry_after.as_deref());
+    let since = r.since_ms.map(form.day).unwrap_or_default();
+    let until = r.paused_until_ms.map(form.clock);
+    Some(match words {
+        Words::Paused => {
+            let until = until.map_or_else(String::new, |t| format!(" until {t}"));
+            let retry = retry.map_or_else(String::new, |v| {
+                format!(" with Retry-After {}", (form.inert)(v))
+            });
+            format!("paused (rate limit){until} ({http}{retry})")
+        }
+        Words::Refuses => {
+            let retry = retry.map_or("", |_| " with Retry-After");
+            let until = until.map_or_else(String::new, |t| format!("; host paused until {t}"));
+            format!("{REFUSES} since {since} ({http}{retry}{until})")
+        }
+        Words::RefusesDaily => {
+            format!("{REFUSES} since {since} (HTTP 403; one connection a day)")
+        }
+        Words::BotProtection => {
+            let cf = answer
+                .and_then(|a| a.cf_mitigated.as_deref())
+                .map_or_else(String::new, |v| {
+                    format!(", cf-mitigated {}", (form.inert)(v))
+                });
+            format!(
+                "blocked by the CDN's bot protection since {since} (HTTP 403{cf}; one connection a day)"
+            )
+        }
+    })
+}
+
+/// The `limited` line: the limited rounds of the window and the answer of the last one; `None` with no limited round.
+pub fn limited(l: &Limited, form: &Form) -> Option<String> {
+    let answer = l.answer.as_ref()?;
+    let said = match (answer.http_status, answer.retry_after.as_deref()) {
+        (Some(status), Some(retry)) => {
+            format!("HTTP {status} with Retry-After {}", (form.inert)(retry))
+        }
+        (Some(status), None) => format!("HTTP {status} without Retry-After"),
+        (None, _) => serde_json::to_value(answer.reason)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default(),
+    };
+    let rounds = if l.count == 1 { "round" } else { "rounds" };
+    Some(format!(
+        "{} {rounds} in {}: new connections fail while the sockets of this installation get answers ({said})",
+        (form.count)(l.count),
+        (form.window)(&l.last)
+    ))
+}
+
+/// The `pace` line: only when the host ceiling lengthened the interval of the census check.
+pub fn pace(p: &Pace, form: &Form) -> Option<String> {
+    p.stretched.then(|| {
+        format!(
+            "checked every {} min, not {}: host {} has {} active relays (host ceiling {} new connections an hour)",
+            p.interval_s / 60,
+            p.base_interval_s / 60,
+            (form.inert)(&p.host),
+            (form.count)(p.host_active_relays),
+            p.host_ceiling_per_h
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use bigbrotr_core::doc::{LimitedAnswer, LimitedRounds, PaceFields, RefusedAnswer};
+    use bigbrotr_core::relay_state::CheckReason;
+
+    use super::*;
+
+    const SPEC: &str = include_str!("../../../docs/spec/census.md");
+    /// 2026-11-02 00:00:00 and 14:32:10 UTC, the two times of the lines of the specification.
+    const DAY: i64 = 1_793_577_600_000;
+    const CLOCK: i64 = 1_793_629_930_000;
+
+    const FORM: Form = Form {
+        day: |ms| {
+            assert_eq!(ms, DAY);
+            "2026-11-02".to_owned()
+        },
+        clock: |ms| {
+            assert_eq!(ms, CLOCK);
+            "14:32:10".to_owned()
+        },
+        count: |n| n.to_string(),
+        window: |w| w.replace('h', " h"),
+        inert: |s| s.replace(char::is_control, "?"),
+    };
+
+    /// The lines of docs/spec/census.md#reading with the label `label`, in their order.
+    fn lines(label: &str) -> Vec<&'static str> {
+        let label = format!("{label:<10}");
+        SPEC.lines()
+            .filter_map(|l| l.strip_prefix(label.as_str()))
+            .collect()
+    }
+
+    fn run(words: Words, status: u16, retry: Option<&str>, cf: Option<&str>) -> Refused {
+        Refused {
+            last: "7d".into(),
+            count: 12,
+            last_ms: Some(CLOCK),
+            paused_until_ms: Some(CLOCK),
+            since_ms: Some(DAY),
+            words: Some(words),
+            answer: Some(RefusedAnswer {
+                http_status: Some(status),
+                retry_after: retry.map(str::to_owned),
+                server: None,
+                cf_mitigated: cf.map(str::to_owned),
+                via: None,
+            }),
+        }
+    }
+
+    // Property: each refusal line equals the line of the specification byte for byte; a run whose last answer is HTTP
+    // 403 after another refusal does not say "one connection a day", which it does not get; no run has no line, a run
+    // with no pause in force names none, and a header of the relay goes through the inert form of the surface. The
+    // line of a run of `blocked:` answers has no word yet. Source of truth: the `refused` lines of
+    // docs/spec/census.md#reading, read from the file.
+    #[test]
+    fn refused_lines() {
+        let spec = lines("refused");
+        assert_eq!(spec.len(), 5, "{spec:?}");
+        let line = |r: &Refused| refused(r, &FORM).unwrap();
+        assert_eq!(line(&run(Words::Paused, 429, Some("600"), None)), spec[0]);
+        assert_eq!(line(&run(Words::Refuses, 429, Some("600"), None)), spec[1]);
+        assert_eq!(line(&run(Words::RefusesDaily, 403, None, None)), spec[2]);
+        assert!(spec[3].contains("(blocked;"));
+        assert_eq!(
+            line(&run(Words::BotProtection, 403, None, Some("challenge"))),
+            spec[4]
+        );
+
+        assert_eq!(
+            line(&run(Words::Refuses, 403, None, None)),
+            "refuses this installation since 2026-11-02 (HTTP 403; host paused until 14:32:10)"
+        );
+        let free = |words| Refused {
+            paused_until_ms: None,
+            ..run(words, 429, None, None)
+        };
+        assert_eq!(line(&free(Words::Paused)), "paused (rate limit) (HTTP 429)");
+        assert_eq!(
+            line(&free(Words::Refuses)),
+            "refuses this installation since 2026-11-02 (HTTP 429)"
+        );
+        let none = Refused {
+            words: None,
+            since_ms: None,
+            ..run(Words::Paused, 429, None, None)
+        };
+        assert_eq!(refused(&none, &FORM), None);
+        let hostile = run(Words::Paused, 429, Some("6\u{1b}00"), None);
+        assert!(line(&hostile).ends_with("(HTTP 429 with Retry-After 6?00)"));
+    }
+
+    // Property: the `limited` and `pace` lines equal those of the specification byte for byte, with "round" for one
+    // round and the reason word for an answer with no HTTP status; no limited round and an interval that the host
+    // ceiling did not lengthen have no line. Source of truth: the two lines of docs/spec/census.md#reading, read from
+    // the file.
+    #[test]
+    fn limited_and_pace_lines() {
+        let rounds = |count, reason, http_status, retry: Option<&str>| {
+            let answer = (count > 0).then(|| LimitedAnswer {
+                reason,
+                http_status,
+                retry_after: retry.map(str::to_owned),
+            });
+            let l = Limited::try_from(LimitedRounds {
+                last: "24h".into(),
+                count,
+                answer,
+            });
+            limited(&l.unwrap(), &FORM)
+        };
+        let http = CheckReason::Http;
+        let spec = lines("limited");
+        assert_eq!(spec.len(), 1, "{spec:?}");
+        assert_eq!(rounds(12, http, Some(503), None).as_deref(), Some(spec[0]));
+        assert!(
+            rounds(1, http, Some(503), Some("30"))
+                .is_some_and(|l| l.starts_with("1 round in 24 h: ")
+                    && l.ends_with("(HTTP 503 with Retry-After 30)"))
+        );
+        assert!(
+            rounds(2, CheckReason::Timeout, None, None).is_some_and(|l| l.ends_with("(timeout)"))
+        );
+        assert_eq!(rounds(0, http, None, None), None);
+
+        let paced = |interval_s, stretched| {
+            let p = Pace::try_from(PaceFields {
+                interval_s,
+                base_interval_s: 1_800,
+                stretched,
+                host: "relay.example.com".into(),
+                host_active_relays: 40,
+                host_ceiling_per_h: 60,
+            });
+            pace(&p.unwrap(), &FORM)
+        };
+        let spec = lines("pace");
+        assert_eq!(spec.len(), 1, "{spec:?}");
+        assert_eq!(paced(3_600, true).as_deref(), Some(spec[0]));
+        assert_eq!(paced(1_800, false), None);
+    }
+}

@@ -402,6 +402,7 @@ async fn host_pause_reaches_every_relay() {
             conns_day: 3,
             requests_day: 1,
             refusals_day: 3,
+            sockets: 0,
         }
     );
     let h = relay_status::read_host(pg, h2, t(noon)).await.unwrap();

@@ -12,8 +12,8 @@ use crate::{Error, Store, ch_error};
 pub struct Parts {
     /// The time of maintain's last daily snapshot.
     pub snapshot_ms: i64,
-    /// Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune`
-    /// dropped since the snapshot: a part lost in a move or a restore.
+    /// Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune` and
+    /// no `keep` dropped since the snapshot: a part lost in a move or a restore.
     pub uncovered: u64,
 }
 
@@ -45,7 +45,7 @@ struct Active {
     max_block_number: i64,
 }
 
-/// A partition that a drop of `prune_log` (`months`, `provenance`) names, with the time of its last version.
+/// A partition that a drop of `prune_log` (`months`, `provenance`, `keep`) names, with the time of its last version.
 #[derive(clickhouse::Row, Deserialize)]
 struct Dropped {
     tbl: String,
@@ -80,7 +80,7 @@ pub(super) async fn snapshot(store: &Store) -> Result<Option<Parts>, Error> {
         .query(
             "SELECT tbl, month, toUnixTimestamp64Milli(updated) AS updated_ms FROM prune_log FINAL \
              ARRAY JOIN tables AS tbl ARRAY JOIN JSONExtract(arg, 'Array(UInt32)') AS month \
-             WHERE what IN ('months', 'provenance')",
+             WHERE what IN ('months', 'provenance', 'keep')",
         )
         .fetch_all()
         .await
