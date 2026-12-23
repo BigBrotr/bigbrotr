@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::role::for_role;
-use crate::config::{Service, identity};
+use crate::config::{Service, Setting, identity};
 
 const RELAYS: &str = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
 const MEMORY: &str = "[resources]\nmemory = \"11GB\"\n";
@@ -12,6 +12,9 @@ const NSEC: &str = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnl
 const HEX: &str = "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa";
 /// The public key of the vector test of NIP-19.
 const NPUB: &str = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg";
+/// Two other secret keys.
+const THREE: &str = "0000000000000000000000000000000000000000000000000000000000000003";
+const SEVEN: &str = "0000000000000000000000000000000000000000000000000000000000000007";
 /// A directory whose query is a credential.
 const TOKEN_URL: &str = "https://lists.example.org/online?key=t0ken";
 const ONION: &str = "ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion";
@@ -24,12 +27,29 @@ fn whole(case: &str, collect: &str, tables: &str) -> PathBuf {
     )
 }
 
-fn findings<'a>(doc: &'a Value, of: &str) -> Vec<&'a Value> {
+/// `text` as the key file `name` beside the file at `path`, mode 0600.
+pub(super) fn key_beside(path: &Path, name: &str, text: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let key = path.with_file_name(name);
+    std::fs::write(&key, text).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    key
+}
+
+/// The path of a key file of its own for the test `case`, as `key_file` takes it.
+fn monitor_key(case: &str) -> String {
+    let beside = named(&format!("outward-{case}-key"), "");
+    key_beside(&beside, "monitor_key", HEX)
+        .display()
+        .to_string()
+}
+
+pub(super) fn findings<'a>(doc: &'a Value, of: &str) -> Vec<&'a Value> {
     doc[of].as_array().unwrap().iter().collect()
 }
 
 /// The value line of `key`.
-fn value<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
+pub(super) fn value<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
     let values = doc["values"].as_array().unwrap();
     values.iter().find(|v| v["key"] == key)
 }
@@ -154,14 +174,17 @@ fn on_terminal_of_contact(path: &Path) {
 /// docs/spec/config.md#errors and the types of #census, #auth and #collect.
 #[test]
 fn errors_v05() {
-    let publish = "[census.publish]\nenabled = true\nkey_file = \"k\"\n";
+    let publish = &format!(
+        "[census.publish]\nenabled = true\nkey_file = \"{}\"\n",
+        monitor_key("errors")
+    );
     let own = "[census.publish]\nenabled = true\n";
     let to = "relays = [\"wss://out.example.com\"]\n";
     let cases = [
         ("auth", "auth = \"yes\"\n", String::new(), "type", 3, "collect.auth"),
         ("i2p", "networks = [\"i2p\"]\n", String::new(), "later-release", 3, "collect.networks[0]"),
         ("loki", "networks = [\"clearnet\", \"loki\"]\n", String::new(), "later-release", 3, "collect.networks[1]"),
-        ("publish-relays", "", publish.into(), "publish-relays", 6, "census.publish.enabled"),
+        ("publish-relays", "", publish.clone(), "publish-relays", 6, "census.publish.enabled"),
         ("publish-empty", "", format!("{publish}relays = []\n"), "publish-relays", 6, "census.publish.enabled"),
         ("no-key", "", format!("{own}{to}vantage = \"\"\n"), "key-file", 6, "census.publish.enabled"),
         ("auth-no-key", "auth = \"on\"\n", String::new(), "key-file", 3, "collect.auth"),
@@ -184,9 +207,11 @@ fn errors_v05() {
         ("nsec-in-file", "", format!("[census.publish]\nkey_file = \"{NSEC}\"\n"), "secret-key", 6, "census.publish.key_file"),
         ("directory-key", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://a.org\", at = \"x\" }]\n".into(), "unknown-key", 6, "at"),
         ("directory-part", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://a.org\" }]\n".into(), "directory", 6, "census.directories[0]"),
-        ("directory-url", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://u:pass@a.org\", path = \"x\" }]\n".into(), "directory", 6, "census.directories[0].url"),
-        ("directory-name", "", "[census]\ndirectories = [{ name = \"a b\", url = \"https://a.org\", path = \"x\" }]\n".into(), "directory", 6, "census.directories[0].name"),
-        ("directory-twice", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://a.org\", path = \"x\" }, { name = \"a\", url = \"https://b.org\", path = \"x\" }]\n".into(), "directory", 6, "census.directories[1].name"),
+        ("directory-url", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://u:pass@a.org\", path = \"$.x\" }]\n".into(), "directory", 6, "census.directories[0].url"),
+        ("directory-name", "", "[census]\ndirectories = [{ name = \"a b\", url = \"https://a.org\", path = \"$.x\" }]\n".into(), "directory", 6, "census.directories[0].name"),
+        ("directory-twice", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://a.org\", path = \"$.x\" }, { name = \"a\", url = \"https://b.org\", path = \"$.x\" }]\n".into(), "directory", 6, "census.directories[1].name"),
+        ("directory-path", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://a.org\", path = \"relays[0]\" }]\n".into(), "directory", 6, "census.directories[0].path"),
+        ("directory-local", "", "[census]\ndirectories = [{ name = \"a\", url = \"http://127.0.0.1/list\", path = \"$\" }]\n".into(), "directory", 6, "census.directories[0].url"),
         ("directory-type", "", format!("[census]\ndirectories = \"{TOKEN_URL}\"\n"), "type", 6, "census.directories"),
         ("directory-text", "", format!("[census]\ndirectories = [\"{TOKEN_URL}\"]\n"), "type", 6, "census.directories[0]"),
         ("directory-token", "", format!("[census]\ndirectories = [{{ name = \"a\", url = \"{TOKEN_URL}\", path = 1 }}]\n"), "directory", 6, "census.directories[0].path"),
@@ -256,7 +281,7 @@ fn errors_v05() {
     );
     let folder = on.with_file_name("secrets");
     std::fs::create_dir_all(folder.join("identity_key")).unwrap();
-    std::fs::write(folder.join("probe_key"), "").unwrap();
+    key_beside(&folder.join("x"), "probe_key", HEX);
     let with = |env: &[(&str, &Path)]| {
         let (code, text) = run(&on, &[], true, &Host { env, ..PLAIN });
         let doc: Value = serde_json::from_str(&text).unwrap();
@@ -265,11 +290,12 @@ fn errors_v05() {
     let secrets = ("BIGBROTR_SECRETS_DIR", folder.as_path());
     assert_eq!(with(&[secrets]), (2, 2), "a folder is no key file");
     std::fs::remove_dir(folder.join("identity_key")).unwrap();
-    std::fs::write(folder.join("identity_key"), "").unwrap();
+    key_beside(&folder.join("x"), "identity_key", SEVEN);
     assert_eq!(with(&[secrets]), (0, 0));
     let probe = folder.join("probe_key");
     let gone = folder.join("gone");
-    let identity = ("BIGBROTR_IDENTITY_KEY_FILE", probe.as_path());
+    let identity = folder.join("identity_key");
+    let identity = ("BIGBROTR_IDENTITY_KEY_FILE", identity.as_path());
     assert_eq!(
         with(&[identity, ("BIGBROTR_PROBE_KEY_FILE", &probe)]),
         (0, 0)
@@ -280,9 +306,29 @@ fn errors_v05() {
     let other = whole(
         "other-key",
         "",
-        &format!("{own}{to}key_file = \"secrets/monitor_key\"\nvantage = \"\"\n"),
+        &format!(
+            "{own}{to}key_file = \"{}\"\nvantage = \"\"\n",
+            monitor_key("other")
+        ),
     );
     assert_eq!(check(&other, &["--strict"]).0, 0);
+    // One that is not there signs nothing. `/run/secrets` is the folder of the secrets in this command too.
+    let mounted = whole(
+        "mounted-key",
+        "",
+        &format!("{own}{to}key_file = \"/run/secrets/monitor_key\"\nvantage = \"\"\n"),
+    );
+    let of_mounted = |env: &[(&str, &Path)]| {
+        let (code, text) = run(&mounted, &[], true, &Host { env, ..PLAIN });
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        (code, doc["errors"].to_string())
+    };
+    let (code, errors) = of_mounted(&[secrets]);
+    assert_eq!(code, 2);
+    assert!(errors.contains("there is no file"), "{errors}");
+    key_beside(&folder.join("x"), "monitor_key", NSEC);
+    std::fs::remove_file(folder.join("probe_key")).unwrap();
+    assert_eq!(of_mounted(&[secrets]).0, 0);
 
     // The census does not start on a publication with no relay; collect does not read those keys.
     let bad = whole("role", "", publish);
@@ -292,14 +338,191 @@ fn errors_v05() {
     assert!(of(Service::Collect).is_ok());
 }
 
+/// Property (`key_file_rules` and `key_file_format` for the `probe_key`): with `write_probe = true` a key file that breaks
+/// a file rule or the key format is one error at the line of the value, with the file and the rule and no byte of the
+/// key; the two forms of a key pass; a file that no value needs is no error. Source of truth: "Key file format" and
+/// "File rules" of docs/spec/security.md#secrets, and the vector test of NIP-19.
+#[test]
+fn probe_key_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let on = whole("probe-files", "", "[census]\nwrite_probe = true\n");
+    let off = whole("probe-unused", "", "");
+    let of = |path: &Path, key: &Path| {
+        let env = [("BIGBROTR_PROBE_KEY_FILE", key)];
+        let (code, text) = run(path, &[], true, &Host { env: &env, ..PLAIN });
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        (code, doc)
+    };
+    for (name, text) in [("nsec", NSEC), ("hex", HEX), ("upper", &HEX.to_uppercase())] {
+        let (code, doc) = of(&on, &key_beside(&on, name, &format!("{text}\n")));
+        assert_eq!(code, 0, "{name}: {doc}");
+    }
+    let readable = key_beside(&on, "readable", HEX);
+    std::fs::set_permissions(&readable, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let fifo = on.with_file_name("fifo");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    std::fs::set_permissions(&fifo, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for (key, why) in [
+        (readable, "mode 0640"),
+        (fifo, "a FIFO, not a regular file"),
+        (
+            key_beside(&on, "large", &"0".repeat(5000)),
+            "more than 4096 bytes",
+        ),
+        (on.with_file_name("gone"), "bigbrotr key new probe"),
+        (key_beside(&on, "npub", NPUB), "an npub, a public key"),
+        (
+            key_beside(&on, "short", &HEX[1..]),
+            "63 hex characters, not 64",
+        ),
+        (
+            key_beside(&on, "space", &format!("{} {}", &HEX[..32], &HEX[32..])),
+            "a space",
+        ),
+        (
+            key_beside(&on, "lines", &format!("{NSEC}\n{HEX}\n")),
+            "more than one line",
+        ),
+    ] {
+        let (code, doc) = of(&on, &key);
+        let errors = findings(&doc, "errors");
+        assert_eq!((code, errors.len()), (2, 1), "{why}: {doc}");
+        assert_eq!(errors[0]["rule"], "key-file");
+        assert_eq!(errors[0]["key"], "census.write_probe");
+        assert_eq!(errors[0]["line"], 6);
+        let message = errors[0]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("write_probe = true needs the probe key") && message.contains(why),
+            "{message}"
+        );
+        let all = doc.to_string();
+        assert!(
+            !all.contains(&HEX[33..]) && !all.contains(&NSEC[20..]),
+            "{all}"
+        );
+        assert_eq!(of(&off, &key).0, 0, "{why}: nothing needs it");
+    }
+}
+
+/// Property: the row of a boolean shows its value, the one of the file as the default, on a terminal and in a pipe; a
+/// `false` that the file writes is what this build does, so it has no "not applied in this build". Source of truth: the
+/// values written here and docs/spec/config.md#config-check.
+#[test]
+fn boolean_rows() {
+    let tables =
+        "[census]\nwrite_probe = false\n[census.publish]\nenabled = false\nextended = true\n";
+    let path = whole("booleans", "", tables);
+    let rows = [
+        ("census.write_probe", "false", "bigbrotr.toml:6", true),
+        ("census.publish.enabled", "false", "bigbrotr.toml:8", true),
+        ("census.publish.extended", "true", "bigbrotr.toml:9", false),
+        ("rank.publish.enabled", "false", "default", true),
+    ];
+    let (_, text) = run(&path, &[], false, &PLAIN);
+    let (doc, terminal) = on_terminal(&path, &[]);
+    for (key, shown, origin, applied) in rows {
+        let of = |v: &&Setting| v.key == key;
+        let row = doc.values.iter().find(of).unwrap();
+        assert_eq!(row.value.to_string(), shown, "{key}");
+        assert_eq!(row.not_applied.is_none(), applied, "{key}");
+        let line = format!("{key}\t{shown}\t{origin}");
+        assert!(text.lines().any(|l| l.starts_with(&line)), "{line}: {text}");
+        let (_, name) = key.rsplit_once('.').unwrap();
+        let words = [name, shown, origin];
+        let same = |l: &str| l.split_whitespace().eq(words);
+        assert!(terminal.lines().any(same), "{words:?}: {terminal}");
+    }
+}
+
+/// Property: one key as the probe key and the identity key, or as the probe key and the key of `key_file`, also once in
+/// the `nsec` and once in the hex form, is an error with its npub, whether a value uses the keys or not; three keys
+/// pass. Source of truth: "One separation rule" of docs/spec/security.md#secrets and the vector test of NIP-19.
+#[test]
+fn probe_key_is_not_identity_key() {
+    let publish = "[census.publish]\nenabled = true\nrelays = [\"wss://out.example.com\"]\nvantage = \"\"\n\
+                   key_file = \"/run/secrets/monitor_key\"\n";
+    let probe = "[census]\nwrite_probe = true\n";
+    for (case, auth, tables, identity, monitor, own, apart) in [
+        (
+            "identity",
+            "auth = \"on\"\n",
+            probe.to_owned(),
+            NSEC,
+            SEVEN,
+            HEX,
+            false,
+        ),
+        (
+            "identity-alone",
+            "",
+            probe.to_owned(),
+            HEX,
+            SEVEN,
+            HEX,
+            false,
+        ),
+        ("unused", "", String::new(), HEX, SEVEN, NSEC, false),
+        (
+            "key-file",
+            "",
+            format!("{probe}{publish}"),
+            SEVEN,
+            NSEC,
+            HEX,
+            false,
+        ),
+        (
+            "apart",
+            "auth = \"on\"\n",
+            format!("{probe}{publish}"),
+            SEVEN,
+            THREE,
+            HEX,
+            true,
+        ),
+    ] {
+        let path = whole(&format!("one-key-{case}"), auth, &tables);
+        let folder = path.with_file_name("secrets");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, key) in [
+            ("identity_key", identity),
+            ("monitor_key", monitor),
+            ("probe_key", own),
+        ] {
+            key_beside(&folder.join("x"), name, key);
+        }
+        let env = [("BIGBROTR_SECRETS_DIR", folder.as_path())];
+        let (code, text) = run(&path, &[], true, &Host { env: &env, ..PLAIN });
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        let errors = findings(&doc, "errors");
+        if apart {
+            assert_eq!((code, errors.len()), (0, 0), "{case}: {doc}");
+            continue;
+        }
+        assert_eq!((code, errors.len()), (2, 1), "{case}: {doc}");
+        assert_eq!(errors[0]["rule"], "key-separation", "{case}");
+        let message = errors[0]["message"].as_str().unwrap();
+        assert!(message.contains("bigbrotr key new probe"), "{message}");
+        assert!(message.contains(NPUB), "{message}");
+        assert!(
+            !text.contains(&HEX[8..]) && !text.contains(&NSEC[8..]),
+            "{text}"
+        );
+    }
+}
+
 /// Property: publication with no place for `vantage = "auto"` is the one warning, exit 3 with `--strict`; a geohash,
 /// `""` and a database give none, nor does a file that publishes nothing; the vantage in force prints with publication
 /// on. Source of truth: the warning column of docs/spec/config.md#errors and the row `vantage` of #census.
 #[test]
 fn vantage_unknown() {
-    let key = "[census.publish]\nenabled = true\nrelays = [\"wss://out.example.com\"]\nkey_file = \"k\"\n";
+    let key = format!(
+        "[census.publish]\nenabled = true\nrelays = [\"wss://out.example.com\"]\nkey_file = \"{}\"\n",
+        monitor_key("vantage")
+    );
     for (case, tables, warned, vantage) in [
-        ("auto", key.to_owned(), true, Some("auto")),
+        ("auto", key.clone(), true, Some("auto")),
         (
             "cell",
             format!("{key}vantage = \"u0\"\n"),
@@ -378,20 +601,60 @@ fn tor_fixed_part() {
     assert!(plain["collect"]["need_bytes"].as_u64() < doc["collect"]["need_bytes"].as_u64());
 }
 
-/// Property: a file in which every kind is `skip` passes, also with `--strict`, and says that collect does not run;
-/// `provenance = "off"` still warns. Source of truth: docs/spec/config.md#questions (the answer `nothing`).
+/// Property: a file in which every kind is `skip` passes, also with `--strict`, and says that collect does not run, and
+/// no number of it speaks of an event, a live socket or a need of collect. Keys of collect that an edit left there
+/// change nothing of that; `provenance = "off"` still warns, and one rule that keeps a kind starts collect again. Source
+/// of truth: docs/spec/config.md#questions (the answer `nothing`) and #shares (the fixed part, 2 GiB).
 #[test]
-fn every_kind_skip_measures_only() {
+fn monitor_only_check() {
     let skip = "default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n";
-    let path = whole("measure", skip, "");
-    let (code, doc) = check(&path, &["--strict"]);
-    assert_eq!(code, 0, "{doc}");
     let line =
         "collect does not run: every kind is skip; census measures the relays of [collect] relays";
-    assert_eq!(doc["notes"], serde_json::json!([line]));
-    let (_, text) = shown(&path, &[]);
-    assert!(text.contains(&format!("note\t{line}\n")), "{text}");
-    on_terminal(&path, &[]);
+    let left = "since = \"2 years\"\nkeep = \"6 months\"\nmax_event_size = \"200KB\"\n";
+    let connections = "connections = 40\ntransfer_per_month = \"1GB\"\n";
+    for (name, collect, tables) in [
+        ("measure", skip.to_owned(), ""),
+        (
+            "measure-left",
+            format!("{left}{skip}\"0\" = \"skip\"\n"),
+            connections,
+        ),
+    ] {
+        let path = whole(name, &collect, tables);
+        let (code, doc) = check(&path, &["--strict"]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["notes"], serde_json::json!([line]));
+        assert_eq!(doc["estimate"]["collects"], false);
+        for (part, key, number) in [
+            ("collect", "need_bytes", 2 * 1_073_741_824_u64),
+            ("collect", "sockets", 0),
+            ("estimate", "events_per_day", 0),
+            ("estimate", "history_bytes", 0),
+            ("traffic", "live_month_bytes", 0),
+        ] {
+            assert_eq!(doc[part][key], number, "{name}: {part}.{key}");
+        }
+        assert_eq!(doc["estimate"]["months_to_history_guard"], Value::Null);
+        let (_, text) = shown(&path, &[]);
+        assert!(text.contains(&format!("note\t{line}\n")), "{text}");
+        let (_, text) = on_terminal(&path, &[]);
+        for part in ["\ncollect ", "\ntraffic ", "\nestimate "] {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
+        let filters = text.lines().filter(|l| l.starts_with("filters "));
+        let filters: Vec<&str> = filters.map(|l| l["filters ".len()..].trim()).collect();
+        assert_eq!(filters, ["no kind: collect does not run"], "{text}");
+    }
     let off = whole("measure-off", &format!("provenance = \"off\"\n{skip}"), "");
     assert_eq!(check(&off, &["--strict"]).0, 3);
+
+    let one = whole("measure-one", &format!("{skip}\"1\" = \"meta\"\n"), "");
+    let (code, doc) = check(&one, &["--strict"]);
+    assert_eq!(
+        (code, &doc["estimate"]["collects"]),
+        (0, &Value::Bool(true))
+    );
+    assert!(!doc["notes"].to_string().contains("collect does not run"));
+    let (_, text) = on_terminal(&one, &[]);
+    assert!(text.contains("\ncollect "), "{text}");
 }

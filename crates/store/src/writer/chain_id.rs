@@ -47,6 +47,8 @@ impl Form {
                 "hosts",
                 "relays",
                 "docs",
+                "certs",
+                "ip_info",
                 "checks",
                 "relay_state_log",
                 "rounds",

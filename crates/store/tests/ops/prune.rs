@@ -2077,7 +2077,7 @@ async fn imported(db: &TempDb, run: NonZeroU16, block: Block) {
 async fn imports_row(db: &TempDb, run: NonZeroU16) {
     let row = format!(
         "INSERT INTO imports SELECT {run}, 1, 'jsonl:{run}', 'jsonl', 0, '', toDateTime64('2026-12-12 10:00:00', 3, 'UTC'), \
-         toDateTime64('2026-12-12 11:00:00', 3, 'UTC'), 0, 0, 0, 0"
+         toDateTime64('2026-12-12 11:00:00', 3, 'UTC'), 0, 0, 0, 0, []"
     );
     db.clickhouse().query(&row).execute().await.unwrap();
 }
@@ -2196,7 +2196,7 @@ async fn import_removes_one_run() {
         forms_logged(&db).await,
         [(
             "import".into(),
-            "{\"import\":2}".into(),
+            "{\"import\":2,\"meta\":[]}".into(),
             logged,
             "done".into(),
             3

@@ -2,8 +2,10 @@
 //! id on the replay relay, and the verdict decides what the session covers and writes. The hostile relays are replay
 //! modes; the oracles are the request log of each replay relay and the record, read with SQL of these tests.
 
+use bigbrotr_core::nip19::Input;
 use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
+use bigbrotr_store::lookup;
 
 use super::super::super::spot::{AskedKinds, Named, Stretch};
 use super::super::Checker;
@@ -49,7 +51,7 @@ pub(super) async fn asked_november(
 }
 
 /// `asked_november` of the sessions that asked the second `at`.
-async fn asked_at(
+pub(super) async fn asked_at(
     db: &TempDb,
     relay: RelayId,
     method: &str,
@@ -1158,9 +1160,13 @@ pub(super) fn shown_at(at: u64) -> Event {
 }
 
 fn of_sort(at: u64, hides: bool) -> Event {
-    let key = &fixtures::keys()[0];
+    of_author(0, 1, at, hides)
+}
+
+fn of_author(author: usize, kind: u16, at: u64, hides: bool) -> Event {
+    let key = &fixtures::keys()[author];
     (0..)
-        .map(|n| fixtures::signed(key, at, Kind(1), Vec::new(), format!("hidden {n}")))
+        .map(|n| fixtures::signed(key, at, Kind(kind), Vec::new(), format!("hidden {n}")))
         .find(|e| hidden(e) == hides)
         .unwrap()
 }
@@ -1587,7 +1593,7 @@ fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::S
                 t_from: NOV_1,
                 t_to: DEC_1,
             },
-            started: START_S,
+            started: unix_s(SystemTime::now()),
             saturated: vec![full],
             kinds: AskedKinds::default(),
             named: Named::walked(named),
@@ -1676,7 +1682,8 @@ fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
 
 // spot::closed_window_kinds_of_the_record. Property: the check of a walk whose window closed, so the map holds none of its
 // ids, counts and samples the missing known ids by their kinds in the record: 25 that the walk claims to have read, 20 of
-// them asked, none of a restricted kind, none that it returned, none of its full second. With only restricted ids it asks
+// them asked, none of a restricted kind, none that it returned, none of its full second, none that the relay gave first
+// after the walk started, though it was created before. With only restricted ids it asks
 // nothing and counts none, and the stretch is proved. Hostile: a relay whose missing ids are all restricted. Source of
 // truth: docs/spec/collect.md#spot-checks (the row "REQ walk", "at most 20, random; all if fewer", "`missing_known`"),
 // #restricted (rule 1); the events, by hand.
@@ -1690,13 +1697,20 @@ async fn closed_window_kinds_of_the_record() {
     let wraps = of_kinds(&[1059; 101], NOV_1 + 7_200);
     let r = registered(&db, "wss://r.example").await;
     let only_wraps = registered(&db, "wss://only-wraps.example").await;
-    let of_r = notes.iter().chain(&others).map(|e| (e, r));
-    let held: Vec<(&Event, RelayId)> = of_r.chain(wraps.iter().map(|e| (e, only_wraps))).collect();
-    sightings_by_writer_as(&db, &held, Method::Live).await;
+    let late = of_kinds(&[1; 9], NOV_1 + 9_000);
+    let started = unix_s(SystemTime::now());
+    let start_ms = i64::try_from(started).unwrap() * 1_000;
+    let of_r = notes.iter().chain(&others).map(|e| (e, r, start_ms));
+    let of_wraps = wraps.iter().map(|e| (e, only_wraps, start_ms));
+    let of_late = late.iter().map(|e| (e, r, start_ms + 1));
+    let held: Vec<_> = of_r.chain(of_wraps).chain(of_late).collect();
+    sightings_given(&db, &held, Method::Live).await;
     let checked = async |relay, named| {
         let c = checker(&db, 0).await;
         c.hub.run(SessionId(7), relay, None);
-        let (known, _) = c.ids(&november(relay, named, full)).await.unwrap();
+        let mut check = november(relay, named, full);
+        check.stretch.started = started;
+        let (known, _) = c.ids(&check).await.unwrap();
         let count = c.hub.take_missing(SessionId(7));
         (known, count, end_of_november(&c, relay))
     };
@@ -1735,4 +1749,92 @@ async fn cut_session_claims_no_absence() {
     assert_eq!(c.ids(&of_neg()).await.unwrap().1.len(), 5);
     c.hub.unload(SessionId(7));
     assert_eq!(c.ids(&of_neg()).await.unwrap(), (Vec::new(), Vec::new()));
+}
+
+/// The checks of a relay that leaves out of each list the first of the two events of each kind of `kinds`, an older and
+/// a newer version of one author, kind and `d`, in 2023-11 and, when it ends `ok`, in 2023-10, and serves it by id. The
+/// record holds both as `live` sightings of it.
+async fn list_of_the_newest(class: ReplayClass, method: &str, kinds: &[u16], status: &str) {
+    let db = TempDb::new().await;
+    // The window after a false list waits.
+    let months = &[(NOV_1, DEC_1), (OCT_1, NOV_1)][..if status == "ok" { 2 } else { 1 }];
+    let mut pairs = Vec::new();
+    for (author, (month, _)) in months.iter().enumerate() {
+        let at = month + 86_400;
+        pairs.extend(kinds.iter().map(|&k| {
+            let new = of_author(author, k, at + 60, false);
+            (of_author(author, k, at, true), new)
+        }));
+    }
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: pairs
+            .iter()
+            .flat_map(|(o, n)| [o.clone(), n.clone()])
+            .collect(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::HideFromSet { broad_req: true }],
+        classes: vec![class],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let (r, url) = &relays[0];
+    let held: Vec<(&Event, RelayId)> = pairs.iter().flat_map(|(o, n)| [(o, *r), (n, *r)]).collect();
+    sightings_by_writer_as(&db, &held, Method::Live).await;
+    let mut role = Role::start(&db, &relays, OCT_1).await;
+    for (month, _) in months {
+        role.until("the month closed", || async {
+            !asked_at(&db, *r, method, *month).await.is_empty()
+        })
+        .await;
+    }
+    role.stop().await;
+
+    let asked = asked_ids(&net, 0);
+    for &(month, end) in months {
+        let (got, t_from, t_to, ..) = asked_at(&db, *r, method, month).await.remove(0);
+        assert_eq!(got, status, "{method} {month}");
+        assert_eq!((t_from, t_to) == (month, end), status == "ok", "{method}");
+    }
+    for (old, _) in &pairs {
+        assert_eq!(asked.contains(&old.id), status != "ok", "{method}");
+    }
+    if status == "ok" {
+        // Replaced, and no removal by the relay.
+        let (old, new) = &pairs[0];
+        assert_eq!(super::neg::presence(&db, url, &old.id).await, "served");
+        let reader = db.store_as(&db.reader().await).await;
+        for (e, replaced) in [(old, true), (new, false)] {
+            let id = Input::Hex(e.id);
+            let found = lookup::event(&reader, &id, None, crate::date::now_ms()).await;
+            assert_eq!(found.unwrap().doc.marks.replaced, replaced);
+        }
+    }
+    let removed: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM transitions")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(removed, 0);
+}
+
+// neg::replaced_version_is_no_violation and spot::walk_replaced_version_is_no_violation. Property: a relay that lists
+// only the newest version of a replaceable or addressable event, and serves the replaced one by id, hides nothing: its
+// sessions are `ok`, cover their windows one after the other, and ask no such id; the record says `replaced` of the old
+// version, `served` of it on that relay, and holds no removal. A relay that does the same with a regular event ends
+// `inconsistent`. Source of truth: NIP-01; docs/spec/collect.md#spot-checks ("Only kinds without versions"); the
+// request log of the replay relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn walk_replaced_version_is_no_violation() {
+    list_of_the_newest(ReplayClass::Paged, "req", &[0, 10_002, 30_315], "ok").await;
+    list_of_the_newest(ReplayClass::Paged, "req", &[1], "inconsistent").await;
+}
+
+pub(super) async fn set_of_the_newest() {
+    let nip77 = || ReplayClass::Nip77(Nip77::default());
+    list_of_the_newest(nip77(), "neg", &[0, 10_002, 30_315], "ok").await;
+    list_of_the_newest(nip77(), "neg", &[1], "inconsistent").await;
 }

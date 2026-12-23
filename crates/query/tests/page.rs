@@ -446,7 +446,10 @@ async fn marks_of_items() {
     ];
     run(
         &db,
-        &format!("INSERT INTO deletion VALUES {}", requests.join(", ")),
+        &format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES {}",
+            requests.join(", ")
+        ),
     )
     .await;
     let w = |kind: u16, d: &str, at: u64, id: &str| {
@@ -507,7 +510,7 @@ async fn marks_not_known() {
     run(
         &db,
         &format!(
-            "INSERT INTO deletion SELECT 'e', unhex(hex(id)), pubkey, '', {T0} FROM events WHERE created_at = {T0}"
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) SELECT 'e', unhex(hex(id)), pubkey, '', {T0} FROM events WHERE created_at = {T0}"
         ),
     )
     .await;
@@ -587,9 +590,9 @@ async fn marks_inside_the_budget() {
     // (`hex` keeps the zero bytes at the end of an id, which a cast to `String` drops)
     for sql in [
         format!(
-            "INSERT INTO deletion SELECT 'e', unhex(hex(id)), pubkey, '', {T0} FROM events WHERE created_at % 2 = 0"
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) SELECT 'e', unhex(hex(id)), pubkey, '', {T0} FROM events WHERE created_at % 2 = 0"
         ),
-        "INSERT INTO deletion SELECT 'e', SHA256(toString(number)), SHA256('a'), '', 5 FROM numbers(800000)"
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) SELECT 'e', SHA256(toString(number)), SHA256('a'), '', 5 FROM numbers(800000)"
             .to_owned(),
     ] {
         run(&db, &sql).await;

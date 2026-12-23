@@ -30,9 +30,18 @@ pub(super) struct Source {
 }
 
 /// The sources, in the order of `TABLES`.
-pub(super) const SOURCES: [Source; 6] = {
+pub(super) const SOURCES: [Source; 8] = {
     use Key::{Bytes, Number};
-    let [relays, sessions, samples, checks, events, sightings] = &TABLES;
+    let [
+        relays,
+        sessions,
+        transitions,
+        retention,
+        samples,
+        checks,
+        events,
+        sightings,
+    ] = &TABLES;
     [
         Source {
             table: relays,
@@ -44,6 +53,18 @@ pub(super) const SOURCES: [Source; 6] = {
             table: sessions,
             rows: include_str!("sql/sessions.sql"),
             key: &[Number("UInt32"), Number("Int8"), Number("UInt64")],
+            twice: false,
+        },
+        Source {
+            table: transitions,
+            rows: include_str!("sql/transitions.sql"),
+            key: &[Number("UInt64"), Bytes, Number("UInt32"), Number("Int64")],
+            twice: false,
+        },
+        Source {
+            table: retention,
+            rows: include_str!("sql/retention.sql"),
+            key: &[Number("UInt32"), Number("Int64"), Number("UInt64")],
             twice: false,
         },
         Source {

@@ -33,6 +33,7 @@ use std::task::{Context, Poll, Waker, ready};
 use prometheus_client::metrics::counter::Counter;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::http::HeaderMap;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest, protocol::WebSocketConfig};
 
 use crate::bandwidth::{Bandwidth, Take};
@@ -51,7 +52,7 @@ const MARK_FRAME: [u8; 2] = [0x82, 0];
 /// item 5).
 pub(crate) const RESERVE: u64 = 128 * 1024;
 
-/// The upgrade of `io` to a WebSocket, with the frames above `max` bytes dropped. Any answer other than `101` is
+/// The upgrade of `io` to a WebSocket, with the frames above `max` bytes dropped, and the headers of its `101`. Any answer other than `101` is
 /// tungstenite's error, with its headers. `reserve`: on a live socket, the bytes of a text message above which it
 /// waits for the message pool at each frame header (`Mark::Large`); the history socket reads its messages under the
 /// permit of its request, with `None`.
@@ -61,18 +62,18 @@ pub(crate) async fn client<S, R>(
     max: usize,
     reserve: Option<u64>,
     config: WebSocketConfig,
-) -> Result<WebSocketStream<Limit<S>>, tungstenite::Error>
+) -> Result<(WebSocketStream<Limit<S>>, HeaderMap), tungstenite::Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     R: IntoClientRequest + Unpin,
 {
-    let (mut ws, _) =
+    let (mut ws, answer) =
         tokio_tungstenite::client_async_with_config(request, Limit::new(io, max), Some(config))
             .await?;
     let frames = &mut ws.get_mut().frames;
     frames.reserve = reserve;
     frames.start_frames();
-    Ok(ws)
+    Ok((ws, answer.into_parts().0.headers))
 }
 
 /// What a mark says, in the order of the marks.

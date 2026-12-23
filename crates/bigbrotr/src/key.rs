@@ -1,7 +1,10 @@
 //! The key files (docs/spec/security.md#secrets), each read by the one loader of the secret files
-//! (`migrations::secret`): `parse_key`, the key file format (docs/spec/census.md#keys); and the commands `key show`,
-//! `key new identity` and `key import identity` (docs/spec/cli.md#key). No output, error or log holds a byte of a
-//! secret: a key is shown as its npub, a file by its path and its mode.
+//! (`migrations::secret`): `parse_key`, the key file format (docs/spec/census.md#keys); `load`, the keys that the
+//! values of `bigbrotr.toml` need; and the commands `key show`, `key new` and `key import identity`
+//! (docs/spec/cli.md#key). No output, error or log holds a byte of a secret: a key is shown as its npub, a file by its
+//! path and its mode.
+
+mod load;
 
 use std::fmt::{self, Write as _};
 use std::fs::{File, OpenOptions, Permissions};
@@ -9,32 +12,42 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::nip19::{self, Input, nsec};
-use bigbrotr_core::sign::SecretKey;
+use bigbrotr_core::sign::{RANK_ALGORITHM, SecretKey};
 use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::{Action, Class, Confirm, Failure, Global, KeyCmd, NewKey, Out, Style};
 use crate::date::{Date, unix_ms};
-use crate::render::form::DOT;
+use crate::render::screen::{Screen, WIDTH, width, words};
+pub(crate) use load::{KeyFile, Keys, Need, Needs, identity, secret_mode};
 
 /// The one mode of a file that a key command writes.
 const KEY_MODE: u32 = 0o600;
 
-/// What the identity key is for, and the release whose roles use it (docs/spec/census.md#keys).
-const IDENTITY_USES: [&str; 2] = ["AUTH", "NIP-66"];
-const USED_FROM: &str = "v0.5";
 const OFF_HOST: &str = "keep a copy off this host: it is never in a backup";
 /// The warning of a replaced identity key that no question gave.
 const ALLOW_LISTED: &str =
     "relays that allow-listed the old key (paid or member relays) must be told the new npub";
-/// The notes of a new key (docs/spec/cli.md#key): a key that no role reads yet is read at the next start of a role.
-const NEW_NOTES: [&str; 2] = [
-    "keep a copy off this host",
-    "restart the roles that use it: docker compose up -d",
-];
+const COPY: &str = "keep a copy off this host";
+/// How a role reads a new key: only the content of a file changed, so Compose alone would make no container again.
+const RESTART: &str =
+    "restart the roles that use it: docker compose up -d --force-recreate collect census";
+/// The same for the first or another probe key. `config env` stopped at `write_probe = true` while there was no key.
+const PROBE_ON: &str = "start the probe with it: \
+     bigbrotr config env && docker compose up -d --force-recreate census";
+const PROBE_OFF: &str = "the census uses it once [census] write_probe = true";
+/// The same for the NIP-85 secret.
+const NIP85_ON: &str = "publish with it: \
+     bigbrotr config env && docker compose up -d --force-recreate maintain";
+const NIP85_OFF: &str = "publishing starts only with [rank.publish] enabled = true";
+/// The warning of a replaced NIP-85 secret.
+const NEW_SERVICE: &str =
+    "every service key is new: readers of the old one must change their kind 10040";
+const NEVER_SIGNS: &str = "it never signs";
 
 /// The form of a key file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,21 +286,23 @@ enum ShowFormat {
 /// One key.
 #[derive(Debug, Serialize, JsonSchema)]
 struct KeyLine {
-    /// `identity`.
+    /// `identity`, `key_file` (the key of `[census.publish] key_file`, only when it is set), `probe` or `nip85`.
     name: String,
-    npub: String,
+    /// `null` when there is no key file; the three fields of the file are then `null` too. For `nip85`, whose secret
+    /// never signs, the service key of the current view, `null` with no view.
+    npub: Option<String>,
+    /// For the file of `nip85`: the view of `npub`, or why there is none.
+    view: Option<String>,
     /// The path of the file, relative to the working folder when it lies inside it (`secrets/identity_key`).
-    file: String,
+    file: Option<String>,
     /// The permission bits, as `0600`.
-    mode: String,
+    mode: Option<String>,
     /// The last write of the file.
-    written_ms: i64,
-    /// The roles that use the key; `[]` before v0.5.
+    written_ms: Option<i64>,
+    /// The roles that use the key with the values of `bigbrotr.toml`; `[]` when none does.
     used_by: Vec<String>,
-    /// What the key does for the roles that use it.
+    /// What each role of `used_by` uses the key for.
     used_for: Vec<String>,
-    /// The release from which a role uses the key; `null` once one does.
-    used_from: Option<String>,
 }
 
 /// `bigbrotr.key.new/1` and `bigbrotr.key.import/1`: the key file written.
@@ -295,9 +310,12 @@ struct KeyLine {
 pub(crate) struct WrittenDoc<F> {
     format: F,
     ok: bool,
-    /// `identity`.
+    /// `identity`, `probe` or `nip85`.
     name: String,
-    npub: String,
+    /// For `nip85`, whose secret never signs, the service key of the current view, `null` with no view.
+    npub: Option<String>,
+    /// For `nip85`: the view of `npub`, or why there is none.
+    view: Option<String>,
     file: String,
     /// The permission bits of the written file: `0600`.
     mode: String,
@@ -325,99 +343,186 @@ pub(crate) enum ImportFormat {
     V1,
 }
 
-/// A key file that a value of `bigbrotr.toml` can need.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KeyFile {
-    Identity,
-    Probe,
-}
-
-impl KeyFile {
-    /// As `bigbrotr key new` takes it.
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            KeyFile::Identity => "identity",
-            KeyFile::Probe => "probe",
-        }
-    }
-
-    /// The variable that names the file to a role.
-    pub(crate) fn variable(self) -> &'static str {
-        match self {
-            KeyFile::Identity => "BIGBROTR_IDENTITY_KEY_FILE",
-            KeyFile::Probe => "BIGBROTR_PROBE_KEY_FILE",
-        }
-    }
-}
-
-/// Whether this installation has the key file: the one that its variable names, else the one that `bigbrotr key new`
-/// writes. `env` reads a variable.
-pub(crate) fn exists(file: KeyFile, env: impl Fn(&str) -> Option<String>) -> bool {
-    let set = |name: &str| env(name).filter(|value| !value.trim().is_empty());
-    let path = set(file.variable()).map_or_else(
-        || {
-            let folder = set("BIGBROTR_SECRETS_DIR").unwrap_or_else(|| "/run/secrets".to_owned());
-            Path::new(&folder).join(format!("{}_key", file.word()))
-        },
-        PathBuf::from,
-    );
-    path.is_file()
-}
-
 /// `bigbrotr key …`: on the files of `BIGBROTR_SECRETS_DIR`, the `secrets/` folder of the install folder in the `cli`
 /// service (docs/spec/deploy.md#cli-secrets).
 pub(crate) fn command(cmd: KeyCmd, global: &Global, out: &Out) -> u8 {
-    let identity = bigbrotr_store::ops::Facts::default()
-        .secrets
-        .join("identity_key");
+    let secrets = bigbrotr_store::ops::Facts::default().secrets;
+    let identity = secrets.join("identity_key");
     let done = match cmd {
-        KeyCmd::Show => show(&identity, out),
-        KeyCmd::New {
-            key: NewKey::Probe, ..
-        } => Err(Failure::unbuilt("key new probe")),
-        KeyCmd::New { confirm, .. } => new(&identity, confirm.as_deref(), global, out),
+        KeyCmd::Show => show(global, out),
+        KeyCmd::New { key, confirm } => match key {
+            NewKey::Identity => new(&IDENTITY, &identity, confirm.as_deref(), global, out),
+            NewKey::Probe => {
+                let path = secrets.join("probe_key");
+                new(&PROBE, &path, confirm.as_deref(), global, out)
+            }
+            NewKey::Nip85 => {
+                let path = secrets.join("nip85_key");
+                new(&NIP85, &path, confirm.as_deref(), global, out)
+            }
+        },
         KeyCmd::Import { file, .. } => import(&identity, &file, global, out),
     };
     crate::ended(done, out)
 }
 
-fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
-    let secret = read_secret(path).map_err(|why| unusable(path, why))?;
-    let (key, _) = parse_key(secret.bytes()).map_err(|why| bad_format(path, why))?;
-    let written = secret
-        .metadata()
-        .modified()
-        .map_err(|e| unusable(path, Refused::Unreadable(e)))?;
+/// What stands for the key of `file` in a document: its npub, or for the NIP-85 secret, which never signs, the service key
+/// of the view of `[rank] seeds` and a text that names the view, or why there is none. `needs`: `None` with an error in
+/// the file.
+fn shown_key(
+    file: KeyFile,
+    key: &SecretKey,
+    needs: Option<&Needs>,
+) -> (Option<String>, Option<String>) {
+    if file != KeyFile::Nip85 {
+        return (Some(npub(key)), None);
+    }
+    let Some(needs) = needs else {
+        let why = "the service key of the current view is not known: bigbrotr.toml has an error";
+        return (None, Some(why.to_owned()));
+    };
+    let Some((view, service)) = needs
+        .view
+        .and_then(|view| Some((view, load::service_key(key, &view)?)))
+    else {
+        return (
+            None,
+            Some("no service key: [rank] seeds is empty".to_owned()),
+        );
+    };
+    let hash = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let view = format!(
+        "service key of the current view (algorithm {RANK_ALGORITHM}, seeds {}…{})",
+        hash(&view[..2]),
+        hash(&view[30..])
+    );
+    (Some(npub_text(service.public_key())), Some(view))
+}
+
+fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
+    let read = crate::config::needs(&global.config).ok();
+    let wrong = read.is_none();
+    let none = Needs::default();
+    let needs = read.as_ref().unwrap_or(&none);
+    let mut keys = Vec::new();
+    for file in KeyFile::ALL {
+        let Some(path) = file.path(needs.key_file.as_deref(), |name| std::env::var(name).ok())
+        else {
+            continue;
+        };
+        let used = || needs.all.iter().filter(|need| need.file == file);
+        let mut line = KeyLine {
+            name: file.word().into(),
+            npub: None,
+            view: None,
+            file: None,
+            mode: None,
+            written_ms: None,
+            used_by: used().map(|need| need.role.to_owned()).collect(),
+            used_for: used().map(|need| need.purpose.to_owned()).collect(),
+        };
+        match read_secret(&path) {
+            Ok(secret) => {
+                let (key, _) =
+                    parse_key(secret.bytes()).map_err(|why| bad_format(&path, why, file))?;
+                let written = secret
+                    .metadata()
+                    .modified()
+                    .map_err(|e| unusable(&path, Refused::Unreadable(e)))?;
+                (line.npub, line.view) = shown_key(file, &key, read.as_ref());
+                line.file = Some(shown(&path));
+                line.mode = Some(mode(secret.metadata().mode() & 0o777));
+                line.written_ms = Some(unix_ms(written));
+            }
+            // An installation always has an identity; the others are made when a value asks for them.
+            Err(Refused::Missing) if file != KeyFile::Identity => {}
+            Err(why) => return Err(unusable(&path, why)),
+        }
+        keys.push(line);
+    }
+    let mut notes = vec![OFF_HOST.to_owned()];
+    if wrong {
+        notes.push(format!(
+            "the roles that use the keys are not known: {} has an error (bigbrotr config check)",
+            global.config.display()
+        ));
+    }
     let doc = ShowDoc {
         format: ShowFormat::V1,
         ok: true,
-        keys: vec![KeyLine {
-            name: "identity".into(),
-            npub: npub(&key),
-            file: shown(path),
-            mode: mode(secret.metadata().mode() & 0o777),
-            written_ms: unix_ms(written),
-            used_by: Vec::new(),
-            used_for: IDENTITY_USES.map(str::to_owned).to_vec(),
-            used_from: Some(USED_FROM.into()),
-        }],
-        notes: vec![OFF_HOST.into()],
+        keys,
+        notes,
     };
     Ok(out.document(&doc, |style| show_text(&doc, style)))
 }
 
-fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u8, Failure> {
+/// A key that `key new` makes.
+struct Made {
+    file: KeyFile,
+    /// In a sentence, after "the" and "new".
+    called: &'static str,
+    title: &'static str,
+    command: &'static str,
+    effect: &'static str,
+    /// What a person types to confirm.
+    asks: &'static str,
+    /// What the question says of a key that is replaced.
+    replaced: &'static str,
+}
+
+const IDENTITY: Made = Made {
+    file: KeyFile::Identity,
+    called: "identity key",
+    title: "key new identity",
+    command: "bigbrotr key new identity",
+    effect: "replaces the identity of this installation",
+    asks: "\"identity\"",
+    replaced: "Relays that allow-listed it (paid or member relays) must be told the new npub. NIP-66 events then come \
+               from a new author.",
+};
+const PROBE: Made = Made {
+    file: KeyFile::Probe,
+    called: "probe key",
+    title: "key new probe",
+    command: "bigbrotr key new probe",
+    effect: "replaces the probe key of this installation",
+    asks: "\"probe\"",
+    replaced: "Relays that allow-listed it must be told the new npub. Its probe events stay under the old one.",
+};
+const NIP85: Made = Made {
+    file: KeyFile::Nip85,
+    called: "NIP-85 secret",
+    title: "key new nip85",
+    command: "bigbrotr key new nip85",
+    effect: "replaces the NIP-85 secret of this installation",
+    asks: "\"nip85\"",
+    replaced: "A new secret changes every service key: readers of the ranking must change their kind 10040.",
+};
+
+fn new(
+    made: &Made,
+    path: &Path,
+    given: Option<&str>,
+    global: &Global,
+    out: &Out,
+) -> Result<u8, Failure> {
     let today = crate::date::today();
-    let action = Action {
-        title: "key new identity",
-        effect: "replaces the identity of this installation",
-        command: "bigbrotr key new identity",
-        name: "identity",
-        also: None,
-        asks: "\"identity\"",
-    };
-    if action.confirm(given)? == Confirm::Ask {
-        action.ask(out, |_| question(path, today))?;
+    let name = made.file.word();
+    let needs = crate::config::needs(&global.config).ok();
+    // The first key of another file replaces nothing, and `init` made the first identity key.
+    if made.file == KeyFile::Identity || given.is_some() || std::fs::symlink_metadata(path).is_ok()
+    {
+        let action = Action {
+            title: made.title,
+            effect: made.effect,
+            command: made.command,
+            name,
+            also: None,
+            asks: made.asks,
+        };
+        if action.confirm(given)? == Confirm::Ask {
+            action.ask(out, |_| question(made, path, today, needs.as_ref()))?;
+        }
     }
     let key = random_key().map_err(|e| {
         Failure::internal(
@@ -429,14 +534,27 @@ fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u
     let mut notes = Vec::new();
     if given.is_some() && old.is_some() {
         // No question said it (docs/spec/security.md#secrets: `key new` warns of the relays to tell).
-        notes.push(ALLOW_LISTED.to_owned());
+        let nip85 = made.file == KeyFile::Nip85;
+        notes.push(if nip85 { NEW_SERVICE } else { ALLOW_LISTED }.to_owned());
     }
-    notes.extend(NEW_NOTES.map(str::to_owned));
+    let on = needs
+        .as_ref()
+        .is_some_and(|needs| needs.all.iter().any(|need| need.file == made.file));
+    let then = match (made.file, on) {
+        (KeyFile::Probe, true) => &[COPY, PROBE_ON][..],
+        (KeyFile::Probe, false) => &[COPY, PROBE_OFF],
+        (KeyFile::Nip85, true) => &[COPY, NIP85_ON],
+        (KeyFile::Nip85, false) => &[COPY, NIP85_OFF],
+        _ => &[COPY, RESTART],
+    };
+    notes.extend(then.iter().map(|note| (*note).to_owned()));
+    let (npub, view) = shown_key(made.file, &key, needs.as_ref());
     let doc = WrittenDoc {
         format: NewFormat::V1,
         ok: true,
-        name: "identity".into(),
-        npub: npub(&key),
+        name: name.into(),
+        npub,
+        view,
         file: shown(path),
         mode: mode(KEY_MODE),
         form: Form::Nsec.as_str().into(),
@@ -451,126 +569,165 @@ fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u
 fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Failure> {
     // The format and the file rules of the file to import first, then the copy (docs/spec/security.md#secrets).
     let secret = read_secret(from).map_err(|why| unusable(from, why))?;
-    let (key, form) = parse_key(secret.bytes()).map_err(|why| bad_format(from, why))?;
+    let (key, form) =
+        parse_key(secret.bytes()).map_err(|why| bad_format(from, why, KeyFile::Identity))?;
     let old =
         install(path, secret.bytes(), crate::date::today()).map_err(|e| not_written(path, e))?;
     let doc = WrittenDoc {
         format: ImportFormat::V1,
         ok: true,
         name: "identity".into(),
-        npub: npub(&key),
+        npub: Some(npub(&key)),
+        view: None,
         file: shown(path),
         mode: mode(KEY_MODE),
         form: form.as_str().into(),
         source_mode: Some(mode(secret.metadata().mode() & 0o777)),
         old_file: old.as_deref().map(shown),
         generated: named(global, path, &key, old.as_deref())?,
-        // The key came from a file off this host: the copy exists.
-        notes: Vec::new(),
+        // The key came from a file that the user has: the copy exists.
+        notes: vec![RESTART.into()],
     };
     Ok(out.document(&doc, |style| written_text(&doc, style)))
 }
 
-/// The question of `key new identity` on a terminal (docs/spec/cli.md#key): the key it replaces, by its npub, and who
-/// must be told.
-fn question(path: &Path, today: Date) -> String {
+/// The question of `key new` on a terminal (docs/spec/cli.md#key): the key it replaces, by its npub, and who must be
+/// told.
+fn question(made: &Made, path: &Path, today: Date, needs: Option<&Needs>) -> String {
     let file = shown(path);
-    match read_secret(path) {
-        Err(Refused::Missing) => format!("Make the identity key of this installation as {file}?\n"),
-        current => {
-            let what = match current.map(|s| parse_key(s.bytes())) {
-                Ok(Ok((key, _))) => format!("the identity key {}", npub(&key)),
-                Ok(Err(why)) => format!("the key file {file} ({why})"),
-                Err(why) => format!("the key file {file} ({why})"),
-            };
-            format!(
-                "Replace {what}?\nRelays that allow-listed it (paid or member relays) must be told the new npub. \
-                 NIP-66 events\nthen come from a new author. The old file stays as {file}.old-{today}.\n"
-            )
+    let called = made.called;
+    let bad = |why: String| format!("Replace the key file {file} ({why})?");
+    let what = match read_secret(path) {
+        Err(Refused::Missing) => {
+            return format!("Make the {called} of this installation as {file}?\n");
         }
+        current => match current.map(|s| parse_key(s.bytes())) {
+            Ok(Ok((key, _))) => {
+                let (npub, view) = shown_key(made.file, &key, needs);
+                let lines = view
+                    .into_iter()
+                    .chain(npub)
+                    .map(|line| format!("\n  {line}"));
+                format!("Replace the {called}?{}", lines.collect::<String>())
+            }
+            Ok(Err(why)) => bad(why.to_string()),
+            Err(why) => bad(why.to_string()),
+        },
+    };
+    let mut s = String::new();
+    for text in what.split('\n').chain([made.replaced]) {
+        // `words` keeps no space at the start of a line, and an npub fits.
+        if width(text) <= WIDTH {
+            let _ = writeln!(s, "{text}");
+            continue;
+        }
+        for line in words(text, WIDTH) {
+            let _ = writeln!(s, "{line}");
+        }
+    }
+    let _ = writeln!(s, "The old file stays as {file}.old-{today}.");
+    s
+}
+
+/// What stands in place of the roles of a key that no role uses with the values of the file.
+fn unused(name: &str) -> &'static str {
+    match name {
+        "identity" => "used by no role: [collect] auth and [census.publish] enabled are off",
+        "probe" => "used by no role: [census] write_probe is off",
+        "nip85" => "used by no role: [rank.publish] enabled is off",
+        _ => "used by no role: [census.publish] enabled is off",
     }
 }
 
 fn show_text(doc: &ShowDoc, style: &Style) -> String {
-    let mut s = String::new();
-    for k in &doc.keys {
-        let used = if k.used_by.is_empty() {
-            format!(
-                "used from {} ({})",
-                k.used_from.as_deref().unwrap_or("a later release"),
-                k.used_for.join(", ")
-            )
+    let mut s = Screen::new(style, 10);
+    for key in &doc.keys {
+        let used: Vec<String> = key
+            .used_by
+            .iter()
+            .zip(&key.used_for)
+            .map(|(role, purpose)| format!("{role} ({purpose})"))
+            .collect();
+        let used = if used.is_empty() {
+            unused(&key.name).to_owned()
         } else {
-            format!("used by: {}", k.used_by.join(", "))
+            format!("used by: {}", used.join(", "))
         };
-        if style.tty {
-            let _ = writeln!(
-                s,
-                "{:<10}{}{DOT}{}, mode {}{DOT}{used}",
-                k.name, k.npub, k.file, k.mode
-            );
-            if !style.quiet {
-                for note in &doc.notes {
-                    let _ = writeln!(s, "{:<10}{note}", "");
-                }
-            }
-        } else {
-            let _ = writeln!(s, "{}\t{}\t{}\t{}\t{used}", k.name, k.npub, k.file, k.mode);
+        let Some(file) = &key.file else {
+            let made = match key.name.as_str() {
+                "probe" => "made by: bigbrotr key new probe, when [census] write_probe = true",
+                "nip85" => "made by: bigbrotr key new nip85",
+                _ => "the file that [census.publish] key_file names is not there",
+            };
+            s.row(&key.name, &[vec!["none".into()], vec![made.into()]]);
+            continue;
+        };
+        let mode = key.mode.iter().map(|mode| format!("mode {mode}"));
+        let never = key.view.iter().map(|_| NEVER_SIGNS.to_owned());
+        let place = [file.clone()].into_iter().chain(mode).chain(never);
+        // In a pipe the second field is a key, or says that there is none.
+        let npub = key
+            .npub
+            .clone()
+            .or_else(|| (!style.tty).then(|| "none".to_owned()));
+        let mut groups: Vec<Vec<String>> = npub.into_iter().map(|npub| vec![npub]).collect();
+        groups.push(place.collect());
+        groups.extend(key.view.iter().map(|view| vec![view.clone()]));
+        groups.push(vec![used]);
+        if style.tty && key.name == "identity" {
+            groups.extend(doc.notes.iter().map(|note| vec![note.clone()]));
         }
+        s.row(&key.name, &groups);
     }
-    s
+    s.end()
 }
 
-/// The lines of `key new` and of `key import` (docs/spec/cli.md#key): an import has the mode of its source file and
-/// names the old file, which the question of `key new` named before.
+/// The lines of `key new` and of `key import` (docs/spec/cli.md#key): an import has the form and the mode of its source
+/// file and names the old file, which the question of `key new` named before.
 fn written_text<F>(doc: &WrittenDoc<F>, style: &Style) -> String {
-    let mut s = String::new();
+    let mut s = Screen::new(style, 2);
     if !style.tty {
-        let _ = writeln!(
-            s,
-            "{}\t{}\t{}\t{}\t{}",
-            doc.name,
-            doc.npub,
-            doc.file,
-            doc.mode,
-            doc.old_file.as_deref().unwrap_or("")
-        );
-        return s;
+        let old = doc.old_file.as_deref().unwrap_or("");
+        let npub = doc.npub.as_deref().unwrap_or("none");
+        let fields = [npub, &doc.file, &doc.mode, old].map(str::to_owned);
+        s.row(&doc.name, &[fields.to_vec()]);
+        return s.end();
     }
-    let _ = match &doc.source_mode {
-        Some(source) => {
-            let old = doc.old_file.as_deref().map_or_else(String::new, |o| {
-                let name = Path::new(o)
-                    .file_name()
-                    .map_or(o.into(), |n| n.to_string_lossy());
-                format!(" (old file kept as {name})")
-            });
-            writeln!(
-                s,
-                "{} checked: {}, one line, mode {source}{DOT}{}{DOT}{}{old}",
-                style.ok(),
-                doc.form,
-                doc.npub,
-                doc.file
-            )
-        }
-        None => writeln!(
-            s,
-            "{} new {} key {}{DOT}{}, mode {}",
-            style.ok(),
-            doc.name,
-            doc.npub,
-            doc.file,
-            doc.mode
-        ),
+    let what = match &doc.source_mode {
+        Some(source) => format!("checked: {}, one line, mode {source}", doc.form),
+        None if doc.view.is_some() => format!("new {}", NIP85.called),
+        None => format!("new {} key", doc.name),
     };
+    s.line(&format!("{} {what}", style.ok()));
+    let place = [doc.file.clone(), format!("mode {}", doc.mode)];
+    let npub = doc.npub.iter().map(|npub| vec![npub.clone()]);
+    let mut facts: Vec<Vec<String>> = if let Some(view) = &doc.view {
+        let place = place.into_iter().chain([NEVER_SIGNS.to_owned()]);
+        [place.collect(), vec![view.clone()]]
+            .into_iter()
+            .chain(npub)
+            .collect()
+    } else {
+        npub.chain([place.to_vec()]).collect()
+    };
+    if let Some(old) = doc.old_file.as_ref().filter(|_| doc.source_mode.is_some()) {
+        facts.push(vec![format!("old file kept as {old}")]);
+    }
+    s.row("", &facts);
     for file in &doc.generated {
-        let _ = writeln!(s, "{} wrote {file}", style.ok());
+        s.line(&format!("{} wrote {file}", style.ok()));
     }
-    if !style.quiet && !doc.notes.is_empty() {
-        let _ = writeln!(s, "  {}", doc.notes.join(DOT));
+    for note in &doc.notes {
+        // A command that the line does not hold stands whole on the next one.
+        match note.split_once(": ") {
+            Some((say, command)) if width(note) + 2 > WIDTH => {
+                s.text("  ", &format!("{say}:"));
+                s.text("  ", command);
+            }
+            _ => s.text("  ", note),
+        }
     }
-    s
+    s.end()
 }
 
 /// Runs `config env` for the new `key`, so `.env` names it: the files that it wrote. The key is in place whatever the
@@ -618,7 +775,11 @@ pub(crate) fn npub_of(path: &Path) -> Result<Option<String>, String> {
 }
 
 fn npub(key: &SecretKey) -> String {
-    nip19::encode(&Input::Author(key.public_key()))
+    npub_text(key.public_key())
+}
+
+pub(crate) fn npub_text(key: PubKey) -> String {
+    nip19::encode(&Input::Author(key))
 }
 
 fn mode(bits: u32) -> String {
@@ -653,14 +814,18 @@ fn unusable(path: &Path, why: Refused) -> Failure {
 }
 
 /// A key file that breaks the key format: exit 2 with the rule, never a byte of the file.
-fn bad_format(path: &Path, why: BadKey) -> Failure {
+fn bad_format(path: &Path, why: BadKey, file: KeyFile) -> Failure {
+    let fix = match file {
+        KeyFile::Publish => "write the key of [census.publish] key_file in that form".to_owned(),
+        made => format!("bigbrotr key new {}", made.word()),
+    };
     Failure::config(
         format!("{} is not a key file", shown(path)),
         format!(
             "{}: {why}; a key file holds one line, nsec1… or 64 hex characters; nothing was changed",
             path.display()
         ),
-        vec!["bigbrotr key new identity".into()],
+        vec![fix],
     )
 }
 

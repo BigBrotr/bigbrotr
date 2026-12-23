@@ -34,10 +34,12 @@ async fn import(db: &TempDb, store: &Store) -> ImportWriter {
     import_from(db, store, &Checkpoint::new()).await
 }
 
-/// `import` of a run that starts at `first`.
+/// `import` of a run that starts at `first`, with its `imports` row.
 async fn import_from(db: &TempDb, store: &Store, first: &Checkpoint) -> ImportWriter {
     let given = format!("SELECT setval('import_id', {RUN})");
     db.postgres().batch_execute(&given).await.unwrap();
+    let row = format!("INSERT INTO imports (id, meta_kinds) VALUES ({RUN}, [])");
+    db.clickhouse().query(&row).execute().await.unwrap();
     let writer = store.import(RUN, first).await.unwrap();
     writer.with_clock(Arc::new(Manual::new(SEAL_MS)))
 }

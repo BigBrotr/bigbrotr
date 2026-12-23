@@ -31,6 +31,8 @@ impl Key {
     pub(crate) const EPOCH_NUMBER: Key = Key::new("epoch_number", "x'626265706f63686e'::bigint");
     /// One compaction at a time.
     pub(crate) const COMPACT: Key = Key::new("compact", "hashtext('compact')::bigint");
+    /// One discovery pass at a time, of the census or of `relay discover` (`discover::Queue`).
+    pub(crate) const DISCOVER: Key = Key::new("discover", "hashtext('discover')::bigint");
     /// One prune action at a time (docs/spec/data.md#prune-restart).
     pub(crate) const PRUNE: Key = Key::new("prune", "hashtext('prune')::bigint");
     /// Collect pauses while a session holds it (docs/spec/collect.md#prune-pause).

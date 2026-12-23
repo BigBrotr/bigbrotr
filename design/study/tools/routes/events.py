@@ -258,8 +258,8 @@ def too_broad_page():
 def skip_kind_page():
     qs = "kinds=20001"
     note = W.notice("note", f"Kind {d(20001)} is not collected by this installation (level {d('skip')})",
-                    f"Its rule is <code>\"20000-29999\" = \"skip\"</code>: the ephemeral kinds. Relays send them, because "
-                    "the filter asks for all kinds (NIP-01 has no negation); admission counts and drops them, so none is "
+                    f"Its rule is <code>\"20000-29999\" = \"skip\"</code>: the ephemeral kinds. No filter "
+                    "lists them. A relay that takes no list of kinds sends them; admission counts and drops them, so none is "
                     f"stored. A list or a count of kind {d(20001)} would say “0 events” where the truth is “not collected”.",
                     f"The levels of this installation are on {a('/about', 'About')}.")
     blk = W.block("list", "Events",

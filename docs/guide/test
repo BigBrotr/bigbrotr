@@ -3,6 +3,7 @@
 
 Needs the bigbrotr binary of this tree (--bin, $BIGBROTR_BIN or bigbrotr on PATH), mdBook ($MDBOOK or mdbook on PATH)
 and unshare with --map-current-user (the build runs with no network). Scratch files go to $TMPDIR."""
+import html
 import json
 import os
 import re
@@ -224,16 +225,38 @@ class Build(unittest.TestCase):
             self.assertIn('<h2 id="bigbrotr-%s">' % name, page)
         self.assertEqual(len(re.findall(r"<h2 id=", page)), len(names))
 
-    def test_the_configuration_reference_has_a_row_per_key_of_config_check(self):
-        env = {"PATH": os.environ["PATH"], "BIGBROTR_SEEDS": str(ROOT / "config/tracer-seeds.txt")}
-        doc = json.loads(subprocess.run([str(BIN), "--json", "config", "check", str(ROOT / "config/example.toml")],
-                                        capture_output=True, text=True, env=env).stdout)
-        page = (self.site / "docs/dev/reference/configuration.html").read_text()
-        keys = [v["key"] for v in doc["values"]]
-        self.assertGreater(len(keys), 5)
-        self.assertEqual(len(re.findall(r"<tr id=", page)), len(keys))
-        for key in keys:
-            self.assertIn("<td>%s</td>" % key, page)
+    def rows(self, page):
+        """The id of each table row of a page and the text of its cells."""
+        text = (self.site / page).read_text()
+        cells = lambda row: [html.unescape(re.sub(r"<[^>]+>", "", c)) for c in re.findall(r"<td[^>]*>(.*?)</td>", row)]
+        found = re.findall(r'<tr id="([^"]*)">(.*?)</tr>', text)
+        rows = {i: cells(row) for i, row in found}
+        self.assertEqual(len(rows), len(found), "an id twice")
+        return rows
+
+    def document(self, name):
+        return json.loads(subprocess.run([str(BIN), "--json", "schema", name], capture_output=True, text=True,
+                                         check=True).stdout)
+
+    def test_the_configuration_reference_is_schema_config(self):
+        rows = self.rows("docs/dev/reference/configuration.html")
+        keys = self.document("config")["keys"]
+        self.assertGreater(len(keys), 30)
+        want = sorted([k["name"], k["type"].replace("`", ""), k["release"]] for k in keys)
+        self.assertEqual(sorted([r[0], r[1], r[4]] for r in rows.values()), want)
+        self.assertEqual(rows["collect-relays"][0], "relays")
+        self.assertEqual(rows["census-publish-relays"][0], "relays")
+
+    def test_the_alert_page_has_the_anchor_that_each_alert_names(self):
+        rows = self.rows("docs/dev/alerts.html")
+        rules = self.document("alerts")["rules"]
+        self.assertGreater(len(rules), 10)
+        for rule in rules:
+            page, _, anchor = rule["doc"].partition("#")
+            self.assertTrue(page.endswith("/alerts"), page)
+            self.assertEqual(rows.pop(anchor), [rule[k].replace("`", "") for k in (
+                "name", "severity", "condition", "says", "fix", "doc")])
+        self.assertEqual(rows, {})
 
     def test_metrics_and_schemas_come_from_the_binary(self):
         metrics = subprocess.run([str(BIN), "schema", "metrics"], capture_output=True, text=True).stdout

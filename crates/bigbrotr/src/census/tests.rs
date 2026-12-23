@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use bigbrotr_census::discover::Options;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_net::dial::Dns;
 use bigbrotr_replay::{Config, Rate, Server};
@@ -17,7 +18,11 @@ use bigbrotr_store::chain;
 
 use super::*;
 
+use crate::config::{Census, Publish, Vantage};
 use crate::record;
+
+#[path = "../../../census/tests/common/mmdb.rs"]
+mod mmdb;
 
 /// The resolver of this test: each relay name to its address.
 struct Fixed(HashMap<String, Vec<IpAddr>>);
@@ -44,7 +49,8 @@ impl chain::Clock for Jump {
 }
 
 /// The clock of the dialer: a wait ends at once and moves it, as the 20 s from an `open` to its `GET`.
-struct Skip(TokioClock, Mutex<Duration>);
+#[derive(Default)]
+pub(crate) struct Skip(TokioClock, Mutex<Duration>);
 
 impl Clock for Skip {
     fn now(&self) -> Duration {
@@ -65,9 +71,10 @@ impl Clock for Skip {
 // URLs) runs a round of `cycle::run` whose open and read checks of two replay relays are stored `ok`, and their `nip11`
 // check `fail` with `http`, as they have no document; it refuses the relay whose name resolves to the engine address
 // 127.0.0.1: its `open` and its `nip11` row fail with `blocked-address` and its listener gets no TCP connection, on a
-// port that is no engine port. A `test-dial` build allows all of loopback, so the refusal is the engine rule. Source of
-// truth: docs/spec/census.md#dial-guard (step 8) and #check-result, the rows read here and the kernel queue of the
-// listener.
+// port that is no engine port. A `test-dial` build allows all of loopback, so the refusal is the engine rule. The round
+// has the vantage of the file, and looks the address of each answering relay up in the two databases that the file
+// names. Source of truth: docs/spec/census.md#dial-guard (step 8), #check-result, #geo and #rounds (the vantage), the
+// rows read here, the databases written here and the kernel queue of the listener.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checks_dial() {
     let db = record::database().await;
@@ -138,6 +145,18 @@ async fn checks_dial() {
     let trap_url = format!("ws://trap.dial.test:{}", trap.local_addr().unwrap().port());
     relays.push(record::R::active(3, &trap_url, 3, "unknown"));
     record::registry(&db, &relays, now).await;
+    // The endpoints of the two answering relays are tested: each connection to them is one of a check. The test of the
+    // third is due, so the guard refuses its dials too.
+    let port = |n: usize| i32::from(nets[n].addr(0).port());
+    db.postgres()
+        .execute(
+            "INSERT INTO endpoint (host, scheme, port, catch_all, catch_all_at) \
+             SELECT r.host, 'ws', p.port, false, to_timestamp($3::bigint / 1000) \
+             FROM relay r JOIN (VALUES (1, $1::int), (2, $2::int)) AS p (id, port) ON p.id = r.id",
+            &[&port(0), &port(1), &now],
+        )
+        .await
+        .unwrap();
 
     let ch = std::env::var("BB_TEST_CLICKHOUSE")
         .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
@@ -150,7 +169,7 @@ async fn checks_dial() {
         "{engines:?}"
     );
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let clock: Arc<dyn Clock> = Arc::new(Skip(TokioClock::default(), Mutex::default()));
+    let clock: Arc<dyn Clock> = Arc::new(Skip::default());
     let gap = Duration::from_millis(200);
     let net = net(
         crate::config::Identity::default().guard(engines),
@@ -165,6 +184,45 @@ async fn checks_dial() {
         .await
         .unwrap();
     let metrics = CensusMetrics::default();
+    let dir = std::env::temp_dir().join(format!("{}-databases", db.name()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let database = |name: &'static str, prefixes: &[(Ipv4Addr, u8, mmdb::Value)]| {
+        let path = dir.join(format!("{name}.mmdb"));
+        std::fs::write(&path, mmdb::file(name, 1_796_083_200, prefixes)).unwrap();
+        Some(path.display().to_string())
+    };
+    let relays_at = Ipv4Addr::new(127, 1, 4, 0);
+    let place = mmdb::Value::Map(vec![
+        (
+            "country",
+            mmdb::Value::Map(vec![("iso_code", mmdb::Value::Text("IT"))]),
+        ),
+        (
+            "location",
+            mmdb::Value::Map(vec![
+                ("latitude", mmdb::Value::Double(41.5)),
+                ("longitude", mmdb::Value::Double(12.5)),
+            ]),
+        ),
+    ]);
+    let network = mmdb::Value::Map(vec![("autonomous_system_number", mmdb::Value::U32(64_500))]);
+    // The country file is damaged at the address of the third relay, which its `dns` check sees.
+    let places_of = [
+        (relays_at, 24, place),
+        (Ipv4Addr::LOCALHOST, 32, mmdb::Value::Lost),
+    ];
+    let of_file = crate::config::Config {
+        census: Census {
+            geo_database: database("Test-Country", &places_of),
+            asn_database: database("Test-ASN", &[(relays_at, 24, network)]),
+            ..Census::default()
+        },
+        publish: Publish {
+            vantage: Vantage::Cell("u0".into()),
+            ..Publish::default()
+        },
+        ..crate::config::Config::default()
+    };
     // An `active` `unknown` relay is due at once, so the first round checks the three.
     let last = cycle::slice_end(now) / 1_000;
     let stop = async {
@@ -177,6 +235,8 @@ async fn checks_dial() {
         held,
         &net,
         None,
+        places(&of_file),
+        Options::default(),
         canary,
         &Jump(AtomicI64::new(now)),
         &metrics,
@@ -228,6 +288,36 @@ async fn checks_dial() {
             "{rows:?}"
         );
     }
+    let looked: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT concat(replaceOne(toString(ip), '::ffff:', ''), ' ', edition, ' ', if(country = '', '-', toString(country)), \
+               ' ', ifNull(toString(lat), '-'), ' ', ifNull(toString(asn), '-')) AS row \
+             FROM ip_info FINAL ORDER BY row",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    // The damaged entry gives no row, and the file with no entry for that address a row with no value.
+    let (geo, net) = ("Test-Country 2026-12-01", "Test-ASN 2026-12-01");
+    assert_eq!(
+        looked,
+        [
+            format!("127.0.0.1 {net} - - -"),
+            format!("127.1.4.1 {net} - - 64500"),
+            format!("127.1.4.1 {geo} IT 41.5 -"),
+            format!("127.1.4.2 {net} - - 64500"),
+            format!("127.1.4.2 {geo} IT 41.5 -"),
+        ]
+    );
+    let vantage: Vec<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT toString(vantage) FROM rounds")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(vantage, ["u0"]);
+    std::fs::remove_dir_all(&dir).unwrap();
     assert!(
         matches!(trap.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
         "the engine address got a connection"

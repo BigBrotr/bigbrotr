@@ -117,7 +117,11 @@ fn step(relay: &Relay, a: Attempt) -> (Relay, Vec<Change>) {
 }
 
 fn round(at_ms: i64, outcome: Outcome) -> Round {
-    Round { at_ms, outcome }
+    Round {
+        at_ms,
+        outcome,
+        evidence_ms: at_ms,
+    }
 }
 
 /// Folds the attempts one slice each; the relay after them and every change.
@@ -467,7 +471,8 @@ fn limited_rules() {
         );
     }
 
-    // A `live` row and no fresh connection with an outcome: an answered round at the slice start.
+    // A `live` row and no fresh connection with an outcome: an answered round at the slice start, whose evidence is the
+    // `last_at` of the row (docs/spec/nip66.md#rules, G1).
     let flaky = step(&u, failed(t)).0;
     let history = collect(Attempt {
         read: None,
@@ -475,7 +480,11 @@ fn limited_rules() {
     });
     let (_, rounds, c) = judge(&flaky, &live(slice(t + HOUR, vec![history])));
     assert_eq!(c, [active(t + HOUR, Health::Up, Outcome::Answered)]);
-    assert_eq!(rounds, [round(t + HOUR, Outcome::Answered)]);
+    let by_live = Round {
+        evidence_ms: t + HOUR + MIN,
+        ..round(t + HOUR, Outcome::Answered)
+    };
+    assert_eq!(rounds, [by_live]);
 
     // HTTP 503 without Retry-After, a socket to the host open: limited up to 7 days after the last answered round
     // (T0 + 1 h), failed 1 ms later; failed with no socket open; refused with Retry-After.
@@ -683,12 +692,13 @@ fn rounds_that_meet() {
     let mut second = slice(t + SLICE, Vec::new());
     second.live = vec![across];
     let (r, rounds, _) = judge(&flaky, &first);
-    assert_eq!(rounds, [round(t, Outcome::Answered)]);
+    let by_live = |at_ms| Round {
+        evidence_ms: t + SLICE + MIN,
+        ..round(at_ms, Outcome::Answered)
+    };
+    assert_eq!(rounds, [by_live(t)]);
     let (_, rounds, c) = judge(&r, &second);
-    assert_eq!(
-        (rounds, c.len()),
-        (vec![round(t + SLICE, Outcome::Answered)], 0)
-    );
+    assert_eq!((rounds, c.len()), (vec![by_live(t + SLICE)], 0));
 
     let (_, rounds, c) = judge(
         &flaky,

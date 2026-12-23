@@ -579,6 +579,59 @@ async fn kind_runs(db: &TempDb) -> Vec<Case> {
     cases
 }
 
+/// A live session proves no absence, so an event of a kind outside its list is unknown (`not_asked`), never absent, and
+/// so is one of a kind in it: the relays had E1, kind 1, or not, before or after the session. The recovery of the live
+/// socket names the list too and claims no window. Source of truth: docs/spec/collect.md#live-filter and
+/// docs/spec/data.md#presence (only a `req` or `neg` session proves absence).
+async fn listed_live(db: &TempDb) -> Vec<Case> {
+    let lists = [("list-without-1", "[0,3]"), ("list-with-1", "[0,1,3]")];
+    let (_, t_to) = WINDOW;
+    let (mut relays, mut rows, mut cases) = (Vec::new(), Vec::new(), Vec::new());
+    for (n, (list, _)) in (40..).zip(lists) {
+        let url = format!("wss://n{n}.example");
+        relays.push((n, url.clone()));
+        for (id, method, asked, to) in [
+            (n, "live", "\"limit\":0".to_owned(), 0),
+            (
+                n + 10,
+                "req",
+                format!("\"since\":0,\"until\":{t_to}"),
+                t_to + 1,
+            ),
+        ] {
+            let status = if method == "live" {
+                "ok"
+            } else {
+                "interrupted"
+            };
+            rows.push(format!(
+                "({id}, {n}, 'anon', '{method}', '{{{asked},\"listed\":\"{list}\",\"skipped\":[[20000,29999]]}}', {to}, \
+                 {to}, fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({}), '{status}')",
+                S0 + 6 * HOUR
+            ));
+        }
+        cases.push(case(
+            list,
+            E1,
+            AT,
+            answer(&url, "unknown", "not_asked", None, "{}"),
+        ));
+    }
+    write_relays(db, &relays).await;
+    let lists: Vec<String> = lists.iter().map(|(n, k)| format!("('{n}', {k})")).collect();
+    for sql in [
+        format!("INSERT INTO kind_lists VALUES {}", lists.join(", ")),
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             VALUES {}",
+            rows.join(", ")
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    cases
+}
+
 /// Beside a `running` row of a window, a sighting of its start day is `removed`, as the action can still delete it, and
 /// one of a later insert day is served. Once the row is `done`, each sighting that the record still holds was written
 /// after the delete, so one of the start day is served too; a relay with none stays `removed`. E1, of 2026-11, has a
@@ -608,8 +661,8 @@ async fn beside_a_prune(db: &TempDb, state: &str) -> Vec<Case> {
 }
 
 // Property: what a session note, an unserved list and a prune make of the answer of a relay: `unserved_not_absent`,
-// `unserved_above_100`, `unserved_later_session`, `kind_runs` and `beside_a_prune` say it, each with its source of
-// truth, for relays of its own in one fixture. The answers of the three unserved groups hold while each session is an
+// `unserved_above_100`, `unserved_later_session`, `kind_runs`, `listed_live` and `beside_a_prune` say it, each with its
+// source of truth, for relays of its own in one fixture. The answers of the three unserved groups hold while each session is an
 // open row and two final rows not merged (the view merges with FINAL), and those of `unserved_later_session` also after
 // the engine merged them. The prune is last: it removes the month of E1 on every relay.
 #[tokio::test]
@@ -623,6 +676,7 @@ async fn presence_by_session_and_prune() {
     let mut cases = unserved_not_absent(&db).await;
     cases.extend(unserved_above_100(&db).await);
     cases.extend(kind_runs(&db).await);
+    cases.extend(listed_live(&db).await);
     assert!(
         session_parts(&db).await > 1,
         "the rows are in parts not merged"

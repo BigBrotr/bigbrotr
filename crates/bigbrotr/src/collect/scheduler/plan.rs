@@ -10,13 +10,13 @@
 //! What history still asks a relay is `left` alone (docs/spec/collect.md#history-asks): `next` takes each window from
 //! it, and a relay that it gives no window is done.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use bigbrotr_core::session::Status;
-use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Class, RelayId, Window};
+use bigbrotr_store::alias::Registry;
 use bigbrotr_store::pg::rows::endpoint::Step1;
-use bigbrotr_store::pg::{EndpointKey, RelayEndpoint, State};
+use bigbrotr_store::pg::{RelayEndpoint, State};
 
 use super::ways::Ways;
 use crate::date::Date;
@@ -285,36 +285,23 @@ pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
 }
 
 /// The `active` path relays of `registry` whose history the reference of their endpoint walks
-/// (docs/spec/collect.md#one-walk): step 1 of the alias test found the host catch-all below their parent path. The
-/// reference of an endpoint, a scheme, host and port, is its root URL while that is `active`, else its oldest `active`
-/// URL, the one with the lowest id (docs/spec/census.md#alias-test; before v0.5 no root is an `alias`).
+/// (docs/spec/collect.md#one-walk): step 1 of the alias test found the host catch-all below their parent path, and they
+/// had no test of their own yet. One that a test left `active` is no copy, and walks. The reference is that of the alias
+/// test (`alias::Registry`).
 pub(crate) fn walked_by_reference(registry: &[RelayEndpoint]) -> HashSet<RelayId> {
-    fn endpoint(k: &EndpointKey) -> (i32, &str, i32) {
-        (k.host, k.scheme.as_str(), k.port)
-    }
-    let active = || {
-        registry
-            .iter()
-            .filter(|r| r.relay.state == State::Active)
-            .filter_map(|r| Some((r, endpoint(r.key.as_ref()?))))
-    };
-    // The root sorts before every path.
-    let mut references = HashMap::new();
-    for (r, endpoint) in active() {
-        let path = canonical(&r.relay.url).is_ok_and(|u| !u.path().is_empty());
-        let this = (path, r.relay.id);
-        let first = references.entry(endpoint).or_insert(this);
-        *first = this.min(*first);
-    }
-    active()
-        .filter(|(r, endpoint)| {
+    let references = Registry::new(registry);
+    registry
+        .iter()
+        .filter(|r| r.relay.state == State::Active && r.alias.at_ms.is_none())
+        .filter(|r| {
             let catch_all = r
                 .row
                 .as_ref()
                 .is_some_and(|e| matches!(e.step1, Step1::CatchAll(_)));
-            catch_all && references[endpoint].1 != r.relay.id
+            let reference = r.key.as_ref().and_then(|k| references.reference(k));
+            catch_all && reference.is_some_and(|x| x.relay.id != r.relay.id)
         })
-        .map(|(r, _)| r.relay.id)
+        .map(|r| r.relay.id)
         .collect()
 }
 
@@ -539,7 +526,9 @@ mod tests {
     use bigbrotr_core::{Class, RelayId, Window};
     use bigbrotr_net::addr::Reach;
     use bigbrotr_store::pg::rows::endpoint::{Endpoint, Random, Scheme, Step1};
-    use bigbrotr_store::pg::{EndpointKey, Network, Registered, RelayEndpoint, State};
+    use bigbrotr_store::pg::{
+        AliasColumns, EndpointKey, Network, Registered, RelayEndpoint, State,
+    };
     use proptest::prelude::*;
 
     use super::{
@@ -1823,6 +1812,7 @@ mod tests {
                 catch_all_at: None,
             }),
             key: Some(key),
+            alias: AliasColumns::default(),
         }
     }
 
@@ -1850,7 +1840,7 @@ mod tests {
 
     // Property: of 28 URLs of a catch-all endpoint the plan gives windows to the reference only, and nothing is left on
     // the other 27, so they count as done; with no row, with a row that has no result and with a host that routes by
-    // path, all 28 walk. The result of a parent path is of its relays alone, each scheme, host and port has a reference
+    // path, all 28 walk. A path that its alias test left `active` walks too. The result of a parent path is of its relays alone, each scheme, host and port has a reference
     // of its own, and a relay with no key walks. Source of truth: docs/spec/collect.md#one-walk and
     // docs/spec/census.md#alias-test ("The reference of an endpoint"), by hand.
     #[test]
@@ -1907,6 +1897,11 @@ mod tests {
             walked_by_reference(&registry),
             HashSet::from([RelayId(2), RelayId(5)])
         );
+
+        // The alias test of a path left it a relay of its own, as it does a real path of a haven: it walks.
+        let mut tested = registry;
+        tested[1].alias.at_ms = Some(1);
+        assert_eq!(walked_by_reference(&tested), HashSet::from([RelayId(5)]));
     }
 
     // Property: the reference moves at the next step. While the root of a catch-all endpoint is `active` it alone walks.

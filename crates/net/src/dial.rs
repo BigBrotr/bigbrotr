@@ -34,6 +34,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
 
 use crate::addr::{Kind, SocketSlot, Table};
 use crate::limit::{self, Limit};
+use crate::records::{self, Records};
 use crate::socks;
 
 /// The open timeout on clearnet: lookup, TCP, TLS and the upgrade together.
@@ -59,6 +60,8 @@ pub struct Guard {
     engines: Vec<IpAddr>,
     /// The TLS client of a `wss` dial (step 7). An error of the TLS library fails each `wss` dial with `tls`.
     tls: Result<Arc<ClientConfig>, DialError>,
+    /// The roots of `tls`, for the `ssl` check, which reads a certificate that does not verify too (`crate::ssl`).
+    pub(crate) roots: Arc<RootCertStore>,
     /// The `User-Agent` of every upgrade and every HTTP request (docs/spec/collect.md#user-agent).
     agent: HeaderValue,
     /// The way to Tor relays; `None`: they are not dialled.
@@ -79,15 +82,18 @@ impl Default for Guard {
 impl Guard {
     /// The address table with no allow list, also in a `test-dial` build: the guard of the vector tests.
     pub fn strict() -> Self {
-        static WEBPKI: LazyLock<Result<Arc<ClientConfig>, DialError>> = LazyLock::new(|| {
-            tls_config(RootCertStore {
+        static ROOTS: LazyLock<Arc<RootCertStore>> = LazyLock::new(|| {
+            Arc::new(RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             })
         });
+        static WEBPKI: LazyLock<Result<Arc<ClientConfig>, DialError>> =
+            LazyLock::new(|| tls_config(Arc::clone(&ROOTS)));
         Self {
             test_network: false,
             engines: Vec::new(),
             tls: WEBPKI.clone(),
+            roots: Arc::clone(&ROOTS),
             agent: HeaderValue::from_static(crate::USER_AGENT),
             tor: None,
         }
@@ -125,7 +131,8 @@ impl Guard {
     /// tests. Not in a release build, so no role can give its guard other roots (docs/spec/census.md#dial-guard).
     #[cfg(any(test, feature = "test-dial"))]
     pub fn with_roots(mut self, roots: RootCertStore) -> Self {
-        self.tls = tls_config(roots);
+        self.roots = Arc::new(roots);
+        self.tls = tls_config(Arc::clone(&self.roots));
         self
     }
 
@@ -146,16 +153,28 @@ impl Guard {
                 why: Why::Engine,
             });
         }
-        if self.test_network && test_network(target) {
-            return Ok(());
-        }
-        match url::blocked(target) {
+        match self.block(target) {
             Some(block) => Err(DialError::Blocked {
                 addr,
                 why: Why::Table(block),
             }),
             None => Ok(()),
         }
+    }
+
+    /// The block of the address table that holds `ip`; `None` for a public address.
+    fn block(&self, ip: IpAddr) -> Option<Block> {
+        let target = url::reached(ip);
+        if self.test_network && test_network(target) {
+            return None;
+        }
+        url::blocked(target)
+    }
+
+    /// Whether `ip` is a public address: the place of a private or a shared one is not known
+    /// (docs/spec/nip66.md#announcement, the vantage).
+    pub fn public(&self, ip: IpAddr) -> bool {
+        self.block(ip).is_none()
     }
 
     /// Steps 1 to 3: one lookup of the host (an IP literal in the URL is the answer), then every answer checked.
@@ -195,10 +214,19 @@ fn test_network(ip: IpAddr) -> bool {
 /// One lookup of the A and AAAA records of a host name: the final answers, after any CNAME chain.
 pub trait Resolve {
     fn lookup(&self, host: &str) -> impl Future<Output = Result<Vec<IpAddr>, Dns>> + Send;
+
+    /// The records of a host name for the `dns` check, with the PTR of an address that `guard` dials. A resolver that
+    /// knows only addresses gives those of `lookup`, and no CNAME, NS or PTR record.
+    fn records(&self, _guard: &Guard, host: &str) -> impl Future<Output = Records> + Send
+    where
+        Self: Sync,
+    {
+        async move { Records::of_addresses(self.lookup(host).await) }
+    }
 }
 
 /// The resolver of the binary: `hickory-resolver` with the host's `/etc/resolv.conf` and `/etc/hosts`.
-pub struct HostResolver(TokioResolver);
+pub struct HostResolver(pub(crate) TokioResolver);
 
 impl HostResolver {
     pub fn from_host() -> io::Result<Self> {
@@ -206,6 +234,22 @@ impl HostResolver {
         // A and AAAA together: the race needs both families (step 5).
         builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
         builder.build().map(Self).map_err(io::Error::other)
+    }
+
+    /// Asks the DNS server at `server` alone: the resolver of a test, whose server is its own. Not in a release build.
+    #[cfg(any(test, feature = "test-dial"))]
+    pub fn at(server: SocketAddr) -> io::Result<Self> {
+        use hickory_resolver::config::{NameServerConfig, ResolverConfig};
+        use hickory_resolver::net::runtime::TokioRuntimeProvider;
+        let mut name_server = NameServerConfig::udp(server.ip());
+        for connection in &mut name_server.connections {
+            connection.port = server.port();
+        }
+        let config = ResolverConfig::from_name_servers(vec![name_server]);
+        TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+            .build()
+            .map(Self)
+            .map_err(io::Error::other)
     }
 }
 
@@ -218,6 +262,10 @@ impl Resolve for HostResolver {
             Err(e) if e.is_no_records_found() => Err(Dns::NoAnswer),
             Err(_) => Err(Dns::Failed),
         }
+    }
+
+    async fn records(&self, guard: &Guard, host: &str) -> Records {
+        records::ask(&self.0, guard, host).await
     }
 }
 
@@ -510,7 +558,7 @@ impl Phases {
     }
 }
 
-fn millis(d: Duration) -> u32 {
+pub(crate) fn millis(d: Duration) -> u32 {
     u32::try_from(d.as_millis()).unwrap_or(u32::MAX)
 }
 
@@ -528,22 +576,24 @@ pub const KEPT_CHARS: usize = 64;
 
 impl Kept {
     fn of(headers: &HeaderMap) -> Self {
-        // A value is relay text: bytes that are not UTF-8 become U+FFFD, and it is only stored, never logged.
-        let value = |name: &str| {
-            headers.get(name).map(|v| {
-                String::from_utf8_lossy(v.as_bytes())
-                    .chars()
-                    .take(KEPT_CHARS)
-                    .collect()
-            })
-        };
         Kept {
-            retry_after: value("retry-after"),
-            server: value("server"),
-            cf_mitigated: value("cf-mitigated"),
-            via: value("via"),
+            retry_after: kept(headers, "retry-after"),
+            server: kept(headers, "server"),
+            cf_mitigated: kept(headers, "cf-mitigated"),
+            via: kept(headers, "via"),
         }
     }
+}
+
+/// The value of the header `name`, cut to `KEPT_CHARS` characters. It is relay text: bytes that are not UTF-8 become
+/// U+FFFD, and it is only stored, never logged.
+fn kept(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get(name).map(|v| {
+        String::from_utf8_lossy(v.as_bytes())
+            .chars()
+            .take(KEPT_CHARS)
+            .collect()
+    })
 }
 
 /// An open relay socket and what its `open` row stores.
@@ -554,6 +604,11 @@ pub struct Dialed {
     pub family: Option<Family>,
     pub phases: Phases,
     pub families: Families,
+    /// The `Server` header of the `101`, cut to `KEPT_CHARS` characters: the `http` check (docs/spec/census.md#checks).
+    pub server: Option<String>,
+    /// The address of this host that the connection leaves from; `None` through a proxy. For the vantage alone: no row
+    /// holds it (docs/spec/nip66.md#announcement).
+    pub local: Option<IpAddr>,
     /// The wall clock of the table, in Unix milliseconds, when `Table::admit` counted the connection: the dial waits
     /// there for the new connections of the hour and for the pause of its host, so the row is in the hour that the
     /// table counted.
@@ -580,7 +635,7 @@ pub struct Failed {
 }
 
 impl Failed {
-    fn new(reason: DialError, phases: Phases) -> Box<Self> {
+    pub(crate) fn new(reason: DialError, phases: Phases) -> Box<Self> {
         Box::new(Failed {
             reason,
             kept: Kept::default(),
@@ -631,6 +686,7 @@ pub async fn dial(
                 dns_ms,
                 deadline,
                 at_ms,
+                local,
             },
     } = reach(url, guard, resolver, table, kind, timeout).await?;
     let reserve = (kind == Kind::Live).then_some(limit::RESERVE);
@@ -643,8 +699,8 @@ pub async fn dial(
     let phases = Phases::after_tcp(dns_ms, started, connected, tls_end, Some(Instant::now()));
     // `connect` returns one of the places' addresses; the loser's place returns when `places` drops.
     let at = places.iter().position(|(addr, _)| *addr == peer);
-    let (ws, at) = match (upgraded, at) {
-        (Ok(ws), Some(at)) => (ws, at),
+    let ((ws, server), at) = match (upgraded, at) {
+        (Ok(upgraded), Some(at)) => (upgraded, at),
         (Ok(_), None) => {
             let mut failed = Failed::new(DialError::Unreachable, phases);
             failed.at_ms = Some(at_ms);
@@ -669,6 +725,8 @@ pub async fn dial(
         family: peer.map(Family::of),
         phases,
         families,
+        server,
+        local,
         at_ms,
     })
 }
@@ -687,7 +745,7 @@ pub(crate) struct Wire {
     /// address, and the start of the connection to the proxy and its answer to `CONNECT`.
     pub(crate) peer: Option<SocketAddr>,
     started: Instant,
-    connected: Instant,
+    pub(crate) connected: Instant,
     families: Families,
     /// The socket places of the race: the winner's holds the connection's place on its address until it drops.
     /// Through a proxy, one place with no address.
@@ -697,6 +755,8 @@ pub(crate) struct Wire {
     pub(crate) deadline: Instant,
     /// The wall clock of the table when `Table::admit` counted the connection (`Dialed::at_ms`).
     at_ms: i64,
+    /// The source address of the connection (`Dialed::local`).
+    local: Option<IpAddr>,
 }
 
 /// Steps 1 to 7 of docs/spec/collect.md#dial-guard for one connection, within `timeout`: TCP by `direct`, or through
@@ -749,7 +809,7 @@ pub(crate) async fn reach(
 /// place on the addresses of the race and counts the connection in one step (no live place: `DialError::Revisit`);
 /// then one open on each address. The waits for room are not part of `timeout`. It fails only when every family it
 /// tried failed.
-async fn direct(
+pub(crate) async fn direct(
     url: &RelayUrl,
     guard: &Guard,
     resolver: &impl Resolve,
@@ -785,9 +845,9 @@ async fn direct(
     let checked: Vec<SocketAddr> = places.iter().map(|(addr, _)| *addr).collect();
     let deadline = Instant::now() + timeout.saturating_sub(lookup);
     match connect(&checked, deadline).await {
-        Ok(won) => Ok((
-            won.stream,
-            Wire {
+        Ok(won) => {
+            let local = won.stream.local_addr().ok().map(|a| url::reached(a.ip()));
+            let wire = Wire {
                 peer: Some(won.peer),
                 started: won.started,
                 connected: won.connected,
@@ -799,8 +859,10 @@ async fn direct(
                 dns_ms: dns.dns_ms,
                 deadline,
                 at_ms,
-            },
-        )),
+                local,
+            };
+            Ok((won.stream, wire))
+        }
         Err(lost) => {
             let phases = Phases {
                 dns_ms: dns.dns_ms,
@@ -845,6 +907,7 @@ async fn proxied(
                 dns_ms: None,
                 deadline,
                 at_ms,
+                local: None,
             },
         )),
         Err(reason) => {
@@ -956,7 +1019,7 @@ async fn tls(
 
 /// The name that SNI and the certificate check use: the address of an IP literal, whose host keeps the brackets of
 /// IPv6, else the host name.
-fn server_name(url: &RelayUrl) -> Result<ServerName<'static>, DialError> {
+pub(crate) fn server_name(url: &RelayUrl) -> Result<ServerName<'static>, DialError> {
     match url.ip() {
         Some(ip) => Ok(ServerName::from(ip)),
         None => {
@@ -965,7 +1028,7 @@ fn server_name(url: &RelayUrl) -> Result<ServerName<'static>, DialError> {
     }
 }
 
-/// The upgrade, which must answer `101`; an answer other than `101` gives its kept headers. `dial` adds the phases
+/// The upgrade, which must answer `101`, with the `Server` header of that; an answer other than `101` gives its kept headers. `dial` adds the phases
 /// and the families to a failure. `Limit` reads the frames above TLS, a live socket with the socket reserve.
 async fn upgrade(
     url: &RelayUrl,
@@ -973,7 +1036,7 @@ async fn upgrade(
     stream: MaybeTlsStream<TcpStream>,
     message_max: usize,
     reserve: Option<u64>,
-) -> Result<Ws, Box<Failed>> {
+) -> Result<(Ws, Option<String>), Box<Failed>> {
     let fail = |reason| Failed::new(reason, Phases::default());
     let mut request = url
         .as_str()
@@ -990,7 +1053,7 @@ async fn upgrade(
     // `client_async_with_config` takes the `Host` header from the URL and returns any status other than 101 as an
     // error: it follows no redirect.
     match limit::client(request, stream, message_max, reserve, config).await {
-        Ok(ws) => Ok(ws),
+        Ok((ws, headers)) => Ok((ws, kept(&headers, "server"))),
         Err(tungstenite::Error::Http(answer)) => {
             let mut failed = fail(DialError::Http(answer.status().as_u16()));
             failed.kept = Kept::of(answer.headers());
@@ -1017,13 +1080,9 @@ pub(crate) fn io_reason(e: &io::Error) -> DialError {
 }
 
 /// The TLS client of `roots`, never the system store (docs/spec/collect.md#dial-guard, step 7).
-fn tls_config(roots: RootCertStore) -> Result<Arc<ClientConfig>, DialError> {
-    // ring, never aws-lc-rs (docs/spec/code.md#admission); rustls 0.23.48 deprecates it only because ring has no
-    // post-quantum key exchange.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+fn tls_config(roots: Arc<RootCertStore>) -> Result<Arc<ClientConfig>, DialError> {
     Ok(Arc::new(
-        ClientConfig::builder_with_provider(provider)
+        ClientConfig::builder_with_provider(provider())
             .with_safe_default_protocol_versions()
             .map_err(|e| DialError::Tls(tls_cause(&e)))?
             .with_root_certificates(roots)
@@ -1031,7 +1090,15 @@ fn tls_config(roots: RootCertStore) -> Result<Arc<ClientConfig>, DialError> {
     ))
 }
 
-fn tls_cause(e: &rustls::Error) -> &'static str {
+/// ring, never aws-lc-rs (docs/spec/code.md#admission).
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    // rustls 0.23.48 deprecates it only because ring has no post-quantum key exchange.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    Arc::new(provider)
+}
+
+pub(crate) fn tls_cause(e: &rustls::Error) -> &'static str {
     match e {
         rustls::Error::InvalidCertificate(c) => match c {
             CertificateError::UnknownIssuer => "unknown issuer",

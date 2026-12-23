@@ -1,0 +1,1200 @@
+//! The NIP-66 events against docs/spec/nip66.md: rows written here by hand go into the builder, and every event is
+//! signed with a key made here, goes through its JSON bytes and is read as a reader of the specification reads it. No
+//! engine, no relay, no key of a real identity.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod nip66 {
+    use std::collections::HashSet;
+    use std::net::{IpAddr, Ipv6Addr};
+    use std::time::Duration;
+
+    use bigbrotr_census::installation::Installation;
+    use bigbrotr_census::nip66::{
+        self, AGE_MAX_S, FREQUENCY_S, LIFE_S, Limits, Observed, Publish, Report, announced,
+    };
+    use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
+    use bigbrotr_core::relay_state::{CheckReason, Outcome, Round};
+    use bigbrotr_core::sign::{Signer, Template};
+    use bigbrotr_core::url::{RelayUrl, canonical};
+    use bigbrotr_core::{RelayId, parse, verify};
+    use bigbrotr_store::pg::rows::relay_status::Socket;
+    use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow, DocRow, IpInfoRow, Verify};
+    use serde_json::{Value, json};
+
+    const SPEC: &str = include_str!("../../../docs/spec/nip66.md");
+    const OF: Installation = Installation::new(22_886);
+    const HOUR: i64 = 3_600;
+    /// The slice of a round, in seconds.
+    const SLICE: i64 = 300;
+    /// `created_at` of the first example.
+    const T: i64 = 1_796_825_112;
+    /// The `method` of the rows of collect.
+    const COLLECT: u8 = 128;
+
+    /// The times of no event.
+    const NEVER: [i64; 0] = [];
+
+    type Tags = Vec<Vec<String>>;
+
+    /// The JSON blocks of docs/spec/nip66.md#examples, in their order; the second is a list of tags.
+    fn examples() -> Vec<Value> {
+        let section = SPEC.split("<a id=\"examples\"></a>").nth(1).unwrap();
+        let section = section.split("<a id=").next().unwrap();
+        let blocks = section.split("```json\n").skip(1);
+        blocks
+            .map(|b| b.split("```").next().unwrap().trim())
+            .map(|b| match b.starts_with('{') {
+                true => serde_json::from_str(b).unwrap(),
+                false => serde_json::from_str(&format!("[{b}]")).unwrap(),
+            })
+            .collect()
+    }
+
+    /// `tags` of an example without the tags that other rules give: the medians and the derived `R`.
+    fn without_rules(tags: &Value) -> Tags {
+        let mut tags: Tags = serde_json::from_value(tags.clone()).unwrap();
+        tags.retain(|t| !matches!(&*t[0], "rtt-open" | "rtt-read" | "R"));
+        tags
+    }
+
+    /// The tags of `t` with the name `name`, without the name.
+    fn named(t: &Template, name: &str) -> Tags {
+        let of = t.tags.iter().filter(|t| t[0] == name);
+        of.map(|t| t[1..].to_vec()).collect()
+    }
+
+    fn row(kind: CheckKind, at_s: i64, status: CheckStatus) -> CheckRow {
+        let (host, relay) = match kind {
+            CheckKind::Dns | CheckKind::Ssl | CheckKind::Net | CheckKind::Geo => (7, 0),
+            _ => (7, 41),
+        };
+        let mut row = CheckRow::new(kind, host, relay, at_s * 1_000, status);
+        (row.method, row.round) = (1, 100);
+        row
+    }
+
+    fn ok(kind: CheckKind, at_s: i64) -> CheckRow {
+        row(kind, at_s, CheckStatus::Ok)
+    }
+
+    fn not(kind: CheckKind, at_s: i64, status: CheckStatus, reason: CheckReason) -> CheckRow {
+        CheckRow {
+            reason: Some(reason),
+            ..row(kind, at_s, status)
+        }
+    }
+
+    fn fail(kind: CheckKind, at_s: i64, reason: CheckReason) -> CheckRow {
+        not(kind, at_s, CheckStatus::Fail, reason)
+    }
+
+    /// The last round of a relay: a connection at `at_s` that gave `outcome`.
+    fn round(at_s: i64, outcome: Outcome) -> Round {
+        Round {
+            at_ms: at_s * 1_000,
+            outcome,
+            evidence_ms: at_s * 1_000,
+        }
+    }
+
+    /// A slice from `from_s` in which only a `live` row answered, 20 s before its end.
+    fn live_round(from_s: i64) -> Round {
+        Round {
+            evidence_ms: (from_s + SLICE - 20) * 1_000,
+            ..round(from_s, Outcome::Answered)
+        }
+    }
+
+    /// What the census holds of the relay 41 on the host 7.
+    #[derive(Clone)]
+    struct World {
+        url: RelayUrl,
+        state: RelayState,
+        health: Health,
+        last: Round,
+        interval: Duration,
+        socket: Option<Socket>,
+        collect_runs: bool,
+        published_at: Option<i64>,
+        checks: Vec<CheckRow>,
+        unknown_rounds: HashSet<u32>,
+        docs: Vec<DocRow>,
+        certs: Vec<CertRow>,
+        asn: Vec<IpInfoRow>,
+        geo: Vec<IpInfoRow>,
+    }
+
+    impl World {
+        /// An `up` relay with one answered check at `at_s`, on a host whose relays are checked every 30 min.
+        fn new(url: &str, at_s: i64) -> World {
+            World {
+                url: canonical(url).unwrap(),
+                state: RelayState::Active,
+                health: Health::Up,
+                last: round(at_s, Outcome::Answered),
+                interval: Duration::from_secs(1_800),
+                socket: None,
+                collect_runs: true,
+                published_at: None,
+                checks: vec![ok(CheckKind::Open, at_s), ok(CheckKind::Read, at_s)],
+                unknown_rounds: HashSet::new(),
+                docs: Vec::new(),
+                certs: Vec::new(),
+                asn: Vec::new(),
+                geo: Vec::new(),
+            }
+        }
+
+        /// The check of the NIP-11 document `body`.
+        fn document(&mut self, at_s: i64, body: &str) {
+            let sha256 = [u8::try_from(self.docs.len() + 1).unwrap(); 32];
+            self.docs.push(DocRow {
+                sha256,
+                body: body.to_owned(),
+                first_at_ms: at_s * 1_000,
+                facts: String::new(),
+                rule_version: 1,
+            });
+            self.checks.push(CheckRow {
+                doc: Some(sha256),
+                ..ok(CheckKind::Nip11, at_s)
+            });
+        }
+
+        fn build<'a>(&self, p: &'a Publish) -> Option<Report<'a>> {
+            let built = nip66::build(
+                p,
+                OF,
+                &Observed {
+                    id: RelayId(41),
+                    host: 7,
+                    url: &self.url,
+                    state: self.state,
+                    health: self.health,
+                    last: Some(self.last),
+                    interval: self.interval,
+                    socket: self.socket,
+                    collect_runs: self.collect_runs,
+                    published_at: self.published_at,
+                    checks: &self.checks,
+                    unknown_rounds: &self.unknown_rounds,
+                    docs: &self.docs,
+                    certs: &self.certs,
+                    asn: &self.asn,
+                    geo: &self.geo,
+                },
+            );
+            if let Some(report) = &built {
+                read(&report.event);
+            }
+            built
+        }
+
+        /// The event that the relay gives, with the default publication.
+        fn event(&self) -> Template {
+            self.build(&publish()).unwrap().event
+        }
+    }
+
+    fn publish() -> Publish {
+        Publish {
+            geohash_precision: 4,
+            ..Publish::default()
+        }
+    }
+
+    /// `t` as its `EVENT` message, signed.
+    fn message(t: &Template) -> String {
+        let signer = Signer::from_secret([0x5a; 32]).unwrap();
+        let event = signer.sign(t.clone(), [7; 32]);
+        let json = String::from_utf8(event.to_json()).unwrap();
+        assert_eq!(parse(json.as_bytes()).unwrap().event, event);
+        verify::stored(&event).unwrap();
+        format!(r#"["EVENT",{json}]"#)
+    }
+
+    /// Reads a 30166 by the rules of docs/spec/nip66.md that hold for every one: a canonical `d` that is not secret, the
+    /// form of each `c` tag, no value without its `c … ok`, no value older than 28,800 s, no `expiration` tag.
+    fn read(t: &Template) {
+        message(t);
+        assert_eq!(t.kind.0, 30_166);
+        assert!(named(t, "expiration").is_empty());
+        let [d] = &named(t, "d")[..] else {
+            panic!("one d tag")
+        };
+        let url = canonical(&d[0]).unwrap();
+        let root = if url.path().is_empty() { "/" } else { "" };
+        assert_eq!(d[0], format!("{}{root}", url.as_str()));
+        assert!(!url.secret_path());
+        assert_eq!(named(t, "n"), [[url.network().as_str()]]);
+        let created_at = i64::try_from(t.created_at).unwrap();
+        let mut told = HashSet::new();
+        let mut passed = HashSet::new();
+        for c in named(t, "c") {
+            assert!(told.insert(c[0].clone()), "two tags of one check: {c:?}");
+            let time = c.get(2).map_or("", String::as_str);
+            assert!(
+                time.is_empty() || time.parse::<i64>().unwrap() >= created_at - 28_800,
+                "{c:?}"
+            );
+            match &*c[1] {
+                "ok" => {
+                    assert!(c.len() <= 3 || c[3..] == ["after-auth"], "{c:?}");
+                    passed.insert(c[0].clone());
+                }
+                "fail" => assert!(!c[3].is_empty() && c[0] != "open", "{c:?}"),
+                other => panic!("{other}"),
+            }
+        }
+        for tag in &t.tags {
+            assert!(tag.iter().all(|v| !v.contains(char::is_control)), "{tag:?}");
+            let of = match (&*tag[0], tag.last().map_or("", String::as_str)) {
+                ("rtt-write", _) => "write",
+                ("N" | "s" | "t" | "W", _) | (_, "ISO-639-1") => "nip11",
+                ("g", _) | (_, "ISO-3166-1") => "geo",
+                ("net-ip" | "net-prefix" | "net-asn-org", _) | (_, "IANA-asn") => "net",
+                ("ssl-expires" | "ssl-issuer" | "ssl-protocol" | "ssl-fingerprint", _) => "ssl",
+                ("dns-a" | "dns-aaaa" | "dns-cname", _) => "dns",
+                ("http-server", _) => "http",
+                ("write-age", _) => "retained",
+                ("read-empty", _) => "read",
+                ("d" | "n" | "c", _) => continue,
+                (name, _) => panic!("{name}"),
+            };
+            assert!(passed.contains(of), "{tag:?} without c {of} ok");
+        }
+        if !t.content.is_empty() {
+            assert!(passed.contains("nip11") && t.content.len() <= 16_384);
+            assert!(
+                serde_json::from_str::<Value>(&t.content)
+                    .unwrap()
+                    .is_object()
+            );
+        }
+    }
+
+    fn mapped(ip: &str) -> Ipv6Addr {
+        match ip.parse().unwrap() {
+            IpAddr::V4(v4) => v4.to_ipv6_mapped(),
+            IpAddr::V6(v6) => v6,
+        }
+    }
+
+    fn info(ip: &str) -> IpInfoRow {
+        IpInfoRow {
+            ip: mapped(ip),
+            edition: "test".to_owned(),
+            asn: None,
+            as_org: String::new(),
+            prefix: String::new(),
+            country: None,
+            lat: None,
+            lon: None,
+            accuracy_km: None,
+            cdn: String::new(),
+        }
+    }
+
+    /// The relay of examples 1 and 2, with the document of `content`.
+    fn healthy(content: &str) -> World {
+        const HOST: i64 = 1_796_817_641;
+        const IP: &str = "203.0.113.45";
+        let mut w = World::new("wss://relay.example.com", T);
+        w.checks[0].ip = Some(mapped(IP));
+        w.checks[1].events = Some(1);
+        w.checks.push(CheckRow {
+            ms: Some(198),
+            ..ok(CheckKind::Write, 1_796_821_400)
+        });
+        w.checks.push(ok(CheckKind::Stored, 1_796_821_400));
+        w.checks.push(CheckRow {
+            probe_age_s: Some(3_594),
+            ..ok(CheckKind::Retained, 1_796_824_994)
+        });
+        w.document(1_796_824_803, content);
+        w.checks.push(CheckRow {
+            http_status: Some(101),
+            server: Some("nginx/1.26.2".to_owned()),
+            ..ok(CheckKind::Http, HOST)
+        });
+        let fingerprint = "970c1d531fbabe5b148fdf0a55ad2736b8e6847dd92f4e64ab0475ee0ffc7771";
+        let mut cert = [0; 32];
+        for (byte, hex) in cert.iter_mut().zip(fingerprint.as_bytes().chunks(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(hex).unwrap(), 16).unwrap();
+        }
+        w.checks.push(CheckRow {
+            port: 443,
+            cert: Some(cert),
+            verify: Some(Verify::Ok),
+            tls_version: Some("TLSv1.3".to_owned()),
+            ..ok(CheckKind::Ssl, HOST)
+        });
+        w.certs.push(CertRow {
+            fingerprint: cert,
+            der: Vec::new(),
+            subject_cn: "relay.example.com".to_owned(),
+            san: Vec::new(),
+            issuer_org: "Let's Encrypt".to_owned(),
+            issuer_cn: "R11".to_owned(),
+            not_before: 1_793_404_800,
+            not_after: 1_801_180_799,
+            key_type: "ec-256".to_owned(),
+        });
+        w.checks.push(CheckRow {
+            a: vec![IP.parse().unwrap()],
+            cname: Some(String::new()),
+            ..ok(CheckKind::Dns, HOST)
+        });
+        w.asn.push(IpInfoRow {
+            asn: Some(24_940),
+            as_org: "Hetzner Online GmbH".to_owned(),
+            prefix: "203.0.113.0/24".to_owned(),
+            ..info(IP)
+        });
+        // A place in the cell `u0yj`: 8.4 to 8.8 E, 50.1 to 50.3 N.
+        w.geo.push(IpInfoRow {
+            country: Some(*b"DE"),
+            lat: Some(50.2),
+            lon: Some(8.6),
+            accuracy_km: Some(20),
+            ..info(IP)
+        });
+        w
+    }
+
+    fn content(example: &Value) -> String {
+        example["content"].as_str().unwrap().to_owned()
+    }
+
+    // Property: the rows of the five examples give their events: every tag in its place, but the medians, the derived
+    // `R` and the vantage, and the content byte for byte. Source of truth: the JSON of docs/spec/nip66.md#examples,
+    // read from the file.
+    #[test]
+    fn examples_without_rules() {
+        let [first, extended, third, tor, monitor] = &examples()[..] else {
+            panic!("five examples")
+        };
+        let same = |event: &Template, example: &Value, tags: Tags| {
+            assert_eq!(json!(event.created_at), example["created_at"]);
+            assert_eq!(json!(event.kind.0), example["kind"]);
+            assert_eq!(event.content, content(example));
+            assert_eq!(event.tags, tags);
+        };
+
+        let w = healthy(&content(first));
+        same(&w.event(), first, without_rules(&first["tags"]));
+        let p = Publish {
+            extended: true,
+            ..publish()
+        };
+        let both = [without_rules(&first["tags"]), without_rules(extended)].concat();
+        same(&w.build(&p).unwrap().event, first, both);
+
+        let mut w = World::new("wss://private.example.org", 1_796_825_400);
+        w.checks[1] = CheckRow {
+            auth_challenge: true,
+            ..fail(CheckKind::Read, 1_796_825_400, CheckReason::AuthRequired)
+        };
+        w.checks.push(CheckRow {
+            ms: Some(455),
+            reason: Some(CheckReason::AfterAuth),
+            ..ok(CheckKind::Write, 1_796_824_990)
+        });
+        w.checks.push(ok(CheckKind::Stored, 1_796_824_990));
+        w.checks.push(CheckRow {
+            http_status: Some(404),
+            ..fail(CheckKind::Nip11, 1_796_824_700, CheckReason::Http)
+        });
+        w.checks.push(CheckRow {
+            port: 443,
+            verify: Some(Verify::Expired),
+            ..fail(CheckKind::Ssl, 1_796_818_000, CheckReason::Tls)
+        });
+        w.checks.push(ok(CheckKind::Http, 1_796_818_000));
+        same(&w.event(), third, without_rules(&third["tags"]));
+
+        let onion = tor["tags"][0][1].as_str().unwrap();
+        let mut w = World::new(onion, 1_796_826_000);
+        w.document(1_796_825_100, &content(tor));
+        w.checks.push(ok(CheckKind::Http, 1_796_822_000));
+        for kind in [
+            CheckKind::Dns,
+            CheckKind::Ssl,
+            CheckKind::Net,
+            CheckKind::Geo,
+        ] {
+            let skip = not(
+                kind,
+                1_796_822_000,
+                CheckStatus::Skip,
+                CheckReason::NotApplicable,
+            );
+            w.checks.push(skip);
+        }
+        same(&w.event(), tor, without_rules(&tor["tags"]));
+
+        let p = Publish {
+            extended: true,
+            write_probe: true,
+            asn: Some("DBIP-ASN-Lite 2026-12-01".to_owned()),
+            geo: Some("DBIP-Country-Lite 2026-12-01".to_owned()),
+            ..publish()
+        };
+        let mut tags = without_rules(&monitor["tags"]);
+        assert_eq!(tags.pop().unwrap(), ["g", "u0"]);
+        let event = p.announcement(monitor["created_at"].as_u64().unwrap());
+        message(&event);
+        same(&event, monitor, tags);
+    }
+
+    // Property: an event whose evidence is a check of the census has the time of that check, and its `c open` and
+    // `c read` carry none; it rests on the second of the check, not on its ms. Source of truth: docs/spec/nip66.md#rules
+    // (G1, "Times in BigBrotr").
+    #[test]
+    fn from_census_check() {
+        let mut w = World::new("wss://relay.example.com/inbox", T);
+        for row in &mut w.checks {
+            row.at_ms += 999;
+        }
+        (w.last.at_ms, w.last.evidence_ms) = (T * 1_000 + 999, T * 1_000 + 999);
+        let event = w.event();
+        assert_eq!(event.created_at, T.cast_unsigned());
+        assert_eq!(named(&event, "c"), [["open", "ok"], ["read", "ok"]]);
+        assert_eq!(named(&event, "d"), [["wss://relay.example.com/inbox"]]);
+
+        // A connection of collect that answered after the check: its time, and the times of the check.
+        w.last = round(T + 600, Outcome::Answered);
+        let event = w.event();
+        assert_eq!(event.created_at, (T + 600).cast_unsigned());
+        let t = T.to_string();
+        assert_eq!(named(&event, "c"), [["open", "ok", &t], ["read", "ok", &t]]);
+    }
+
+    /// The times of the events of `w` over `rounds`, each with its checks in the world, as the census publishes them.
+    fn published(w: &World, rounds: impl IntoIterator<Item = Round>) -> Vec<i64> {
+        let mut w = w.clone();
+        let mut out = Vec::new();
+        for last in rounds {
+            w.last = last;
+            if let Some(report) = w.build(&publish()) {
+                let at = i64::try_from(report.event.created_at).unwrap();
+                w.published_at = Some(at);
+                out.push(at);
+            }
+        }
+        out
+    }
+
+    // Property: on a clock that goes on by 30 min, a relay that is `up` gives one event an hour, at the first answered
+    // round after its point in the hour, for a day; an hour with no answered round gives none, and the next round that
+    // answers gives one event, not two. A relay that is not `up`, not `active` or whose URL is secret gives none. Source
+    // of truth: docs/spec/nip66.md#cadence; the point is `hash(installation value, relay id) mod 3,600 s`, from the
+    // offset that docs/spec/census.md#pace, rule 1, gives.
+    #[test]
+    fn cadence() {
+        let w = World::new("wss://relay.example.com", T);
+        let point = OF.offset(RelayId(41), FREQUENCY_S);
+        let midnight = T.div_euclid(86_400) * 86_400;
+        // Two checks an hour, 10 and 40 min after the point.
+        let check = |k: i64| midnight + point + 600 + k * 1_800;
+        let answered = |k| round(check(k), Outcome::Answered);
+        let hourly: Vec<i64> = (0..24).map(|h| check(2 * h)).collect();
+        assert_eq!(published(&w, (0..48).map(answered)), hourly);
+        // The checks of the hours 5 and 6 and the first one of the hour 7 get no answer.
+        let failing = (0..48).map(|k| match k {
+            10..=14 => round(check(k), Outcome::Failed),
+            _ => answered(k),
+        });
+        let mut late = hourly.clone();
+        late.splice(5..8, [check(15)]);
+        assert_eq!(published(&w, failing), late);
+        // A round that starts with its point is after it; one 1 s before belongs to the hour before.
+        let edge = [-HOUR + 600, -1, 0].map(|s| round(midnight + point + s, Outcome::Answered));
+        assert_eq!(
+            published(&w, edge),
+            [midnight + point - HOUR + 600, midnight + point]
+        );
+
+        let none = |w: &World| assert_eq!(published(w, (0..48).map(answered)), NEVER);
+        for health in [Health::Flaky, Health::Down, Health::Unknown] {
+            none(&World {
+                health,
+                ..w.clone()
+            });
+        }
+        for state in [RelayState::Dormant, RelayState::Alias, RelayState::Blocked] {
+            none(&World { state, ..w.clone() });
+        }
+        let secret = "wss://relay.example.com/0123456789abcdef0123456789abcdef0123456789abcdef";
+        let secret = World::new(secret, T);
+        assert!(secret.url.secret_path());
+        none(&secret);
+    }
+
+    // Property: an event that rests on a `live` row has the time of its last delivery, and `c open` and `c read` the
+    // time of their check. A relay that is checked every 4 h gives one event an hour while collect holds a live socket
+    // to it, and none when collect is stopped, nor in `revisit`, from the `live` row of a walk or from its next check;
+    // one that is checked every 2 h gives them in `revisit` too, and one checked 1 s less often does not. Source of
+    // truth: docs/spec/nip66.md#rules (G1), #cadence.
+    #[test]
+    fn from_live_row() {
+        let mut w = World::new("wss://relay.example.com", T);
+        w.interval = Duration::from_secs(4 * 3_600);
+        w.socket = Some(Socket::Connected);
+        w.last = live_round(T + HOUR);
+        let event = w.event();
+        assert_eq!(event.created_at, (T + HOUR + 280).cast_unsigned());
+        let t = T.to_string();
+        assert_eq!(named(&event, "c"), [["open", "ok", &t], ["read", "ok", &t]]);
+
+        let slices = || (0..72).map(|k| live_round(T + k * SLICE));
+        let times = published(&w, slices());
+        assert!((6..=7).contains(&times.len()), "{times:?}");
+        // Slices of 5 min: two events are an hour and at most a slice apart, but the first, which has none before it.
+        let apart = times.windows(2).skip(1).map(|t| t[1] - t[0]);
+        assert!(
+            apart
+                .clone()
+                .all(|s| (HOUR - SLICE..=HOUR + SLICE).contains(&s)),
+            "{times:?}"
+        );
+
+        w.collect_runs = false;
+        assert_eq!(published(&w, slices()), NEVER);
+        w.collect_runs = true;
+        w.socket = Some(Socket::Revisit);
+        assert_eq!(published(&w, slices()), NEVER);
+        let checked = || [round(T + 4 * HOUR, Outcome::Answered)];
+        assert_eq!(published(&w, checked()), NEVER);
+        w.interval = Duration::from_secs(2 * 3_600 + 1);
+        assert_eq!(published(&w, checked()), NEVER);
+        w.interval = Duration::from_secs(2 * 3_600);
+        assert_eq!(published(&w, checked()), [T + 4 * HOUR]);
+        assert_eq!(published(&w, slices().take(1)).len(), 1);
+
+        // Every other state of the socket is no live socket.
+        let sparse = Duration::from_secs(4 * 3_600);
+        for socket in [
+            Socket::Probe,
+            Socket::Backoff,
+            Socket::Refused,
+            Socket::Revisit,
+        ] {
+            assert!(!announced(sparse, Some(socket), true), "{socket:?}");
+        }
+        assert!(!announced(sparse, None, true));
+        assert!(announced(sparse, Some(Socket::Connected), true));
+    }
+
+    // Property: in an event that rests on a `live` row, `c open` and `c read` come from the newest check that ran.
+    // `c open` is `ok` or left out: an `open` older than 28,800 s or failed gives none, also when an older check was
+    // `ok`. `c read` is left out after a refusal or no answer. A check that is `skip` or `unknown`, that is stored in an
+    // unknown round or that has no `read` leaves the word to the one before it. Source of truth: docs/spec/
+    // nip66.md#rules (G1, G4) and the table of #internal-model.
+    #[test]
+    fn from_live_row_old_open() {
+        use CheckKind::{Open, Read};
+        use CheckReason::{Blocked, Dependency, Monitor, Protocol, RateLimited, Timeout};
+        use CheckStatus::{Skip, Unknown};
+        let mut w = World::new("wss://relay.example.com", T);
+        w.socket = Some(Socket::Connected);
+        w.last = live_round(T + HOUR);
+        let created_at = T + HOUR + 280;
+        let checks = |checks: Vec<CheckRow>| {
+            let w = World {
+                checks,
+                unknown_rounds: HashSet::from([66]),
+                ..w.clone()
+            };
+            let event = w.event();
+            assert_eq!(event.created_at, created_at.cast_unsigned());
+            named(&event, "c")
+        };
+        let pair = |at| [ok(Open, at), ok(Read, at)];
+        let told = |at: i64| {
+            let at = at.to_string();
+            ["open", "read"]
+                .map(|c| [c, "ok", &at].map(str::to_owned).to_vec())
+                .to_vec()
+        };
+        let none = Tags::new();
+        let oldest = created_at - AGE_MAX_S;
+        assert_eq!(checks(pair(oldest).to_vec()), told(oldest));
+        assert_eq!(checks(pair(oldest - 1).to_vec()), none);
+
+        let before = pair(T - 1_800);
+        let then = |rows: &[CheckRow]| checks([&before, rows].concat());
+        let open = told(T)[..1].to_vec();
+        for reason in [RateLimited, Timeout, Protocol, Blocked] {
+            assert_eq!(
+                then(&[ok(Open, T), fail(Read, T, reason)]),
+                open,
+                "{reason:?}"
+            );
+        }
+        // It refused the `REQ`, and it answered: the reason is a fact of the relay.
+        for (reason, word) in [
+            (CheckReason::AuthRequired, "auth-required"),
+            (CheckReason::PaymentRequired, "payment-required"),
+            (CheckReason::Restricted, "restricted"),
+        ] {
+            let mut tags = open.clone();
+            tags.push(
+                ["read", "fail", &T.to_string(), word]
+                    .map(str::to_owned)
+                    .to_vec(),
+            );
+            assert_eq!(then(&[ok(Open, T), fail(Read, T, reason)]), tags);
+        }
+        let failed = [fail(Open, T, Timeout), not(Read, T, Skip, Dependency)];
+        assert_eq!(then(&failed), none);
+
+        let earlier = told(T - 1_800);
+        for status in [Skip, Unknown] {
+            let rows = [not(Open, T, status, Monitor), not(Read, T, status, Monitor)];
+            assert_eq!(then(&rows), earlier, "{status:?}");
+            assert_eq!(then(&[ok(Open, T), not(Read, T, status, Monitor)]), earlier);
+        }
+        assert_eq!(then(&[ok(Open, T)]), earlier);
+        let unknown = pair(T).map(|row| CheckRow { round: 66, ..row });
+        assert_eq!(then(&unknown), earlier);
+        let collect = pair(T).map(|row| CheckRow {
+            method: COLLECT,
+            ..row
+        });
+        assert_eq!(then(&collect), earlier);
+    }
+
+    // Property: only an answered round gives an event: an unknown, a refused, a `limited` and a failed one give none,
+    // also with a `live` row in the slice, a live socket and an older answered check. Source of truth: docs/spec/
+    // nip66.md#rules (G1), #cadence ("never from a refused, limited or unknown round").
+    #[test]
+    fn unknown_round() {
+        let mut w = World::new("wss://relay.example.com", T);
+        w.socket = Some(Socket::Connected);
+        for outcome in [
+            Outcome::Unknown,
+            Outcome::Refused,
+            Outcome::Limited,
+            Outcome::Failed,
+        ] {
+            w.last = round(T + 1_800, outcome);
+            assert_eq!(w.build(&publish()), None, "{outcome:?}");
+            w.last = Round {
+                outcome,
+                ..live_round(T + 1_800)
+            };
+            assert_eq!(w.build(&publish()), None, "{outcome:?}, live");
+        }
+    }
+
+    // Property: a check whose newest row is `skip`, `unknown`, in an unknown round, a refusal of the dial guard, or older
+    // than 28,800 s has no `c` tag and gives no value, also when an older row of it was `ok`; each other check keeps
+    // its tags. A row of another relay, of another host, of another port or of collect counts for nothing. A `fail`
+    // carries its reason and no value; the reason of a certificate is its `verify`, and `tls` when the handshake
+    // failed. Source of truth: the table of docs/spec/nip66.md#internal-model, #rules (G3, G4).
+    #[test]
+    fn stored_status_to_tags() {
+        use CheckKind::{Dns, Http, Nip11, Retained, Ssl, Stored, Write};
+        const KINDS: [(CheckKind, &str); 7] = [
+            (Write, "write"),
+            (Stored, "stored"),
+            (Retained, "retained"),
+            (Nip11, "nip11"),
+            (Http, "http"),
+            (Ssl, "ssl"),
+            (Dns, "dns"),
+        ];
+        let p = Publish {
+            extended: true,
+            ..publish()
+        };
+        let w = healthy(&content(&examples()[0]));
+        let whole = w.build(&p).unwrap().event;
+        // What the event has of `check`, and of the checks that follow from it: an address comes from `dns`.
+        let gone = |t: &Template, check: &str| {
+            let told: Vec<String> = named(t, "c").into_iter().map(|mut c| c.remove(0)).collect();
+            let all: Vec<String> = named(&whole, "c")
+                .into_iter()
+                .map(|mut c| c.remove(0))
+                .collect();
+            let left: Vec<String> = all.into_iter().filter(|c| !told.contains(c)).collect();
+            let of = match check {
+                "dns" => vec!["dns", "net", "geo"],
+                _ => vec![check],
+            };
+            assert_eq!(left, of);
+        };
+        for (kind, name) in KINDS {
+            let row = w.checks.iter().find(|c| c.kind == kind).unwrap();
+            let newer = |change: &dyn Fn(&mut CheckRow)| {
+                let mut w = w.clone();
+                let mut row = row.clone();
+                row.at_ms += 1_000;
+                change(&mut row);
+                w.checks.push(row);
+                w.unknown_rounds.insert(66);
+                w.build(&p).unwrap().event
+            };
+            if kind != Dns {
+                // `net` and `geo` follow the latest `dns` that returned the address: the one before.
+                gone(&newer(&|c| c.status = CheckStatus::Skip), name);
+                gone(&newer(&|c| c.status = CheckStatus::Unknown), name);
+                gone(&newer(&|c| c.round = 66), name);
+                gone(
+                    &newer(&|c| {
+                        (c.status, c.reason, c.verify) =
+                            (CheckStatus::Fail, Some(CheckReason::BlockedAddress), None);
+                    }),
+                    name,
+                );
+            }
+            let mut old = w.clone();
+            let i = old.checks.iter().position(|c| c.kind == kind).unwrap();
+            old.checks[i].at_ms = (T - AGE_MAX_S - 1) * 1_000;
+            gone(&old.build(&p).unwrap().event, name);
+            old.checks[i].at_ms += 1_000;
+            assert_eq!(
+                named(&old.build(&p).unwrap().event, "c").len(),
+                11,
+                "{name}"
+            );
+            // A failure of another subject says nothing of this one.
+            let failed = |c: &mut CheckRow| {
+                (c.status, c.reason) = (CheckStatus::Fail, Some(CheckReason::Timeout));
+            };
+            assert_eq!(
+                newer(&|c| {
+                    failed(c);
+                    c.host += 1;
+                    c.relay += 1;
+                }),
+                whole,
+                "{name}"
+            );
+            assert_eq!(
+                newer(&|c| {
+                    failed(c);
+                    c.method = COLLECT;
+                }),
+                whole,
+                "{name}"
+            );
+            if kind == Ssl {
+                assert_eq!(
+                    newer(&|c| {
+                        failed(c);
+                        c.port = 8_443;
+                    }),
+                    whole
+                );
+            }
+        }
+
+        let one = |row: CheckRow| {
+            let mut w = World::new("wss://relay.example.com", T);
+            w.checks.push(CheckRow { port: 443, ..row });
+            let event = w.build(&p).unwrap().event;
+            named(&event, "c").pop().unwrap()[1..].to_vec()
+        };
+        let tls = |verify| CheckRow {
+            verify: Some(verify),
+            ..fail(Ssl, T, CheckReason::Tls)
+        };
+        let t = T.to_string();
+        assert_eq!(one(tls(Verify::SelfSigned)), ["fail", &t, "self-signed"]);
+        // A handshake that failed with no fault of the certificate: what ended it.
+        for (reason, said) in [
+            (CheckReason::Tls, "tls"),
+            (CheckReason::Timeout, "timeout"),
+            (CheckReason::Protocol, "protocol"),
+        ] {
+            let failed = CheckRow {
+                verify: Some(Verify::Error),
+                ..fail(Ssl, T, reason)
+            };
+            assert_eq!(one(failed), ["fail", &t, said]);
+        }
+        assert_eq!(
+            one(fail(Ssl, T, CheckReason::PortClosed)),
+            ["fail", &t, "port-closed"]
+        );
+        assert_eq!(
+            one(fail(Dns, T, CheckReason::Timeout)),
+            ["fail", &t, "timeout"]
+        );
+        assert_eq!(
+            one(fail(Retained, T, CheckReason::Missing)),
+            ["fail", &t, "missing"]
+        );
+        assert_eq!(
+            one(fail(Write, T, CheckReason::PaymentRequired)),
+            ["fail", &t, "payment-required"]
+        );
+        assert_eq!(
+            one(fail(Nip11, T, CheckReason::Protocol)),
+            ["fail", &t, "protocol"]
+        );
+    }
+
+    // Property: `net` and `geo` have the time of the latest `dns` check that returned the address that the newest `open`
+    // reached; an address of the URL has the time of the `open`. An address that no `dns` check of the last 28,800 s
+    // returned has neither, one that a database does not hold is `ok` with no value. The first `g` is as long as leaves
+    // the cell not smaller than the accuracy radius, at most the setting, and each shorter prefix follows. Source of
+    // truth: docs/spec/census.md#checks, #geo (20 km → 4, 200 km → 3, 1,000 km → 2); the geohash alphabet of the place.
+    #[test]
+    fn address_and_place() {
+        let first = content(&examples()[0]);
+        let mut w = healthy(&first);
+        let ladder = |w: &World, geohash_precision| {
+            let p = Publish {
+                geohash_precision,
+                ..publish()
+            };
+            let event = w.build(&p).unwrap().event;
+            named(&event, "g").concat().join(" ")
+        };
+        for (km, g) in [
+            (Some(1_000), "u0 u"),
+            (Some(200), "u0y u0 u"),
+            (Some(50), "u0y u0 u"),
+            (Some(20), "u0yj u0y u0 u"),
+            (Some(1), "u0yj u0y u0 u"),
+            (None, "u0yj u0y u0 u"),
+            (Some(u16::MAX), ""),
+        ] {
+            w.geo[0].accuracy_km = km;
+            assert_eq!(ladder(&w, 4), g, "{km:?}");
+        }
+        w.geo[0].accuracy_km = Some(20);
+        assert_eq!(ladder(&w, 2), "u0 u");
+        assert_eq!(ladder(&w, 0), "");
+        w.geo[0].accuracy_km = Some(1);
+        assert_eq!(ladder(&w, 9).split(' ').next().unwrap().len(), 6);
+        w.geo[0].lat = None;
+        assert_eq!(ladder(&w, 4), "");
+        let times = |w: &World| {
+            let c = named(&w.event(), "c");
+            let of = |name: &str| c.iter().find(|c| c[0] == name).map(|c| c[2].clone());
+            (of("net"), of("geo"))
+        };
+        let at = |s: i64| Some(s.to_string());
+        assert_eq!(times(&w), (at(1_796_817_641), at(1_796_817_641)));
+
+        // A newer answer without the address: the one before it.
+        let mut moved = w.clone();
+        moved.checks.push(CheckRow {
+            a: vec!["203.0.113.46".parse().unwrap()],
+            ..ok(CheckKind::Dns, T - 60)
+        });
+        assert_eq!(times(&moved), (at(1_796_817_641), at(1_796_817_641)));
+        let open = moved
+            .checks
+            .iter()
+            .position(|c| c.kind == CheckKind::Open)
+            .unwrap();
+        moved.checks[open].ip = Some(mapped("203.0.113.46"));
+        assert_eq!(
+            times(&moved),
+            (None, None),
+            "no database has the new address"
+        );
+        moved.asn.push(info("203.0.113.46"));
+        assert_eq!(times(&moved), (at(T - 60), None));
+        moved.checks[open].ip = Some(mapped("203.0.113.47"));
+        moved.asn.push(info("203.0.113.47"));
+        assert_eq!(times(&moved), (None, None), "no check returned the address");
+
+        let mut literal = World::new("wss://93.184.215.14", T);
+        literal.checks[0].ip = Some(mapped("93.184.215.14"));
+        literal.asn.push(info("93.184.215.14"));
+        assert_eq!(times(&literal), (at(T), None));
+    }
+
+    // Property: an event over the limits of the strictest publish relay drops its parts in the order of the rule, one
+    // whole part after the other and no more than it must, and keeps `d`, `n`, `rtt-write` and every `c` tag; the
+    // limit on the message counts the signed `EVENT`. A relay below the smallest event is left out and does not shrink
+    // the event of the others. Source of truth: docs/spec/nip66.md#size; the length of the message is counted here.
+    #[test]
+    fn size_drop_order() {
+        let mut nips: Vec<u16> = (1..=40).collect();
+        nips.push(1);
+        let body = json!({
+            "software": "https://a.example", "supported_nips": nips, "tags": ["bitcoin", "news"],
+            "language_tags": ["en"], "attributes": ["Search"], "description": "x".repeat(400),
+        })
+        .to_string();
+        let w = healthy(&body);
+        let limits = |max_event_tags: Option<usize>, max_message_length: Option<usize>| Limits {
+            max_event_tags: max_event_tags.map(|n| u64::try_from(n).unwrap()),
+            max_message_length: max_message_length.map(|n| u64::try_from(n).unwrap()),
+        };
+        let url = |name: &str| canonical(&format!("wss://{name}.example")).unwrap();
+        let to = |relays: Vec<(RelayUrl, Limits)>| Publish {
+            extended: true,
+            relays,
+            ..publish()
+        };
+        let count = |t: &Template| {
+            let of = |names: &[&str]| t.tags.iter().filter(|t| names.contains(&&*t[0])).count();
+            let labels = |space| t.tags.iter().filter(|t| t.last().unwrap() == space).count();
+            let known = ["d", "n", "rtt-write", "N", "s", "t", "g", "c"];
+            let extended = t.tags.len() - of(&known) - labels("ISO-639-1");
+            let language = labels("ISO-639-1");
+            assert_eq!(of(&["d", "n", "rtt-write", "c"]), 3 + 11);
+            [
+                extended,
+                of(&["g"]),
+                of(&["N"]),
+                t.content.len(),
+                of(&["t"]),
+                language,
+                of(&["s"]),
+            ]
+        };
+        let free = to(Vec::new());
+        let whole = w.build(&free).unwrap();
+        assert!(whole.to.is_empty());
+        let full = count(&whole.event);
+        assert_eq!(full, [15, 4, 40, body.len(), 2, 2, 1]);
+
+        // Each limit from the whole event down to the smallest one, 14 tags: the parts that are left.
+        let mut steps = Vec::new();
+        for max in (14..=whole.event.tags.len()).rev() {
+            let p = to(vec![(url("a"), limits(Some(max), None))]);
+            let report = w.build(&p).unwrap();
+            assert!(report.event.tags.len() <= max);
+            assert_eq!(report.to, [&url("a")]);
+            let left = count(&report.event);
+            if steps.last() != Some(&left) {
+                steps.push(left);
+            }
+        }
+        assert_eq!(
+            steps,
+            [
+                full,
+                [0, 4, 40, body.len(), 2, 2, 1],
+                [0, 1, 40, body.len(), 2, 2, 1],
+                [0, 1, 20, body.len(), 2, 2, 1],
+                // An empty content is no tag less: the next part goes with it.
+                [0, 1, 0, 0, 2, 2, 1],
+                [0, 1, 0, 0, 0, 2, 1],
+                [0, 1, 0, 0, 0, 0, 1],
+                [0, 1, 0, 0, 0, 0, 0],
+                [0, 0, 0, 0, 0, 0, 0],
+            ]
+        );
+        // Example 1, whose content has 10 NIPs, at 30 tags: the prefixes of its place go.
+        let example = healthy(&content(&examples()[0]));
+        let p = to(vec![(url("a"), limits(Some(30), None))]);
+        let event = example.build(&p).unwrap().event;
+        assert_eq!(
+            (event.tags.len(), named(&event, "g")),
+            (29, vec![vec!["u0yj".to_owned()]])
+        );
+        assert_eq!(
+            (named(&event, "c").len(), named(&event, "N").len()),
+            (11, 10)
+        );
+
+        // The message: 1 byte less than the event with 20 NIPs costs the content.
+        let twenty = w
+            .build(&to(vec![(url("a"), limits(Some(45), None))]))
+            .unwrap()
+            .event;
+        let bytes = message(&twenty).len();
+        let sized = |max| {
+            w.build(&to(vec![(url("a"), limits(None, Some(max)))]))
+                .unwrap()
+                .event
+        };
+        assert_eq!(sized(bytes), twenty);
+        assert_eq!(count(&sized(bytes - 1)), [0, 1, 20, 0, 2, 2, 1]);
+        let least = message(
+            &w.build(&to(vec![(url("a"), limits(Some(14), None))]))
+                .unwrap()
+                .event,
+        );
+        assert_eq!(message(&sized(least.len())).len(), least.len());
+
+        // Two relays below the smallest event, one that takes it whole, one that takes 60 tags.
+        let p = to(vec![
+            (url("tags"), limits(Some(13), None)),
+            (url("bytes"), limits(None, Some(least.len() - 1))),
+            (url("open"), Limits::default()),
+            (url("sixty"), limits(Some(60), Some(1 << 20))),
+        ]);
+        let report = w.build(&p).unwrap();
+        assert_eq!(report.to, [&url("open"), &url("sixty")]);
+        assert_eq!(count(&report.event)[..3], [0, 1, 40]);
+    }
+
+    // Property: the texts and the lists of a hostile NIP-11 document are bounded: 64 tags of one list, each value once,
+    // at most 128 characters and no control character in a text, no content above 16 KiB; a list of a wrong type and a
+    // document that is not in the rows give nothing, and the event stays. Source of truth: docs/spec/nip66.md#layer-1,
+    // #extended; the documents are written here.
+    #[test]
+    fn hostile_document() {
+        let p = Publish {
+            extended: true,
+            ..publish()
+        };
+        let event = |body: &Value| {
+            let mut w = World::new("wss://relay.example.com", T);
+            w.document(T, &body.to_string());
+            w.build(&p).unwrap().event
+        };
+        let long = "a".repeat(129);
+        let many: Vec<String> = (0..5_000).map(|i| format!("topic {i}")).collect();
+        let t = event(
+            &json!({"tags": many, "attributes": many, "supported_nips": (0..5_000).collect::<Vec<u16>>()}),
+        );
+        for name in ["t", "W", "N"] {
+            assert_eq!(named(&t, name).len(), 64, "{name}");
+        }
+        assert_eq!(t.content, "", "more than 16 KiB");
+        let texts = json!([&long, "a\nb", "", "a", "a", "\u{7f}", &long[1..]]);
+        let t = event(&json!({
+            "tags": texts, "attributes": texts, "supported_nips": [1, 1, 11],
+            "language_tags": ["en-419", "EN", "*", "deu", "", "it", "e1", "\u{e8}"],
+        }));
+        for name in ["t", "W"] {
+            assert_eq!(named(&t, name), [["a"], [&long[1..]]], "{name}");
+        }
+        assert_eq!(named(&t, "N"), [["1"], ["11"]]);
+        assert_eq!(named(&t, "L"), [["ISO-639-1"]]);
+        assert_eq!(named(&t, "l"), [["en", "ISO-639-1"], ["it", "ISO-639-1"]]);
+        assert!(!t.content.is_empty());
+        let t = event(
+            &json!({"tags": ["a", 1], "language_tags": {}, "attributes": "a", "supported_nips": ["1"]}),
+        );
+        assert_eq!(named(&t, "c").len(), 3);
+        assert_eq!(t.tags.len(), 2 + 3);
+
+        let exact = |bytes: usize| {
+            let empty = json!({"x": ""}).to_string().len();
+            event(&json!({"x": "x".repeat(bytes - empty)}))
+                .content
+                .len()
+        };
+        assert_eq!((exact(16_384), exact(16_385)), (16_384, 0));
+        let mut w = World::new("wss://relay.example.com", T);
+        w.document(T, r#"{"tags":["a"]}"#);
+        w.docs.clear();
+        let t = w.build(&p).unwrap().event;
+        assert_eq!((named(&t, "t"), &*t.content), (Tags::new(), ""));
+    }
+
+    // Property: the kind 0 has a `name` and a `nip05` only when `[identity]` sets them, and always says what the key is,
+    // with the contact when it is set; that of the probe key names nobody. The 10166 has the method page and the
+    // frequency, only the checks that run, and the extension only with `extended`; a 30166 expires 3 of its frequencies
+    // after its time. The kind 10002 names each publish relay as `write`, none with a secret path. `s` is the software
+    // as stated, and there is none with a control character, with more than 128 characters or after a failed `nip11`.
+    // Source of truth: docs/spec/nip66.md#monitor-identity, #announcement, #layer-1.
+    #[test]
+    fn monitor_profile() {
+        let at = T.cast_unsigned();
+        let profile = |t: &Template| {
+            message(t);
+            assert_eq!((t.kind.0, t.created_at, t.tags.len()), (0, at, 0));
+            serde_json::from_str::<Value>(&t.content).unwrap()
+        };
+        let keys = |v: &Value| {
+            v.as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let bare = profile(&publish().profile(at));
+        assert_eq!(keys(&bare), "about website");
+        assert_eq!(bare["website"], "https://bigbrotr.com/nip66");
+        let about = bare["about"].as_str().unwrap();
+        for part in [
+            "NIP-66",
+            "BigBrotr",
+            bigbrotr_net::VERSION,
+            "https://bigbrotr.com/operators",
+        ] {
+            assert!(about.contains(part), "{about}");
+        }
+        let named_by = Publish {
+            name: Some("Example \"monitor\"".to_owned()),
+            nip05: Some("_@relays.example.org".to_owned()),
+            contact: Some("mailto:relays@example.org".to_owned()),
+            ..publish()
+        };
+        let full = profile(&named_by.profile(at));
+        assert_eq!(keys(&full), "about name nip05 website");
+        assert_eq!(full["name"], "Example \"monitor\"");
+        assert_eq!(full["nip05"], "_@relays.example.org");
+        assert!(
+            full["about"]
+                .as_str()
+                .unwrap()
+                .contains("mailto:relays@example.org")
+        );
+        let probe = profile(&nip66::probe_profile(at));
+        let expected =
+            json!({"name": "BigBrotr write probe", "website": "https://bigbrotr.com/operators"});
+        assert_eq!(probe, expected);
+
+        let t = publish().announcement(at);
+        message(&t);
+        assert_eq!((t.kind.0, &*t.content), (10_166, ""));
+        assert_eq!(named(&t, "method"), [["https://bigbrotr.com/nip66"]]);
+        assert_eq!(named(&t, "frequency"), [["3600"]]);
+        assert_eq!(LIFE_S, 3 * FREQUENCY_S);
+        assert_eq!(
+            named(&t, "c").concat().join(" "),
+            "open read nip11 http ssl dns"
+        );
+        let names = |t: &Template| t.tags.iter().map(|t| t[0].clone()).collect::<HashSet<_>>();
+        assert_eq!(
+            names(&t),
+            ["frequency", "c", "timeout", "method"]
+                .map(str::to_owned)
+                .into()
+        );
+
+        let secret = "wss://a.example/0123456789abcdef0123456789abcdef0123456789abcdef";
+        let to = |urls: &[&str]| Publish {
+            relays: urls
+                .iter()
+                .map(|u| (canonical(u).unwrap(), Limits::default()))
+                .collect(),
+            ..publish()
+        };
+        let list = to(&["wss://a.example", secret, "wss://b.example/x"])
+            .relay_list(at)
+            .unwrap();
+        message(&list);
+        assert_eq!(list.kind.0, 10_002);
+        assert_eq!(
+            list.tags,
+            [
+                ["r", "wss://a.example/", "write"],
+                ["r", "wss://b.example/x", "write"]
+            ]
+        );
+        assert_eq!(to(&[secret]).relay_list(at), None);
+        assert_eq!(publish().relay_list(at), None);
+
+        let software = |s: &str| {
+            let mut w = World::new("wss://relay.example.com", T);
+            w.document(T, &json!({ "software": s }).to_string());
+            (named(&w.event(), "s").concat().concat(), w)
+        };
+        let (s, mut w) = software("strfry, not a URL");
+        assert_eq!(s, "strfry, not a URL");
+        assert_eq!(software("https://a.example/\u{1b}[2J").0, "");
+        assert_eq!(software(&"s".repeat(129)).0, "");
+        assert_eq!(software(&"s".repeat(128)).0.len(), 128);
+        w.checks
+            .push(fail(CheckKind::Nip11, T + 1, CheckReason::Timeout));
+        let t = w.event();
+        assert_eq!((named(&t, "s"), &*t.content), (Tags::new(), ""));
+    }
+}

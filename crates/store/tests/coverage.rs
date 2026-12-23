@@ -781,11 +781,13 @@ const IMPORT: u32 = 10;
 const HELD_FROM: u64 = 1_796_688_000;
 const HELD_TO: u64 = HELD_FROM + 86_400;
 
-// Property: `kinds` gives the kind of each id asked that the relay gave this installation, once whatever the number of
-// its methods and epochs, and no other id of its second: not of another relay, not of an import, none that is not asked.
-// 10,001 ids of as many seconds need two statements. Read as the SQL user `collect`. Source of truth: the rows by hand.
+// Property: `given_by` gives the kind of each id asked that the relay gave this installation, once whatever the number
+// of its methods and epochs, and no other id of its second: not of another relay, not of an import, none that is not
+// asked, none that the relay gave first after the instant asked. 10,001 ids of as many seconds need two statements.
+// Read as the SQL user `collect`. Source of truth: the rows by hand (`sight` writes each half a second after its
+// `created_at`).
 #[tokio::test]
-async fn kinds_of_the_ids_of_a_relay() {
+async fn ids_that_a_relay_gave_by_an_instant() {
     let db = TempDb::new().await;
     let t = HELD_FROM;
     sight(&db, 1, t, 1, ASKED, "live", 0).await;
@@ -800,20 +802,31 @@ async fn kinds_of_the_ids_of_a_relay() {
     asked.extend((100..10_100).map(|n| (t + n, id(9))));
     asked.push((t + 10_100, id(6)));
     let collect = db.store_as("collect").await;
-    let got = collect.kinds(RelayId(ASKED), &asked).await.unwrap();
+    let relay = RelayId(ASKED);
+    let given_ms = |at: u64| i64::try_from(at).unwrap() * 1_000 + 500;
     let want = [
         (t, id(1), Kind(1)),
         (t, id(2), Kind(1059)),
         (t + 10_100, id(6), Kind(30_023)),
     ];
-    assert_eq!(got, want);
-    assert!(collect.kinds(RelayId(ASKED), &[]).await.unwrap().is_empty());
+    for (by_ms, n) in [
+        (given_ms(t + 10_100), 3),
+        (given_ms(t + 10_100) - 1, 2),
+        (given_ms(t), 2),
+        (given_ms(t) - 1, 0),
+        (0, 0),
+    ] {
+        let got = collect.given_by(relay, &asked, by_ms).await.unwrap();
+        assert_eq!(got, want[..n], "{by_ms}");
+    }
+    let none = collect.given_by(relay, &[], i64::MAX).await.unwrap();
+    assert!(none.is_empty());
 }
 
 // Property: the ids held elsewhere for `relay` and a window are the ids of the window that this installation got from
 // other relays (`src = 0`) and never from `relay`, each with its kind, `created_at` and the number of relays that gave
-// it, the most replicated first, at most the count asked; an import is no copy, an id of the restricted set is never
-// in it, and both ends of the window follow `[from, to)`. Read as the SQL user `collect`, with its real grants. Source
+// it, the most replicated first, at most the count asked; an import is no copy, no id is of the restricted set or of
+// a replaceable or addressable kind, and both ends of the window follow `[from, to)`. Read as the SQL user `collect`, with its real grants. Source
 // of truth: the count by hand in the comments, from docs/spec/collect.md#spot-checks ("absence of ids held elsewhere")
 // and #restricted, rule 1.
 #[tokio::test]
@@ -830,8 +843,8 @@ async fn held_elsewhere_counts_by_hand() {
     // Id 3: on one other, at the first second of the window: 1 relay.
     sight(&db, 3, HELD_FROM, 7, OTHER_C, "live", 0).await;
     // Id 4: on one other, and an import of it on another relay: the import is no copy, 1 relay.
-    sight(&db, 4, t + 2, 30_023, OTHER_B, "req", 0).await;
-    sight(&db, 4, t + 2, 30_023, OTHER_C, "import", 1).await;
+    sight(&db, 4, t + 2, 29_999, OTHER_B, "req", 0).await;
+    sight(&db, 4, t + 2, 29_999, OTHER_C, "import", 1).await;
     // Id 5: only in an import, on the relay of the import: no copy at all.
     sight(&db, 5, t + 3, 1, IMPORT, "import", 1).await;
     // Id 6: an import says that the relay asked had it; this installation got it only from another relay. The relay's
@@ -842,6 +855,11 @@ async fn held_elsewhere_counts_by_hand() {
     sight(&db, 7, t + 5, 1059, OTHER_B, "live", 0).await;
     sight(&db, 7, t + 5, 1059, OTHER_C, "live", 0).await;
     sight(&db, 8, t + 6, 4, OTHER_B, "live", 0).await;
+    // Ids 11 to 16: on both others, of the kinds at the ends of the ranges whose newest version alone a relay keeps.
+    for (n, kind) in (11..).zip([0, 3, 10_000, 19_999, 30_000, 39_999]) {
+        sight(&db, n, t + 7, kind, OTHER_B, "live", 0).await;
+        sight(&db, n, t + 7, kind, OTHER_C, "live", 0).await;
+    }
     // Ids 9 and 10: one second before the window and its end second.
     sight(&db, 9, HELD_FROM - 1, 1, OTHER_B, "live", 0).await;
     sight(&db, 10, HELD_TO, 1, OTHER_C, "live", 0).await;
@@ -866,7 +884,7 @@ async fn held_elsewhere_counts_by_hand() {
         ones,
         [
             (3, 7, HELD_FROM, 1),
-            (4, 30_023, t + 2, 1),
+            (4, 29_999, t + 2, 1),
             (6, 1, t + 4, 1)
         ]
     );

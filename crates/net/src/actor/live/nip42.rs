@@ -73,17 +73,20 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
         }
         if live_refused {
-            c.want_live = Some(c.live.filter.clone());
+            c.want_live = true;
         }
         c.want_gap = self.gap_from_ms.is_some();
         None
     }
 
     /// The relay did not accept the `AUTH` of the socket, at `at`: the refused requests stay refused. A refused live
-    /// `REQ` ends the socket (`closed_socket`); a refused recovery alone leaves its gap for the next connection, and the
-    /// socket reads on anonymously.
+    /// `REQ` that lists kinds gets the next filter, any other ends the socket (`closed_socket`); a refused recovery
+    /// alone leaves its gap for the next connection, and the socket reads on anonymously.
     pub(super) async fn auth_failed(&mut self, c: &mut Conn, at: i64) -> Option<After> {
         let closed = c.auth_wait.take()?.live?;
+        if self.list_refused(c) {
+            return None;
+        }
         self.settle(c);
         Some(self.closed_socket(c, closed, at).await)
     }

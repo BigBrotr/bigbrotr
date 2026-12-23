@@ -20,6 +20,8 @@ pub(crate) struct RelaysDoc {
     pub(crate) format: RelaysFormat,
     pub(crate) ok: bool,
     pub(crate) as_of_ms: i64,
+    /// `collects` of `bigbrotr.status/1`; `false`: no collect has a socket, so `revisit` and `backoff` are empty.
+    pub(crate) collects: bool,
     /// The state of collect: the lists are those of its last tick. Null before the first one.
     pub(crate) collect: Option<RoleState>,
     /// The age of that tick.
@@ -87,10 +89,12 @@ pub(crate) struct Backoff {
 }
 
 /// The document of `rows` (`Coordination::out_of_live`) at `now_ms`. `only`: the URLs of an explicit `[collect] relays`
-/// list, because the row of a relay that left the list keeps its last state. `collect`: its state and the age of its tick.
+/// list, because the row of a relay that left the list keeps its last state, as each row does where no collect runs
+/// (`collects`). `collect`: its state and the age of its tick.
 pub(crate) fn document(
     rows: &[Listed],
     only: Option<&BTreeSet<String>>,
+    collects: bool,
     collect: Option<(RoleState, u64)>,
     now_ms: i64,
 ) -> RelaysDoc {
@@ -99,7 +103,10 @@ pub(crate) fn document(
         .iter()
         .filter(|l| only.is_none_or(|urls| urls.contains(&l.url)))
         .partition(|l| pauses.contains_key(&host(l)));
-    let of = |socket: Socket| free.iter().filter(move |l| l.row.tick.socket == socket);
+    let of = |socket: Socket| {
+        let free = free.iter().filter(move |_| collects);
+        free.filter(move |l| l.row.tick.socket == socket)
+    };
     let mut backoff: Vec<Backoff> = of(Socket::Backoff)
         .map(|l| Backoff {
             url: l.url.clone(),
@@ -114,6 +121,7 @@ pub(crate) fn document(
         format: RelaysFormat::V1,
         ok: true,
         as_of_ms: now_ms,
+        collects,
         collect: collect.map(|(state, _)| state),
         heartbeat_age_s: collect.map(|(_, age_s)| age_s),
         revisit: of(Socket::Revisit)

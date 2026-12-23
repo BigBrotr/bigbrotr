@@ -70,7 +70,7 @@ struct Row {
 pub struct Stored {
     pub id: [u8; 32],
     level: i8,
-    ins: u16,
+    pub(crate) ins: u16,
     lowered: u8,
 }
 

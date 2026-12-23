@@ -170,6 +170,10 @@ pub struct Counters {
     pub served_log_failures: u64,
     /// Every HTTP request, the upgrades too, with its path and headers, on every listener.
     pub http: Vec<HttpRequest>,
+    /// Each `EVENT` that a client sent, the refused ones too.
+    pub events: Vec<Event>,
+    /// The event of each `AUTH` that a client sent, the refused ones too.
+    pub auths: Vec<Event>,
 }
 
 /// The bytes of live frames that relays hold unsent, over every connection that `Handle::feed` reaches with it: a
@@ -435,6 +439,7 @@ impl Server {
                     .unwrap_or(Class::Nip77(Nip77::default())),
                 stored: held.stored.into(),
                 announced: held.announced,
+                unindexed: Vec::new(),
                 depth_from: held.depth_from,
                 streamed,
                 hostile: mode,
@@ -531,6 +536,14 @@ impl Handle {
             id: event.id,
             at: Instant::now(),
         });
+    }
+
+    /// The readers of a `Hostile::LateRead` relay find every event that it took until now.
+    pub fn index(&self, relay: usize) {
+        let mut r = lock(&self.shared.relays[relay]);
+        for event in std::mem::take(&mut r.unindexed) {
+            r.store(&event);
+        }
     }
 
     /// Sends the event to every open subscription of the relay that matches, and keeps nothing: no stored copy and
@@ -956,6 +969,8 @@ struct Relay {
     stored: VecDeque<Event>,
     /// In the NIP-77 set beside `stored`, never served (`hostile::Holding`).
     announced: Vec<Event>,
+    /// The events that a `Hostile::LateRead` relay took and does not serve yet.
+    unindexed: Vec<Event>,
     depth_from: u64,
     /// The rate of `Hostile::Flood` (signed events) or `Hostile::BadSigs` (wrong signatures) at spawn: a restart
     /// streams these, whatever `Handle::set_hostile` set later.
@@ -1163,8 +1178,15 @@ impl Relay {
         id: &str,
         raw: &[u8],
     ) {
+        self.counters
+            .events
+            .extend(bigbrotr_core::parse(raw).map(|p| p.event));
         let (fresh, text) = match hostile::admit_write(mode, authed, raw) {
             Err(reason) => (None, Err(reason)),
+            Ok(e) if mode == Some(&Hostile::LateRead) => {
+                self.unindexed.push(e);
+                (None, Ok(""))
+            }
             Ok(e) if e.kind.class() == Some(KindClass::Ephemeral) || self.store(&e) => {
                 (Some(e), Ok(""))
             }
@@ -1304,7 +1326,12 @@ impl Relay {
                         c.send_text(&wire::event_msg(&sub, &hostile::forged(e)));
                     }
                 }
-                if mode != Some(Hostile::NoEose) {
+                let no_eose = match &mode {
+                    Some(Hostile::NoEose) => true,
+                    Some(Hostile::NoEoseOf { sub: of }) => sub.starts_with(of),
+                    _ => false,
+                };
+                if !no_eose {
                     c.send_text(&wire::eose_msg(&sub));
                     self.counters.eoses += 1;
                 }
@@ -1360,6 +1387,8 @@ impl Relay {
                 }
             }
             Ok(wire::ClientMsg::Auth { id, event }) => {
+                let sent = bigbrotr_core::parse(&event).map(|p| p.event);
+                self.counters.auths.extend(sent);
                 let answer = if c.challenged {
                     hostile::authenticate(&event, &c.challenge)
                 } else {

@@ -1108,8 +1108,8 @@ async fn newest_id_is_the_newest_own_sighting() {
     let base = synthetic(1).remove(0);
     const T1: u64 = 1_700_000_000;
     const T2: u64 = 1_750_000_000;
-    // (relay, created_at, kind): kind 1 is allowed; a's and `none`'s rows of the restricted kinds are newer than
-    // each allowed row near them.
+    // (relay, created_at, kind): every kind but the restricted ones is allowed, one with versions too; a's and `none`'s
+    // rows of the restricted kinds are newer than each allowed row near them.
     let times = [
         (a, 1_500_000_000, 1),
         (a, T1, 1),
@@ -1121,10 +1121,10 @@ async fn newest_id_is_the_newest_own_sighting() {
         (a, T2 + 2, 78),
         (a, T2 + 3, 1059),
         (a, T2 + 4, 30078),
-        (a, 2_300_000_000, 1),
+        (a, 2_300_000_000, 30_023),
         (a, 2_300_000_100, 1059),
-        (b, T2 + 10, 1),
-        (b, T1 - 10, 1),
+        (b, T2 + 10, 0),
+        (b, T1 - 10, 10_002),
         (none, T2 + 20, 1059),
         (none, T1, 4),
     ];
@@ -1161,7 +1161,7 @@ async fn newest_id_is_the_newest_own_sighting() {
         }
     }
     // The tie at T1 gives the largest of its three ids, below a newer kind 4 row; above the rows of the four
-    // restricted kinds, a's kind 1 row at T2; the newest row of a, of kind 1059, is passed for the kind 1 row below it;
+    // restricted kinds, a's kind 1 row at T2; the newest row of a, of kind 1059, is passed for the kind 30023 row below it;
     // the relay with only imported sightings and restricted kinds has none.
     let tie = stored[1..4].iter().map(|(e, _)| e.id).max();
     assert_eq!(db.store().newest_id(a, T2 - 1).await.unwrap(), tie);

@@ -816,8 +816,11 @@ pub(super) async fn runner_alone(
         Guard::default(),
         Arc::clone(&ids),
         (
-            Limits::start(512 << 10),
-            Arc::new(KindPolicy::all(Level::Full)),
+            (
+                Limits::start(512 << 10),
+                Arc::new(KindPolicy::all(Level::Full)),
+            ),
+            None,
         ),
         admit::fingerprints(&map),
         // No stage reads the reports, so no NIP-77 session waits for samples that nobody gives.

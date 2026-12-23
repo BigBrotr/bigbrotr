@@ -2193,6 +2193,7 @@ impl Actors {
             limits: Limits::start(MAX_EVENT_SIZE),
             lists: bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
             policy: Arc::new(policy),
+            live_lists: None,
             fingerprints: fingerprints(&run.map),
             verify: bigbrotr_net::verify::Verify::per_core(),
             bandwidth: None,
@@ -2751,10 +2752,10 @@ async fn need_split() {
 // Property: a live copy that no read checked (`Unsure`) and the body that a refetch brings of the same id, whose stored
 // row is `lean`, are one row of their epoch, in either order: `full`, with the first insert day, so no new event. The
 // chain still counts it as a body that repeats a stored one, and it counts as one late richer row of its kind. An
-// `Unsure` copy that comes alone raises the level too (its insert day: #2632). Race: the live copy of the first event
-// comes between the fallback read of the refetch and its answer, that of the second after it. Source of truth:
+// `Unsure` copy that comes alone gives the same row and the same counts. Race: the live copy of the first event comes
+// between the fallback read of the refetch and its answer, that of the second after it. Source of truth:
 // docs/spec/collect.md#dedupe-map ("A live copy treated as new"), docs/spec/collect.md#refetch, docs/spec/data.md
-// ("`ins` of a stored id"), and the rows by SQL.
+// ("`ins` of a stored id"), docs/spec/statistics.md#level-raise (rule 4), and the rows by SQL.
 #[tokio::test]
 async fn an_unsure_copy_beside_a_raise() {
     let db = TempDb::new().await;
@@ -2858,13 +2859,11 @@ async fn an_unsure_copy_beside_a_raise() {
     let full = "SELECT count() FROM events FINAL WHERE level = 'full' AND content != ''";
     assert_eq!(count(&db, full).await, 3);
     assert_eq!(count(&db, "SELECT count() FROM events FINAL").await, 3);
-    let [x, y] = [x, y].map(|id| hex::encode(id.0));
-    let day = first / 86_400_000;
-    let kept = format!("{full} AND ins = {day} AND id IN (unhex('{x}'), unhex('{y}'))");
-    assert_eq!(count(&db, &kept).await, 2);
+    let kept = format!("{full} AND ins = {}", first / 86_400_000);
+    assert_eq!(count(&db, &kept).await, 3);
     let late = "SELECT sum(late)::bigint FROM level_raise";
     let late: i64 = db.postgres().query_one(late, &[]).await.unwrap().get(0);
-    assert_eq!(late, 2);
+    assert_eq!(late, 3);
 }
 
 // Property: a stop that comes while the `wanted` write of a need list waits for PostgreSQL loses no announcement:

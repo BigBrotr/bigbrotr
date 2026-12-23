@@ -471,7 +471,7 @@ async fn window_with_provenance_off() {
     );
     dedupe::load_live(&store, &map, START_MS).await.unwrap();
     let in_flight = event(DEC_1 + 3 * DAY, 9);
-    let copy = admitted(&in_flight, relays[0], Method::Live).unwrap();
+    let copy = admitted(&in_flight, relays[0], Method::Live, crate::date::now_ms()).unwrap();
     admit::write_map(&map).enter(&copy, 7, dedupe::Hold::Arrival);
     step_at(&mut runner, START_S, &[(relays[0].0, START_S)], &[]).await;
     let w = &runner.windows[0];

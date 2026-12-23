@@ -83,6 +83,12 @@ impl Reservoir {
     }
 }
 
+/// A check of an absence can ask ids of `kind`: none of the restricted set, and none that can be a replaced version. A
+/// relay lists the newest version only (NIP-01) and can serve an older one by id, which hides nothing.
+pub(crate) fn checked(kind: Kind) -> bool {
+    !kind.is_restricted() && !kind.has_versions()
+}
+
 /// The sample "absence of ids held elsewhere": ids of `window` that other relays gave, the most replicated first,
 /// ties in a random order. The caller leaves out the ids of the relay's local set, its need list and the walk's
 /// pages, and the kinds not asked.
@@ -90,7 +96,7 @@ pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<Known> 
     let mut seen = HashSet::new();
     let mut pool: Vec<Held> = held
         .iter()
-        .filter(|h| window.contains(h.created_at) && !h.kind.is_restricted())
+        .filter(|h| window.contains(h.created_at) && checked(h.kind))
         .copied()
         .collect();
     // One entry per id, the one with the most copies: a repeated id would ask the relay the same id twice.
@@ -279,6 +285,12 @@ mod tests {
         )
     }
 
+    /// The kinds with versions (NIP-01: 0, 3, 10000 to 19999, 30000 to 39999), of which no check asks an id held
+    /// elsewhere (docs/spec/collect.md#spot-checks, "Only kinds without versions").
+    fn versions(k: Kind) -> bool {
+        matches!(k.0, 0 | 3 | 10_000..=19_999 | 30_000..=39_999)
+    }
+
     /// The rules of every sample: no restricted kind, at most 20 ids, no id twice, every id from the input; when the
     /// ids that may be asked are 20 or fewer, all of them.
     fn check(
@@ -305,8 +317,8 @@ mod tests {
     // Property: the encrypted group decides storage only (docs/spec/config.md#encrypted). With `encrypted = "full"`,
     // which stores kinds 4 and 1059 with their content, no sample takes an id of either: each sample of a list of every
     // kind of the group, of the restricted set and kind 1, all stored at `full`, is exactly the ids whose kind is not in
-    // the restricted set. Source of truth: docs/spec/collect.md#restricted (the table, rule 1) and the policy of core
-    // with the group at `full`.
+    // the restricted set; the ids held elsewhere are those of them of a kind without versions. Source of truth:
+    // docs/spec/collect.md#restricted (the table, rule 1), #spot-checks and the policy of core with the group at `full`.
     #[test]
     fn encrypted_full_leaves_restricted_unsampled() {
         let policy = KindPolicy::new(&[(Selector::Encrypted, Level::Full)], Level::Meta).unwrap();
@@ -344,6 +356,12 @@ mod tests {
             .map(|k| k.id)
             .collect();
         assert_eq!(want.len(), kinds.len() - 4);
+        let want_elsewhere: HashSet<EventId> = of_kinds
+            .iter()
+            .filter(|k| want.contains(&k.id) && !versions(k.kind))
+            .map(|k| k.id)
+            .collect();
+        assert!(!want_elsewhere.is_empty());
         let window = Window {
             t_from: NOW - DAY,
             t_to: NOW,
@@ -351,14 +369,15 @@ mod tests {
         for seed in 0..64 {
             let set = |v: Vec<Known>| HashSet::<EventId>::from_iter(ids(v));
             assert_eq!(set(random(&of_kinds, seed)), want);
-            assert_eq!(set(elsewhere(&held, window, seed)), want);
-            assert_eq!(set(elsewhere(&held, probe_window(NOW - 3_600), seed)), want);
+            assert_eq!(set(elsewhere(&held, window, seed)), want_elsewhere);
+            let probed = elsewhere(&held, probe_window(NOW - 3_600), seed);
+            assert_eq!(set(probed), want_elsewhere);
         }
     }
 
     proptest! {
-        // Property: no sample function returns an id of kind 4, 78, 1059 or 30078; each returns at most 20 ids, all
-        // when fewer, each once. The functions take no access, so the sample of an anonymous session and of an
+        // Property: no sample function returns an id of kind 4, 78, 1059 or 30078, and that of the ids held elsewhere
+        // none of a kind with versions; each returns at most 20 ids, all when fewer, each once. The functions take no access, so the sample of an anonymous session and of an
         // authenticated one are the same call: the property holds for both by construction.
         // Source of truth: docs/spec/collect.md#restricted (the four kinds, rule 1: in every session and for every
         // access) and #spot-checks ("at most 20, random; all if fewer"). An id listed with a restricted kind once is
@@ -373,13 +392,14 @@ mod tests {
             let window = Window { t_from: NOW - DAY, t_to: NOW };
             let got = ids(elsewhere(&others, window, seed));
             let eligible = others.iter()
-                .filter(|h| !restricted(h.kind) && window.contains(h.created_at))
+                .filter(|h| !restricted(h.kind) && !versions(h.kind) && window.contains(h.created_at))
                 .map(|h| h.id).collect();
             check("elsewhere", &got, &eligible)?;
             let now = NOW - DAY + at;
             let got = ids(elsewhere(&others, probe_window(now - 3_600), seed));
             let eligible = others.iter()
-                .filter(|h| !restricted(h.kind) && h.created_at + DAY >= now && h.created_at + 3_600 <= now)
+                .filter(|h| !restricted(h.kind) && !versions(h.kind))
+                .filter(|h| h.created_at + DAY >= now && h.created_at + 3_600 <= now)
                 .map(|h| h.id).collect();
             check("probe window", &got, &eligible)?;
         }

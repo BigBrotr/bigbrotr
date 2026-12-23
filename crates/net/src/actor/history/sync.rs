@@ -9,14 +9,16 @@
 //! A reconciliation keeps its need ids and its have ids in RAM, so it runs only with room for them in the share of the
 //! lists (docs/spec/flow.md#neg-lists), waited for with no history permit held (`History::lists`).
 //! One whose lists pass that room, or that takes more than `TURN` of the relay's time, is cut as one that the relay
-//! refuses for its size.
-//! Each piece is one reconciliation of `neg::Client`. Its need list goes to collect as `Need`, which collect takes whole
-//! or not at all by the room of the session (`Sized`): a piece that found no room is asked again shorter, down to one
-//! second. Then come its have list as `Have`, and its bounds, its `COUNT` and the sizes of its lists as `Piece`. A refusal of a `COUNT`, a `NEG-OPEN` or the dial of the
-//! history socket pauses the host (`Ctx::refused`) and ends the session `refused`. At credit 0 the session waits for
-//! no credit: a request, a round or an answer past its reservation stops, and the session ends `no_credit`
-//! (docs/spec/collect.md#scheduler, "Budget"). The session ends `ok` with the stretch of the pieces that collect took:
-//! the asked window, or the newest part of it when the room of the session is used. Any other end covers nothing.
+//! refuses for its size. One that the relay does not answer within the silence limit goes on with its newest hour, and
+//! the later pieces of the session are at most half as long; an hour without an answer ends the session.
+//! Each piece is one reconciliation of `neg::Client`. Its need list goes to collect as `Need`, which collect takes
+//! whole or not at all by the room of the session (`Sized`): a piece that found no room is asked again shorter, down to
+//! one second. Then come its have list as `Have`, and its bounds, its `COUNT` and the sizes of its lists as `Piece`. A
+//! refusal of a `COUNT`, a `NEG-OPEN` or the dial of the history socket pauses the host (`Ctx::refused`) and ends the
+//! session `refused`. At credit 0 the session waits for no credit: a request, a round or an answer past its reservation
+//! stops, and the session ends `no_credit` (docs/spec/collect.md#scheduler, "Budget"). The session ends `ok` with the
+//! stretch of the pieces that collect took: the asked window, or the newest part of it when the room of the session is
+//! used. Any other end covers nothing.
 
 use std::time::Duration;
 
@@ -68,22 +70,12 @@ pub(super) struct Count {
 impl Piece {
     /// The whole hours of the piece, at least 1: the most pieces a cut by count makes of it.
     fn hours(&self) -> u64 {
-        ((self.w.t_to - self.w.t_from) / HOUR).max(1)
+        (self.length() / HOUR).max(1)
     }
 
     /// No cut for size makes the piece shorter.
     fn shortest(&self) -> bool {
-        self.w.t_to - self.w.t_from <= HOUR
-    }
-
-    /// The size of the relay's set in the piece, when its count proves it (docs/spec/collect.md#nip77, "Windows").
-    /// A relay cuts `COUNT` at a limit of its own and answers that one number for every set above it, so a count
-    /// below `top`, the largest count of the session, is below the limit, and 0 is no limit. A count that none
-    /// exceeds can be the limit: it proves nothing.
-    fn size(&self, top: u64) -> Option<u64> {
-        self.count
-            .filter(|c| !c.approximate && (c.n == 0 || c.n < top))
-            .map(|c| c.n)
+        self.length() <= HOUR
     }
 
     /// Its length in seconds.
@@ -103,6 +95,16 @@ impl Piece {
             count: None,
         };
         vec![part(self.w.t_from, at), part(at, self.w.t_to)]
+    }
+
+    /// The size of the relay's set in the piece, when its count proves it (docs/spec/collect.md#nip77, "Windows").
+    /// A relay cuts `COUNT` at a limit of its own and answers that one number for every set above it, so a count
+    /// below `top`, the largest count of the session, is below the limit, and 0 is no limit. A count that none
+    /// exceeds can be the limit: it proves nothing.
+    fn size(&self, top: u64) -> Option<u64> {
+        self.count
+            .filter(|c| !c.approximate && (c.n == 0 || c.n < top))
+            .map(|c| c.n)
     }
 
     /// `k` pieces of equal length, the oldest first, so that the stack of the session takes the newest first; none is
@@ -233,6 +235,8 @@ pub(super) enum Reconciled {
     Above,
     /// `NEG-ERR blocked`, with the largest set the relay serves when it names it.
     Blocked(Option<u64>),
+    /// Nothing within the silence limit; the socket is gone.
+    Silent,
     End(Status),
 }
 
@@ -345,8 +349,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut top = 0;
         // The largest set that the relay reconciled in this session.
         let mut served = 0;
+        // No piece is longer than half of one that the relay left without an answer.
+        let mut longest = u64::MAX;
         while let Some(mut p) = todo.pop() {
-            if !counts && let Some(length) = sized.length().filter(|l| *l < p.length()) {
+            let by_room = if counts { None } else { sized.length() };
+            let length = by_room.map_or(longest, |l| l.min(longest));
+            if p.length() > length {
                 todo.extend(p.newest(length));
                 continue;
             }
@@ -483,10 +491,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         (Some(c), Some(_)) => c.n.div_ceil(cap).min(p.hours()).max(2),
                         _ => 2,
                     };
+                    note(&p, "blocked");
                     todo.extend(p.cut(k));
                 }
                 Reconciled::Above if p.shortest() => return Err(Status::RefusedSize),
-                Reconciled::Above => todo.extend(p.cut(2)),
+                Reconciled::Above => {
+                    note(&p, "lists");
+                    todo.extend(p.cut(2));
+                }
+                // The relay needs longer than the silence limit for so large a set, or it is down: its newest hour
+                // tells which, at the cost of one more silence.
+                Reconciled::Silent if p.shortest() => return Err(Status::Interrupted),
+                Reconciled::Silent => {
+                    note(&p, "silence");
+                    longest = (p.length() / 2).max(HOUR);
+                    todo.extend(p.newest(HOUR));
+                }
                 Reconciled::End(status) => return Err(status),
             }
         }
@@ -755,7 +775,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Read::Silent => {
                     self.ctx.silence();
-                    return Reconciled::End(Status::Interrupted);
+                    return Reconciled::Silent;
                 }
                 // At credit 0 a frame past the reservation is not read, and the socket drops with it.
                 Read::NoCredit => return Reconciled::End(Status::NoCredit),
@@ -1137,6 +1157,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let min = usize::try_from(neg::FRAME_MIN).unwrap_or(usize::MAX);
         self.frame_limit = (self.frame_limit / 2).max(min);
     }
+}
+
+/// A piece that the session asks again in shorter ones, and why.
+fn note(p: &Piece, why: &str) {
+    tracing::debug!(t_from = p.w.t_from, t_to = p.w.t_to, why, "piece cut");
 }
 
 /// The status of a session whose request did not go out for `answer`: `refused` in a host pause or at a refusal,

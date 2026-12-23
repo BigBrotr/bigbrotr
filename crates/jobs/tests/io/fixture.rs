@@ -507,13 +507,13 @@ pub(crate) async fn record() -> TempDb {
         // open, and one that ended after the cut
         format!(
             "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
-             remote_ids, bytes, messages, pages, rejected, unserved, tls, status, missing_known) VALUES \
-             (1, 1, 'anon', 'live', '{{}}', 0, 0, {d}, {e}, 9, 0, 0, 1000, 12, 0, map('duplicate', 2), [], 'verified', 'ok', 0), \
-             (2, 2, 'anon', 'req', '{{\"since\":{NOV},\"until\":{until}}}', {NOV}, {until}, {d}, {e}, 5, 0, 0, 500, 7, 2, map(), [], 'none', 'ok', 1), \
-             (3, 3, 'auth', 'req', '{{}}', {OCT}, {OCT}, {d}, {e}, 0, 0, 0, 50, 2, 1, map(), [], 'verified', 'refused_auth', 0), \
-             (4, 1, 'anon', 'neg', '{{}}', {OCT}, {NOV}, {d}, {e}, 3, 1, 4, 700, 9, 3, map('invalid', 1, 'too_large:1', 2), [unhex('{id}')], 'verified', 'inconsistent', 0), \
-             (5, 1, 'anon', 'req', '{{}}', {OCT}, {OCT}, {d}, fromUnixTimestamp64Milli(0), 0, 0, 0, 0, 0, 0, map(), [], 'verified', 'open', 0), \
-             (6, 1, 'anon', 'req', '{{}}', {OCT}, {NOV}, {d}, {l}, 1, 0, 0, 10, 1, 1, map(), [], 'verified', 'ok', 0)",
+             remote_ids, bytes, messages, pages, rejected, unserved, tls, status, missing_known, compared) VALUES \
+             (1, 1, 'anon', 'live', '{{}}', 0, 0, {d}, {e}, 9, 0, 0, 1000, 12, 0, map('duplicate', 2), [], 'verified', 'ok', 0, 0), \
+             (2, 2, 'anon', 'req', '{{\"since\":{NOV},\"until\":{until}}}', {NOV}, {until}, {d}, {e}, 5, 0, 0, 500, 7, 2, map(), [], 'none', 'ok', 1, 0), \
+             (3, 3, 'auth', 'req', '{{}}', {OCT}, {OCT}, {d}, {e}, 0, 0, 0, 50, 2, 1, map(), [], 'verified', 'refused_auth', 0, 0), \
+             (4, 1, 'anon', 'neg', '{{}}', {OCT}, {NOV}, {d}, {e}, 3, 1, 4, 700, 9, 3, map('invalid', 1, 'too_large:1', 2), [unhex('{id}')], 'verified', 'inconsistent', 0, 5), \
+             (5, 1, 'anon', 'req', '{{}}', {OCT}, {OCT}, {d}, fromUnixTimestamp64Milli(0), 0, 0, 0, 0, 0, 0, map(), [], 'verified', 'open', 0, 0), \
+             (6, 1, 'anon', 'req', '{{}}', {OCT}, {NOV}, {d}, {l}, 1, 0, 0, 10, 1, 1, map(), [], 'verified', 'ok', 0, 0)",
             d = at(CUT, 0),
             e = at(CUT, 3_600_123),
             l = at(TODAY, 1),
@@ -525,6 +525,31 @@ pub(crate) async fn record() -> TempDb {
              (1, 6, unhex('{id}'), {NOV}, 1, 'elsewhere', 'not_served', {}, {TODAY})",
             at(CUT, 7),
             at(TODAY, 7)
+        ),
+        // an event gone from the alias address and back on the relay, one with no kind that the filter names, and one
+        // after the cut; the first row is written twice
+        format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
+             ({NOV}, unhex('{id}'), 2, {g}, 'gone', 4), ({NOV}, unhex('{id}'), 1, {b}, 'back', 4), \
+             ({OCT}, unhex('{other}'), 3, {b}, 'gone', 4), ({NOV}, unhex('{id}'), 1, {l}, 'gone', 6)",
+            other = "7e".repeat(32),
+            g = at(CUT, 8),
+            b = at(CUT, 9),
+            l = at(TODAY, 8),
+        ),
+        format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+             VALUES ({NOV}, unhex('{id}'), 2, {}, 'gone', 4)",
+            at(CUT, 8)
+        ),
+        // a horizon in October found at the alias address, one in November, and one after the cut
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+             (2, {}, 4, 'anon', {OCT}, {OCT} + 5, 2), (3, {}, 3, 'auth', {OCT}, {NOV} + 1, 0), \
+             (1, {}, 6, 'anon', {OCT}, {NOV}, 1)",
+            at(CUT, 8),
+            at(CUT, 9),
+            at(TODAY, 8)
         ),
         // an open check of each URL, one of them written twice, a check of the host, a live bucket, one after the cut written twice
         format!(
@@ -543,6 +568,24 @@ pub(crate) async fn record() -> TempDb {
             "INSERT INTO checks (type, host, at, round, monitor, method, status, a, aaaa, ns) VALUES \
              ('dns', 1, {}, 3, 1, 1, 'ok', ['192.0.2.1', '192.0.2.2'], ['2001:db8::1'], ['ns1.example'])",
             at(CUT, 4)
+        ),
+        // the documents of two URLs: the one of the first changed after the cut, the second URL gave none at the cut
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, doc) VALUES \
+             ('nip11', 1, 1, {a}, 2, 1, 1, 'ok', '', NULL), \
+             ('nip11', 1, 1, {b}, 3, 1, 1, 'ok', '', unhex(repeat('d1', 32))), \
+             ('nip11', 1, 1, {c}, 9, 1, 1, 'ok', '', unhex(repeat('d2', 32))), \
+             ('nip11', 2, 3, {a}, 2, 1, 1, 'ok', '', unhex(repeat('d1', 32))), \
+             ('nip11', 2, 3, {b}, 3, 1, 1, 'fail', 'timeout', NULL)",
+            a = at(CUT, 5),
+            b = at(CUT, 6),
+            c = at(TODAY, 5)
+        ),
+        format!(
+            "INSERT INTO docs VALUES \
+             (unhex(repeat('d1', 32)), '{{}}', {a}, '{{\"software\":\"https://a.example/relay\",\"version\":\"1.0\"}}', 1), \
+             (unhex(repeat('d2', 32)), '{{}}', {a}, '{{\"software\":\"later\",\"version\":\"2.0\"}}', 1)",
+            a = at(CUT, 5)
         ),
     ] {
         exec(&db, &sql).await;
