@@ -400,7 +400,7 @@ fn largest_census() -> CensusStatusDoc {
 }
 
 // render::first_screen_fits. Property: no line of a screen of `status` is wider than 80 columns, in its characters and
-// in its ASCII form, whatever the document holds: five alerts, a cap of `"999TB"`, a derived cell of four tables,
+// in its ASCII form, at the largest values of a document: five alerts, a cap of `"999TB"`, a derived cell of four tables,
 // counts of 13 digits, a URL of 200 characters; and in a pipe that URL is whole. Source of truth:
 // docs/spec/cli.md#first-screen, rule 1, the columns counted here by hand as the characters of the ASCII text.
 #[test]

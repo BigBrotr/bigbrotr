@@ -808,7 +808,8 @@ mod status {
     // Property: one `dormant` relay with the reason `refused-30d` and one `active` relay whose run of refused rounds is
     // 8 days read apart from the relays that are down: the document has 1 in `dormant.refused` and in
     // `active.refusing`, and no `active` relay by health; the text prints 1 `active` relay, and "refuse 1"
-    // beside "unknown 0" and beside "down 0". Source of truth: docs/spec/census.md#reading and #refusals ("in place of the health word").
+    // beside "unknown 0" and beside "down 0". Source of truth: docs/spec/census.md#reading and #refusals ("in place of
+    // the health word").
     #[tokio::test]
     async fn refusals_apart() {
         let db = record::database().await;

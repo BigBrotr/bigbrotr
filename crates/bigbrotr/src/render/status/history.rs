@@ -187,7 +187,8 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
     };
     let held = |input| doc.held_by.contains(&input);
     let to = |command: &str| [command.to_owned()];
-    let before = doc.held_by.len();
+    // `wanted` holds the NIP-77 sessions, not the credit.
+    let credit_held = doc.held_by.iter().any(|input| *input != Input::Wanted);
     if stopped {
         say(
             "collect does not run, so history does not go on.",
@@ -251,7 +252,7 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
             &to("bigbrotr config env && docker compose up -d"),
         );
     }
-    if before > 0 {
+    if credit_held {
         return;
     }
     if doc.credit_bytes < doc.credit_cap_bytes {

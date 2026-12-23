@@ -228,9 +228,9 @@ async fn stale_collect() {
 fn wanted_against_the_bound_of_the_row() {
     const HOLDS: &str = "no new NIP-77 session starts until wanted ids are fetched";
     let d = derived();
-    let at = |bound: Option<u64>, wanted: i64| {
+    let at = |bound: Option<u64>, wanted: i64, credit: i64| {
         let mut g = governor(NOW, Some(part(NOW)));
-        g.wanted = wanted;
+        (g.wanted, g.credit) = (wanted, credit);
         if let Some(rows) = bound {
             g.stages["store"]["wanted_max"] = json!(rows);
         }
@@ -239,8 +239,9 @@ fn wanted_against_the_bound_of_the_row() {
         let credit = text::history(&v.history_part(), &PIPE);
         (v.doc.roles.collect.unwrap().bottleneck, stages, credit)
     };
+    let full = governor(NOW, None).credit;
     for (bound, max) in [(Some(1_142_086), 1_142_086), (None, 5_000_000)] {
-        let (bottleneck, stages, credit) = at(bound, max + 1);
+        let (bottleneck, stages, credit) = at(bound, max + 1, full);
         assert_eq!(bottleneck, "wanted");
         assert!(stages.contains(&format!("of {max}")), "{stages}");
         let line = format!(
@@ -249,8 +250,17 @@ fn wanted_against_the_bound_of_the_row() {
         );
         assert!(credit.contains(&line), "{credit}");
         assert!(credit.contains(HOLDS), "{credit}");
+        assert!(credit.contains("nothing holds the credit."), "{credit}");
+        // A low credit beside it has another cause: the last climb.
+        let (_, _, credit) = at(bound, max + 1, full / 2);
+        assert!(credit.contains("credit 50 % of"), "{credit}");
+        assert!(credit.contains(HOLDS), "{credit}");
+        assert!(
+            credit.contains("nothing holds the credit now.\n->\tIt climbs 5 % at each calm tick"),
+            "{credit}"
+        );
 
-        let (bottleneck, _, credit) = at(bound, max);
+        let (bottleneck, _, credit) = at(bound, max, full);
         assert_eq!(bottleneck, "sockets");
         assert!(!credit.contains(HOLDS), "{credit}");
         assert!(credit.contains("nothing holds the credit"), "{credit}");
@@ -413,10 +423,10 @@ fn traffic_against_cap() {
     }
 }
 
-// Property: the used bytes and the cap have one unit, the one that the line writes: that of the cap as the file writes
-// it, and the cap reads as `config check` prints it; bytes that round to nothing in that unit say so and are never
-// `0.0`. Source of truth: the rule of docs/spec/cli.md#first-screen ("the unit that the configuration file writes"); the
-// caps are read by the parser of the file, the numbers by hand.
+// Property: the used bytes and the cap have one unit, that of the shortest exact text of the cap, which is the text of the
+// file for all caps here but `"1500GB"` and `"1.25TB"`; bytes that round to nothing in that unit say so and are never
+// `0.0`. Source of truth: the rule of docs/spec/cli.md#first-screen ("the shortest exact text"); the caps are read by
+// the parser of the file, the numbers by hand.
 #[test]
 fn traffic_in_the_unit_of_the_cap() {
     const MB: u64 = 1_000_000;
@@ -427,7 +437,9 @@ fn traffic_in_the_unit_of_the_cap() {
         ("2TB", 50_000 * MB, "0.1 of 2TB"),
         ("1.5TB", 600 * MB, "less than 0.1 of 1.5TB"),
         ("1.5TB", 1, "less than 0.1 of 1.5TB"),
+        ("1500GB", 612_000 * MB, "0.6 of 1.5TB"),
         ("1250GB", 612_000 * MB, "612.0 of 1250GB"),
+        ("1.25TB", 612_000 * MB, "612.0 of 1250GB"),
         ("800GB", 612_340 * MB, "612.3 of 800GB"),
         ("800GB", 600 * MB, "0.6 of 800GB"),
         ("1.5GB", 600 * MB, "0.6 of 1.5GB"),

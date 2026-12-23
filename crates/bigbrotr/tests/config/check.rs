@@ -1507,7 +1507,8 @@ fn text_fits_80_columns() {
 
 /// Property: a name in any script that fits its column stands on one line, a longer one breaks between its words, and the
 /// origin starts at its own column. Source of truth: rule 1 of docs/spec/cli.md#first-screen; the columns are counted by
-/// hand: a value has 40, two spaces come before the origin, and a character of a wide script has two.
+/// hand: a value has 40, two spaces come before the origin, a character of a wide script and a wide picture
+/// have two.
 #[test]
 fn names_in_any_script_break_between_words() {
     let ideographs = "観".repeat(20);
@@ -1519,6 +1520,7 @@ fn names_in_any_script_break_between_words() {
             vec!["Nœud d'observation Nostr de Genève"],
         ),
         ("日本のノストル観測所", 20, vec!["日本のノストル観測所"]),
+        ("⚡ Nostr ☕", 11, vec!["⚡ Nostr ☕"]),
         (
             "Независимая обсерватория ретрансляторов Nostr",
             39,

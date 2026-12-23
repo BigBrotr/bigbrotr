@@ -105,16 +105,51 @@ fn sign(c: char) -> Option<&'static str> {
 }
 
 /// The columns of `c` on a terminal. A mark or a sign has those of its ASCII form, the widest that a terminal shows for
-/// it; a character of a wide script has two, any other one.
+/// it; a character of a wide script and a wide picture have two, any other one.
 pub(crate) fn columns(c: char) -> usize {
     sign(c).map_or(1 + usize::from(wide(c)), str::len)
 }
 
-/// A character that a terminal shows in two columns: the wide blocks of Unicode UAX #11.
+/// A character that a terminal shows in two columns: the wide blocks of Unicode UAX #11, and its wide signs of U+2300
+/// to U+2BFF.
 pub(crate) fn wide(c: char) -> bool {
     matches!(
         u32::from(c),
         0x1100..=0x115f
+            | 0x231a..=0x231b
+            | 0x2329..=0x232a
+            | 0x23e9..=0x23ec
+            | 0x23f0
+            | 0x23f3
+            | 0x25fd..=0x25fe
+            | 0x2614..=0x2615
+            | 0x2648..=0x2653
+            | 0x267f
+            | 0x2693
+            | 0x26a1
+            | 0x26aa..=0x26ab
+            | 0x26bd..=0x26be
+            | 0x26c4..=0x26c5
+            | 0x26ce
+            | 0x26d4
+            | 0x26ea
+            | 0x26f2..=0x26f3
+            | 0x26f5
+            | 0x26fa
+            | 0x26fd
+            | 0x2705
+            | 0x270a..=0x270b
+            | 0x2728
+            | 0x274c
+            | 0x274e
+            | 0x2753..=0x2755
+            | 0x2757
+            | 0x2795..=0x2797
+            | 0x27b0
+            | 0x27bf
+            | 0x2b1b..=0x2b1c
+            | 0x2b50
+            | 0x2b55
             | 0x2e80..=0xa4cf
             | 0xa960..=0xa97f
             | 0xac00..=0xd7a3
@@ -131,7 +166,7 @@ pub(crate) fn wide(c: char) -> bool {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{LINE_CHARS, ascii, inert, inert_cut};
+    use super::{LINE_CHARS, ascii, inert, inert_cut, wide};
 
     /// The code points that docs/spec/security.md#output lists, each of which must come out as a visible escape.
     fn listed() -> Vec<char> {
@@ -192,6 +227,14 @@ mod tests {
             "+ 10 ok | 0 warnings -> ... - #. x >= 2"
         );
         assert_eq!(ascii("日本"), "\\u{65e5}\\u{672c}");
+    }
+
+    // Property: a character of a wide script and a wide picture have two columns, a letter and a sign of one column
+    // beside them one. Source of truth: `East_Asian_Width` (W, F) of each character in the Unicode character database.
+    #[test]
+    fn wide_characters() {
+        assert!("日本한ア⌚⏰♈⚡☕⛔✨❌➕⭐🚀".chars().all(wide));
+        assert!(!"aéЖאع☀☎⚠⚢✂❤➡⬝".chars().any(wide));
     }
 
     /// A string that a hostile relay or author writes: colour, cursor and screen sequences, an OSC title and link, a
