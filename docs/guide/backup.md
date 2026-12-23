@@ -1,7 +1,7 @@
 # Backup
 
-With a [backup target](setup.md#backup), BigBrotr makes a backup every day and proves a part of an old one every day. You do
-nothing. `./bigbrotr status` says how old the newest is, and the alert `BackupLate` comes after 26 hours without one.
+With a [backup target](setup.md#backup), BigBrotr makes a backup every day and proves a part of the newest one every day.
+You do nothing. `./bigbrotr status` says how old the newest is, and the alert `BackupLate` comes after 26 hours without one.
 
 ## Look at the backups
 
@@ -22,11 +22,12 @@ the backups before it. So a daily backup is small, and the first is as large as 
 | `bigbrotr.toml` and your lines of `.env`, as the last `config env` read them | `secrets/`, `compose.override.yaml`, `local/` |
 
 **The key.** `secrets/identity_key` is the name of the installation, and no backup has it. Copy it once to a place that is
-not this host, and that only you can read:
+not this host, and that only you can read. Not to the disk of the backups: who takes that disk then has both. Here a USB
+stick, which you then take away:
 
 <!-- test: run:install -->
 ```sh
-install -m 600 secrets/identity_key /mnt/usb/identity_key
+install -m 600 secrets/identity_key /mnt/stick/identity_key
 ```
 
 ## How long backups stay

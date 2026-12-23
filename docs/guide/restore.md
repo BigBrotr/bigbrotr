@@ -8,15 +8,19 @@ first sighting. What you deleted with `prune` after the backup is there again: r
 
 ## On a new host { #new-host }
 
+**Stop the old installation first**, when it still runs: `docker compose down` in its folder. Two installations that run on
+one backup target damage the backups of each other. This holds for a trial of a restore too: use a copy of the backups.
+
 You need the backup target and the copy of `identity_key`. Mount the disk of the backup, or have the key of the object
-store at hand. Then write a new installation that names the target:
+store at hand. Take the image of the version that made the backup: another version can refuse it, names the right one, and
+writes nothing. Then write a new installation that names the target:
 
 <!-- test: run:restore -->
 ```sh
 mkdir bigbrotr && cd bigbrotr
 docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --relays seeds:20 --backup file:///mnt/usb/bigbrotr-backups
-install -m 600 /mnt/usb/identity_key secrets/identity_key
+install -m 600 /mnt/stick/identity_key secrets/identity_key
 ```
 
 The answers do not matter: the backup has the real `bigbrotr.toml`. For an object store, write
@@ -42,7 +46,7 @@ Then restore, by the id of the list or by a tag. The dry run shows the plan. The
 ```
 
 A large record takes hours, and a restore that is stopped starts again at zero: run it in `tmux`. At its end it prints the
-last steps:
+last steps. When this host has less memory than the old one, change `memory` in `bigbrotr.toml` after the first of them:
 
 <!-- test: run:restore -->
 ```sh
@@ -51,8 +55,11 @@ mv bigbrotr.toml.restored bigbrotr.toml
 ./bigbrotr doctor
 ```
 
-`doctor` proves the result: the record is whole. It can warn that lookup tables are being built. Until they are ready, a
-search that finds nothing says "index incomplete", never "not found".
+`doctor` proves the result: `No check found a problem`, with a warning while the lookup tables are built, and later `The
+record is whole`. Until they are ready, a search that finds nothing says that it cannot answer, never "not found".
+
+No backup has the files `notify_url` and `heartbeat_url`: write them again ([Set up](setup.md#notify)). Your old lines of
+`.env` are in the file `backups/<id>/config/env` of the target.
 
 If the installation published its measurements (NIP-66) or its ranking (NIP-85), that is off after a restore, so that two
 installations never publish under one name. Turn it on again in `bigbrotr.toml` when the old host is gone.
@@ -87,4 +94,4 @@ docker compose up -d
 The `bigbrotr.toml` of the backup is beside yours, as `bigbrotr.toml.restored`: use it when yours has changed since.
 
 This needs space for a second copy of the data. Without it, name a folder on another disk in `BIGBROTR_DATA`. Delete the
-old data folder only after `doctor` says that the record is whole.
+old data folder only after `doctor` finds no problem.

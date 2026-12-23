@@ -17,6 +17,8 @@ A hard disk is not supported: the engine writes and joins many files, and a disk
 ## The cost
 
 Two sizes of an installation. Every number is an estimate; `init` prints those of your answers before it writes a file.
+The **seed list** is the list of relays that comes with BigBrotr, the best first. **Live** is what a relay sends from now
+on, and **history** is what it has from before.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|

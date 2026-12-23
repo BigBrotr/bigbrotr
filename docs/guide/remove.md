@@ -2,7 +2,8 @@
 
 Everything on the host is in the install folder, in the data folder when you put it on another disk, and in Docker.
 
-In the install folder, stop it and remove its containers, its networks and its images:
+Look at the line `BIGBROTR_DATA` of `.env` first: it names the data folder, and it goes with the install folder. Then, in the
+install folder, stop it and remove its containers, its networks and its images:
 
 <!-- test: run:install -->
 ```sh
@@ -16,8 +17,9 @@ Then delete the folder. **This deletes the data:**
 cd .. && rm -r bigbrotr
 ```
 
-Two things can be outside of it:
+Three things can be outside of it:
 
+- the image that ran `init`: `docker rmi ghcr.io/bigbrotr/bigbrotr:0.1.0`
 - a data folder on another disk: `sudo rm -r /mnt/big/bigbrotr-data`, with the path that `BIGBROTR_DATA` had
 - the link for the command: `sudo rm /usr/local/bin/bigbrotr`
 

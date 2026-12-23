@@ -228,7 +228,7 @@ def check(guide, root=ROOT, binary=None):
                 rel, body[:m.start()].count("\n") + 1, m.group(0)))
         for m in INLINE.finditer(body):
             span = m.group(2).strip()
-            if span.startswith(("bigbrotr ", "./bigbrotr ")) and not re.search(r"[<>…]|\.\.\.", span):
+            if span.startswith(("bigbrotr ", "./bigbrotr ")) and not re.search(r"[<>]|\.\.\.", span):
                 lines.append(("%s:%d" % (rel, body[:m.start()].count("\n") + 1), span))
         if binary is not None:
             for where, c in lines:

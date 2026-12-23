@@ -1,8 +1,9 @@
 # Try it small
 
 20 relays and the last 7 days: events come within a minute, and the machine is the smallest one of
-[What it needs](requirements.md). The traffic is about 0.23 TB a month (estimate). It is a whole installation: when you
-like it, you let it grow, and nothing starts again.
+[What it needs](requirements.md), with 6 GB of memory free. The cost (estimates): about 6 GB of disk for the 7 days, then
+about 25 GB a month, and about 0.23 TB of traffic a month. It is a whole installation: when you like it, you let it grow,
+and nothing starts again.
 
 ## Start
 
@@ -23,7 +24,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -
 docker compose up -d
 ```
 
-The first start loads the two databases, about 1 GB. Then look:
+The first start downloads the two databases, about 0.5 GB, which take 2 GB on the disk. Then look:
 
 <!-- test: run:try -->
 ```sh
@@ -31,7 +32,8 @@ The first start loads the two databases, about 1 GB. Then look:
 ```
 
 The first line is the answer: `ok` with `first start`. The lines below say how many relays answer, how many events are
-stored, and how far history is. [First answers](answers.md) has the commands to try next.
+stored, and how far history is. In the first seconds they are all 0: look again after a minute. [First answers](answers.md)
+has the commands to try next. When a step ends with an error: [When something goes wrong](problems.md).
 
 ## Let it grow
 

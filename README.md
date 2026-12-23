@@ -4,13 +4,14 @@
 <p align="center"><b>Nostr Network Observatory</b></p>
 
 BigBrotr finds the relays of the Nostr network, checks them, and keeps the public events that they serve, with where and
-when each one was seen. You run it on your own machine, and you ask it: on the command line, in SQL, over HTTP, in web
-pages, or in files that you export.
+when each one was seen. You run it on your own machine, and you ask it: on the command line, in SQL, or in files that you
+export. An HTTP API and web pages are being built.
 
 - **Every event with its provenance:** which relays had it, first when, and which did not, with the proof.
 - **Every relay with its history:** is it up, how fast is it, what does it serve, what did it delete.
 - **Yours:** one folder, one host, no account. You choose what to collect and how much of the machine it takes.
-- **No telemetry.** It talks to relays, to the backup and message addresses that you name, and to GitHub when you upgrade.
+- **No telemetry.** It talks to relays, to the DNS server of your host, to the backup and message addresses that you
+  name, and to GitHub when you upgrade.
 
 > **There is no release yet.** The first one is `0.1.0`, and the image in the commands below comes with it. Until `1.0.0` an
 > installation is for trying it: a later version may need new databases.
@@ -39,7 +40,8 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 
 ## What it costs
 
-Two sizes of an installation; every number is an estimate, and `init` prints those of your answers.
+Two sizes of an installation; every number is an estimate, and `init` prints those of your answers. The seed list is the
+list of relays that comes with BigBrotr, the best first.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
@@ -64,7 +66,8 @@ docker compose up -d
 
 To try it small, answer the first question with the best 20 relays and the third with `7d`.
 
-**Remove it:** in the folder, `docker compose down --rmi all`, then delete the folder. Nothing else is on the host.
+**Remove it:** in the folder, `docker compose down --rmi all`, then delete the folder. The image that ran `init` is the last
+thing on the host: `docker rmi ghcr.io/bigbrotr/bigbrotr:0.1.0`.
 
 The [documentation](https://bigbrotr.com/docs/0.1/) goes on from here: alerts, backup, restore, upgrade, and what to do when
 something is wrong. Until the domain has moved, the same pages are at https://bigbrotr.github.io/bigbrotr/docs/dev/.

@@ -28,7 +28,7 @@ says what the answer costs in disk, traffic and memory, and it writes no file be
   the session prints the line for your answers.
 - To put the data on another disk: `--data /mnt/big/bigbrotr-data`, and `-v /mnt/big:/mnt/big` before `-w`, so that `init`
   can measure it.
-- `init` never writes over a file. In a folder that is not empty it stops and names what is there.
+- `init` never writes over a file. In a folder that has an installation it stops and names the files of it.
 
 **Keep a copy of `secrets/identity_key` off this host.** It is the name of your installation on the network, and no backup
 holds it.
@@ -47,8 +47,8 @@ docker compose up -d
 ./bigbrotr status
 ```
 
-The first line is the verdict. `ok · first start` is right for the first hour. Any other verdict has its reason, and under
-it the command that repairs it.
+The first line is the verdict. `ok · first start` is right for the first day. Any other verdict has its reason, and under
+it the command that repairs it. When a step before this one ends with an error: [When something goes wrong](problems.md).
 
 The commands of this guide start with `./bigbrotr`, in this folder. To type `bigbrotr` in any folder, make a link:
 `sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr`.

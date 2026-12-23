@@ -15,14 +15,16 @@ the list has the counts, and names the flags for the relays that wait to be chec
 
 ## What do I have of one relay?
 
+Take a URL that your `relay list` prints, in the place of this one:
+
 <!-- test: run:install -->
 ```sh
 ./bigbrotr relay show wss://seed1.example.net
 ```
 
-Take a URL that your `relay list` prints. The first line says whether the relay is up and whether it is read. Below it: how
-much it gave, how much of its history is covered, and the last checks. A read is counted when it ends, so a new installation
-shows 0 for a while. `--sessions` lists each read of the relay, `--checks` each check.
+The first line says whether the relay is up and whether it is read. Below it: how much it gave, how much of its history is
+covered, and the last checks. A read is counted when it ends, so a new installation shows 0 for a while. `--sessions` lists
+each read of the relay, `--checks` each check.
 
 ## Where is this event?
 
@@ -31,8 +33,8 @@ event and on how many relays it was seen, first when. Of the other relays it say
 matters: `absent` when a read of that relay covered the time of the event and did not find it, `unknown` when nothing
 proves it ([Has a relay this event?](presence.md)).
 
-In the first minutes the answer can be "index incomplete": the index of the ids is being built, and the same command works
-a little later.
+In the first minutes the answer can be `cannot answer now: the id index is being rebuilt`. The same command works a little
+later.
 
 ## Anything else
 

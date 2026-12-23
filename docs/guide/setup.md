@@ -13,7 +13,8 @@ None of the three is an error. Each takes a few minutes, and the line goes when 
 A backup holds what no relay gives back: when each event was first seen and where, and the events that relays deleted. It
 goes to a folder on **another disk**, or to an object store.
 
-**A folder on another disk.** Make it once, write it into `.env`, and apply it:
+**A folder on another disk.** The disk has a Linux file system (ext4, xfs) and is mounted, here at `/mnt/usb`; `df -h` shows
+it. Make the folder once, write it into `.env`, and apply it:
 
 <!-- test: run:install -->
 ```sh
@@ -24,7 +25,8 @@ docker compose up -d
 ./bigbrotr status backup
 ```
 
-The first backup starts by itself within a minute, and `status backup` says when it has ended.
+`config env` can say that the folder is not mounted here, and print a `sudo install` line: the first command of the block has
+done that. The first backup starts by itself within a minute, and `status backup` says when it has ended.
 
 A folder on the disk of the data is refused: it would be lost with the data.
 
@@ -35,8 +37,12 @@ endpoint when it is not Amazon:
 BIGBROTR_BACKUP_URL=s3://my-bucket/bigbrotr?endpoint=https://s3.example.com&region=eu-central-1
 ```
 
-Then write the key id and the secret, on one line with a space between them, into the file `secrets/backup_credentials`, and
-go on with `config env` as above. Give this key access to the backup bucket only: ClickHouse keeps it in the data folder.
+Then write the key id and the secret, on one line with a space between them, into the file `secrets/backup_credentials`:
+`umask 077`, then `cat > secrets/backup_credentials`, paste the line, press Enter, then Ctrl-D. A secret file that others
+can read is refused. Go on with `config env` as above. Give this key access to the backup bucket only: ClickHouse keeps it
+in the data folder.
+
+One target belongs to one installation. Two that run on one target damage the backups of each other.
 
 From now on there is a backup every day ([Backup](backup.md)).
 
@@ -90,16 +96,21 @@ cat > secrets/heartbeat_url
 It sends one test message and one call now, and prints the answer of each address. A wrong URL shows here, not on the day
 of the first alert. No command prints a URL again.
 
+To correct a URL, write its file again. BigBrotr reads it only at its start, and `notify test` reads the new file at once,
+so a good test is not enough: after it, `docker compose up -d --force-recreate maintain`. The same holds for new
+`secrets/backup_credentials`.
+
 ## New passwords { #passwords }
 
 `init` made a password for each user of the two databases, in `secrets/`. Nobody types them, and nobody has to change them.
-After a leak of the folder, make new ones.
+After a leak of the folder, make new ones, and also a new key for the backup target and new URLs for the messages, at their
+services.
 
 **ClickHouse.** Delete the files, and `init --secrets` writes new ones:
 
 <!-- test: run:install -->
 ```sh
-rm secrets/ch_admin secrets/ch_collect secrets/ch_census secrets/ch_reader
+rm secrets/ch_*
 ./bigbrotr init --secrets
 ./bigbrotr config env
 docker compose up -d --force-recreate

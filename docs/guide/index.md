@@ -3,6 +3,8 @@
 BigBrotr finds Nostr relays, checks them, and keeps the public events that they serve, with where and when each one was
 seen. You run it on your own host, and you ask it.
 
+There is no release yet. The image `ghcr.io/bigbrotr/bigbrotr:0.1.0` of these pages comes with the first one, `0.1.0`.
+
 **New here?** [What it needs and what it costs](requirements.md), then [try it small](try.md) in 10 minutes, or
 [install it](install.md) to keep.
 
@@ -36,10 +38,6 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 - [Alerts](alerts.md): every alert, when it fires and what to do first.
 - [Metrics](reference/metrics.md): every metric that the roles export.
 - [JSON documents](reference/schemas.md): the JSON Schema of the `--json` output of each command.
-- [Questions and views](sql-questions.md): which `bb.*` view answers which question, and how fast.
-- [SQL recipes](sql-recipes.md): questions answered with the `bb.*` views, each one run in a test.
-- [Reference analyses](reference-analyses.md): eight queries that give the same rows on a record and on its export.
-- [Ask with an AI agent (MCP)](mcp.md): the ClickHouse MCP server, connected as the read-only user.
 
 ## Which version you run
 

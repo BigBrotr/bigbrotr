@@ -4,7 +4,7 @@ Start with `./bigbrotr status`. Its first line names what is wrong, and the next
 [alert](alerts.md) has its own entry with the same command. An error of a command ends with its ways forward; with
 `--json`, its `type` is a stable name for a program.
 
-Do not delete anything to repair something. No step on this page needs it.
+Do not delete data to repair something. No step on this page needs it.
 
 ## It does not start
 
@@ -41,7 +41,7 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 
 | It says | Why | What to do |
 |---|---|---|
-| waits (rate limit) | the relay asked for a pause | nothing: BigBrotr asks again later, and less often |
+| waiting (rate limit) | the relay asked for a pause | nothing: BigBrotr asks again later, and less often |
 | refuses this installation | the relay blocks it, or wants a login or a payment | nothing, or talk to its operator; [what they see](https://bigbrotr.com/operators) |
 | is down | no connection from this host for some checks | nothing: it is checked again. If other hosts reach it, look at the next line |
 | `timeout` at every try, and others reach it | `BIGBROTR_MTU` in `.env` is larger than your path to the internet carries | delete that line, then apply |
@@ -51,7 +51,7 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 
 | What you see | Why | What to do |
 |---|---|---|
-| `index incomplete` | a lookup table is being built: a new installation, a restore, a power loss | wait; `./bigbrotr doctor` names the table |
+| `cannot answer now: the id index is being rebuilt`, or "index incomplete" | a lookup table is being built: a new installation, a restore, a power loss | wait; `./bigbrotr doctor` names the table |
 | `not recorded` | `provenance = "off"` was set at that time | nothing brings it back |
 | `unknown` for a relay | nothing proves what the relay had | [Has a relay this event?](presence.md) |
 | `doctor` finds a problem | a fault of the program, of the memory or of a disk | the commands that it prints, in their order. If the problem comes back, [report it](#report) |

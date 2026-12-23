@@ -73,8 +73,15 @@ Relays that refuse, close or answer nonsense are no errors. They are results, an
 ## Graphs
 
 [Metrics](reference/metrics.md) of every role are there for Prometheus. The line `COMPOSE_PROFILES=observe` in `.env`
-starts one beside the installation, with the alert rules in it. A Prometheus that you have reads the roles through a port
-that you open in `compose.override.yaml`:
+starts one beside the installation, with the alert rules in it. It opens no port: to see its pages at
+`http://127.0.0.1:9090`, write this into the file `compose.override.yaml` of the install folder, then apply:
+
+```yaml
+services:
+  prometheus: {ports: ["127.0.0.1:9090:9090"]}
+```
+
+A Prometheus that you have reads the roles through ports that you open in the same file:
 
 ```yaml
 services:

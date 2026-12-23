@@ -138,9 +138,9 @@ def engine_images(own, release, work):
 
 def guarded(line, own):
     """The line of a page, behind a look at what it takes: a line that removes images ends the session when one of them
-    has no name of this run."""
+    has no name of this run. `bash -e` goes on after `a && b` when `a` fails, so such a line gets an end of its own."""
     if "--rmi" not in line:
-        return [line]
+        return [line + " || exit" if "&&" in line else line]
     return ["if docker compose config --images | grep -Ev '^(guide-%d/|%s)'; then" % (os.getpid(), re.escape(own)),
             "  echo 'the image above is not of this run: nothing was removed'; exit 1", "fi", line]
 
@@ -148,7 +148,7 @@ def guarded(line, own):
 def swapped(command, values):
     """The command with the values of this run in the place of those that stand on a page for the reader's own."""
     command = guide.IMAGE.sub(values["image"], command)
-    return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"])
+    return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"]).replace("/mnt/stick", values["usb"])
 
 
 def play(blocks, folder, env, receiver, own):
