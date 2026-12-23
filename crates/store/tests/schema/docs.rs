@@ -112,6 +112,34 @@ async fn schema_md_is_fresh() {
     );
 }
 
+// Property: the page "question → view" of the guide has the rows of the specification, one per question and in its
+// order, and a line of it that starts with a cell is such a row. Each view that a row of v0.3 or v0.4 names is in
+// SCHEMA.md; a view of a later release can still be missing. Source of truth: the table of
+// docs/spec/api.md#sql-questions, and SCHEMA.md.
+#[test]
+fn question_page_has_each_question() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let rows = |text: &str| -> Vec<String> {
+        let rows = text.lines().filter(|l| l.starts_with("| "));
+        rows.map(str::to_owned).collect()
+    };
+    let api = std::fs::read_to_string(docs.join("spec/api.md")).unwrap();
+    let (_, spec) = api.split_once("<a id=\"sql-questions\"></a>").unwrap();
+    let (spec, _) = spec.split_once("<a id=").unwrap();
+    let page = std::fs::read_to_string(docs.join("guide/sql-questions.md")).unwrap();
+    let of_page = rows(&page);
+    assert_eq!(of_page, rows(spec)[1..]);
+    assert!(of_page.len() > 30, "{of_page:?}");
+    let schema = committed();
+    let ready = |row: &&String| row.ends_with("| v0.3 |") || row.ends_with("| v0.4 |");
+    for row in of_page.iter().filter(ready) {
+        let words = row.split(|c: char| !(c.is_ascii_alphanumeric() || "._*".contains(c)));
+        for view in words.filter(|w| w.starts_with("bb.") && !w.ends_with('*')) {
+            assert!(schema.contains(&format!("\n## {view}\n")), "{view}: {row}");
+        }
+    }
+}
+
 // Property: the views whose section of SCHEMA.md says `Slow:` are those that the question page of the SQL reference
 // marks slow, and each of them is a scan view. Source of truth: the table of docs/spec/api.md#sql-questions.
 #[test]

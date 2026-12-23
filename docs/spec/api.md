@@ -1987,7 +1987,7 @@ FROM (SELECT id, kind, (toUnixTimestamp64Milli(min(first_seen)) - any(created_at
 GROUP BY kind ORDER BY events DESC LIMIT 5;
 
 -- 9. Coverage of a relay's history, per month (q-53, q-58): a month without an ok session is unknown, not empty
-SELECT month, method, covered_s / window_s AS covered, statuses
+SELECT month, method, covered_s / nullIf(window_s, 0) AS covered, statuses
 FROM bb.coverage_month WHERE relay = 'wss://relay.primal.net'
 ORDER BY month DESC, method LIMIT 12;
 
