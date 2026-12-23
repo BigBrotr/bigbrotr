@@ -427,6 +427,14 @@ async fn told(
     Ok(Some(report))
 }
 
+/// Whether `trigger` finds work at `now`; it changes nothing.
+pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
+    let session = Session::open(job).await?;
+    let asked = queued(&session).await?;
+    let working = pass::TABLES.iter().any(|t| asked.contains(&lock_of(t)));
+    Ok(working || !needed(job, &session, &asked, now).await?.tables.is_empty())
+}
+
 /// Rebuilds in one run every table that needs it at `now` (docs/spec/statistics.md#rebuild, "When a table is rebuilt"):
 /// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one whose rows count canonical
 /// relays by another relay map than the loaded one, one with a level raise after its wait, and one with a queued job row
@@ -439,15 +447,7 @@ pub async fn trigger(
     let limits = limits.into();
     let session = Session::open(job).await?;
     let pg = &session.pg;
-    let tables = tables()?;
-    let names = tables.iter().map(|t| t.name()).chain(pass::TABLES);
-    // A `running` row whose process is dead is as good as a queued one, and that of a live one has its lock.
-    let asked: Vec<String> = job::states(pg, &names.map(lock_of).collect::<Vec<_>>())
-        .await?
-        .into_iter()
-        .filter(|(_, state)| matches!(state, job::State::Queued | job::State::Running))
-        .map(|(name, _)| name)
-        .collect();
+    let asked = queued(&session).await?;
     // A broken part of a working table asks for nothing: each pass makes these tables new.
     for name in pass::TABLES.map(lock_of) {
         if asked.contains(&name) {
@@ -455,37 +455,68 @@ pub async fn trigger(
             job::end(pg, &rows, true, SystemTime::now()).await?;
         }
     }
-    if last_closed(job.store, &session, now).await?.is_none() {
+    let needed = needed(job, &session, &asked, now).await?;
+    if needed.tables.is_empty() {
         return Ok(None);
     }
-    let canon = loaded(&session).await?;
-    let mut due = Vec::new();
-    let mut raises = Vec::new();
-    for table in tables {
-        let name = table.name();
-        let stands = derived::get(pg, name).await?.is_some_and(|row| {
-            row.state != State::Rebuilding
-                && !(table.is_sum() && row.state == State::Failed)
-                && !(table.relays() && row.canon != canon)
-        });
-        let marks = level_raise::due(&session, name, now).await?;
-        if !stands || asked.contains(&lock_of(name)) || !marks.is_empty() {
-            due.push(name);
-        }
-        raises.push((name, marks));
-    }
-    if due.is_empty() {
-        return Ok(None);
-    }
-    let Some(report) = run(job, &due, Removed::Keep, now, limits).await? else {
+    let Some(report) = run(job, &needed.tables, Removed::Keep, now, limits).await? else {
         return Ok(None);
     };
-    for (table, marks) in raises {
+    for (table, marks) in needed.raises {
         if !report.has_failed(table) {
             level_raise::end(&session, table, &marks, now).await?;
         }
     }
     Ok(Some(report))
+}
+
+/// The job rows `rebuild:<table>` that ask for a rebuild. A `running` row whose process is dead is as good as a queued
+/// one, and that of a live one has its lock.
+async fn queued(session: &Session) -> Result<Vec<String>, Error> {
+    let tables = tables()?;
+    let names = tables.iter().map(|t| t.name()).chain(pass::TABLES);
+    let states = job::states(&session.pg, &names.map(lock_of).collect::<Vec<_>>()).await?;
+    Ok(states
+        .into_iter()
+        .filter(|(_, state)| matches!(state, job::State::Queued | job::State::Running))
+        .map(|(name, _)| name)
+        .collect())
+}
+
+/// What `trigger` rebuilds.
+#[derive(Default)]
+struct Needed {
+    tables: Vec<&'static str>,
+    /// The marks of the level raises of each table, which its rebuild ends.
+    raises: Vec<(&'static str, Vec<level_raise::Mark>)>,
+}
+
+/// The tables that need a rebuild at `now`, with `asked` of `queued`: none while no insert day is closed.
+async fn needed(
+    job: Job<'_>,
+    session: &Session,
+    asked: &[String],
+    now: SystemTime,
+) -> Result<Needed, Error> {
+    let mut needed = Needed::default();
+    if last_closed(job.store, session, now).await?.is_none() {
+        return Ok(needed);
+    }
+    let canon = loaded(session).await?;
+    for table in tables()? {
+        let name = table.name();
+        let stands = derived::get(&session.pg, name).await?.is_some_and(|row| {
+            row.state != State::Rebuilding
+                && !(table.is_sum() && row.state == State::Failed)
+                && !(table.relays() && row.canon != canon)
+        });
+        let marks = level_raise::due(session, name, now).await?;
+        if !stands || asked.contains(&lock_of(name)) || !marks.is_empty() {
+            needed.tables.push(name);
+        }
+        needed.raises.push((name, marks));
+    }
+    Ok(needed)
 }
 
 /// The version of the relay map that the dictionary holds: the reload writes it in the job row `canon` after it

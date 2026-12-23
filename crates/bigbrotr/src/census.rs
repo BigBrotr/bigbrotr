@@ -215,21 +215,6 @@ pub(crate) async fn document(
     Ok(status::document(&read, &beside, as_of))
 }
 
-/// `bigbrotr health census`: exit 0 when ready, else 1 with one line on stderr. One try: Compose runs it again.
-pub(crate) fn health(out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    match runtime.block_on(readiness(&ch, &pg)) {
-        Ok(()) => 0,
-        Err(line) => {
-            out.line(&line);
-            1
-        }
-    }
-}
-
 /// The check of `health census` and of `/readyz` of the role: `Err` is the line that says why the census is not
 /// ready. Each check connects anew.
 pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {

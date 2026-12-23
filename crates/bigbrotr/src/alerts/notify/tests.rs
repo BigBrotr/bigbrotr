@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::alerts::tests::{asked, calm};
-use crate::alerts::{Backup, Beside, Inputs, Previous, evaluate, inputs};
+use crate::alerts::{Backup, Beside, Inputs, Previous, RelayDown, evaluate, inputs};
 use crate::status::read;
 use crate::status::tests::{NOW, derived, governor, hostile_relay, part};
 
@@ -123,6 +123,11 @@ pub(crate) fn idle(c: &Courier) -> bool {
     c.queue.is_empty() && c.in_flight.is_empty()
 }
 
+/// No request is on its way; a post that failed can wait for its next attempt.
+pub(crate) fn all_answered(c: &Courier) -> bool {
+    c.in_flight.is_empty()
+}
+
 /// A courier with `notify` and `heartbeat` as its targets.
 pub(crate) fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
     let targets = Targets {
@@ -132,7 +137,13 @@ pub(crate) fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
             url,
         }),
     };
-    Courier::new(targets, "attic".to_owned(), NO_BOUND).unwrap()
+    Courier::new(
+        targets,
+        "attic".to_owned(),
+        NO_BOUND,
+        AlertMetrics::default(),
+    )
+    .unwrap()
 }
 
 /// One tick of maintain on the courier: the answers first, then what goes out. The answers that it took.
@@ -171,6 +182,11 @@ async fn notify_delivers() {
     assert_eq!(firing.user_agent, bigbrotr_net::USER_AGENT);
     let doc: NotifyDoc = serde_json::from_slice(&firing.body).unwrap();
     let rule = super::super::rule("RecordPartBroken").unwrap();
+    let line = format!(
+        "[attic] critical · RecordPartBroken: 1 broken or unexpected parts of record tables · \
+         fix: bigbrotr doctor --json · {}",
+        anchor("RecordPartBroken")
+    );
     assert_eq!(
         doc,
         NotifyDoc {
@@ -181,10 +197,12 @@ async fn notify_delivers() {
             verdict: VerdictState::Fail,
             instance: "attic".into(),
             bigbrotr: env!("CARGO_PKG_VERSION").into(),
-            since: "2027-05-12T08:54:03Z".into(),
+            since: Some("2027-05-12T08:54:03Z".into()),
             at: "2027-05-12T08:54:03Z".into(),
             value: "1 broken or unexpected parts of record tables".into(),
             says: rule.says.into(),
+            text: line.clone(),
+            content: line,
             fix: vec!["bigbrotr doctor --json".into()],
             doc: anchor("RecordPartBroken"),
         }
@@ -212,17 +230,17 @@ async fn notify_delivers() {
         (
             resolved.kind,
             resolved.verdict,
-            resolved.since.as_str(),
+            resolved.since.as_deref(),
             resolved.at.as_str()
         ),
         (
             Kind::Resolved,
             VerdictState::Ok,
-            "2027-05-12T08:54:03Z",
+            Some("2027-05-12T08:54:03Z"),
             "2027-05-12T08:54:13Z"
         )
     );
-    assert_eq!(c.failed, 0);
+    assert_eq!(c.metrics.notify_failed.get(), 0);
 
     // A dead webhook: the first attempt, then 3 retries at 1, 5 and 15 min.
     let (dead, mut seen) = receiver(Answering::Status(503)).await;
@@ -247,7 +265,7 @@ async fn notify_delivers() {
     sent.push(last.at_ms - NOW);
     assert_eq!(sent, [0, 60_000, 300_000, 900_000]);
     assert!(matches!(last.sent, Sent::Notify { tries: 3, .. }));
-    assert_eq!(c.failed, 4);
+    assert_eq!(c.metrics.notify_failed.get(), 4);
     assert!(c.queue.is_empty(), "a fourth retry");
     tick(&mut c, Some((&[], &e.verdict)), NOW + 3_600_000);
     for _ in 0..4 {
@@ -337,7 +355,7 @@ async fn notify_keeps_the_order() {
         tick(&mut c, Some((&[], &ended.verdict)), NOW + later);
     }
     assert!(c.queue.is_empty() && c.in_flight.is_empty());
-    assert_eq!(c.failed, 1);
+    assert_eq!(c.metrics.notify_failed.get(), 1);
     assert_eq!(
         bodies(&mut got),
         [
@@ -431,7 +449,7 @@ async fn heartbeat_stops_when_unhealthy() {
     }
     // Every 5 min (30 ticks) through ok and warn; none in fail or unread; one at the first ok tick (200), then 230.
     assert_eq!(beats, [0, 30, 60, 90, 200, 230]);
-    assert_eq!(c.failed, 0);
+    assert_eq!(c.metrics.notify_failed.get(), 0);
     drop(c);
     assert!(got.try_recv().is_err());
 
@@ -444,7 +462,7 @@ async fn heartbeat_stops_when_unhealthy() {
     seen.recv().await.unwrap();
     tick(&mut c, Some((&e.changes, &e.verdict)), NOW + 10_000);
     assert!(c.queue.is_empty());
-    assert_eq!(c.failed, 0);
+    assert_eq!(c.metrics.notify_failed.get(), 0);
 }
 
 // alerts::heartbeat_row. Property: the row `heartbeat` of `alert_state` holds the last request from the tick that sends
@@ -500,6 +518,87 @@ async fn heartbeat_row() {
     let mut off = courier(None, None);
     assert!(!off.beats(Some(&ok), NOW));
     assert_eq!(off.heartbeat_row(), None);
+}
+
+// alerts::notify_text_for_chat. Property: with a relay in the registry whose URL and last error hold markers, `text` and
+// `content` of the post that `BackupLate` starts with and of the one that it ends with are one line, equal to each
+// other: the instance, the severity or `resolved`, the alert with its value, the first fix and the page, and no byte of
+// the relay. Source of truth: docs/spec/deploy.md#monitoring, the lines written here.
+#[tokio::test]
+async fn notify_text_for_chat() {
+    let db = TempDb::new().await;
+    let hostile = hostile_relay(&db).await;
+    row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let mut coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let rows = read(&mut coordination).await.unwrap();
+    let relays = coordination.relay_statuses().await.unwrap();
+    let mut previous = Previous::default();
+    let mut posts = Vec::new();
+    for (hours, now) in [(31, NOW), (1, NOW + 10_000)] {
+        let beside = Beside {
+            backup: Some(Backup {
+                age_ms: Some(hours * 3_600_000),
+                none_done: false,
+                chain_bad: None,
+            }),
+            ..asked(&relays)
+        };
+        let i = inputs(&rows, &relays, &derived(), &beside, now).unwrap();
+        let e = evaluate(&i, &previous, now);
+        let change = e.changes.iter().find(|c| c.rule.name == "BackupLate");
+        posts.push(NotifyDoc::of(change.unwrap(), &e.verdict, "attic"));
+        previous = e.next;
+    }
+    let page = anchor("BackupLate");
+    for (post, word) in posts.iter().zip(["warn", "resolved"]) {
+        let line = format!(
+            "[attic] {word} · BackupLate: last backup 31 h ago · fix: bigbrotr backup run · {page}"
+        );
+        assert_eq!((&post.text, &post.content), (&line, &line));
+        for marker in [hostile.host(), "a%20b", "x=1", "\u{1b}", "\u{202e}"] {
+            assert!(!line.contains(marker), "{marker:?} in {line}");
+        }
+    }
+}
+
+// Property: with 300 relays of the list down, the line for a chat has 2,000 characters, the most that a Discord webhook
+// takes in `content`: the value is cut, with `…` at its end, and the first fix and the page stand; `value` has every
+// relay. With one relay down nothing is cut. Source of truth: docs/spec/deploy.md#monitoring, the limit of `content` in
+// the webhook reference of Discord, the lines written here.
+#[test]
+fn a_long_value_fits_a_chat() {
+    let post = |relays: u32| {
+        let i = Inputs {
+            listed_down: (0..relays)
+                .map(|n| RelayDown {
+                    relay: 10_000 + n,
+                    health: "down",
+                })
+                .collect(),
+            ..calm()
+        };
+        let held = evaluate(&i, &Previous::default(), NOW).next;
+        let e = evaluate(&i, &held, NOW + 300_000);
+        let change = e.changes.iter().find(|c| c.rule.name == "ListedRelayDown");
+        NotifyDoc::of(change.unwrap(), &e.verdict, "attic")
+    };
+    let head = "[attic] warn · ListedRelayDown: relay 10000 down";
+    let tail = format!(
+        " · fix: bigbrotr relay show <url> · {}",
+        anchor("ListedRelayDown")
+    );
+    assert_eq!(post(1).text, format!("{head}{tail}"));
+    let long = post(300);
+    assert_eq!(long.text.chars().count(), 2_000);
+    assert_eq!(long.text, long.content);
+    assert!(
+        long.text
+            .starts_with(&format!("{head}, relay 10001 down, "))
+    );
+    assert!(long.text.ends_with(&format!("…{tail}")), "{}", long.text);
+    assert!(long.value.ends_with(", relay 10299 down"));
 }
 
 // notify_has_no_relay_bytes. Property: with markers in a relay URL (host, path and query), in its last error (a NOTICE

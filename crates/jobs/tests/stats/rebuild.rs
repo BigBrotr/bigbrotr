@@ -1018,8 +1018,18 @@ async fn removed_provenance() {
     }
 }
 
+/// `rebuild::trigger`, which finds work exactly when `rebuild::due` says so.
 async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
-    rebuild::trigger(rig.job(), after(day), ONE).await.unwrap()
+    let queued = async || {
+        let rows = job_rows(rig).await;
+        rows.iter()
+            .any(|r| r.starts_with("rebuild:day_") && r.ends_with(" queued"))
+    };
+    let working = queued().await;
+    let due = rebuild::due(rig.job(), after(day)).await.unwrap();
+    let report = rebuild::trigger(rig.job(), after(day), ONE).await.unwrap();
+    assert_eq!(due, working || report.is_some());
+    report
 }
 
 /// The state of the newest job row of each name.

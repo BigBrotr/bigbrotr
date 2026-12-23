@@ -1,6 +1,8 @@
 //! A fill in slices, which is cut where it does not fit (docs/spec/statistics.md#slice-cut). A number of rows bounds no
 //! memory: the tags of an event count too, and a stranger writes them.
 
+use std::pin::Pin;
+
 use clickhouse::Row;
 use serde::Deserialize;
 use serde_json::Value;
@@ -61,8 +63,8 @@ pub async fn sliced(
         sql: fill.sql,
         params: fill.params,
     };
-    in_parts(job, session, statement, slice, bounds, async |part| {
-        cut(job, fill, part).await
+    in_parts(job, session, statement, slice, bounds, |part| {
+        Box::pin(cut(job, fill, part))
     })
     .await
 }
@@ -75,19 +77,23 @@ pub(in crate::stats) struct Statement<'a> {
     pub(in crate::stats) params: Params<'a>,
 }
 
+/// The smaller parts of a part. The type names `Send`, for maintain runs each job in a task of its own.
+pub(in crate::stats) type Cut<'a, P> =
+    Pin<Box<dyn Future<Output = Result<Vec<P>, Error>> + Send + 'a>>;
+
 /// Puts the rows of the part `whole` in the target of `statement`, each once. `bounds` gives the parameters that name a
 /// part. A part that finds too little memory goes in the parts that `cut` makes of it, in their order, which together hold
 /// its rows once; when there are none, the failure of the part is that of the fill.
 ///
 /// The proof of the lock before `<table>_slice` is made new keeps a run that lost its lock from emptying the one that
 /// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
-pub(in crate::stats) async fn in_parts<P: Copy>(
+pub(in crate::stats) async fn in_parts<'a, P: Copy>(
     job: Job<'_>,
     session: &Session,
     statement: Statement<'_>,
     whole: P,
     bounds: impl Fn(P) -> Vec<(&'static str, Value)>,
-    cut: impl AsyncFn(P) -> Result<Vec<P>, Error>,
+    cut: impl Fn(P) -> Cut<'a, P>,
 ) -> Result<(), Error> {
     let kind = statement.target.table();
     // The next part is the last one, so the parts of a part go in its place.

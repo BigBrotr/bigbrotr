@@ -10,7 +10,12 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{HeavyMigration, NextJob};
+use bigbrotr_jobs::Error;
+use bigbrotr_jobs::io::keep::{self, Keep};
+use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::run::{self as block, Session};
+use bigbrotr_jobs::stats::{day, rebuild as tables};
+use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::migrations::rewrite::{self, Ran as Rewritten};
@@ -19,11 +24,11 @@ use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
 use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsCmd, bulk, compact, doctor, repair, scrub};
-use bigbrotr_store::{Error, Store};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use crate::date::unix_ms;
+use crate::rebuild::slice_rows;
 
 const DAY_MS: i64 = 86_400_000;
 const MINUTE_MS: i64 = 60_000;
@@ -67,11 +72,15 @@ pub(crate) struct Job {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Work {
     RelayMap,
+    Keep,
     DayChecks,
+    Statistics,
     Backup,
     BackupVerify,
     Locators,
     MarkedDays,
+    Rebuilds,
+    Monthly,
     Compaction,
     Scrub,
     Migration,
@@ -82,7 +91,8 @@ enum Work {
 enum Every {
     /// Once a day at the hour for heavy jobs; a day that maintain missed is due at once.
     Day,
-    /// From 00:15 UTC, then every 5 min.
+    /// From 00:15 UTC, then every 5 min. The two jobs of the statistics tables start then only when they have work
+    /// (`Jobs::wanted`).
     Checks,
     /// At once, while there is work for it (`Jobs::exists`).
     Needed,
@@ -114,19 +124,30 @@ impl Job {
     }
 }
 
-/// The jobs, the first one first when several are due. The backup is before the jobs that can run for hours, and its
-/// verify after it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole locator wait
-/// for no more than the run of `locators` that goes on. The rewrite of a heavy migration is last: it runs one partition
-/// at a time for hours or days, and each daily job that is due goes before the next one.
-pub(crate) const TABLE: [Job; 9] = [
+/// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
+/// behind at most; then the backup, before the jobs that can run for hours, and its verify after it. The marked days,
+/// seconds each, are before the whole rebuilds, so the marks of a whole locator wait for no more than the run of
+/// `locators` that goes on. `keep` waits for the go-ahead itself, but not under a disk guard, which only a removal ends:
+/// so it never waits behind a heavy job that the guard holds. The rewrite of a heavy migration is last: it runs one
+/// partition at a time for hours or days, and each other job that is due goes before the next one.
+pub(crate) const TABLE: [Job; 13] = [
     Job {
         heavy: false,
         go_ahead: false,
         ..daily("relay_map", Work::RelayMap)
     },
     Job {
+        heavy: false,
+        go_ahead: false,
+        ..daily("keep", Work::Keep)
+    },
+    Job {
         every: Every::Checks,
         ..daily("day_checks", Work::DayChecks)
+    },
+    Job {
+        every: Every::Checks,
+        ..daily("statistics", Work::Statistics)
     },
     daily("backup", Work::Backup),
     daily("backup_verify", Work::BackupVerify),
@@ -138,6 +159,11 @@ pub(crate) const TABLE: [Job; 9] = [
         every: Every::Needed,
         ..daily("locators", Work::Locators)
     },
+    Job {
+        every: Every::Checks,
+        ..daily("rebuilds", Work::Rebuilds)
+    },
+    daily("monthly", Work::Monthly),
     Job {
         go_ahead: false,
         ..daily("compaction", Work::Compaction)
@@ -238,23 +264,33 @@ struct With {
     config: Checked,
     /// For the backup, with `config` in it.
     facts: Facts,
+    keep: Keep,
     /// The migrations of this binary, or in a test those and a heavy file after them.
     files: Files<'static>,
 }
 
 impl With {
-    async fn session(&self) -> Result<Session, bigbrotr_jobs::Error> {
-        Session::open(block::Job {
-            store: &self.store,
+    /// What a job of the crate `jobs` works with, its reads and statements on `store`.
+    fn job<'a>(&'a self, store: &'a Store) -> block::Job<'a> {
+        block::Job {
+            store,
             postgres_url: &self.postgres_url,
             disk_free_min: self.config.disk_free_min,
-        })
-        .await
+        }
+    }
+
+    async fn session(&self) -> Result<Session, Error> {
+        Session::open(self.job(&self.store)).await
+    }
+
+    /// K, the rows of one slice of a statistics job.
+    fn k(&self) -> u64 {
+        slice_rows(self.config.clickhouse_share)
     }
 
     /// Cancels the bulk statements of maintain in the engine, those of a killed run too, and ends the rewrite of a heavy
     /// migration, which goes on after the cancel of its statement (docs/spec/cli.md#migrate).
-    async fn cancel(&self) -> Result<(), Error> {
+    async fn cancel(&self) -> Result<(), bigbrotr_store::Error> {
         bulk::cancel(&self.store).await?;
         rewrite::end(&self.store, self.files).await
     }
@@ -290,6 +326,7 @@ impl Jobs {
         postgres_url: String,
         config: Checked,
         facts: Facts,
+        keep: Keep,
     ) -> Jobs {
         let facts = Facts {
             config: Some(config.clone()),
@@ -302,6 +339,7 @@ impl Jobs {
                 postgres_url,
                 config,
                 facts,
+                keep,
                 files: Files::BINARY,
             }),
             loaded: false,
@@ -411,7 +449,7 @@ impl Jobs {
         }
     }
 
-    async fn load(&mut self) -> Result<(), bigbrotr_jobs::Error> {
+    async fn load(&mut self) -> Result<(), Error> {
         let session = self.with.session().await?;
         for job in self.table {
             let row = session.position(&job.row()).await?;
@@ -487,11 +525,39 @@ impl Jobs {
                     continue;
                 }
             }
+            if !self.wanted(job, store, now).await {
+                continue;
+            }
             let with = Arc::clone(&self.with);
             let task = tokio::spawn(async move { once(job, &with, now).await });
             self.running.push(Running { job, task });
             return;
         }
+    }
+
+    /// Whether a job that is due has work: a job of the statistics tables runs only while a day, or a rebuild, waits for
+    /// it. With none, and after a read that failed, it is asked again at its next check. The reads are on `store`, the
+    /// one of the tick.
+    async fn wanted(&mut self, job: &Job, store: &Store, now: SystemTime) -> bool {
+        let of = self.with.job(store);
+        let asked = match job.work {
+            Work::Statistics => day::due(of, now).await,
+            Work::Rebuilds => tables::due(of, now).await,
+            _ => return true,
+        };
+        let wanted = asked.unwrap_or_else(|e| {
+            tracing::warn!(job = job.name, error = %e, "the work of a job was not read; the next check reads it");
+            false
+        });
+        if !wanted {
+            let checked = Last {
+                started_ms: unix_ms(now),
+                again_at_ms: None,
+                bad: None,
+            };
+            self.last.insert(job.name, checked);
+        }
+        wanted
     }
 
     /// Stops the jobs that run; each is due again. Returns whether one was heavy: the engine goes on with the
@@ -581,11 +647,7 @@ fn failed(job: &Job, now: SystemTime, e: &dyn std::fmt::Display) -> Ran {
 
 /// `once` under the lock of its slot, with its end in the `job` row. The lock ends with its session, so a maintain that
 /// was killed leaves none.
-async fn locked(
-    job: &'static Job,
-    with: &With,
-    now: SystemTime,
-) -> Result<Ran, bigbrotr_jobs::Error> {
+async fn locked(job: &'static Job, with: &With, now: SystemTime) -> Result<Ran, Error> {
     let started_ms = unix_ms(now);
     let session = with.session().await?;
     if !session.try_lock(job.slot()).await? {
@@ -638,7 +700,11 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
             }
             Ok(End::Done)
         }
+        Work::Keep => removal(with, now).await,
         Work::DayChecks => day_checks(store, now, config.clickhouse_share).await,
+        Work::Statistics => statistics(with, now).await,
+        Work::Rebuilds => rebuilds(with, now).await,
+        Work::Monthly => months(with).await,
         Work::Backup => {
             let cmd = OpsCmd::Backup(BackupCmd::Run {
                 // The expiry keeps one backup with a tag of the user at any age: a tag here would take its place.
@@ -694,7 +760,10 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                     }
                     Ok(Rebuild::Busy) => {
                         tracing::info!(locator, "another process rebuilds the locator");
-                        return failed.map_or(Ok(End::Again(TAKEN_MS)), Err);
+                        return failed
+                            .map_or(Ok(End::Again(TAKEN_MS)), |e: bigbrotr_store::Error| {
+                                Err(e.into())
+                            });
                     }
                     // The next one has its turn in this run: a locator that fails each time would hold it back for ever.
                     Err(e) => {
@@ -703,7 +772,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                     }
                 }
             }
-            failed.map_or(Ok(End::Done), Err)
+            failed.map_or(Ok(End::Done), |e| Err(e.into()))
         }
         Work::MarkedDays => {
             let min = Some(config.disk_free_min);
@@ -792,6 +861,119 @@ async fn day_checks(store: &Store, now: SystemTime, share: u64) -> Result<End, E
     } else {
         End::Done
     })
+}
+
+/// The round of `keep` (docs/spec/config.md#keep). It gets the time at which it was due, not the one of a tick some
+/// seconds later: the round of the next day then finds the 24 h of the announcement over, whichever tick starts it.
+async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
+    let now_ms = unix_ms(now);
+    let late_ms = now_ms.rem_euclid(DAY_MS) - HEAVY_FROM_MS;
+    let at = match u64::try_from(late_ms) {
+        Ok(late) if late_ms < AGAIN_MS => now - Duration::from_millis(late),
+        _ => now,
+    };
+    let Some(round) = keep::round(with.job(&with.store), &with.keep, at).await? else {
+        return Ok(End::Again(TAKEN_MS));
+    };
+    if let Some((month, _)) = round.removed {
+        tracing::info!(%month, keep = with.keep.written, "the oldest month is removed");
+    }
+    if let Some(next) = round.plan.next.filter(|_| round.plan.asked) {
+        tracing::info!(month = %next.month, at_ms = next.at_ms, "the removal of a month is announced");
+    }
+    Ok(End::Done)
+}
+
+/// The closed days that the statistics tables lack (docs/spec/statistics.md#day-job).
+async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
+    let Some(report) = Box::pin(day::run(with.job(&with.store), now, with.k())).await? else {
+        return Ok(End::Again(TAKEN_MS));
+    };
+    for f in &report.failed {
+        tracing::warn!(table = f.table, day = f.day, error = %f.error, "the day of a statistics table failed");
+    }
+    let days = report.days.len();
+    tracing::info!(days, closed = ?report.closed, "the statistics tables have the closed days");
+    Ok(if report.failed.is_empty() {
+        End::Done
+    } else {
+        End::Again(CHECKS_EVERY_MS)
+    })
+}
+
+/// The rebuilds of the statistics tables that wait (docs/spec/statistics.md#rebuild).
+async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
+    let run = tables::trigger(with.job(&with.store), now, with.k());
+    let Some(report) = Box::pin(run).await? else {
+        return Ok(End::Again(TAKEN_MS));
+    };
+    for f in &report.failed {
+        tracing::warn!(table = f.table, error = %f.error, "the rebuild of a statistics table failed");
+    }
+    for t in &report.ended {
+        tracing::info!(
+            table = t.table,
+            day = t.day,
+            "a statistics table is rebuilt"
+        );
+    }
+    Ok(if report.failed.is_empty() {
+        End::Done
+    } else {
+        End::Again(AGAIN_MS)
+    })
+}
+
+/// One due month of each monthly table, in the order in which they read each other, then the whole tables of the month
+/// end (docs/spec/statistics.md#monthly). A table with more due months gets the next one in another run, so a due backup
+/// goes between two. A month that fails holds back no other one: the next due month of its table has its turn in this run.
+async fn months(with: &With) -> Result<End, Error> {
+    let (job, k) = (with.job(&with.store), with.k());
+    let session = with.session().await?;
+    let (mut more, mut busy, mut failed) = (false, false, None);
+    let mut fail = |table: &str, e: Error| {
+        tracing::warn!(table, error = %e, "a monthly run of a statistics table failed");
+        failed.get_or_insert(e);
+    };
+    for table in monthly::tables()? {
+        let due = monthly::due(job, &session, table).await?;
+        for (i, &month) in due.iter().enumerate() {
+            match Box::pin(monthly::run(job, &session, table, month, k)).await {
+                Ok(Some(done)) => {
+                    tracing::info!(table = table.name, month, ?done, "a month is computed");
+                    more |= i + 1 < due.len();
+                }
+                Ok(None) => busy = true,
+                Err(e) => {
+                    fail(table.name, e);
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+    for table in whole::TABLES {
+        if !whole::due(&session, table).await? {
+            continue;
+        }
+        match Box::pin(whole::run(job, &session, table, &[], k)).await {
+            Ok(Some(as_of)) => {
+                tracing::info!(
+                    table = table.name,
+                    as_of,
+                    "a table of the month end is computed"
+                );
+            }
+            Ok(None) => busy = true,
+            Err(e) => fail(table.name, e),
+        }
+    }
+    match failed {
+        Some(e) => Err(e),
+        None if more => Ok(End::Again(0)),
+        None if busy => Ok(End::Again(TAKEN_MS)),
+        None => Ok(End::Done),
+    }
 }
 
 #[cfg(test)]

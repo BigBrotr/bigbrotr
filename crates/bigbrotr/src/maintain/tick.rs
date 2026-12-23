@@ -6,7 +6,7 @@
 //! read never stops the others. The clock is the caller's, so a test drives the tick over any span of time.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_store::coordination::Coordination;
@@ -21,6 +21,7 @@ use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{self, Backup, Beside, Change, Evaluation, Previous};
 use crate::config::Derived;
 use crate::date::unix_ms;
+use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
 use crate::status::{self, MIGRATION, SETUP, STALE_MS, setup_gaps};
 
@@ -59,24 +60,44 @@ pub(crate) struct Maintain<'a> {
     pub(crate) locked_ms: i64,
     /// The longest wait for the lock in one tick (`LOCK_WAIT`), and for the cancel of a job before the lock goes.
     pub(crate) lock_wait: Duration,
+    /// The end of the last tick that both engines answered, Unix ms, which the readiness reads from the status row.
+    pub(crate) answered_ms: Option<i64>,
     pub(crate) jobs: Jobs,
 }
 
 impl Maintain<'_> {
-    /// The tick at `now`. The status row of maintain goes first: the rules then read its heartbeat of this tick, never
-    /// the row of a run before a restart. Without the schema lock a `migrate` waits or applies, and the tick ends there:
-    /// it may write nothing more (docs/spec/deploy.md#upgrade, step 2), and a change that it posts and does not store
-    /// is unknown to the maintain that Compose starts next, which would post no end of it, or its start again.
+    /// The tick at `now`, and its end in the status row when both engines answer then.
     pub(crate) async fn tick(&mut self, now: SystemTime) {
-        let now_ms = unix_ms(now);
-        self.jobs.reap(now_ms).await;
-        let state = if self.jobs.running() {
+        let began = Instant::now();
+        self.steps(now).await;
+        match self.store.clickhouse_answers().await {
+            Ok(()) => {
+                self.answered_ms = Some(unix_ms(now + began.elapsed()));
+                self.status(now, self.state()).await;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "ClickHouse did not answer at the end of the tick")
+            }
+        }
+    }
+
+    fn state(&self) -> State {
+        if self.jobs.running() {
             State::Running
         } else {
             State::Idle
-        };
+        }
+    }
+
+    /// The steps of the tick at `now`. The status row of maintain goes first: the rules then read its heartbeat of this
+    /// tick, never the row of a run before a restart. Without the schema lock a `migrate` waits or applies, and only the
+    /// status row is written (docs/spec/deploy.md#upgrade, step 2): a change that a tick posts and does not store is
+    /// unknown to the maintain that Compose starts next, which would post no end of it, or its start again.
+    async fn steps(&mut self, now: SystemTime) {
+        let now_ms = unix_ms(now);
+        self.jobs.reap(now_ms).await;
         self.last_migration().await;
-        self.status(now, state).await;
+        self.status(now, self.state()).await;
         self.schema(now_ms).await;
         self.answers();
         if self.lock.is_none() {
@@ -134,6 +155,7 @@ impl Maintain<'_> {
                 );
             }
             self.previous = e.next.clone();
+            self.courier.metrics.firing.set(&self.previous.firing());
         }
         let verdict = evaluation.as_ref().map(|e| &e.verdict);
         let beat = self.courier.beats(verdict, now_ms);
@@ -255,6 +277,8 @@ impl Maintain<'_> {
             let stored = self.coordination.alerts().await?;
             self.courier.restore(&stored);
             self.previous = Previous::restore(stored);
+            // The first evaluation can wait: until then the series say what `status` reads.
+            self.courier.metrics.firing.set(&self.previous.firing());
             self.undelivered = self.previous.undelivered();
             self.loaded = true;
         }
@@ -387,6 +411,7 @@ impl Maintain<'_> {
         fields.insert(SETUP.into(), serde_json::json!(gaps));
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
+        fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
         let row = RoleStatus {
             role: Role::Maintain,
             at: now,

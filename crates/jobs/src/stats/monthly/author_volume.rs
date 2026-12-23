@@ -4,7 +4,7 @@
 use super::Table;
 use crate::Error;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{self, Job, Session, Statement, halves, in_parts};
+use crate::stats::run::{self, Cut, Job, Session, Statement, halves, in_parts};
 use crate::stats::sql;
 
 const WORK: &str = "author_month_work";
@@ -58,19 +58,20 @@ pub(super) async fn fill(
             ("q", hex::encode(part.q).into()),
         ]
     };
+    let smaller = async |part: Part| {
+        if let Some(kinds) = cut_kinds(&events, part) {
+            return Ok(kinds.to_vec());
+        }
+        const ENDS: &str = "author_ends";
+        let params = [&params[..], &bounds(part)].concat();
+        let halves = halves(job, ENDS, &params).await?;
+        Ok(halves.map_or_else(Vec::new, |(q, p)| {
+            vec![Part { q, ..part }, Part { p, ..part }]
+        }))
+    };
     for part in parts(&events, k) {
-        in_parts(job, session, step, part, bounds, async |part| {
-            if let Some(kinds) = cut_kinds(&events, part) {
-                return Ok(kinds.to_vec());
-            }
-            const ENDS: &str = "author_ends";
-            let params = [&params[..], &bounds(part)].concat();
-            let halves = halves(job, ENDS, &params).await?;
-            Ok(halves.map_or_else(Vec::new, |(q, p)| {
-                vec![Part { q, ..part }, Part { p, ..part }]
-            }))
-        })
-        .await?;
+        let cut = |part| -> Cut<'_, Part> { Box::pin(smaller(part)) };
+        in_parts(job, session, step, part, bounds, cut).await?;
     }
     run::statement(job, session, table.sql, &params, table.name).await?;
     session.prove().await?;
