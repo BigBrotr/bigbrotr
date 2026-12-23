@@ -65,6 +65,8 @@ pub(crate) enum StoreLevel {
     Full,
     Lean,
     Meta,
+    /// Measure relays only
+    Nothing,
 }
 
 /// Any level (docs/spec/config.md#levels).

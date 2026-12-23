@@ -223,10 +223,13 @@ pub(crate) struct Derived {
     pub(crate) memory: u64,
     pub(crate) split: Split,
     pub(crate) message_limit: u64,
+    /// `Config::collects`: `false` in a file where no kind is stored.
+    pub(crate) collects: bool,
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
     pub(crate) collect: Collect,
-    /// The computed need: every relay live and the full history pool (docs/spec/config.md#shares).
+    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run
+    /// (docs/spec/config.md#shares).
     pub(crate) need: u64,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
@@ -248,27 +251,36 @@ pub(crate) struct Derived {
 impl Derived {
     fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
         let split = Split::of(memory, config.tor());
+        let collects = config.collects();
         let load = match &config.relays {
             Relays::Discovered => Load::discovered(seeds),
             Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
         };
+        let load = if collects { load } else { load.unread() };
+        // The relays that collect reads: none where it does not run.
+        let reads = if collects { load.relays } else { 0 };
         Derived {
             memory,
             split,
             message_limit: config.max_event_size + MESSAGE_MARGIN,
+            collects,
             load,
             collect: Collect::of(
                 split.collect,
-                load.relays,
+                reads,
                 load.events_per_day,
                 config.bandwidth,
                 config.connections,
             ),
-            need: derived::need(
-                derived::sockets_of_need(load.relays, config.bandwidth),
-                load.events_per_day,
-                config.tor(),
-            ),
+            need: if collects {
+                derived::need(
+                    derived::sockets_of_need(load.relays, config.bandwidth),
+                    load.events_per_day,
+                    config.tor(),
+                )
+            } else {
+                split.fixed
+            },
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,

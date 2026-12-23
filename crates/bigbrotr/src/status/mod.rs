@@ -285,7 +285,9 @@ fn chain_p95(epochs: &[Batch]) -> Option<f64> {
 /// The document and the view of `rows` at `now_ms`, with the limits of `derived`.
 pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View, Unread> {
     let g = rows.governor.as_ref().ok_or(Unread::NoRow)?;
-    let collect = match g.stages.get("collect") {
+    // Where collect does not run, a part in the row is of a collect that an earlier file ran.
+    let part = g.stages.get("collect").filter(|_| derived.collects);
+    let collect = match part {
         None => None,
         Some(part) => {
             let c: Collect =

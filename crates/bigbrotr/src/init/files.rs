@@ -141,7 +141,7 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     };
     let mut said = vec![
         format!("relays {relays}"),
-        format!("store {}", level_name(answers.store)),
+        format!("store {}", answers.store_name()),
     ];
     if !answers.kinds.is_empty() {
         said.push(format!("kinds {}", kind_list(&answers.kinds)));
@@ -236,6 +236,7 @@ fn relays(answers: &Answers, draft: &Draft, host: &Host<'_>, why: &str) -> Strin
 /// Why a key has its value, or its default.
 fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     let derived = &draft.derived;
+    let collects = draft.config.collects();
     let of_default = |own: &str| own.to_owned();
     match path {
         "collect.relays" => match &answers.which {
@@ -259,12 +260,12 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 "oldest created_at that history asks for: \"all\", a duration, a date, \"none\"",
             ),
             (Since::None, _) => of_default("live only: no history"),
-            (_, Ok(disk)) => format!(
+            (_, Ok(disk)) if collects => format!(
                 "history about {} once, then about {} a month (estimate)",
                 disk_size(disk.history),
                 disk_size(disk.month)
             ),
-            (_, Err(_)) => of_default("the oldest created_at that history asks for"),
+            _ => of_default("the oldest created_at that history asks for"),
         },
         "collect.keep" => of_default(if proposed_keep(draft, host).is_some() {
             "this disk is full in less than 3 months; with this line the oldest whole months go above the size"
@@ -273,11 +274,16 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         }),
         "collect.provenance" => {
             let saves = match &derived.estimate {
-                Ok(e) => format!("saves about {} B per event", e.per_event.sightings()),
-                Err(_) => "saves disk".to_owned(),
+                Ok(e) if collects => {
+                    format!("saves about {} B per event", e.per_event.sightings())
+                }
+                _ => "saves disk".to_owned(),
             };
             let off = if answers.provenance { "\"off\": " } else { "" };
             format!("{off}no sightings; {saves}, NIP-77 history costs more")
+        }
+        "collect.default" if !collects => {
+            of_default("store no event: collect does not run, and the census measures the relays")
         }
         "collect.default" => match draft.config.kinds.default.level {
             Level::Skip => of_default("only the kinds below; relays are asked only for them"),
@@ -334,6 +340,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             of_default("max(10 GB, 1.2 × the largest partition); history stops at × 5/3")
         }
         "resources.bandwidth" => of_default("history and audit only; live is never limited"),
+        "resources.transfer_per_month" if !collects => {
+            of_default("\"0\" = no limit; collect does not run, so nothing counts")
+        }
         "resources.transfer_per_month" => {
             let live = if derived.load.known {
                 format!(
@@ -344,6 +353,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 "unknown until 24 h of collection".to_owned()
             };
             format!("\"0\" = no limit; live alone is {live}")
+        }
+        "resources.connections" if !collects => {
+            of_default("the sockets of collect, which does not run")
         }
         "resources.connections" => {
             let collect = &derived.collect;

@@ -341,7 +341,7 @@ Examples:
   bigbrotr init --store nothing                measure relays, store no event
 ```
 
-The default installation, Enter at every question (v0.3.0; from v0.5 question 2 has the fourth answer `4 nothing: measure relays only`):
+The default installation, Enter at every question (the answer `4 nothing` of question 2 is there from v0.5):
 
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" \
@@ -364,7 +364,8 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time                       204 B    19 GB [1]
+    3 meta: id, author, kind, time                       204 B    19 GB
+    4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
@@ -437,7 +438,8 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time                       204 B    19 GB [1]
+    3 meta: id, author, kind, time                       204 B    19 GB
+    4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
@@ -462,7 +464,7 @@ these answers do not fit this machine
   → 20 relays, 64.8 % of events (seed list) · memory need 5.9 GB
     traffic: live about 230 GB a month
 
-? 2/4 What to store of each event?  1 full · 2 lean · 3 meta            [1]
+? 2/4 What to store?  1 full · 2 lean · 3 meta · 4 nothing              [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (590 B per event, 35 GB a month)
 

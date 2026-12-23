@@ -26,6 +26,18 @@ pub(crate) fn derived() -> Derived {
     derived_of(std::path::Path::new(path))
 }
 
+/// The limits of the file of `init --store nothing`: collect does not run.
+pub(crate) fn monitor_only() -> Derived {
+    let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
+                [resources]\nmemory = \"6GB\"\n";
+    let today = Date::parse_day("2027-01-21").unwrap();
+    let seeds = config::check_tests::fixture(3_000_000);
+    let checked = config::check_text(text.to_owned(), today, &seeds);
+    let derived = checked.valid.unwrap().1;
+    assert!(!derived.collects);
+    derived
+}
+
 /// `derived` of the file at `path`.
 pub(crate) fn derived_of(path: &std::path::Path) -> Derived {
     let seeds = config::seeds::parse(
