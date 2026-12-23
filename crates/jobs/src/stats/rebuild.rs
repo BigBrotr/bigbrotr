@@ -396,8 +396,8 @@ async fn load_map(job: Job<'_>, now: SystemTime, tell: Tell<'_>) -> Result<(), E
     }
     // The load also gives the rows of a version that was written and never loaded. The new version undoes those that the
     // registry no longer has.
-    let sql = "SELECT relay, argMax(canonical, version) FROM relay_canon GROUP BY relay";
-    let written: Vec<(u32, u32)> = run::read(job, sql, &[], "relay_canon").await?;
+    const FILE: &str = "written_map";
+    let written: Vec<(u32, u32)> = run::read(job, sql::load(FILE)?, &[], FILE).await?;
     let mut rows = canon::diff(&written.into_iter().collect(), &computed);
     rows.extend(&changes);
     rows.sort_unstable_by_key(|change| change.relay);
