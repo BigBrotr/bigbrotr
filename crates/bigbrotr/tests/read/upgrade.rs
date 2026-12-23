@@ -128,8 +128,9 @@ fn upgrade_checks_sha256sums() {
 }
 
 // Property: `--dry-run` prints the tag of the backup and the two files, names the build as a candidate and changes
-// nothing; a name of the new file reaches the terminal with its control characters visible. Source of truth:
-// docs/spec/cli.md#upgrade.
+// nothing; a name of the new file reaches the terminal with its control characters visible. With that target a wrong
+// `--confirm` is refused before the backup, and no text says that a target is missing. Source of truth:
+// docs/spec/cli.md#upgrade and #rules.
 #[test]
 fn dry_run_writes_nothing() {
     let mut install = Install::new("dry");
@@ -157,7 +158,7 @@ fn dry_run_writes_nothing() {
         &format!("would keep {KEPT}"),
         "would write compose.yaml (0.2.0-next)",
         "nothing was changed",
-        "to upgrade: bigbrotr upgrade --from ../next",
+        "to upgrade:\tbigbrotr upgrade --from ../next",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
@@ -166,6 +167,20 @@ fn dry_run_writes_nothing() {
     assert_eq!(doc["format"], "bigbrotr.upgrade/1");
     assert_eq!(doc["backup"]["tag"], "pre-0.2.0");
     assert_eq!(doc["backup"]["target"], "s3://bucket/a");
+    assert_eq!(install.files(), before);
+
+    let out = install.upgrade(&["--confirm=wrong"]);
+    let help = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{help}");
+    assert!(
+        help.contains("the confirmation of upgrade does not name the object")
+            && help.contains("bigbrotr upgrade --from ../next --confirm=0.2.0"),
+        "{help}"
+    );
+    assert!(
+        !help.contains("without a backup target") && !help.contains("roll back"),
+        "{help}"
+    );
     assert_eq!(install.files(), before);
 }
 

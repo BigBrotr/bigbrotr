@@ -14,6 +14,8 @@ use std::path::Path;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 
+pub use place::in_cli_service;
+
 /// The commands of the lane: `JobsCmd` flattens them, so a command is a variant here alone.
 #[derive(clap::Subcommand, Debug)]
 pub enum IoCmd {

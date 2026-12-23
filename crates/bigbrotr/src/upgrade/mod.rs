@@ -14,9 +14,11 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
+use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_store::ops::backup::{BackupCmd, Report as BackupReport, RunDoc};
 use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport};
 use bigbrotr_store::{Error, StoreCmd};
+use rustix::fs::{Access, access};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -99,6 +101,8 @@ struct Here<'a> {
     /// The build of this binary.
     version: &'a str,
     folder: &'a Path,
+    /// The command runs in the `cli` service, which sees `folder` alone.
+    in_service: bool,
 }
 
 /// What it moves to.
@@ -127,6 +131,7 @@ fn run(args: &UpgradeArgs, global: &Global, out: &Out) -> Result<u8, u8> {
     let here = Here {
         version: env!("CARGO_PKG_VERSION"),
         folder: Path::new("."),
+        in_service: in_cli_service(),
     };
     let github = GitHub::new().map_err(failed)?;
     let runtime = crate::runtime(out)?;
@@ -183,8 +188,19 @@ fn run(args: &UpgradeArgs, global: &Global, out: &Out) -> Result<u8, u8> {
         before.bytes_written = Some(taken.bytes_written);
         before.elapsed_s = Some(taken.elapsed_s);
     }
-    place(&here, &old, &new, &command).map_err(failed)?;
+    place(&here, &old, &new, &command)
+        .map_err(|failure| failed(after_backup(failure, doc.backup.as_ref())))?;
     Ok(out.document(&doc, |style| render::upgrade::done(&doc, style)))
+}
+
+/// `failure` after the backup `taken`: that backup is complete, so the person has to know it.
+fn after_backup(mut failure: Failure, taken: Option<&PreBackup>) -> Failure {
+    if let Some((backup, id)) = taken.and_then(|b| Some((b, b.id.as_ref()?))) {
+        let PreBackup { tag, target, .. } = backup;
+        let said = format!("; the backup {id} ({tag}) is complete and stays at {target}");
+        failure.problem.detail.push_str(&said);
+    }
+    failure
 }
 
 /// Without a backup target the upgrade cannot be rolled back, so it goes on only with the name of the release. A
@@ -200,9 +216,17 @@ fn confirmed(
     if doc.backup.is_some() && confirm.is_none() {
         return Ok(());
     }
+    let (title, effect) = if doc.backup.is_some() {
+        ("upgrade", "moves this installation to another release")
+    } else {
+        (
+            "upgrade without a backup target",
+            "leaves no way to roll back",
+        )
+    };
     let action = Action {
-        title: "upgrade without a backup target",
-        effect: "leaves no way to roll back",
+        title,
+        effect,
         command,
         name: &release.to_string(),
         also: doc.to.as_deref(),
@@ -288,9 +312,15 @@ async fn plan(here: &Here<'_>, to: &To<'_>, github: &GitHub) -> Result<Planned, 
         )
     })?;
     here.keeps(&old)?;
+    // Here, and not first at the exchange: a backup of hours stands between the two.
+    access(here.folder, Access::WRITE_OK | Access::EXEC_OK)
+        .map_err(|e| not_writable(&e.into(), "nothing was changed"))?;
     let (sums, new) = match to {
         To::Release(version) => github.files(*version).await?,
-        To::Folder(folder) => (candidate(folder, SUMS)?, candidate(folder, COMPOSE)?),
+        To::Folder(folder) => (
+            candidate(here, folder, SUMS)?,
+            candidate(here, folder, COMPOSE)?,
+        ),
     };
     verify(&String::from_utf8_lossy(&sums), &new).map_err(|why| {
         Failure::new(
@@ -378,14 +408,21 @@ fn takes(own: &Build, to: Version) -> Result<(), Failure> {
 }
 
 /// A file of the folder of `--from`.
-fn candidate(folder: &Path, name: &str) -> Result<Vec<u8>, Failure> {
+fn candidate(here: &Here<'_>, folder: &Path, name: &str) -> Result<Vec<u8>, Failure> {
     let path = folder.join(name);
     fs::read(&path).map_err(|e| {
-        refused(
+        let mut failure = refused(
             format!("{} cannot be read", path.display()),
             &format!("{e}; the folder of --from holds {COMPOSE} and {SUMS}"),
             Vec::new(),
-        )
+        );
+        // docs/spec/cli.md#rules: a folder that is on the host can be out of the sight of the service.
+        if here.in_service && !folder.exists() {
+            failure.problem.detail.push_str(
+                "\nthis command runs in a container that sees only the install folder: copy the folder into it",
+            );
+        }
+        failure
     })
 }
 
@@ -397,6 +434,15 @@ fn refused(title: String, detail: &str, fix: Vec<String>) -> Failure {
         title,
         detail,
         fix,
+    )
+}
+
+/// The install folder takes no new file: a retry without a change of it fails again.
+fn not_writable(e: &io::Error, state: &str) -> Failure {
+    Failure::config(
+        "the install folder cannot be written".into(),
+        format!("{e}; upgrade puts a new {COMPOSE} there and keeps the old one beside it; {state}"),
+        vec!["ls -ld .".into()],
     )
 }
 
@@ -432,13 +478,15 @@ impl Here<'_> {
 /// leaves the old one or the new one, and the old one is kept before it goes.
 fn place(here: &Here<'_>, old: &[u8], new: &[u8], command: &str) -> Result<(), Failure> {
     let not_written = |e: io::Error| {
-        Failure::new(
-            Class::Runtime,
-            ProblemType::Config,
-            format!("{COMPOSE} was not written"),
-            format!("{e}; the old {COMPOSE} is in its place"),
-            vec!["ls -la".into()],
-        )
+        let state = format!("the old {COMPOSE} is in its place");
+        match e.kind() {
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => not_writable(&e, &state),
+            // A full disk, or a fault of it: a retry can succeed.
+            _ => Failure::internal(
+                format!("{COMPOSE} was not written"),
+                format!("{e}; {state}"),
+            ),
+        }
     };
     let folder = File::open(here.folder).map_err(not_written)?;
     folder.lock().map_err(not_written)?;

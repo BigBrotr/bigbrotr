@@ -41,6 +41,7 @@ impl Folder {
         Here {
             version: "1.4.0",
             folder: &self.0,
+            in_service: false,
         }
     }
 
@@ -258,13 +259,14 @@ async fn no_argument_names_the_next() {
         let here = Here {
             version,
             folder: &folder.0,
+            in_service: false,
         };
         let doc = next(&here, &github).await.unwrap();
         render::upgrade::next(&doc, &TTY)
     };
     assert_eq!(
         text("1.4.0", list).await,
-        "this installation runs 1.4.0 · the next release is 1.5.0 (2027-04-28) · newest 1.6.0\n\
+        "this installation runs 1.4.0 · the next release is 1.5.0 (2027-04-28)\n          newest 1.6.0\n\
          to upgrade: bigbrotr upgrade 1.5.0\n"
     );
     assert_eq!(
@@ -354,6 +356,139 @@ async fn release_takes_the_place() {
     let (_, example) = spec.split_once("$ ./bigbrotr upgrade 1.5.0\n").unwrap();
     let (example, _) = example.split_once("$ ./bigbrotr upgrade 1.6.0\n").unwrap();
     assert!(text == example, "\n--- got\n{text}--- want\n{example}");
+
+    // In a pipe each line is one tab-separated record, with a word for each mark.
+    planned.doc.images[0].pinned = false;
+    let shown = |style: &Style| {
+        render::upgrade::checked(&planned.doc, style) + &render::upgrade::done(&planned.doc, style)
+    };
+    let pipe = Style { tty: false, ..TTY };
+    assert_eq!(
+        shown(&pipe),
+        "release\t1.4.0 -> 1.5.0\tthe next release ok\n\
+         fetch\tcompose.yaml, SHA256SUMS\tchecksum ok\tfrom github.com/BigBrotr/bigbrotr/releases/tag/v1.5.0\n\
+         images\tbigbrotr 1.5.0\tclickhouse 26.8.62.4 (was 26.8.59.11)\tpostgres 18.1\n\
+         images\twarning: no digest: bigbrotr\n\
+         backup\tpre-1.5.0 -> s3\t2027-05-18T0911Z\t700 MB written\t31 s ok\n\
+         compose\tkept compose.yaml.1.4.0\twrote compose.yaml (1.5.0)\n\
+         next\tbigbrotr config env\t(now runs 1.5.0: deploy/, the .env block, missing secrets, the key check)\n\
+         next\tbigbrotr migrate --dry-run\t(optional: what the migrations do)\n\
+         next\tdocker compose up -d\n\
+         next\tbigbrotr doctor\n\
+         roll back:\tcompose.yaml.1.4.0 and the backup pre-1.5.0\n\
+         docs\thttps://bigbrotr.com/docs/1.5/restore#rollback\n"
+    );
+    // On a terminal the mark of an image with no digest is the first of its own line.
+    let terminal = shown(&TTY);
+    assert!(
+        terminal.contains(" · postgres 18.1\n          ! no digest: bigbrotr\nbackup "),
+        "{terminal}"
+    );
+    let quiet = Style { quiet: true, ..TTY };
+    assert_eq!(
+        render::upgrade::done(&planned.doc, &quiet),
+        "compose   kept compose.yaml.1.4.0 · wrote compose.yaml (1.5.0)\n"
+    );
+}
+
+// Property: a folder of `--from` that the `cli` service does not see gets the line that says why, under the path; a
+// folder that is there without its files does not, and neither does a run outside the service, which sees every folder.
+// Source of truth: docs/spec/cli.md#rules.
+#[tokio::test]
+async fn candidate_out_of_sight() {
+    let folder = Folder::new("sight");
+    let (github, _) = github(&[]).await;
+    let line = "\nthis command runs in a container that sees only the install folder: copy the folder into it";
+    let empty = folder.0.join("next");
+    std::fs::create_dir(&empty).unwrap();
+    for (in_service, from, says) in [
+        (true, Path::new("/not/mounted"), true),
+        (true, &empty, false),
+        (false, Path::new("/not/mounted"), false),
+    ] {
+        let here = Here {
+            in_service,
+            ..folder.here()
+        };
+        let failure = plan(&here, &To::Folder(from), &github).await.unwrap_err();
+        assert_eq!(failure.class, Class::Usage);
+        let problem = &failure.problem;
+        assert!(
+            problem.title.contains("SHA256SUMS cannot be read"),
+            "{problem:?}"
+        );
+        assert_eq!(problem.detail.ends_with(line), says, "{problem:?}");
+    }
+    std::fs::remove_dir(&empty).unwrap();
+}
+
+// Property: an install folder that takes no new file refuses the plan with exit 2 and the type `config`, before any
+// request, so before the backup too; when it shuts later, the exchange is refused the same way, the old file stays, and
+// the text names the backup that was made. Any other fault of the write is exit 1. Source of truth:
+// docs/spec/api.md#errors (`config`, `internal`) and docs/spec/cli.md#upgrade.
+#[tokio::test]
+async fn folder_that_cannot_be_written() {
+    let folder = Folder::new("shut");
+    let (github, asked) = github(&[
+        ("/download/v1.5.0/SHA256SUMS", sums(NEW)),
+        ("/download/v1.5.0/compose.yaml", NEW.into()),
+    ])
+    .await;
+    let mode = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&folder.0, mode).unwrap();
+    };
+    let to = To::Release(version("1.5.0"));
+    let says = |failure: &Failure| {
+        assert_eq!(failure.class, Class::Usage, "{failure:?}");
+        assert_eq!(failure.problem.kind, "/docs/problems#config");
+        assert_eq!(
+            failure.problem.title,
+            "the install folder cannot be written"
+        );
+    };
+    mode(0o500);
+    let early = plan(&folder.here(), &to, &github).await;
+    let asked = asked.lock().unwrap().clone();
+    mode(0o700);
+    says(&early.unwrap_err());
+    assert!(asked.is_empty(), "{asked:?}");
+
+    let planned = plan(&folder.here(), &to, &github).await.unwrap();
+    mode(0o500);
+    let late = place(&folder.here(), &planned.old, &planned.new, "again");
+    mode(0o700);
+    let late = late.unwrap_err();
+    says(&late);
+    assert_eq!(folder.files(), files(&[(COMPOSE, OLD)]));
+    let mut taken = PreBackup {
+        tag: "pre-1.5.0".into(),
+        target: "s3://bucket/attic".into(),
+        id: Some("2027-05-18T0911Z".into()),
+        bytes_written: None,
+        elapsed_s: None,
+    };
+    let named = after_backup(late, Some(&taken)).problem.detail;
+    assert!(
+        named.ends_with(
+            "; the backup 2027-05-18T0911Z (pre-1.5.0) is complete and stays at s3://bucket/attic"
+        ),
+        "{named}"
+    );
+    taken.id = None;
+    let refusal = || refused("t".into(), "d", Vec::new());
+    for none in [None, Some(&taken)] {
+        let detail = after_backup(refusal(), none).problem.detail;
+        assert_eq!(detail, refusal().problem.detail);
+    }
+
+    // a folder in the place of the new file: no permission is missing
+    std::fs::create_dir(folder.0.join(".compose.yaml.1.4.0.new")).unwrap();
+    let fault = place(&folder.here(), &planned.old, &planned.new, "again").unwrap_err();
+    std::fs::remove_dir(folder.0.join(".compose.yaml.1.4.0.new")).unwrap();
+    assert_eq!(fault.class, Class::Runtime, "{fault:?}");
+    assert_eq!(fault.problem.kind, "/docs/problems#internal");
+    assert_eq!(folder.files(), files(&[(COMPOSE, OLD)]));
 }
 
 // Property: a file kept by an earlier upgrade is never written over, before any request and under the lock; the same
