@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::doc;
 use bigbrotr_core::kinds::{LINES, Line};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -40,8 +41,8 @@ pub struct Manifest {
     pub format: String,
     pub created_ms: i64,
     pub software: Software,
-    pub source: Option<Value>,
-    pub coverage: Option<Value>,
+    pub source: Option<Source>,
+    pub coverage: Option<Coverage>,
     pub schema: u32,
     pub access_mode: String,
     pub licence: Option<String>,
@@ -60,6 +61,31 @@ pub struct Software {
     pub commit: String,
     /// The engine that wrote the files: another version writes other bytes.
     pub clickhouse: String,
+}
+
+/// The installation that made the folder, and from where it observed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    #[serde(flatten)]
+    pub named: doc::Source,
+    /// The geohash of the newest census round of the cut; `None`: unknown or turned off.
+    pub vantage: Option<String>,
+    /// The networks that collect reads.
+    pub networks: Vec<String>,
+}
+
+/// The sessions of the folder by their end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    pub sessions: Sessions,
+    /// The first and the last month of `created_at` that an ok session covers, `YYYY-MM`; `None`: none covers one.
+    pub months: Option<[String; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sessions {
+    pub ok: u64,
+    pub other: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +126,26 @@ pub struct LeftOut {
 pub struct TableFiles {
     pub rows: u64,
     pub files: u64,
-    pub columns: Option<Vec<Value>>,
+    pub columns: Option<Vec<ColumnEntry>>,
+}
+
+/// A column of the files of a table, as `SCHEMA.md` says it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnEntry {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub meaning: String,
+}
+
+impl From<&Column> for ColumnEntry {
+    fn from(of: &Column) -> ColumnEntry {
+        ColumnEntry {
+            name: of.name.to_owned(),
+            kind: of.kind.to_owned(),
+            meaning: of.meaning.to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -769,14 +814,19 @@ impl Folder {
         Ok(())
     }
 
-    /// Writes the text files, `SHA256SUMS` and, last, the manifest that `manifest` makes of the list of the files.
-    /// Gives the files with their bytes.
+    /// Writes the text files, `SHA256SUMS` and, last, `manifest` with the list of the files. `readme` makes `README.md`
+    /// of the manifest.
     pub(super) fn finish(
         mut self,
         form: Form,
-        manifest: impl FnOnce(Vec<FileEntry>) -> Manifest,
+        mut manifest: Manifest,
+        readme: impl FnOnce(&Manifest) -> String,
     ) -> io::Result<Manifest> {
-        for (name, text) in [("SCHEMA.md", dictionary(form)), ("views.sql", views(form))] {
+        for (name, text) in [
+            ("README.md", readme(&manifest)),
+            ("SCHEMA.md", dictionary(form)),
+            ("views.sql", views(form)),
+        ] {
             let mut part = self.file(name.to_owned())?;
             part.write_all(text.as_bytes())?;
             self.end(part, None, None)?;
@@ -788,7 +838,7 @@ impl Folder {
             .map(|f| format!("{}  {}\n", f.sha256, f.path))
             .collect();
         self.text("SHA256SUMS", &sums)?;
-        let manifest = manifest(self.files);
+        manifest.files = std::mem::take(&mut self.files);
         let mut text = serde_json::to_string_pretty(&manifest)?;
         text.push('\n');
         // Under another name until its last byte is on the disk: a manifest that is there is whole.

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bigbrotr_core::Level;
-use bigbrotr_jobs::io::export::{ExportCmd, Run, Said};
+use bigbrotr_jobs::io::export::{ExportCmd, Said};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::io::{Error, Name};
 use bigbrotr_jobs::stats::run::Job;
@@ -23,9 +23,9 @@ use bigbrotr_store::{Error as StoreError, Store};
 use clap::Parser;
 
 use crate::fixture::{
-    self, CUT, CUT_END, Dir, EVENT_LINE, NOON, NOV, OCT, OLD, SECRET, Seen, Stored, TODAY,
-    close_day, command, day, duckdb, exec, export, export_beside, files, has_duckdb, put_events,
-    put_sightings, rows, sorted, stored, sums_hold,
+    self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, Seen,
+    Stored, TODAY, close_day, command, day, duckdb, exec, export, export_beside, export_of, files,
+    has_duckdb, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
 };
 use crate::schema;
 
@@ -156,6 +156,11 @@ async fn byte_identical() {
     exec(
         &db,
         &format!("INSERT INTO relay_state_log VALUES (1, fromUnixTimestamp64Milli({NOON}), 'dormant', 'active', 'up', 'answered', 0, 'validated', 10)"),
+    )
+    .await;
+    exec(
+        &db,
+        &format!("INSERT INTO rounds SELECT 10, 1, fromUnixTimestamp64Milli({NOON}) AS at, at, 'ok', 'ok', 3, 'v4', 'ez', NULL"),
     )
     .await;
 
@@ -613,16 +618,16 @@ async fn child() {
         .await
         .unwrap();
     let hold = std::env::var_os("BB_EXPORT_HOLD").is_some();
-    let run = Run {
-        job: Job {
+    let of = observatory();
+    let postgres_url = var("BB_EXPORT_POSTGRES");
+    let run = of.run(
+        Job {
             store: &store,
-            postgres_url: &var("BB_EXPORT_POSTGRES"),
+            postgres_url: &postgres_url,
             disk_free_min: DiskFreeMin::Bytes(1),
         },
-        version: "0.4.0",
-        commit: "3f9c2ab",
-        now_ms: NOON,
-    };
+        NOON,
+    );
     let done = command(Path::new(&out))
         .run(run, &mut |said| {
             if let Said::Table { name, .. } = said {
@@ -1187,16 +1192,16 @@ async fn two_exports_one_target() {
 
     // the second one starts and ends between the plan of the first and its first file
     let out = dir.join("in-turn");
-    let run = Run {
-        job: Job {
+    let of = observatory();
+    let postgres_url = db.postgres_url();
+    let run = of.run(
+        Job {
             store: db.store(),
-            postgres_url: &db.postgres_url(),
+            postgres_url: &postgres_url,
             disk_free_min: DiskFreeMin::Bytes(1),
         },
-        version: "0.4.0",
-        commit: "3f9c2ab",
-        now_ms: NOON,
-    };
+        NOON,
+    );
     let mut complete = Vec::new();
     let first = command(&out)
         .run(run, &mut |said| {
@@ -1400,16 +1405,16 @@ async fn a_day_closes_while_it_runs() {
         .unwrap();
     let events = fixture::events();
     let request = stored(2, NOV + 200, 5, &[&["e", &events[0].id()]], "", TODAY);
-    let run = Run {
-        job: Job {
+    let of = observatory();
+    let postgres_url = db.postgres_url();
+    let run = of.run(
+        Job {
             store: db.store(),
-            postgres_url: &db.postgres_url(),
+            postgres_url: &postgres_url,
             disk_free_min: DiskFreeMin::Bytes(1),
         },
-        version: "0.4.0",
-        commit: "3f9c2ab",
-        now_ms: NOON,
-    };
+        NOON,
+    );
     let mut closed = false;
     let during = command(&dir.join("during"))
         .run(run, &mut |said| {
@@ -1537,16 +1542,16 @@ async fn waits_for_the_go_ahead() {
     pg.batch_execute(&format!("SELECT pg_advisory_lock({lock})"))
         .await
         .unwrap();
-    let run = Run {
-        job: Job {
+    let of = observatory();
+    let postgres_url = db.postgres_url();
+    let run = of.run(
+        Job {
             store: db.store(),
-            postgres_url: &db.postgres_url(),
+            postgres_url: &postgres_url,
             disk_free_min: DiskFreeMin::Bytes(1),
         },
-        version: "0.4.0",
-        commit: "3f9c2ab",
-        now_ms: NOON,
-    };
+        NOON,
+    );
     let mut said = Vec::new();
     let out = dir.join("out");
     command(&out)
@@ -1885,5 +1890,235 @@ async fn a_month_outside_the_filter() {
             [duckdb(&before, &mark), duckdb(&after, &mark)],
             [["true"], ["false"]]
         );
+    }
+}
+
+/// Runs the statements that `README.md` shows, after `views.sql`.
+fn readme_runs(folder: &Path) {
+    let text = std::fs::read_to_string(folder.join("README.md")).unwrap();
+    let queries: Vec<&str> = text
+        .split("```sql\n")
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap())
+        .collect();
+    assert_eq!(queries.len(), 3, "{text}");
+    if !has_duckdb() {
+        return;
+    }
+    for query in queries {
+        assert!(!duckdb(folder, query).is_empty(), "{query}");
+    }
+}
+
+// Property: the manifest says who made the folder, from where, what it covers and what each column is, at the cut: a
+// census round after it says nothing, and an ok session that covers no time gives no month. Source of truth: the SQL of
+// this test over `sessions`, DuckDB for the columns, and the `[identity]`, the rounds and the config_log of the fixture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manifest_is_a_dataset() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT 7, 1, 'anon', 'req', '{{}}', 0, 0, toDateTime64(toDate({CUT}), 3, 'UTC') AS at, at, 'ok'"
+        ),
+    )
+    .await;
+    let out = dir.join("whole");
+    let whole = export(&db, command(&out)).await.unwrap().0.unwrap();
+    let source = whole.source.clone().unwrap();
+    assert_eq!(source.named, observatory().source);
+    assert_eq!(source.vantage.as_deref(), Some("u0"));
+    assert_eq!(source.networks, ["clearnet"]);
+    assert_eq!(whole.licence.as_deref(), Some("CC0-1.0"));
+
+    let closed = format!(
+        "SELECT status = 'ok' AS ok, if(method = 'live', toUnixTimestamp(started), t_from) AS a, \
+         if(method = 'live', toUnixTimestamp(ended), t_to) AS b \
+         FROM sessions FINAL WHERE status != 'open' AND toDate(ended, 'UTC') <= toDate({CUT})"
+    );
+    let own: (u64, u64, String, String) = db
+        .clickhouse()
+        .query(&format!(
+            "SELECT countIf(ok), countIf(NOT ok), \
+             formatDateTime(minIf(toDateTime(a, 'UTC'), ok AND a < b), '%Y-%m'), \
+             formatDateTime(maxIf(toDateTime(b, 'UTC'), ok AND a < b), '%Y-%m') FROM ({closed})"
+        ))
+        .fetch_one()
+        .await
+        .unwrap();
+    let coverage = whole.coverage.clone().unwrap();
+    assert_eq!(
+        (coverage.sessions.ok, coverage.sessions.other),
+        (own.0, own.1)
+    );
+    assert_eq!(coverage.months, Some([own.2, own.3]));
+    // the live bucket of December, the walk of November, and the one that covers nothing
+    assert_eq!((own.0, own.1), (3, 2));
+    let sessions = whole.tables["sessions"].rows;
+    assert_eq!(sessions, own.0 + own.1);
+
+    // a filter that no ok session overlaps, and both kinds of a `cite`
+    let october = export(
+        &db,
+        ExportCmd {
+            month: Some("2026-10".to_owned()),
+            kinds: vec![7, 1],
+            relay: Some("ws://a.example".to_owned()),
+            ..command(&dir.join("october"))
+        },
+    )
+    .await
+    .unwrap()
+    .0
+    .unwrap();
+    let coverage = october.coverage.unwrap();
+    assert_eq!((coverage.sessions.ok, coverage.months), (0, None));
+    let maker = format!("observatory ({NPUB}) · bigbrotr 0.4.0");
+    let day = day(CUT);
+    assert_eq!(
+        october.cite.unwrap(),
+        format!(
+            "{maker} · export kinds 1, 7 · relay wss://a.example · created_at 2026-10-01..2026-10-31 · as of insert day \
+             {day} · map 1 · config b2b2b2b2b2b2"
+        )
+    );
+    assert_eq!(
+        whole.cite.unwrap(),
+        format!(
+            "{maker} · export all kinds · every created_at · as of insert day {day} · map 1 · config b2b2b2b2b2b2"
+        )
+    );
+
+    if !has_duckdb() {
+        return;
+    }
+    for file in files(&out).iter().filter(|f| f.ends_with(".parquet")) {
+        let read = duckdb(
+            &out,
+            &format!(
+                "SELECT column_name || ' ' || column_type FROM \
+                 (DESCRIBE FROM read_parquet('{file}', hive_partitioning = false))"
+            ),
+        );
+        let table = file.split('/').next().unwrap();
+        let says: Vec<String> = whole.tables[table]
+            .columns
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                assert!(!c.meaning.is_empty(), "{table}.{}", c.name);
+                format!("{} {}", c.name, c.kind)
+            })
+            .collect();
+        let read: Vec<String> = read.iter().map(|line| line.replace('"', "")).collect();
+        assert_eq!(says, read, "{file}");
+    }
+}
+
+// Property: the README of a folder, of both forms, of a delta and of a folder with no row, says the source, the cut, the
+// filter and the licence of its manifest, its three queries run, and no text of the folder names a path of the machine.
+// Source of truth: the manifest, and DuckDB for the queries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn readme_from_manifest() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    export(&db, command(&dir.join("base"))).await.unwrap();
+    close_day(&db, TODAY).await;
+    let base = dir.join("base/MANIFEST.json");
+    for (name, cmd) in [
+        ("whole", command(&dir.join("whole"))),
+        (
+            "lines",
+            ExportCmd {
+                format: Form::Jsonl,
+                kinds: vec![1],
+                ..command(&dir.join("lines"))
+            },
+        ),
+        (
+            "delta",
+            ExportCmd {
+                after: Some(base.clone()),
+                ..command(&dir.join("delta"))
+            },
+        ),
+        (
+            "nothing",
+            ExportCmd {
+                kinds: vec![65_535],
+                since: Some("2020-01-02".to_owned()),
+                until: Some("2020-01-03".to_owned()),
+                ..command(&dir.join("nothing"))
+            },
+        ),
+    ] {
+        let out = dir.join(name);
+        let manifest = export(&db, cmd).await.unwrap().0.unwrap();
+        let text = std::fs::read_to_string(out.join("README.md")).unwrap();
+        let kinds = match name {
+            "lines" => "- Filter: kinds 1 · all relays · every created_at",
+            "nothing" => {
+                "- Filter: kinds 65535 · all relays · created_at 2020-01-02 → 2020-01-03 (UTC), both days included"
+            }
+            _ => "- Filter: all kinds · all relays · every created_at",
+        };
+        for says in [
+            &format!("- Made by: observatory ({NPUB})"),
+            "- Observed from: the geohash cell gc, over clearnet",
+            kinds,
+            &format!("- Cut: insert day {}: ", day(TODAY)),
+            "- Licence: CC0-1.0, ",
+            &format!("```text\n{}\n```", manifest.cite.unwrap()),
+        ] {
+            assert!(text.contains(says), "{name}: no {says:?} in\n{text}");
+        }
+        assert_eq!(
+            text.contains(&format!("after insert day {}", day(CUT))),
+            name == "delta"
+        );
+        assert_eq!(text.contains("below the level `full`"), name == "lines");
+        for file in ["README.md", "MANIFEST.json", "SCHEMA.md", "views.sql"] {
+            let text = std::fs::read_to_string(out.join(file)).unwrap();
+            assert!(!text.contains(&*dir.join("").to_string_lossy()), "{file}");
+        }
+        let listed = manifest.files.iter().any(|f| f.path == "README.md");
+        assert!(listed, "{name}");
+        sums_hold(&out);
+        valid(&out);
+        if name != "nothing" {
+            readme_runs(&out);
+        }
+    }
+}
+
+// Property: with no `[identity]` the name and the licence are null, the README says so, and the line to cite starts with
+// the npub; with no key file either, with the words of docs/spec/api.md#cut. Source of truth: that section.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_name_no_licence() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    for (name, npub, starts) in [
+        ("key", Some(NPUB), NPUB),
+        ("nothing", None, "unnamed installation"),
+    ] {
+        let out = dir.join(name);
+        let of = Installation::of(None, npub, None);
+        let manifest = export_of(&db, command(&out), &of).await.unwrap().0.unwrap();
+        let text = std::fs::read_to_string(out.join("MANIFEST.json")).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(json["source"]["name"].is_null() && json["licence"].is_null());
+        assert_eq!(json["source"]["npub"].as_str(), npub);
+        let cite = manifest.cite.unwrap();
+        assert!(cite.starts_with(&format!("{starts} · bigbrotr ")), "{cite}");
+        let readme = std::fs::read_to_string(out.join("README.md")).unwrap();
+        assert!(readme.contains("- Licence: no licence stated"), "{readme}");
+        assert!(
+            readme.contains(&format!("- Made by: {starts}\n")),
+            "{readme}"
+        );
+        valid(&out);
     }
 }

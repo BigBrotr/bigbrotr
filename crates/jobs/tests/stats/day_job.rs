@@ -532,6 +532,9 @@ async fn a_table_that_waits_holds_the_export() {
             job: rig.job(),
             version: "0.4.0",
             commit: "3f9c2ab",
+            source: &bigbrotr_core::doc::Source::default(),
+            licence: None,
+            networks: &[],
             now_ms: i64::try_from((T + 2 * DAY + 900) * 1_000).unwrap(),
         };
         let mut day = String::new();

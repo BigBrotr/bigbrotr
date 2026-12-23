@@ -47,7 +47,7 @@ pub(crate) use derived::{
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload};
 use filters::Filters;
-pub(crate) use identity::{Identity, identity};
+pub(crate) use identity::{IDENTITY_NPUB, Identity, identity, source};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
 pub(crate) use role::{Start, for_role, start};

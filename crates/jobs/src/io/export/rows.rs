@@ -241,6 +241,17 @@ impl Source {
         Ok(levels)
     }
 
+    /// Of the sessions of `select`: the ok ones, the others, and the first and the last second that an ok one covers.
+    pub(super) async fn covered(
+        &self,
+        job: Job<'_>,
+        select: &Select,
+    ) -> Result<(u64, u64, Option<u64>, Option<u64>), Error> {
+        let sql = self.fill(include_str!("sql/covered.sql"), select, Form::Parquet, "1");
+        let found = run::rows(job, &sql, &params(select, None), "export.sessions.covered").await?;
+        Ok(found.into_iter().next().unwrap_or_default())
+    }
+
     /// The most rows of `select` that a read meets, from the indexes: no row is read.
     pub(super) async fn at_most(
         &self,

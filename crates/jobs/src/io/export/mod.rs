@@ -2,6 +2,7 @@
 //! folder that is complete when its manifest is there.
 
 mod cut;
+mod readme;
 mod rows;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,7 +11,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use bigbrotr_core::doc::thousands;
+use bigbrotr_core::doc::{Source as Named, thousands};
 use bigbrotr_core::{shell_word, url};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
@@ -21,8 +22,8 @@ use sha2::{Digest, Sha256};
 
 use self::rows::{Rows, SOURCES, Select, Source};
 use super::folder::{
-    Cut, FORMAT, Filter, Folder, Form, LeftOut, MANIFEST, Manifest, Period, Software, TableFiles,
-    extension,
+    self, Coverage, Cut, FORMAT, Filter, Folder, Form, LeftOut, MANIFEST, Manifest, Period,
+    Sessions, Software, TableFiles, extension,
 };
 use super::text::{counted, size, stop};
 use super::time;
@@ -67,6 +68,12 @@ pub struct Run<'s> {
     /// The version and the commit of the binary, as `bigbrotr --version` prints them.
     pub version: &'s str,
     pub commit: &'s str,
+    /// `[identity] name`, and the npub of the identity key file.
+    pub source: &'s Named,
+    /// `[identity] licence`.
+    pub licence: Option<&'s str>,
+    /// The networks that collect reads.
+    pub networks: &'s [String],
     pub now_ms: i64,
 }
 
@@ -258,13 +265,19 @@ impl ExportCmd {
             .await?;
             let clickhouse: Vec<String> =
                 run::rows(job, "SELECT version()", &[], "export.clickhouse").await?;
+            let coverage = coverage(job, &work.select).await?;
+            let source = folder::Source {
+                named: run.source.clone(),
+                vantage: vantage(job, work.select.as_of).await?,
+                networks: run.networks.to_vec(),
+            };
             let Work {
                 folder,
                 tables,
                 imports,
                 ..
             } = work;
-            Ok(folder.finish(self.format, |files| Manifest {
+            let mut manifest = Manifest {
                 format: FORMAT.to_owned(),
                 created_ms: run.now_ms,
                 software: Software {
@@ -272,11 +285,11 @@ impl ExportCmd {
                     commit: run.commit.to_owned(),
                     clickhouse: clickhouse.into_iter().next().unwrap_or_default(),
                 },
-                source: None,
-                coverage: None,
+                source: Some(source),
+                coverage: Some(coverage),
                 schema: schema.first().copied().unwrap_or(0),
                 access_mode: "private".to_owned(),
-                licence: None,
+                licence: run.licence.map(str::to_owned),
                 cite: None,
                 cut: Cut {
                     as_of: plan.as_of.clone(),
@@ -289,8 +302,11 @@ impl ExportCmd {
                 collect,
                 left_out: LeftOut { secret_paths: 0 },
                 tables,
-                files,
-            })?)
+                files: Vec::new(),
+            };
+            manifest.cite = Some(readme::cite(&manifest));
+            let readme = |of: &Manifest| readme::readme(of, self.format);
+            Ok(folder.finish(self.format, manifest, readme)?)
         };
         let manifest = done.await.map_err(|stop: Stop| Error::Failed {
             reason: format!("export stopped: {stop}"),
@@ -456,7 +472,11 @@ impl Work<'_> {
     /// month that went gave no file: an action that begins after the one of the last table takes nothing from the folder.
     async fn table(&mut self, source: &Source, months: &Months) -> Result<(u64, u64), Stop> {
         let name = source.table.name;
-        let mut total = TableFiles::default();
+        let columns = source.table.columns(self.form).1;
+        let mut total = TableFiles {
+            columns: Some(columns.iter().map(Into::into).collect()),
+            ..TableFiles::default()
+        };
         for (folder, select) in self.selects(source, months) {
             let mut n = 0;
             for span in source.spans(self.job, &select).await? {
@@ -724,6 +744,30 @@ async fn periods(job: Job<'_>, as_of: u16) -> Result<Vec<Period>, Stop> {
         });
     }
     Ok(periods)
+}
+
+/// What the sessions of the folder say: how they ended, and the months that the ok ones cover.
+async fn coverage(job: Job<'_>, select: &Select) -> Result<Coverage, Stop> {
+    let [_, sessions, ..] = &SOURCES;
+    let (ok, other, first, last) = sessions.covered(job, select).await?;
+    Ok(Coverage {
+        sessions: Sessions { ok, other },
+        months: first
+            .zip(last)
+            .map(|(first, last)| [time::month_at(first), time::month_at(last)]),
+    })
+}
+
+/// The geohash of the place that the census measured from, at the cut.
+async fn vantage(job: Job<'_>, as_of: u16) -> Result<Option<String>, Stop> {
+    let cells: Vec<String> = run::rows(
+        job,
+        include_str!("sql/vantage.sql"),
+        &[("as_of", as_of.into())],
+        "export.vantage",
+    )
+    .await?;
+    Ok(cells.into_iter().next().filter(|cell| !cell.is_empty()))
 }
 
 /// The rows of the filter that entered after the cut.

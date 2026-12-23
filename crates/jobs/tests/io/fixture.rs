@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use bigbrotr_core::Kind;
+use bigbrotr_core::doc::Source;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_jobs::io::Error;
 use bigbrotr_jobs::io::export::{Done, ExportCmd, Run, Said};
@@ -30,6 +31,8 @@ pub(crate) const OCT: u64 = 1_791_000_000;
 
 /// The secret of a relay URL: a path that gives access.
 pub(crate) const SECRET: &str = "wss://b.example/7f3a9c51d2e84b06a1c5f09e3d7b2846";
+/// The npub of the example key of NIP-19.
+pub(crate) const NPUB: &str = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg";
 /// The relay URLs by id. 2 is an alias of 1; 4 stands for the source of an import; 5 enters after the cut.
 pub(crate) const RELAYS: [(u32, &str, &str); 5] = [
     (1, "wss://a.example", "clearnet"),
@@ -526,6 +529,14 @@ pub(crate) async fn record() -> TempDb {
             at(CUT, 7),
             at(TODAY, 7)
         ),
+        // two census rounds up to the cut, the second from a place that it knows, and one after it from another place
+        format!(
+            "INSERT INTO rounds VALUES (2, 1, {o}, {o}, 'ok', 'ok', 3, 'v4', '', NULL), \
+             (3, 1, {a}, {a}, 'ok', 'ok', 3, 'v4v6', 'u0', 24940), (9, 1, {t}, {t}, 'ok', 'ok', 3, 'v4', 'gc', NULL)",
+            o = at(OLD, 7),
+            a = at(CUT, 1),
+            t = at(TODAY, 3)
+        ),
         // an open check of each URL, one of them written twice, a check of the host, a live bucket, one after the cut written twice
         format!(
             "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, ms, family, ip, tcp_v4) VALUES \
@@ -589,6 +600,57 @@ pub(crate) fn command(out: &Path) -> ExportCmd {
     }
 }
 
+/// Who runs the installation, as `[identity]` and the key file say it.
+pub(crate) struct Installation {
+    pub(crate) source: Source,
+    pub(crate) licence: Option<&'static str>,
+    networks: Vec<String>,
+}
+
+impl Installation {
+    pub(crate) fn of(
+        name: Option<&str>,
+        npub: Option<&str>,
+        licence: Option<&'static str>,
+    ) -> Installation {
+        Installation {
+            source: Source {
+                name: name.map(str::to_owned),
+                npub: npub.map(str::to_owned),
+            },
+            licence,
+            networks: vec!["clearnet".to_owned()],
+        }
+    }
+
+    pub(crate) fn run<'s>(&'s self, job: Job<'s>, now_ms: i64) -> Run<'s> {
+        Run {
+            job,
+            version: "0.4.0",
+            commit: "3f9c2ab",
+            source: &self.source,
+            licence: self.licence,
+            networks: &self.networks,
+            now_ms,
+        }
+    }
+}
+
+/// The installation of the fixture.
+pub(crate) fn observatory() -> Installation {
+    Installation::of(Some("observatory"), Some(NPUB), Some("CC0-1.0"))
+}
+
+/// `export` of the installation `of`.
+pub(crate) async fn export_of(
+    db: &TempDb,
+    cmd: ExportCmd,
+    of: &Installation,
+) -> Result<(Option<Manifest>, String), Error> {
+    let (done, said) = Box::pin(run_beside(db, cmd, of, NOON, "", async {})).await?;
+    Ok((manifest(done), said))
+}
+
 /// Runs an export at `NOON`: its manifest, `None` after a plan, and the text that it said.
 pub(crate) async fn export(
     db: &TempDb,
@@ -623,35 +685,34 @@ async fn export_run(
     at: &str,
     then: impl Future<Output = ()>,
 ) -> Result<(Option<Manifest>, String), Error> {
-    let (done, said) = Box::pin(run_beside(db, cmd, now_ms, at, then)).await?;
+    let of = observatory();
+    let (done, said) = Box::pin(run_beside(db, cmd, &of, now_ms, at, then)).await?;
     Ok((manifest(done), said))
 }
 
 /// Runs an export at `NOON`: its result and the text that it said.
 pub(crate) async fn run(db: &TempDb, cmd: ExportCmd) -> Result<(Done, String), Error> {
-    run_beside(db, cmd, NOON, "", async {}).await
+    run_beside(db, cmd, &observatory(), NOON, "", async {}).await
 }
 
 async fn run_beside(
     db: &TempDb,
     cmd: ExportCmd,
+    of: &Installation,
     now_ms: i64,
     at: &str,
     then: impl Future<Output = ()>,
 ) -> Result<(Done, String), Error> {
     let mut then = Some(Box::pin(then));
     let mut said = String::new();
-    let run = Run {
-        // No disk is that full: with no collect, the go-ahead is there at once.
-        job: Job {
-            store: db.store(),
-            postgres_url: &db.postgres_url(),
-            disk_free_min: DiskFreeMin::Bytes(1),
-        },
-        version: "0.4.0",
-        commit: "3f9c2ab",
-        now_ms,
+    let postgres_url = db.postgres_url();
+    // No disk is that full: with no collect, the go-ahead is there at once.
+    let job = Job {
+        store: db.store(),
+        postgres_url: &postgres_url,
+        disk_free_min: DiskFreeMin::Bytes(1),
     };
+    let run = of.run(job, now_ms);
     let done = cmd
         .run(run, &mut |line| {
             said.push_str(&line.to_string());

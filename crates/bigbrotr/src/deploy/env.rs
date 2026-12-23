@@ -20,7 +20,7 @@ use super::dotenv::{Broken, DotEnv};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
 use crate::cli::{Class, Failure};
-use crate::config::{CENSUS, GB, MAINTAIN, Split};
+use crate::config::{CENSUS, GB, IDENTITY_NPUB, MAINTAIN, Split};
 
 const ENV: &str = ".env";
 const DEPLOY: &str = "deploy";
@@ -30,7 +30,6 @@ const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
 const FILES: &str = "COMPOSE_FILE";
 /// The public part of the identity key, the name that the read commands give to this installation.
-const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 const LIMIT: &str = "BIGBROTR_MEM_";
 const GENERATED: &str = "BIGBROTR_GENERATED";
 /// The identity key of the installation, from the install folder.
@@ -499,7 +498,7 @@ impl Machine {
 /// What a run writes for `input`.
 fn plan(input: Input) -> Result<Plan, Refusal> {
     let of_the_block =
-        |key: &str| [FILES, GENERATED, NPUB].contains(&key) || key.starts_with(LIMIT);
+        |key: &str| [FILES, GENERATED, IDENTITY_NPUB].contains(&key) || key.starts_with(LIMIT);
     if let Some((line, key)) = input.env.sets(of_the_block) {
         return Err(Refusal::new(
             format!(
@@ -601,7 +600,12 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         limit("MAINTAIN", MAINTAIN),
         limit("SERVE", split.serve),
     ];
-    lines.extend(input.npub.as_ref().map(|npub| format!("{NPUB}={npub}")));
+    lines.extend(
+        input
+            .npub
+            .as_ref()
+            .map(|npub| format!("{IDENTITY_NPUB}={npub}")),
+    );
     lines.push(format!(
         "{GENERATED}={} toml:{} env:{env_hash} secrets:{secrets}",
         env!("CARGO_PKG_VERSION"),

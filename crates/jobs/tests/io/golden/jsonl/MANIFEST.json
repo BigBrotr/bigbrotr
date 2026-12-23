@@ -4,14 +4,30 @@
   "software": {
     "version": "0.4.0",
     "commit": "3f9c2ab",
-    "clickhouse": "26.8.59.11"
+    "clickhouse": "26.8.73.10"
   },
-  "source": null,
-  "coverage": null,
+  "source": {
+    "name": "observatory",
+    "npub": "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg",
+    "vantage": "u0",
+    "networks": [
+      "clearnet"
+    ]
+  },
+  "coverage": {
+    "sessions": {
+      "ok": 1,
+      "other": 1
+    },
+    "months": [
+      "2026-11",
+      "2026-11"
+    ]
+  },
   "schema": 1,
   "access_mode": "private",
-  "licence": null,
-  "cite": null,
+  "licence": "CC0-1.0",
+  "cite": "observatory (npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg) · bigbrotr 0.4.0 · export all kinds · created_at 2026-11-01..2026-11-30 · as of insert day 2026-12-09 · map 1 · config b2b2b2b2b2b2",
   "cut": {
     "as_of": "2026-12-09",
     "canon": 1,
@@ -56,35 +72,548 @@
     "checks": {
       "rows": 4,
       "files": 1,
-      "columns": null
+      "columns": [
+        {
+          "name": "type",
+          "type": "VARCHAR",
+          "meaning": "The check: open, read, live, nip11 and the others."
+        },
+        {
+          "name": "host",
+          "type": "VARCHAR",
+          "meaning": "The host of the relay, lower case."
+        },
+        {
+          "name": "url",
+          "type": "VARCHAR",
+          "meaning": "The URL checked; NULL for a check of the host (dns, ssl, net, geo)."
+        },
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay of the URL; NULL for a check of the host."
+        },
+        {
+          "name": "checked_at",
+          "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "Start of the check, UTC milliseconds."
+        },
+        {
+          "name": "port",
+          "type": "USMALLINT",
+          "meaning": "ssl: the port of the handshake, else NULL."
+        },
+        {
+          "name": "round",
+          "type": "UINTEGER",
+          "meaning": "The census round; NULL for a row of collect."
+        },
+        {
+          "name": "monitor",
+          "type": "USMALLINT",
+          "meaning": "Vantage id of the census."
+        },
+        {
+          "name": "method",
+          "type": "UTINYINT",
+          "meaning": "Version of the check: from 1 for the census, from 128 for collect."
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR",
+          "meaning": "ok, fail, skip or unknown."
+        },
+        {
+          "name": "reason",
+          "type": "VARCHAR",
+          "meaning": "Why it failed or was skipped, from a closed list; NULL when ok."
+        },
+        {
+          "name": "reason_text",
+          "type": "VARCHAR",
+          "meaning": "The text of the failure, with no URL and no IP address."
+        },
+        {
+          "name": "http_status",
+          "type": "USMALLINT",
+          "meaning": "HTTP status of the answer."
+        },
+        {
+          "name": "ms",
+          "type": "UINTEGER",
+          "meaning": "Time of the check in milliseconds; NULL when not measured."
+        },
+        {
+          "name": "dns_ms",
+          "type": "UINTEGER",
+          "meaning": "open: time of the name lookup."
+        },
+        {
+          "name": "tcp_ms",
+          "type": "UINTEGER",
+          "meaning": "open: time of the TCP connect."
+        },
+        {
+          "name": "tls_ms",
+          "type": "UINTEGER",
+          "meaning": "open: time of the TLS handshake."
+        },
+        {
+          "name": "upgrade_ms",
+          "type": "UINTEGER",
+          "meaning": "open: time of the WebSocket upgrade."
+        },
+        {
+          "name": "family",
+          "type": "VARCHAR",
+          "meaning": "v4 or v6: the address family used."
+        },
+        {
+          "name": "ip",
+          "type": "VARCHAR",
+          "meaning": "The address used."
+        },
+        {
+          "name": "tcp_v4",
+          "type": "VARCHAR",
+          "meaning": "open: the TCP outcome over IPv4; NULL when the host has no such address."
+        },
+        {
+          "name": "tcp_v6",
+          "type": "VARCHAR",
+          "meaning": "open: the TCP outcome over IPv6; NULL when the host has no such address."
+        },
+        {
+          "name": "cdn",
+          "type": "VARCHAR",
+          "meaning": "open: the provider when the address is one of a CDN, else NULL."
+        },
+        {
+          "name": "host_sockets",
+          "type": "USMALLINT",
+          "meaning": "open: sockets of the installation open to the host at the start."
+        },
+        {
+          "name": "retry_after",
+          "type": "VARCHAR",
+          "meaning": "open: the header Retry-After of a refusal."
+        },
+        {
+          "name": "cf_mitigated",
+          "type": "VARCHAR",
+          "meaning": "open: the header cf-mitigated of a refusal."
+        },
+        {
+          "name": "via",
+          "type": "VARCHAR",
+          "meaning": "open: the header Via of a refusal."
+        },
+        {
+          "name": "auth_challenge",
+          "type": "BOOLEAN",
+          "meaning": "read: true when an AUTH challenge arrived."
+        },
+        {
+          "name": "events",
+          "type": "UINTEGER",
+          "meaning": "read: events before EOSE; live: EVENT messages in the bucket."
+        },
+        {
+          "name": "last_at",
+          "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "live: last message or pong of the bucket."
+        },
+        {
+          "name": "doc",
+          "type": "VARCHAR",
+          "meaning": "nip11: SHA-256 of the raw document, lower-case hex."
+        },
+        {
+          "name": "doc_norm",
+          "type": "VARCHAR",
+          "meaning": "nip11: hash of the document without its volatile fields."
+        },
+        {
+          "name": "server",
+          "type": "VARCHAR",
+          "meaning": "The header Server."
+        },
+        {
+          "name": "a",
+          "type": "VARCHAR[]",
+          "meaning": "dns: the IPv4 addresses, sorted."
+        },
+        {
+          "name": "aaaa",
+          "type": "VARCHAR[]",
+          "meaning": "dns: the IPv6 addresses, sorted."
+        },
+        {
+          "name": "cname",
+          "type": "VARCHAR",
+          "meaning": "dns: the CNAME."
+        },
+        {
+          "name": "ns",
+          "type": "VARCHAR[]",
+          "meaning": "dns: the name servers."
+        },
+        {
+          "name": "ptr",
+          "type": "VARCHAR",
+          "meaning": "dns: the reverse name."
+        },
+        {
+          "name": "cert",
+          "type": "VARCHAR",
+          "meaning": "ssl: fingerprint of the certificate, lower-case hex."
+        },
+        {
+          "name": "verify",
+          "type": "VARCHAR",
+          "meaning": "ssl: ok, or why the chain does not verify."
+        },
+        {
+          "name": "tls_version",
+          "type": "VARCHAR",
+          "meaning": "ssl: the TLS version."
+        },
+        {
+          "name": "ip_edition",
+          "type": "VARCHAR",
+          "meaning": "net, geo: edition of the address database."
+        },
+        {
+          "name": "probe_event",
+          "type": "VARCHAR",
+          "meaning": "write, stored, retained: id of the probe event."
+        },
+        {
+          "name": "probe_slot",
+          "type": "VARCHAR",
+          "meaning": "h or d: the slot of the probe event."
+        },
+        {
+          "name": "probe_age_s",
+          "type": "UINTEGER",
+          "meaning": "retained: age of the previous probe event in seconds."
+        }
+      ]
     },
     "events": {
       "rows": 12,
       "files": 1,
-      "columns": null
+      "columns": [
+        {
+          "name": "id",
+          "type": "VARCHAR",
+          "meaning": "Event id, lower-case hex."
+        },
+        {
+          "name": "pubkey",
+          "type": "VARCHAR",
+          "meaning": "Public key of the author, lower-case hex."
+        },
+        {
+          "name": "created_at",
+          "type": "UBIGINT",
+          "meaning": "The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1."
+        },
+        {
+          "name": "kind",
+          "type": "USMALLINT",
+          "meaning": "Event kind."
+        },
+        {
+          "name": "tags",
+          "type": "VARCHAR[][]",
+          "meaning": "The tags."
+        },
+        {
+          "name": "content",
+          "type": "VARCHAR",
+          "meaning": "The content."
+        },
+        {
+          "name": "sig",
+          "type": "VARCHAR",
+          "meaning": "Signature, lower-case hex."
+        }
+      ]
     },
     "relays": {
       "rows": 4,
       "files": 1,
-      "columns": null
+      "columns": [
+        {
+          "name": "relay_id",
+          "type": "UINTEGER",
+          "meaning": "Registry number of the URL."
+        },
+        {
+          "name": "url",
+          "type": "VARCHAR",
+          "meaning": "The URL: canonical form with its path."
+        },
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay: the URL itself, or the relay it is an alias of (relay map)."
+        },
+        {
+          "name": "network",
+          "type": "VARCHAR",
+          "meaning": "clearnet, tor, i2p, loki, or import for the pseudo relay of an import."
+        },
+        {
+          "name": "state",
+          "type": "VARCHAR",
+          "meaning": "active, dormant, alias or blocked; NULL when the URL has no state yet."
+        },
+        {
+          "name": "state_reason",
+          "type": "VARCHAR",
+          "meaning": "Why the state changed last, such as down-7d or refused-30d."
+        },
+        {
+          "name": "health",
+          "type": "VARCHAR",
+          "meaning": "up, flaky, down or unknown; NULL when the URL has no state yet."
+        },
+        {
+          "name": "round_outcome",
+          "type": "VARCHAR",
+          "meaning": "Outcome of the latest census round that changed it; NULL when none did."
+        },
+        {
+          "name": "alias_of",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay of the target when state = alias, else NULL."
+        },
+        {
+          "name": "discovered_at",
+          "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "When the URL entered the registry, UTC milliseconds."
+        },
+        {
+          "name": "discovered_source",
+          "type": "VARCHAR",
+          "meaning": "Where the URL was found first."
+        }
+      ]
     },
     "samples": {
       "rows": 1,
       "files": 1,
-      "columns": null
+      "columns": [
+        {
+          "name": "id",
+          "type": "VARCHAR",
+          "meaning": "Event id, lower-case hex."
+        },
+        {
+          "name": "created_at",
+          "type": "UBIGINT",
+          "meaning": "The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1."
+        },
+        {
+          "name": "kind",
+          "type": "USMALLINT",
+          "meaning": "Event kind."
+        },
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay: the URL itself, or the relay it is an alias of (relay map)."
+        },
+        {
+          "name": "session",
+          "type": "UBIGINT",
+          "meaning": "The session whose spot check asked the id (sessions.id)."
+        },
+        {
+          "name": "claim",
+          "type": "VARCHAR",
+          "meaning": "Why the id was asked: known, announced, elsewhere or deleted_target."
+        },
+        {
+          "name": "outcome",
+          "type": "VARCHAR",
+          "meaning": "What the relay did: served, not_served or not_checkable."
+        },
+        {
+          "name": "asked_at",
+          "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "The last request for the id, UTC milliseconds."
+        },
+        {
+          "name": "insert_day",
+          "type": "DATE",
+          "meaning": "The UTC day the row entered the installation that made the folder."
+        }
+      ]
     },
     "sessions": {
       "rows": 2,
       "files": 1,
-      "columns": null
+      "columns": [
+        {
+          "name": "id",
+          "type": "UBIGINT",
+          "meaning": "Session id, never reused."
+        },
+        {
+          "name": "url",
+          "type": "VARCHAR",
+          "meaning": "The URL that was asked."
+        },
+        {
+          "name": "relay_id",
+          "type": "UINTEGER",
+          "meaning": "Registry number of the URL."
+        },
+        {
+          "name": "access",
+          "type": "VARCHAR",
+          "meaning": "anon, or auth after NIP-42 AUTH."
+        },
+        {
+          "name": "method",
+          "type": "VARCHAR",
+          "meaning": "live (arrival window), req (REQ walk) or neg (NIP-77)."
+        },
+        {
+          "name": "filter",
+          "type": "VARCHAR",
+          "meaning": "The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds."
+        },
+        {
+          "name": "t_from",
+          "type": "UBIGINT",
+          "meaning": "req, neg: start of the created_at window covered, included."
+        },
+        {
+          "name": "t_to",
+          "type": "UBIGINT",
+          "meaning": "req, neg: end of the created_at window covered, excluded; t_from = t_to covers nothing."
+        },
+        {
+          "name": "started",
+          "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "When the session started; live: start of the arrival window covered."
+        },
+        {
+          "name": "ended",
+          "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "When the session ended."
+        },
+        {
+          "name": "found",
+          "type": "UBIGINT",
+          "meaning": "Copies or ids found."
+        },
+        {
+          "name": "missing",
+          "type": "UBIGINT",
+          "meaning": "neg: ids that the relay announced and did not serve."
+        },
+        {
+          "name": "remote_ids",
+          "type": "UBIGINT",
+          "meaning": "neg: size of the set of the relay for the window; NULL for req and live."
+        },
+        {
+          "name": "bytes",
+          "type": "UBIGINT",
+          "meaning": "Bytes received in the session."
+        },
+        {
+          "name": "messages",
+          "type": "UBIGINT",
+          "meaning": "Relay messages received."
+        },
+        {
+          "name": "pages",
+          "type": "UINTEGER",
+          "meaning": "REQ pages or NEG-MSG rounds."
+        },
+        {
+          "name": "rejected",
+          "type": "MAP(VARCHAR, UINTEGER)",
+          "meaning": "Copies not stored, by reason."
+        },
+        {
+          "name": "unserved",
+          "type": "VARCHAR[]",
+          "meaning": "neg: the first 100 ids announced and not served, lower-case hex."
+        },
+        {
+          "name": "tls",
+          "type": "VARCHAR",
+          "meaning": "none for ws, verified for wss with a valid chain."
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR",
+          "meaning": "How the session ended: ok, or why it did not."
+        },
+        {
+          "name": "missing_known",
+          "type": "UBIGINT",
+          "meaning": "req: known ids of the walked stretches that the walk did not return."
+        }
+      ]
     },
     "sightings": {
       "rows": 26,
       "files": 1,
-      "columns": null
+      "columns": [
+        {
+          "name": "id",
+          "type": "VARCHAR",
+          "meaning": "Event id, lower-case hex."
+        },
+        {
+          "name": "url",
+          "type": "VARCHAR",
+          "meaning": "The registry URL that produced the row."
+        },
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay: the URL itself, or the relay it is an alias of (relay map)."
+        },
+        {
+          "name": "method",
+          "type": "VARCHAR",
+          "meaning": "How the copy came: live, req, neg (announced by NIP-77, not served) or import."
+        },
+        {
+          "name": "access",
+          "type": "VARCHAR",
+          "meaning": "anon, or auth when the relay asked for NIP-42 AUTH."
+        },
+        {
+          "name": "import_id",
+          "type": "USMALLINT",
+          "meaning": "The import run that brought the row; NULL: the installation saw it itself."
+        },
+        {
+          "name": "first_seen_ms",
+          "type": "BIGINT",
+          "meaning": "First arrival, Unix milliseconds."
+        }
+      ]
     }
   },
   "files": [
+    {
+      "path": "README.md",
+      "bytes": 3450,
+      "rows": null,
+      "created_at": null,
+      "sha256": "07f8ef5e97f6c32ec55790b891dbff54d97233ea4e63943dd45634b33b7af713"
+    },
     {
       "path": "SCHEMA.md",
       "bytes": 8583,
@@ -97,7 +626,7 @@
       "bytes": 15547,
       "rows": 4,
       "created_at": null,
-      "sha256": "5299b149a8471e91c30568029b09ed0ff666c1277298831fc1c74572abf5d0f7"
+      "sha256": "ca0c68febfe39c88682311e7def9474d60d2a5c1d1ff364cc2558052e9e0bedc"
     },
     {
       "path": "events/month=2026-11/part-0000.jsonl.zst",
@@ -114,21 +643,21 @@
       "bytes": 5322,
       "rows": 4,
       "created_at": null,
-      "sha256": "70dede8a48d2c6f8bf12a3c19992d169ae36069191305d49f288cc81b537caaf"
+      "sha256": "7667387c283feb0bbd64ccb793ce1db9637987c2d6575c0dd99c2408d8ab1f43"
     },
     {
       "path": "samples/part-0000.parquet",
       "bytes": 4197,
       "rows": 1,
       "created_at": null,
-      "sha256": "fb7f337184ce964b284dad8cc4de796e887e3f6370069f123f0ed34e1387dfd4"
+      "sha256": "26de3692893cc9dfb13a7b71868aac217f8fac81082ec01bc18c1b3ae6dd6b9b"
     },
     {
       "path": "sessions/part-0000.parquet",
       "bytes": 9839,
       "rows": 2,
       "created_at": null,
-      "sha256": "1c115e9b90bc55da504fa96de6a7538fd1a9641991aaae26e8db7daf05d4fe9c"
+      "sha256": "e63712fc4eab0b38bf88e93596aa3302cc70f5d1be70522eea43a31f6c0be379"
     },
     {
       "path": "sightings/month=2026-11/part-0000.jsonl.zst",
