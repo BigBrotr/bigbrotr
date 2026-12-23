@@ -111,7 +111,8 @@ async fn report_holds_four_documents() {
             let (code, stdout, stderr) = run(&[args, &["--json"]].concat(), &env);
             assert_eq!(code, Some(0), "{part}: {stdout}{stderr}");
             let mut doc: Value = serde_json::from_str(&stdout).unwrap();
-            for setting in doc["values"].as_array_mut().into_iter().flatten() {
+            let values = doc.get_mut("values").and_then(Value::as_array_mut);
+            for setting in values.into_iter().flatten() {
                 if setting["key"] == "collect.relays" {
                     assert_eq!(setting["value"], json!(urls));
                     setting["value"] = json!(2);
@@ -214,10 +215,16 @@ async fn report_has_no_secret() {
         .await
         .unwrap();
 
-    let (doc, text) = report(&env, 0);
+    // Nothing listens at the backup target: the finding of `doctor` says so with its URL.
+    let (doc, text) = report(&env, 3);
     assert!(
         !text.contains(MARK) && !text.contains("relay.example.org"),
         "{text:.2000}"
+    );
+    let detail = doc["doctor"]["findings"][0]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("backup target") && detail.contains("(URL)"),
+        "{detail}"
     );
     let findings = doc["config_check"]["warnings"].as_array().unwrap();
     let quoted = |f: &Value| {
@@ -249,7 +256,7 @@ async fn report_has_no_secret() {
 
 // doctor::report_with_a_problem. Property: with a problem in the record, and with ClickHouse down, the command exits 3
 // and prints the whole document: the finding of `doctor`, or its problem, and the other parts as their documents.
-// With `--strict` a warning is a problem, as for `doctor`. Source of truth: docs/spec/cli.md#doctor.
+// Source of truth: docs/spec/cli.md#doctor.
 #[tokio::test]
 async fn report_with_a_problem() {
     let db = TempDb::new().await;

@@ -84,8 +84,8 @@ pub(super) async fn last_closed(
 }
 
 /// Whether a table lacks a closed insert day at `now` that `run` can bring it, or a day lacks its rows in
-/// `headline_log` because its job stopped before them. As a run does, it queues the rebuild of a
-/// failed `sum` table, which gets its days no other way.
+/// `headline_log` because its job stopped before them. As a run does, it queues the rebuild of a failed `sum` table,
+/// which gets its days no other way.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
     let Some(last) = last_closed(job.store, &session, now).await? else {
