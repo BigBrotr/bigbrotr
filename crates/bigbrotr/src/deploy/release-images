@@ -13,7 +13,9 @@ docker push --quiet "$runtime"
 digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$runtime" | sed -n "s|^$repository@||p" | head -n 1)
 [ -n "$digest" ] || { echo "release-images: $runtime has no digest after its push" >&2; exit 1; }
 "$(dirname "$0")/release-files" "$dir" "$runtime@$digest" "$version"
+# No --chmod: it would also be the mode of the new folder, which the uid of an operator then cannot enter. The file has
+# its mode from release-files.
 docker build --quiet --tag "$repository:$tag" --file - "$dir" << EOT
 FROM $runtime@$digest
-COPY --chmod=644 compose.yaml /usr/share/bigbrotr/compose.yaml
+COPY compose.yaml /usr/share/bigbrotr/compose.yaml
 EOT
