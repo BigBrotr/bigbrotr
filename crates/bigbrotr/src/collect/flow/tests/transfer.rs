@@ -95,6 +95,7 @@ async fn day_quota_counts_socket_bytes() {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(store_chain::Wall),
         stage: Arc::new(store_chain::Wall),
         checks: true,
@@ -168,6 +169,7 @@ async fn day_quota_counts_socket_bytes() {
         Wiring {
             hot: Hot::Every,
             cold_quota: store_chain::COLD_QUOTA_MAX,
+            cold_per_relay: config::COLD_PER_RELAY,
             clock: Arc::new(store_chain::Wall),
             stage: Arc::new(store_chain::Wall),
             checks: true,
@@ -230,6 +232,7 @@ async fn traffic_counts_what_no_session_has() {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(store_chain::Wall),
         stage: Arc::new(store_chain::Wall),
         checks: true,

@@ -2,6 +2,7 @@
 
 pub mod export;
 pub mod folder;
+pub mod keep;
 mod time;
 
 use std::fmt;
@@ -29,7 +30,7 @@ pub enum Error {
         reason: String,
         fix: String,
     },
-    /// Stopped after the first write: exit 1.
+    /// Did not end, and a later run can: exit 1.
     Failed {
         reason: String,
         fix: String,

@@ -48,9 +48,9 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         );
         if refused {
             let _ = write!(count, " in {}.", file(doc, style));
-            // The checks across keys give `collect-share`, `this-build` comes after them, and `secret-file` is no error
-            // of the file: with these alone they ran.
-            let ran = ["collect-share", "this-build", "secret-file"];
+            // The checks across keys give `collect-share`, and `secret-file` is no error of the file: with these alone
+            // they ran.
+            let ran = ["collect-share", "secret-file"];
             if doc.errors.iter().any(|f| !ran.contains(&f.rule.as_str())) {
                 count.push_str(" Checks across keys did not run.");
             }
