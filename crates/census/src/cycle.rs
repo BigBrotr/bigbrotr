@@ -48,6 +48,7 @@ use tokio::task::JoinHandle;
 
 use crate::Error;
 use crate::alias::Tester;
+use crate::canary::tor::Tor;
 use crate::canary::{self, Canary, Probe, Tally};
 use crate::checks::{Checks, DORMANT_MS, Net, Seen, system_time};
 use crate::discover::{Discoverer, Options};
@@ -131,6 +132,7 @@ pub async fn rounds<R: Resolve + Sync>(
     tokio::pin!(stop);
     let net = checks.net();
     let mut judge = Judge::default();
+    let seeds = canary.seeds().to_vec();
     let mut started = clock.now_ms();
     // The rows of the last probe: their time is after the end of the round that it ended.
     let mut probed: Vec<CheckRow> = Vec::new();
@@ -175,9 +177,15 @@ pub async fn rounds<R: Resolve + Sync>(
             let delay = checks.installation().probe_delay_ms();
             clock.until(finished.saturating_add(delay)).await;
             let proved = std::mem::replace(&mut sound, false);
-            let mut probe = canary.probe(checks, store, clock, finished).await?;
+            let made = checked.as_ref().map_or(&[][..], |c| &c.rows);
+            let made = made.iter().chain(&before);
+            // Side by side: a silent Tor takes most of the wait for the rows of collect.
+            let tor = Tor::of(checks, store, clock, made, &seeds, finished);
+            let (probe, tor) = tokio::join!(canary.probe(checks, store, clock, finished), tor);
+            let (mut probe, tor) = (probe?, tor?);
             sound = probe.passed();
             probed = std::mem::take(&mut probe.rows);
+            probed.extend(tor.rows);
             clock.until(finished.saturating_add(EVIDENCE_WAIT_MS)).await;
             let mut checked = checked?;
             let rows = &mut checked.rows;
@@ -190,6 +198,14 @@ pub async fn rounds<R: Resolve + Sync>(
             if let Some(lost) = probe.lost() {
                 rows.iter_mut().for_each(|r| canary::without(lost, r));
                 canary::unreached(rows);
+            }
+            if !tor.lost.is_empty() {
+                let (relays, asked) = (tor.lost.len(), tor.asked);
+                tracing::warn!(
+                    "census round {number}: Tor reached none of {asked} other relays · {relays} Tor relays not judged"
+                );
+                let silent = rows.iter_mut().filter(|r| tor.lost.contains(&RelayId(r.relay)));
+                silent.for_each(canary::unknown);
             }
             let mut round = epochs.open().await?;
             let mut found = judge.read(store, &span, rows).await?;

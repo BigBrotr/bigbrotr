@@ -31,19 +31,22 @@ use futures_util::StreamExt;
 
 use crate::Error;
 use crate::alias::{Asks, Entry, PASS_MS, Tester, turn_of};
-use crate::checks::{Net, PARALLEL, system_time};
+use crate::checks::{Net, PARALLEL, TOR_PARALLEL, system_time};
 
 /// The attempts of a candidate, in ms after the first: +0, +10 min, +1 h, +1 day, +7 days (start values,
 /// docs/spec/census.md#validation). After the failure of the last one the candidate is `expired`.
 pub const LADDER_MS: [i64; 5] = [0, 600_000, 3_600_000, 86_400_000, 604_800_000];
-/// A URL that this census does not dial (an overlay network before v0.5), or an attempt that found no route on this
-/// host, is no evidence on the relay: it does not count, and it is made again this much later.
+/// An attempt that found no route on this host, or no Tor proxy, is no evidence on the relay: it does not count, and it
+/// is made again this much later.
 pub const AGAIN_MS: i64 = 3_600_000;
 /// A discovery source that names an `expired` candidate this much after it expired makes it `waiting` again (start value,
 /// docs/spec/census.md#validation).
 pub const MENTION_MS: i64 = 30 * 86_400_000;
 /// The candidates of one pass at most: the oldest due ones first.
 pub const PASS_MAX: u32 = 1_000;
+/// The Tor hosts of a pass at once: half of the places on Tor stay with the checks of the rounds, for which a full
+/// queue of attempts, of up to 40 s each, would be a wait of minutes.
+const TOR_HOSTS: usize = TOR_PARALLEL / 2;
 
 /// How one attempt ended, for its write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +58,9 @@ pub enum Outcome {
     /// No attempt counted: a refused answer, a pause of the host, or no evidence on the relay. The next attempt
     /// comes at this time.
     Later(SystemTime),
+    /// No connection: `networks` of the file does not hold the network of the URL (docs/spec/census.md#networks). Nothing
+    /// is written, so the candidate stays due, and the first pass that dials the network takes it.
+    NotDialled,
     /// No connection: the host is at its hourly ceiling, or the URL at its own in the table of the process, or the
     /// budget was not read or counted. Nothing is written, and the next pass tries again.
     Late,
@@ -65,11 +71,11 @@ pub enum Outcome {
 /// to 3 on `net`. A refused answer writes its pause into the rows of the host, for collect.
 pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64) -> Outcome {
     let again = Outcome::Later(system_time(at_ms.saturating_add(AGAIN_MS)));
-    // Not dialled before v0.5 (docs/spec/census.md#networks): it takes no turn and counts no connection.
-    if url.network() != Network::Clearnet {
-        return again;
+    if !net.guard.dials(url.network()) {
+        return Outcome::NotDialled;
     }
     let turn = net.turn(url).await;
+    let _place = net.tor_place(url.network()).await;
     // The dial counts in the hour that it starts in, which a wait for the turn can have reached after `at_ms`.
     let at = system_time(net.clock.unix_ms());
     match budget(net, url, at).await {
@@ -185,7 +191,7 @@ pub fn written(attempts: i16, outcome: &Outcome, at_ms: i64) -> Option<Validatio
     match outcome {
         Outcome::Passed => Some(Validation::Passed),
         Outcome::Later(until) => Some(Validation::Refused(*until)),
-        Outcome::Late => None,
+        Outcome::NotDialled | Outcome::Late => None,
         Outcome::Failed(failure) => {
             let steps = i16::try_from(LADDER_MS.len()).unwrap_or(i16::MAX);
             // The failures of this ladder with this one: 1 to 5.
@@ -238,9 +244,9 @@ pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
         .collect()
 }
 
-/// One pass: the candidates due at the time of `clock` (`Store::due_candidates`), the URLs of one host one after the
-/// other in the order of `alias::turn_of`, each in the turn of the host, at
-/// most `PARALLEL` hosts at once; no attempt starts `PASS_MS` after the pass. An attempt is steps 1 to 3, then the
+/// One pass: the candidates due at the time of `clock` (`Store::due_candidates`) on the networks that the dialer dials,
+/// the URLs of one host one after the other in the order of `alias::turn_of`, each in the turn of the host, at
+/// most `PARALLEL` hosts at once, and `TOR_HOSTS` on Tor beside them; no attempt starts `PASS_MS` after the pass. An attempt is steps 1 to 3, then the
 /// alias test where one applies (`Tester::entry`). Each outcome is written as soon as its attempt ends, with the time
 /// of `clock` at the start of the attempt. A candidate that another writer took meanwhile (a `relay block`, a listed
 /// URL), or whose count another attempt changed meanwhile, gets no write (`CensusLock::validated`). Returns the tally
@@ -252,8 +258,10 @@ pub async fn pass<A: Asks>(
     clock: &dyn chain::Clock,
 ) -> Result<Tally, Error> {
     let start = clock.now_ms();
+    let networks = [Network::Clearnet, Network::Tor].into_iter();
+    let networks: Vec<Network> = networks.filter(|n| tester.asks.dials(*n)).collect();
     let due = store
-        .due_candidates(system_time(start), PASS_MAX)
+        .due_candidates(system_time(start), &networks, PASS_MAX)
         .await
         .map_err(Error::Store)?;
     if due.is_empty() {
@@ -267,13 +275,19 @@ pub async fn pass<A: Asks>(
         candidates.sort_by_key(|c| turn_of(c.url.as_str()));
     }
     let until = start.saturating_add(PASS_MS);
-    let hosts = futures_util::stream::iter(by_host.into_values())
-        .map(|candidates| host(tester, store, lock, clock, candidates, until))
-        .buffer_unordered(PARALLEL)
-        .collect::<Vec<_>>()
-        .await;
+    let (tor, clearnet): (Vec<_>, Vec<_>) = by_host.into_values().partition(|candidates| {
+        let first = candidates.first();
+        first.is_some_and(|c| c.url.network() == Network::Tor)
+    });
+    let hosts = |of: Vec<Vec<Candidate>>, at_once| {
+        futures_util::stream::iter(of)
+            .map(|candidates| host(tester, store, lock, clock, candidates, until))
+            .buffer_unordered(at_once)
+            .collect::<Vec<_>>()
+    };
+    let (clearnet, tor) = tokio::join!(hosts(clearnet, PARALLEL), hosts(tor, TOR_HOSTS));
     let mut tally = Tally::default();
-    for done in hosts {
+    for done in clearnet.into_iter().chain(tor) {
         tally.add(&done?);
     }
     tracing::info!(

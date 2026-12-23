@@ -20,7 +20,6 @@ use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::refusal::{Closed, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::sign::{Signer, Template};
-use bigbrotr_core::url::Network;
 use bigbrotr_core::{Event, EventId, Kind, RelayId};
 use bigbrotr_net::addr;
 use bigbrotr_net::dial::Resolve;
@@ -33,6 +32,7 @@ use bigbrotr_store::writer::{CheckKind, CheckRow, ProbeSlot};
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
+use tokio::sync::SemaphorePermit;
 
 use crate::checks::{HOST_GAP, Net, PARALLEL, Turn, system_time};
 use crate::installation::Installation;
@@ -279,6 +279,9 @@ struct State {
     relays: HashMap<RelayId, Past>,
 }
 
+/// A connection of a step: its start, itself, and its place on Tor.
+type Placed<'n> = (i64, Result<Opened, Answer>, Option<SemaphorePermit<'n>>);
+
 /// What a step works with: the dialer, the probe key, the clock and the end of the round.
 struct Work<'w, R> {
     net: &'w Net<R>,
@@ -303,8 +306,8 @@ impl Probes {
     }
 
     /// The rows of the probes of the round `[started, finished)` on `relays`, those that the run measures: none with no
-    /// probe key. Only an `active` clearnet relay with health `up` or `flaky` that does not refuse this installation is
-    /// probed. The probe is no evidence of the round: a read of the store that fails leaves the round without it.
+    /// probe key. Only an `active` relay with health `up` or `flaky` that does not refuse this installation is
+    /// probed, on a network that the guard of the run dials. The probe is no evidence of the round: a read of the store that fails leaves the round without it.
     pub(crate) async fn round<R: Resolve + Sync>(
         &self,
         net: &Net<R>,
@@ -322,7 +325,7 @@ impl Probes {
             let begins = clock.now_ms().max(started);
             let mut due: Vec<(i64, Step, CensusRelay)> = relays
                 .into_iter()
-                .filter(probed)
+                .filter(|r| net.guard.dials(r.network) && probed(r))
                 .filter_map(|r| {
                     let past = self.past(r.id, |p| p.clone());
                     let (at, step) = past.due(self.of, r.id, from_ms, (begins, finished))?;
@@ -418,7 +421,7 @@ impl Probes {
     async fn write<R: Resolve + Sync>(&self, w: &Work<'_, R>, slot: ProbeSlot) -> Option<CheckRow> {
         // An `EVENT` is no request of docs/spec/collect.md#limits: its turn asks for no room.
         let turn = w.net.host_turn(&w.relay.url, HOST_GAP).await;
-        let (at_ms, opened) = w.open(turn).await?;
+        let (at_ms, opened, _place) = w.open(turn).await?;
         let event = event(w.signer, slot, at_ms, w.declared.expiration);
         let mut row = w.row(CheckKind::Write, at_ms, slot, event.id);
         match opened {
@@ -508,7 +511,7 @@ impl Probes {
         again: Again,
     ) -> Option<(i64, Result<ReadBack, Answer>)> {
         let turn = w.net.turn(&w.relay.url).await;
-        let (at_ms, opened) = w.open(turn).await?;
+        let (at_ms, opened, _place) = w.open(turn).await?;
         let opened = match opened {
             Ok(opened) => opened,
             Err(why) => return Some((at_ms, Err(why))),
@@ -533,9 +536,11 @@ impl Probes {
 }
 
 impl<R: Resolve + Sync> Work<'_, R> {
-    /// One connection to the relay in `turn`, which the shared budget counts, and its start. `None`: it has to wait: the
-    /// round ended, the host is paused, or the relay or the host has no connection left in the hour.
-    async fn open(&self, turn: Turn) -> Option<(i64, Result<Opened, Answer>)> {
+    /// The start of one connection to the relay in `turn`, which the shared budget counts, the connection, and its place
+    /// on Tor, to hold as long as it. `None`: it has to wait: the round ended, the host is paused, or the relay or the
+    /// host has no connection left in the hour.
+    async fn open(&self, turn: Turn) -> Option<Placed<'_>> {
+        let place = self.net.tor_place(self.relay.network).await;
         let at_ms = self.clock.now_ms();
         if at_ms >= self.finished {
             return None;
@@ -553,7 +558,7 @@ impl<R: Resolve + Sync> Work<'_, R> {
             .await?;
         match opened {
             Err(Answer::Paused(_)) => None,
-            opened => Some((at_ms, opened)),
+            opened => Some((at_ms, opened, place)),
         }
     }
 
@@ -608,8 +613,7 @@ impl<R: Resolve + Sync> Work<'_, R> {
 
 /// The relays that a probe may write to.
 fn probed(r: &CensusRelay) -> bool {
-    r.network == Network::Clearnet
-        && r.state == RelayState::Active
+    r.state == RelayState::Active
         && matches!(r.health, Health::Up | Health::Flaky)
         && r.refused_since.is_none()
 }

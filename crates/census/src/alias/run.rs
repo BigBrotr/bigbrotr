@@ -533,8 +533,8 @@ impl<'a, A: Asks> Tester<'a, A> {
                     insert(store, &decision.tests).await?;
                     return Ok(Ran::Ended(verdict));
                 }
-                // No answer, or the end of the ladder: the row stays an alias until its next test.
-                None | Some(Outcome::Failed(_)) => decision.alias_of = r.alias.of,
+                // No answer, no dial, or the end of the ladder: the row stays an alias until its next test.
+                None | Some(Outcome::Failed(_) | Outcome::NotDialled) => decision.alias_of = r.alias.of,
             }
         }
         let was = Was {

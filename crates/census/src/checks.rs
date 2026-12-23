@@ -63,7 +63,7 @@ use bigbrotr_store::pg::rows::relay_status::{RelayStatus, Socket as SocketState}
 use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -85,6 +85,9 @@ use periodic::OfHost;
 pub const DORMANT_MS: i64 = 86_400_000;
 /// Parallel checks on clearnet (start value, docs/spec/census.md#pace, rule 5).
 pub const PARALLEL: usize = 200;
+/// Parallel connections to Tor relays (start value, the same rule), of all the passes of the run together: they share
+/// one proxy.
+pub const TOR_PARALLEL: usize = 20;
 /// The `GET`s among them (start value). The turns of the pace go in no order, so more of them would hold up the `open`s
 /// of the round, which are late once it ends.
 pub const GETS: usize = 20;
@@ -124,6 +127,8 @@ pub struct Net<R> {
     /// The hosts of the relays whose NIP-11 document changed in a stored round since the alias tests took them: their
     /// tests move forward (docs/spec/census.md#alias-retest).
     pub(crate) changed: Mutex<HashSet<u32>>,
+    /// The places of the connections to Tor relays (`Net::tor_place`).
+    tor: Semaphore,
     /// The comparisons of the alias test that open their two sockets now: one fewer than the sockets of the census on
     /// an address. As many as the sockets could each hold one and wait for the other without end.
     pub(crate) pairs: Semaphore,
@@ -201,6 +206,7 @@ impl<R> Net<R> {
             monitor: None,
             turns: std::sync::Mutex::default(),
             changed: Mutex::default(),
+            tor: Semaphore::new(TOR_PARALLEL),
             pairs: Semaphore::new(Part::CENSUS.other_sockets - 1),
         }
     }
@@ -216,6 +222,17 @@ impl<R> Net<R> {
     pub fn with_publication(mut self, monitor: Option<Monitor>) -> Net<R> {
         self.monitor = monitor;
         self
+    }
+
+    /// One of the `TOR_PARALLEL` places, for a connection to a relay of `network` and what it does there; `None` on
+    /// clearnet, where each pass has places of its own. A caller takes the turn of the host first: who waited for a
+    /// turn with a place could wait for one who holds that turn and waits for a place.
+    pub(crate) async fn tor_place(&self, network: Network) -> Option<SemaphorePermit<'_>> {
+        match network {
+            // Never closed, so a permit always comes.
+            Network::Tor => self.tor.acquire().await.ok(),
+            _ => None,
+        }
     }
 
     /// The key of the write probe, when it is on.
@@ -516,7 +533,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             .iter()
             .filter(|r| {
                 (r.state, r.health) == (RelayState::Active, Health::Down)
-                    && r.network == Network::Clearnet
+                    && self.net.guard.dials(r.network)
                     && !collect_reads(status(r))
                     && self.listed.as_ref().is_none_or(|l| l.contains(&r.url))
             })
@@ -564,8 +581,13 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 // With a list, only its relays (docs/spec/census.md#scope).
                 _ if self.listed.as_ref().is_some_and(|l| !l.contains(&r.url)) => None,
                 _ if self.late.contains(&r.id) || self.retried.contains(&r.id) => Some(begins),
-                // Only the networks that the guard of this run dials (docs/spec/census.md#networks).
-                _ if !self.net.guard.dials(r.network) => None,
+                // A network that the guard of this run does not dial: the rows of its checks say so.
+                (RelayState::Active, _) if !self.net.guard.dials(r.network) => {
+                    at_offset(r.id, interval)
+                }
+                (RelayState::Dormant, _) if !self.net.guard.dials(r.network) => {
+                    at_offset(r.id, DORMANT_MS)
+                }
                 (RelayState::Active, Health::Down) if collect_reads(status(&r)) => {
                     host_only = true;
                     at_offset(r.id, interval).filter(|_| self.host_due(&r, begins))
@@ -818,7 +840,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     }
 
     /// The checks of a round, each with its start: the relays of one host one after the other, the hosts side by side,
-    /// at most `PARALLEL` checks at once.
+    /// at most `PARALLEL` checks at once, and `TOR_PARALLEL` of Tor relays.
     async fn hosts(
         &self,
         by_host: BTreeMap<u32, Vec<Due>>,
@@ -893,7 +915,14 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         places: &[Semaphore; 2],
         made: &mut Vec<Periodic>,
     ) -> Done {
+        let dialled = self.net.guard.dials(r.network);
         let (rows, http) = match probe {
+            _ if !dialled => {
+                let s = of_relay(r, clock.now_ms());
+                let row = |kind| Check::NotApplicable(kind).row(s);
+                let rows = [row(CheckKind::Open), row(CheckKind::Read)];
+                (Some(rows), Some(row(CheckKind::Http)))
+            }
             Some(probe) => (None, probe.http.clone()),
             None => match self.open_read(r, clock, finished, &places[0]).await {
                 Ok((rows, http)) => (Some(rows), Some(http)),
@@ -913,12 +942,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             (false, _) => None,
             // The pause that skipped the check skips its `GET`.
             (true, Some([open, _])) if open.status == CheckStatus::Skip => {
-                let s = Subject {
-                    relay: r.id,
-                    host: r.host,
-                    at_ms: open.at_ms,
+                let why = match dialled {
+                    true => Check::Paused(CheckKind::Nip11),
+                    false => Check::NotApplicable(CheckKind::Nip11),
                 };
-                Some(Got::Row(Check::Paused(CheckKind::Nip11).row(s)))
+                Some(Got::Row(why.row(of_relay(r, open.at_ms))))
             }
             (true, _) => self.nip11(r, clock, finished, places).await,
         };
@@ -929,6 +957,18 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             nip11,
             host,
         }))
+    }
+
+    /// The place of a connection of the round to `url`: one of `places`, or on Tor one of the run (`Net::tor_place`).
+    async fn place<'p>(
+        &'p self,
+        url: &RelayUrl,
+        places: &'p Semaphore,
+    ) -> Option<SemaphorePermit<'p>> {
+        match self.net.tor_place(url.network()).await {
+            None => places.acquire().await.ok(),
+            tor => tor,
+        }
     }
 
     /// Whether a check of `r` has a `nip11` check (docs/spec/census.md#cadence): each one after a check that had none,
@@ -1023,17 +1063,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             return Err(Done::Late);
         }
         let turn = self.net.turn(&r.url).await;
-        // The round never closes the places.
-        let _place = places.acquire().await;
+        let _place = self.place(&r.url, places).await;
         let at_ms = clock.now_ms();
         if at_ms >= finished {
             return Err(Done::Late);
         }
-        let s = Subject {
-            relay: r.id,
-            host: r.host,
-            at_ms,
-        };
+        let s = of_relay(r, at_ms);
         let Room {
             status,
             host_sockets,
@@ -1090,13 +1125,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             let url = get.url().relay().clone();
             let turn = self.net.host_turn(&url, GET_GAP).await;
             let _get = places[1].acquire().await;
-            let _place = places[0].acquire().await;
+            let _place = self.place(&url, &places[0]).await;
             let now = clock.now_ms();
-            let s = Subject {
-                relay: r.id,
-                host: r.host,
-                at_ms: *start.get_or_insert(now),
-            };
+            let s = of_relay(r, *start.get_or_insert(now));
             let budget = match redirect {
                 None => self
                     .net
@@ -1345,6 +1376,15 @@ impl<R: Resolve + Sync> Net<R> {
                 (open, Some(read), requested)
             }
         })
+    }
+}
+
+/// A check of the relay `r` at `at_ms`.
+fn of_relay(r: &CensusRelay, at_ms: i64) -> Subject {
+    Subject {
+        relay: r.id,
+        host: r.host,
+        at_ms,
     }
 }
 

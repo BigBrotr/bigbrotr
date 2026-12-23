@@ -19,6 +19,7 @@ pub(crate) mod size;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -27,6 +28,8 @@ use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
+use bigbrotr_net::dial::Guard;
+use bigbrotr_net::socks::Proxy;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -137,6 +140,15 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The dial guard of the installation (`Identity::guard`), which reaches Tor relays through `tor`.
+    pub(crate) fn guard(&self, engines: Vec<IpAddr>, tor: Option<Proxy>) -> Guard {
+        let guard = self.identity.guard(engines);
+        match tor {
+            Some(proxy) => guard.with_tor(proxy),
+            None => guard,
+        }
+    }
+
     /// The Tor proxy runs: `"tor"` is in `networks`.
     pub(crate) fn tor(&self) -> bool {
         self.networks.contains(&Network::Tor)

@@ -12,7 +12,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use bigbrotr_core::relay_state::CheckReason;
-use bigbrotr_core::url::{HostError, MAX_CHARS, RelayUrl, UrlError, canonical};
+use bigbrotr_core::url::{HostError, MAX_CHARS, Network, RelayUrl, UrlError, canonical};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Body;
@@ -35,6 +35,8 @@ pub const DOCUMENT_MAX: usize = 1 << 20;
 /// One fetch: the lookups, connections, TLS handshakes and requests of every redirect together; the waits for room
 /// in the budget and the time between two steps are not part of it (docs/spec/census.md#checks, row `nip11`).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// The same of a fetch that begins on Tor: the proxy takes most of it to reach the relay.
+pub const TOR_TIMEOUT: Duration = dial::TOR_OPEN_TIMEOUT;
 /// The most redirects one fetch follows (docs/spec/census.md#dial-guard, step 5).
 pub const MAX_REDIRECTS: u8 = 3;
 
@@ -261,7 +263,9 @@ pub struct Fetch {
     url: HttpUrl,
     accept: &'static str,
     limit: usize,
-    /// What the steps before left of `TIMEOUT`.
+    /// The time of all steps together: `TIMEOUT` or `TOR_TIMEOUT`.
+    whole: Duration,
+    /// What the steps before left of it.
     left: Duration,
     followed: u8,
 }
@@ -282,11 +286,16 @@ impl Fetch {
     /// The GET of `url` with `accept`, which keeps at most `limit` bytes of the body.
     // Not a parser: `accept` is a constant of the caller, sent as is.
     pub fn new(url: HttpUrl, accept: &'static str, limit: usize) -> Self {
+        let whole = match url.relay().network() {
+            Network::Tor => TOR_TIMEOUT,
+            _ => TIMEOUT,
+        };
         Self {
             url,
             accept,
             limit,
-            left: TIMEOUT,
+            whole,
+            left: whole,
             followed: 0,
         }
     }
@@ -335,7 +344,7 @@ impl Fetch {
         let left = deadline.saturating_duration_since(Instant::now());
         match answer? {
             Answer::Ok { headers, body } => {
-                let spent = TIMEOUT.saturating_sub(left).as_millis();
+                let spent = self.whole.saturating_sub(left).as_millis();
                 Ok(Step::Done(Fetched {
                     body,
                     headers,

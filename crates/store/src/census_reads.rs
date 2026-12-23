@@ -274,16 +274,17 @@ impl Store {
             .collect()
     }
 
-    /// The `waiting` candidates whose next attempt is due at `now`, the oldest first, at most `limit`
+    /// The `waiting` candidates of `networks` whose next attempt is due at `now`, the oldest first, at most `limit`
     /// (`pg::rows::candidate::due`).
     pub async fn due_candidates(
         &self,
         now: SystemTime,
+        networks: &[Network],
         limit: u32,
     ) -> Result<Vec<Candidate>, Error> {
         let limit = i64::from(limit);
         self.postgres_run(Again::Always, |pg| async move {
-            candidate::due(pg, now, limit).await
+            candidate::due(pg, now, networks, limit).await
         })
         .await
     }

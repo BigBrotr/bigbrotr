@@ -6,6 +6,7 @@
 //! - `Canary::probe` runs the `open` and the `read` of the checks on them, on addresses that a new resolver gives, and
 //!   says which address families work (`Probe`).
 //! - `guard` reads how the relays that were `up` did in the round.
+//! - `tor` says whether Tor worked in a round where a Tor relay failed.
 //! - `unknown` and `without` are the verdict on the rows: a round that does not count keeps no failure of a relay, and
 //!   a lost family no failure over it.
 //!
@@ -15,12 +16,14 @@
 //! connection to a host at a time, so with a validation pass beside it the census holds at most 2 (`draw`). The log
 //! lines hold counts, never a relay URL.
 
+pub(crate) mod tor;
+
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::IpAddr;
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CheckStatus, RelayState};
+use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
@@ -462,6 +465,11 @@ impl<R: Resolve + Sync> Canary<R> {
         }
     }
 
+    /// The seed list behind the pools.
+    pub(crate) fn seeds(&self) -> &[RelayUrl] {
+        &self.pools.seeds
+    }
+
     /// The probe at `ended_ms`, the end of a round, from the time of `clock` on. It asks the next `first` relays of the
     /// pool together, then one more until the answers settle it (`Asked`). A dial that connects over IPv6 says nothing
     /// of IPv4, so then it settles each family: it asks a relay that answered over the other one again, over this one
@@ -772,6 +780,7 @@ async fn ask<R: Resolve + Sync>(
     else {
         return Ok(None);
     };
+    let _place = net.tor_place(url.network()).await;
     let given = Given(match (over, &found.dns) {
         (None, Some(dns)) => dns.clone(),
         _ => Ok(found
@@ -828,7 +837,6 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::UNIX_EPOCH;
 
-    use bigbrotr_core::doc::Health;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Outcomes};
 

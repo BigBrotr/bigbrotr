@@ -34,7 +34,9 @@ use crate::cli::{Failure, Global, Out, Role};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Directory, Relays, Service};
 use crate::date::now_ms;
-use crate::host::{Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts};
+use crate::host::{
+    Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts, tor_proxy,
+};
 use crate::key::{KeyFile, Keys};
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
@@ -67,6 +69,10 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         subscribe: [10_002, 30_166]
             .iter()
             .all(|k| matches!(config.kinds.level(*k), Level::Meta | Level::Skip)),
+    };
+    let tor = match tor_proxy(&config) {
+        Ok(tor) => tor,
+        Err(failure) => return failure.print(out),
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
@@ -110,7 +116,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 Err(host) => return no_address(&host, "the census").print(out),
             };
             let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
-            let guard = config.identity.guard(engines);
+            let guard = config.guard(engines, tor);
             let net = net(guard, resolver, clock, &handles.net, coordination, gap)
                 .with_probe(probe)
                 .with_publication(monitor);
