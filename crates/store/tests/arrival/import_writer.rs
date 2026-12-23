@@ -4,11 +4,14 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::nip19::Input;
 use bigbrotr_core::{Access, Event, Kind, Level, Method, RelayId};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic};
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::ops::doctor::{Day, closed_days};
 use bigbrotr_store::ops::prune::Poorer;
+use bigbrotr_store::ops::{Hooks, LOCATORS, repair};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportSighting, ImportWriter};
@@ -983,4 +986,111 @@ async fn failed_release_hides_no_other() {
     };
     assert_eq!([*first, *failed, *last], [of(3), of(4), of(5)]);
     assert_eq!(open_rows(&db).await, [(12, "import:4".to_owned())]);
+}
+
+/// Every row of the locators that a mark can name, as TSV.
+async fn locators(db: &TempDb) -> [Vec<u8>; 4] {
+    let mut out = LOCATORS.map(|_| Vec::new());
+    for (rows, locator) in out.iter_mut().zip(LOCATORS) {
+        let sql = format!("SELECT * FROM {} FINAL ORDER BY ALL", locator.as_str());
+        let mut bytes = db.clickhouse().query(&sql).fetch_bytes("TSV").unwrap();
+        *rows = bytes.collect().await.unwrap().to_vec();
+    }
+    out
+}
+
+// Property (fault injection, #2604): a block whose locator inserts are refused ends after its bodies: a new one, and the
+// full body of an event stored at `meta` the day before, which keeps that insert day. The release of its number, by the
+// run that goes on or by maintain before it, marks both days for each locator: a lookup of the new event says that the
+// index is incomplete. The same block again finds both bodies known. Once the marked days are rebuilt each locator has
+// the rows of a run whose block was not refused. Source of truth: that run in a second database, `marked_day` by SQL.
+#[tokio::test]
+async fn cut_block_marks_its_days() {
+    let tagged = |n: u64, value: &str| {
+        let tags = vec![vec!["t".to_owned(), value.to_owned()]];
+        signed(
+            &keys()[0],
+            1_790_000_000 + n,
+            Kind(1),
+            tags,
+            format!("text {n}"),
+        )
+    };
+    let events = [tagged(0, "stored"), tagged(1, "new")];
+    // The record with the first event at `meta` since the day before, and the role that imports.
+    let start = async || {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let sealed = SEAL_MS - 86_400_000;
+        let epoch = collected(&db, &[(&events[0], Level::Meta)], relay, sealed).await;
+        db.writer().await.commit(&epoch).await.unwrap();
+        let role = db.store_as("collect").await;
+        (db, role, relay)
+    };
+    let (db, role, relay) = start().await;
+    let run = import(&db, &role).await;
+    let ack = run
+        .block(block(&events, relay), |_| Checkpoint::new())
+        .await;
+    let ack = ack.unwrap();
+    assert_eq!((ack.new, ack.richer), (1, 1));
+    run.finish().await.unwrap();
+    let whole = locators(&db).await;
+
+    let new = Input::Hex(events[1].id);
+    for tick_before in [false, true] {
+        let (db, role, relay) = start().await;
+        let run = import(&db, &role).await;
+        for locator in LOCATORS {
+            refuse(&db, locator.as_str()).await;
+        }
+        let cut = run
+            .block(block(&events, relay), |_| Checkpoint::new())
+            .await;
+        assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
+        for locator in LOCATORS {
+            allow(&db, locator.as_str()).await;
+        }
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM events FINAL WHERE level = 'full'").await,
+            2
+        );
+        if tick_before {
+            // The lock goes with the session of the run, and an insert can still end in the server.
+            while !db.store().import_stopped(RUN).await.unwrap() {}
+            let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+            let freed = db.store().free_stopped_writers(now).await.unwrap();
+            assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
+        }
+        let run = import(&db, &role).await;
+        assert_eq!(open_rows(&db).await, []);
+        let days = [SEAL_DAY - 1, SEAL_DAY].map(i32::from);
+        let marks = db
+            .postgres()
+            .query("SELECT tbl, ins FROM marked_day ORDER BY tbl, ins", &[])
+            .await
+            .unwrap();
+        let marks: BTreeSet<(String, i32)> = marks.iter().map(|r| (r.get(0), r.get(1))).collect();
+        let want = LOCATORS.map(|l| days.map(|d| (l.as_str().to_owned(), d)));
+        assert_eq!(marks, want.into_iter().flatten().collect());
+        let missed = lookup::event(db.store(), &new, None, SEAL_MS).await;
+        assert!(
+            matches!(missed, Err(LookupError::IndexIncomplete(_))),
+            "{missed:?}"
+        );
+
+        let again = run
+            .block(block(&events, relay), |_| Checkpoint::new())
+            .await;
+        let again = again.unwrap();
+        assert_eq!((again.new, again.richer, again.known), (0, 0, 2));
+        run.finish().await.unwrap();
+        assert_ne!(locators(&db).await, whole);
+        let rebuilt = repair::rebuild_marked_with(db.store(), None, Hooks::default()).await;
+        assert_eq!(rebuilt.unwrap().len(), 8);
+        assert_eq!(locators(&db).await, whole);
+        let marked = "SELECT count(*) FROM marked_day";
+        assert_eq!(pg_count(&db, marked).await, 0);
+        assert_eq!(broken(&db).await, []);
+    }
 }
