@@ -23,8 +23,9 @@ pub(crate) struct End {
     /// When it ended, Unix milliseconds.
     pub(crate) at_ms: u64,
     pub(crate) status: Status,
-    /// The window that it asked and the class of the relay by whose method it did. `None`: a probe, or a body request
-    /// that broke the 1% rule and ended no session of its relay.
+    /// The window that it asked and the class that the relay had then. That is not always the method of the session: the
+    /// `refused_size` window of a NIP-77 relay goes by paged `REQ`. `None`: a probe, or a body request that broke the
+    /// 1% rule and ended no session of its relay.
     pub(crate) asked: Option<(Class, Window)>,
     /// Its written window is not empty: it covered a window, also only a part of the one it asked.
     pub(crate) covered: bool,
@@ -127,7 +128,7 @@ impl Ladder {
     }
 
     /// Leaves in `relay` what the plan may ask it at `now_ms`: its failed windows count as covered while it has another
-    /// window to ask; with none left, all but the one whose wait ended first. A window that failed by the method of
+    /// window to ask; with none left, all but the one whose wait ended first. A window that failed while the relay had
     /// another class is no failed one any more (docs/spec/collect.md#history-wait).
     pub(crate) fn turn(&mut self, relay: &mut plan::Relay, inputs: &Inputs, now_ms: u64) {
         let Some(failed) = self.failed.get_mut(&relay.id) else {
@@ -426,11 +427,7 @@ mod tests {
                         relays: Vec::new(),
                         idle_since: clock,
                     }),
-                    Assign::History {
-                        relay,
-                        window,
-                        class,
-                    } => {
+                    Assign::History { relay, window, .. } => {
                         *out.sessions.entry(relay).or_default() += 1;
                         out.asked.push((clock - NOW, relay.0, window.t_from));
                         let o = open
@@ -442,9 +439,9 @@ mod tests {
                         o.idle_since = clock;
                         let k = kind(relay, window).unwrap_or(Kind::Ok);
                         let mut end = end_of(k, clock * 1_000, spread()).unwrap();
-                        end.asked = Some((class, window));
+                        let r = state.iter_mut().find(|r| r.id == relay).unwrap();
+                        end.asked = Some((r.class, window));
                         if end.covered {
-                            let r = state.iter_mut().find(|r| r.id == relay).unwrap();
                             r.covered.push(window);
                             let top = plan::top(r.cursor, None, clock);
                             let held = ladder.as_deref();
@@ -670,7 +667,33 @@ mod tests {
         assert!(!ladder.failed_above(RelayId(1), MONTH_OF_SEP, NOV));
     }
 
-    // Property: a window that failed by the method of one class is a window as any other once the class of the relay
+    // Property: a NIP-77 relay whose `refused_size` window always fails its paged walk finishes its older months first:
+    // the failed window is a failed one like any, also when the session asked it by another method than that of the
+    // class. It is asked again after them, by its own wait, 7 times in 24 h. Source of truth:
+    // docs/spec/collect.md#history-wait ("a relay that fails one window finishes all others"), #history-asks (the paged
+    // `REQ`); the violation wait by hand (15 min doubling), the plan's steps of 30 s, one session of the relay at each.
+    #[test]
+    fn failed_paged_walk_of_a_nip77_relay() {
+        let mut relay = month_relay(1, 0, JUL, NOV);
+        relay.class = Class::Nip77;
+        relay.refused = vec![plan::Refused {
+            status: Status::RefusedSize,
+            top: NOV,
+            started_ms: 0,
+        }];
+        let kind = |_, w: Window| (w.t_from == OCT).then_some(Kind::Violation);
+        let mut ladder = Ladder::default();
+        let relays = std::slice::from_ref(&relay);
+        let got = run_for(DAY_STEPS, relays, 100, Some(&mut ladder), kind, || 0);
+        let older = [(900, 1, SEP), (930, 1, AUG), (960, 1, JUL)];
+        let october = [0, 990, 2_790, 6_390, 13_590, 27_990, 56_790].map(|s| (s, 1, OCT));
+        let mut want = vec![october[0]];
+        want.extend(older);
+        want.extend(&october[1..]);
+        assert_eq!(got.asked, want);
+    }
+
+    // Property: a window that failed under one class is a window as any other once the class of the relay
     // changed: the new method asks it at once, before the older months, and the cursor passes it. The violation run and
     // its wait stay: 3 failures give 1 h. Source of truth: docs/spec/collect.md#history-wait; the wait by hand.
     #[test]

@@ -30,7 +30,7 @@ fn asked_below(net: &bigbrotr_replay::Handle, i: usize, t: u64) -> usize {
 }
 
 /// The closed history and recovery rows of `relay` as (method, status, t_from, t_to), in order of id.
-async fn rows(db: &TempDb, relay: RelayId) -> Vec<(String, String, u64, u64)> {
+pub(super) async fn rows(db: &TempDb, relay: RelayId) -> Vec<(String, String, u64, u64)> {
     db.clickhouse()
         .query(
             "SELECT toString(method), toString(status), t_from, t_to FROM sessions FINAL \

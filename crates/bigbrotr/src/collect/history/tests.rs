@@ -198,6 +198,8 @@ struct Wiring {
     first_step: u64,
     /// `Tapped::fail_first` from before the runner starts.
     fail_first: Vec<(RelayId, Status)>,
+    /// `Tapped::fail_walk` from before the runner starts.
+    fail_walk: Vec<(RelayId, Status)>,
     /// A governor with this bound on `wanted` (`Governor::with_wanted_max`) ticks at each `every` and gives the runner
     /// its `neg`, as the flow of the role does; else new NIP-77 sessions may always start.
     wanted_max: Option<u64>,
@@ -279,6 +281,7 @@ impl Default for Wiring {
             plan_net: false,
             first_step: 0,
             fail_first: Vec::new(),
+            fail_walk: Vec::new(),
             wanted_max: None,
             wanted: WantedRows::of(u64::MAX),
             wanted_limit: None,
@@ -356,6 +359,8 @@ struct Tapped {
     /// the end of a session that failed a check would, and is never held: the relay's samples passed, so a failed
     /// check comes only this way.
     fail_first: Vec<(RelayId, Status)>,
+    /// The first end of a walk (`req`) of each of these relays reaches the stage with this status, in the same way.
+    fail_walk: Vec<(RelayId, Status)>,
     /// Each change of the governor's `neg` (`Wiring::wanted_max`), with the plan step at which the runner got it.
     neg: Vec<(governor::Neg, u64)>,
     /// The relay of each body fetch end (`Report::Fetched`) that the tap passed, with the plan step then.
@@ -623,6 +628,7 @@ impl Role {
             hold_fetched: wiring.hold_fetched,
             hold_from: wiring.hold_from,
             fail_first: wiring.fail_first,
+            fail_walk: wiring.fail_walk,
             ..Tapped::default()
         }));
         let (hold_neg_end, hold_end) = watch::channel(false);
@@ -696,6 +702,15 @@ impl Role {
                                     return;
                                 }
                                 continue;
+                            }
+                            Report::SessionEnd(e)
+                        }
+                        Report::SessionEnd(mut e) if e.method == Method::Req => {
+                            let mut t = tapped.lock().unwrap();
+                            let at = t.fail_walk.iter().position(|(of, _)| *of == e.relay);
+                            if let Some(at) = at {
+                                e.status = t.fail_walk.remove(at).1;
+                                e.window.t_from = e.window.t_to;
                             }
                             Report::SessionEnd(e)
                         }

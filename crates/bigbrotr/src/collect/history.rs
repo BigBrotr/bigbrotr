@@ -342,7 +342,10 @@ impl Wait {
 /// A history session of the runner, from its start to its final row.
 struct Run {
     relay: RelayId,
+    /// The method that it asks by: `Paged` also for the `refused_size` window of a NIP-77 relay.
     class: Class,
+    /// The class of the relay when it began.
+    of: Class,
     /// The asked window.
     window: Window,
     wanted: Vec<EventId>,
@@ -1378,7 +1381,9 @@ impl Runner {
                 class,
             } = step
             {
-                self.start(relay, window, class).await?;
+                let of = inputs.relays.iter().find(|r| r.id == relay);
+                let of = of.map_or(class, |r| r.class);
+                self.start(relay, window, class, of).await?;
             }
         }
         Ok(())
@@ -1679,12 +1684,13 @@ impl Runner {
         });
     }
 
-    /// Starts a history session of `relay` on `window`, by the method of `class`.
+    /// Starts a history session of `relay`, whose class is `of`, on `window`, by the method of `class`.
     async fn start(
         &mut self,
         relay: RelayId,
         window: Window,
         class: Class,
+        of: Class,
     ) -> Result<(), bigbrotr_store::Error> {
         let Some(at) = self
             .windows
@@ -1733,6 +1739,7 @@ impl Runner {
             Run {
                 relay,
                 class,
+                of,
                 window,
                 wanted: Vec::new(),
                 arrived: BTreeMap::new(),
@@ -2073,7 +2080,7 @@ impl Runner {
                 ladder::End {
                     at_ms,
                     status,
-                    asked: Some((run.class, run.window)),
+                    asked: Some((run.of, run.window)),
                     covered,
                     own_close: run.own_close,
                     spread,
