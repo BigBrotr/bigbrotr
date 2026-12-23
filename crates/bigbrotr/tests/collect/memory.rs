@@ -171,12 +171,19 @@ impl Drop for Limited {
 // `no_credit`, then its idle window closes, and no session starts and no window opens while the epochs go on; once the
 // limit leaves room, a second line ends the hold and history goes on. The limit moves under the running process
 // (`docker update`), while the session fetches 20,000 bodies: the budget of a host, 18 requests a minute, keeps it
-// from its end. Hostile: the limit leaves a tenth above the memory in use, so a role that does not stop is killed.
-// Restricted: the role has no right but to read its own cgroup. Sources of truth: docs/spec/flow.md#history-memory;
-// the cgroup; `sessions` and `batch` read with SQL.
+// from its end. Hostile: the limit leaves only a tenth above the memory in use. The map holds 1,000,000 ids of live
+// collection, so the lists of one session are a small part of the process, as in a real share: they never take that
+// tenth between two looks, and the hold does not end with them. Restricted: the role has no right but to read its own
+// cgroup. Sources of truth: docs/spec/flow.md#history-memory; the cgroup; `sessions` and `batch` read with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn over_its_share_history_stops() {
     let db = TempDb::new().await;
+    // Dated after now: the start load of the map takes them (`Map::load_held`), and no window of history does.
+    let live = Shape {
+        stored: 1_000_000,
+        ..SMALL
+    };
+    stored_elsewhere(&db, &live, now_s() + 100 * 86_400).await;
     let corpus = synthetic_at(20_000, now_s() - 100_000);
     let net = replay(1, corpus, Rate::off()).await;
     let env = history_env(&db, &urls(&net));
@@ -188,6 +195,12 @@ async fn over_its_share_history_stops() {
     };
     c.until("a NIP-77 session runs", async |c| {
         !c.lines("history session starts").is_empty() && sessions("open").await > 0
+    })
+    .await;
+    let rows = "SELECT count(*) FROM wanted";
+    c.until("its wanted ids are in memory", async |_| {
+        let rows = db.postgres().query_one(rows, &[]).await.unwrap();
+        rows.get::<_, i64>(0) == 20_000
     })
     .await;
     let governor = |c: &Limited| -> Vec<(u64, String)> {
