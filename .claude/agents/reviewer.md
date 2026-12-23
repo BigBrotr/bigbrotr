@@ -103,5 +103,5 @@ one, end and say so.
 A large diff: split it by issue or crate among read-only subagents and read
 what crosses them yourself (data, locks, restarts); you own the report.
 
-Skip style and formatting. One round per call: report once and stop; after a
-fix the caller starts you again.
+Skip style and formatting. Run a test only to prove a defect; wait for no
+hosted test: the train does. Report once and stop.
