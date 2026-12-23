@@ -2032,6 +2032,49 @@ async fn fetch_rejects_counted_once() {
     assert_eq!(board.invalid_between(before, after), want);
 }
 
+// Property: a session has an entry in the stage from its open row to its final row, and no longer. A body of its fetch
+// that comes after the final row makes one again, which the end of that body request takes; so does a body of the sweep,
+// which has no row. Race: a hold of the memory ends the session with its request in flight
+// (docs/spec/flow.md#history-memory). Source of truth: the reports that this test sends, in the order of the actor.
+#[tokio::test]
+async fn late_body_leaves_no_session() {
+    let (map, a) = (SharedMap::default(), RelayId(1));
+    let (mut s, _chain, hub, _toward) = hub_stage(&map, Vec::new());
+    let bodies = synthetic(3);
+    let fetched = |session| Report::Fetched {
+        session: SessionId(session),
+        relay: a,
+        missed: Vec::new(),
+        unsent: Vec::new(),
+        refused: false,
+        budget: false,
+        rejected: BTreeMap::new(),
+        violation: false,
+    };
+    let body = |i: usize, session| copy(&bodies[i], a, session, Method::Req, now_ms());
+    neg_session(&mut s, &hub, 5, a).await;
+    assert!(s.report(body(0, 5)).await.is_ok());
+    assert!(s.report(fetched(5)).await.is_ok());
+    assert!(s.sessions.contains_key(&SessionId(5)), "its row is open");
+    assert!(s.next_read().is_some() && s.answered(Vec::new()).await.is_ok());
+    hub.end(SessionId(5), Vec::new());
+    let end = neg_end(5, a, Status::NoCredit);
+    let Report::SessionEnd(e) = &end else {
+        panic!("no end");
+    };
+    let after = e.ended_ms;
+    assert!(s.report(end).await.is_ok());
+    assert!(s.advance(after).await.is_ok());
+    assert!(s.sessions.is_empty(), "its final row went");
+    hub.sweep(SessionId(6));
+    for (i, session) in [(1, 5), (2, 6)] {
+        assert!(s.report(body(i, session)).await.is_ok());
+        assert!(s.sessions.contains_key(&SessionId(session)));
+        assert!(s.report(fetched(session)).await.is_ok());
+        assert!(s.sessions.is_empty(), "session {session}");
+    }
+}
+
 // Property: an id whose body is stored but which the map of this run does not know (a restart) is known by the
 // fallback read on the `events` key, run as the user `collect`: the copy writes a sighting and no second body.
 // Source of truth: docs/spec/collect.md#dedupe-map ("A found id is a known copy"), the grants of the user

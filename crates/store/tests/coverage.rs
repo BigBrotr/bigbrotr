@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Method, RelayId, Window};
+use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::coverage::{HistorySum, Refused};
 use bigbrotr_store::testkit::TempDb;
@@ -779,6 +779,35 @@ const IMPORT: u32 = 10;
 /// The window of the held-elsewhere tests: one day.
 const HELD_FROM: u64 = 1_796_688_000;
 const HELD_TO: u64 = HELD_FROM + 86_400;
+
+// Property: `kinds` gives the kind of each id asked that the relay gave this installation, once whatever the number of
+// its methods and epochs, and no other id of its second: not of another relay, not of an import, none that is not asked.
+// 10,001 ids of as many seconds need two statements. Read as the SQL user `collect`. Source of truth: the rows by hand.
+#[tokio::test]
+async fn kinds_of_the_ids_of_a_relay() {
+    let db = TempDb::new().await;
+    let t = HELD_FROM;
+    sight(&db, 1, t, 1, ASKED, "live", 0).await;
+    sight(&db, 1, t, 1, ASKED, "req", 0).await;
+    sight(&db, 2, t, 1059, ASKED, "neg", 0).await;
+    sight(&db, 3, t, 7, ASKED, "live", 0).await;
+    sight(&db, 4, t, 1, OTHER_B, "live", 0).await;
+    sight(&db, 5, t + 1, 1, ASKED, "import", 1).await;
+    sight(&db, 6, t + 10_100, 30_023, ASKED, "req", 0).await;
+    let id = |n| EventId(held_id(n));
+    let mut asked = vec![(t, id(1)), (t, id(2)), (t, id(4)), (t + 1, id(5))];
+    asked.extend((100..10_100).map(|n| (t + n, id(9))));
+    asked.push((t + 10_100, id(6)));
+    let collect = db.store_as("collect").await;
+    let got = collect.kinds(RelayId(ASKED), &asked).await.unwrap();
+    let want = [
+        (t, id(1), Kind(1)),
+        (t, id(2), Kind(1059)),
+        (t + 10_100, id(6), Kind(30_023)),
+    ];
+    assert_eq!(got, want);
+    assert!(collect.kinds(RelayId(ASKED), &[]).await.unwrap().is_empty());
+}
 
 // Property: the ids held elsewhere for `relay` and a window are the ids of the window that this installation got from
 // other relays (`src = 0`) and never from `relay`, each with its kind, `created_at` and the number of relays that gave

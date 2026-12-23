@@ -255,10 +255,25 @@ impl Stretch {
         }
     }
 
+    /// The ids of `known`, the ids that the relay gave this installation with their `created_at`, that a walk claims to
+    /// have read and did not return, but for their kind.
+    pub(super) fn missing<'a>(
+        &'a self,
+        known: &'a [(u64, EventId)],
+    ) -> impl Iterator<Item = &'a (u64, EventId)> {
+        known
+            .iter()
+            .filter(|(at, id)| self.read(*at) && !self.named.returned(id))
+    }
+
+    /// The session claims to have read the second `at`.
+    fn read(&self, at: u64) -> bool {
+        self.settled().contains(at) && !self.saturated.contains(&at)
+    }
+
     /// The session claims to have read every event of `kind` at the second `at`.
     fn claims(&self, at: u64, kind: Kind) -> bool {
-        self.settled().contains(at)
-            && !self.saturated.contains(&at)
+        self.read(at)
             && self.kinds.as_ref().is_none_or(|k| k.contains(&kind.0))
             && !self
                 .skipped
@@ -274,28 +289,15 @@ impl Stretch {
     }
 }
 
-/// How many missing known ids the stretch of a walk has, and the sample of them (docs/spec/collect.md#spot-checks): the
-/// ids of `known`, the ids that the relay gave this installation with their `created_at`, that the walk claims to have
-/// read and did not return, and whose kind `kind_of` names. One of a kind of the restricted set is in neither: its
+/// How many missing known ids the stretch of a walk has, and the sample of them (docs/spec/collect.md#spot-checks), of
+/// `missing`, the ids of `Stretch::missing` with their kinds. One of a kind of the restricted set is in neither: its
 /// absence says nothing, and the count is of the ids that the sample is drawn from.
 pub(super) fn missing_known(
-    known: &[(u64, EventId)],
+    mut missing: Vec<Known>,
     stretch: &Stretch,
-    kind_of: impl Fn(&EventId) -> Option<Kind>,
     seed: u64,
 ) -> (u64, Vec<Known>) {
-    let missing: Vec<Known> = known
-        .iter()
-        .filter(|(_, id)| !stretch.named.returned(id))
-        .filter_map(|(at, id)| {
-            let kind = kind_of(id)?;
-            (!kind.is_restricted() && stretch.claims(*at, kind)).then_some(Known {
-                id: *id,
-                kind,
-                created_at: *at,
-            })
-        })
-        .collect();
+    missing.retain(|k| !k.kind.is_restricted() && stretch.claims(k.created_at, k.kind));
     let count = u64::try_from(missing.len()).unwrap_or(u64::MAX);
     (count, samples::random(&missing, seed))
 }
@@ -392,7 +394,7 @@ impl Sampled {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::session::Status;
@@ -406,7 +408,6 @@ mod tests {
 
     use super::{
         Arc, CheckedId, Claims, Ended, IdOutcome, Known, Named, Sampled, Stretch, Verdict,
-        missing_known,
     };
     use crate::metrics::{SpotKind, SpotResult};
 
@@ -441,20 +442,21 @@ mod tests {
             t_from: 100,
             t_to: 200,
         };
-        // Id n at second n, of kind 1, but 4 and 1059 for ids 150 and 151, and no kind known for 152.
-        let kinds: HashMap<EventId, Kind> = (90..210)
-            .filter(|n| *n != 152)
-            .map(|n| {
-                let kind = match n {
+        // Id n at second n, of kind 1, but 4 and 1059 for ids 150 and 151, and no kind in the record for 152.
+        let known: Vec<(u64, EventId)> = (90..210).map(|n| (u64::from(n), id(n))).collect();
+        let missing_known = |stretch: &Stretch| {
+            let missing = stretch.missing(&known).filter(|(at, _)| *at != 152);
+            let missing = missing.map(|&(created_at, id)| Known {
+                id,
+                kind: Kind(match created_at {
                     150 => 4,
                     151 => 1059,
                     _ => 1,
-                };
-                (id(n), Kind(kind))
-            })
-            .collect();
-        let known: Vec<(u64, EventId)> = (90..210).map(|n| (u64::from(n), id(n))).collect();
-        let kind_of = |i: &EventId| kinds.get(i).copied();
+                }),
+                created_at,
+            });
+            super::missing_known(missing.collect(), stretch, 3)
+        };
         let stretch = Stretch {
             window: Window {
                 t_from: 140,
@@ -466,7 +468,7 @@ mod tests {
             skipped: Vec::new(),
             named: returned(&[142, 143, 199]),
         };
-        let (count, sample) = missing_known(&known, &stretch, kind_of, 3);
+        let (count, sample) = missing_known(&stretch);
         let mut got = ids(&sample);
         got.sort();
         let want: Vec<EventId> = [140, 144, 145, 146, 147, 148, 149, 153, 154, 156, 157]
@@ -483,11 +485,8 @@ mod tests {
             named: returned(&[]),
         };
         let none = (0, Vec::new());
-        assert_eq!(
-            missing_known(&known, &whole(Some(vec![7])), kind_of, 3),
-            none
-        );
-        let (count, sample) = missing_known(&known, &whole(Some(vec![1, 4])), kind_of, 3);
+        assert_eq!(missing_known(&whole(Some(vec![7]))), none);
+        let (count, sample) = missing_known(&whole(Some(vec![1, 4])));
         let mut got = ids(&sample);
         // 100 ids, less those of kinds 4 and 1059 and the one of no known kind.
         assert_eq!((count, got.len()), (97, 20));
@@ -499,12 +498,12 @@ mod tests {
         let mut whole = whole(None);
         whole.skipped = vec![(1, 3)];
         assert_eq!(
-            missing_known(&known, &whole, kind_of, 3),
+            missing_known(&whole),
             none,
             "a skipped kind, though the walk asked every kind"
         );
         whole.skipped = vec![(0, 0), (2, 9)];
-        let (count, got) = missing_known(&known, &whole, kind_of, 3);
+        let (count, got) = missing_known(&whole);
         let set: HashSet<EventId> = ids(&got).into_iter().collect();
         assert_eq!((count, got.len(), set.len()), (97, 20, 20));
         assert!(set.iter().all(|i| {

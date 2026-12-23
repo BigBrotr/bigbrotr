@@ -647,7 +647,6 @@ impl Runner {
             whole: POOL_NAMED,
             store: Arc::clone(&self.parts.store),
             hub: self.parts.hub.clone(),
-            map: Arc::clone(&self.parts.map),
             actors: Arc::clone(&self.parts.actors),
             provenance: self.setup.provenance,
             spread: RandomState::new(),
@@ -1612,7 +1611,8 @@ impl Runner {
                     idle_since: w.idle_since,
                 })
                 .collect(),
-            credit: self.parts.credit.get(),
+            // `memory::Guard` says the hold just before the credit follows.
+            credit: if held { 0 } else { self.parts.credit.get() },
             ways,
             nip77: *self.parts.neg.borrow() == Neg::MayStart,
             memory: self.memory_left(),
@@ -1676,10 +1676,10 @@ impl Runner {
         Ok(())
     }
 
-    /// History gives its memory up: each session that only waits for its bodies ends `no_credit` now, whatever request is
-    /// in flight, as one slow answer can last for hours. The bodies that came get their rows with the final row, and
-    /// those that still come are stored: the sweep deletes their `wanted` rows. A session at work ends in its actor, at
-    /// credit 0.
+    /// History gives its memory up: each session that only waits for its bodies ends now, `no_credit` or by what stopped
+    /// it before, whatever request is in flight, as one slow answer can last for hours. The rows of the bodies of its
+    /// answered requests go with the final row. The bodies of a request in flight are stored, but nobody counts them:
+    /// their rows stay, and the sweep asks for these bodies once more. A session at work ends in its actor, at credit 0.
     async fn give_up(&mut self) {
         let waits = |r: &Run| r.ended.is_some() && r.delete.is_none();
         let sessions: Vec<SessionId> = self
@@ -1689,9 +1689,10 @@ impl Runner {
             .map(|(s, _)| *s)
             .collect();
         for session in sessions {
-            self.fetch.forget(session);
-            self.end_wait(session, Status::NoCredit, now_ms()).await;
+            let end = self.fetch.quit(session, fetch::End::NoCredit);
+            self.fetch_ended(session, end);
         }
+        self.drain().await;
     }
 
     /// The relays with a session of history whose window a hold closed: it runs on, and its relay gets no other one before
@@ -1999,15 +2000,8 @@ impl Runner {
         if closed.is_empty() {
             return false;
         }
-        {
-            let mut map = super::admit::write_map(&self.parts.map);
-            for (_, id) in &closed {
-                map.close_window(*id);
-            }
-            map.expire(now_ms());
-            self.weigh();
-        }
-        // A revisit runs in no window: the map knows the ids of its range by their arrival.
+        // Before the ids leave the map: a need id that it no longer knows finds its session with no room. A revisit runs
+        // in no window: the map knows the ids of its range by their arrival.
         for (session, run) in &self.runs {
             if run.class == Class::Nip77
                 && run.revisit.is_none()
@@ -2015,6 +2009,14 @@ impl Runner {
             {
                 self.parts.hub.unload(*session);
             }
+        }
+        {
+            let mut map = super::admit::write_map(&self.parts.map);
+            for (_, id) in &closed {
+                map.close_window(*id);
+            }
+            map.expire(now_ms());
+            self.weigh();
         }
         for (w, _) in &closed {
             tracing::info!(t_from = w.t_from, t_to = w.t_to, "history window closes");
@@ -2454,6 +2456,14 @@ impl Runner {
             self.unwant(session, rows);
             return;
         }
+        if self.parts.hub.unloaded(session) {
+            // A hold closed its window, so it covers nothing whatever its bodies do: the wait for them would only keep
+            // its relay from the next session. Its rows stay, for the sweep.
+            let mut e = e;
+            e.status = Status::NoCredit;
+            self.finish(session, e).await;
+            return;
+        }
         let relay = run.relay;
         run.ended = Some(e);
         run.waits_ms = now_ms();
@@ -2533,29 +2543,35 @@ impl Runner {
             self.asked.insert(asked.req.relay, asked);
         }
         for (session, end) in step.ended {
-            let Some(run) = self.runs.get_mut(&session) else {
-                continue;
-            };
-            let Some(e) = run.ended.as_mut() else {
-                continue;
-            };
-            e.status = match end {
-                fetch::End::Done => e.status,
-                fetch::End::Interrupted => Status::Interrupted,
-                fetch::End::NoCredit => Status::NoCredit,
-                fetch::End::Refused => Status::Refused,
-                fetch::End::Violation => Status::Violation,
-            };
-            let void = if end == fetch::End::Violation {
-                self.parts.hub.void(run.relay, session);
-                self.parts.hub.void_rows(session)
-            } else {
-                None
-            };
-            match void {
-                Some(rows) => self.unwant(session, rows),
-                None => self.ready.push(session),
-            }
+            self.fetch_ended(session, end);
+        }
+    }
+
+    /// `session` waits on no body any more, by `end`: `drain` writes its final row, or `deleted` once its void rows are
+    /// gone.
+    fn fetch_ended(&mut self, session: SessionId, end: fetch::End) {
+        let Some(run) = self.runs.get_mut(&session) else {
+            return;
+        };
+        let Some(e) = run.ended.as_mut() else {
+            return;
+        };
+        e.status = match end {
+            fetch::End::Done => e.status,
+            fetch::End::Interrupted => Status::Interrupted,
+            fetch::End::NoCredit => Status::NoCredit,
+            fetch::End::Refused => Status::Refused,
+            fetch::End::Violation => Status::Violation,
+        };
+        let void = if end == fetch::End::Violation {
+            self.parts.hub.void(run.relay, session);
+            self.parts.hub.void_rows(session)
+        } else {
+            None
+        };
+        match void {
+            Some(rows) => self.unwant(session, rows),
+            None => self.ready.push(session),
         }
     }
 
@@ -3210,7 +3226,6 @@ struct Checker {
     whole: usize,
     store: Arc<Store>,
     hub: Hub,
-    map: SharedMap,
     actors: Actors,
     provenance: bool,
     spread: RandomState,
@@ -3277,11 +3292,23 @@ impl Checker {
         let mut known = Vec::new();
         if check.of_neg.is_none() {
             let of_relay = relay_set(&self.store, window, check.relay).await?;
-            let map = super::admit::read_map(&self.map);
-            let kind_of = |id: &EventId| Some(map.known_id(id)?.kind());
-            let missing;
-            (missing, known) = spot::missing_known(&of_relay, &check.stretch, kind_of, seed);
-            self.hub.missing_known(check.session, missing);
+            let missing: Vec<_> = check.stretch.missing(&of_relay).copied().collect();
+            drop(of_relay);
+            // From the record, not from the map: a hold can have closed the window of the walk, and a revisit has none.
+            let missing = self.store.kinds(check.relay, &missing).await?;
+            let missing = missing.into_iter().map(|(created_at, id, kind)| Known {
+                id,
+                kind,
+                created_at,
+            });
+            let missing = missing.collect();
+            let count;
+            (count, known) = spot::missing_known(missing, &check.stretch, seed);
+            self.hub.missing_known(check.session, count);
+        } else if self.hub.cut(check.session) {
+            // No list names the need ids that it dropped: one that the record has from another relay would look absent
+            // here, and the relay that serves it would fail. The session covers nothing, so it claims no absence.
+            return Ok((Vec::new(), Vec::new()));
         }
         let pool = self.elsewhere(check, window, seed).await?;
         let elsewhere = samples::elsewhere(&pool, window, seed);

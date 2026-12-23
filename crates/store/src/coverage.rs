@@ -5,13 +5,13 @@
 //! history ends of a relay since its probe (docs/spec/collect.md#spot-checks, "3 in a row" and "Depth limit"), and the
 //! last revisit of each relay (docs/spec/collect.md#recent-walk); and
 //! from `sightings`, the newest id that a relay served, which its class probe asks for (docs/spec/collect.md#class),
-//! and the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask
-//! (docs/spec/collect.md#spot-checks). Each read is one statement, with the ClickHouse user of the store: `collect` in
+//! the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask, and the kinds of
+//! the ids that a walk missed (docs/spec/collect.md#spot-checks). Each read is one statement, with the ClickHouse user of the store: `collect` in
 //! the role. The denominators of a count, for the readers of the statistics, are in `denominators`.
 
 mod denominators;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::policy::RESTRICTED;
@@ -101,6 +101,18 @@ struct HeldRow {
     created_at: u64,
     copies: u32,
 }
+
+/// One row of the statement of `kinds`, with `held_kind` as in [`HeldRow`].
+#[derive(clickhouse::Row, Deserialize)]
+struct KindRow {
+    created_at: u64,
+    id: [u8; 32],
+    held_kind: u16,
+}
+
+/// The seconds of one statement of `kinds`, whose text the engine takes up to 262,144 bytes (`max_query_size`); a second
+/// takes at most 21 bytes.
+const SECONDS: usize = 10_000;
 
 /// A closed history session of one relay, as the rules "3 in a row" and "Depth limit" read it
 /// (docs/spec/collect.md#spot-checks).
@@ -292,6 +304,40 @@ impl Store {
                 copies: r.copies,
             })
             .collect())
+    }
+
+    /// `ids`, each with its `created_at`, with their kinds: ids that `relay` gave this installation (`src = 0`), as
+    /// `dedupe::relay_ids` reads them. One that `sightings` does not hold of the relay is not in the answer. The
+    /// statement names the seconds of the ids, so it reads the key head of those seconds alone; none for no id.
+    pub async fn kinds(
+        &self,
+        relay: RelayId,
+        ids: &[(u64, EventId)],
+    ) -> Result<Vec<(u64, EventId, Kind)>, Error> {
+        let asked: HashSet<&(u64, EventId)> = ids.iter().collect();
+        let mut seconds: Vec<u64> = ids.iter().map(|(at, _)| *at).collect();
+        seconds.sort_unstable();
+        seconds.dedup();
+        let mut held = Vec::with_capacity(ids.len());
+        for seconds in seconds.chunks(SECONDS) {
+            let rows: Vec<KindRow> = self
+                .clickhouse()
+                .query(
+                    "SELECT created_at, id, any(kind) AS held_kind FROM sightings \
+                     WHERE created_at IN ? AND relay = ? AND src = 0 GROUP BY created_at, id \
+                     ORDER BY created_at, id SETTINGS optimize_aggregation_in_order = 1",
+                )
+                .bind(seconds)
+                .bind(relay.0)
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the kinds of the ids of a relay"))?;
+            let rows = rows
+                .into_iter()
+                .map(|r| (r.created_at, EventId(r.id), Kind(r.held_kind)));
+            held.extend(rows.filter(|(at, id, _)| asked.contains(&(*at, *id))));
+        }
+        Ok(held)
     }
 
     /// The closed `req` and `neg` sessions of `relay` that ended at or after `since` and are not a live recovery

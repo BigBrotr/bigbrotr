@@ -325,6 +325,16 @@ impl Hub {
         s.tallies.cut(session);
     }
 
+    /// The window of `session` closed before its end (`unload`).
+    pub(super) fn unloaded(&self, session: SessionId) -> bool {
+        self.state().unloaded.contains(&session)
+    }
+
+    /// The NIP-77 session `session` dropped need ids: it covers nothing.
+    pub(super) fn cut(&self, session: SessionId) -> bool {
+        self.state().tallies.is_cut(session)
+    }
+
     /// `session` is the sweep session of a relay: its fetch reports go to the runner.
     pub(super) fn sweep(&self, session: SessionId) {
         let mut s = self.state();
@@ -514,6 +524,11 @@ impl Hub {
         if s.sessions.contains(&session) && count > 0 {
             *s.missing_known.entry(session).or_default() += count;
         }
+    }
+
+    /// The missing known ids of all stretches of the walk `session`, for its final row, which takes them.
+    pub(super) fn take_missing(&self, session: SessionId) -> u64 {
+        self.state().missing_known.remove(&session).unwrap_or(0)
     }
 
     /// Takes out of the end `e` of a session what `unproved` said of it: the session covers only what lies above that
@@ -878,9 +893,13 @@ impl By {
 /// What the stage keeps of a session from its open row to its final row.
 struct Open {
     relay: RelayId,
-    /// The runner named the session when the stage met it first: a walk, a NIP-77 session (its body fetch sends `req`
-    /// copies of it) or a sweep. The runner can end it before the fallback answers of its last copies (`Hub::end`).
+    /// The session is of the runner: a walk, a NIP-77 session (its body fetch sends `req` copies of it) or a sweep. Known
+    /// when the stage meets it first: the runner can end it before its last copies come, or their fallback answers
+    /// (`Hub::end`).
     runner: bool,
+    /// Its row is open. Else a body made this entry: of the sweep, which has no row, or of a NIP-77 session whose final
+    /// row went before it came (docs/spec/flow.md#history-memory, "The hold").
+    opened: bool,
     asked: Asked,
     started_ms: i64,
     /// Copies of the session that wait for a fallback answer: its final row waits for them.
@@ -910,6 +929,7 @@ impl Open {
         Open {
             relay,
             runner,
+            opened: false,
             asked: Asked::default(),
             started_ms: 0,
             pending: 0,
@@ -1075,16 +1095,17 @@ impl Stage {
                 rejected,
                 violation,
             } => {
-                let sweep = self
-                    .hub
-                    .as_ref()
-                    .is_some_and(|h| h.state().sweeps.contains(&session));
                 // The verdicts of the fetch, once each: the metric, the day of the relay that served them, and the
-                // final row of the NIP-77 session that asked; the sweep has no row (docs/spec/collect.md#verification).
+                // final row of the NIP-77 session that asked (docs/spec/collect.md#verification).
                 self.count_rejects(&rejected);
                 self.board.rejected(relay, self.clock.now_ms(), &rejected);
-                if !sweep && let Some(open) = self.sessions.get_mut(&session) {
-                    add_counts(&mut open.fetched, &rejected);
+                if let Some(open) = self.sessions.get_mut(&session) {
+                    if open.opened {
+                        add_counts(&mut open.fetched, &rejected);
+                    } else {
+                        // No final row ends the entry that its copies made (`copy`).
+                        self.sessions.remove(&session);
+                    }
                 }
                 let t = Toward::Fetched {
                     session,
@@ -1193,6 +1214,7 @@ impl Stage {
                     .sessions
                     .entry(o.session)
                     .or_insert_with(|| Open::new(o.relay, runner));
+                open.opened = true;
                 open.asked = Asked::parse(&o.filter);
                 open.started_ms = o.started_ms;
                 if let Some(hub) = &self.hub {
@@ -1275,11 +1297,14 @@ impl Stage {
     /// taken as new and a history copy waits. Its hold is chosen now, from its session (`Open::hold`).
     async fn copy(&mut self, copy: Admitted, permit: Permit) -> Result<(), Closed> {
         let now = self.clock.now_ms();
-        let (session, hub) = (copy.session(), &self.hub);
-        // A sweep session has no open row: its first copy makes its entry.
-        let open = self.sessions.entry(session).or_insert_with(|| {
-            Open::new(copy.relay(), hub.as_ref().is_some_and(|h| h.runs(session)))
-        });
+        let session = copy.session();
+        // Each session that an actor opens has its entry before its first copy: with no entry this is a body of the
+        // runner's fetch (`Open::opened`).
+        let runner = self.hub.is_some();
+        let open = self
+            .sessions
+            .entry(session)
+            .or_insert_with(|| Open::new(copy.relay(), runner));
         if !open.asked.matches(copy.event()) {
             // Dropped, but the relay gave a copy: the seen-on-no-other share counts a copy of any result.
             let (relay, id) = (copy.relay(), copy.event().id);
@@ -1859,7 +1884,8 @@ impl Stage {
     }
 
     /// The delivery of `bodies` and `cursors`, `None` with no row to send. A body that the map does not hold never
-    /// reached the chain, or its id left the map since the sweep found it there: its rows stay, and are found again.
+    /// reached the chain, or its id left the map since the sweep found it there, as when a hold of the memory closed its
+    /// window (docs/spec/flow.md#history-memory): its rows stay, and are found again.
     fn delivery(&self, bodies: Vec<Body>, cursors: Vec<CursorMove>) -> Option<Delivery> {
         let mut d = Delivery {
             cursors,
@@ -2205,8 +2231,7 @@ impl Stage {
         if let Some(o) = open {
             add_counts(&mut rejected, &o.fetched);
         }
-        let missing_known =
-            (self.hub.as_ref()).and_then(|h| h.state().missing_known.remove(&e.session));
+        let missing_known = self.hub.as_ref().map(|h| h.take_missing(e.session));
         Some(SessionRow {
             id: e.session,
             relay: e.relay,
