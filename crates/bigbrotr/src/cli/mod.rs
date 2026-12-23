@@ -107,6 +107,12 @@ pub(crate) enum Command {
     /// test
     #[command(subcommand)]
     Notify(NotifyCmd),
+    /// Print the login link of the pages; it holds a secret
+    Open {
+        /// The name of a token of the tokens file; default: ops
+        #[arg(long, value_name = "NAME")]
+        token: Option<String>,
+    },
     /// Print shell completions
     #[command(after_help = "Install:
   bash  bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr

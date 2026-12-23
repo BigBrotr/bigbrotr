@@ -14,6 +14,7 @@ pub(crate) mod kinds;
 mod phase_two;
 mod role;
 pub(crate) mod seeds;
+pub(crate) mod serve;
 pub(crate) mod size;
 
 use std::collections::HashMap;
@@ -25,6 +26,7 @@ use bigbrotr_core::Level;
 use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
+use bigbrotr_serve::settings::Settings;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -93,6 +95,8 @@ pub(crate) struct Config {
     pub(crate) identity: Identity,
     pub(crate) census: Census,
     pub(crate) publish: Publish,
+    /// `[serve]`.
+    pub(crate) serve: Settings,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
     pub(crate) memory: Option<u64>,
     pub(crate) disk_free_min: DiskFreeMin,
@@ -119,6 +123,7 @@ impl Default for Config {
             identity: Identity::default(),
             census: Census::default(),
             publish: Publish::default(),
+            serve: Settings::default(),
             memory: None,
             disk_free_min: DiskFreeMin::Auto,
             bandwidth: Some(BANDWIDTH),
@@ -293,7 +298,7 @@ pub(crate) struct Finding {
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
     /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
     /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
-    /// `publish-relays`, `key-file`, `vantage`.
+    /// `publish-relays`, `key-file`, `vantage`, `access`, `origin`, `proxy-address`, `surface`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -679,7 +684,11 @@ impl File {
         if holds_secret_key(item.get_ref()) {
             return "(a value with a secret key, not shown)".to_owned();
         }
-        let text = self.text.get(item.span()).unwrap_or("").trim();
+        let whole = self.text.get(item.span()).unwrap_or("");
+        if whole.contains(bigbrotr_serve::tokens::PREFIX) {
+            return "(a value with a token of serve, not shown)".to_owned();
+        }
+        let text = whole.trim();
         let Some((login, host)) = text.rsplit_once('@') else {
             return text.to_owned();
         };

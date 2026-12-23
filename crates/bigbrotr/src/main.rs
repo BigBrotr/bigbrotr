@@ -16,6 +16,7 @@ mod logs;
 mod machine;
 mod maintain;
 mod metrics;
+mod open;
 mod probe;
 mod prune;
 mod read;
@@ -171,6 +172,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, global, out),
+        Command::Open { token } => ended(open::command(token.as_deref(), out), out),
         Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
         // #705: the decision and the reload of the relay map.
         Command::Relay(RelayCmd::Alias(args)) => ended(relay::alias(&args), out),
@@ -275,7 +277,7 @@ fn schema_json(name: Option<&str>, out: &Out) -> u8 {
 }
 
 /// `[resources] disk_free_min` of the file of `-c` for the store commands whose `Facts` carry it (`doctor`, `backup run`,
-/// `backup verify`; docs/spec/deploy.md#backup). Without a checked file `backup verify` refuses and `doctor` shows no
+/// `backup verify`; docs/spec/deploy.md#backup), and for `doctor` whether a public serve has a proxy in front. Without a checked file `backup verify` refuses and `doctor` shows no
 /// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
 /// may ship none.
 fn with_disk_free_min(
@@ -291,7 +293,11 @@ fn with_disk_free_min(
     else {
         return cmd;
     };
-    facts.config = file_of_store(global, seeds());
+    let checked = config::check(&global.config, date::Date::today(), seeds());
+    facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
+        config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
+    });
+    facts.config = of_store(global, checked);
     cmd
 }
 
@@ -301,7 +307,13 @@ fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
-    let checked = config::check(&global.config, date::Date::today(), seeds);
+    of_store(
+        global,
+        config::check(&global.config, date::Date::today(), seeds),
+    )
+}
+
+fn of_store(global: &Global, checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
     checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
         path: global.config.clone(),
         disk_free_min: c.disk_free_min.of_store(),

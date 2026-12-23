@@ -272,6 +272,8 @@ pub enum Sought {
     /// A statistics question.
     Question,
     Backup,
+    /// A name of the tokens file.
+    Token,
     /// A path of the HTTP surface.
     Route,
 }
@@ -286,6 +288,7 @@ impl Sought {
             Sought::Relay => "relay",
             Sought::Question => "question",
             Sought::Backup => "backup",
+            Sought::Token => "token",
             Sought::Route => "route",
         }
     }

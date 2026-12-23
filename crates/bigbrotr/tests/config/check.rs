@@ -20,6 +20,8 @@ pub(super) mod seed_list;
 
 #[path = "outward.rs"]
 mod outward;
+#[path = "serve.rs"]
+mod serve;
 
 /// The host of a run: the seed list and the setup variables of docs/spec/config.md#setup-gaps that are set.
 struct Host<'a> {
@@ -2763,10 +2765,10 @@ fn errors_v03() {
         ),
         (
             "later table",
-            format!("[collect]\n{relays}{res}[serve]\naccess = \"public\"\n"),
+            format!("[collect]\n{relays}{res}[search]\nenabled = false\n"),
             "later-release",
             5,
-            "[serve]",
+            "[search]",
         ),
     ];
     let fixes = ["write", "remove", "split", "did you mean", "keep", "list"];

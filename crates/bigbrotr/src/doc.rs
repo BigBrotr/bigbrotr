@@ -76,6 +76,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::key::WrittenDoc<crate::key::ImportFormat>),
         },
         Document {
+            name: "open",
+            major: 1,
+            schema: || schemars::schema_for!(crate::open::OpenDoc),
+        },
+        Document {
             name: "maintain.rebuild",
             major: 1,
             schema: || schemars::schema_for!(crate::rebuild::RebuildDoc),

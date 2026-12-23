@@ -9,13 +9,15 @@ use bigbrotr_core::url::RelayUrl;
 use super::kinds::{self, Rule};
 use super::{Config, Connections, Directory, DiskFreeMin, File, Item, Quantity, Relays, size};
 
-/// A service that runs on keys of the file. `serve` joins with its release (v0.6).
+/// A service that runs on keys of the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Service {
     Migrate,
     Collect,
     Census,
     Maintain,
+    /// It reads every key, because it shows the file, so no row but those of `[serve]` names it.
+    Serve,
 }
 
 /// One key of the file.
@@ -36,9 +38,13 @@ impl Key {
     pub(super) fn path(&self) -> String {
         format!("{}.{}", self.table, self.name)
     }
+
+    pub(super) fn read_by(&self, service: Service) -> bool {
+        service == Service::Serve || self.readers.contains(&service)
+    }
 }
 
-use Service::{Census, Collect, Maintain, Migrate};
+use Service::{Census, Collect, Maintain, Migrate, Serve};
 
 /// In the order of docs/spec/config.md#reload, the order of the file of a role.
 pub(crate) const KEYS: &[Key] = &[
@@ -371,6 +377,58 @@ pub(crate) const KEYS: &[Key] = &[
         },
         write: |c| Some(string(c.publish.vantage.text())),
     },
+    Key {
+        table: "serve",
+        name: "access",
+        readers: &[Serve],
+        read: |file, item, config| {
+            if let Some(access) = file.access(item) {
+                config.serve.access = access;
+            }
+        },
+        write: |c| Some(string(c.serve.access.as_str())),
+    },
+    Key {
+        table: "serve",
+        name: "allowed_origins",
+        readers: &[Serve],
+        read: |file, item, config| {
+            if let Some(origins) = file.allowed_origins(item) {
+                config.serve.allowed_origins = origins;
+            }
+        },
+        write: |c| Some(list(c.serve.allowed_origins.iter().map(|o| o.as_str()))),
+    },
+    Key {
+        table: "serve",
+        name: "trusted_proxies",
+        readers: &[Serve],
+        read: |file, item, config| {
+            if let Some(proxies) = file.trusted_proxies(item) {
+                config.serve.trusted_proxies = proxies;
+            }
+        },
+        write: |c| {
+            let proxies: Vec<String> = c
+                .serve
+                .trusted_proxies
+                .iter()
+                .map(|b| b.to_string())
+                .collect();
+            Some(list(proxies.iter().map(String::as_str)))
+        },
+    },
+    Key {
+        table: "serve",
+        name: "surfaces",
+        readers: &[Serve],
+        read: |file, item, config| {
+            if let Some(surfaces) = file.surfaces(item) {
+                config.serve.surfaces = surfaces;
+            }
+        },
+        write: |c| Some(list(c.serve.surfaces.iter().map(|s| s.as_str()))),
+    },
 ];
 
 /// The keys and the tables (`[name]`) of later releases, each with its release: an error that names the release, not an
@@ -379,7 +437,7 @@ pub(crate) const KEYS: &[Key] = &[
 pub(super) const LATER: &[(&str, &str)] = &[
     ("collect.marked", "v0.5"),
     ("[rank]", "v0.10"),
-    ("[serve]", "v0.6"),
+    ("serve.url", "v0.9"),
     ("[search]", "v0.9"),
 ];
 
@@ -423,10 +481,7 @@ pub(super) fn value(path: &str, config: &Config) -> Option<String> {
 
 /// Whether the service `service` reads the key at `path`; the whole file (`None`) reads every key.
 pub(super) fn reads(service: Option<Service>, path: &str) -> bool {
-    service.is_none_or(|s| {
-        KEYS.iter()
-            .any(|k| k.path() == path && k.readers.contains(&s))
-    })
+    service.is_none_or(|s| KEYS.iter().any(|k| k.path() == path && k.read_by(s)))
 }
 
 /// A string of TOML. JSON writes a subset of its basic strings for every text without the character DEL, which no value

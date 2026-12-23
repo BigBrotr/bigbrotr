@@ -858,7 +858,7 @@ setup     backup none · notify off · heartbeat off
 | Endpoint | Meaning |
 |---|---|
 | `/healthz` | the process is alive: 200 while it answers |
-| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s; maintain: a tick that both engines answered ended in the last 30 s); else 503 with the reason |
+| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s; maintain: a tick that both engines answered ended in the last 30 s; serve: both engines answer and hold their schema); else 503 with the reason |
 | `/metrics` | Prometheus metrics, names `bb_<part>_…` after the part of the product that each measures ([code.md#metrics](code.md#metrics)), no per-relay label |
 | `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
 

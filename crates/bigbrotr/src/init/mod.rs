@@ -266,8 +266,7 @@ fn document(
     let mut files: Vec<String> = ["compose.yaml", "bigbrotr.toml", ".env"]
         .map(str::to_owned)
         .into();
-    files.extend(files::passwords().map(|name| format!("secrets/{name}")));
-    files.push(format!("secrets/{}", files::IDENTITY));
+    files.extend(files::secrets().map(|name| format!("secrets/{name}")));
     files.extend(deployed.files.into_iter().filter(|f| f != ".env"));
     files.extend(["bigbrotr".to_owned(), "README".to_owned()]);
     InitDoc {

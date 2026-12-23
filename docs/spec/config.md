@@ -666,8 +666,8 @@ Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the compu
 |---|---|---|---|
 | `access` | `"private"` or `"public"` | who may read: [access modes](#access-modes) | v0.6 |
 | `allowed_origins` | array of origins | the origins whose pages may send a token or a cookie, and any origin in `private` mode; an anonymous `GET` in `public` mode answers `*` without it ([api.md#access](api.md#access)) | v0.6 |
-| `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode) | v0.6 |
-| `surfaces` | array of `"web"`, `"api"`, `"relay"` | which read surfaces serve opens | v0.6 (`web`, `api`), v0.9 (`relay`) |
+| `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode). A block with the prefix 0 is refused, because each client could then name itself another address; so is a block whose address has bits after its prefix, and the error writes the block | v0.6 |
+| `surfaces` | array of `"web"`, `"api"`, `"relay"`, at least one | which read surfaces serve opens | v0.6 (`web`, `api`), v0.9 (`relay`) |
 | `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). `config check` refuses a value that the URL rules refuse, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
 
 Release: v0.6
@@ -682,7 +682,11 @@ The peer address is never a security boundary. Every operator resource needs a t
 | `private` (default) | required on every request, from the file named by `BIGBROTR_TOKENS_FILE`; `init` writes one operator token, and `bigbrotr open` prints a login URL that sets a signed cookie | nothing | any; the release `compose.yaml` publishes the port on `127.0.0.1:7070` only |
 | `public` | required for operator resources and credentials only ([api.md#access](api.md#access)) | every other page and route, the record as it is stored, read-only, through their own reader user, with a budget per request and a rate limit per address | any; TLS from a reverse proxy, for example the `proxy` Compose profile ([deploy.md#compose-override](deploy.md#compose-override)) |
 
-serve refuses to start without a tokens file. The budgets, quotas and error forms are in [api.md](api.md); the threat model and its tests are in [security.md](security.md).
+serve listens on `BIGBROTR_LISTEN`, an address and port, by default `127.0.0.1:7070`: the release `compose.yaml` sets `0.0.0.0:7070`, the address of the container. serve refuses to start without a tokens file. The budgets, quotas and error forms are in [api.md](api.md); the threat model and its tests are in [security.md](security.md).
+
+`config check` has a row for each key of `[serve]` that the file sets; the values at their defaults stand in the block `exposed` ([config check](#config-check)).
+
+Tests: `config::serve_defaults`, `config::serve_errors` (no message holds a token or the path of a URL), `config::proxy_needs_domain`.
 
 Restart: serve.
 

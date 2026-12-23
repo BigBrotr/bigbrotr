@@ -65,6 +65,9 @@ pub struct Facts {
     /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
     /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
+    /// Serve answers without a token and nothing stands in front of it (docs/spec/security.md#public-mode), as the app
+    /// reads it from the file and `.env`: a warning of `doctor`.
+    pub public_without_proxy: bool,
     /// `None` or empty: no target, a setup gap (docs/spec/deploy.md#backup). Compose gives an empty variable for a
     /// line that `.env` does not have.
     pub backup_url: Option<String>,
@@ -84,6 +87,7 @@ impl Default for Facts {
     fn default() -> Facts {
         Facts {
             config: None,
+            public_without_proxy: false,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")

@@ -116,6 +116,7 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[2],
     files::TABLES[3],
     files::TABLES[4],
+    files::TABLES[5],
 ];
 
 const TERMINAL: Style = Style {
@@ -337,11 +338,12 @@ fn enter_at_every_question() {
     let host = host(&seeds);
     let known = |(name, (bytes, mode)): (String, (Vec<u8>, u32))| {
         let bytes = if name.starts_with("secrets/") && !name.ends_with('/') {
-            // A password is 32 random bytes in hex, a key its bech32 form; each with its line feed.
-            let long = if name.ends_with("identity_key") {
-                64
-            } else {
-                65
+            // A password is 32 random bytes in hex, a key its bech32 form, a token a line of the tokens file; each with
+            // its line feed.
+            let long = match name.as_str() {
+                "secrets/identity_key" => 64,
+                "secrets/serve_tokens" => 71,
+                _ => 65,
             };
             assert_eq!((bytes.len(), mode), (long, 0o600), "{name}");
             Vec::new()
@@ -692,6 +694,42 @@ fn only_missing_secrets() {
         assert_eq!(file != &before[name], new, "{name}");
         assert_eq!(file.1, before[name].1, "{name}");
     }
+}
+
+/// Property: `init --yes` writes the token `ops`, the cookie key and the password of the public reader, each a file of
+/// its owner alone, and a second `init --secrets` keeps their bytes; two installations have other ones. Source of truth:
+/// the row of each file in docs/spec/deploy.md#secrets and its form in docs/spec/security.md#secrets.
+#[test]
+fn serve_secrets() {
+    let hex = |text: &str, digits: usize| {
+        let lower = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        assert!(text.len() == digits && text.bytes().all(lower), "{digits}");
+    };
+    let seeds = fixture(3_000_000);
+    let three = || {
+        ["serve_tokens", "serve_cookie_key", "ch_reader_public"]
+            .map(|f| text_of(&format!("secrets/{f}")))
+    };
+    let mut seen = Vec::new();
+    for folder in ["serve-secrets", "serve-secrets-2"] {
+        empty(folder);
+        yes(&[], &host(&seeds)).doc.unwrap();
+        let [tokens, cookie, reader] = three();
+        let secret = tokens.strip_prefix("ops bbt_").unwrap();
+        hex(secret.strip_suffix(" unlimited ops\n").unwrap(), 48);
+        hex(cookie.strip_suffix('\n').unwrap(), 64);
+        hex(reader.strip_suffix('\n').unwrap(), 64);
+        let there = files();
+        for name in ["serve_tokens", "serve_cookie_key", "ch_reader_public"] {
+            assert_eq!(there[&format!("secrets/{name}")].1, 0o600, "{name}");
+        }
+        command(&args(&["--secrets"]), &out()).unwrap();
+        assert_eq!(three(), [tokens.clone(), cookie.clone(), reader.clone()]);
+        seen.extend([tokens, cookie, reader]);
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 6, "each installation has its own");
 }
 
 /// Property: the `compose.yaml` that `init` writes has the bytes of the file of the release; where that file is not

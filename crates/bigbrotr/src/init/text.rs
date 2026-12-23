@@ -305,19 +305,18 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             format!("instance {}", inert(&host.instance)),
         ]],
     );
-    let passwords = doc
-        .files
-        .iter()
-        .filter(|f| f.starts_with("secrets/"))
-        .count()
-        - 1;
+    let engine = |f: &&String| f.starts_with("secrets/ch_") || f.starts_with("secrets/pg_");
+    let passwords = doc.files.iter().filter(engine).count();
     row(
         &mut s,
         "wrote",
         "secrets/",
-        &[one(format!(
-            "{passwords} engine passwords and the identity key, mode 0600"
-        ))],
+        &[
+            one(format!(
+                "{passwords} engine passwords and the identity key, mode 0600"
+            )),
+            one("the token and the cookie key of serve".to_owned()),
+        ],
     );
     let keep = "keep a copy of secrets/identity_key off this host: no backup holds it";
     s.line(&if style.tty {

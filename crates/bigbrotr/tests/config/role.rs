@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use bigbrotr_serve::settings::Settings;
 use sha2::{Digest, Sha256};
 
 use super::check_tests::seed_list;
@@ -16,15 +17,16 @@ use super::{Census, Config, File, Finding, Identity, Publish, Service, kinds};
 use crate::date::Date;
 use crate::maintain;
 
-const SERVICES: [(Service, &str); 4] = [
+const SERVICES: [(Service, &str); 5] = [
     (Service::Migrate, "migrate"),
     (Service::Collect, "collect"),
     (Service::Census, "census"),
     (Service::Maintain, "maintain"),
+    (Service::Serve, "serve"),
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-const SET: [(&str, &str); 30] = [
+const SET: [(&str, &str); 34] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -64,6 +66,10 @@ const SET: [(&str, &str); 30] = [
     ("census.publish.key_file", "\"secrets/monitor_key\""),
     ("census.publish.extended", "true"),
     ("census.publish.vantage", "\"u0\""),
+    ("serve.access", "\"public\""),
+    ("serve.allowed_origins", "[\"https://App.example.org:443\"]"),
+    ("serve.trusted_proxies", "[\"10.0.0.5\", \"2001:db8::/32\"]"),
+    ("serve.surfaces", "[\"api\"]"),
 ];
 
 /// Each field of `Config` with its value. The pattern names every field, so a new field does not compile until it is
@@ -102,6 +108,13 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
                 extended,
                 vantage,
             },
+        serve:
+            Settings {
+                access,
+                allowed_origins,
+                trusted_proxies,
+                surfaces,
+            },
         memory,
         disk_free_min,
         bandwidth,
@@ -138,6 +151,10 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("extended", format!("{extended:?}")),
         ("vantage", format!("{vantage:?}")),
         ("canary", format!("{canary:?}")),
+        ("access", format!("{access:?}")),
+        ("allowed_origins", format!("{allowed_origins:?}")),
+        ("trusted_proxies", format!("{trusted_proxies:?}")),
+        ("surfaces", format!("{surfaces:?}")),
         ("memory", format!("{memory:?}")),
         ("disk_free_min", format!("{disk_free_min:?}")),
         ("bandwidth", format!("{bandwidth:?}")),
@@ -272,7 +289,8 @@ fn table_of_the_spec() -> Vec<(String, BTreeSet<String>)> {
 /// one of the specification: each key of this build has the readers of its row, each other row is a key of a later
 /// release. A changed key changes the file of the services of its row and of no other; a comment, the order of the keys,
 /// another spelling of a value and a default that is written out change none. Source of truth: the fields of `Config`,
-/// which the pattern in `fields` names with no `..`, and the table of docs/spec/config.md#reload, read from the text.
+/// which the pattern in `fields` names with no `..`, and the table of docs/spec/config.md#reload, read from the text,
+/// where every row also names serve and only the rows of `[serve]` say so.
 #[test]
 fn role_files_follow_the_table() {
     let mut set_by_a_key = BTreeSet::new();
@@ -314,7 +332,7 @@ fn role_files_follow_the_table() {
 
     let files = |config: &Config| SERVICES.map(|(service, _)| role_file(config, service));
     let default = files(&Config::default());
-    assert_eq!(default, ["", "", "", ""], "no key at its default");
+    assert_eq!(default, ["", "", "", "", ""], "no key at its default");
     for (path, value) in SET {
         let config = alone(path, value);
         let key = KEYS.iter().find(|k| k.path() == path).unwrap();
@@ -323,7 +341,7 @@ fn role_files_follow_the_table() {
         {
             assert_eq!(
                 file != before,
-                key.readers.contains(service),
+                *service == Service::Serve || key.readers.contains(service),
                 "{path}: {name}"
             );
         }
@@ -365,11 +383,14 @@ fn role_starts_from_its_keys() {
                 .unwrap_or_else(|e| panic!("{name} from {from}: {e:?}"));
             let got = fields(&start.config);
             for (field, value) in &got {
-                let reads = row(key_of[field]).1.contains(name);
+                let reads = service == Service::Serve || row(key_of[field]).1.contains(name);
                 let want = fields(if reads { &whole } else { &default });
                 assert_eq!(*value, want[field], "{name} from {from}: {field}");
             }
-            let sized = matches!(service, Service::Collect | Service::Maintain);
+            let sized = matches!(
+                service,
+                Service::Collect | Service::Maintain | Service::Serve
+            );
             assert_eq!(start.derived.is_some(), sized, "{name} from {from}");
         }
     }
@@ -397,10 +418,11 @@ fn role_starts_from_its_keys() {
         let unknown = start(service, &format!("unknown-{name}"), &file("relay = 1\n"));
         assert_eq!(unknown.unwrap_err()[0].rule, "unknown-key", "{name}");
         let since = start(service, &format!("since-{name}"), &file("since = 5\n"));
-        assert_eq!(since.is_ok(), service != Service::Collect, "{name}");
+        let all = service == Service::Serve;
+        assert_eq!(since.is_ok(), !all && service != Service::Collect, "{name}");
         let canary = format!("{}[census]\ncanary = 5\n", file(""));
         let canary = start(service, &format!("canary-{name}"), &canary);
-        assert_eq!(canary.is_ok(), service != Service::Census, "{name}");
+        assert_eq!(canary.is_ok(), !all && service != Service::Census, "{name}");
         // The login of a URL is in no message, which a role logs.
         let login = "[collect]\nrelays = \"wss://user:hunter2@relay.example.com\"\n[resources]\nmemory = \"6GB\"\n";
         if let Err(errors) = start(service, &format!("login-{name}"), login) {

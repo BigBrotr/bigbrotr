@@ -15,7 +15,7 @@ use super::kinds::{Left, Rule};
 use super::{
     Collect, Config, Connections, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR, Load,
     MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window, build,
-    census, derived, keys, kinds,
+    census, derived, keys, kinds, serve,
 };
 
 impl File {
@@ -516,6 +516,12 @@ impl File {
                 }),
             ),
         ]);
+        // The defaults of `[serve]` open nothing without a token, so a file that leaves them has no row of it.
+        for (key, value) in serve::shown(&config.serve) {
+            if set(key) {
+                values.push(plain(key, value));
+            }
+        }
         values
     }
 }

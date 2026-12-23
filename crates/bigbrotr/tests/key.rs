@@ -406,12 +406,13 @@ fn full_disk_leaves_no_half_secret() {
     let out = bigbrotr(&dir, &["init", "--secrets"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let after = files();
-    assert_eq!(after.len(), 7, "{after:?}");
+    assert_eq!(after.len(), 9, "{after:?}");
     for (name, bytes) in after {
         // 64 hex digits or `nsec1` and 58 characters, then one newline; the file that was there is as it was.
         let whole = match name.as_str() {
             "ch_admin" => 5,
             "identity_key" => 64,
+            "serve_tokens" => 71,
             _ => 65,
         };
         assert_eq!(bytes, whole, "{name}");

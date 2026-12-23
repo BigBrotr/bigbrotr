@@ -362,6 +362,7 @@ Rules:
 | `bigbrotr.restore.plan/1` | `bigbrotr restore --dry-run` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
 | `bigbrotr.keys/1` | `bigbrotr key show` | — | [cli.md#key](cli.md#key) |
+| `bigbrotr.open/1` | `bigbrotr open` | `link`, `tunnel`, `public_link` | [cli.md#short-commands](cli.md#short-commands) |
 | `bigbrotr.<noun>.<action>/1`, `bigbrotr.<action>/1` | the reports of `prune`, `migrate`, `backup verify`, `key new`, `key import` | — | [cli.md](cli.md) |
 
 Tests: `text_renders_from_document` renders the text of every read command from a saved document and compares it with the text the command prints on the same database (v0.3). From v0.6, `cli_equals_http` runs each CLI command of the table and the HTTP request on the same database and compares the two documents byte for byte, after the volatile keys (`as_of_ms`, `heartbeat_age_s`) are removed. For `status` it first checks that the keys which serve cannot read (`config_hash`, `config_applied` of the document and of each role, `generated_current`, `config_fix`; [Status](#res-status)) are `null` in the HTTP body, then removes them from both documents.
@@ -1529,7 +1530,7 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
 | `cursor-filter-mismatch` | 400 | a cursor of another filter, or a cursor of a statistic whose table keeps only its last state and has a newer one ([Pagination](#pagination)) | start again without a cursor |
 | `token-required` | 401 | no valid token where the mode or the resource needs one | `Authorization: Bearer …`, or log in |
 | `token-scope` | 403 | a token with the scope `read` on an operator resource; the field `needs` names the scope | a token with that scope |
-| `not-found` | 404 | no such event, coordinate, author, relay, question, ranking or route, and the index is complete; or no such backup (`restore`, `backup verify`); the field `what` says which (`event`, `coordinate`, `author`, `relay`, `question`, `ranking`, `backup`, `route`) | — |
+| `not-found` | 404 | no such event, coordinate, author, relay, question, ranking or route, and the index is complete; or no such backup (`restore`, `backup verify`) or token (`open`); the field `what` says which (`event`, `coordinate`, `author`, `relay`, `question`, `ranking`, `backup`, `token`, `route`) | — |
 | `body-too-large` | 413 | POST body over 64 KiB | split the filter |
 | `query-too-broad` | 422 | the request does not fit its budget, and `detail` says why in one sentence for each cause: the estimate is over the budget; the next read is over what the request has left for it (`estimate` is that of the read, so it can be under the budget); ClickHouse counted a read over its row limit; a read took more than the memory of one query; the time ended (`estimate` is what was estimated until then); no path answers the filter; a read of one resource has no `estimate`, and a scan (`event --scan`) has no `budget` either, because its limits are those of SQL ([Budget per request](#budget)); for a search, `estimate.candidates` over `budget.max_candidates` ([Text search](#search)) | what `fix` names: fields to add, fewer values of a field, a lower `limit` ([Read paths](#read-paths), "The refusal"); the same request again, for a walk by arrival whose time ended ([Following new data](#arrival)); or SQL. A cursor belongs to its filter, so a request with another filter starts without it |
 | `rate-limited` | 429 | a quota is used; the field `quota` says which: `token`, `address`, `global` (all anonymous readers together) or `busy` (too many requests of this kind at once: a third `rank?from=` of all callers together) | wait for `retry_after_s` |
@@ -1607,7 +1608,8 @@ Rules:
 ```text
 server$ bigbrotr serve
 error: serve needs a tokens file with at least one token: secrets/serve_tokens is missing or empty
-  bigbrotr init writes it; to add a token by hand: printf 'ops bbt_%s unlimited ops\n' "$(openssl rand -hex 24)" >> secrets/serve_tokens
+bigbrotr init writes it, and bigbrotr init --secrets writes a missing one; to add a token by hand:
+  printf 'ops bbt_%s unlimited ops\n' "$(openssl rand -hex 24)" >> secrets/serve_tokens
 server$ bigbrotr serve
 INFO serve: listening addr=0.0.0.0:7070 access=private tokens=1 (ops)
 WARN serve: plain HTTP on a non-loopback address; turn on the proxy profile for TLS
