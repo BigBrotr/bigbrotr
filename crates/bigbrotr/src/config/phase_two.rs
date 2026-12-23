@@ -88,7 +88,9 @@ impl File {
             );
             self.warn("resources.transfer_per_month", "transfer", message);
         }
-        if let Limit::Months(n) = config.keep.limit {
+        if let Limit::Months(n) = config.keep.limit
+            && collects
+        {
             // `keep` counts back from the end of the record, which is this month at the latest.
             let kept = self.today.months_ago(n).month_start();
             let older = match derived.since {

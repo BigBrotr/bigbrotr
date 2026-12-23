@@ -2528,6 +2528,52 @@ async fn maintain_stops(db: &TempDb, role: common::role::Collect) {
     assert_eq!(maintain_state(db).await.as_deref(), Some("stopped"));
 }
 
+/// Property: maintain on the file of `init --store nothing`, with no collect on the database, writes the `governor` row,
+/// so `bigbrotr status` answers with exit 0, the verdict `ok` and no collect; 40 s after its first tick, past the 30 s in
+/// which it judges no role after its start, `RoleDown` has not fired. Source of truth: docs/spec/config.md#questions (when
+/// every kind is `skip`, collect does not run), docs/spec/flow.md#alerts (`RoleDown`) and #governor.
+#[tokio::test]
+async fn maintain_with_no_collect() {
+    let db = TempDb::new().await;
+    let config = collect_file(
+        "maintain-no-collect",
+        "default = \"skip\"\n",
+        "encrypted = \"skip\"\n",
+    );
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0".to_owned()),
+        ("BIGBROTR_CONFIG", config),
+        (
+            "BIGBROTR_SEEDS",
+            common::seeds(3_000_000).display().to_string(),
+        ),
+        ("BIGBROTR_CLICKHOUSE_URL", ch),
+        ("BIGBROTR_POSTGRES_URL", pg),
+    ];
+    let role = maintain_ticks(&db, &env).await;
+    common::role::wait_until("a governor row 40 s after the start", &role, || async {
+        let sql = "SELECT EXISTS (SELECT FROM governor g, role_status r WHERE r.role = 'maintain' \
+                   AND g.at > r.since + interval '40 s')";
+        db.postgres()
+            .query_one(sql, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    })
+    .await;
+    let fired = "SELECT since IS NOT NULL FROM alert_state WHERE alert = 'RoleDown'";
+    let fired = db.postgres().query_one(fired, &[]).await.unwrap();
+    assert!(!fired.get::<_, bool>(0), "RoleDown has fired");
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let out = bigbrotr(&["status", "--json"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["verdict"]["state"], "ok", "{doc}");
+    assert_eq!(doc["roles"]["collect"], Value::Null);
+    maintain_stops(&db, role).await;
+}
+
 /// Property: a prune killed after step 0, 2 or 3 is finished by the next start of `maintain`, before its first tick:
 /// at that tick the `prune_log` row is `done` at step 3 and the month is gone; the role then runs until SIGTERM, which
 /// ends it with exit 0 and the status row `stopped`. A prune that still runs in another process (its lock held) is

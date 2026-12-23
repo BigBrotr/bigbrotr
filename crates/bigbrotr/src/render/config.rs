@@ -349,6 +349,7 @@ fn filter_lines(f: &FilterPlan) -> Vec<String> {
             format!("{who} for all kinds;"),
             "skipped kinds are dropped at admission".to_owned(),
         ],
+        Some(kinds) if kinds.is_empty() => vec!["no kind: collect does not run".to_owned()],
         Some(kinds) => vec![format!(
             "{who} for kinds {} only",
             kinds::runs(kinds.iter().copied())

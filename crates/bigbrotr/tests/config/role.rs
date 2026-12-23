@@ -434,6 +434,46 @@ fn role_starts_from_its_keys() {
     }
 }
 
+/// Property: collect and maintain derive from their keys what the whole file gives, for each key at a value that is not
+/// its default and for a file in which every kind is `skip`: collect every value, maintain those that it uses, the
+/// shares and whether collect runs. The same from its own file. Source of truth: the values of the whole file.
+#[test]
+fn role_derives_what_the_file_gives() {
+    let skip = [
+        ("collect.default", "\"skip\""),
+        ("collect.kinds", "{ encrypted = \"skip\" }"),
+    ];
+    let relays = ("collect.relays", "[\"wss://a.example.com\"]");
+    let one = |path, value| [relays, MEMORY, (path, value)];
+    let mut files: Vec<String> = SET
+        .iter()
+        .filter(|(path, _)| *path != MEMORY.0 && *path != relays.0)
+        .map(|(path, value)| toml(&one(path, value)))
+        .collect();
+    files.push(toml(&[relays, skip[0], skip[1], MEMORY]));
+    let mut runs = BTreeSet::new();
+    for text in &files {
+        let config = whole("derives", text);
+        let seeds = super::seeds::parse(&seed_list::text(3_000_000)).unwrap();
+        let memory = config.memory.unwrap();
+        let all = super::Derived::of(&config, memory, Date::today(), &seeds);
+        runs.insert(all.collects);
+        for service in [Service::Collect, Service::Maintain] {
+            let own = role_file(&config, service);
+            for text in [text, &own] {
+                let derived = start(service, "derives-role", text).unwrap().derived;
+                let derived = derived.unwrap();
+                if service == Service::Collect {
+                    assert_eq!(format!("{derived:?}"), format!("{all:?}"), "{text}");
+                }
+                assert_eq!(derived.collects, all.collects, "{service:?}: {text}");
+                assert_eq!(derived.split, all.split, "{service:?}: {text}");
+            }
+        }
+    }
+    assert_eq!(runs.len(), 2, "a file with collect and one without");
+}
+
 /// Property: maintain names the installation in its notifications with `[identity] name`, from the whole file and from
 /// its own; with no name or an empty one, with `BIGBROTR_INSTANCE`. Source of truth: "The name of the installation in
 /// notifications" of docs/spec/config.md#identity.

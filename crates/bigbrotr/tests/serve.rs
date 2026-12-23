@@ -42,7 +42,7 @@ impl Folder {
         cmd.args(args)
             .current_dir(&self.0)
             .env("BIGBROTR_SEEDS", common::seeds(3_000_000))
-            .env("BIGBROTR_SECRETS_DIR", self.0.join("secrets"))
+            .env("BIGBROTR_SECRETS_DIR", "secrets")
             .envs(env.iter().copied())
             .stdin(Stdio::null());
         cmd

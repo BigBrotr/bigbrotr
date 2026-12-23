@@ -26,16 +26,18 @@ pub(crate) fn derived() -> Derived {
     derived_of(std::path::Path::new(path))
 }
 
-/// The limits of the file of `init --store nothing`: collect does not run.
+/// The limits that maintain starts with on the file of `init --store nothing`: collect does not run.
 pub(crate) fn monitor_only() -> Derived {
     let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
                 [resources]\nmemory = \"6GB\"\n";
+    let name = format!("bigbrotr-monitor-only-{}.toml", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, text).unwrap();
     let today = Date::parse_day("2027-01-21").unwrap();
     let seeds = config::check_tests::fixture(3_000_000);
-    let checked = config::check_text(text.to_owned(), today, &seeds);
-    let derived = checked.valid.unwrap().1;
-    assert!(!derived.collects);
-    derived
+    let start = config::for_role(&path, config::Service::Maintain, today, Some(Ok(seeds)));
+    std::fs::remove_file(&path).unwrap();
+    start.unwrap().derived.unwrap()
 }
 
 /// `derived` of the file at `path`.

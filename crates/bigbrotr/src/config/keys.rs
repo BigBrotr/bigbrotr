@@ -111,7 +111,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "default",
-        readers: &[Collect, Census],
+        readers: &[Collect, Census, Maintain],
         read: |file, item, config| {
             if let Some(level) = file.level("collect.default", "default", item) {
                 config.kinds.default.level = level;
@@ -123,7 +123,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "kinds",
-        readers: &[Collect, Census],
+        readers: &[Collect, Census, Maintain],
         read: |file, item, config| {
             if let Some(rules) = file.table("collect.kinds", item) {
                 file.kind_rules(rules, &mut config.kinds);

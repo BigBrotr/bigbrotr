@@ -387,7 +387,7 @@ fn monitor_only_check() {
     let skip = "default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n";
     let line =
         "collect does not run: every kind is skip; census measures the relays of [collect] relays";
-    let left = "since = \"180 days\"\nmax_event_size = \"200KB\"\n";
+    let left = "since = \"2 years\"\nkeep = \"6 months\"\nmax_event_size = \"200KB\"\n";
     let connections = "connections = 40\ntransfer_per_month = \"1GB\"\n";
     for (name, collect, tables) in [
         ("measure", skip.to_owned(), ""),
@@ -418,6 +418,9 @@ fn monitor_only_check() {
         for part in ["\ncollect ", "\ntraffic ", "\nestimate "] {
             assert!(!text.contains(part), "{part}: {text}");
         }
+        let filters = text.lines().filter(|l| l.starts_with("filters "));
+        let filters: Vec<&str> = filters.map(|l| l["filters ".len()..].trim()).collect();
+        assert_eq!(filters, ["no kind: collect does not run"], "{text}");
     }
     let off = whole("measure-off", &format!("provenance = \"off\"\n{skip}"), "");
     assert_eq!(check(&off, &["--strict"]).0, 3);
