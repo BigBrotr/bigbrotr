@@ -2384,8 +2384,9 @@ mod tests {
     }
 
     // plan::nip77_asks_settled_seconds. Property: a NIP-77 relay is asked up to 10 minutes before the clock and a paged
-    // one up to the clock; a recovery window that ends later waits, and is then asked whole in one session. Hostile: a
-    // clock and a `since` inside those 10 minutes ask nothing. Source of truth: docs/spec/collect.md#settled-top, the
+    // one up to the clock; a recovery window that ends later waits, and is then asked whole in one session. A month
+    // that ended 10 minutes ago or more is asked whole, one that ended a second later up to the settled second. Hostile:
+    // a clock and a `since` inside those 10 minutes ask nothing. Source of truth: docs/spec/collect.md#settled-top, the
     // windows by hand.
     #[test]
     fn nip77_asks_settled_seconds() {
@@ -2404,6 +2405,14 @@ mod tests {
         assert_eq!(at(&fresh(Class::Paged), NOW, day.t_from), Some(day));
         assert_eq!(at(&fresh(Class::Nip77), NOW, NOW - 600), None);
         assert_eq!(at(&fresh(Class::Nip77), 599, 0), None);
+        for (clock, end) in [(DEC + 599, DEC - 1), (DEC + 600, DEC)] {
+            let asked = at(&fresh(Class::Nip77), clock, NOV);
+            assert_eq!(asked, Some(w(NOV, end)), "{clock}");
+        }
+        let mut below = fresh(Class::Nip77);
+        below.cursor = Some(DEC);
+        below.covered = vec![w(DEC, NOW - 600)];
+        assert_eq!(at(&below, NOW, NOV), Some(w(NOV, DEC)));
 
         let mut walked = fresh(Class::Nip77);
         walked.cursor = Some(day.t_from);

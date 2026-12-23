@@ -498,6 +498,8 @@ impl<'a> Harness<'a> {
 // more history of the relay; `bb_bigbrotr_unserved_ids_total` reads 1. The bodies of the 9,999 served ids of the newest
 // month are stored before, from another relay, so only the unserved id is wanted there; every id of the older month
 // is wanted and served.
+// The clock of the plan is 10 minutes past the end of 2023-11, the first second at which a NIP-77 session asks that
+// month whole (docs/spec/collect.md#settled-top).
 // Source of truth: the calendar months written out above; the unserved id is the one need id that is not in the
 // corpus given to the replay relay; the record read as the admin user, with SQL of this test; the text exposition of
 // the registry.
@@ -566,7 +568,7 @@ async fn unserved_id_covers_window() {
 
     let handle = run.actor(relay, url);
     let inputs = |covered| Inputs {
-        clock: DEC_1,
+        clock: DEC_1 + 600,
         since: OCT_1,
         relays: vec![plan::Relay {
             id: relay,

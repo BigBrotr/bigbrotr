@@ -2449,6 +2449,69 @@ async fn skipped_kind_present() {
     assert_eq!(held, 0, "no body of a skipped kind");
 }
 
+// neg::known_ids_of_a_kind_at_skip (docs/spec/collect.md#spot-checks, the NIP-77 rows). Property: no check of a NIP-77
+// session asks an id of a kind that is at `skip` now and was kept before, as collect keeps no copy that would say that
+// the relay served it: a relay that serves all that it lists ends `ok` with no `missing`. The record holds 100 events
+// of kind 7 and 100 of kind 1 of 2023-11, the relay lists and serves these 200, and kind 7 is at `skip`. The record
+// also says that the relay had 25 more of kind 7 and 2 of kind 1, which it left out since: the have sample asks the 2.
+// Hostile: a relay that withholds 10 of the 100 of kind 1 still ends `violation`, so the ids of kind 7 hide nothing.
+// Sources of truth: the request logs of the relays; `sessions FINAL` by SQL; the kinds of the events made here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn known_ids_of_a_kind_at_skip() {
+    let db = TempDb::new().await;
+    let skipped = of_kind(100, 7, NOV_1 + 86_400);
+    let kept = of_kind(100, 1, NOV_1 + 2 * 86_400);
+    let left_skipped = of_kind(25, 7, NOV_1 + 3 * 86_400);
+    let left_kept = of_kind(2, 1, NOV_1 + 4 * 86_400);
+    let listed: Vec<Event> = skipped.iter().chain(&kept).cloned().collect();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let mut own = sweep::Own::default();
+    let a = own.add(&db, &listed, nip77, None).await;
+    let withhold = Hostile::Withhold {
+        ids: kept[..10].iter().map(|e| e.id).collect(),
+    };
+    let b = own.add(&db, &listed, nip77, Some(withhold)).await;
+    let x = super::spot::elsewhere(&db).await;
+    let copies: Vec<(&Event, RelayId)> = listed
+        .iter()
+        .map(|e| (e, x))
+        .chain(left_skipped.iter().chain(&left_kept).map(|e| (e, a)))
+        .collect();
+    sightings_by_writer(&db, &copies).await;
+    let policy = KindPolicy::new(
+        &[(bigbrotr_core::policy::Selector::Kind(Kind(7)), Level::Skip)],
+        Level::Full,
+    )
+    .unwrap();
+    let wiring = Wiring {
+        policy,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    let ended = async |relay| super::spot::asked_november(&db, relay, "neg").await;
+    role.until("a final row of 2023-11 on each", || async {
+        !ended(a).await.is_empty() && !ended(b).await.is_empty()
+    })
+    .await;
+    role.stop().await;
+
+    let (status, .., missing, _) = ended(a).await.remove(0);
+    assert_eq!((status.as_str(), missing), ("ok", 0));
+    let (status, .., missing, _) = ended(b).await.remove(0);
+    assert_eq!((status.as_str(), missing), ("violation", 10));
+    let of_skip: BTreeSet<EventId> = ids_of(&skipped)
+        .into_iter()
+        .chain(ids_of(&left_skipped))
+        .collect();
+    for net in &own.nets {
+        let asked: BTreeSet<EventId> = asked_by_id(net, 0).into_iter().flatten().collect();
+        assert!(asked.is_disjoint(&of_skip), "a kind at `skip` is asked");
+    }
+    let asked: BTreeSet<EventId> = asked_by_id(&own.nets[0], 0).into_iter().flatten().collect();
+    assert_eq!(asked.intersection(&ids_of(&kept)).count(), 20);
+    assert!(asked.is_superset(&ids_of(&left_kept)));
+}
+
 // neg::skipped_bodies_are_served (docs/spec/collect.md#nip77, "Unserved ids"). Property: a body that came answers its
 // id, whatever collect does with it then. A lists 500 ids of 2023-11, 450 of an ephemeral kind, which the default policy
 // has at `skip`, and B lists the same: with all served, each id is asked once over both, none is `missing`, both end

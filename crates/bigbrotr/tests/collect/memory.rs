@@ -18,6 +18,7 @@ use bigbrotr_store::testkit::{TempDb, fresh_name};
 
 use super::common::role::{DEADLINE, count, epochs, get, replay, urls};
 use super::history::history_env;
+use super::served::scrape;
 
 /// The share of collect at `memory` GB of the config: the `mem_limit` of its container (docs/spec/config.md#shares).
 const fn share_of(gb: u64) -> u64 {
@@ -178,12 +179,18 @@ impl Drop for Limited {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn over_its_share_history_stops() {
     let db = TempDb::new().await;
-    // Dated after now: the start load of the map takes them (`Map::load_held`), and no window of history does.
+    // Dated from 16 h to 40 h after now: the live range of the map, which its start load reads from `events`, holds them,
+    // and no window of history does (docs/spec/collect.md#dedupe-map).
     let live = Shape {
         stored: 1_000_000,
+        days: 1,
         ..SMALL
     };
-    stored_elsewhere(&db, &live, now_s() + 100 * 86_400).await;
+    stored_elsewhere(&db, &live, now_s() + 40 * 3_600).await;
+    let bodies = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins)
+         SELECT kind, unhex(repeat('0a', 32)), created_at, id, unhex(repeat('00', 64)), [], '', 0, 'full', ins
+         FROM sightings SETTINGS max_insert_threads = 1, max_threads = 1, max_memory_usage = 1000000000";
+    db.clickhouse().query(bodies).execute().await.unwrap();
     let corpus = synthetic_at(20_000, now_s() - 100_000);
     let net = replay(1, corpus, Rate::off()).await;
     let env = history_env(&db, &urls(&net));
@@ -215,6 +222,8 @@ async fn over_its_share_history_stops() {
         lines.map(of).collect()
     };
     assert_eq!(governor(&c), []);
+    let entries = scrape(c.listening().unwrap()).await.unwrap()["bb_store_dedupe_entries"];
+    assert!(entries >= 1_000_000.0, "the map holds {entries}");
 
     let used = c.used();
     c.limit(used / 10 * 11);

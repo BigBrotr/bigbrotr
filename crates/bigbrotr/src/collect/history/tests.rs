@@ -1627,7 +1627,7 @@ async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
 }
 
 /// The copy of `e` that `relay` gave by `method`, now.
-fn admitted(e: &Event, relay: RelayId, method: Method) -> verify::Admitted {
+fn admitted(e: &Event, relay: RelayId, method: Method) -> Result<verify::Admitted, verify::Reject> {
     let r = Received {
         relay,
         session: SessionId(1),
@@ -1636,7 +1636,7 @@ fn admitted(e: &Event, relay: RelayId, method: Method) -> verify::Admitted {
         recv_ms: crate::date::now_ms(),
         permit: Pool::new(1, 0, 0).try_take(PoolKind::Live, 1).unwrap(),
     };
-    verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap()
+    verify::admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None)
 }
 
 /// `sightings_by_writer` with the method `method`.
@@ -1646,7 +1646,7 @@ async fn sightings_by_writer_as(db: &TempDb, copies: &[(&Event, RelayId)], metho
     let next: i64 = db.postgres().query_one(next, &[]).await.unwrap().get(0);
     let mut epoch = testkit::epoch(u64::try_from(next).unwrap());
     for (e, relay) in copies {
-        epoch.push(admitted(e, *relay, method), Seen::New);
+        epoch.push(admitted(e, *relay, method).unwrap(), Seen::New);
     }
     let now = crate::date::now_ms();
     testkit::seal(&mut epoch, now, now);

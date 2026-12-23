@@ -5,7 +5,7 @@
 use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 
-use super::super::super::spot::{Named, Stretch};
+use super::super::super::spot::{AskedKinds, Named, Stretch};
 use super::super::Checker;
 use super::asks::{steps_on, write_class};
 use super::relays::live_sessions;
@@ -40,7 +40,7 @@ fn asked_ids(net: &bigbrotr_replay::Handle, i: usize) -> BTreeSet<EventId> {
 
 /// The closed history sessions of `relay` by `method` (`req`, `neg`) that asked 2023-11, oldest first: (status,
 /// t_from, t_to, found, missing, ended in ms).
-async fn asked_november(
+pub(super) async fn asked_november(
     db: &TempDb,
     relay: RelayId,
     method: &str,
@@ -1589,8 +1589,7 @@ fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::S
             },
             started: START_S,
             saturated: vec![full],
-            kinds: None,
-            skipped: Vec::new(),
+            kinds: AskedKinds::default(),
             named: Named::walked(named),
         },
         of_neg: None,
