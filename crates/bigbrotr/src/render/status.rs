@@ -757,7 +757,7 @@ fn alerts(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 /// `on · last alert sent 09:12 UTC · heartbeat on`, and each target that takes no post on a line of its own, with
 /// `last_sent_ms` (docs/spec/api.md#res-status): `since` when the alert fails, but `at` the last request of the
 /// heartbeat, which is not retried. Never a URL (docs/spec/deploy.md#monitoring). The heartbeat stops while the
-/// verdict is `fail`. No line with both off: `setup` says it.
+/// verdict is `fail`, and while maintain evaluates no rule (`unknown`). No line with both off: `setup` says it.
 fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     if ![&doc.notify, &doc.heartbeat]
         .into_iter()
@@ -780,7 +780,12 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     }
     let beats = running(&doc.heartbeat);
     facts.push(match &beats {
-        Some(_) if doc.verdict.state == VerdictState::Fail => {
+        Some(_)
+            if matches!(
+                doc.verdict.state,
+                VerdictState::Fail | VerdictState::Unknown
+            ) =>
+        {
             let since = doc
                 .alerts
                 .iter()

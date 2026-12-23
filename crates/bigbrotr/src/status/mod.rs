@@ -301,9 +301,11 @@ fn ended(rows: &[Alert], now_ms: i64) -> Vec<EndedAlert> {
     ended
 }
 
-/// maintain evaluated the rules in the last 3 ticks.
+/// maintain evaluated the rules in the last 3 ticks. A time further ahead is of a clock that was set back since: it says
+/// nothing of now.
 fn judged_now(maintain: &RoleStatus, now_ms: i64) -> bool {
-    field::<i64>(maintain, EVALUATED).is_some_and(|at| now_ms.saturating_sub(at) <= STALE_MS)
+    field::<i64>(maintain, EVALUATED)
+        .is_some_and(|at| (-STALE_MS..=STALE_MS).contains(&now_ms.saturating_sub(at)))
 }
 
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a role that is down, by its
@@ -371,6 +373,9 @@ fn verdict(
         ),
         Some(r) => (
             match field::<i64>(r, EVALUATED) {
+                Some(at) if at > now_ms => {
+                    "the last check of maintain is later than now: a clock was set back".to_owned()
+                }
                 Some(at) => {
                     let age = age(unsigned(now_ms.saturating_sub(at)));
                     format!("maintain has checked nothing for {age}")

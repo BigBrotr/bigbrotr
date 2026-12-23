@@ -49,10 +49,11 @@ use bigbrotr_store::migrations::Machine;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::backup::{self, BackupCmd};
+use bigbrotr_store::ops::doctor::WrongFolder;
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::restore::whole;
 use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
-use bigbrotr_store::{Report, Store, StoreCmd};
+use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
 
@@ -484,19 +485,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             Ok(code) => code,
             Err(e) => Failure::store(&e).print(out),
         },
-        Err(UserError::Engine(e)) => match wrong_folder {
-            // An engine that cannot write in its folder does not start: that is what to mend first.
-            Some(folder) => Failure::config(
-                folder.detail,
-                format!(
-                    "a service of this installation cannot write in it, and doctor stopped: {}",
-                    e.problem().title
-                ),
-                folder.fix,
-            ),
-            None => Failure::store(&e),
-        }
-        .print(out),
+        Err(UserError::Engine(e)) => stopped(wrong_folder, &e).print(out),
         // A file that is missing or breaks the file rules: a retry without a change fails again, exit 2. The text
         // names the path and the rule, never a byte of the file (`secret::read_secret`). It claims nothing about the
         // users: the migrations of this run may have created one, or set the password of `reader`, with the password
@@ -511,6 +500,24 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             ],
         )
         .print(out),
+    }
+}
+
+/// The failure of a database command that ended with `e`. An engine that cannot write in its folder does not start, so
+/// beside one that does not answer, the only problem that names an engine, the `wrong` folder is what to mend first;
+/// every other error is its own.
+fn stopped(wrong: Option<WrongFolder>, e: &Error) -> Failure {
+    let problem = e.problem();
+    match wrong {
+        Some(folder) if problem.engine.is_some() => Failure::config(
+            folder.detail,
+            format!(
+                "a service of this installation cannot write in it, and doctor stopped: {}",
+                problem.title
+            ),
+            folder.fix,
+        ),
+        _ => Failure::store(e),
     }
 }
 
@@ -708,6 +715,34 @@ mod tests {
         assert_eq!(exit_code(Class::Check), 3);
     }
 
+    // Property: a wrong bind folder hides no error of doctor but that of an engine that does not answer: Ctrl-C is
+    // 130 and `interrupted`, an epoch in flight keeps its own words and its exit 1. Source of truth: the table of
+    // docs/spec/cli.md#exit-codes. The engine that is down is a case of the process test of the bind folders.
+    #[test]
+    fn a_wrong_folder_hides_no_other_error() {
+        let folder = WrongFolder {
+            path: "/data/backups".into(),
+            detail: "the folder /data/backups is owned by uid 0".into(),
+            fix: vec!["sudo chown -R 1000:1000 /data/backups".into()],
+        };
+        let interrupted = Error::Interrupted {
+            done: "nothing was written".into(),
+            fix: "run it again".into(),
+        };
+        let in_flight = Error::EpochInFlight {
+            after: 1,
+            waited_s: 300,
+        };
+        for (e, class) in [
+            (interrupted, Class::Interrupted),
+            (in_flight, Class::Runtime),
+        ] {
+            let failure = stopped(Some(folder.clone()), &e);
+            assert_eq!(exit_code(failure.class), exit_code(class), "{e}");
+            assert_eq!(failure.problem.title, e.problem().title);
+        }
+    }
+
     // Property: each failure that a crate or this binary builds exits with the code that the table of the problem types
     // gives its type. Source of truth: the columns `type`, `status` and `exit` of the CLI table of
     // docs/spec/api.md#errors, read from the file.
@@ -849,7 +884,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 32);
+        assert_eq!(seen, 33);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

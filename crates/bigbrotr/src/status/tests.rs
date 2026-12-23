@@ -1297,9 +1297,10 @@ fn alert(
     }
 }
 
-/// The `role_status` row of maintain with `setup` as its gaps.
+/// The `role_status` row of a maintain that evaluated the rules at `NOW`, with `setup` as its gaps.
 fn maintain(setup: Option<Value>) -> RoleStatus {
     let mut fields = serde_json::Map::new();
+    fields.insert(EVALUATED.to_owned(), json!(NOW));
     if let Some(gaps) = setup {
         fields.insert(SETUP.to_owned(), gaps);
     }
@@ -1999,8 +2000,9 @@ fn maintain_waits_for_the_lock() {
 
 // status::a_role_with_no_row. Property: a census that never gave a tick is no fault for 2 min after the start of collect,
 // and is down after them, with a line of its own on the first screen in both cases; where the file runs no collect, the
-// 2 min are those of maintain. A collect with no row has 2 min from the start of its session, then it is late, and with no
-// session it is down. Source of truth: docs/spec/flow.md#alerts (`RoleDown`); the times written here.
+// 2 min are those of maintain. A collect with no row has 2 min from the start of its session, then it is late, after 10 min
+// it is down with a restart as its fix, and with no session it is down with its start. Source of truth:
+// docs/spec/flow.md#alerts (`RoleDown`) and #late-role; the times written here.
 #[test]
 fn a_role_with_no_row() {
     for (age_ms, state, value) in [
@@ -2065,6 +2067,13 @@ fn a_role_with_no_row() {
         (
             &some,
             day,
+            Some(NOW - 600_001),
+            VerdictState::Fail,
+            Some("collect late 10 min"),
+        ),
+        (
+            &some,
+            day,
             None,
             VerdictState::Fail,
             Some("collect has no status row"),
@@ -2072,13 +2081,23 @@ fn a_role_with_no_row() {
     ] {
         let v = verdict(file, since_ms, session_ms);
         assert_eq!((v.state, v.value.as_deref()), (state, value));
+        // A start does nothing for a process that runs.
+        if state == VerdictState::Fail {
+            let (verb, role) = match session_ms {
+                Some(_) => ("restart", "collect"),
+                None if file.collects => ("up -d", "collect"),
+                None => ("up -d", "census"),
+            };
+            assert_eq!(v.fix[0], format!("docker compose {verb} {role}"));
+        }
     }
 }
 
 // status::never_ok_without_an_evaluation. Property: with every role well and no rule firing, the verdict is `ok` only
-// when maintain evaluated the rules in the last 30 s; else it is `unknown` and says since when, with the command that
-// shows why; a maintain that its operator stopped does not evaluate, whatever its row says. A critical rule that fires
-// keeps `fail` while maintain waits; the first start is no excuse. Source of truth: docs/spec/flow.md#who-watches; the
+// when maintain evaluated the rules in the last 30 s; else it is `unknown` and says since when, or that a clock was set
+// back when the time is still to come, with the command that shows why, and no heartbeat is said to go; a maintain that
+// its operator stopped does not evaluate, whatever its row says. A critical rule that fires keeps `fail` while maintain
+// waits; the first start is no excuse. Source of truth: docs/spec/flow.md#who-watches; the
 // times written here.
 #[test]
 fn never_ok_without_an_evaluation() {
@@ -2097,6 +2116,12 @@ fn never_ok_without_an_evaluation() {
         (
             Some(maintain(State::Idle, Some(NOW - 47_000))),
             Some("maintain has checked nothing for 47 s"),
+            Some(log),
+        ),
+        (Some(maintain(State::Idle, Some(NOW + 30_000))), None, None),
+        (
+            Some(maintain(State::Idle, Some(NOW + 30_001))),
+            Some("the last check of maintain is later than now: a clock was set back"),
             Some(log),
         ),
         (
@@ -2130,11 +2155,18 @@ fn never_ok_without_an_evaluation() {
         );
         assert_eq!(v.fix.first().map(String::as_str), fix, "{row:?}");
         if let Some(value) = value {
+            let mut doc = doc.clone();
+            doc.heartbeat = Some(Delivery {
+                on: true,
+                last_sent_ms: Some(NOW - 60_000),
+                last_error: None,
+            });
             let first = text::status(&doc, &PIPE);
             assert!(
                 first.starts_with(&format!("verdict\tunknown\t{value}\n")),
                 "{first}"
             );
+            assert!(first.contains("\theartbeat stopped\n"), "{first}");
         }
         rows.alerts = vec![alert("EngineDown", Some(NOW - 60_000), None, None)];
         let runs = row.is_some_and(|r| r.state != State::Stopped);

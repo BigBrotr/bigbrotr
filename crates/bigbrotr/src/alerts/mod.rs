@@ -822,10 +822,10 @@ pub(crate) fn roles_down(roles: &[RoleRow]) -> Option<String> {
             return Some(restarted(r.role, r.restarts));
         }
         (r.life() == Life::Down).then(|| {
-            if r.no_row {
-                format!("{} {NO_ROW}", r.role)
-            } else if r.alive {
+            if r.alive {
                 r.late()
+            } else if r.no_row {
+                format!("{} {NO_ROW}", r.role)
             } else {
                 format!("{} status row {} s old", r.role, r.age_ms / 1000)
             }
