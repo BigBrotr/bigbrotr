@@ -1,6 +1,6 @@
 #!/bin/sh
 # v0.4 exit, row 4 of docs/EXIT.md#v0.4: export round trip (docs/spec/api.md#export, docs/spec/deploy.md#exit-tests).
-# Starts between 22:20 and 23:15 UTC, else exit 1 at once; ends in at most about 2 h.
+# Starts between 22:20 and 23:15 UTC, else exit 1 at once; a normal run ends in about 2 h.
 # Installation A: init --yes, 10 minutes of collect, then collect and census stop before 00:00 UTC, so the cut holds
 # still. An export at once is refused, because no insert day is closed. When maintain has run its job for the insert day
 # of the collect (00:15 UTC), two exports of that cut (`export --out`), then `import` of the first into installation B, a new installation whose
