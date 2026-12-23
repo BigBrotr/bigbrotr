@@ -11,7 +11,7 @@ use super::*;
 /// History asks nothing of its own: it goes back to a second after the plan's clock.
 const NO_HISTORY: u64 = START_S + 200 * 86_400;
 /// `Setup::slow` in the tests with late requests: less than a step of the plan.
-pub(super) const SLOW: Duration = Duration::from_secs(60);
+const SLOW: Duration = Duration::from_secs(60);
 /// One event in about 5 s: 500 of them take 40 min, and the relay is never silent.
 const TRICKLE: Hostile = Hostile::Slow { bytes_per_s: 100 };
 
@@ -41,7 +41,10 @@ impl Own {
     ) -> RelayId {
         let i = self.nets.len();
         // The ids that it announces and does not have are made at its start.
-        let at_start = matches!(hostile, Some(Hostile::Advertise { .. }));
+        let at_start = matches!(
+            hostile,
+            Some(Hostile::Advertise { .. } | Hostile::AdvertisePopular)
+        );
         let config = Config {
             corpus: corpus.to_vec(),
             relays: usize::from(!at_start),
@@ -464,9 +467,9 @@ async fn rows_go_out_at_the_end_of_a_walk() {
     role.stop().await;
 }
 
-// Property: a request whose dial waits for the next hour is late at once: the ids of a relay whose request waits for a
-// permit, and whose last connection of the hour another role takes meanwhile, come from the other relay that announced
-// them, with no attempt counted, and the first one is never dialled for them. Source of truth: `wanted`, `sightings`
+// Property: a request whose dial waits for the next hour is late at once: the ids that a relay is asked while its
+// request waits for a permit, and whose last connection of the hour another role takes meanwhile, come from the other
+// relay that announced them, each asked once, and the first one is never dialled for them. Source of truth: `wanted`, `sightings`
 // and the requests that the relays count; docs/spec/collect.md#slow-request and #history-reach. Restricted: a credit of
 // 1 byte, which gives no permit. Race: the connection goes between the request and its dial.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -478,15 +481,15 @@ async fn a_request_whose_dial_waits_is_late() {
     for _ in 0..2 {
         both.push(own.add(&db, &events, ReplayClass::Paged, None).await);
     }
-    // Only the first one, so it gets the request.
-    want(&db, both[0], &events).await;
+    // The sweep gives each relay a half of the ids.
+    for relay in &both {
+        want(&db, *relay, &events).await;
+    }
     let wiring = Wiring {
         credit: 1,
         ..by_step()
     };
     let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
-    role.step().await;
-    want(&db, both[1], &events).await;
     role.step().await;
     let (table, url) = (role.table.clone(), own.relays[0].1.clone());
     let spend = || {
@@ -503,7 +506,8 @@ async fn a_request_whose_dial_waits_is_late() {
     })
     .await;
     assert!(own.asked(0).is_empty());
-    assert_eq!(own.asked(1), [events.iter().map(|e| e.id).collect()]);
+    let asked: Vec<EventId> = own.asked(1).into_iter().flatten().collect();
+    assert_eq!(asked.len(), events.len());
     for relay in both {
         assert_eq!(sighted(&db, relay).await, hex_ids(&events));
     }

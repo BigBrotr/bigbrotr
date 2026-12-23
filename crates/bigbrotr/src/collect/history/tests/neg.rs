@@ -734,14 +734,15 @@ async fn ok_neg_rows(db: &TempDb) -> Vec<OkNeg> {
 
 // neg::need_ids_sighted_or_counted. Property, hostile and restricted: for every `ok` `neg` row of `sessions FINAL`
 // each need id of its session has a sighting on its relay or is in `unserved`, and `missing` is at least the need ids
-// without one; an id that no relay serves counts in the rows of both its announcers, also in the row of a session
-// whose actor still reconciled when the id failed. Three NIP-77 replay relays: H and A announce the same 6 ids of
-// 2023-11 (5 of them, one of kind 1059, published later; F never) and serve none by id: H holds them and answers each
-// request by id with `CLOSED auth-required:` (`Hostile::AuthIds`), A holds none; B holds them out of its NIP-77
-// set. The tap holds the ends of both NEG sessions; the 5 bodies come on B's live socket in an order drawn from a
-// seed: some while both sessions wait, some while the first body request of H's session is held, the rest after H's
-// session ended. A's session end stays held until then, longer than 60 s of the plan's clock, so H's session does not
-// wait for A, and F and the late ids fail while A's actor has ended and its runner holds nothing of it in the fetch. A relay gets the `neg` sighting of a body that comes while its session
+// without one; an id that no relay serves counts in the rows of all its announcers, also in the row of a session
+// whose actor still reconciled when the id failed. Five NIP-77 replay relays: H, A and two more announce the same 6 ids
+// of 2023-11 (5 of them, one of kind 1059, published later; F never) and serve none by id: H holds them and answers each
+// request by id with `CLOSED auth-required:` (`Hostile::AuthIds`), the others hold none; B holds them out of its NIP-77
+// set. The tap holds the ends of the four NEG sessions; the 5 bodies come on B's live socket in an order drawn from a
+// seed: some while the sessions wait, some while the first body request of H's session is held, the rest after H's
+// session ended. The two more end after that request, so the three attempts are of H and of them. A's session end stays
+// held until then, so F and the late ids fail while its actor has ended and its runner holds nothing of it in the
+// fetch. A relay gets the `neg` sighting of a body that comes while its session
 // waits for its end only at that end, which passes its samples (docs/spec/collect.md#nip77, "Announced is not
 // served"). As the user `collect`. Oracles: the need lists that the tap saw,
 // `sightings` and `sessions FINAL`, read with SQL of this test; the rule of docs/spec/collect.md#nip77.
@@ -750,19 +751,24 @@ async fn need_ids_sighted_or_counted() {
     let db = TempDb::new().await;
     let corpus = hidden(&[1, 1059, 7, 1, 6, 1]);
     let (xs, f) = (corpus[..5].to_vec(), corpus[5].clone());
-    let announcers = [Hostile::AuthIds { hide: false }, Hostile::AdvertisePopular];
+    let announcers = [
+        Hostile::AuthIds { hide: false },
+        Hostile::AdvertisePopular,
+        Hostile::AdvertisePopular,
+        Hostile::AdvertisePopular,
+    ];
     let (net, relays) = announcers_and_source(&db, corpus.clone(), &announcers).await;
-    let (h, a, b) = (relays[0].0, relays[1].0, relays[2].0);
+    let all: [RelayId; 4] = std::array::from_fn(|i| relays[i].0);
+    let ([h, a, more @ ..], b) = (all, relays[4].0);
     let wiring = Wiring {
         hold_fetched: Some((f.id, 1)),
-        slow: sweep::SLOW,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     role.hold_neg_end.send_replace(true);
     let tapped = Arc::clone(&role.tapped);
     role.until(
-        "6 wanted rows of H and of A, both NEG ends held",
+        "6 wanted rows of each announcer, every NEG end held",
         || async {
             let held: BTreeSet<RelayId> = tapped
                 .lock()
@@ -771,9 +777,12 @@ async fn need_ids_sighted_or_counted() {
                 .iter()
                 .map(|e| e.relay)
                 .collect();
-            wanted_rows(&db, h).await == 6
-                && wanted_rows(&db, a).await == 6
-                && held == BTreeSet::from([h, a])
+            for relay in all {
+                if wanted_rows(&db, relay).await != 6 {
+                    return false;
+                }
+            }
+            held == BTreeSet::from(all)
         },
     )
     .await;
@@ -835,7 +844,7 @@ async fn need_ids_sighted_or_counted() {
     };
 
     for x in &phases[0] {
-        net.publish(2, x.clone());
+        net.publish(4, x.clone());
     }
     role.until("B's sightings of the first bodies", || {
         live_on_b(&phases[0])
@@ -858,19 +867,22 @@ async fn need_ids_sighted_or_counted() {
     })
     .await;
     for x in &phases[1] {
-        net.publish(2, x.clone());
+        net.publish(4, x.clone());
     }
     role.until("H's neg sightings of the second bodies", || {
         all_announced_by(&phases[1], &[h])
     })
     .await;
     role.release(h);
+    for relay in more {
+        role.release(relay);
+    }
     role.until("H's final row of 2023-11", || async {
         november_neg(&db, h).await.is_some()
     })
     .await;
     for x in &phases[2] {
-        net.publish(2, x.clone());
+        net.publish(4, x.clone());
     }
     role.until("B's sightings of the last bodies", || live_on_b(&phases[2]))
         .await;
@@ -906,14 +918,14 @@ async fn need_ids_sighted_or_counted() {
         );
         checked.insert(*relay);
     }
-    assert_eq!(checked, BTreeSet::from([h.0, a.0]), "seed {seed}: {rows:?}");
-    // Exactly: F and the bodies of the last phase count in both rows; every earlier body is announced by both.
+    assert_eq!(checked, all.map(|r| r.0).into(), "seed {seed}: {rows:?}");
+    // Exactly: F and the bodies of the last phase count in every row; each earlier body is announced by all.
     let late: BTreeSet<String> = phases[2]
         .iter()
         .map(|x| hex::encode(x.id.0))
         .chain([hex::encode(f.id.0)])
         .collect();
-    for relay in [h, a] {
+    for relay in all {
         let (status, found, missing, unserved) = november_neg(&db, relay).await.unwrap();
         let unserved: BTreeSet<String> = unserved.split(',').map(str::to_owned).collect();
         assert_eq!(
@@ -924,7 +936,7 @@ async fn need_ids_sighted_or_counted() {
         );
     }
     for x in phases[0].iter().chain(&phases[1]) {
-        assert!(announced_by(x, &[h, a]).await, "seed {seed}");
+        assert!(announced_by(x, &all).await, "seed {seed}");
     }
     assert!(sightings_of(&db, &f.id).await.is_empty(), "seed {seed}");
 }
@@ -1661,7 +1673,7 @@ async fn sweep_reads_at_steps() {
 // ceiling does not hold the 33 requests back. Oracles: the `sweep page` events of the runner; the request log of A (one
 // request while the credit is 0, the one sent before; at the end each id once); the fetch ends that the tap saw;
 // `wanted` and its `attempts` read with SQL of this test; docs/spec/collect.md#sweep, docs/spec/collect.md#scheduler
-// ("Budget").
+// ("Budget"). A walks no history (`Class::Live`): while an actor walks, its rows wait and its turn is free for others.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sweep_waits_for_credit() {
     const ROWS: i64 = 16_500;
@@ -1678,6 +1690,7 @@ async fn sweep_waits_for_credit() {
     .unwrap();
     let relays = relays(&db, &net).await;
     let a = relays[0].0;
+    asks::write_class(&db, a, Class::Live).await;
     want_made_up(&db, a, ROWS).await;
     db.postgres()
         .execute("UPDATE wanted SET attempts = 2", &[])
@@ -2248,7 +2261,11 @@ async fn stopped_relay_frees_holder() {
     .await;
     sweep::want(&db, b, rest).await;
     role.steps_on().await;
-    assert_eq!(own.asked(1).len(), 1, "a second request beside the open one");
+    assert_eq!(
+        own.asked(1).len(),
+        1,
+        "a second request beside the open one"
+    );
     role.release(b);
     role.until("no row of B", || async { wanted_rows(&db, b).await == 0 })
         .await;
