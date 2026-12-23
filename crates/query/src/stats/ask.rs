@@ -12,7 +12,7 @@ use crate::filter::{MAX_VALUES, invalid};
 /// as 1 (docs/spec/data.md#conventions).
 const FIRST_MONTH: u32 = 197_001;
 /// The last month that a day number of 16 bits holds whole.
-const LAST_MONTH: u32 = 214_905;
+pub(super) const LAST_MONTH: u32 = 214_905;
 
 /// An end of a range of `created_at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

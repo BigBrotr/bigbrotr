@@ -26,9 +26,10 @@ use crate::provenance::{Days, is_in};
 use crate::{Budget, Query, ReadError, Rest};
 
 /// The tables that count no relay: the version of the relay map says nothing of them.
-const NO_RELAY: [&str; 6] = [
+const NO_RELAY: [&str; 7] = [
     "active_authors",
     "author_dist",
+    "author_volume_month",
     "current",
     "deletion",
     "kind_day",
@@ -94,8 +95,9 @@ pub(super) struct Tables {
     pub(super) daily: &'static [&'static str],
     /// Those that the job of a month fills: they are of the day of their run, and never hold the cut back.
     pub(super) monthly: &'static [&'static str],
-    /// The one needed table is of the job of a month: each month of the answer has the insert day of its own run.
-    pub(super) by_run: bool,
+    /// The one needed table is of the job of a month: each month of the answer has the insert day of its own run. The SQL
+    /// of the month of a row, YYYYMM.
+    pub(super) by_run: Option<&'static str>,
     /// The numbers come from sightings, so a month that is not recorded has none.
     pub(super) sightings: bool,
 }
@@ -141,7 +143,7 @@ pub(super) struct Frame<const N: usize> {
     /// False when the answer is about one relay that collect does not read now.
     pub(super) is_collected: bool,
     /// The key that the page starts after.
-    pub(super) key: Option<[u32; N]>,
+    pub(super) key: Option<[u64; N]>,
     /// The items of a page at most.
     pub(super) limit: usize,
     /// The last insert day that the tables have.
@@ -189,9 +191,9 @@ impl<const N: usize> Frame<N> {
 
         let mut runs = BTreeMap::new();
         let mut not_recorded = BTreeSet::new();
-        if tables.by_run {
+        if let Some(month) = tables.by_run {
             let months = range.months(newest);
-            runs = self::runs(r, tables.needed[0], months).await?;
+            runs = self::runs(r, (tables.needed[0], month), months).await?;
             // a run has the events of its month up to its own day
             let first_off = first_off(r, &off, months, newest).await?;
             let is_off = |(m, day): &(&u32, &u16)| **day <= *runs.get(m).unwrap_or(&newest);
@@ -227,8 +229,8 @@ impl<const N: usize> Frame<N> {
             }
             _ => current,
         };
-        let months = range.months(if tables.by_run { newest } else { day });
-        if !tables.by_run {
+        let months = range.months(if tables.by_run.is_some() { newest } else { day });
+        if tables.by_run.is_none() {
             not_recorded.extend(first_off(r, &off, months, day).await?.into_keys());
         }
         let cut = cut(r, day, &states).await?;
@@ -349,7 +351,7 @@ impl<const N: usize> Frame<N> {
     }
 
     /// The cursor after the item with the key `key`.
-    pub(super) fn next(&self, key: [u32; N]) -> String {
+    pub(super) fn next(&self, key: [u64; N]) -> String {
         let of = (self.question, self.filter.args());
         Cursor::after((of.0, &of.1), &self.runs, &key, self.day).text()
     }
@@ -375,6 +377,7 @@ fn not_kept(question: Question, day: u16, available: Option<AvailableDays>) -> R
         instead: match question {
             Question::Authors => Instead::Recipe(12),
             Question::Overlap => Instead::Recipe(13),
+            Question::AuthorVolume => Instead::Methods("statistics.md#author-volume-month"),
             Question::Replication(_) => Instead::Methods("statistics.md#replication-month"),
             _ => Instead::Methods("statistics.md#reads"),
         },
@@ -410,16 +413,16 @@ pub(super) async fn newest(
     Ok(Some((day, first_off(r, &off, months, day).await?)))
 }
 
-/// The recorded months from `from` to `to` that `table`, one of the job of a month, holds, each with the insert day of
-/// its run. A run replaces its month whole, so one row of a part has the day of all.
+/// The recorded months from `from` to `to` that `table`, one of the job of a month, holds by its SQL `month`, each with
+/// the insert day of its run. A run replaces its month whole, so one row of a part has the day of all.
 pub(super) async fn runs(
     r: Reads<'_>,
-    table: &str,
+    (table, month): (&str, &str),
     (from, to): (u32, u32),
 ) -> Result<BTreeMap<u32, u16>, ReadError> {
     let sql = format!(
-        "SELECT month, max(as_of) FROM bigbrotr.{table} \
-         WHERE month BETWEEN {from} AND {to} AND _part_offset = 0 GROUP BY month"
+        "SELECT toUInt32({month}) AS yyyymm, max(as_of) FROM bigbrotr.{table} \
+         WHERE {month} BETWEEN {from} AND {to} AND _part_offset = 0 GROUP BY yyyymm"
     );
     let runs: Vec<(u32, u16)> = r.rows("runs of a monthly table", &sql, &[]).await?;
     Ok(runs.into_iter().collect())

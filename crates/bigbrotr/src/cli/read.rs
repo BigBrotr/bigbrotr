@@ -3,6 +3,7 @@
 //! so clap refuses it.
 
 use bigbrotr_core::doc::{self, CountBy as Counted, GroupBy, Question};
+use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
@@ -239,12 +240,14 @@ impl From<EventSort> for bigbrotr_query::EventSort {
 /// `stats <question>`.
 #[derive(Subcommand, Debug)]
 pub(crate) enum StatsCmd {
-    /// How many events, per day or month and kind
+    /// How many events, per day or month, by kind, NIP or family
     Events {
         #[command(flatten)]
         asked: Asked,
         #[command(flatten)]
         kinds: Kinds,
+        #[command(flatten)]
+        groups: KindGroups,
         /// The period of a row
         #[arg(long, value_enum)]
         period: Option<EventsPeriod>,
@@ -275,6 +278,19 @@ pub(crate) enum StatsCmd {
         /// The period of a row
         #[arg(long, value_enum)]
         period: Option<Period>,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+    /// How many authors signed an event of a kind, a NIP or a family in a month, and the share of the most active
+    AuthorVolume {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        kinds: Kinds,
+        #[command(flatten)]
+        groups: KindGroups,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -340,6 +356,7 @@ impl StatsCmd {
             StatsCmd::Events { file, .. }
             | StatsCmd::Replication { file, .. }
             | StatsCmd::Authors { file, .. }
+            | StatsCmd::AuthorVolume { file, .. }
             | StatsCmd::Delay { file, .. }
             | StatsCmd::Deletions { file, .. }
             | StatsCmd::Overlap { file, .. } => Some(file),
@@ -355,6 +372,7 @@ impl StatsCmd {
                 asked, count_by, ..
             } => (Question::Replication((*count_by).into()), asked),
             StatsCmd::Authors { asked, .. } => (Question::Authors, asked),
+            StatsCmd::AuthorVolume { asked, .. } => (Question::AuthorVolume, asked),
             StatsCmd::Delay { asked, .. } => (Question::Delay, asked),
             StatsCmd::Deletions { asked, .. } => (Question::Deletions, asked),
             StatsCmd::Overlap { asked, .. } => (Question::Overlap, asked),
@@ -409,6 +427,68 @@ pub(crate) struct Kinds {
     /// Kinds, comma-separated
     #[arg(long, value_name = "KIND", value_delimiter = ',')]
     pub(crate) kinds: Vec<u16>,
+}
+
+/// What a row of a question by kind counts together, and the order of the rows.
+#[derive(clap::Args, Debug)]
+pub(crate) struct KindGroups {
+    /// What a row counts together (default kind)
+    #[arg(long, value_enum)]
+    pub(crate) by: Option<GroupedBy>,
+    #[command(flatten)]
+    pub(crate) families: Families,
+    /// start: the oldest first (default); events: the most events first, within one period
+    #[arg(long, value_enum)]
+    pub(crate) sort: Option<Sort>,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct Families {
+    /// The kinds of these families, comma-separated
+    #[arg(long, value_name = "FAMILY", value_delimiter = ',', conflicts_with = "kinds", value_parser = family())]
+    pub(crate) family: Vec<Family>,
+}
+
+fn family() -> impl TypedValueParser<Value = Family> {
+    let words = PossibleValuesParser::new(Family::ALL.map(Family::as_str));
+    words.try_map(|word| {
+        let family = Family::ALL.into_iter().find(|f| f.as_str() == word);
+        family.ok_or("not a family")
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum GroupedBy {
+    Kind,
+    Nip,
+    Family,
+    All,
+}
+
+impl From<GroupedBy> for doc::By {
+    fn from(by: GroupedBy) -> doc::By {
+        match by {
+            GroupedBy::Kind => doc::By::Kind,
+            GroupedBy::Nip => doc::By::Nip,
+            GroupedBy::Family => doc::By::Family,
+            GroupedBy::All => doc::By::All,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Sort {
+    Start,
+    Events,
+}
+
+/// `kinds`: the registry, or the kinds asked for.
+#[derive(clap::Args, Debug)]
+pub(crate) struct KindsArgs {
+    #[command(flatten)]
+    pub(crate) kinds: Kinds,
+    #[command(flatten)]
+    pub(crate) families: Families,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

@@ -1,20 +1,19 @@
-//! `bigbrotr.stats.events/1`: events per day or month and kind (`kind_day`).
+//! `bigbrotr.stats.events/1`: events per day or month, by kind, NIP or family, or all together (`kind_day`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{EventsMeaning, MonthCoverage, PeriodParams};
+use super::{By, EventsMeaning, KindGroup, MonthCoverage, Period};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(StatsEventsFormat, "bigbrotr.stats.events/1");
 
-/// A page of the events per day or month and kind, with the coverage of each month.
+/// A page of the events per day or month and group of kinds, with the coverage of each month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsEventsDoc {
     pub format: StatsEventsFormat,
     pub meaning: EventsMeaning,
-    /// `day` or `month`.
-    pub params: PeriodParams,
+    pub params: EventsParams,
     /// Null, with its word, when an empty list would read as "none exist" and it is not known
     /// (docs/spec/api.md#res-stats, "An empty answer").
     pub items: Option<Vec<EventsPerPeriod>>,
@@ -29,11 +28,19 @@ pub struct StatsEventsDoc {
     pub page: StatsPage,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsParams {
+    pub by: By,
+    /// `day` or `month`.
+    pub period: Period,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventsPerPeriod {
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
-    pub kind: u16,
+    #[serde(flatten)]
+    pub group: KindGroup,
     pub events: u64,
     /// The bytes of `content` of these events as signed, at every storage level.
     pub content_bytes: u64,

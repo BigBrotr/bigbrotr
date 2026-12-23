@@ -1,4 +1,4 @@
-//! The read commands of the query core: `author`, `coverage`, `query` and `stats`
+//! The read commands of the query core: `author`, `coverage`, `query`, `kinds` and `stats`
 //! (docs/spec/cli.md#author-coverage-query, #stats). Each refuses what no retry can change before it reaches an engine.
 
 use bigbrotr_core::PubKey;
@@ -8,16 +8,19 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::nip19::{Input, decode, encode};
 use bigbrotr_core::time::{Date, DayOrMonth};
 use bigbrotr_query::stats::{
-    self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, RelayAsk, ReplicationAsk, When,
+    self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
+    Paging, RelayAsk, ReplicationAsk, Sort, When,
 };
-use bigbrotr_query::{Budget, By, CoverageFilter, Cursor, Filter, Query, ReadError};
+use bigbrotr_query::{Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Query, ReadError};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::page::Page;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use schemars::JsonSchema;
 
-use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsCmd};
+use crate::cli::read::{
+    self as args, Asked, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, StatsCmd,
+};
 use crate::cli::{self, Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::now_ms;
@@ -210,6 +213,22 @@ fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
     Ok(filter)
 }
 
+/// `kinds`: `bigbrotr.kinds/1` from the build and the configuration, no engine.
+pub(crate) fn kinds(args: &KindsArgs, global: &Global, out: &Out) -> u8 {
+    let (config, _) = match crate::checked_file(global, out, "kinds does not run") {
+        Ok(file) => file,
+        Err(code) => return code,
+    };
+    let ask = KindsAsk {
+        kinds: args.kinds.kinds.clone(),
+        families: args.families.family.clone(),
+    };
+    match bigbrotr_query::kinds(&ask, config.kinds.policy(), now_ms()) {
+        Ok(doc) => out.document(&doc, |style| render::kinds::kinds(&doc, style)),
+        Err(e) => Failure::read(&e).print(out),
+    }
+}
+
 /// `stats <question>`: the pages of the document of the question, or its one document.
 pub(crate) fn stats(cmd: &StatsCmd, global: &Global, out: &Out) -> u8 {
     let ask = match question(cmd) {
@@ -241,6 +260,18 @@ pub(crate) fn stats(cmd: &StatsCmd, global: &Global, out: &Out) -> u8 {
             })
             .await
         }
+        Ask::AuthorVolume(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::author_volume(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Delay(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::delay(&core, ask, after, budget).await
+            })
+            .await
+        }
         Ask::Deletions(ask, page) => {
             answer(out, page, is_csv, async |after| {
                 stats::deletions(&core, ask, after, budget).await
@@ -269,6 +300,8 @@ enum Ask<'a> {
     Events(EventsAsk, &'a Page),
     Replication(ReplicationAsk, &'a Page),
     Authors(AuthorsAsk, &'a Page),
+    AuthorVolume(AuthorVolumeAsk, &'a Page),
+    Delay(DelayAsk, &'a Page),
     Deletions(DeletionsAsk, &'a Page),
     Overlap(OverlapAsk, &'a Page),
     Relay(RelayAsk),
@@ -332,16 +365,18 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
     Ok(match cmd {
         StatsCmd::Events {
             kinds,
+            groups,
             period,
             page,
             ..
         } => {
-            let kinds = kinds.kinds.clone();
+            let (groups, sort) = grouped(kinds, groups);
             let period = period.map(Into::into);
             Ask::Events(
                 EventsAsk {
                     range,
-                    kinds,
+                    groups,
+                    sort,
                     period,
                     as_of,
                 },
@@ -377,6 +412,34 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 page,
             )
         }
+        StatsCmd::AuthorVolume {
+            kinds,
+            groups,
+            page,
+            ..
+        } => {
+            let (groups, sort) = grouped(kinds, groups);
+            Ask::AuthorVolume(
+                AuthorVolumeAsk {
+                    range,
+                    groups,
+                    sort,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::Delay { kinds, page, .. } => {
+            let kinds = kinds.kinds.clone();
+            Ask::Delay(
+                DelayAsk {
+                    range,
+                    kinds,
+                    as_of,
+                },
+                page,
+            )
+        }
         StatsCmd::Deletions { page, .. } => Ask::Deletions(DeletionsAsk { range, as_of }, page),
         StatsCmd::Overlap {
             relay,
@@ -402,8 +465,21 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
             let url = relay_url(url)?;
             Ask::Relay(RelayAsk { url, range, as_of })
         }
-        StatsCmd::Delay { .. } => return Err(Failure::unbuilt(&command)),
     })
+}
+
+/// The groups and the order that the flags of a question by kind ask for.
+fn grouped(kinds: &args::Kinds, groups: &args::KindGroups) -> (GroupsAsk, Sort) {
+    let ask = GroupsAsk {
+        by: groups.by.map(Into::into).unwrap_or_default(),
+        kinds: kinds.kinds.clone(),
+        families: groups.families.family.clone(),
+    };
+    let sort = match groups.sort {
+        None | Some(args::Sort::Start) => Sort::Start,
+        Some(args::Sort::Events) => Sort::Events,
+    };
+    (ask, sort)
 }
 
 fn when(end: DayOrMonth, field: &str) -> Result<When, Failure> {

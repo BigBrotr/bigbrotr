@@ -68,7 +68,18 @@ pub struct Event {
 }
 
 /// The storage level of a kind; stored as meta = 10, lean = 20, full = 30; `Skip` stores nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Level {
     Full,
     Lean,

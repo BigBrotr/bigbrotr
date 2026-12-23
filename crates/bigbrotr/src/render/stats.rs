@@ -4,9 +4,10 @@
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{
-    AuthorsDoc, Complete, CountBy, DeletionsDoc, KeptMonth, Missing, MissingWord, MonthCoverage,
-    NotStored, OverlapDoc, OverlapPair, Period, Removals, Replication, ReplicationDoc,
-    SeenOnNoOther, StatsEventsDoc, StatsRelayDoc,
+    AuthorVolumeDoc, AuthorsDoc, By, Complete, CountBy, Delay, DelayBounds, DeletionsDoc,
+    KeptMonth, KindGroup, Late, Missing, MissingWord, MonthCoverage, NotStored, OverlapDoc,
+    OverlapPair, Period, Removals, Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc,
+    StatsEventsDoc, StatsRelayDoc,
 };
 use serde::Serialize;
 
@@ -286,20 +287,15 @@ impl Paged for StatsEventsDoc {
             .iter()
             .flatten()
             .map(|i| {
-                vec![
-                    inert_line(&i.start),
-                    i.kind.to_string(),
-                    count(style, i.events),
-                    size(style, i.content_bytes),
-                ]
+                let mut row = vec![inert_line(&i.start)];
+                row.extend(group(&i.group));
+                row.extend([count(style, i.events), size(style, i.content_bytes)]);
+                row
             })
             .collect();
-        let columns = Columns {
-            header: &[from(self.params.period), "KIND", "EVENTS", "CONTENT"],
-            right: &[1, 2, 3],
-            ..PLAIN
-        };
-        table(s, style, &columns, &rows, listing);
+        let start = from(self.params.period);
+        let numbers = ["EVENTS", "CONTENT"];
+        grouped(s, style, (self.params.by, start, &numbers), &rows, listing);
     }
 }
 
@@ -414,6 +410,203 @@ impl Paged for AuthorsDoc {
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);
+    }
+}
+
+impl Answer for AuthorVolumeDoc {
+    fn frame(&self) -> Frame<'_> {
+        frame!(self, &self.kept)
+    }
+
+    fn facts(&self, style: &Style) -> Vec<Fact> {
+        let mut facts = Vec::new();
+        // The whole distribution of one month and group; of more of them `--json` has it.
+        if let Some([only]) = self.items.as_deref() {
+            let bucket = only.buckets.iter().map(|b| {
+                let events = if b.events_min == b.events_max {
+                    count(style, b.events_min)
+                } else {
+                    format!(
+                        "{}-{}",
+                        count(style, b.events_min),
+                        count(style, b.events_max)
+                    )
+                };
+                format!("{events}: {}", count(style, b.authors))
+            });
+            facts.extend(some("by events", bucket.collect()));
+        }
+        facts.extend(months(&self.coverage));
+        facts
+    }
+}
+
+impl Paged for AuthorVolumeDoc {
+    fn next(&self) -> Option<&String> {
+        self.page.next.as_ref()
+    }
+
+    fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
+        let items = self.items.iter().flatten();
+        let rows: Vec<Vec<String>> = items
+            .map(|i| {
+                let mut row = vec![inert_line(&i.month)];
+                row.extend(group(&i.group));
+                row.extend([i.authors, i.events, i.in_no_other].map(|n| count(style, n)));
+                let shares = [i.top10_share, i.top100_share, i.top1000_share];
+                row.extend(shares.map(|part| share(style, part)));
+                row
+            })
+            .collect();
+        let numbers = [
+            "AUTHORS", "EVENTS", "NO OTHER", "TOP 10", "TOP 100", "TOP 1000",
+        ];
+        grouped(
+            s,
+            style,
+            (self.params.by, "MONTH", &numbers),
+            &rows,
+            listing,
+        );
+    }
+}
+
+/// The cells of the group of an item, those that `by` asks for.
+fn group(of: &KindGroup) -> Vec<String> {
+    let text = |t: &Option<String>| or_dash(t.as_deref(), inert_line);
+    let kind = of.kind.map(|kind| kind.to_string());
+    let words = if of.kind.is_some() {
+        vec![of.name.as_ref().map(text)]
+    } else {
+        vec![
+            of.nip.as_ref().map(text),
+            of.family.map(|f| f.as_str().to_owned()),
+        ]
+    };
+    kind.into_iter()
+        .chain(words.into_iter().flatten())
+        .collect()
+}
+
+/// A table by period and group: the first column, those of the group, and the numbers.
+fn grouped(
+    s: &mut String,
+    style: &Style,
+    (by, first, numbers): (By, &str, &[&str]),
+    rows: &[Vec<String>],
+    listing: &mut Listing,
+) {
+    let of: &[&str] = match by {
+        By::Kind => &["KIND", "NAME"],
+        By::Nip => &["NIP"],
+        By::Family => &["FAMILY"],
+        By::All => &[],
+    };
+    let header: Vec<&str> = [first].iter().chain(of).chain(numbers).copied().collect();
+    let mut right: Vec<usize> = (1 + of.len()..header.len()).collect();
+    if by == By::Kind {
+        right.push(1);
+    }
+    // A name is the one long cell; the shares of more authors wait for a wide terminal.
+    let from: Vec<(usize, usize)> = (header.len().min(1 + of.len() + 4)..header.len())
+        .map(|column| (column, 100))
+        .collect();
+    let columns = Columns {
+        header: &header,
+        right: &right,
+        from: &from,
+        cut: (by == By::Kind).then_some(2),
+    };
+    table(s, style, &columns, rows, listing);
+}
+
+impl Answer for StatsDelayDoc {
+    fn frame(&self) -> Frame<'_> {
+        frame!(self, &[])
+    }
+
+    fn facts(&self, style: &Style) -> Vec<Fact> {
+        let mut facts = Vec::new();
+        // The whole distribution of one month and kind; of more of them `--json` has it.
+        if let Some([only]) = self.items.as_deref() {
+            let mut by_bucket: Vec<(DelayBounds, u64)> = Vec::new();
+            for b in &only.buckets {
+                match by_bucket.last_mut() {
+                    Some((bounds, events)) if *bounds == b.bounds => *events += b.events,
+                    _ => by_bucket.push((b.bounds, b.events)),
+                }
+            }
+            let bucket = by_bucket
+                .into_iter()
+                .map(|(bounds, events)| format!("{}: {}", within(bounds), count(style, events)));
+            facts.extend(some("delay", bucket.collect()));
+            let classes = [
+                (Late::Sync, "sent in bulk by a relay"),
+                (Late::Backdated, "dated back by the author"),
+                (Late::Unclassified, "of no class"),
+            ];
+            let late = classes.into_iter().filter_map(|(class, word)| {
+                let events = late(only, |late| late == class);
+                (events > 0).then(|| format!("{} {word}", count(style, events)))
+            });
+            facts.extend(some("late", late.collect()));
+        }
+        facts.extend(not_recorded(&self.not_recorded));
+        facts
+    }
+}
+
+impl Paged for StatsDelayDoc {
+    fn next(&self) -> Option<&String> {
+        self.page.next.as_ref()
+    }
+
+    fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
+        let bucket = |bounds: Option<DelayBounds>| {
+            or_dash(bounds, |bounds| {
+                if style.tty {
+                    within(bounds)
+                } else {
+                    bounds.to_s().to_string()
+                }
+            })
+        };
+        let items = self.items.iter().flatten();
+        let rows: Vec<Vec<String>> = items
+            .map(|i| {
+                vec![
+                    inert_line(&i.month),
+                    i.kind.to_string(),
+                    count(style, i.events),
+                    count(style, i.events_live),
+                    bucket(i.p50_s),
+                    bucket(i.p95_s),
+                    count(style, late(i, |late| late != Late::No)),
+                ]
+            })
+            .collect();
+        let columns = Columns {
+            header: &[
+                "MONTH", "KIND", "EVENTS", "LIVE", "HALF IN", "95 % IN", "LATE",
+            ],
+            right: &[1, 2, 3, 4, 5, 6],
+            ..PLAIN
+        };
+        table(s, style, &columns, &rows, listing);
+    }
+}
+
+/// The events of the classes `is`.
+fn late(of: &Delay, is: impl Fn(Late) -> bool) -> u64 {
+    let of = of.buckets.iter().filter(|b| is(b.late));
+    of.map(|b| b.events).sum()
+}
+
+/// The end of a bucket: each of its delays is under it.
+fn within(bounds: DelayBounds) -> String {
+    match bounds.from_s() {
+        None => "early".to_owned(),
+        Some(_) => format!("< {}", span(bounds.to_s().saturating_mul(1_000))),
     }
 }
 

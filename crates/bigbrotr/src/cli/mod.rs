@@ -32,7 +32,7 @@ pub(crate) use args::{
     UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
-use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
+use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, StatsCmd};
 pub(crate) use reference::relay_reference;
 
 /// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
@@ -151,7 +151,9 @@ pub(crate) enum Command {
     Coverage(CoverageArgs),
     /// Run a NIP-01 filter through the query core
     Query(QueryArgs),
-    /// events | replication | authors | delay | deletions | overlap | relay
+    /// The kind registry: name, NIP, family and the storage level here
+    Kinds(KindsArgs),
+    /// events | replication | authors | author-volume | delay | deletions | overlap | relay
     #[command(subcommand)]
     Stats(StatsCmd),
     /// json | metrics | docs | config | alerts | openapi

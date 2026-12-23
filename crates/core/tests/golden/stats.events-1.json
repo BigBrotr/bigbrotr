@@ -1,25 +1,35 @@
 {
   "format": "bigbrotr.stats.events/1",
-  "meaning": "Published events by kind and by the day or month of their created_at, among the events that this installation stored.",
+  "meaning": "Published events by kind, NIP or family, or all together, and by the day or month of their created_at, among the events that this installation stored.",
   "params": {
+    "by": "kind",
     "period": "day"
   },
   "items": [
     {
       "start": "2026-11-28",
       "kind": 1,
+      "name": "short text note",
+      "nip": "10",
+      "family": "note",
       "events": 502118,
       "content_bytes": 141204410
     },
     {
       "start": "2026-11-29",
       "kind": 1,
+      "name": "short text note",
+      "nip": "10",
+      "family": "note",
       "events": 488904,
       "content_bytes": 130512004
     },
     {
       "start": "2026-11-30",
       "kind": 1,
+      "name": "short text note",
+      "nip": "10",
+      "family": "note",
       "events": 471330,
       "content_bytes": 127903311
     }

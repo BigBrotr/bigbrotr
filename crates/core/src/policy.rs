@@ -30,7 +30,18 @@ pub const LISTED_MAX: usize = 2_000;
 const RANGE_MAX: u16 = 100;
 
 /// The class of a kind by NIP-01.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum KindClass {
     Regular,
     Replaceable,

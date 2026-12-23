@@ -22,7 +22,7 @@ const TABLES: Tables = Tables {
     needed: &["relay_day", "relay_kind_month"],
     daily: &["coverage_month"],
     monthly: &["overlap", "relay_span", "seen_only_here"],
-    by_run: false,
+    by_run: None,
     sightings: true,
 };
 
@@ -96,7 +96,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         missing.0.push(("seen_on_no_other".to_owned(), word));
         None
     } else {
-        let mut runs = runs(r, "seen_only_here", frame.months).await?;
+        let mut runs = runs(r, ("seen_only_here", "month"), frame.months).await?;
         runs.retain(|month, _| !frame.not_recorded.contains(month));
         let mut rows = no_other(r, Some(*id), &runs).await?;
         rows.retain(|row| row.events() > 0);
@@ -109,7 +109,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     // the last read, as the direct counts take half of the time that is left
     let word = frame.left_out("overlap");
     let (overlap, word) = within_budget(word, async {
-        let mut runs = runs(r, "overlap", frame.months).await?;
+        let mut runs = runs(r, ("overlap", "month"), frame.months).await?;
         runs.retain(|month, _| !frame.not_recorded.contains(month));
         pairs(r, Some(&relay), &runs, None, End::NONE).await
     })

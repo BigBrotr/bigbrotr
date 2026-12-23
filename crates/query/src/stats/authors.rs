@@ -16,7 +16,7 @@ const TABLES: Tables = Tables {
     needed: &["active_authors"],
     daily: &["coverage_month", "relay_day"],
     monthly: &["author_dist"],
-    by_run: false,
+    by_run: None,
     sightings: false,
 };
 
@@ -69,7 +69,7 @@ pub async fn authors(
     let has_next = found.len() > frame.limit;
     found.truncate(frame.limit);
     let next = found.last().filter(|_| has_next);
-    let next = next.map(|(start, _)| frame.next([u32::from(*start)]));
+    let next = next.map(|(start, _)| frame.next([u64::from(*start)]));
     let last = if frame.is_part(has_next) {
         read(String::new(), " DESC", 1).await?.first().copied()
     } else {

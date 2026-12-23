@@ -9,6 +9,7 @@ pub mod denominator;
 mod doors;
 mod error;
 pub mod filter;
+mod kinds;
 pub mod plan;
 mod presence;
 mod provenance;
@@ -43,6 +44,7 @@ pub use cursor::Cursor;
 pub use doors::Rest;
 pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS};
+pub use kinds::{KindsAsk, kinds};
 pub use plan::{Path, Plan};
 
 use filter::invalid;

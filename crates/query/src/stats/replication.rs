@@ -22,14 +22,14 @@ const SEEN: Tables = Tables {
     needed: &["replication"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
-    by_run: false,
+    by_run: None,
     sightings: true,
 };
 const GROUPS: Tables = Tables {
     needed: &["replication_month"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
-    by_run: true,
+    by_run: Some("month"),
     sightings: true,
 };
 
@@ -99,7 +99,7 @@ pub async fn replication(
     let has_next = found.len() > frame.limit;
     found.truncate(frame.limit);
     let next = found.last().filter(|_| has_next);
-    let next = next.map(|h| frame.next([h.month, h.kind.into()]));
+    let next = next.map(|h| frame.next([h.month.into(), h.kind.into()]));
     // the first kind of the last month
     let last = if frame.is_part(has_next) {
         read(Which::Last).await?.first().map(|h| (h.month, h.kind))

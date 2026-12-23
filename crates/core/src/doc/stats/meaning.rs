@@ -73,11 +73,13 @@ macro_rules! meanings {
 
 meanings! {
     EventsMeaning = "events", Size, Published,
-        "Published events by kind and by the day or month of their created_at, among the events that this installation stored.";
+        "Published events by kind, NIP or family, or all together, and by the day or month of their created_at, among the events that this installation stored.";
     ReplicationMeaning = "replication", Spread, Published,
         "Published events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays.";
     AuthorsMeaning = "authors", Keys, Published,
         "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author.";
+    AuthorVolumeMeaning = "author_volume", Keys, Published,
+        "Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and kind 1059 is left out.";
     DelayMeaning = "delay", Speed, Published,
         "Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation.";
     DeletionsMeaning = "deletions", Removal, Published,

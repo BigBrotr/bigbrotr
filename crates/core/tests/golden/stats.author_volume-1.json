@@ -1,0 +1,122 @@
+{
+  "format": "bigbrotr.stats.author_volume/1",
+  "meaning": "Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and kind 1059 is left out.",
+  "params": {
+    "by": "kind"
+  },
+  "items": [
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
+      "kind": 1,
+      "name": "short text note",
+      "nip": "10",
+      "family": "note",
+      "authors": 412806,
+      "events": 4809521,
+      "in_no_other": 96114,
+      "top10_share": 0.004,
+      "top100_share": 0.03,
+      "top1000_share": 0.17,
+      "buckets": [
+        {
+          "events_min": 1,
+          "events_max": 1,
+          "authors": 150212,
+          "events": 150212
+        },
+        {
+          "events_min": 2,
+          "events_max": 3,
+          "authors": 98110,
+          "events": 241007
+        },
+        {
+          "events_min": 4,
+          "events_max": 7,
+          "authors": 61044,
+          "events": 320118
+        },
+        {
+          "events_min": 8,
+          "events_max": 15,
+          "authors": 41220,
+          "events": 450882
+        },
+        {
+          "events_min": 16,
+          "events_max": 31,
+          "authors": 28390,
+          "events": 630110
+        },
+        {
+          "events_min": 32,
+          "events_max": 63,
+          "authors": 18244,
+          "events": 800404
+        },
+        {
+          "events_min": 64,
+          "events_max": 127,
+          "authors": 10102,
+          "events": 905118
+        },
+        {
+          "events_min": 128,
+          "events_max": 255,
+          "authors": 4205,
+          "events": 740226
+        },
+        {
+          "events_min": 256,
+          "events_max": 511,
+          "authors": 960,
+          "events": 330114
+        },
+        {
+          "events_min": 512,
+          "events_max": 1023,
+          "authors": 264,
+          "events": 170310
+        },
+        {
+          "events_min": 1024,
+          "events_max": 2047,
+          "authors": 55,
+          "events": 71020
+        }
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "month": "2026-11",
+      "relays_covered": 1294,
+      "relays_collected": 1482,
+      "weighted_share": 0.91,
+      "low_coverage": false
+    }
+  ],
+  "missing": {},
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "kept": [],
+  "cut": {
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.4.0"
+  },
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · author-volume 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr stats author-volume --month 2026-11 --kinds 1",
+  "next": null,
+  "plan": "stats.author_volume"
+}

@@ -3,8 +3,8 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorsDoc, CoverageDoc, DeletionsDoc, EventsDoc, OverlapDoc, ReplicationDoc,
-    StatsEventsDoc, StatsRelayDoc,
+    AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CoverageDoc, DeletionsDoc, EventsDoc, KindsDoc,
+    OverlapDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc, StatsRelayDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use serde::Serialize;
@@ -15,7 +15,7 @@ use super::examples::{golden, output};
 use super::form::Listing;
 use super::screen::{WIDTH, width};
 use super::stats::Paged;
-use super::{author, coverage, query, stats};
+use super::{author, coverage, kinds, query, stats};
 use crate::cli::Style;
 
 const TTY: Style = Style {
@@ -102,6 +102,13 @@ fn text_renders_from_document() {
         page,
     );
     same(
+        "stats author-volume",
+        &golden::<AuthorVolumeDoc>("stats.author_volume"),
+        page,
+    );
+    same("stats delay", &golden::<StatsDelayDoc>("stats.delay"), page);
+    same("kinds", &golden("kinds"), kinds::kinds);
+    same(
         "stats deletions",
         &golden::<DeletionsDoc>("stats.deletions"),
         page,
@@ -159,6 +166,76 @@ fn v04_texts_of_cli_md() {
         "stats replication --month 2026-11 --kinds 1",
         page(&golden::<ReplicationDoc>("stats.replication"), &TTY),
     );
+    show(
+        "stats",
+        "stats author-volume --month 2026-11 --kinds 1",
+        page(&golden::<AuthorVolumeDoc>("stats.author_volume"), &TTY),
+    );
+    show(
+        "stats",
+        "stats delay --month 2026-11 --kinds 1",
+        page(&golden::<StatsDelayDoc>("stats.delay"), &TTY),
+    );
+    show(
+        "kinds",
+        "kinds --kinds 1,1059,30023",
+        kinds::kinds(&golden("kinds"), &TTY),
+    );
+}
+
+// Property: a row has the cells of the group that `by` asks for: a kind with its name, a NIP, a family or none; a word
+// that the registry does not have is a dash; a pipe has the cells bare. Source of truth: the document written here by
+// hand, and docs/spec/api.md#res-stats, "The key of an item".
+#[test]
+fn a_row_has_the_cells_of_its_group() {
+    let rows = |by: &str, keys: Value| {
+        let doc: StatsEventsDoc = changed("stats.events", |doc| {
+            doc["params"]["by"] = by.into();
+            let mut item =
+                json!({ "start": "2026-11-28", "events": 1_500, "content_bytes": 2_000 });
+            let of = item.as_object_mut().unwrap();
+            of.extend(keys.as_object().unwrap().clone());
+            doc["items"] = json!([item]);
+        });
+        let text = page(&doc, &TTY);
+        let header = text.lines().find(|l| l.starts_with("DAY")).unwrap();
+        let words: Vec<String> = header.split_whitespace().map(str::to_owned).collect();
+        (words.join(" "), page(&doc, &PIPE))
+    };
+    let unknown = json!({ "kind": 65_000, "name": null, "nip": null, "family": "other" });
+    for (by, keys, header, cells) in [
+        (
+            "kind",
+            unknown,
+            "DAY KIND NAME EVENTS CONTENT",
+            "\t65000\t—",
+        ),
+        (
+            "nip",
+            json!({ "nip": "25" }),
+            "DAY NIP EVENTS CONTENT",
+            "\t25",
+        ),
+        (
+            "nip",
+            json!({ "nip": null }),
+            "DAY NIP EVENTS CONTENT",
+            "\t—",
+        ),
+        (
+            "family",
+            json!({ "family": "note" }),
+            "DAY FAMILY EVENTS CONTENT",
+            "\tnote",
+        ),
+        ("all", json!({}), "DAY EVENTS CONTENT", ""),
+    ] {
+        let want = (
+            header.to_owned(),
+            format!("2026-11-28{cells}\t1500\t2000\n"),
+        );
+        assert_eq!(rows(by, keys), want, "{by}");
+    }
 }
 
 /// The columns that a line may take: the citation keeps a longer word whole, and so does the cursor.
@@ -243,6 +320,27 @@ fn first_screen_fits() {
         doc["coverage"][0]["low_coverage"] = true.into();
     });
     fits("stats events", &page(&doc, &TTY));
+    let doc: AuthorVolumeDoc = changed("stats.author_volume", |doc| {
+        for field in ["authors", "events", "in_no_other"] {
+            doc["items"][0][field] = large.into();
+        }
+        doc["items"][0]["name"] = "a name of the registry with many words".into();
+    });
+    fits("stats author-volume", &page(&doc, &TTY));
+    let doc: StatsDelayDoc = changed("stats.delay", |doc| {
+        for field in ["events", "events_live"] {
+            doc["items"][0][field] = 99_990_000_000_u64.into();
+        }
+        let month = json!({ "from_s": 2_097_152, "to_s": 4_194_304 });
+        doc["items"][0]["p95_s"] = month;
+        doc["not_recorded"] = json!(["2026-08", "2026-09"]);
+    });
+    fits("stats delay", &page(&doc, &TTY));
+    let doc: KindsDoc = changed("kinds", |doc| {
+        doc["items"][0]["name"] = "a name of the registry with many words".into();
+        doc["items"][1]["kind_max"] = 65_535.into();
+    });
+    fits("kinds", &kinds::kinds(&doc, &TTY));
     let doc: ReplicationDoc = changed("stats.replication", |doc| {
         doc["coverage"][0]["low_coverage"] = true.into();
         doc["not_recorded"] = json!(["2026-08", "2026-09"]);

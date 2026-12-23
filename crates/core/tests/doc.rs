@@ -18,25 +18,29 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorsDoc,
-    CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, ClaimedAbsentAnswers, Complete,
-    CountBy, CountDoc, CountError, Counted, CoverageDoc, Cut, DOCUMENTS, DelayBucket,
-    DeletionCompliance, DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay,
-    EventRelaysDoc, EventsDoc, GoneByCause, KBand, Late, Limited, LimitedRounds, MonthRelayCounts,
-    MonthRelays, MonthRow, Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams,
-    NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc,
-    ProblemType, Proof, QUESTIONS, Question, RankDoc, RankState, RankSurface, RelayDoc,
-    RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication,
-    ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
-    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
-    StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, Theme, UnknownByReason, WriteRelayCounts,
-    WriteRelays, ZapsDoc, keys, params_slot,
+    AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorVolumeDoc,
+    AuthorsDoc, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited,
+    ClaimedAbsentAnswers, Complete, CountBy, CountDoc, CountError, Counted, CoverageDoc, Cut,
+    DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionCompliance, DeletionComplianceDoc,
+    DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc, EventsDoc, GoneByCause, KBand,
+    KindItem, KindsDoc, Late, Limited, LimitedRounds, MonthRelayCounts, MonthRelays, MonthRow,
+    Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace,
+    PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemType, Proof, QUESTIONS,
+    Question, RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc, RelayReachParams,
+    RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc, SelectiveAbsence,
+    SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source, SpotChecksDoc,
+    SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsPage,
+    StatsRelayDoc, StatusDoc, Theme, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys,
+    kinds_named, kinds_of_registry, params_slot,
 };
+use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19;
+use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::rank::{WALKS, scale};
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::retry;
+use bigbrotr_core::{Kind, Level};
 use proptest::prelude::*;
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -143,6 +147,8 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
         "stats.events" => through::<StatsEventsDoc>(text, pretty),
         "stats.replication" => through::<ReplicationDoc>(text, pretty),
         "stats.authors" => through::<AuthorsDoc>(text, pretty),
+        "stats.author_volume" => through::<AuthorVolumeDoc>(text, pretty),
+        "kinds" => through::<KindsDoc>(text, pretty),
         "stats.delay" => through::<StatsDelayDoc>(text, pretty),
         "stats.deletions" => through::<DeletionsDoc>(text, pretty),
         "stats.overlap" => through::<OverlapDoc>(text, pretty),
@@ -396,10 +402,11 @@ fn v04_documents() -> Vec<&'static str> {
         .iter()
         .map(|d| d.name)
         .filter(|n| {
-            ["events", "count", "author", "coverage"].contains(n) || n.starts_with("stats.")
+            ["events", "count", "author", "coverage", "kinds"].contains(n)
+                || n.starts_with("stats.")
         })
         .collect();
-    assert_eq!(names.len(), 18, "{names:?}");
+    assert_eq!(names.len(), 20, "{names:?}");
     names
 }
 
@@ -532,9 +539,10 @@ fn v04_names_of_the_vocabulary() {
 /// that section.
 #[test]
 fn statistics_keys_in_order() {
-    let covered = ["events", "replication", "authors"];
+    let covered = ["events", "replication", "authors", "author_volume"];
     let monthly = [
         "replication",
+        "author_volume",
         "overlap",
         "relay",
         "deletion_compliance",
@@ -544,6 +552,7 @@ fn statistics_keys_in_order() {
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
         ("replication", &["count_by", "not_recorded"][..]),
         ("authors", &["gift_wrap_keys"]),
+        ("delay", &["not_recorded"]),
         ("deletions", &["targets", "marked"]),
         ("overlap", &["groups", "not_stored", "not_recorded"]),
         (
@@ -607,7 +616,7 @@ fn statistics_keys_in_order() {
             .collect();
         assert_eq!(required, keys, "{}", doc.name);
     }
-    assert_eq!(questions, 14);
+    assert_eq!(questions, 15);
 
     // A month that a removal kept has its day and its note; a document with none says `[]`, not `null`.
     let doc: Value = serde_json::from_str(&golden("stats.no_holder_left")).unwrap();
@@ -642,8 +651,12 @@ fn nullable(root: &Value, node: &Value) -> bool {
     errors.is_empty()
 }
 
+/// The keys of an item that a request asks for (`with=relays`, `by`): absent when it does not, and `null` when it does
+/// and there is no value or it is not known.
+const ASKED: [&str; 3] = ["name", "nip", "relays"];
+
 /// The optional keys of the objects of the schema of `name`, each as `<type>.<key>`; every key that takes `null` is
-/// required, but for those of `copied`, the types that hold the keys of another party's document.
+/// required, but for those of `copied`, the types that hold the keys of another party's document, and `ASKED`.
 fn optional_keys(name: &str, copied: &[&str]) -> BTreeSet<String> {
     let doc = DOCUMENTS.iter().find(|d| d.name == name).unwrap();
     let root = (doc.schema)().to_value();
@@ -662,7 +675,9 @@ fn optional_keys(name: &str, copied: &[&str]) -> BTreeSet<String> {
             for (key, node) in properties {
                 if !required.contains(&json!(key)) {
                     assert!(
-                        copied.contains(&of.as_str()) || !nullable(&root, node),
+                        copied.contains(&of.as_str())
+                            || ASKED.contains(&key.as_str())
+                            || !nullable(&root, node),
                         "{name}: {of}.{key} takes null and is not required"
                     );
                     optional.insert(format!("{of}.{key}"));
@@ -703,10 +718,14 @@ fn no_value_absent_zero() {
         ("relay", vec!["reason", "reason_text"]),
         ("sessions", vec![]),
         ("checks", vec!["reason", "reason_text"]),
-        ("events", vec!["arrived_ms", "not_found"]),
+        ("events", vec!["arrived_ms", "not_found", "relays"]),
         ("count", vec!["by", "complete_to", "cut", "items"]),
         ("author", vec!["rank_state"]),
         ("coverage", vec![]),
+        ("kinds", vec![]),
+        ("stats.events", vec!["family", "kind", "name", "nip"]),
+        ("stats.author_volume", vec!["family", "kind", "name", "nip"]),
+        ("stats.delay", vec![]),
         ("stats.relay_reach", vec!["network"]),
         ("stats.replication", vec![]),
         ("stats.selective_absence", vec![]),
@@ -2330,11 +2349,17 @@ fn cite_format() {
     assert_ne!(want, line);
     assert_eq!(removed.cite(&replication), want);
 
-    // The `cite` lines that `stats events` and `stats replication` print in cli.md#stats, unchanged.
-    let printed: Vec<String> = section("cli.md", "stats")
-        .lines()
-        .filter_map(|l| l.strip_prefix("cite      "))
-        .map(str::to_owned)
+    // The citations that `stats events` and `stats replication` print in cli.md#stats, in lines of a terminal, unchanged.
+    let stats = section("cli.md", "stats");
+    let printed: Vec<String> = stats
+        .split("\ncite\n")
+        .skip(1)
+        .take(2)
+        .map(|after| {
+            let lines = after.lines();
+            let of_cite = lines.take_while(|l| !l.starts_with("$ ") && *l != "```");
+            of_cite.collect::<Vec<&str>>().join(" ")
+        })
         .collect();
     let events = Cited {
         question: Question::Events,
@@ -2636,6 +2661,7 @@ mod cut {
             Question::Events,
             Question::Replication(CountBy::SeenAtAnyTime),
             Question::Authors,
+            Question::AuthorVolume,
             Question::Delay,
             Question::Deletions,
             Question::Overlap,
@@ -3752,7 +3778,7 @@ fn v05_check_fields() {
     assert_eq!(kinds, all);
 
     // A delay bucket of `delay_first`: before `created_at`, the same second, 2^(i-1) to 2^i, the largest.
-    let bucket = |from: Value, to: Value, late: &str| json!({"month": "2026-11", "kind": 1, "from_s": from, "to_s": to, "late": late, "events": 3120});
+    let bucket = |from: Value, to: Value, late: &str| json!({"from_s": from, "to_s": to, "late": late, "events": 3120});
     for (from, to, late) in [
         (Value::Null, json!(0), "no"),
         (json!(0), json!(1), "no"),
@@ -3782,7 +3808,7 @@ fn v05_check_fields() {
             "{b}"
         );
         let mut page: Value = serde_json::from_str(&golden("stats.delay")).unwrap();
-        page["items"] = json!([b]);
+        page["items"][0]["buckets"] = json!([b]);
         assert!(round_trip("stats.delay", &page.to_string()).is_err());
     }
 }
@@ -4457,7 +4483,7 @@ fn meanings_are_one_list() {
             (question.to_owned(), sentence)
         })
         .collect();
-    assert_eq!(specified.len(), 7, "{specified:?}");
+    assert_eq!(specified.len(), 8, "{specified:?}");
     for question in QUESTIONS {
         let (sentence, name) = (question.meaning, format!("stats.{}", question.name));
         let doc: Value = serde_json::from_str(&golden(&name)).unwrap();
@@ -4536,6 +4562,138 @@ mod stats {
         }
         assert!(found >= 8, "{found} pages of the table have a document");
     }
+}
+
+/// Property: the item of `delay` has the total of its histogram, and the buckets that hold the nearest-rank median and
+/// 95th percentile; a bucket is `-1` before `created_at`, 0 the same second, i from 2^(i-1) to 2^i seconds, and any
+/// other value of the column is no item; with no live arrival there is no percentile. Source of truth: the numbers by
+/// hand, and the golden document, whose numbers were computed from its buckets with Python.
+#[test]
+fn delay_numbers_from_the_histogram() {
+    let of = |histogram: &[(i8, Late, u64)]| {
+        let histogram = histogram.iter().map(|(b, late, n)| ((*b, *late), *n));
+        Delay::of("2026-11".to_owned(), 1, 100, &histogram.collect())
+    };
+    let bounds = |b: Option<DelayBounds>| b.map(|b| (b.from_s(), b.to_s()));
+    let numbers = |histogram: &[(i8, Late, u64)]| {
+        let d = of(histogram).unwrap();
+        (d.events, d.events_live, bounds(d.p50_s), bounds(d.p95_s))
+    };
+    // 20 arrivals: rank 10 is the last of the second bucket, rank 19 the last but one of all.
+    let twenty = [
+        (-1, Late::No, 4),
+        (0, Late::No, 6),
+        (3, Late::No, 8),
+        (13, Late::Sync, 2),
+    ];
+    let want = (100, 20, Some((Some(0), 1)), Some((Some(4096), 8192)));
+    assert_eq!(numbers(&twenty), want);
+    let early = (100, 3, Some((None, 0)), Some((None, 0)));
+    assert_eq!(numbers(&[(-1, Late::No, 3), (2, Late::No, 0)]), early);
+    assert_eq!(numbers(&[]), (100, 0, None, None));
+    assert_eq!(of(&[(2, Late::No, 0)]).unwrap().buckets, []);
+    assert_eq!(bounds(DelayBounds::of(63)), Some((Some(1 << 62), 1 << 63)));
+    for b in [-2, 64, i8::MIN, i8::MAX] {
+        assert_eq!(DelayBounds::of(b), None, "{b}");
+        assert_eq!(of(&[(b, Late::No, 1)]), None, "{b}");
+    }
+
+    let doc: StatsDelayDoc = serde_json::from_str(&golden("stats.delay")).unwrap();
+    let item = &doc.items.unwrap()[0];
+    let b = |bounds: DelayBounds| match bounds.from_s() {
+        None => -1,
+        Some(0) => 0,
+        Some(_) => i8::try_from(bounds.to_s().trailing_zeros()).unwrap(),
+    };
+    let histogram = item
+        .buckets
+        .iter()
+        .map(|x| ((b(x.bounds), x.late), x.events));
+    let again = Delay::of(
+        item.month.clone(),
+        item.kind,
+        item.events,
+        &histogram.collect(),
+    );
+    assert_eq!(again.as_ref(), Some(item));
+}
+
+/// Property: `bigbrotr.kinds/1` has every line of the registry in the order of its first kind, a range cut where its
+/// level, its class or a line of its own changes; a kind asked by number has its item also when no line names it. The
+/// level is that of the policy. Source of truth: the file config/kinds.tsv, read here, and the levels set by hand.
+#[test]
+fn kinds_are_the_registry() {
+    let file = include_str!("../../../config/kinds.tsv");
+    let lines: Vec<Vec<&str>> = file
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| l.split('\t').collect())
+        .collect();
+    let policy = KindPolicy::new(&[], Level::Full).unwrap();
+    let items = kinds_of_registry(&[], &policy);
+    let bounds = |i: &KindItem| match (i.kind_min, i.kind_max) {
+        (a, b) if a == b => a.to_string(),
+        (a, b) => format!("{a}-{b}"),
+    };
+    let first = |text: &str| text.split('-').next().unwrap().parse::<u16>().unwrap();
+    let mut want: Vec<(u16, String, String)> = lines
+        .iter()
+        .map(|l| (first(l[0]), l[1].to_owned(), l[3].to_owned()))
+        .collect();
+    // stable: two lines with one first kind stay in the order of the file
+    want.sort_by_key(|line| line.0);
+    let found: Vec<(u16, String, String)> = items
+        .iter()
+        .map(|i| {
+            (
+                i.kind_min,
+                i.name.clone().unwrap(),
+                i.family.as_str().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, want);
+    assert!(items.iter().any(|i| bounds(i) == "6000-6999"), "{items:?}");
+
+    let relay = kinds_of_registry(&[Family::Relay], &policy);
+    let of_relay = lines.iter().filter(|l| l[3] == "relay").count();
+    assert_eq!(relay.len(), of_relay);
+
+    // 6970 has a line of its own, so its level is not one of the range
+    let level = |kind: u16, level| (Selector::Kind(Kind(kind)), level);
+    let of_two = [level(6500, Level::Skip), level(6970, Level::Skip)];
+    let policy = KindPolicy::new(&of_two, Level::Full).unwrap();
+    let cut: Vec<(String, Level)> = kinds_of_registry(&[Family::Machine], &policy)
+        .iter()
+        .filter(|i| (6000..=6999).contains(&i.kind_min))
+        .map(|i| (bounds(i), i.level))
+        .collect();
+    let full = |text: &str| (text.to_owned(), Level::Full);
+    let skip = |text: &str| (text.to_owned(), Level::Skip);
+    let want = [
+        full("6000-6499"),
+        skip("6500"),
+        full("6501-6999"),
+        skip("6970"),
+    ];
+    assert_eq!(cut, want);
+
+    let two = kinds_named(&[1, 65_000], &policy);
+    let unknown = KindItem {
+        kind_min: 65_000,
+        kind_max: 65_000,
+        name: None,
+        nip: None,
+        family: Family::Other,
+        class: None,
+        level: Level::Full,
+        marks: vec![],
+    };
+    assert_eq!((two.len(), &two[1]), (2, &unknown));
+    // the example of api.md#res-kinds, whose kind 1059 is stored without its content
+    let lean = KindPolicy::new(&[level(1059, Level::Lean)], Level::Full).unwrap();
+    let doc: KindsDoc = serde_json::from_str(&golden("kinds")).unwrap();
+    assert_eq!(kinds_named(&[1, 1059, 30_023], &lean), doc.items);
 }
 
 /// Property: the item of a month and kind has the numbers of the histogram that it prints: the total, the mean, the
@@ -4632,7 +4790,7 @@ fn v08_keys_of_api_md() {
         "`kept` is on the questions that read a table of the monthly job (",
         ")",
     ));
-    assert_eq!(kept.len(), 6, "{kept:?}");
+    assert_eq!(kept.len(), 7, "{kept:?}");
     for doc in DOCUMENTS.iter().filter(|d| d.name.starts_with("stats.")) {
         let word = doc.name["stats.".len()..].replace('_', "-");
         let keys = keys_in_order(&golden(doc.name));

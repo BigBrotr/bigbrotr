@@ -37,14 +37,38 @@ pub struct Line {
     pub marks: &'static [Mark],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// What a NIP says of a kind: `encrypted`, its content is ciphertext; `restricted`, relays serve it only to a party of
+/// the event.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Mark {
     Encrypted,
     Restricted,
 }
 
 /// The group of a kind, for a readable picture of the traffic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Family {
     Profile,
     Note,
@@ -71,6 +95,23 @@ impl Mark {
 }
 
 impl Family {
+    /// Every family, in the order of their words.
+    pub const ALL: [Family; 13] = [
+        Family::Group,
+        Family::List,
+        Family::Machine,
+        Family::Market,
+        Family::Media,
+        Family::Message,
+        Family::Moderation,
+        Family::Note,
+        Family::Other,
+        Family::Payment,
+        Family::Profile,
+        Family::Reaction,
+        Family::Relay,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Family::Profile => "profile",

@@ -23,6 +23,7 @@ pub(crate) mod coverage;
 pub(crate) mod event;
 pub(crate) mod form;
 pub(crate) mod inert;
+pub(crate) mod kinds;
 pub(crate) mod mark;
 pub(crate) mod migrate;
 pub(crate) mod plan;

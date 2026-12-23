@@ -51,6 +51,7 @@ pub enum Question {
     Events,
     Replication(CountBy),
     Authors,
+    AuthorVolume,
     /// v0.5.
     Delay,
     Deletions,
@@ -73,6 +74,7 @@ impl Question {
             Question::Events => "events",
             Question::Replication(_) => "replication",
             Question::Authors => "authors",
+            Question::AuthorVolume => "author-volume",
             Question::Delay => "delay",
             Question::Deletions => "deletions",
             Question::Overlap => "overlap",
@@ -95,6 +97,7 @@ impl Question {
         match self {
             Question::Replication(count_by) => count_by == CountBy::SeenAtAnyTime,
             Question::Authors
+            | Question::AuthorVolume
             | Question::Overlap
             | Question::DeletionCompliance
             | Question::NoHolderLeft

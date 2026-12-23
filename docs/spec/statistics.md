@@ -2833,9 +2833,10 @@ A table with no `ins` that a day step adds to (`relay_span`, `author_kind`, `aut
 
 | Document | `meaning` |
 |---|---|
-| `stats.events` | Published events by kind and by the day or month of their created_at, among the events that this installation stored. |
+| `stats.events` | Published events by kind, NIP or family, or all together, and by the day or month of their created_at, among the events that this installation stored. |
 | `stats.replication` | Published events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays. |
 | `stats.authors` | Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author. |
+| `stats.author_volume` | Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and kind 1059 is left out. |
 | `stats.delay` | Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation. |
 | `stats.deletions` | Published deletion and vanish requests by month of created_at, among the events that this installation stored. |
 | `stats.overlap` | Pairs of relays by month of created_at, by the published events that this installation saw on both. |

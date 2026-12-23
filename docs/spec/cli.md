@@ -1148,7 +1148,7 @@ Release: v0.4
 
 | Command | Question | API resource | From |
 |---|---|---|---|
-| `stats events` | how many events, by day or month and kind | `/v1/stats/events` | v0.4 |
+| `stats events` | how many events, by day or month, and by kind, NIP or family | `/v1/stats/events` | v0.4 |
 | `stats replication` | on how many relays the events of a month were seen holding at any time; `--count-by held_at_last_audit\|content_groups` for the other counts | `/v1/stats/replication` | v0.4; `held_at_last_audit` v0.5 |
 | `stats authors` | keys that signed an event, per day, week and month, gift-wrap keys apart | `/v1/stats/authors` | v0.4 |
 | `stats delay` | how long after `created_at` an event first arrives (live only), by kind; late first live arrivals by class | `/v1/stats/delay` | v0.5 |
@@ -1172,8 +1172,7 @@ The second statistics set of v0.5 (`delay_first`, `relay_lag`, `relay_removal_mo
 
 ```
 $ ./bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1
-Published events by kind and by the day or month of their created_at, among the
-events that this installation stored.
+X
 
 DAY         KIND  EVENTS   CONTENT
 2026-11-28     1  502,118   141 MB
@@ -1209,9 +1208,13 @@ bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 ·
 map 14 · imports 1 · config e67d23e7820c · schema 8 ·
 relays covered 1,301 of 1,482 ·
 bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09
+$ ./bigbrotr stats author-volume --month 2026-11 --kinds 1
+X
+$ ./bigbrotr stats delay --month 2026-11 --kinds 1
+X
 ```
 
-Both answers are documents of [api.md#res-stats](api.md#res-stats). A text is the `meaning` of the document, its items, then a line for each other field: `coverage` (one item per month, per month and kind for `replication`; the percent is the share weighted by events, and "low coverage" follows when `low_coverage` is true), `missing` with its words, `complete_to`, and `cite`. `events on` is the distribution of one item, by the number of relays: with more items in the page only `--json` has it. `cite` has one format, owned by [api.md#cut](api.md#cut); it ends with the command that gives the same answer again. On a terminal it stands on its own lines, broken between two words, first where a part ends: the lines joined by a space are the field, and no word of it is cut.
+The answers are documents of [api.md#res-stats](api.md#res-stats). A text is the `meaning` of the document, its items, then a line for each other field: `coverage` (one item per month, per month and kind for `replication`; the percent is the share weighted by events, and "low coverage" follows when `low_coverage` is true), `missing` with its words, `complete_to`, and `cite`. `events on` is the distribution of one item, by the number of relays, as `by events` is by the events that an author signed and `delay` by the time to the first live arrival: with more items in the page only `--json` has it. `HALF IN` and `95 % IN` are the ends of the buckets that hold the median and the 95th percentile, `early` for a first arrival before `created_at`; `LATE` counts the first live arrivals of 1 h and more, by class in `late`. `cite` has one format, owned by [api.md#cut](api.md#cut); it ends with the command that gives the same answer again. On a terminal it stands on its own lines, broken between two words, first where a part ends: the lines joined by a space are the field, and no word of it is cut.
 
 A pipe has the items alone, tab-separated and bare, so a script reads one form; what stands under them on a terminal goes to stderr there, one line for each fact, the citation whole on the last one (`-q` leaves it out). `stats relay` has more than one list: the first column of a pipe names the part. The pair of `stats overlap` stands under its numbers.
 
@@ -1226,6 +1229,20 @@ The read parameters of v0.8 and v0.10 are flags with the same words ([api.md#res
 From v0.4, `stats events` and `stats author-volume` take `--by kind|nip|family|all`, `--family <list>` and `--sort start|events`; every question with a comparison takes `--compare previous|year`; and every `stats` command that prints items, and `relay list`, take `--format csv`, one page unless `--all` is given, with one line on stderr when more follows ([api.md#res-stats](api.md#res-stats)). `stats summary` takes `--name <list>`, `--since`, `--until`, `--month` and `--as-of` ([api.md#res-stats-summary](api.md#res-stats-summary)).
 
 Release: v0.4; the second set v0.5; the analytics questions v0.8; `relay-reach`, `zaps` and `rank` v0.10
+
+<a id="kinds"></a>
+## kinds
+
+`kinds` prints the kind registry of the build ([data.md#kind-registry](data.md#kind-registry)) with the level at which this installation stores each kind: `bigbrotr.kinds/1` ([api.md#res-kinds](api.md#res-kinds)). It reads the configuration and no engine, so it answers while they are down. `--kinds <list>` asks for some kinds, also for one that no line names (`—`); `--family <list>` keeps the lines of some families; the two do not go together.
+
+```
+$ ./bigbrotr kinds --kinds 1,1059,30023
+X
+```
+
+`KEPT` is the storage level, `skip` for a kind that is not collected. A terminal of 100 columns or more also shows the marks of a kind; a pipe always has them.
+
+Release: v0.4
 
 <a id="sql"></a>
 ## sql
