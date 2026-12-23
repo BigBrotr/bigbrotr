@@ -440,7 +440,7 @@ impl Store {
         }
         if bad > 0 {
             tracing::warn!(
-                relay = relay.0,
+                relay_id = relay.0,
                 rows = bad,
                 "history sessions with no written window and no `since` and `until` in `filter`"
             );

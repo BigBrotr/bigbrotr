@@ -89,7 +89,7 @@ pub async fn cursors(store: &Store, relays: Option<&[RelayId]>) -> Result<Moved,
             .await
             .map_err(pg_error("move a cursor back"))?;
         if n == 1 {
-            tracing::info!(relay = b.relay.0, stream = b.stream.as_str(), from = b.from, to = ?b.to,
+            tracing::info!(relay_id = b.relay.0, stream = b.stream.as_str(), from = b.from, to = ?b.to,
                 "cursor moved back: the sessions prove less");
             moved.push(b);
         }
@@ -283,7 +283,7 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
         // would put the relay under no host, out of its per-host budget.
         if c.host > 0 && host != i32::try_from(c.host).ok() {
             tracing::warn!(
-                relay = c.id,
+                relay_id = c.id,
                 host = c.host,
                 "relay copy not inserted: its host has another id in postgres"
             );
@@ -319,7 +319,7 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
             copied.to_postgres += 1;
         } else {
             tracing::warn!(
-                relay = c.id,
+                relay_id = c.id,
                 "relay copy not inserted: its URL has another id in postgres"
             );
             copied.conflicts.push(c.id);

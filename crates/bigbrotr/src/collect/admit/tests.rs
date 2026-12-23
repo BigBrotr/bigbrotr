@@ -72,6 +72,7 @@ fn end_with(
         status: Status::Ok,
         asked: true,
         gap_from_ms: None,
+        cause: None,
     })
 }
 

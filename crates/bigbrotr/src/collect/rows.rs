@@ -813,7 +813,7 @@ impl Rows {
         let until = time(pause.until_ms).unwrap_or(at);
         let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
         if let Err(e) = self.coordination.pause_host(relay, at, until, wait).await {
-            tracing::warn!(error = %e, relay = relay.0, "host pause not written; the next tick writes it");
+            tracing::warn!(error = %e, relay_id = relay.0, "host pause not written; the next tick writes it");
         }
     }
 }

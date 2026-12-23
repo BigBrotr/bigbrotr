@@ -132,7 +132,7 @@ impl OpenRound<'_> {
                     }
                 }
                 Err(e) => {
-                    tracing::warn!(relay = relay.0, error = %e, "a check of the census is refused: it is not stored");
+                    tracing::warn!(relay_id = relay.0, error = %e, "a check of the census is refused: it is not stored");
                 }
             }
         }
@@ -150,7 +150,7 @@ impl OpenRound<'_> {
                 .push_host_copy(host)
                 .and_then(|()| self.epoch.push_relay_copy(relay))
             {
-                tracing::warn!(relay = id, error = %e, "a copy is refused: the checks of its relay are not stored");
+                tracing::warn!(relay_id = id, error = %e, "a copy is refused: the checks of its relay are not stored");
             }
         }
         Ok(())

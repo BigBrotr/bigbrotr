@@ -164,10 +164,10 @@ mod limit {
 
     fn interrupted(session: u64, cause: &str) -> Line {
         Line {
-            level: Level::WARN,
+            level: Level::DEBUG,
             message: "live session interrupted".to_owned(),
             fields: [
-                ("relay", "7".to_owned()),
+                ("relay_id", "7".to_owned()),
                 ("session", session.to_string()),
                 ("cause", cause.to_owned()),
             ]

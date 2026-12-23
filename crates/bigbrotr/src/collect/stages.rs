@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::{CollectRelays, Ingest};
 use bigbrotr_core::relay_state::refuses;
+use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, Window};
 use bigbrotr_net::verify::Verify;
 use bigbrotr_store::writer::Ack;
@@ -185,6 +186,39 @@ struct Inner {
     /// The counters of the sockets at each tick of the last 10 min and the one before, in the order of their times.
     /// At first the 0 of the start is among them.
     samples: VecDeque<Sample>,
+    /// The sessions since the last line of them, and the time of that line, or of the start.
+    sessions: Sessions,
+    said_ms: i64,
+}
+
+/// What the relays did in one minute, for one log line: a line for each of them would hide what a person may act on
+/// (docs/spec/code.md#logs).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Sessions {
+    started: u64,
+    /// The ends by status; those of live sessions that broke off also by `SessionEnd::cause`.
+    ended: BTreeMap<&'static str, u64>,
+    live_interrupted: BTreeMap<String, u64>,
+}
+
+impl Sessions {
+    pub(super) fn log(&self) {
+        tracing::info!(
+            started = self.started,
+            ended = %counts(&self.ended),
+            live_interrupted = %counts(&self.live_interrupted),
+            "sessions with relays in the last minute"
+        );
+    }
+}
+
+/// `ok 12, interrupted 3`, or `none`.
+fn counts<K: std::fmt::Display>(of: &BTreeMap<K, u64>) -> String {
+    let parts: Vec<String> = of.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    match parts.is_empty() {
+        true => "none".to_owned(),
+        false => parts.join(", "),
+    }
 }
 
 /// What the parts of one run of the role tell of their own state: the stage, the runner and the acknowledgements of the
@@ -364,6 +398,8 @@ impl Tally {
                 other: 0,
                 pause_s: 0.0,
             }]),
+            sessions: Sessions::default(),
+            said_ms: since_ms,
         })))
     }
 
@@ -379,6 +415,32 @@ impl Tally {
     pub(super) fn next_run(&self) -> Tally {
         self.inner().run = Run::default();
         self.clone()
+    }
+
+    pub(super) fn opened(&self) {
+        self.inner().sessions.started += 1;
+    }
+
+    /// A session ended as its row has it; `cause`: `SessionEnd::cause`.
+    pub(super) fn ended(&self, status: Status, cause: Option<String>) {
+        let sessions = &mut self.inner().sessions;
+        *sessions.ended.entry(status.as_str()).or_default() += 1;
+        if let Some(cause) = cause {
+            *sessions.live_interrupted.entry(cause).or_default() += 1;
+        }
+    }
+
+    /// The sessions since the last line, when that is a minute old at the tick at `now_ms`, or when collect stops
+    /// (`last`); `None` too when no session started or ended. A tick is seldom exactly a minute after another one: half
+    /// of a tick early is on time.
+    pub(super) fn sessions(&self, now_ms: i64, last: bool) -> Option<Sessions> {
+        let mut inner = self.inner();
+        if !last && inner.said_ms.abs_diff(now_ms) < MINUTE_MS.unsigned_abs() - 5_000 {
+            return None;
+        }
+        inner.said_ms = now_ms;
+        let sessions = std::mem::take(&mut inner.sessions);
+        (sessions != Sessions::default()).then_some(sessions)
     }
 
     /// A live copy received at `recv_ms`, told as the stage takes it: it waits for the first acknowledged W at or after
@@ -875,6 +937,40 @@ mod tests {
         t.live(base + 303_000);
         assert_eq!(live(base + 310_000), 301.0);
         assert_eq!(live(base + 363_000), 60.0, "the p95 has left the minute");
+    }
+
+    // Property: the sessions of a minute go in one line: at the first tick from 55 s after the line before, or at the
+    // stop, each start and end once and none twice; a minute with none has no line. Source of truth:
+    // docs/spec/code.md#logs, the calls of this test.
+    #[test]
+    fn sessions_of_a_minute() {
+        let base = 1_700_000_100_000;
+        let t = Tally::new(base, "all", 0, String::new());
+        let line = |at_ms, last| {
+            t.sessions(base + at_ms, last).map(|s| {
+                let of = (counts(&s.ended), counts(&s.live_interrupted));
+                (s.started, of.0, of.1)
+            })
+        };
+        assert_eq!(line(60_000, false), None, "nothing happened");
+        for _ in 0..3 {
+            t.opened();
+        }
+        t.ended(Status::Ok, None);
+        t.ended(Status::Interrupted, Some("read_error".to_owned()));
+        assert_eq!(line(114_999, false), None);
+        let ended = "interrupted 1, ok 1".to_owned();
+        let first = (3, ended, "read_error 1".to_owned());
+        assert_eq!(line(115_000, false), Some(first));
+        t.ended(Status::Refused, None);
+        assert_eq!(line(125_000, false), None);
+        let rest = (0, "refused 1".to_owned(), "none".to_owned());
+        assert_eq!(line(126_000, true), Some(rest));
+        assert_eq!(line(127_000, true), None);
+        // The clock stepped back a day: the next minute is not a day away.
+        t.opened();
+        let one = (1, "none".to_owned(), "none".to_owned());
+        assert_eq!(line(-86_400_000, false), Some(one));
     }
 
     // Property: a run of the role after a pause starts with none of what the parts of the run before told of their

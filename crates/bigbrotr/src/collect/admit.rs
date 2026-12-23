@@ -859,6 +859,9 @@ pub(super) async fn stage(
         // The rows of the last final rows.
         let _ = s.line_out().await;
     }
+    if let Some(sessions) = s.tally.sessions(s.clock.now_ms(), true) {
+        sessions.log();
+    }
 }
 
 /// A step of the line of the stage on PostgreSQL (`Stage::line`). The steps go in order, one statement at a time, so a
@@ -1302,6 +1305,7 @@ impl Stage {
             Report::SessionOpen(o) => {
                 // The runner names its sessions before their actor opens them.
                 let runner = self.hub.as_ref().is_some_and(|h| h.runs(o.session));
+                self.tally.opened();
                 let seed = self.seeds.hash_one(o.session.0);
                 let open = self
                     .sessions
@@ -1382,6 +1386,7 @@ impl Stage {
                     },
                     None => e,
                 };
+                self.tally.ended(e.status, e.cause.clone());
                 // It says nothing of its relay (docs/spec/collect.md#sessions). One of no history kind covers its window
                 // with no request: its row is the proof.
                 if !e.asked && e.window.is_empty() {

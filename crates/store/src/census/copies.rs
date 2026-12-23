@@ -212,7 +212,7 @@ impl Call {
                         self.copies.push_state_log(state_log_row(&r.row))
                     });
                 if let Err(e) = pushed {
-                    tracing::warn!(relay = r.row.relay, error = %e, "a relay_state_log row has no census copy; it stays unmarked");
+                    tracing::warn!(relay_id = r.row.relay, error = %e, "a relay_state_log row has no census copy; it stays unmarked");
                     continue;
                 }
                 self.sent += 1;

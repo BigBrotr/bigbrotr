@@ -1520,7 +1520,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 if self.ctx.refused_dial(&e).await {
                     return Err(Answer::Refused { open: false });
                 }
-                tracing::debug!(relay = self.ctx.relay.0, reason = %e, "history dial failed");
+                tracing::debug!(relay_id = self.ctx.relay.0, reason = %e, "history dial failed");
                 self.ctx.dialled(Some(e.reason.reason()));
                 Err(Answer::Unsent)
             }

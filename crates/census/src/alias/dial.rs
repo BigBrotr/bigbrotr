@@ -215,7 +215,7 @@ impl<R: Resolve + Sync> Net<R> {
             if let Some(relay) = side.relay.filter(|_| sent)
                 && let Err(e) = self.coordination.count_request(relay, at).await
             {
-                tracing::warn!(relay = relay.0, error = %e, "a request is not counted");
+                tracing::warn!(relay_id = relay.0, error = %e, "a request is not counted");
             }
         }
         Ok([a, b])

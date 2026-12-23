@@ -1675,6 +1675,7 @@ fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
         status: Status::Ok,
         asked: true,
         gap_from_ms: None,
+        cause: None,
     };
     c.hub.cut_unproved(&mut e);
     (e.status, e.window.t_from)

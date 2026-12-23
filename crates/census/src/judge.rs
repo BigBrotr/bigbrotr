@@ -392,7 +392,7 @@ impl Judge {
                 }
                 Judgement::Stale => {
                     tracing::info!(
-                        relay = id.0,
+                        relay_id = id.0,
                         "a relay changed while its round was judged: the round changes nothing of it"
                     );
                     self.known.remove(&id);
