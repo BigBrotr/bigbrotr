@@ -202,13 +202,13 @@ impl Query {
     }
 
     /// Whether the installation stores the events of this kind and the record has the tags of each.
-    fn has_tags(&self, kind: u16, periods: &Periods) -> bool {
+    pub(crate) fn has_tags(&self, kind: u16, periods: &Periods) -> bool {
         let is_kept = matches!(self.kinds.level(Kind(kind)), Level::Lean | Level::Full);
         is_kept && !periods.left_out_tags(kind)
     }
 
     /// Why an answer over the tags of the events of this kind is not known.
-    fn not_known(&self, kind: u16) -> MissingWord {
+    pub(crate) fn not_known(&self, kind: u16) -> MissingWord {
         match self.kinds.level(Kind(kind)) {
             Level::Skip => MissingWord::NotCollected,
             _ => MissingWord::NotMeasured,
@@ -259,6 +259,7 @@ mod tests {
 
     use std::time::Duration;
 
+    use bigbrotr_core::doc::Source;
     use bigbrotr_core::policy::KindPolicy;
     use bigbrotr_store::coordination::Coordination;
     use bigbrotr_store::testkit::TempDb;
@@ -292,6 +293,10 @@ mod tests {
                 relays: Relays::Discovered,
             },
             KindPolicy::all(Level::Full),
+            Source {
+                name: None,
+                npub: None,
+            },
         )
         .await
         .unwrap();

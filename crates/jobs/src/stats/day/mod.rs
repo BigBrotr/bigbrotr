@@ -82,6 +82,16 @@ pub(super) async fn last_closed(
     Ok(row.get(0))
 }
 
+/// Whether a table lacks a closed insert day at `now` that `run` can bring it. As a run does, it queues the rebuild of a
+/// failed `sum` table, which gets its days no other way.
+pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
+    let session = Session::open(job).await?;
+    let Some(last) = last_closed(job.store, &session, now).await? else {
+        return Ok(false);
+    };
+    Ok(Tables::read(&session).await?.next_day(last).is_some())
+}
+
 /// Brings each statistics table to the last closed insert day at `now`, with slices of at most `k` rows. `None`:
 /// another run or a rebuild holds the working tables, and nothing changed. A step that fails is in the report, and the
 /// tables that do not wait for it go on; an error of the job itself, as a failed pass, is the error of the call, with

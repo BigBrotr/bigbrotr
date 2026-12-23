@@ -189,6 +189,7 @@
     "events_30d": 38204117,
     "seen_on_no_other": {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "events": 152816,
       "share": 0.004,
       "declared": {

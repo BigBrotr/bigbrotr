@@ -1,19 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "NotifyDoc",
-  "description": "`bigbrotr.notify/1`: one rule that started or ended (docs/spec/deploy.md#monitoring). A relay appears by id and\nhost only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).",
+  "description": "`bigbrotr.notify/1`: one rule that started or ended, or a test by hand (docs/spec/deploy.md#monitoring). A relay\nappears by id and host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).",
   "type": "object",
   "properties": {
     "alert": {
-      "description": "The rule name, e.g. `BackupLate`.",
+      "description": "The rule name, e.g. `BackupLate`; `Test` for a test by hand.",
       "type": "string"
     },
     "at": {
-      "description": "When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`. A receiver orders the\nposts of one alert by it.",
+      "description": "When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`, now for a test. A\nreceiver orders the posts of one alert by it.",
       "type": "string"
     },
     "bigbrotr": {
       "description": "The version of the binary.",
+      "type": "string"
+    },
+    "content": {
+      "description": "The line of `text`: the key that a Discord webhook shows.",
       "type": "string"
     },
     "doc": {
@@ -43,7 +47,14 @@
       "type": "string"
     },
     "since": {
-      "description": "When the rule started firing, RFC 3339 in UTC.",
+      "description": "When the rule started firing, RFC 3339 in UTC; not in a test.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "text": {
+      "description": "The alert in one line for a person: the key that a webhook of Slack or Mattermost shows.",
       "type": "string"
     },
     "type": {
@@ -54,7 +65,7 @@
       "type": "string"
     },
     "verdict": {
-      "description": "The verdict of the tick that found the change.",
+      "description": "The verdict of the tick that found the change; `ok` for a test, which reads no status.",
       "$ref": "#/$defs/VerdictState"
     }
   },
@@ -66,19 +77,22 @@
     "verdict",
     "instance",
     "bigbrotr",
-    "since",
     "at",
     "value",
     "says",
+    "text",
+    "content",
     "fix",
     "doc"
   ],
   "$defs": {
     "Kind": {
+      "description": "`test` comes only from `bigbrotr notify test`.",
       "type": "string",
       "enum": [
         "firing",
-        "resolved"
+        "resolved",
+        "test"
       ]
     },
     "NotifyFormat": {

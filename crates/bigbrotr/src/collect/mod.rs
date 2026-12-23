@@ -69,7 +69,7 @@ use crate::config::kinds::{self, Kinds, Left};
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
 use crate::metrics::Handles;
 
-pub(crate) use health::{cause, health, readiness};
+pub(crate) use health::{cause, readiness};
 
 /// The reports of the actors and the rows of the chain wait in channels of this many messages; a full channel stops
 /// the reads of the actors. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
