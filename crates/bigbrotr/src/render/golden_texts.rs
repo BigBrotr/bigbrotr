@@ -68,11 +68,15 @@ fn text_index_on_the_maintain_line() {
         status(&serde_json::from_value(doc).unwrap(), &TTY)
     };
     let of = |state: &str, progress: u8| {
-        with(serde_json::json!({ "state": state, "progress": progress, "stop": null }))
+        with(
+            serde_json::json!({ "state": state, "progress": progress, "kinds": [[1, 1]], "stop": null }),
+        )
     };
     let stop =
         serde_json::json!({ "reason": "memory", "step": "merge", "at_ms": 1_810_198_260_000_i64 });
-    let stopped = with(serde_json::json!({ "state": "disabled", "progress": 0, "stop": stop }));
+    let stopped = with(
+        serde_json::json!({ "state": "disabled", "progress": 0, "kinds": [[1, 1]], "stop": stop }),
+    );
     let line = "text index stopped: not enough memory for a merge";
     assert!(stopped.contains(line), "{stopped}");
     let building = of("building", 41);

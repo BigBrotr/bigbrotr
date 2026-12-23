@@ -207,7 +207,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         && search.largest_text_bytes > Some(0)
     {
         disk.push(vec![
-            text_index(once, search.month_bytes),
+            text_index(once, search.month_bytes, search.at_most),
             "none with --search off".to_owned(),
         ]);
     }

@@ -9,6 +9,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{HeavyMigration, NextJob, SearchSurface, TextIndex};
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::io::keep::{self, Keep};
@@ -355,7 +356,7 @@ impl Jobs {
         config: Checked,
         facts: Facts,
         keep: Keep,
-        search: bool,
+        search: Option<KindRuns>,
     ) -> Jobs {
         let facts = Facts {
             config: Some(config.clone()),
@@ -436,8 +437,7 @@ impl Jobs {
     /// Takes `text_index` of the last row of maintain, which stands until ClickHouse answers: a search does not stop
     /// for a restart of maintain, and a stopped index does not start by one.
     pub(crate) fn restore_text_index(&mut self, last: Option<TextIndex>) {
-        let stop = last.as_ref().and_then(|i| i.stop.clone());
-        self.with.search.restore(stop);
+        self.with.search.restore(last.as_ref());
         self.index = Some(last);
     }
 

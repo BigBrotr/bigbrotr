@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bigbrotr_core::doc::HeavyState;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Level, Method, RelayId, verify};
+use bigbrotr_core::{
+    Access, Event, EventId, Kind, KindPolicy, KindRuns, Level, Method, RelayId, verify,
+};
 use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -66,7 +68,7 @@ async fn keeping<'a>(db: &'a TempDb, facts: Facts, keep: Keep) -> Maintain<'a> {
         checked(),
         facts,
         keep,
-        false,
+        None,
     );
     m
 }
@@ -650,7 +652,7 @@ async fn a_lost_lock_holds_back_no_alert() {
         checked(),
         no_target(),
         Keep::default(),
-        false,
+        None,
     );
     collect(&db, 0, Bulk::MayStart, NOW).await;
     m.tick(at(NOW)).await;
@@ -1599,7 +1601,7 @@ async fn slice_size_from_shares() {
             config,
             no_target(),
             Keep::default(),
-            false,
+            None,
         );
         let k = jobs.with.k();
         assert_eq!(k, split.clickhouse / 3 / 400, "{memory}");
@@ -2141,7 +2143,7 @@ async fn migration_stays_with_clickhouse_down() {
 async fn text_index_follows_the_key() {
     let db = TempDb::new().await;
     admin(&db, 0).await;
-    let with_key = async |m: &mut Maintain<'_>, search: bool| {
+    let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
         let keep = Keep::default();
         let url = db.postgres_url();
@@ -2150,27 +2152,34 @@ async fn text_index_follows_the_key() {
     let shown = async || status(&db).await.fields["text_index"].clone();
     let bytes = async || -> u64 {
         let sql = "SELECT sum(data_compressed_bytes) FROM system.data_skipping_indices \
-                   WHERE database = currentDatabase() AND name = 'content_text'";
+                   WHERE database = currentDatabase() AND name = 'search_text'";
         db.clickhouse().query(sql).fetch_one().await.unwrap()
     };
-    let state =
-        |state: &str, progress: u8| json!({ "state": state, "progress": progress, "stop": null });
+    let state = |state: &str, progress: u8| {
+        let kinds = KindRuns::readable();
+        json!({ "state": state, "progress": progress, "kinds": kinds, "stop": null })
+    };
     let _lock = db.store().collect_lock().await.unwrap();
     let mut m = working(&db, no_target()).await;
     collect(&db, 0, Bulk::Pause, NOW).await;
     let (_, now) = until_idle(&mut m, NOW).await;
     assert_eq!(shown().await, Value::Null);
-    with_key(&mut m, true).await;
+    with_key(&mut m, Some(KindRuns::readable())).await;
     let (started, now) = until_idle(&mut m, now).await;
     assert!(!started.contains(&"text_index"), "{started:?}");
     assert_eq!(shown().await, state("ready", 100));
 
-    with_key(&mut m, false).await;
+    with_key(&mut m, None).await;
     let (_, now) = until_idle(&mut m, now).await;
-    events(&db, JANUARY, 20).await;
-    events(&db, u64::try_from(JUNE / 1000).unwrap(), 20).await;
+    // An import beside collect waits for a tick of it.
+    with_go_ahead(&db, async {
+        events(&db, JANUARY, 20).await;
+        events(&db, u64::try_from(JUNE / 1000).unwrap(), 20).await;
+    })
+    .await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
     assert_eq!(bytes().await, 0);
-    with_key(&mut m, true).await;
+    with_key(&mut m, Some(KindRuns::readable())).await;
     let (started, now) = until_idle(&mut m, now).await;
     assert!(started.contains(&"text_index"), "{started:?}");
     assert_eq!(shown().await, state("building", 0), "the governor pauses");
@@ -2180,7 +2189,7 @@ async fn text_index_follows_the_key() {
     assert!(bytes().await > 0);
     assert!(next(&db).await.iter().all(|(job, _)| job != "text_index"));
 
-    with_key(&mut m, false).await;
+    with_key(&mut m, None).await;
     until_idle(&mut m, now).await;
     assert_eq!(shown().await, Value::Null);
     within("the data of the index goes", async {
@@ -2193,14 +2202,14 @@ async fn text_index_follows_the_key() {
 
 // maintain::search_memory_stop. Property: an insert of collect or a merge of `events` that fails on memory while the
 // index is on takes the index out, as the key does, and the status row says which write failed and when; collect writes
-// on; the stop stands over a restart with the key on, and goes with the key off, after which the old failure stops
-// nothing. Source of truth: docs/spec/config.md#search-guard, the table of its test. The insert fails in the engine at a
-// limit of the test; the row of a merge is written into `system.part_log` as the engine writes one.
+// on; the stop stands over a restart with the key on, and goes with the key off or with other kinds, after which the old
+// failure stops nothing. Source of truth: docs/spec/config.md#search-guard, the table of its test. The insert fails in
+// the engine at a limit of the test; the row of a merge is written into `system.part_log` as the engine writes one.
 #[tokio::test]
 async fn search_memory_stop() {
     let db = TempDb::new().await;
     admin(&db, 0).await;
-    let with_key = async |m: &mut Maintain<'_>, search: bool| {
+    let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
         let keep = Keep::default();
         let url = db.postgres_url();
@@ -2216,7 +2225,7 @@ async fn search_memory_stop() {
     collect(&db, 0, Bulk::Pause, NOW).await;
     let mut now = NOW;
     for step in ["insert", "merge"] {
-        with_key(&mut m, true).await;
+        with_key(&mut m, Some(KindRuns::readable())).await;
         (_, now) = until_idle(&mut m, now).await;
         assert_eq!(shown().await["state"], "ready", "an old failure is no stop");
 
@@ -2245,20 +2254,23 @@ async fn search_memory_stop() {
         assert_eq!(stopped["stop"]["step"], step);
         assert!(stopped["stop"]["at_ms"].as_i64().unwrap() > NOW / 1_000);
         assert!(reading().await.is_off());
-        events(&db, JANUARY, 20).await;
+        with_go_ahead(&db, events(&db, JANUARY, 20)).await;
+        collect(&db, 0, Bulk::Pause, NOW).await;
         assert!(reading().await.is_off(), "an insert builds no index");
 
-        with_key(&mut m, true).await;
+        with_key(&mut m, Some(KindRuns::readable())).await;
         (_, now) = until_idle(&mut m, now).await;
         assert_eq!(shown().await, stopped, "after a restart");
         assert!(reading().await.is_off());
         let alert = stored_row(&db, "TextIndexStopped").await;
         assert_eq!(alert.state, alert_state::State::Firing);
 
-        with_key(&mut m, false).await;
+        let is_off = step == "insert";
+        with_key(&mut m, (!is_off).then(KindRuns::all)).await;
         (_, now) = until_idle(&mut m, now).await;
         (_, now) = until_idle(&mut m, now).await;
-        assert_eq!(shown().await, Value::Null);
+        let index = shown().await;
+        assert_eq!((index.is_null(), &index["stop"]), (is_off, &Value::Null));
         let alert = stored_row(&db, "TextIndexStopped").await;
         assert_eq!(alert.state, alert_state::State::Resolved);
         let empty = db.clickhouse().query("TRUNCATE TABLE events");

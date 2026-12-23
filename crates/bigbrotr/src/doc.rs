@@ -469,15 +469,15 @@ pub(crate) enum SearchSource {
     Archive,
 }
 
-/// What the text index of the search takes (docs/spec/config.md#search-cost).
+/// What the search takes: its column and its text index (docs/spec/config.md#search-cost).
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub(crate) struct SearchPlan {
     pub(crate) source: SearchSource,
     /// Why the numbers are `null`.
     pub(crate) unknown: Option<String>,
-    /// The index of the text of the archive, or of the history that this file asks for.
+    /// The disk for the text of the archive, or of the history that this file asks for.
     pub(crate) disk_bytes: Option<u64>,
-    /// The index of a month of new events; `null` for an archive.
+    /// The disk for a month of new events; `null` for an archive.
     pub(crate) month_bytes: Option<u64>,
     /// The text of the largest part of `events`, uncompressed; the text of a month before there is data.
     pub(crate) largest_text_bytes: Option<u64>,
@@ -487,6 +487,8 @@ pub(crate) struct SearchPlan {
     pub(crate) memory_bytes: Option<u64>,
     /// The part has more text than any that was measured: the two numbers of memory are the least.
     pub(crate) at_least: bool,
+    /// The numbers are those of every kind, for the seed list does not know those of the listed ones.
+    pub(crate) at_most: bool,
 }
 
 impl SearchPlan {
@@ -508,12 +510,16 @@ impl SearchPlan {
             index_memory_bytes: Some(row.index),
             memory_bytes: Some(row.memory),
             at_least: largest > row.text,
+            at_most: false,
         }
     }
 
     fn estimate(text: &Result<Text, String>) -> SearchPlan {
         match text {
-            Ok(t) => SearchPlan::of(SearchSource::Estimate, t.history, Some(t.month), t.largest),
+            Ok(t) => SearchPlan {
+                at_most: t.at_most,
+                ..SearchPlan::of(SearchSource::Estimate, t.history, Some(t.month), t.largest)
+            },
             Err(why) => SearchPlan {
                 source: SearchSource::Estimate,
                 unknown: Some(why.clone()),
@@ -523,6 +529,7 @@ impl SearchPlan {
                 index_memory_bytes: None,
                 memory_bytes: None,
                 at_least: false,
+                at_most: false,
             },
         }
     }

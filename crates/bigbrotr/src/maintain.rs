@@ -173,7 +173,7 @@ async fn run(
             checked,
             facts,
             config.keep.clone(),
-            config.search,
+            config.search.enabled.then(|| config.search.kinds.runs()),
         ),
     };
     // With the last tick of a run before it, this one would be ready before its first.

@@ -15,7 +15,7 @@ use bigbrotr_store::migrations::users::USERS;
 use super::Host;
 use super::answers::{Answers, Draft, Which, kind_list, shown};
 use crate::cli::{Class, Failure};
-use crate::config::kinds::{self, Left, level_name};
+use crate::config::kinds::{self, Left, SearchKinds, level_name};
 use crate::config::{self, Config, Relays, SMALLEST_MEMORY, Since};
 use crate::deploy::env;
 use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
@@ -70,7 +70,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
     ),
     ("rank", &["seeds"]),
     ("rank.publish", &["enabled", "relays"]),
-    ("search", &["enabled"]),
+    ("search", &["enabled", "kinds"]),
     (
         "resources",
         &[
@@ -155,8 +155,8 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     if !answers.provenance {
         said.push("provenance off".into());
     }
-    if !answers.search {
-        said.push("search off".into());
+    if answers.search != Some(SearchKinds::Text) {
+        said.push(format!("search {}", answers.search_name()));
     }
     said.push(format!("since {}", answers.since));
     said.push(format!(
@@ -389,6 +389,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             "every request needs a token (bigbrotr open); \"public\": anonymous reads of pages and /v1",
         ),
         "search.enabled" => of_default("the text index of the search; false: no index, no search"),
+        "search.kinds" => of_default(
+            "the kinds that people write to be read; \"all\", or a list such as [1, \"30000-30009\"]",
+        ),
         _ => String::new(),
     }
 }

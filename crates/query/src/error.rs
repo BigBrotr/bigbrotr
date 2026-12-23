@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
     self, AvailableDays, Instead, ProblemDoc, ProblemField, ProblemType, Sought,
 };
@@ -91,12 +92,14 @@ impl fmt::Display for TooBroad {
 }
 
 /// Why no search can answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoSearch {
     /// Search is off on this installation.
     Off,
     /// The query has no word.
     NoToken,
+    /// The index holds none of the kinds of the filter; these it holds.
+    Kinds(KindRuns),
 }
 
 /// How long a client waits while the text index is built: a build takes minutes to hours (docs/spec/api.md#search).
@@ -188,20 +191,26 @@ impl ReadError {
                 let (title, detail, fix) = match why {
                     NoSearch::Off => (
                         "Search is off on this installation",
-                        "search is off on this installation",
+                        "search is off on this installation".to_owned(),
                         "leave out search",
                     ),
                     NoSearch::NoToken => (
                         "The search has no word",
                         "the query gives no token: a token is a word of letters and digits, one Chinese or Japanese \
-                         character, or one emoji",
+                         character, or one emoji"
+                            .to_owned(),
                         "add a word to search",
+                    ),
+                    NoSearch::Kinds(kinds) => (
+                        "Search does not read these kinds",
+                        format!("the index of the search holds none of the kinds of the filter; it holds {kinds}"),
+                        "ask for a kind that the index holds, or leave out search",
                     ),
                 };
                 ProblemDoc::new(
                     ProblemType::SearchUnavailable,
                     title.to_owned(),
-                    detail.to_owned(),
+                    detail,
                     vec![fix.to_owned()],
                 )
             }

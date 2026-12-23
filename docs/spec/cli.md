@@ -300,7 +300,7 @@ Keys that are flags only, never questions ([config.md#questions](config.md#quest
 
 - `--kinds <list>` (numbers and closed ranges, for example `--kinds 0,3,10002,10050`) writes `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2. When the list holds a replaceable or addressable kind, it also writes `"5" = "lean"` and `"62" = "lean"` with a comment, so the file carries no warning. The file always holds numbers.
 - `--encrypted <level>` (`full` keeps the content of the `encrypted` kind group, [config.md#encrypted](config.md#encrypted)) wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`.
-- `--provenance off`; `--search off` (v0.9, [config.md#search](config.md#search)); `--data <dir>` (the data folder, default `./data`, [deploy.md#data-folder](deploy.md#data-folder)); `--yes` (no questions: every unanswered question takes its default); `--force` (write the files on a machine below the smallest supported memory, for another host).
+- `--provenance off`; `--search off`, `text`, `all` or a list of kinds as for `--kinds` (v0.9, [config.md#search-kinds](config.md#search-kinds)); `--data <dir>` (the data folder, default `./data`, [deploy.md#data-folder](deploy.md#data-folder)); `--yes` (no questions: every unanswered question takes its default); `--force` (write the files on a machine below the smallest supported memory, for another host).
 - `--secrets` writes only the secret files that are missing and never overwrites one ([deploy.md#secrets](deploy.md#secrets)); with `--json` it prints `bigbrotr.init.secrets/1`: the files it wrote, and what a new password or key needs.
 - `--backup <url>` writes the backup target into `.env` as `BIGBROTR_BACKUP_URL` (`file:///mnt/usb/bigbrotr-backups` or `s3://bucket/prefix`, [deploy.md#backup](deploy.md#backup)), so an install command can close the first setup gap; the summary then prints `backup` with the target kind, and for an `s3://` target the line `write secrets/backup_credentials before the first start`.
 - `--relays` takes `discovered` or `seeds:N`, and `--relay` takes a URL. `--relays wss://x` exits 2 with `--relays takes discovered or seeds:N; for a URL write --relay wss://x`.
@@ -374,10 +374,10 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
-    text index about 419 GB once, then about 27 GB a month
+    text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 2 years
+    this disk reaches the history guard in about 4 years
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
@@ -386,8 +386,8 @@ summary
   relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
   history   all · about 673 GB once, then about 44 GB a month
-  disk      history guard in about 2 years (estimate)
-            text index about 419 GB once, then about 27 GB a month
+  disk      history guard in about 4 years (estimate)
+            text index about 120 GB once, then about 7.8 GB a month
             none with --search off
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
             elsewhere: --data <dir>
@@ -397,7 +397,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 1d0c9c39
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 46709872
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -451,20 +451,19 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
-    text index about 419 GB once, then about 27 GB a month
+    text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-  ! about 1.09 TB of history with its text index does not fit: 466 GB free, and
-    history stops at 107 GB free. Narrower: 90d (about 211 GB), or 180d with
-    --search off (about 260 GB).
+  ! about 793 GB of history with its text index does not fit: 466 GB free, and
+    history stops at 68 GB free. Narrower: 180d (about 306 GB).
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
 
 these answers do not fit this machine
   ! 11 GB of memory does not fit in 6.9 GB available
-  ! about 1.09 TB of history with its text index does not fit: 466 GB free, and
-    history stops at 107 GB free
+  ! about 793 GB of history with its text index does not fit: 466 GB free, and
+    history stops at 68 GB free
 ? Change the answers? [Y/n]
 ? 1/4 Which relays?  1 discovered · 2 the best N · 3 my own relays      [1] 2
 ? How many of the seed list?                                           [20]
@@ -477,10 +476,10 @@ these answers do not fit this machine
 
 ? 3/4 How far back should history go?                                 [all] 180d
   → 350 M events: about 149 GB once, then 25 GB a month
-    text index about 105 GB once, then about 18 GB a month
+    text index about 30 GB once, then about 5.1 GB a month
     download: at most 1.5 to 3.0 TB once, about 8 to 13 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 3 months
+    this disk reaches the history guard in about 8 months
 
 ? 4/4 Memory for the whole installation (need: 5.9 GB)                [6GB]
   → live first: 20 live sockets, then 20 for history
@@ -490,8 +489,8 @@ summary
             64.8 % of events (seed list)
   store     full · provenance all · encrypted content not stored
   history   180 days · about 149 GB once, then about 25 GB a month
-  disk      history guard in about 3 months (estimate)
-            text index about 105 GB once, then about 18 GB a month
+  disk      history guard in about 8 months (estimate)
+            text index about 30 GB once, then about 5.1 GB a month
             none with --search off
   data      ./data on /dev/sda2 (ext4, SSD) · 466 GB free
             elsewhere: --data <dir>
@@ -501,7 +500,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 5626dd5e
+✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 110a3a90
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -521,7 +520,7 @@ to type bigbrotr in any folder:
   sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr
 ```
 
-The history guard of the second session follows the rule of [config.md#init-files](config.md#init-files) at the answers' rate: a month of `events` at 1.94 M a day is 16.7 GB and its text index 17.7 GB, so `disk_free_min` is 42 GB and the history guard 70 GB; (466 − 149 − 105 − 70) ÷ (25.1 + 17.7) = 3.3 months (estimate). A duration counts its days at the answers' rate: 180 days are 350 M events. In the second round each question is one line. With `--yes` the same warnings stand under the summary, each narrower answer as its flag.
+The history guard of the second session follows the rule of [config.md#init-files](config.md#init-files) at the answers' rate: a month of `events` at 1.94 M a day is 16.7 GB and its text index 5.1 GB, so `disk_free_min` is 27 GB and the history guard 45 GB; (466 − 149 − 30 − 45) ÷ (25.1 + 5.1) = 8.0 months (estimate). A duration counts its days at the answers' rate: 180 days are 350 M events. In the second round each question is one line. With `--yes` the same warnings stand under the summary, each narrower answer as its flag.
 
 A machine below the smallest supported memory (4 GB of RAM):
 

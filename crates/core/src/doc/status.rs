@@ -10,6 +10,7 @@ use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
 use super::{RankSurface, SearchSurface};
+use crate::policy::KindRuns;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
 /// `#[schemars(required)]` drops its `null`; the key of a value not read stays, so the schema requires it as `T` or
@@ -326,6 +327,8 @@ pub struct TextIndex {
     pub state: SearchSurface,
     /// The share built, 0 to 100.
     pub progress: u8,
+    /// The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.
+    pub kinds: KindRuns,
     pub stop: Option<TextIndexStop>,
 }
 

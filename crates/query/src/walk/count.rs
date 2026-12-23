@@ -249,10 +249,7 @@ impl Reads<'_> {
     /// The events of a search in `slice`, by group: the keys of the rows that match, by the text index, then the events of
     /// these keys. So a row that a merge has not replaced yet is no event more, and an event that lost its content is none.
     fn found(&self, source: &Source, groups: &Groups, slice: &Slice) -> String {
-        let phrases = self
-            .question
-            .iter()
-            .flat_map(|q| q.conditions("content", true));
+        let phrases = self.question.iter().flat_map(|q| q.conditions(true));
         let phrases: String = phrases.map(|c| format!(" AND {c}")).collect();
         format!(
             "SELECT {} AS g, count() FROM bigbrotr.events AS e FINAL \

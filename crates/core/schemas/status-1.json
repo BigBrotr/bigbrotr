@@ -801,6 +801,21 @@
         "keep"
       ]
     },
+    "KindRuns": {
+      "description": "A set of kinds as sorted closed runs that never touch: `[[0,1],[30023,30023]]`.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "maxItems": 2,
+        "minItems": 2
+      }
+    },
     "Lag": {
       "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A\nstage with no sample is null.",
       "type": "object",
@@ -1285,6 +1300,10 @@
       "description": "The build of the text index (docs/spec/config.md#search-guard).",
       "type": "object",
       "properties": {
+        "kinds": {
+          "description": "The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.",
+          "$ref": "#/$defs/KindRuns"
+        },
         "progress": {
           "description": "The share built, 0 to 100.",
           "type": "integer",
@@ -1310,6 +1329,7 @@
       "required": [
         "state",
         "progress",
+        "kinds",
         "stop"
       ]
     },

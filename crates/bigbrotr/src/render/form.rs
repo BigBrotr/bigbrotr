@@ -143,16 +143,17 @@ pub(crate) fn disk_size(bytes: u64) -> String {
 }
 
 /// The disk of the text index: `disk` now or for history, and the growth in a month, which nothing gives for an archive.
-pub(crate) fn text_index(disk: u64, month: Option<u64>) -> String {
+pub(crate) fn text_index(disk: u64, month: Option<u64>, at_most: bool) -> String {
+    let about = if at_most { "at most" } else { "about" };
     match month.map(disk_size) {
         Some(month) if disk > 0 => {
             format!(
-                "text index about {} once, then about {month} a month",
+                "text index {about} {} once, then {about} {month} a month",
                 disk_size(disk)
             )
         }
-        Some(month) => format!("text index about {month} a month"),
-        None => format!("text index about {}", disk_size(disk)),
+        Some(month) => format!("text index {about} {month} a month"),
+        None => format!("text index {about} {}", disk_size(disk)),
     }
 }
 

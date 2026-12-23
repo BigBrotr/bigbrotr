@@ -1216,7 +1216,7 @@ fn two_runs_take_turns() {
 #[test]
 fn search_off_reaches_the_admin_profile() {
     const USERS: &str = "deploy/clickhouse/users.d/users.xml";
-    const OFF: &str = "<profiles><admin><exclude_materialize_skip_indexes_on_insert>content_text\
+    const OFF: &str = "<profiles><admin><exclude_materialize_skip_indexes_on_insert>search_text\
                        </exclude_materialize_skip_indexes_on_insert></admin></profiles>";
     let install = Install::new();
     install.config_env();

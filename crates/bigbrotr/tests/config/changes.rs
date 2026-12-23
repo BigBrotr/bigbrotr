@@ -170,7 +170,7 @@ fn config_line() {
                [collect]\nnotify_url = \"https://push.example.org/token\"\n\
                [collect.kinds]\nencryptd = \"skip\"\n\
                [census]\ndirectories = [{ name = \"a\", url = \"https://a.example.org\", path = \"$\", key = 1 }]\n\
-               [search]\nenabled = true\n\
+               [serve]\nurl = \"wss://relay.example.org\"\n\
                [alerts]\nheartbeat_url = \"https://push.example.org/token\"\n";
     let found = changes("odd", odd, "0.2.0", KEYS);
     assert_eq!(
@@ -180,7 +180,7 @@ fn config_line() {
             "[collect] notify_url",
             "[collect.kinds] encryptd",
             "directories[0] key",
-            "[search]",
+            "[serve] url",
             "[alerts]",
             "[alerts] heartbeat_url",
         ]
@@ -191,7 +191,7 @@ fn config_line() {
         "{text}"
     );
     assert!(text.contains("did you mean `encrypted`?"), "{text}");
-    assert!(text.contains("[search] is read from v0.9"), "{text}");
+    assert!(text.contains("url in [serve] is read from v0.9"), "{text}");
     assert!(
         !text.contains('\u{1b}') && !text.contains("token"),
         "{text}"

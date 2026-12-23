@@ -619,10 +619,24 @@ pub(crate) const KEYS: &[Key] = &[
         readers: &[Maintain],
         read: |file, item, config| {
             if let Some(flag) = file.flag("search.enabled", item) {
-                config.search = flag;
+                config.search.enabled = flag;
             }
         },
-        write: |c| Some(c.search.to_string()),
+        write: |c| Some(c.search.enabled.to_string()),
+    },
+    Key {
+        table: "search",
+        name: "kinds",
+        release: "v0.9",
+        takes: r#"`"text"`, `"all"`, or an array of kinds and ranges"#,
+        unit: None,
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(kinds) = file.search_kinds(item) {
+                config.search.kinds = kinds;
+            }
+        },
+        write: |c| Some(c.search.kinds.to_string()),
     },
 ];
 

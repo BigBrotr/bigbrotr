@@ -1,9 +1,10 @@
-//! The text index of the search (docs/spec/config.md#search): each tick takes the engine to `[search] enabled` with
+//! The text index of the search (docs/spec/config.md#search): each tick takes the engine to the keys of `[search]` with
 //! statements that take no time, and the job `text_index` builds the index of the partitions that hold data.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{SearchSurface, TextIndex as Doc, TextIndexStop};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Bulk};
@@ -27,18 +28,18 @@ pub(super) enum Built {
 #[derive(Debug, Default)]
 struct Walk {
     /// The last partition built and the share of the rows built, 0 to 100. A restart forgets them: the build then starts
-    /// at the first partition and passes over a part that has the index in about a second (docs/spec/config.md#search).
+    /// at the first partition, and only fills the column of a part that has the index (docs/spec/config.md#search).
     done: Option<String>,
     progress: u8,
-    /// A write of the index failed on memory: the index is out until the key goes off and on
+    /// A write of the index failed on memory: the index is out until `enabled` goes off and on or `kinds` changes
     /// (docs/spec/config.md#search-guard). The status row keeps it over a restart.
     stop: Option<TextIndexStop>,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Search {
-    /// `[search] enabled`.
-    enabled: bool,
+    /// The kinds of the index; `None` with `[search] enabled = false`.
+    kinds: Option<KindRuns>,
     /// The start of this maintain: a write that failed before it is no reason to stop, for the key can have gone off and
     /// on since; one that fails for want of memory fails again.
     since: SystemTime,
@@ -46,17 +47,18 @@ pub(super) struct Search {
 }
 
 impl Search {
-    pub(super) fn new(enabled: bool) -> Search {
+    pub(super) fn new(kinds: Option<KindRuns>) -> Search {
         Search {
-            enabled,
+            kinds,
             since: SystemTime::now(),
             walk: Arc::default(),
         }
     }
 
-    /// Takes the stop of the last status row. With the key off there is none any more.
-    pub(super) fn restore(&self, stop: Option<TextIndexStop>) {
-        self.walk().stop = stop.filter(|_| self.enabled);
+    /// Takes the stop of the last status row. With the key off, or with other kinds, there is none any more.
+    pub(super) fn restore(&self, last: Option<&Doc>) {
+        let last = last.filter(|last| self.kinds.as_ref() == Some(&last.kinds));
+        self.walk().stop = last.and_then(|last| last.stop.clone());
     }
 
     /// The stop of an earlier tick, or the first write of the index that failed on memory.
@@ -80,19 +82,20 @@ impl Search {
     /// Takes the engine to the key, but for the build, and reads `maintain.text_index` of `bigbrotr.status/1`.
     pub(super) async fn follow(&self, store: &Store) -> Result<Option<Doc>, Error> {
         let index = TextIndex::of(store).await?;
-        if !self.enabled {
+        let Some(kinds) = &self.kinds else {
             index.off().await?;
             return Ok(None);
-        }
+        };
         if let Some(stop) = self.stopped(&index).await? {
             index.off().await?;
             return Ok(Some(Doc {
                 state: SearchSurface::Disabled,
                 progress: 0,
+                kinds: kinds.clone(),
                 stop: Some(stop),
             }));
         }
-        let reading = index.on().await?;
+        let reading = index.on(kinds).await?;
         let mut walk = self.walk();
         let progress = match reading.state() {
             SearchSurface::Building => walk.progress,
@@ -104,6 +107,7 @@ impl Search {
         Ok(Some(Doc {
             state: reading.state(),
             progress,
+            kinds: kinds.clone(),
             stop: None,
         }))
     }

@@ -9,7 +9,7 @@ use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::sign::RANK_ALGORITHM;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{PubKey, RelayId};
+use bigbrotr_core::{Kind, Level, PubKey, RelayId};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::coordination::Coordination;
@@ -73,14 +73,16 @@ fn search(
     checked: &mut Checked,
     urls: Result<Option<(String, String)>, String>,
 ) -> Option<SearchPlan> {
-    let (_, derived) = checked.valid.as_ref()?;
+    let (config, derived) = checked.valid.as_ref()?;
     let estimate = derived.text.as_ref()?.as_ref().ok().copied();
+    let kinds = config.search.kinds.runs();
+    let is_stored = |k: Kind| config.kinds.level(k.0) == Level::Full;
     let memory = derived.memory;
     let stored = urls.transpose().map(|urls| {
         let (clickhouse, postgres) = urls?;
         read(async {
             let store = Store::connect(&clickhouse, &postgres).await;
-            let stored = async { text_index::content(&store?).await };
+            let stored = async { text_index::content(&store?, &kinds, is_stored).await };
             stored.await.map_err(|e| crate::store_problem(&e).title)
         })
     });

@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
-use crate::config::kinds::level_name;
+use crate::config::kinds::{SearchKinds, level_name};
 use crate::config::seeds::Seeds;
 use crate::config::{Helpers, SMALLEST_MEMORY, best_list};
 use crate::date::Date;
@@ -129,7 +129,8 @@ struct AnswersDoc {
     /// The level of the encrypted kinds.
     encrypted: String,
     provenance: bool,
-    search: bool,
+    /// As `--search` takes it: `text`, `all`, `off`, or a list of kinds.
+    search: String,
     /// As `since` of `bigbrotr.toml`.
     since: String,
     memory_bytes: u64,
@@ -295,7 +296,7 @@ fn document(
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
             encrypted: level_name(draft.config.kinds.encrypted.level).into(),
             provenance: answers.provenance,
-            search: answers.search,
+            search: answers.search_name(),
             since: answers.since.to_string(),
             memory_bytes: derived.memory,
         },
@@ -340,8 +341,10 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
         keys.push("encrypted".into());
     }
     keys.extend(answers.rules().into_iter().map(|(left, _)| left.key()));
-    if !answers.search {
-        keys.push("search.enabled".into());
+    match &answers.search {
+        None => keys.push("search.enabled".into()),
+        Some(SearchKinds::Text) => {}
+        Some(_) => keys.push("search.kinds".into()),
     }
     keys.push("memory".into());
     keys
@@ -471,7 +474,7 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
     let once = |since: crate::config::Since, search: bool| {
         let other = Answers {
             since,
-            search,
+            search: answers.search.clone().filter(|_| search),
             ..answers.clone()
         };
         let other = other.draft(host.seeds, host.today).ok()?;
@@ -489,12 +492,13 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
         search_off,
         numbers: format!("(about {})", size(bytes)),
     };
-    let without_index = once(answers.since, false).filter(|_| answers.search);
-    let shorter = window(answers.search);
+    let searches = answers.search.is_some();
+    let without_index = once(answers.since, false).filter(|_| searches);
+    let shorter = window(searches);
     let mut narrower = Vec::new();
     narrower.extend(without_index.map(|bytes| of(None, bytes, true)));
     narrower.extend(shorter.map(|(days, bytes)| of(Some(days), bytes, false)));
-    if answers.search && without_index.is_none() {
+    if searches && without_index.is_none() {
         let longer = window(false).filter(|(days, _)| shorter.is_none_or(|(with, _)| *days > with));
         narrower.extend(longer.map(|(days, bytes)| of(Some(days), bytes, true)));
     }

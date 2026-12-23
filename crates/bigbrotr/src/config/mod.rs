@@ -58,7 +58,7 @@ pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;
 pub(crate) use identity::{Identity, identity, needs};
 pub(crate) use keys::Service;
-use kinds::{Kinds, Left, Rule};
+use kinds::{Kinds, Left, Rule, Search, SearchKinds};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{Start, for_role, start};
@@ -117,8 +117,7 @@ pub(crate) struct Config {
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: usize,
-    /// `[search] enabled`: maintain builds and keeps the text index (docs/spec/config.md#search).
-    pub(crate) search: bool,
+    pub(crate) search: Search,
 }
 
 impl Default for Config {
@@ -143,7 +142,7 @@ impl Default for Config {
             transfer_per_month: None,
             connections: Connections::Auto,
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
-            search: true,
+            search: Search::default(),
         }
     }
 }
@@ -283,7 +282,8 @@ impl Derived {
         let load = if collects { load } else { load.unread() };
         // The relays that collect reads: none where it does not run.
         let reads = if collects { load.relays } else { 0 };
-        let text = (config.search && collects).then(|| estimate::text(config, &load, today, seeds));
+        let text = (config.search.enabled && collects)
+            .then(|| estimate::text(config, &load, today, seeds));
         let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
         Derived {
             memory,
@@ -1130,6 +1130,45 @@ impl File {
             );
         }
         Some(out)
+    }
+
+    /// `[search] kinds`: `"text"`, `"all"`, or a list of numbers and of ranges in quotes.
+    fn search_kinds(&mut self, item: &Item<'_>) -> Option<SearchKinds> {
+        const KEY: &str = "search.kinds";
+        const FORMS: &str = "write \"text\", \"all\", or a list of kinds and ranges such as [1, 30023, \"30000-30009\"]";
+        let at = item.span().start;
+        let list = match item.get_ref() {
+            DeValue::String(s) if s == "text" => return Some(SearchKinds::Text),
+            DeValue::String(s) if s == "all" => return Some(SearchKinds::All),
+            DeValue::Array(list) if !list.is_empty() => list,
+            DeValue::Array(_) => {
+                let message = "kinds = []: a search over no kind; write at least one kind, or enabled = false";
+                self.error_at(KEY, at, "type", message.to_owned());
+                return None;
+            }
+            _ => {
+                let message = format!("{}: {FORMS}", self.said(KEY, item));
+                self.error_at(KEY, at, "type", message);
+                return None;
+            }
+        };
+        let mut kinds = Vec::new();
+        for (i, entry) in list.iter().enumerate() {
+            let kind = match entry.get_ref() {
+                DeValue::String(s) => kind_left(s),
+                DeValue::Integer(_) => kind_left(&self.written(entry)),
+                _ => Err(FORMS.to_owned()),
+            };
+            match kind {
+                Ok(kind) => kinds.push(kind),
+                Err(why) => {
+                    let message = format!("kinds[{i}] = {}: {why}", self.written(entry));
+                    let at = entry.span().start;
+                    self.error_at(&format!("{KEY}[{i}]"), at, "kind", message);
+                }
+            }
+        }
+        (kinds.len() == list.len()).then_some(SearchKinds::List(kinds))
     }
 
     fn provenance(&mut self, item: &Item<'_>) -> Option<bool> {

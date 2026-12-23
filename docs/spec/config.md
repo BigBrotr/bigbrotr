@@ -63,7 +63,8 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[rank] seeds` | `[]`: no ranking | a personalized rank is a point of view; the program never chooses whose | — |
 | `[rank.publish] enabled` | `false` | P12: no event signed for the network without a key and an explicit setting | — |
 | `[rank.publish] relays` | `[]`: served only, by the relay interface | the program never chooses where to publish; the floor set is tens of thousands of events | — |
-| `[search] enabled` | `true` | a searchable archive is part of the product; the index costs about 1.04 × the compressed `content` column on disk and memory by the text of the largest part ([What the index costs](#search-cost)); `init --search off` writes `false` | disk measured; memory estimate (text-index study) |
+| `[search] enabled` | `true` | a searchable archive is part of the product; the search costs about 2.04 × the compressed text of its kinds on disk and memory by the text of the largest part ([What the index costs](#search-cost)); `init --search off` writes `false` | disk measured; memory estimate (text-index study) |
+| `[search] kinds` | `"text"` | a person who searches looks for what people wrote: these kinds hold 46% of the content bytes of an event at the default levels, and their search takes about 86 B per event; `"all"` takes about 247 B, for JSON, copied events, ids and ciphertext that no one looks up by a word ([The kinds of the search](#search-kinds)) | measured, test corpus bucket 00 |
 | `[resources] memory` | `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB (required) | never a share of the RAM: the machine may run other services | — |
 | `[resources] disk_free_min` | `"auto"`: max(10 GB, 1.2 × the largest record partition), computed again at each governor tick | compaction needs about one partition of free space; a share of the disk leaves terabytes idle on a large disk and too little on a small one | start value |
 | `[resources] bandwidth` | `"5MB/s"` | the history of the whole network in about 20 to 33 days: the request budget of the largest hosts sets the end, not bandwidth (`"20MB/s"` ends it 5 to 15% sooner, [deploy.md#history-days](deploy.md#history-days)); 40 Mbit/s fits a common home line | start value; days estimate ([deploy.md#history-days](deploy.md#history-days)) |
@@ -97,7 +98,7 @@ Every other choice is a key with a default. `init` writes nothing that an answer
 | Which kinds | yes | 10× for a service that needs four kinds | no: needs kind numbers | flag `--kinds`; the file shows a commented example |
 | Encrypted content | yes | about 1.3× the bytes per event | no: needs to know what is encrypted | flag `--encrypted full`; the summary says what is not stored and the line that keeps it |
 | Provenance | yes | no: 10 to 15% | no: its traffic cost is hidden | flag `--provenance off` |
-| Search | yes | about 1.04 × the compressed text on disk; memory by the text of the largest part | no: its cost shows only with the size of the archive | flag `--search off` (v0.9); the summary prints its cost |
+| Search, and its kinds | yes; the kinds that people write to be read | about 2.04 × the compressed text of its kinds on disk; memory by the text of the largest part | no: its cost shows only with the size of the archive | flag `--search` (v0.9); the summary prints its cost |
 | Where the data goes | can be defaulted (`./data`) and measured | no | yes | flag `--data`; the summary shows the file system and its free space |
 | Tor | yes | no: a few % of relays, 256 MiB | yes | key `networks`: a separate legal and technical choice |
 | Disk guard, connections | computable | — | no | computed; key as override |
@@ -128,7 +129,7 @@ The other flags, which no question asks:
 | `--kinds <list>` (numbers and closed ranges, for example `0,3,10002,10050`) | `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2, each with the name of the kind as a comment. When the list holds a replaceable or addressable kind, also `"5" = "lean"` and `"62" = "lean"`, unless the list names them at a richer level, each with the comment `# deletion requests: keep current state honest` or `# vanish requests: keep current state honest` |
 | `--encrypted <level>` (`full` in the documentation; any level is accepted) | `encrypted = "<level>"`, in place of the `encrypted` line that `--store` or `--kinds` would write |
 | `--provenance off` | `provenance = "off"` |
-| `--search off` (v0.9) | `[search] enabled = false` |
+| `--search <kinds>` (`off`, `text`, `all`, or a list as for `--kinds`; v0.9) | `[search] enabled = false` for `off`; `[search] kinds` for `all` and for a list; nothing for `text`, the default |
 | `--data <dir>` | nothing in `bigbrotr.toml`: the data folder goes into `.env` ([deploy.md#compose](deploy.md#compose)) |
 | `--yes` | nothing: no questions; every question takes its flag or its default |
 | `--force` | nothing: `init` writes the files on a machine below the smallest supported memory, for another host ([Machine detection](#detection)) |
@@ -153,7 +154,7 @@ The estimates that `init` prints (disk per month, history once, live traffic per
 
 The download of history follows the answers: its bytes and its days go with the share of the history events that `since` and the kinds ask for, and its bytes also with the events of the relays and with r × 35 ÷ the relays per event of the whole registry, because history finds an event on 35 relays ([deploy.md#sizing](deploy.md#sizing)); a part of a day counts as one. The days are those of [deploy.md#history-days](deploy.md#history-days): the range of 20 MB/s from `bandwidth = "20MB/s"` up and with no limit, else the range of 5 MB/s, and below `"5MB/s"` the text says that `bandwidth` can set the end.
 
-Months until the history guard use one rule: (free space − history once − the history guard) ÷ disk per month, where the history guard is the one of the steady partition size: 5/3 × max(10 GB, 1.2 × one month of `events` at the answers' rate) ([resources](#resources)). With search on, history, a month and the partition each count their text index ([What the index costs](#search-cost)): a partition of ClickHouse holds it. At 3 M events a day a month of `events` is 25.7 GB and its text index 27.3 GB, so `disk_free_min` is about 64 GB and the history guard about 107 GB; with search off, 31 GB and 52 GB (estimate). When the result is below 3 months, the summary says so and writes a proposed `keep` as a commented line: free space − 2 × that history guard, rounded down to 10 GB ([keep](#keep)). A disk with no room for that size gets the line of the default.
+Months until the history guard use one rule: (free space − history once − the history guard) ÷ disk per month, where the history guard is the one of the steady partition size: 5/3 × max(10 GB, 1.2 × one month of `events` at the answers' rate) ([resources](#resources)). With search on, history, a month and the partition each count their text index ([What the index costs](#search-cost)): a partition of ClickHouse holds it. At 3 M events a day a month of `events` is 25.7 GB and its text index 7.8 GB, so `disk_free_min` is about 41 GB and the history guard about 68 GB; with search off, 31 GB and 52 GB (estimate). When the result is below 3 months, the summary says so and writes a proposed `keep` as a commented line: free space − 2 × that history guard, rounded down to 10 GB ([keep](#keep)). A disk with no room for that size gets the line of the default.
 
 Exit check of v1.0, the same sentence in every file that states it: in the 7-day run, the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each within ±30% of what `init` printed ([../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
@@ -177,7 +178,7 @@ Release: v0.3
 <a id="init-tests"></a>
 ### How the answers are tested
 
-1. **Golden files** (`init::golden_files`). For every valid combination of the flag forms (relays 3 × store 4 × kinds 2 × encrypted 2 × provenance 2, and search 2 from v0.9; store 3 before v0.5), `init --yes` writes a file byte-identical to its golden copy. The test fixes the machine facts (16 cores, 64.0 GB RAM with 58.2 GB available, 3.6 TB free) and the clock, so the header and the memory line do not depend on the runner. `config check --strict` passes on every golden file with no warning, except the files with `--provenance off`: that flag is the one whose file carries a warning by design (the provenance warning), so `--strict` exits 3 on it by intent. From v0.9 the test also checks the need of question 4 with and without search: with search on it is the larger of the need of [Shares](#shares) and the `memory` of the row of the estimated month in [What the index costs](#search-cost); with `--search off` it is the need of [Shares](#shares) alone. Enter at every question equals `init --yes` with no flags; its active lines are `relays` and `memory` only. One more golden case, `init::refuses_below_smallest_memory`: a machine with 3.4 GB available, where `init --yes` writes nothing and exits 2, and `init --yes --force` writes the default file.
+1. **Golden files** (`init::golden_files`). For every valid combination of the flag forms (relays 3 × store 4 × kinds 2 × encrypted 2 × provenance 2; store 3 before v0.5; from v0.9 `--search off` with each value of provenance, and `--search all` and a list with the default one), `init --yes` writes a file byte-identical to its golden copy. The test fixes the machine facts (16 cores, 64.0 GB RAM with 58.2 GB available, 3.6 TB free) and the clock, so the header and the memory line do not depend on the runner. `config check --strict` passes on every golden file with no warning, except the files with `--provenance off` and those where `--search` lists a kind that `--store` keeps without its content: these carry a warning by design, so `--strict` exits 3 on them by intent. From v0.9 the test also checks the need of question 4 with and without search: with search on it is the larger of the need of [Shares](#shares) and the `memory` of the row of the estimated month in [What the index costs](#search-cost); with `--search off` it is the need of [Shares](#shares) alone. Enter at every question equals `init --yes` with no flags; its active lines are `relays` and `memory` only. One more golden case, `init::refuses_below_smallest_memory`: a machine with 3.4 GB available, where `init --yes` writes nothing and exits 2, and `init --yes --force` writes the default file.
 2. **Two load tests named by what they test:** the smallest supported memory (`"6GB"`, with `--relays seeds:20`, [flow.md#load-test](flow.md#load-test); a fast row on replay in [../EXIT.md#v0.3](../EXIT.md#v0.3)), and the whole network with the computed memory (the scale test: one step at v0.3, the whole test a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
 3. **Estimate check:** the ±30% exit check above, in its one sentence.
 4. **Seed check:** a release fails when `config/seeds.txt` is older than 60 days, or when a seed URL is an alias or a second URL on the same host ([census.md#sources](census.md#sources)).
@@ -195,7 +196,7 @@ Release: v0.3 (`init` with the four questions; `--store nothing` at v0.5)
 | `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
 | `[resources]` | how much of the machine | every role, `config env` | v0.1 |
 | `[serve]` | who may read the instance | serve | v0.6 |
-| `[search]` | whether the text index of NIP-50 search is built | maintain | v0.9 |
+| `[search]` | whether the text index of NIP-50 search is built, and over which kinds | maintain | v0.9 |
 
 What is not in the file, and where it lives:
 
@@ -534,7 +535,7 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 
 `memory` is written in the file and never detected at start. `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB, never a share of the RAM. `config check`: `memory` below `"6GB"` is an error; a collect share that cannot hold the fixed parts and the history floor is an error that names the largest `seeds:N` that fits ([Shares](#shares)); above the available RAM of the machine (the container limit, if there is one) is a warning; below the computed need is a warning that names how many relays stay out of live.
 
-`disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (start values). Before v0.3, which reads `"auto"`, a file without the key uses its floor, 10 GB. The governor computes it again at each tick (every 10 s) from `system.parts`, which it reads anyway, so the guard follows a month that grows by tens of GB in hours during the first history backfill; the engine setting follows the value ([flow.md#disk](flow.md#disk)). `config check` prints the value and where it comes from. On a new installation the 10 GB floor applies; at 3 M events a day a month of `events` is about 53 GB with its text index, so the value grows to about 64 GB and the history guard to about 107 GB; with search off, 25.7 GB, 31 GB and 52 GB (estimate). The estimates of `init` and of `config check` use this steady value, never the floor of a new installation ([What init writes](#init-files)). A size or a percent written by the user overrides it. Why not a percent: compaction needs about the size of the partition it merges, not a share of the disk; 15% of 8 TB is 1.2 TB idle, and 15% of 250 GB is less than one busy month. What each threshold stops and when it resumes: [flow.md#disk](flow.md#disk); values on common disks: [deploy.md#disk-thresholds](deploy.md#disk-thresholds).
+`disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (start values). Before v0.3, which reads `"auto"`, a file without the key uses its floor, 10 GB. The governor computes it again at each tick (every 10 s) from `system.parts`, which it reads anyway, so the guard follows a month that grows by tens of GB in hours during the first history backfill; the engine setting follows the value ([flow.md#disk](flow.md#disk)). `config check` prints the value and where it comes from. On a new installation the 10 GB floor applies; at 3 M events a day a month of `events` is about 34 GB with its text index, so the value grows to about 41 GB and the history guard to about 68 GB; with search off, 25.7 GB, 31 GB and 52 GB (estimate). The estimates of `init` and of `config check` use this steady value, never the floor of a new installation ([What init writes](#init-files)). A size or a percent written by the user overrides it. Why not a percent: compaction needs about the size of the partition it merges, not a share of the disk; 15% of 8 TB is 1.2 TB idle, and 15% of 250 GB is less than one busy month. What each threshold stops and when it resumes: [flow.md#disk](flow.md#disk); values on common disks: [deploy.md#disk-thresholds](deploy.md#disk-thresholds).
 
 `bandwidth` limits only history and audit, so arrival times stay true. History sends no REQ page and no NIP-77 message without a byte permit for the expected reply, so the ceiling holds without dropping data.
 
@@ -667,11 +668,12 @@ Release: v0.6
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `enabled` | boolean, default `true` | build and keep the text index `content_text` of NIP-50 search ([api.md#search](api.md#search)) | v0.9 |
+| `enabled` | boolean | default `true`: build and keep the text index `search_text` of NIP-50 search ([api.md#search](api.md#search)) | v0.9 |
+| `kinds` | `"text"`, `"all"`, or an array of kinds and ranges | default `"text"`; `[1, 30023, "30000-30009"]`: the kinds whose content a search reads ([The kinds of the search](#search-kinds)) | v0.9 |
 
-An operator who does not need search turns it off: `enabled = false`, or `init --search off`. What it costs is in [What the index costs](#search-cost). The index stays in the schema in both states, so the schema has one form ([data.md#events](data.md#events)); only its data changes. The schema file also sets the table setting `text_index_max_memory_usage_before_flush = 268435456` (256 MiB): with the default of 1 GiB each merge with the index holds about 1.6 GB, even a merge of 1.3 M rows (measured, [api.md#search](api.md#search)). Three per-index settings carry the key; the global settings `materialize_skip_indexes_on_insert` and `materialize_skip_indexes_on_merge` are not used, because they would also stop `ins_mm`:
+An operator who does not need search turns it off: `enabled = false`, or `init --search off`. What it costs is in [What the index costs](#search-cost). The column `search_text` and its index of the same name stay in the schema in both states ([data.md#events](data.md#events)); only their data changes. The schema file also sets the table setting `text_index_max_memory_usage_before_flush = 268435456` (256 MiB): with the default of 1 GiB each merge with the index holds about 1.6 GB, even a merge of 1.3 M rows (measured, [api.md#search](api.md#search)). Three per-index settings carry the key; the global settings `materialize_skip_indexes_on_insert` and `materialize_skip_indexes_on_merge` are not used, because they would also stop `ins_mm`:
 
-| Setting | Where | Set by | Effect while it names `content_text` |
+| Setting | Where | Set by | Effect while it names `search_text` |
 |---|---|---|---|
 | `exclude_materialize_skip_indexes_on_merge` | table setting of `events` | maintain (`MODIFY SETTING` / `RESET SETTING`) | a merge neither builds nor keeps the index |
 | `exclude_materialize_skip_indexes_on_insert` | user setting of `collect` | maintain (`ALTER USER collect MODIFY SETTINGS` / `DROP SETTINGS`) | an insert of collect does not build the index |
@@ -681,22 +683,108 @@ An operator who does not need search turns it off: `enabled = false`, or `init -
 
 maintain takes the engine to the whole target state of the key at each tick, with statements that can run again after a crash or a failed step; the build alone is a job, `text_index` ([code.md#maintain-jobs](code.md#maintain-jobs)):
 
-- Off: a pending `MATERIALIZE INDEX content_text` mutation is killed (`KILL MUTATION`); then the table setting, the user setting of `collect`, then `ALTER TABLE events CLEAR INDEX content_text` while `system.data_skipping_indices` shows data for it, with `alter_sync = 0`: else the statement waits for the merges that run, and holds the tick and every other `ALTER` of the table (code 473 after 120 s, measured). The schema file adds the index with the table setting already set; what an insert of collect builds before the first tick of maintain is cleared by it.
-- On: the change is done when neither the table setting nor the user setting of `collect` names `content_text`; maintain does nothing then. When its status row holds a stop for memory ([The memory guard](#search-guard)), maintain applies Off instead; a start with the key off clears the stop. Else, in this order: the user setting of `collect` (it marks a change that is not done); `RESET SETTING` of the table setting; `ALTER TABLE events MATERIALIZE INDEX content_text IN PARTITION` for each partition, one after the other, each when no such mutation and no `CLEAR INDEX` is pending (a part that takes both in one mutation has no index, measured; heavy mutations in the background, under the governor, [deploy.md#upgrade](deploy.md#upgrade); one partition at a time, because the build of all partitions at once holds the memory of all of them: +7.6 GB at 120.4 M events, measured); when the last one is done, or with no partition at once, `DROP SETTINGS` of the user setting of `collect`. A crash at any step leaves the mark, so the next start runs the rest again. A partition whose build fails is tried again an hour later, and its mutation is killed until then, because a failed mutation holds back the others of the table. After a crash the walk starts again at the first partition; a part that has the index is skipped (about 1 s for a part of 434.4 M rows, measured), so only the part that the crash cut is built again. Parts that collect writes during the build have no index until their first merge, which builds it; search gives the right rows on them, it only reads them in full.
+- Off: a pending `MATERIALIZE INDEX search_text` mutation is killed (`KILL MUTATION`); then the table setting, the user setting of `collect`, then `ALTER TABLE events CLEAR INDEX search_text, CLEAR COLUMN search_text` while the column holds kinds or `system.data_skipping_indices` shows data of the index, with `alter_sync = 0`: else the statement waits for the merges that run, and holds the tick and every other `ALTER` of the table (code 473 after 120 s, measured). The schema file adds the index with the table setting already set; what an insert of collect builds before the first tick of maintain is cleared by it. Last, the column gets the expression `''` and no comment, so no row brings text any more.
+- On: the change is done when the comment of the column names the kinds of the key and neither the table setting nor the user setting of `collect` names `search_text`; maintain does nothing then. When its status row holds a stop for memory ([The memory guard](#search-guard)), maintain applies Off instead; a start with the key off or with other kinds clears the stop. Else, in this order: the user setting of `collect` (it marks a change that is not done); when the comment names other kinds, `CLEAR INDEX` and `CLEAR COLUMN` as above, and `MODIFY COLUMN` with the expression and the comment of the new kinds ([The kinds of the search](#search-kinds)); `RESET SETTING` of the table setting; `ALTER TABLE events MATERIALIZE COLUMN search_text IN PARTITION ID …, MATERIALIZE INDEX search_text IN PARTITION ID …` for each partition, one after the other, each when no such mutation and no `CLEAR INDEX` is pending (a part that takes both in one mutation has no index, measured) and the inserts that ran before it are done (one that began under the kinds before writes these; heavy mutations in the background, under the governor, [deploy.md#upgrade](deploy.md#upgrade); one partition at a time, because the build of all partitions at once holds the memory of all of them: +7.6 GB at 120.4 M events, measured); when the last one is done, or with no partition at once, `DROP SETTINGS` of the user setting of `collect`. A crash at any step leaves the mark, so the next start runs the rest again. A partition whose build fails is tried again an hour later, and its mutation is killed until then, because a failed mutation holds back the others of the table. After a crash the walk starts again at the first partition; a part that has the index keeps it (about 1 s for a part of 434.4 M rows, measured) and only its column is written again, so only the index that the crash cut is built again. Parts that collect writes during the build have no index until their first merge, which builds it; search gives the right rows on them, it only reads them in full.
 
 Measured on ClickHouse 26.8 (text-index study, part 2): with both exclusions, no part has index data (`system.data_skipping_indices` 0 B) after inserts and merges; a change of the user setting applies to the next insert of the user, with no restart of collect; a merge while the table excludes the index drops the index data of its parts; `MATERIALIZE INDEX` builds the index while the table still excludes it. A search on parts without the index still gives the right rows (12 of 12 terms); it reads every part in full (265 s for one term at 120.4 M events). Turning the key on over data costs one build of each partition: 333 s for all 79 parts at once on 12 cores at 120.4 M events with content (measured); one partition builds on one core. Turning it off costs one `CLEAR INDEX` (3.8 s at 1 M events, measured).
 
-The state comes from the engine, never from the file: maintain reads it at each tick and writes it into its status row, and `/v1/meta` reads that row. `disabled` while the table setting names `content_text`; `building` while a `MATERIALIZE INDEX content_text` mutation is pending (`system.mutations`, with `parts_to_do` for the progress) or the user setting of `collect` still names it; else `ready`. A stop for memory reads `disabled` on every public surface; the reason is for the operator ([The memory guard](#search-guard)).
+<a id="search-kinds"></a>
+### The kinds of the search
+
+`kinds` says which kinds a search reads. The column `search_text` of `events` holds the content of an event of these kinds and is empty for every other one, and the text index is over that column. The column is `MATERIALIZED`, and maintain sets its expression from the key, so every writer (collect, an import, a restore, a rebuild) fills it alike and with no code of its own: `if(kind IN (…) OR kind BETWEEN … AND …, content, '')`, `content` for `"all"`, `''` with search off. A comment on the column names the kinds (`0-1, 9, 11`), and it is what maintain compares with the key: ClickHouse writes an expression back in a form of its own. A second index over `content` with the kind in the preprocessor is not possible: the preprocessor of a text index takes one column.
+
+- `"text"`, the default: the kinds of the table below, whose content a person writes to be read. The kind registry marks them (`text`, [data.md#kind-registry](data.md#kind-registry)), and the code holds no second list.
+- `"all"`: every kind. It adds what no one looks up by a word: JSON, copied events, ids, ciphertext.
+- A list, with the forms of [Kinds](#kinds) for a kind and a range: `kinds = [1, 30023, "30000-30009"]`. Exactly these kinds, not beside those of `"text"`. An empty list is an error: `enabled = false` says it.
+
+A kind that is stored without its content (`lean`, `meta`, `skip`) has nothing to search; when the list names one, `config check` warns (`search-kinds`). A search whose filter asks only for kinds outside the set is refused, with the set in the answer ([api.md#search](api.md#search)).
+
+**A change of the kinds** over data is one build: the state is `building` until every partition is built again. The index of the kinds before is cleared first, for `MATERIALIZE INDEX` passes over a part that has an index, also when the same statement writes the column again (measured on ClickHouse 26.8).
+
+**The rule of the mark `text`.** The content is text that a person wrote for others to read, in any language, also a title, a description or a profile. Not marked: a content that is empty, JSON for a program, a copied event (6, 16), one symbol (7), an address or an id, ciphertext, the output of a machine (the job results 6000 to 6999), private notes, and the list kinds, whose text is in the tags. Kind 0 is marked though its content is JSON: a name and a biography are what people search most.
+
+| Kind | Name | Defined by |
+|---|---|---|
+| 0 | user metadata | NIP-01 |
+| 1 | short text note | NIP-10 |
+| 9 | chat message | NIP-C7 |
+| 11 | thread | NIP-7D |
+| 20 | picture | NIP-68 |
+| 21 | video | NIP-71 |
+| 22 | short video | NIP-71 |
+| 24 | public message | NIP-A4 |
+| 31 | external web reference | — |
+| 32 | hardcopy reference | — |
+| 33 | prompt reference | — |
+| 40 | channel creation | NIP-28 |
+| 41 | channel metadata | NIP-28 |
+| 42 | channel message | NIP-28 |
+| 54 | podcast episode | NIP-F4 |
+| 818 | wiki merge request | NIP-54 |
+| 1010 | text note edit | — |
+| 1063 | file metadata | NIP-94 |
+| 1068 | poll | NIP-88 |
+| 1111 | comment | NIP-22 |
+| 1301 | workout record | — |
+| 1311 | live chat message | NIP-53 |
+| 1312 | live activity raid | — |
+| 1313 | live activity clip | — |
+| 1337 | code snippet | NIP-C0 |
+| 1617 | git patch | NIP-34 |
+| 1618 | git pull request | NIP-34 |
+| 1621 | git issue | NIP-34 |
+| 1622 | git reply | NIP-34 |
+| 1630 | git status: open | NIP-34 |
+| 1631 | git status: applied, merged or resolved | NIP-34 |
+| 1632 | git status: closed | NIP-34 |
+| 1633 | git status: draft | NIP-34 |
+| 1971 | problem tracker | — |
+| 1984 | report | NIP-56 |
+| 1986 | relay review | — |
+| 2003 | torrent | NIP-35 |
+| 2004 | torrent comment | NIP-35 |
+| 7516 | geocache log | NIP-CC |
+| 8828 | timeline act | — |
+| 9041 | zap goal | NIP-75 |
+| 9802 | highlight | NIP-84 |
+| 10154 | podcast metadata | NIP-F4 |
+| 30017 | market stall | NIP-15 |
+| 30018 | market product | NIP-15 |
+| 30020 | auction product | NIP-15 |
+| 30023 | long-form content | NIP-23 |
+| 30041 | curated publication content | — |
+| 30063 | software release | NIP-82 |
+| 30296 | interactive story prologue | — |
+| 30297 | interactive story scene | — |
+| 30315 | user status | NIP-38 |
+| 30402 | classified listing | NIP-99 |
+| 30818 | wiki article | NIP-54 |
+| 30828 | timeline card | — |
+| 31436 | gopherhole document | — |
+| 31922 | date-based calendar event | NIP-52 |
+| 31923 | time-based calendar event | NIP-52 |
+| 31924 | calendar | NIP-52 |
+| 31925 | calendar event rsvp | NIP-52 |
+| 32267 | software application | NIP-82 |
+| 33863 | fundraiser | — |
+| 34235 | addressable video | NIP-71 |
+| 34236 | addressable short video | NIP-71 |
+| 37516 | geocache listing | NIP-CC |
+| 39701 | web bookmark | NIP-B0 |
+
+Tests: `search::kinds_text`, `search::kinds_all`, `search::kinds_list`, `search::kinds_change_rebuilds`, `search::kind_outside_is_refused`; `config::search_kinds` for the forms of the key.
+
+The state comes from the engine, never from the file: maintain reads it at each tick and writes it into its status row, and `/v1/meta` reads that row. `disabled` while the table setting names `search_text`; `building` while a `MATERIALIZE INDEX search_text` mutation is pending (`system.mutations`, with `parts_to_do` for the progress) or the user setting of `collect` still names it; else `ready`. A stop for memory reads `disabled` on every public surface; the reason is for the operator ([The memory guard](#search-guard)).
 
 Release: v0.9
 
 <a id="search-cost"></a>
 ### What the index costs
 
-Two numbers, from the source rule of the estimates of `init` ([What init writes](#init-files)): with no data in the archive, the header line `text` of the shipped seed list gives the text of history and of one month at the answers' rate ([census.md#seeds](census.md#seeds)), marked `estimate` with the date of the list; with data, the facts of the archive replace it. ClickHouse gives the size of a column only for a part above 10 MB, so an archive with no such part keeps the numbers of the seed list.
+Two numbers, from the source rule of the estimates of `init` ([What init writes](#init-files)): with no data in the archive, the header lines `text` and `text_all` of the shipped seed list give the text of history and of one month at the answers' rate ([census.md#seeds](census.md#seeds)), marked `estimate` with the date of the list; with data, the facts of the archive replace it. ClickHouse gives the size of a column only for a part above 10 MB, so an archive with no such part keeps the numbers of the seed list. The text of the kinds of the search in an archive is the column `content` × their share of the content bytes of `kind_day`, over the kinds stored at `full`. The seed list knows no single kind, so with a list of kinds its numbers are those of every kind, and the lines say "at most".
 
-1. **Disk:** the compressed size of the `content` column × 1.04 (measured on the test corpus).
-2. **Memory:** the row of the table below for the text of the largest part of `events`: the uncompressed bytes of `content` in one part (`system.parts_columns`). Before data the largest part is one month at the answers' rate. A value between two rows takes the higher row.
+1. **Disk:** the compressed text of the kinds of the search × 2.04: once for the column, 1.04 × for its index (measured, [api.md#search](api.md#search)).
+2. **Memory:** the row of the table below for the text of the largest part of `events`: the uncompressed bytes of the text of these kinds in one part (`system.parts_columns`). Before data the largest part is one month at the answers' rate. A value between two rows takes the higher row.
 
 | Text in the largest part | Rows of such a part (study data) | Memory of the index | `memory` that holds it |
 |---|---|---|---|
@@ -705,16 +793,25 @@ Two numbers, from the source rule of the estimates of `init` ([What init writes]
 
 Every number of the table is an estimate. Its basis: a study on copied test text (the test corpus, copied 2.6 times with new ids into one month), on a study engine (ClickHouse 26.8), not on the product. The `memory` column puts the memory of the index at half of the ClickHouse share of [Shares](#shares) (one margin of 2: ClickHouse limits itself below its container, and inserts, queries and other merges share the engine), rounded up to a whole GB, at least `"6GB"`. Above the last row there is no row: `config check` prints the last row with "at least", for more is not known. The build under the product's own load at the `memory` of the last row is a test of v0.9 (#866), and that test corrects the table.
 
+Per stored event, measured on 647,568 events of bucket 00 of the test corpus (ids with one fixed hex digit), in one merged part at the default levels, on ClickHouse 26.8:
+
+| `kinds` | Text, plain · compressed | Index | The table grows by |
+|---|---|---|---|
+| `"text"` | 143 B · 42 B | 40 B | 82 B |
+| `"all"` | 311 B · 121 B | 143 B | 267 B |
+
+At 3 M events a day `"text"` takes 7.8 GB a month and 120 GB for all history, `"all"` 23 GB and 346 GB.
+
 Three limits of the basis, handled by [The memory guard](#search-guard): other text, with more distinct words than copied text, can need more; while the index runs at the limit of the engine, other queries and inserts can fail on memory too, so the record rests on the resend of the epoch; and that merges without the index pass under the limit after a stop is not measured.
 
 Where the user sees it:
 
 - **`init`.** With search on, the summary names the index in the disk estimate and in the memory need. The months until the history guard, the proposed `keep` and whether history fits the disk count it ([What init writes](#init-files)). The computed memory need, the default of question 4, is the larger of the need of [Shares](#shares) and the `memory` of the table row for the estimated month; the first row fits in the smallest supported memory and changes no need. When the available memory is below it, the rule of [Machine detection](#detection) applies: `init` says so and names what fits, `--search off` among it; it changes nothing itself.
-- **`config check`, the values.** The line `search.enabled` with its origin, and the computed lines `search`: disk, memory against the ClickHouse share and the text of the largest part, marked `estimate` (with the seed-list date, and that the archive gives its own numbers) or `archive`; the memory need counts the row as `init` does. A `memory` below the one of the row is a warning, never an error: it names the `memory` of the row and `enabled = false`, and says what happens otherwise: the index stops by itself and collection goes on. A listed URL that is not in the seed list gives "unknown until 24 h of collection", as the disk estimate does.
-- **`config check`, the change block** ([config check](#config-check)): `enabled` `false → true` prints the costs from the facts of the archive (disk; memory against the share), that maintain builds one partition at a time, that search answers `503 search-building` until `ready`, and a time only as an estimate with its basis (the build rate of [api.md#search](api.md#search), on one core per partition); `true → false` prints that the index data is cleared, the disk it frees, and that search answers "search off".
+- **`config check`, the values.** The lines `search.enabled` and `search.kinds` with their origin, and the computed lines `search`: disk, memory against the ClickHouse share and the text of the largest part, marked `estimate` (with the seed-list date, and that the archive gives its own numbers) or `archive`; the memory need counts the row as `init` does. A `memory` below the one of the row is a warning, never an error: it names the `memory` of the row and `enabled = false`, and says what happens otherwise: the index stops by itself and collection goes on. A listed URL that is not in the seed list gives "unknown until 24 h of collection", as the disk estimate does.
+- **`config check`, the change block** ([config check](#config-check)): `enabled` `false → true` prints the costs from the facts of the archive (disk; memory against the share), that maintain builds one partition at a time, that search answers `503 search-building` until `ready`, and a time only as an estimate with its basis (the build rate of [api.md#search](api.md#search), on one core per partition), and a change of `kinds` over data prints the same with the difference on the disk; `true → false` prints that the index data is cleared, the disk it frees, and that search answers "search off".
 
 ```
-search      text index about 18 GB
+search      text index about 36 GB
             memory 0.65 GB of the clickhouse share 5.49 GB,
             for 5.2 GB of text in the largest part
             (archive)
@@ -724,7 +821,7 @@ search      text index about 18 GB
 changes against the running configuration
   search.enabled  false → true                                     bigbrotr.toml:51
       maintain builds the text index of 14 partitions, one at a time; search answers 503 until ready
-      disk about 18.1 GB more (content 17.4 GB × 1.04)
+      disk about 35.5 GB more (text 17.4 GB × 2.04)
       memory 0.65 GB of the clickhouse share 5.49 GB (estimate: row ≤ 48 GB of text; largest part 5.2 GB of text)
       about 1 h (estimate: 434.4 M rows took 3.6 h on one core; here 120.4 M rows, one partition at a time)
 apply   bigbrotr config env && docker compose up -d
@@ -738,7 +835,7 @@ Release: v0.9
 
 The table is a plan; the guard acts on facts of the engine, so search never stops collection. While the index is on (state `building` or `ready`), maintain reads at each tick the last 10 minutes of the logs of ClickHouse ([deploy.md#system-logs](deploy.md#system-logs)), from its own start on. One failure with `MEMORY_LIMIT_EXCEEDED` (code 241) stops the index: an insert into `events` (`system.query_log`), or a merge or a mutation of its parts (`system.part_log`), as the build is one. An insert into another table that reads `events` is none of them: a statistics job over its memory cuts its slice and goes on ([statistics.md#slice-cut](statistics.md#slice-cut)). The failure can also come from a large query beside the index; maintain cannot tell them apart, and the record comes first: in the study a merge or a build that failed on memory failed again at each new try, every 10 to 15 s, and inserts failed beside a build.
 
-Then maintain applies Off and keeps in its status row that it stopped, with the write that failed and the time. Collection goes on: the chain sends the epoch of an insert that failed again, as when ClickHouse is down ([collect.md#start-stop-crash](collect.md#start-stop-crash); an epoch sent again adds no second row, [data.md#transitions](data.md#transitions)), and merges go on without the index. Nothing starts the index again but the operator, who turns the key off and on, each time with `bigbrotr config env && docker compose up -d`: a restart, or more memory alone, does not.
+Then maintain applies Off and keeps in its status row that it stopped, with the write that failed and the time. Collection goes on: the chain sends the epoch of an insert that failed again, as when ClickHouse is down ([collect.md#start-stop-crash](collect.md#start-stop-crash); an epoch sent again adds no second row, [data.md#transitions](data.md#transitions)), and merges go on without the index. Nothing starts the index again but the operator, who turns the key off and on, each time with `bigbrotr config env && docker compose up -d`, or changes `kinds`, for fewer kinds need less memory: a restart, or more memory alone, does not.
 
 The operator sees it in `maintain.text_index` of Status ([api.md#res-status](api.md#res-status)), in `bigbrotr status`, on the Status page ([web.md#status](web.md#status)), as the alert `TextIndexStopped` ([flow.md#alerts](flow.md#alerts)) and in [deploy.md#troubleshooting](deploy.md#troubleshooting): "text index stopped: not enough memory for a merge" (or "for an insert", "for its build").
 
@@ -747,10 +844,11 @@ Test: `config::search_cost` (v0.9):
 | Case | `config check` prints | Exit |
 |---|---|---|
 | no archive, `seeds:20` or fewer, `memory = "6GB"`, search on | the `search` lines of the estimated month, marked `estimate` with the seed-list date; the first row; no warning | 0 |
-| no archive, `discovered`, `memory = "9GB"` | the last row and the warning: names `memory = "10GB"` and `enabled = false`, and that the index stops by itself and collection goes on | 0 (`--strict`: 3) |
+| no archive, `discovered`, 6 M events a day, `kinds = "all"`, `memory = "9GB"` (57 GB of text a month) | the last row and the warning: names `memory = "10GB"` and `enabled = false`, and that the index stops by itself and collection goes on | 0 (`--strict`: 3) |
 | an archive with little text, `discovered`, `"9GB"` | the `search` lines marked `archive`, the first row; no warning | 0 |
 | `enabled` `false → true` over data | the change block: partitions, disk, memory against the share, 503 until `ready`, a time marked estimate | 0 |
 | `enabled` `true → false` | the change block: index data cleared, disk freed, "search off" | 0 |
+| `kinds` a list, no archive | the `search` lines with "at most", by `text_all` | 0 |
 | a listed URL not in the seed list, no data | "unknown until 24 h of collection" | 0 |
 
 Test: `maintain::search_memory_stop` (v0.9):
@@ -760,7 +858,7 @@ Test: `maintain::search_memory_stop` (v0.9):
 | an insert of collect into `events` fails with code 241 while the index is on | the index is off, as by the key, and collect writes on; `maintain.text_index` has `"state": "disabled"` and `stop` with `reason`, `step` and `at_ms`; `status` prints the line above; `TextIndexStopped` fires |
 | a merge of `events` fails so | the same, with the step `merge` |
 | maintain starts again with the key on | the index stays off, with the same `stop` |
-| maintain starts with the key off, then with the key on | the stop is gone and the alert ends; the On procedure runs, and the old failure stops nothing |
+| maintain starts with the key off, then with the key on; or with other `kinds` | the stop is gone and the alert ends; the On procedure runs, and the old failure stops nothing |
 
 Restart: maintain; for the `admin` profile, `config env`.
 
@@ -856,8 +954,9 @@ $ bigbrotr config check
   enabled       false                                     default
 [search]
   enabled       true                                      default
+  kinds         text                                      default
 [resources]
-  memory        11GB                                      bigbrotr.toml:55
+  memory        11GB                                      bigbrotr.toml:56
   connections   2,212 → 1,812 live + 400 history          computed
                 from: active relays, bandwidth
   disk_free_min 10GB                                      computed
@@ -883,18 +982,18 @@ collect     needs 2.46 of its 2.48 GB
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
-            at 3.0 M events a day the guard grows to about 64 GB:
-            history stops at about 107 GB free (estimate)
+            at 3.0 M events a day the guard grows to about 41 GB:
+            history stops at about 68 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
 estimate    about 481 B per event · history about 673 GB once
-            then about 44 GB a month · history guard in about 2 years
+            then about 44 GB a month · history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
-search      text index about 419 GB once, then about 27 GB a month
-            memory 2.14 GB of the clickhouse share 5.49 GB,
-            for 50 GB of text in a month
+search      text index about 120 GB once, then about 7.8 GB a month
+            memory 0.65 GB of the clickhouse share 5.49 GB,
+            for 13 GB of text in a month
             (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
@@ -922,10 +1021,10 @@ keep        18 months → 2025-11 is the first month kept
             2025-10 goes on 2027-05-13
             after a rebuild relay_span, author_kind and
             author_relay cover only the months still in the record
-keep        280GB → 2025-11 is the first month kept
+keep        360GB → 2025-11 is the first month kept
             no month goes now
-            220 GB free when the data reaches it;
-            history stops at 107 GB free (estimate)
+            140 GB free when the data reaches it;
+            history stops at 68 GB free (estimate)
             after a rebuild relay_span, author_kind and
             author_relay cover only the months still in the record
 ```
@@ -1062,6 +1161,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `[serve]` | access, origins, proxies, surfaces | serve |
 | `[serve] url` (v0.9) | the public URL of the relay interface: serve checks NIP-42 against it, census and collect keep it out of the registry and of collection | serve, census, collect |
 | `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared; the `admin` profile of ClickHouse changes | maintain |
+| `[search] kinds` | maintain clears the text index and builds it over the new kinds (heavy, in the background); search answers 503 until then | maintain |
 
 **The start of a role.** A role takes from its file the keys of its rows; a key that is missing has its default. `memory`, the one key with no default, is an error only when it is missing for a service whose row names it: the file of the census has none. A check across keys runs in a role only when its rows name every key of the check. A role that is given the whole `bigbrotr.toml` by hand (a Compose file of your own, the development stack) takes the same keys from it and no other. So a role cannot run a value that its hash does not hold: a reader that a row lacks shows as a role that ignores the key, in the test of that feature, never as a wrong `applied`. A service marked "(from vX.Y)" reads the key from that release. `migrate` reads the keys that set the ClickHouse share. From v0.6 serve reads every key, because it shows the file on `/v1/config` and on its page: every row also names serve, and the rows do not repeat it. A command (`status`, `doctor`, `relay add`) reads `bigbrotr.toml` at each run and has no row.
 
@@ -1174,7 +1274,7 @@ Release: v0.3 (`--before`), v0.5 (the other forms)
 `keep` is the one automatic form that removes rows. Two shapes:
 
 - **A duration** (`keep = "18 months"`): once a day maintain removes the oldest whole `created_at` month while all of it is older than the duration: with `"4 months"`, 2026-01 goes from 2026-06-01 on, and in July 2026-03 is the first month kept. The months count back from now, UTC, or from the end of the newest month of the record when that is earlier: so a record that no longer grows keeps its last months, however old they get.
-- **A size** (`keep = "280GB"`): once a day maintain removes the oldest whole `created_at` month that is not small while all ClickHouse data of the installation on disk (record with its text index, locators and statistics tables, as `system.parts` counts them) is above the size. So the size maps to the disk the user knows. The statistics tables are never removed and keep growing slowly (about 41 B per event, estimate, [data.md#prune](data.md#prune)), so over the years the same size holds a little fewer months of record. Bitcoin Core states pruning as a size the same way.
+- **A size** (`keep = "360GB"`): once a day maintain removes the oldest whole `created_at` month that is not small while all ClickHouse data of the installation on disk (record with its text index, locators and statistics tables, as `system.parts` counts them) is above the size. So the size maps to the disk the user knows. The statistics tables are never removed and keep growing slowly (about 41 B per event, estimate, [data.md#prune](data.md#prune)), so over the years the same size holds a little fewer months of record. Bitcoin Core states pruning as a size the same way.
 
 Both remove from events, sightings and transitions, and the `samples` of the `asked_at` months before the first kept month, with the same marker as `prune`. Protections:
 
@@ -1192,7 +1292,7 @@ Both remove from events, sightings and transitions, and the `samples` of the `as
 - history asks no window below the bottom that `keep` sets ([collect.md#history-asks](collect.md#history-asks)): with a duration the first kept month; with a size the month after the newest month it removed or announced, so the bottom stays up after a removal. A removed month is not fetched again, also not from a relay added later;
 - with a size, `config check` prints the free space when the ClickHouse data reaches that size (free space now + ClickHouse data now − the size), against the history guard at the steady partition size ([resources](#resources)), and warns when it is below: such a size would stop history before `keep` removes a month.
 
-`init` never writes `keep` as an active line. When the disk reaches the history guard in less than 3 months at the answers given, the `init` summary says so and writes a proposed `keep` as a commented line: the free space − 2 × the history guard at the steady partition size, rounded down to 10 GB. On a 500 GB disk at 3 M events a day: 500 − 2 × 107 = 286, written as `"280GB"`, which leaves about 220 GB free at that size, above the history guard of 107 GB (estimate). Making `keep` longer or larger, or `"off"`, stops the removal; removed months do not come back.
+`init` never writes `keep` as an active line. When the disk reaches the history guard in less than 3 months at the answers given, the `init` summary says so and writes a proposed `keep` as a commented line: the free space − 2 × the history guard at the steady partition size, rounded down to 10 GB. On a 500 GB disk at 3 M events a day: 500 − 2 × 68 = 363, written as `"360GB"`, which leaves about 140 GB free at that size, above the history guard of 68 GB (estimate). Making `keep` longer or larger, or `"off"`, stops the removal; removed months do not come back.
 
 Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune`)
 
@@ -1204,7 +1304,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | Errors (exit 2) | Warnings |
 |---|---|
 | unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
-| an empty `relays` list; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
+| an empty `relays` list; `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; short duration form; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size that the data stays above once every month that goes is gone; a `keep` size at which the free space falls below the history guard |
 | unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
 | a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the available RAM; `memory` below the computed need (names the relays out of live) |
@@ -1212,7 +1312,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing without the identity key file and without `key_file`; `auth = "on"` without the identity key file; a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; a listed relay that the registry holds as `blocked`, `dormant` or an alias; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
 | `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; a key file that a value needs and that breaks a file rule or the key format ([security.md#secrets](security.md#secrets)): the message names the file and the rule; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | `generated files stale`: the `.env` block or a file of `deploy/` differs from what `config env` writes now, or a bind folder is missing; the message names what changed |
 | `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run); `relays` with `enabled = false`: nothing goes to them, as in a file that `restore` wrote |
-| no tokens file for serve | |
+| no tokens file for serve | a list in `[search] kinds` that names a kind stored without its content (the search finds nothing there) |
 | an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
 | a bind source under `BIGBROTR_DATA`, or the folder of a `file://` backup target, that exists and is not owned by `BIGBROTR_UID`: the message names the folder and the fix `sudo chown -R <uid>:<gid> <folder>`; `config env` creates the missing ones, owned by the operator ([deploy.md#data-folder](deploy.md#data-folder)); one whose links lead in a circle | |
 | `COMPOSE_PROFILES` in `.env` holds `proxy` and `BIGBROTR_DOMAIN` is empty (v0.6): the message names the line to set in `.env` ([deploy.md#compose-override](deploy.md#compose-override)) | |
@@ -1366,8 +1466,10 @@ relays = "discovered"                # every active relay; the census adds new o
 [rank.publish]
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
 # relays = []                        # push them here; empty: served only by the relay interface
+
 [search]
 # enabled = true                     # the text index of the search; false: no index, no search
+# kinds = "text"                     # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 
 [resources]
 memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
@@ -1389,18 +1491,18 @@ Release: v0.3; the `[search]` lines v0.9; the `[rank]` and `[rank.publish]` line
 <a id="example-small-disk"></a>
 ### A small disk
 
-The whole network on a 500 GB disk. With all history, `init` says that history does not fit (about 1.09 TB with its text index, estimate). The user answers question 3 with `90d`: `bigbrotr init --since 90d`. History is then about 211 GB once and the disk grows about 71 GB a month, both with the text index; the history guard at the steady partition size is about 107 GB free, so the summary says that the disk reaches it in about 2 months: (500 − 211 − 107) ÷ 71.2 = 2.6 (estimate, [What init writes](#init-files)). The user then takes away the `#` of the proposed `keep = "280GB"`: 500 − 2 × 107 = 286, rounded down to 10 GB, the rule of [keep](#keep). `config check` prints that at 280 GB of ClickHouse data about 220 GB stay free, above the history guard. The lever is the time window, not the kinds. The other lines are as in the default installation and are left out here.
+The whole network on a 500 GB disk. With all history, `init` says that history does not fit (about 793 GB with its text index, estimate). The user answers question 3 with `180d`: `bigbrotr init --since 180d`. History is then about 306 GB once and the disk grows about 52 GB a month, both with the text index; the history guard at the steady partition size is about 68 GB free, so the summary says that the disk reaches it in about 2 months: (500 − 306 − 68) ÷ 51.7 = 2.4 (estimate, [What init writes](#init-files)). The user then takes away the `#` of the proposed `keep = "360GB"`: 500 − 2 × 68 = 363, rounded down to 10 GB, the rule of [keep](#keep). `config check` prints that at 360 GB of ClickHouse data about 140 GB stay free, above the history guard. The lever is the time window, not the kinds. The other lines are as in the default installation and are left out here.
 
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
 # this machine: 8 cores · 32.0 GB RAM (29.1 GB available) · 500 GB free on ./data (SSD)
-# answers: relays discovered · store full · since 90 days · memory 11GB
-# same file: bigbrotr init --yes --since 90d
+# answers: relays discovered · store full · since 180 days · memory 11GB
+# same file: bigbrotr init --yes --since 180d
 
 [collect]
 relays = "discovered"                # every active relay; the census adds new ones
-since = "90 days"                    # history about 130 GB once, then about 44 GB a month (estimate)
-keep = "280GB"                       # written by the user: all ClickHouse data at most 280 GB; about 220 GB stay free
+since = "180 days"                   # history about 260 GB once, then about 44 GB a month (estimate)
+keep = "360GB"                       # written by the user: all ClickHouse data at most 360 GB; about 140 GB stay free
 
 [resources]
 memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB

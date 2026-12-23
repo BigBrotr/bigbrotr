@@ -695,7 +695,7 @@ fn search_lines(p: &SearchPlan, share: u64, seeds_date: &str) -> Vec<String> {
         SearchSource::Archive => ("the largest part", "(archive)".to_owned()),
     };
     vec![
-        text_index(disk, p.month_bytes),
+        text_index(disk, p.month_bytes, p.at_most),
         format!(
             "memory {least}{} GB of the clickhouse share {} GB,",
             gb(index),

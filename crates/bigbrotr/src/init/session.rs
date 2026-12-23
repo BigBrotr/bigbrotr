@@ -447,8 +447,11 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
         super::text::at_most(draft, disk.history),
         disk_size(disk.month)
     )];
-    if disk.index_month > 0 {
-        facts.push(text_index(disk.index_history, Some(disk.index_month)));
+    if let Some(Ok(text)) = &draft.derived.text
+        && disk.index_month > 0
+    {
+        let month = Some(disk.index_month);
+        facts.push(text_index(disk.index_history, month, text.at_most));
     }
     if let Some(download) = &draft.derived.history_download {
         facts.push(format!("download: {}", download.total()));

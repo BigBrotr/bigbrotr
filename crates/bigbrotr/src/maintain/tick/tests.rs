@@ -75,7 +75,7 @@ pub(in crate::maintain) async fn maintain<'a>(
             checked(),
             Facts::default(),
             bigbrotr_jobs::io::keep::Keep::default(),
-            false,
+            None,
         ),
     }
 }

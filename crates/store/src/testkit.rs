@@ -227,7 +227,7 @@ impl TempDb {
         // text index, which costs more than the insert. A test of the search asks for it.
         store.ch = store
             .ch
-            .with_setting("exclude_materialize_skip_indexes_on_insert", "content_text");
+            .with_setting("exclude_materialize_skip_indexes_on_insert", "search_text");
         TempDb {
             name,
             store,
@@ -469,7 +469,7 @@ impl TempDb {
             // As maintain leaves `collect` with search off (docs/spec/config.md#search).
             if role == "collect" && sql.starts_with("CREATE USER") {
                 sql.push_str(
-                    " SETTINGS exclude_materialize_skip_indexes_on_insert = 'content_text'",
+                    " SETTINGS exclude_materialize_skip_indexes_on_insert = 'search_text'",
                 );
             }
             let before = sqls.last_mut().filter(|s| s.starts_with("GRANT "));

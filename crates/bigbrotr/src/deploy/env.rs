@@ -82,7 +82,7 @@ impl From<Refusal> for Failure {
 }
 
 /// The setting of the profile of `admin` with `[search] enabled = false` (docs/spec/config.md#search).
-const SEARCH_OFF: &str = "<exclude_materialize_skip_indexes_on_insert>content_text</exclude_materialize_skip_indexes_on_insert>";
+const SEARCH_OFF: &str = "<exclude_materialize_skip_indexes_on_insert>search_text</exclude_materialize_skip_indexes_on_insert>";
 
 /// What the files take from a valid `bigbrotr.toml`.
 #[derive(Clone, Copy, Debug)]
@@ -97,7 +97,7 @@ impl Values {
         Values {
             memory: derived.memory,
             split: derived.split,
-            search: config.search,
+            search: config.search.enabled,
         }
     }
 }

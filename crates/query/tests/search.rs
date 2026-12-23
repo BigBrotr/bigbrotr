@@ -7,8 +7,10 @@ mod common;
 use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{CountBasis, EventsDoc, GroupBy, ProblemDoc};
+use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_query::search::analyzer::v1;
 use bigbrotr_query::{Budget, Filter, Query, ReadError};
+use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{ANSWER, T0, filter, run};
@@ -28,7 +30,7 @@ fn vectors() -> Vec<Vector> {
         .collect()
 }
 
-/// The tokens that the index side gives to the column `content` of `from`, in the order of its column `n`.
+/// The tokens that the index side gives to the column `search_text` of `from`, in the order of its column `n`.
 async fn indexed(db: &TempDb, from: &str) -> Vec<Vec<String>> {
     let sql = format!(
         "SELECT tokens({}, 'splitByNonAlpha') FROM ({from}) ORDER BY n",
@@ -45,7 +47,7 @@ async fn analyzer_v1_vectors() {
     let vectors = vectors();
     let texts: Vec<String> = vectors.iter().map(|v| hex::encode(&v.text)).collect();
     let from = format!(
-        "SELECT n, unhex(t) AS content FROM (SELECT ['{}'] AS t) ARRAY JOIN t, arrayEnumerate(t) AS n",
+        "SELECT n, unhex(t) AS search_text FROM (SELECT ['{}'] AS t) ARRAY JOIN t, arrayEnumerate(t) AS n",
         texts.join("', '")
     );
     let engine = indexed(&db, &from).await;
@@ -56,7 +58,10 @@ async fn analyzer_v1_vectors() {
     }
 
     let broken = b"ab\xffcd \xe4\xb8 \xc3e";
-    let from = format!("SELECT 1 AS n, unhex('{}') AS content", hex::encode(broken));
+    let from = format!(
+        "SELECT 1 AS n, unhex('{}') AS search_text",
+        hex::encode(broken)
+    );
     let tokens = ["ab", "cd", "e"];
     assert_eq!(indexed(&db, &from).await, [tokens]);
     assert_eq!(v1::tokens(&String::from_utf8_lossy(broken)), tokens);
@@ -73,7 +78,7 @@ async fn analyzer_v1_every_character() {
         &db,
         "SELECT number AS n, arrayStringConcat(arrayMap(c -> concat('a', \
          convertCharset(unhex(leftPad(hex(number * 64 + c), 8, '0')), 'UTF-32BE', 'UTF-8'), 'b'), range(64)), ' ') \
-         AS content FROM numbers(0x110000 / 64) WHERE number NOT BETWEEN 0xD800 / 64 AND 0xDFFF / 64",
+         AS search_text FROM numbers(0x110000 / 64) WHERE number NOT BETWEEN 0xD800 / 64 AND 0xDFFF / 64",
     )
     .await;
     let blocks = (0..0x0011_0000 / 64).filter_map(|n: u32| {
@@ -90,14 +95,16 @@ async fn analyzer_v1_every_character() {
     assert_eq!(engine.len(), compared);
 }
 
+/// Turns the text index on for `kinds`, as maintain does.
+async fn index_of(db: &TempDb, kinds: &KindRuns) {
+    let index = TextIndex::of(db.store()).await.unwrap();
+    index.on(kinds).await.unwrap();
+}
+
 /// Inserts an event at `full` for each text of `texts`, an SQL array, with its index of the search: the event `n` is at
 /// the time `n` after `T0`.
 async fn events(db: &TempDb, texts: &str) {
-    run(
-        db,
-        "ALTER TABLE events RESET SETTING exclude_materialize_skip_indexes_on_merge",
-    )
-    .await;
+    index_of(db, &KindRuns::all()).await;
     run(
         db,
         &format!(
@@ -115,7 +122,7 @@ async fn events(db: &TempDb, texts: &str) {
 /// The granules that the text index leaves for the events with all of `tokens`, and the numbers of those events.
 async fn found(db: &TempDb, tokens: &[String]) -> (bool, Vec<u64>) {
     let ch = db.clickhouse();
-    let cond = "hasAllTokens(content, ?)";
+    let cond = "hasAllTokens(search_text, ?)";
     let plan: Vec<String> = ch
         .query(&format!(
             "EXPLAIN indexes = 1 SELECT id FROM events FINAL WHERE {cond}"
@@ -128,7 +135,7 @@ async fn found(db: &TempDb, tokens: &[String]) -> (bool, Vec<u64>) {
         format!("SELECT toUInt64(created_at - ?) AS n FROM events FINAL WHERE {cond} ORDER BY n");
     let ids = ch.query(&sql).bind(T0).bind(tokens);
     (
-        plan.iter().any(|l| l.trim() == "Name: content_text"),
+        plan.iter().any(|l| l.trim() == "Name: search_text"),
         ids.fetch_all().await.unwrap(),
     )
 }
@@ -222,11 +229,16 @@ async fn maintain_says(db: &TempDb, index: &str) {
         .unwrap();
 }
 
+/// What maintain says with the index of `kinds` ready.
+fn ready(kinds: &KindRuns) -> String {
+    json!({ "state": "ready", "progress": 100, "kinds": kinds, "stop": null }).to_string()
+}
+
 /// The core over the events of `texts`, as `events` writes them, with the index ready.
 async fn searching(texts: &str) -> (TempDb, Query) {
     let db = common::database().await;
     events(&db, texts).await;
-    maintain_says(&db, r#"{"state": "ready", "progress": 100, "stop": null}"#).await;
+    maintain_says(&db, &ready(&KindRuns::all())).await;
     let q = common::query(&db).await;
     (db, q)
 }
@@ -546,6 +558,107 @@ async fn search_marks_inside_the_budget() {
     assert_eq!(got, whole);
 }
 
+/// Whether the search with the index of `kinds` finds the events of the kinds `found`, and none of the others that hold
+/// the same word, by the index and by their ids. Source of truth: a scan of the contents of these kinds.
+async fn holds(kinds: KindRuns, found: &[u16]) {
+    let db = common::database().await;
+    index_of(&db, &kinds).await;
+    let of = ["0", "1", "7", "1111", "6300", "30001", "30023", "30078"];
+    let sql = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
+         SELECT k, SHA256('a'), {T0} + n, SHA256(toString(k)), toFixedString('', 64), [['d', '']], concat('gm ', toString(k)), \
+         5, 'full', {} FROM (SELECT [{}] AS ks) ARRAY JOIN ks AS k, arrayEnumerate(ks) AS n",
+        common::INS,
+        of.join(", ")
+    );
+    run(&db, &sql).await;
+    common::rebuild(&db, &common::ALL).await;
+    maintain_says(&db, &ready(&kinds)).await;
+    let q = common::query(&db).await;
+    let all = common::direct(&db, "content LIKE 'gm %'").await;
+    let list: Vec<String> = found.iter().map(u16::to_string).collect();
+    let cond = format!("content LIKE 'gm %' AND kind IN ({})", list.join(", "));
+    let scan = common::direct(&db, &cond).await;
+    assert_eq!((all.len(), scan.len()), (of.len(), found.len()));
+    for fields in [
+        json!({ "search": "gm" }),
+        json!({ "search": "gm", "ids": all }),
+    ] {
+        let page = q.events(&filter(&fields.to_string()), None, ANSWER).await;
+        assert_eq!(common::ids_of(&page.unwrap()), scan, "{fields}");
+    }
+    let f = filter(&searches("gm"));
+    let counted = q.count(&f, None, ANSWER).await.unwrap();
+    assert_eq!(counted.count, Some(count(found)));
+}
+
+// search::kinds_text. Property: with `kinds = "text"` a search finds the kinds that the kind registry marks as text.
+#[tokio::test]
+async fn kinds_text() {
+    Box::pin(holds(KindRuns::readable(), &[0, 1, 1111, 30023])).await;
+}
+
+// search::kinds_all. Property: with `kinds = "all"` a search finds every kind.
+#[tokio::test]
+async fn kinds_all() {
+    let every = [0, 1, 7, 1111, 6300, 30001, 30023, 30078];
+    Box::pin(holds(KindRuns::all(), &every)).await;
+}
+
+// search::kinds_list. Property: with a list a search finds its kinds and those of its ranges, both ends included.
+#[tokio::test]
+async fn kinds_list() {
+    let kinds = [7, 6300].into_iter().chain(30001..=30023).map(Kind);
+    Box::pin(holds(kinds.collect(), &[7, 6300, 30001, 30023])).await;
+}
+
+// search::index_is_used. Property: the statement that a search sends is answered by the text index. Source of truth: the
+// plan of the engine for the statement of `system.query_log`: the index leaves none of the granules of a word that no
+// event holds.
+#[tokio::test]
+async fn index_is_used() {
+    let (db, q) = searching(&array(&["gm", "gn"])).await;
+    let f = filter(&searches("gm"));
+    assert_eq!(numbers(&q.events(&f, None, ANSWER).await.unwrap()), [1]);
+    let sent = statements(&db, 1).await;
+    let sent = sent.iter().find(|sql| sql.contains("hasAllTokens"));
+    let sent = sent.unwrap().replace("['gm']", "['nobody']");
+    let plan: Vec<String> = db
+        .clickhouse()
+        .query_raw(&format!("EXPLAIN indexes = 1 {sent}"))
+        .fetch_all()
+        .await
+        .unwrap();
+    let index = plan.iter().skip_while(|l| l.trim() != "Name: search_text");
+    let granules = index.into_iter().find(|l| l.contains("Granules: "));
+    assert!(granules.unwrap().contains(" 0/"), "{plan:?}");
+}
+
+// search::kind_outside_is_refused. Property: a search whose filter names only kinds that the index does not hold is
+// refused, and the answer names the kinds that it holds; with one of them beside the others it is answered. Source of
+// truth: docs/spec/api.md#search.
+#[tokio::test]
+async fn kind_outside_is_refused() {
+    let (db, q) = searching(&array(&["gm"])).await;
+    let kinds: KindRuns = [0, 1, 30023].map(Kind).into_iter().collect();
+    maintain_says(&db, &ready(&kinds)).await;
+    let outside = filter(r#"{"search": "gm", "kinds": [7, 6300]}"#);
+    let refused = refusal(q.events(&outside, None, ANSWER).await);
+    assert_eq!(
+        (refused.status, refused.kind.as_str()),
+        (422, "/docs/problems#search-unavailable")
+    );
+    assert!(
+        refused.detail.contains("it holds 0-1, 30023"),
+        "{refused:?}"
+    );
+    assert_eq!(refusal(q.count(&outside, None, ANSWER).await), refused);
+    let beside = filter(r#"{"search": "gm", "kinds": [1, 7]}"#);
+    let page = q.events(&beside, None, ANSWER).await.unwrap();
+    assert_eq!(numbers(&page), [1]);
+}
+
 // Property: every other field of the filter narrows a search, a relay and a coordinate too, and the ids that no event has
 // are `not_found`; the count of a search has its groups. Source of truth: the rows written here.
 #[tokio::test]
@@ -679,7 +792,7 @@ async fn states() {
 
     maintain_says(
         &db,
-        r#"{"state": "building", "progress": 41, "stop": null}"#,
+        r#"{"state": "building", "progress": 41, "kinds": [[1, 1]], "stop": null}"#,
     )
     .await;
     let building = q.events(&f, None, ANSWER).await;
@@ -693,6 +806,6 @@ async fn states() {
     assert_eq!(building.retry_after_s, Some(60));
     assert_eq!(statements(&db, 0).await, Vec::<String>::new());
 
-    maintain_says(&db, r#"{"state": "ready", "progress": 100, "stop": null}"#).await;
+    maintain_says(&db, &ready(&KindRuns::all())).await;
     assert_eq!(numbers(&q.events(&f, None, ANSWER).await.unwrap()), [1]);
 }

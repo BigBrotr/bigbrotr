@@ -382,7 +382,7 @@ impl Rows {
         };
         let (table, key, other, pk, id, bytes, in_order, locator) = match table {
             Table::Text => {
-                let key = Some("hasAllTokens(content, {tokens:Array(String)})".to_owned());
+                let key = Some("hasAllTokens(search_text, {tokens:Array(String)})".to_owned());
                 let authors = authors("pubkey", 32).map(|(authors, _)| authors);
                 let tags = (!f.tags.is_empty()).then(|| tagged(f, "tags"));
                 let other = [kinds, authors, tags].into_iter().flatten();
@@ -802,6 +802,8 @@ impl<'q> Reads<'q> {
         let has_more = rows.len() > limit;
         rows.truncate(limit);
         let marks = self.marks(f, &rows.iter().collect::<Vec<_>>()).await?;
+        // The marks have used their part: what is left of it is for the count below.
+        self.kept = (0, Duration::ZERO);
         if has_more || marks.len() < rows.len() {
             rows.truncate(marks.len());
             next = rows.last().map(Body::key).transpose()?;
@@ -1434,7 +1436,7 @@ impl<'q> Reads<'q> {
     /// its content: a row that a merge has not replaced yet is in the index too.
     fn words(&self, f: &Filter, found: bool) -> String {
         let of = self.question.as_ref().filter(|_| f.search.is_some());
-        let of = of.map(|q| q.conditions("e.content", found));
+        let of = of.map(|q| q.conditions(found));
         of.map_or_else(String::new, |of| {
             let all = std::iter::once("e.level = 'full'".to_owned()).chain(of);
             all.map(|c| format!(" AND {c}")).collect()

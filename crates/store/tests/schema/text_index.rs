@@ -4,6 +4,7 @@
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface};
+use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 
@@ -40,11 +41,13 @@ async fn collect_inserts(db: &TempDb, salt: &str) {
 async fn unindexed(db: &TempDb) -> u64 {
     let plan: Vec<String> = db
         .clickhouse()
-        .query("EXPLAIN indexes = 1 SELECT id FROM events WHERE hasAllTokens(content, ['nobody'])")
+        .query(
+            "EXPLAIN indexes = 1 SELECT id FROM events WHERE hasAllTokens(search_text, ['nobody'])",
+        )
         .fetch_all()
         .await
         .unwrap();
-    let index = plan.iter().position(|l| l.trim() == "Name: content_text");
+    let index = plan.iter().position(|l| l.trim() == "Name: search_text");
     let granules = plan[index.unwrap_or_else(|| panic!("{plan:?}"))..]
         .iter()
         .find_map(|l| l.trim().strip_prefix("Granules: "));
@@ -63,12 +66,12 @@ async fn turn_off(db: &TempDb, index: &TextIndex<'_>) {
     };
     let gone = tokio::time::timeout(Duration::from_secs(300), gone).await;
     gone.unwrap_or_else(|_| panic!("the data of the index is still there"));
-    assert_eq!(bytes(db, "content_text").await, 0);
+    assert_eq!(bytes(db, "search_text").await, 0);
 }
 
 /// One start of maintain with the key on, to its end.
 async fn turn_on(index: &TextIndex<'_>) {
-    let reading = index.on().await.unwrap();
+    let reading = index.on(&KindRuns::all()).await.unwrap();
     if reading.state() == SearchSurface::Building {
         for (id, _) in index.left(None).await.unwrap().0 {
             index.build(&id).await.unwrap();
@@ -88,13 +91,19 @@ async fn search_index_states() {
     let index = TextIndex::of(db.store()).await.unwrap();
     let state = async || index.read().await.unwrap().state();
     assert_eq!(state().await, SearchSurface::Disabled);
-    assert_eq!(index.on().await.unwrap().state(), SearchSurface::Ready);
+    assert_eq!(
+        index.on(&KindRuns::all()).await.unwrap().state(),
+        SearchSurface::Ready
+    );
     assert_eq!(state().await, SearchSurface::Ready);
 
     turn_off(&db, &index).await;
     collect_inserts(&db, "a").await;
     assert_eq!(state().await, SearchSurface::Disabled);
-    assert_eq!(index.on().await.unwrap().state(), SearchSurface::Building);
+    assert_eq!(
+        index.on(&KindRuns::all()).await.unwrap().state(),
+        SearchSurface::Building
+    );
     let (partitions, rows) = index.left(None).await.unwrap();
     assert_eq!((partitions.len(), rows), (3, 6_000));
     let after: Vec<_> = partitions[1..].to_vec();
@@ -108,7 +117,7 @@ async fn search_index_states() {
     assert_eq!(state().await, SearchSurface::Ready);
 
     run(&db, "SYSTEM STOP MERGES events").await;
-    run(&db, "ALTER TABLE events MATERIALIZE INDEX content_text").await;
+    run(&db, "ALTER TABLE events MATERIALIZE INDEX search_text").await;
     assert_eq!(state().await, SearchSurface::Building);
     index.end().await.unwrap();
     assert_eq!(state().await, SearchSurface::Ready);
@@ -136,14 +145,14 @@ async fn search_switch() {
     // The user of an installation that maintain has not seen yet.
     index.built().await.unwrap();
     collect_inserts(&db, "first").await;
-    assert!(bytes(&db, "content_text").await > 0);
+    assert!(bytes(&db, "search_text").await > 0);
     turn_off(&db, &index).await;
 
     // Stopped after the mark, after the setting of the table, and after the first partition.
     for steps in 0..3 {
         collect_inserts(&db, &format!("off {steps}")).await;
         run(&db, "OPTIMIZE TABLE events FINAL").await;
-        assert_eq!(bytes(&db, "content_text").await, 0);
+        assert_eq!(bytes(&db, "search_text").await, 0);
         assert!(bytes(&db, "ins_mm").await > 0);
         assert!(unindexed(&db).await > 0);
 
@@ -169,8 +178,8 @@ async fn search_switch() {
         .query(
             "SELECT count() FROM system.mutations AS a, system.mutations AS b \
              WHERE a.database = currentDatabase() AND b.database = currentDatabase() \
-             AND position(a.command, 'MATERIALIZE INDEX content_text') > 0 \
-             AND position(b.command, 'MATERIALIZE INDEX content_text') > 0 \
+             AND position(a.command, 'MATERIALIZE INDEX search_text') > 0 \
+             AND position(b.command, 'MATERIALIZE INDEX search_text') > 0 \
              AND (length(a.mutation_id), a.mutation_id) < (length(b.mutation_id), b.mutation_id) \
              AND b.create_time < a.finish_time",
         )
@@ -178,6 +187,58 @@ async fn search_switch() {
         .await
         .unwrap();
     assert_eq!(at_once, 0, "two builds at once");
+}
+
+// search::kinds_change_rebuilds. Property: a change of the kinds goes through `building` to `ready`, and then the index
+// gives the events of the new kinds that hold a word, those of a full scan: none of the kinds before stays in it, from
+// each of a wider, a narrower and another set, and an insert after the change has them too. Source of truth: a scan of
+// the contents of these kinds.
+#[tokio::test]
+async fn search_kinds_change_rebuilds() {
+    let db = TempDb::new().await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    let insert = async |salt: &str| {
+        let sql = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT [1, 7, 6300][1 + number % 3], SHA256('a'), 1796000000 + (number % 2) * 2678400, \
+             SHA256(concat('{salt}', toString(number))), toFixedString('', 64), [], \
+             if(number % 5 = 0, 'gm all', 'hello') AS t, length(t), 'full', 20785 FROM numbers(3000)"
+        );
+        let ran = db.clickhouse_as("collect").query_raw(&sql).execute().await;
+        ran.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    };
+    let ids = async |cond: &str| -> Vec<String> {
+        let sql = format!("SELECT hex(id) FROM events WHERE {cond} ORDER BY id");
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    insert("before").await;
+    let one = |k: u16| [Kind(k)].into_iter().collect::<KindRuns>();
+    for (kinds, list) in [
+        (one(1), "1"),
+        (KindRuns::all(), "1, 7, 6300"),
+        (one(7), "7"),
+        (one(6300), "6300"),
+    ] {
+        let reading = index.on(&kinds).await.unwrap();
+        assert_eq!(reading.state(), SearchSurface::Building, "{list}");
+        for (id, _) in index.left(None).await.unwrap().0 {
+            index.build(&id).await.unwrap();
+        }
+        index.built().await.unwrap();
+        let state = index.on(&kinds).await.unwrap().state();
+        assert_eq!(state, SearchSurface::Ready, "{list}");
+        insert(list).await;
+        assert_eq!(unindexed(&db).await, 0, "{list}");
+        let scan = ids(&format!("content LIKE 'gm%' AND kind IN ({list})")).await;
+        assert!(!scan.is_empty());
+        assert_eq!(
+            ids("hasAllTokens(search_text, ['gm'])").await,
+            scan,
+            "{list}"
+        );
+    }
+    turn_off(&db, &index).await;
+    assert_eq!(ids("search_text != ''").await, Vec::<String>::new());
 }
 
 // Property: the off key does not wait for the end of the clear, which the engine starts only after the merges that run;
@@ -195,7 +256,10 @@ async fn search_on_during_a_clear() {
     // With no merge the clear never ends: the time is only for an `off` that waits for it.
     let off = tokio::time::timeout(Duration::from_secs(60), index.off()).await;
     let off_waits = off.is_err();
-    assert_eq!(index.on().await.unwrap().state(), SearchSurface::Building);
+    assert_eq!(
+        index.on(&KindRuns::all()).await.unwrap().state(),
+        SearchSurface::Building
+    );
     let partitions = index.left(None).await.unwrap().0;
     let behind_the_clear = async {
         // The build reads the state once before its statement.

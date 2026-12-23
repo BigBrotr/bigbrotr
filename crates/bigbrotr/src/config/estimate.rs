@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::derived::mul_div;
-use super::kinds::{Kinds, rank};
+use super::kinds::{Kinds, SearchKinds, rank};
 use super::seeds::{Bytes, Group, PPM, Seeds};
 use super::{Config, DiskFreeMin, GB, Load, SMALLEST_MEMORY, Window};
 use crate::date::Date;
@@ -288,12 +288,12 @@ fn month_events(events_per_day: u64) -> u64 {
     mul_div(events_per_day, 304, 10)
 }
 
-/// What the text index of the search takes on the disk for `content` compressed bytes of text.
+/// What the search takes on the disk for `content` compressed bytes of text: the column `search_text`, and its index.
 pub(crate) fn index_bytes(content: u64) -> u64 {
-    mul_div(content, 104, 100)
+    mul_div(content, 204, 100)
 }
 
-/// The text of the record, by the header of the seed list (docs/spec/config.md#search-cost).
+/// The text of the kinds of the search, by the header of the seed list (docs/spec/config.md#search-cost).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Text {
     /// The compressed text of history, once, and of a month.
@@ -303,6 +303,8 @@ pub(crate) struct Text {
     pub(crate) largest: u64,
     /// The text of a received event, uncompressed.
     pub(crate) per_event: u64,
+    /// The header knows no share of the listed kinds: the numbers are those of every kind.
+    pub(crate) at_most: bool,
 }
 
 /// `Err`: the header has no bytes of text, or a listed relay is not on the seed list.
@@ -312,7 +314,13 @@ pub(super) fn text(
     today: Date,
     seeds: &Seeds,
 ) -> Result<Text, String> {
-    let [plain, compressed] = seeds.text.clone()?;
+    let is_readable = config.search.kinds == SearchKinds::Text;
+    let header = if is_readable {
+        &seeds.text
+    } else {
+        &seeds.text_all
+    };
+    let [plain, compressed] = header.clone()?;
     let shares = seeds.bytes.as_ref()?.share;
     if !load.known {
         return Err("unknown until 24 h of collection".into());
@@ -323,7 +331,12 @@ pub(super) fn text(
     for ((group, level), share) in Group::ALL.into_iter().zip(levels).zip(shares) {
         let is_full = if level == Level::Full { share } else { 0 };
         if group == Group::Encrypted {
-            cipher = mul_div(CIPHERTEXT, is_full, PPM);
+            // No ciphertext is text.
+            cipher = if is_readable {
+                0
+            } else {
+                mul_div(CIPHERTEXT, is_full, PPM)
+            };
         } else {
             with += share;
             full += is_full;
@@ -338,6 +351,7 @@ pub(super) fn text(
         month: month.saturating_mul(compressed),
         largest: month.saturating_mul(plain),
         per_event: plain,
+        at_most: matches!(config.search.kinds, SearchKinds::List(_)),
     })
 }
 

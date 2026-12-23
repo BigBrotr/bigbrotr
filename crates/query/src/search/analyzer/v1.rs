@@ -42,11 +42,11 @@ const TOO_NEW: &str = concat!(
     r"\x{1B123}-\x{1B126}\x{1D6A6}\x{1DF95}\x{1DFD0}-\x{1DFFF}]",
 );
 
-/// The normal form of the column `content`: valid UTF-8, NFKC, lower case, every final sigma a sigma.
+/// The normal form of the column `search_text`: valid UTF-8, NFKC, lower case, every final sigma a sigma.
 pub const NORMAL_SQL: &str =
-    "replaceAll(lowerUTF8(normalizeUTF8NFKC(toValidUTF8(content))), 'ς', 'σ')";
+    "replaceAll(lowerUTF8(normalizeUTF8NFKC(toValidUTF8(search_text))), 'ς', 'σ')";
 
-/// The tokens of the column `content`, with a space between them: the preprocessor of the index `content_text`
+/// The tokens of the column `search_text`, with a space between them: the preprocessor of its index
 /// (docs/spec/data.md#events). The tokenizer `splitByNonAlpha` splits it at the spaces, the only ASCII characters in it
 /// that are neither letter nor digit.
 pub static SQL: LazyLock<String> = LazyLock::new(|| {

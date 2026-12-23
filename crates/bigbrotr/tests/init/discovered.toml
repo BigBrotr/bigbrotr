@@ -47,8 +47,10 @@ relays = "discovered"                # every active relay; the census adds new o
 [rank.publish]
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
 # relays = []                        # push them here; empty: served only by the relay interface
+
 [search]
 # enabled = true                     # the text index of the search; false: no index, no search
+# kinds = "text"                     # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 
 [resources]
 memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB

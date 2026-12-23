@@ -1,13 +1,16 @@
-//! The text index `content_text` of `events` (docs/spec/config.md#search): its state, read from the engine, and the
-//! statements that take the engine to the value of `[search] enabled`. Each one can run again, so a maintain that
-//! stopped at any step goes on from what the engine says.
+//! The text index of `events` and its column, both named `search_text` (docs/spec/config.md#search): their state, read
+//! from the engine, and the statements that take the engine to the values of `[search]`. Each one can run again, so a
+//! maintain that stopped at any step goes on from what the engine says.
 //!
-//! Two settings keep the data of the index out of the parts: the one of the table for a merge, and the one of the user
-//! `collect` for its inserts. The one of the user is also the mark of a build that is not done: it goes last.
+//! The expression of the column gives the content of the kinds of the search, whoever writes a row, and its comment names
+//! these kinds: the engine writes an expression in a form of its own, so the comment is what `on` compares. Two settings
+//! keep the data of the index out of the parts: the one of the table for a merge, and the one of the user `collect` for
+//! its inserts. The one of the user is also the mark of a build that is not done: it goes last.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
+use bigbrotr_core::{Kind, KindRuns};
 
 use crate::{Error, Store, ch_error};
 
@@ -17,8 +20,12 @@ const ON_MERGE: &str = "exclude_materialize_skip_indexes_on_merge";
 const ON_INSERT: &str = "exclude_materialize_skip_indexes_on_insert";
 /// The mutations of a build that are not done.
 const BUILDS: &str = "database = currentDatabase() AND table = 'events' AND NOT is_done \
-                      AND position(command, 'MATERIALIZE INDEX content_text') > 0";
-/// Between two reads of `system.mutations` while a clear, or a build that an earlier maintain started, goes on.
+                      AND position(command, 'MATERIALIZE INDEX search_text') > 0";
+/// An insert into `events`, by the text of a query: `tables` also has what an insert reads, and it is empty for one that
+/// failed before its first block.
+const INSERTS: &str = "query_kind = 'Insert' AND current_database = currentDatabase() \
+                       AND match(replaceAll(query, '`', ''), '^INSERT INTO events[ (]')";
+/// Between two reads of the engine while a clear, an insert, or a build that an earlier maintain started goes on.
 const WAIT: Duration = Duration::from_secs(1);
 
 /// How far back `failed` reads the logs: more than the time from a tick of maintain to the next one.
@@ -27,8 +34,10 @@ const LOOK_BACK: Duration = Duration::from_secs(600);
 const OUT_OF_MEMORY: u32 = 241;
 
 /// What the engine says of the index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
 pub struct Reading {
+    /// The kinds whose content the column holds, as [`KindRuns`] writes them; empty with none.
+    kinds: String,
     /// The table setting names the index.
     merges_exclude: bool,
     /// The setting of the user `collect` names the index.
@@ -55,9 +64,15 @@ impl Reading {
         }
     }
 
-    /// Nothing writes the index and no part holds it.
+    /// Nothing writes the column or the index, and no part holds the index.
     pub fn is_off(&self) -> bool {
-        self.merges_exclude && self.inserts_exclude && self.builds == 0 && self.bytes == 0
+        let is_excluded = self.merges_exclude && self.inserts_exclude;
+        is_excluded && self.kinds.is_empty() && self.builds == 0 && self.bytes == 0
+    }
+
+    /// Parts can hold the column or the index, and nothing clears them yet.
+    fn is_to_clear(&self) -> bool {
+        self.clears == 0 && (self.bytes > 0 || !self.kinds.is_empty())
     }
 }
 
@@ -87,22 +102,25 @@ impl<'a> TextIndex<'a> {
         const EVENTS: &str = "database = currentDatabase() AND table = 'events'";
         // A subquery gives a `Nullable`, also for a count.
         let number = |select: String| format!("ifNull((SELECT {select}), 0)");
+        let kinds = format!(
+            "ifNull((SELECT comment FROM system.columns WHERE {EVENTS} AND name = 'search_text'), '')"
+        );
         let merges_exclude = number(format!(
             "count() FROM system.tables WHERE database = currentDatabase() AND name = 'events' \
-             AND position(engine_full, '{ON_MERGE} = \\'content_text\\'') > 0"
+             AND position(engine_full, '{ON_MERGE} = \\'search_text\\'') > 0"
         ));
         let inserts_exclude = number(format!(
             "count() FROM system.settings_profile_elements \
-             WHERE user_name = ? AND setting_name = '{ON_INSERT}' AND value = 'content_text'"
+             WHERE user_name = ? AND setting_name = '{ON_INSERT}' AND value = 'search_text'"
         ));
         let builds = number(format!("count() FROM system.mutations WHERE {BUILDS}"));
         let clears = number(format!(
             "count() FROM system.mutations \
-             WHERE {EVENTS} AND NOT is_done AND position(command, 'CLEAR INDEX content_text') > 0"
+             WHERE {EVENTS} AND NOT is_done AND position(command, 'CLEAR INDEX search_text') > 0"
         ));
         let bytes = number(format!(
             "sum(data_compressed_bytes) FROM system.data_skipping_indices \
-             WHERE {EVENTS} AND name = 'content_text'"
+             WHERE {EVENTS} AND name = 'search_text'"
         ));
         let partitions = number(format!(
             "uniqExact(partition_id) FROM system.parts WHERE {EVENTS} AND active"
@@ -110,7 +128,7 @@ impl<'a> TextIndex<'a> {
         self.store
             .clickhouse()
             .query(&format!(
-                "SELECT toBool({merges_exclude}) AS merges_exclude, toBool({inserts_exclude}) AS inserts_exclude, \
+                "SELECT {kinds} AS kinds, toBool({merges_exclude}) AS merges_exclude, toBool({inserts_exclude}) AS inserts_exclude, \
                  {builds} AS builds, {clears} AS clears, {bytes} AS bytes, {partitions} AS partitions"
             ))
             .bind(&self.collect)
@@ -119,8 +137,8 @@ impl<'a> TextIndex<'a> {
             .map_err(ch_error("read the state of the text index"))
     }
 
-    /// Takes the index out: no build runs, no merge and no insert of collect writes it, and its data is cleared in the
-    /// background. An insert that began before it can leave a part with the index: the next call clears it.
+    /// Takes the index and its column out: no build runs, no merge and no insert of collect writes them, and their data is
+    /// cleared in the background. An insert that began before it can leave a part with the index: the next call clears it.
     pub async fn off(&self) -> Result<Reading, Error> {
         let r = self.read().await?;
         if r.builds > 0 {
@@ -128,22 +146,18 @@ impl<'a> TextIndex<'a> {
         }
         if !r.merges_exclude {
             self.run(&format!(
-                "ALTER TABLE events MODIFY SETTING {ON_MERGE} = 'content_text'"
+                "ALTER TABLE events MODIFY SETTING {ON_MERGE} = 'search_text'"
             ))
             .await?;
         }
         if !r.inserts_exclude {
             self.exclude_inserts().await?;
         }
-        if r.bytes > 0 && r.clears == 0 {
-            // The engine waits by default until every part is cleared, so also for the merges that run.
-            self.store
-                .clickhouse()
-                .query("ALTER TABLE events CLEAR INDEX content_text")
-                .with_setting("alter_sync", "0")
-                .execute()
-                .await
-                .map_err(ch_error("clear the text index"))?;
+        if r.is_to_clear() {
+            self.clear().await?;
+        }
+        if !r.kinds.is_empty() {
+            self.set_column("''", "").await?;
         }
         if r.is_off() {
             return Ok(r);
@@ -151,16 +165,31 @@ impl<'a> TextIndex<'a> {
         self.read().await
     }
 
-    /// Lets the merges build the index. `building` until `build` has run over the partitions; with none, the index is
-    /// `ready` at once.
-    pub async fn on(&self) -> Result<Reading, Error> {
+    /// Lets the inserts fill the column with the content of `kinds`, and the merges build the index. `building` until
+    /// `build` has run over the partitions; with none, the index is `ready` at once.
+    pub async fn on(&self, kinds: &KindRuns) -> Result<Reading, Error> {
         let r = self.read().await?;
-        if r.merges_exclude {
+        let names = kinds.to_string();
+        let is_of_others = r.kinds != names;
+        if r.merges_exclude || is_of_others {
             if !r.inserts_exclude {
                 self.exclude_inserts().await?;
             }
-            self.run(&format!("ALTER TABLE events RESET SETTING {ON_MERGE}"))
-                .await?;
+            if is_of_others {
+                if r.builds > 0 {
+                    self.end().await?;
+                }
+                // A build passes over a part that has an index, so none may stay of the kinds before.
+                if r.is_to_clear() {
+                    self.inserts_end().await?;
+                    self.clear().await?;
+                }
+                self.set_column(&content_of(kinds), &names).await?;
+            }
+            if r.merges_exclude {
+                self.run(&format!("ALTER TABLE events RESET SETTING {ON_MERGE}"))
+                    .await?;
+            }
         } else if r.state() == SearchSurface::Ready {
             return Ok(r);
         }
@@ -171,9 +200,8 @@ impl<'a> TextIndex<'a> {
     }
 
     /// The first insert into `events`, merge of it or build of the index that failed on memory since `since`, and in the
-    /// last 10 minutes: the engine writes the inserts into `query_log`, the others into `part_log`. The text of an insert
-    /// says where it writes: `tables` also has what it reads, and a statistics job reads `events` and cuts its slice when
-    /// that fails on memory; and `tables` is empty for an insert that failed before its first block.
+    /// last 10 minutes: the engine writes the inserts into `query_log`, the others into `part_log`. A statistics job that
+    /// reads `events` is none: it cuts its slice when that fails on memory.
     pub async fn failed(&self, since: SystemTime) -> Result<Option<TextIndexStop>, Error> {
         // The logs are written some seconds late, and a new server has no table of a log before its first flush.
         self.run("SYSTEM FLUSH LOGS query_log, part_log").await?;
@@ -192,9 +220,7 @@ impl<'a> TextIndex<'a> {
                  UNION ALL \
                  SELECT 'insert', toInt64(toUnixTimestamp(event_time)) FROM system.query_log \
                  WHERE {window} AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing') \
-                 AND query_kind = 'Insert' AND exception_code = {OUT_OF_MEMORY} \
-                 AND current_database = currentDatabase() \
-                 AND match(replaceAll(query, '`', ''), '^INSERT INTO events[ (]')\
+                 AND exception_code = {OUT_OF_MEMORY} AND {INSERTS}\
                  ) ORDER BY at LIMIT 1"
             ))
             .fetch_optional()
@@ -232,9 +258,10 @@ impl<'a> TextIndex<'a> {
         Ok((left.collect(), rows))
     }
 
-    /// Builds the index in the parts of the partition `id` that lack it, and waits for the end. One build runs at a
-    /// time: the memory of two is that of both. So a build that an earlier maintain started ends first. So does a clear:
-    /// the engine takes a build behind it into the same mutation of a part, which then has no index.
+    /// Fills the column in the partition `id`, builds the index in its parts that lack it, and waits for the end. One
+    /// build runs at a time: the memory of two is that of both. So a build that an earlier maintain started ends first. So
+    /// does a clear: the engine takes a build behind it into the same mutation of a part, which then has no index. So does
+    /// each insert: one that began before the last change of the column can write the kinds before.
     pub async fn build(&self, id: &str) -> Result<(), Error> {
         loop {
             let r = self.read().await?;
@@ -243,9 +270,14 @@ impl<'a> TextIndex<'a> {
             }
             tokio::time::sleep(WAIT).await;
         }
+        self.inserts_end().await?;
         self.store
             .clickhouse()
-            .query("ALTER TABLE events MATERIALIZE INDEX content_text IN PARTITION ID ?")
+            .query(
+                "ALTER TABLE events MATERIALIZE COLUMN search_text IN PARTITION ID ?, \
+                 MATERIALIZE INDEX search_text IN PARTITION ID ?",
+            )
+            .bind(id)
             .bind(id)
             .with_setting("mutations_sync", "1")
             .execute()
@@ -267,8 +299,44 @@ impl<'a> TextIndex<'a> {
             .await
     }
 
+    /// Waits until the inserts into `events` that run now are done.
+    async fn inserts_end(&self) -> Result<(), Error> {
+        let running = async |of: &[String]| {
+            let read = self.store.clickhouse().query(&format!(
+                "SELECT query_id FROM system.processes WHERE {INSERTS} AND (empty(?) OR has(?, query_id))"
+            ));
+            let read = read.bind(of).bind(of).fetch_all::<String>().await;
+            read.map_err(ch_error("read the inserts into events"))
+        };
+        let mut left = running(&[]).await?;
+        while !left.is_empty() {
+            tokio::time::sleep(WAIT).await;
+            left = running(&left).await?;
+        }
+        Ok(())
+    }
+
+    /// Clears the column and the index in every part, in the background.
+    async fn clear(&self) -> Result<(), Error> {
+        // The engine waits by default until every part is cleared, so also for the merges that run.
+        self.store
+            .clickhouse()
+            .query("ALTER TABLE events CLEAR INDEX search_text, CLEAR COLUMN search_text")
+            .with_setting("alter_sync", "0")
+            .execute()
+            .await
+            .map_err(ch_error("clear the text index"))
+    }
+
+    async fn set_column(&self, content: &str, kinds: &str) -> Result<(), Error> {
+        self.run(&format!(
+            "ALTER TABLE events MODIFY COLUMN search_text String MATERIALIZED {content} COMMENT '{kinds}' CODEC(ZSTD(3))"
+        ))
+        .await
+    }
+
     async fn exclude_inserts(&self) -> Result<(), Error> {
-        self.alter_collect(&format!("MODIFY SETTINGS {ON_INSERT} = 'content_text'"))
+        self.alter_collect(&format!("MODIFY SETTINGS {ON_INSERT} = 'search_text'"))
             .await
     }
 
@@ -287,19 +355,40 @@ impl<'a> TextIndex<'a> {
     }
 }
 
+/// The content of the kinds `kinds`, in SQL over a row of `events`.
+fn content_of(kinds: &KindRuns) -> String {
+    if *kinds == KindRuns::all() {
+        return "content".to_owned();
+    }
+    let (single, ranges): (Vec<&[u16; 2]>, Vec<_>) = kinds.runs().iter().partition(|[a, b]| a == b);
+    let single: Vec<String> = single.iter().map(|[k, _]| k.to_string()).collect();
+    let single = (!single.is_empty()).then(|| format!("kind IN ({})", single.join(", ")));
+    let ranges = ranges
+        .iter()
+        .map(|[a, b]| format!("kind BETWEEN {a} AND {b}"));
+    let is_one: Vec<String> = single.into_iter().chain(ranges).collect();
+    format!("if({}, content, '')", is_one.join(" OR "))
+}
+
 /// The text that the index of an archive reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
 pub struct Content {
-    /// The bytes of the column `content`, compressed.
+    /// The bytes of the content, compressed.
     pub compressed: u64,
     /// Those of the part of `events` with the most text, uncompressed.
     pub largest: u64,
 }
 
-/// `None` while no part of `events` gives the size of its text: ClickHouse has none for a compact part, below 10 MB.
-pub async fn content(store: &Store) -> Result<Option<Content>, Error> {
-    let content: Content = store
-        .clickhouse()
+/// The text of `kinds`: their share, by the bytes of `kind_day`, of the column `content`, which holds that of each kind
+/// with `is_stored`. `None` while no part of `events` gives the size of its text, for ClickHouse has none for a compact
+/// part, below 10 MB, or before the first day of `kind_day`.
+pub async fn content(
+    store: &Store,
+    kinds: &KindRuns,
+    is_stored: impl Fn(Kind) -> bool,
+) -> Result<Option<Content>, Error> {
+    let ch = store.clickhouse();
+    let content: Content = ch
         .query(
             "SELECT sum(column_data_compressed_bytes) AS compressed, max(column_data_uncompressed_bytes) AS largest \
              FROM system.parts_columns \
@@ -308,5 +397,26 @@ pub async fn content(store: &Store) -> Result<Option<Content>, Error> {
         .fetch_one()
         .await
         .map_err(ch_error("read the text of the archive"))?;
-    Ok(Some(content).filter(|c| c.largest > 0))
+    let of_kinds: Vec<(u16, u64)> = ch
+        .query("SELECT kind, sum(bytes) FROM kind_day FINAL GROUP BY kind")
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the text of each kind"))?;
+    let stored = of_kinds.iter().map(|(k, bytes)| (Kind(*k), *bytes));
+    let stored = stored.filter(|(k, _)| is_stored(*k));
+    let (mut all, mut read) = (0u128, 0u128);
+    for (kind, bytes) in stored {
+        all += u128::from(bytes);
+        if kinds.contains(kind) {
+            read += u128::from(bytes);
+        }
+    }
+    if content.largest == 0 || all == 0 {
+        return Ok(None);
+    }
+    let share = |bytes: u64| u64::try_from(u128::from(bytes) * read / all).unwrap_or(bytes);
+    Ok(Some(Content {
+        compressed: share(content.compressed),
+        largest: share(content.largest),
+    }))
 }

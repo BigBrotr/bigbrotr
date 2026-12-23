@@ -1,13 +1,14 @@
-//! Text search over `content` (docs/spec/api.md#search): the grammar of a query, and whether the installation can answer
-//! one. `walk` reads the events.
+//! Text search over `search_text`, the content of the kinds of the search (docs/spec/api.md#search): the grammar of a
+//! query, and whether the installation can answer one. `walk` reads the events.
 
 pub mod analyzer;
 
+use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{ProblemField, SearchSurface, TextIndex};
 use bigbrotr_store::pg::rows::role_status::Role;
 
 use crate::error::NoSearch;
-use crate::filter::invalid;
+use crate::filter::{Filter, invalid};
 use crate::{Query, ReadError};
 use analyzer::v1;
 
@@ -35,10 +36,9 @@ fn spaced(tokens: &[String]) -> String {
 }
 
 impl Question {
-    /// The conditions that the text `column` matches, each in SQL. `found`: the index says that it holds the tokens.
-    pub(crate) fn conditions(&self, column: &str, found: bool) -> Vec<String> {
-        let of = |sql: &str| sql.replace("(content)", &format!("({column})"));
-        let tokens = format!("tokens({}, 'splitByNonAlpha')", of(&v1::SQL));
+    /// The conditions of a match on `search_text`, each in SQL. `found`: the index says that it holds the tokens.
+    pub(crate) fn conditions(&self, found: bool) -> Vec<String> {
+        let tokens = format!("tokens({}, 'splitByNonAlpha')", *v1::SQL);
         let mut conditions = Vec::new();
         if !found {
             conditions.push(format!("hasAll({tokens}, {{tokens:Array(String)}})"));
@@ -52,7 +52,7 @@ impl Question {
         if !self.runs.is_empty() {
             conditions.push(format!(
                 "arrayAll(r -> position({}, r) > 0, {{runs:Array(String)}})",
-                of(v1::NORMAL_SQL)
+                v1::NORMAL_SQL
             ));
         }
         conditions
@@ -125,14 +125,22 @@ fn is_extension(word: &str) -> bool {
 }
 
 impl Query {
-    /// Nothing when a search can run, which is only with the whole index: `422 search-unavailable` with search off,
-    /// `503 search-building` before the end of the build. It reads no event.
-    pub(crate) async fn can_search(&self) -> Result<(), ReadError> {
+    /// Nothing when the search of `f` can run, which is only with the whole index: `422 search-unavailable` with search
+    /// off, or when `f` names kinds and the index holds none of them, `503 search-building` before the end of the build.
+    /// It reads no event.
+    pub(crate) async fn can_search(&self, f: &Filter) -> Result<(), ReadError> {
         match self.text_index().await? {
             Some(TextIndex {
                 state: SearchSurface::Ready,
+                kinds,
                 ..
-            }) => Ok(()),
+            }) => {
+                if f.kinds.is_empty() || f.kinds.iter().any(|k| kinds.contains(Kind(*k))) {
+                    Ok(())
+                } else {
+                    Err(ReadError::SearchUnavailable(NoSearch::Kinds(kinds)))
+                }
+            }
             Some(TextIndex {
                 state: SearchSurface::Building,
                 progress,

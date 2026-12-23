@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use clap::Parser;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cli::{Cli, Command, ConfigCmd, Style};
 use crate::config::seeds::Seeds;
@@ -511,6 +511,7 @@ fn example_file_passes_with_origins() {
         ("rank.seeds", "default".to_owned()),
         ("rank.publish.enabled", "default".to_owned()),
         ("search.enabled", "default".to_owned()),
+        ("search.kinds", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
         (
             "resources.connections",
@@ -1562,13 +1563,14 @@ fn default_example() {
 /// Property: `config check` says what the text index takes: the disk and the memory of the row that holds a month of
 /// text, by the seed list; a `memory` below that of the row is a warning that names it, and none stops the file; a relay
 /// that is not on the seed list has no numbers, and a file with search off no line. Source of truth: the table and the
-/// cases of docs/spec/config.md#search-cost, and the arithmetic of the fixture (549 and 288 B of text an event, 91.2 M
-/// events a month at 3 M a day, 1.4 G events of history).
+/// cases of docs/spec/config.md#search-cost, and the arithmetic of the fixture (143 and 42 B of text an event, 311 and
+/// 121 B of that of every kind, 91.2 M events a month at 3 M a day, 1.4 G events of history).
 #[test]
 fn search_cost() {
-    let of = |name: &str, text: &str, strict: &[&str]| {
+    let at = |rate: u64, name: &str, text: &str, strict: &[&str]| {
         let path = named(name, text);
-        let (code, doc) = check(&path, strict);
+        let (code, json) = run(&path, strict, true, &Host { rate, ..PLAIN });
+        let doc: Value = serde_json::from_str(&json).unwrap();
         let (on_terminal, _) = on_terminal(&path, &[]);
         let warnings = doc["warnings"].as_array().unwrap().clone();
         let mine = |w: &serde_json::Value| w["rule"] == "search-memory";
@@ -1580,22 +1582,47 @@ fn search_cost() {
             self::text(&on_terminal, true),
         )
     };
-    let all = |memory: &str| {
+    let of = |name: &str, text: &str, strict: &[&str]| at(3_000_000, name, text, strict);
+    let whole = |memory: &str| {
         format!("[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"{memory}\"\n")
     };
+    let kinds = |kinds: &str, memory: &str| format!("{}[search]\nkinds = {kinds}\n", whole(memory));
 
-    let (code, search, warned, _) = of("search-cost", &all("11GB"), &["--strict"]);
-    assert_eq!((code, warned), (0, None));
     let month = 91_200_000_u64;
-    assert_eq!(search["source"], "estimate");
-    assert_eq!(search["month_bytes"], month * 288 * 104 / 100);
-    assert_eq!(search["disk_bytes"], 1_400_000_000_u64 * 288 * 104 / 100);
-    assert_eq!(search["largest_text_bytes"], month * 549);
+    for (name, text, plain, compressed, at_most) in [
+        ("search-cost", whole("11GB"), 143, 42, false),
+        ("search-all", kinds("\"all\"", "11GB"), 311, 121, false),
+        (
+            "search-list",
+            kinds("[1, \"30000-30009\"]", "11GB"),
+            311,
+            121,
+            true,
+        ),
+    ] {
+        let (code, search, warned, text) = of(name, &text, &["--strict"]);
+        assert_eq!((code, warned), (0, None), "{name}");
+        assert_eq!(search["source"], "estimate");
+        assert_eq!(search["month_bytes"], month * compressed * 204 / 100);
+        let history = 1_400_000_000 * compressed * 204 / 100;
+        assert_eq!(search["disk_bytes"], history, "{name}");
+        assert_eq!(search["largest_text_bytes"], month * plain);
+        assert_eq!(search["index_memory_bytes"], 650_000_000);
+        assert_eq!(search["memory_bytes"], 6_000_000_000_u64);
+        assert_eq!(
+            (&search["at_least"], &search["at_most"]),
+            (&json!(false), &json!(at_most))
+        );
+        let says = if at_most { "at most" } else { "about" };
+        let says = format!("search      text index {says} ");
+        assert!(text.contains(&says), "{text}");
+    }
+
+    let all = |memory: &str| kinds("\"all\"", memory);
+    let (code, search, warned, _) = at(6_000_000, "search-below", &all("9GB"), &[]);
+    assert_eq!(search["largest_text_bytes"], 2 * month * 311);
     assert_eq!(search["index_memory_bytes"], 2_140_000_000_u64);
     assert_eq!(search["memory_bytes"], 10_000_000_000_u64);
-    assert_eq!(search["at_least"], false);
-
-    let (code, _, warned, _) = of("search-below", &all("9GB"), &[]);
     let message = warned.unwrap()["message"].as_str().unwrap().to_owned();
     assert_eq!(code, 0, "{message}");
     for part in [
@@ -1606,7 +1633,8 @@ fn search_cost() {
     ] {
         assert!(message.contains(part), "{part}: {message}");
     }
-    assert_eq!(of("search-below-strict", &all("9GB"), &["--strict"]).0, 3);
+    let strict = at(6_000_000, "search-strict", &all("9GB"), &["--strict"]);
+    assert_eq!(strict.0, 3);
 
     let few = "[collect]\nrelays = [\"wss://seed1.example.net\"]\n[resources]\nmemory = \"6GB\"\n";
     let (code, search, warned, _) = of("search-few", few, &["--strict"]);
@@ -1622,10 +1650,75 @@ fn search_cost() {
     let says = "search      the cost of the text index: unknown until 24 h of collection";
     assert!(text.contains(says), "{text}");
 
-    let off = format!("{}[search]\nenabled = false\n", all("11GB"));
+    let off = format!("{}[search]\nenabled = false\n", whole("11GB"));
     let (code, search, warned, text) = of("search-off", &off, &["--strict"]);
     assert_eq!((code, search, warned), (0, serde_json::Value::Null, None));
     assert!(!text.contains("text index"), "{text}");
+}
+
+/// `config::search_kinds`. Property: `[search] kinds` takes `"text"`, `"all"` and a list of kinds and ranges, which the
+/// values print as the file has them; every other form is an error at its place; a listed kind that is stored without
+/// its content is a warning that names it, and not with search off. Source of truth: docs/spec/config.md#search-kinds.
+#[test]
+fn search_kinds() {
+    let of = |name: &str, collect: &str, search: &str| {
+        let text = format!(
+            "[collect]\nrelays = [\"wss://seed1.example.net\"]\n[resources]\nmemory = \"6GB\"\n{collect}[search]\n{search}\n"
+        );
+        check(&named(name, &text), &[]).1
+    };
+    let bare = |doc: &Value| -> Vec<String> {
+        let found = doc["warnings"].as_array().unwrap().iter();
+        let found = found.filter(|w| w["rule"] == "search-kinds");
+        found
+            .map(|w| w["message"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for (written, value) in [
+        ("\"text\"", json!("text")),
+        ("\"all\"", json!("all")),
+        (
+            "[1, 30023, \"30000-30009\"]",
+            json!([1, 30023, "30000-30009"]),
+        ),
+        ("[\"7\"]", json!([7])),
+    ] {
+        let doc = of("search-kinds", "", &format!("kinds = {written}"));
+        assert_eq!(doc["errors"], json!([]), "{written}");
+        let values = doc["values"].as_array().unwrap();
+        let kinds = values.iter().find(|v| v["key"] == "search.kinds");
+        assert_eq!(kinds.unwrap()["value"], value, "{written}");
+        assert_eq!(bare(&doc), [""; 0], "{written}");
+    }
+    for (written, key) in [
+        ("\"readable\"", "search.kinds"),
+        ("1", "search.kinds"),
+        ("true", "search.kinds"),
+        ("[]", "search.kinds"),
+        ("[1, 65536]", "search.kinds[1]"),
+        ("[-1]", "search.kinds[0]"),
+        ("[\"9-1\"]", "search.kinds[0]"),
+        ("[\"regular\"]", "search.kinds[0]"),
+        ("[1.5]", "search.kinds[0]"),
+    ] {
+        let doc = of("search-kinds-refused", "", &format!("kinds = {written}"));
+        assert_eq!(doc["errors"][0]["key"], key, "{written}: {doc}");
+        assert_eq!(doc["errors"][0]["line"], 6, "{written}: {doc}");
+    }
+    let lean = "[collect.kinds]\n\"7\" = \"lean\"\n";
+    let found = bare(&of(
+        "search-kinds-bare",
+        lean,
+        "kinds = [1, 7, \"1059-1060\"]",
+    ));
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found[0].contains("kind 7 is not stored with the content"),
+        "{found:?}"
+    );
+    assert!(found[1].contains("kind 1059 is not stored"), "{found:?}");
+    let off = of("search-kinds-off", lean, "enabled = false\nkinds = [7]");
+    assert_eq!(bare(&off), [""; 0]);
 }
 
 /// Property: the `traffic` lines of `config check` give the download of history: the bytes, the days and what sets the
@@ -1738,9 +1831,9 @@ fn estimate_line() {
     let (rate, total) = (header("# network_rate:"), header("# bytes: total"));
     let month = rate * 304 / 10 * total;
     let history = 1_400_000_000 * total;
-    // A month of `events` is 282 B an event, and its text index 1.04 × the 288 B of its text; the guard is 5/3 of 1.2 ×
-    // that month, in whole GB.
-    let index = |events: u64| events * 288 * 104 / 100;
+    // A month of `events` is 282 B an event, and its search 2.04 × the 42 B of its text; the guard is 5/3 of 1.2 × that
+    // month, in whole GB.
+    let index = |events: u64| events * 42 * 204 / 100;
     let index_month = index(rate * 304 / 10);
     let partition = rate * 304 / 10 * 282 + index_month;
     let guard = (partition * 12 / 10).div_ceil(1_000_000_000) * 1_000_000_000 * 5 / 3;
@@ -2089,9 +2182,10 @@ fn engines(db: &bigbrotr_store::testkit::TempDb) -> (String, String) {
 }
 
 /// Property: before the archive has text the cost of the text index is that of the seed list, and a `memory` below the
-/// row of a month is a warning; with text the archive gives its own numbers, whose first row fits the same `memory`, so
-/// the warning goes; engines that do not answer are a note, and the seed list stays. Source of truth: the sizes of the
-/// column as `system.columns` of ClickHouse counts them, and docs/spec/config.md#search-cost.
+/// row of a month is a warning; with text the archive gives its own numbers, those of the kinds of the search by their
+/// share of the bytes, whose first row fits the same `memory`, so the warning goes; engines that do not answer are a
+/// note, and the seed list stays. Source of truth: the sizes of the column as `system.columns` of ClickHouse counts
+/// them, the bytes per kind written here, and docs/spec/config.md#search-cost.
 #[test]
 fn search_cost_of_the_archive() {
     use bigbrotr_store::testkit::TempDb;
@@ -2099,22 +2193,26 @@ fn search_cost_of_the_archive() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(TempDb::new());
     let urls = engines(&db);
-    let all = "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"9GB\"\n";
-    let path = file("search-archive", all);
-    let check = |postgres: &str| {
+    let of = |kinds: &str| {
+        let head =
+            "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"9GB\"\n[search]\nkinds = ";
+        file("search-archive", &format!("{head}{kinds}\n"))
+    };
+    let all = of("\"all\"");
+    let check = |path: &Path, postgres: &str| {
         let env = |name: &str| match name {
             "BIGBROTR_CLICKHOUSE_URL" => Some(urls.0.clone()),
             "BIGBROTR_POSTGRES_URL" => Some(postgres.to_owned()),
             _ => None,
         };
-        let list = Some(Ok(fixture(3_000_000)));
-        let doc = crate::config_check(&path, list, env, &large_machine(), false, &[]);
+        let list = Some(Ok(fixture(6_000_000)));
+        let doc = crate::config_check(path, list, env, &large_machine(), false, &[]);
         let search = doc.estimate.as_ref().unwrap().search.clone().unwrap();
         let warned = doc.warnings.iter().any(|w| w.rule == "search-memory");
         (doc, search, warned)
     };
 
-    let (_, search, warned) = check(&urls.1);
+    let (_, search, warned) = check(&all, &urls.1);
     assert_eq!((search.source, warned), (SearchSource::Estimate, true));
 
     let wide =
@@ -2122,6 +2220,11 @@ fn search_cost_of_the_archive() {
     runtime.block_on(async {
         db.clickhouse().query(wide).execute().await.unwrap();
         six_months(&db).await;
+        // A kind that is not stored at `full` brings no text to the column.
+        let days = "INSERT INTO kind_day (day, kind, ins, n, bytes) VALUES \
+                    ('2026-01-01', 1, 1, 1, 100), ('2026-01-01', 1, 2, 1, 150), ('2026-01-01', 7, 1, 1, 750), \
+                    ('2026-01-01', 4, 1, 1, 9000)";
+        db.clickhouse().query(days).execute().await.unwrap();
     });
     let (compressed, plain): (u64, u64) = runtime.block_on(async {
         db.clickhouse()
@@ -2133,9 +2236,9 @@ fn search_cost_of_the_archive() {
             .await
             .unwrap()
     });
-    let (doc, search, warned) = check(&urls.1);
+    let (doc, search, warned) = check(&all, &urls.1);
     assert_eq!((search.source, warned), (SearchSource::Archive, false));
-    assert_eq!(search.disk_bytes, Some(compressed * 104 / 100));
+    assert_eq!(search.disk_bytes, Some(compressed * 204 / 100));
     assert_eq!(search.month_bytes, None);
     let largest = search.largest_text_bytes.unwrap();
     assert!(largest >= plain / 6 && largest < plain, "{largest} {plain}");
@@ -2144,7 +2247,19 @@ fn search_cost_of_the_archive() {
     assert!(text.contains("in the largest part"), "{text}");
     assert!(text.contains("(archive)"), "{text}");
 
-    let (doc, search, warned) = check("postgres://nobody:secret@127.0.0.1:1/none");
+    for (kinds, share) in [("\"text\"", 4), ("[1]", 4), ("[7, 1]", 1)] {
+        let (_, search, _) = check(&of(kinds), &urls.1);
+        let of_kinds = Some(compressed / share * 204 / 100);
+        assert_eq!(
+            (search.disk_bytes, search.at_most),
+            (of_kinds, false),
+            "{kinds}"
+        );
+        assert_eq!(search.largest_text_bytes, Some(largest / share), "{kinds}");
+    }
+
+    let all = of("\"all\"");
+    let (doc, search, warned) = check(&all, "postgres://nobody:secret@127.0.0.1:1/none");
     assert_eq!((search.source, warned), (SearchSource::Estimate, true));
     let notes = doc.notes.join("\n");
     assert!(
@@ -2918,13 +3033,6 @@ fn errors_v03() {
             "later-release",
             6,
             "url in [serve]",
-        ),
-        (
-            "later table",
-            format!("[collect]\n{relays}{res}[search]\nenabled = false\n"),
-            "later-release",
-            5,
-            "[search]",
         ),
     ];
     let fixes = ["write", "remove", "split", "did you mean", "keep", "list"];

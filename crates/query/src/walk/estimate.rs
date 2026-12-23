@@ -93,7 +93,7 @@ impl Reads<'_> {
             return Ok(None);
         };
         let of = Rows::of(Table::Text, f, &self.relay);
-        let phrases = question.conditions("content", true);
+        let phrases = question.conditions(true);
         let phrases = phrases.iter().map(|c| format!(" AND {c}"));
         let sql = format!(
             "SELECT count() {}{}{} SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0",

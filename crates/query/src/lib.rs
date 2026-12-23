@@ -237,7 +237,7 @@ impl Query {
             return Ok(None);
         };
         let question = Question::parse(text)?;
-        self.can_search().await?;
+        self.can_search(f).await?;
         Ok(Some(question))
     }
 
