@@ -268,4 +268,4 @@ pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
