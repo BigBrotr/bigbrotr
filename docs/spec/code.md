@@ -80,11 +80,12 @@ What a surface does when something stops:
 | `compaction`: the rewrites on harm and the part snapshot ([data.md#compaction](data.md#compaction)) | daily | yes | no: it asks before each rewrite, and writes the snapshot also in a pause |
 | `scrub`: a sample of 100,000 rows | daily | yes | yes |
 
-- Daily: due at the hour for heavy jobs. A job that never ran, or that missed its day, is due at once. A complete backup by hand after that hour is the backup of the day.
+- Daily: due at the hour for heavy jobs. A job that never ran, or that missed its day, is due at once; a run more than an hour later than the clock, made while the clock of the host was ahead, counts as none. A complete backup by hand after that hour is the backup of the day.
 - One heavy job runs at a time, and one other job beside it. A run holds the job lock `maintain:heavy` or `maintain:light`, so a second `maintain` on the database starts none beside it; it tries again a minute later.
 - The last run of a job is in its `job` row `maintain:<job>`, so a restart, or a second `maintain`, repeats no job of that day. A run that was stopped leaves no such row: the job is due again at once.
 - A run that fails, or that the disk or the governor cut short, is due again an hour after its end (start value). The other jobs go on meanwhile, and so do the alerts.
 - A go-ahead that ends does not stop a statement that runs. A job that asks for one before each step waits there, or ends its run (compaction).
+- The text of `status` names the next two of `backup`, `verify`, `compaction` and `scrub`; `next` in `--json` has every job.
 - An announced `migrate` and a clean stop end the jobs and cancel their statements in the engine ([deploy.md#upgrade](deploy.md#upgrade), step 2). At a clean stop the status row says `stopped` before that cancel, which can take longer than the grace period of the container.
 
 Tests: `maintain::no_heavy_step_without_go_ahead`, `maintain::tick_never_waits_for_a_job`, `maintain::announce_cancels_bulk`, `maintain::daily_jobs`.

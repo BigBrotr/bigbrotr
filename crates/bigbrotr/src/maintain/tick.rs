@@ -268,7 +268,7 @@ impl Maintain<'_> {
         if let Err(e) = self.coordination.backup_target_seen(now).await {
             tracing::warn!(error = %e, "the first sight of the backup target was not written; the next tick writes it");
         }
-        let facts = self.coordination.backup_facts().await?;
+        let facts = self.coordination.backup_facts(now).await?;
         self.jobs.backed_up(facts.done_at);
         Ok(Some(Backup {
             age_ms: facts

@@ -452,6 +452,41 @@ async fn backup_rules_read_the_jobs() {
     unlock(m).await;
 }
 
+// Property: after a backup that ended a year from now, by a clock that was ahead, `BackupLate` is not silent until that
+// date: it counts 26 h from the first tick on the right clock, a backup that is done then resolves it, and it fires
+// again 26 h after that one. Source of truth: docs/spec/data.md#postgresql ("Backup runs"), docs/spec/flow.md#alerts
+// (`BackupLate`), the rows planted here by SQL.
+#[tokio::test]
+async fn backup_late_speaks_after_a_clock_ahead() {
+    let db = TempDb::new().await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    m.target = true;
+    let mut tick = async |ms: i64| {
+        row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
+        m.tick(at(ms)).await;
+        let row = stored_row(&db, "BackupLate").await;
+        (row.state, row.value)
+    };
+    let done = async |ended: i64| {
+        let sql = "INSERT INTO job (name, args, state, started, ended) \
+                   VALUES ('backup', '{\"by\": \"backup run\"}', 'done', $1, $1)";
+        db.postgres().execute(sql, &[&at(ended)]).await.unwrap();
+    };
+    done(NOW + 365 * 24 * HOUR).await;
+    assert_eq!(tick(NOW).await.0, alert_state::State::Resolved);
+    let late = NOW + 26 * HOUR + 1;
+    let (state, value) = tick(late).await;
+    assert_eq!(state, alert_state::State::Firing);
+    let text = "no backup since the target was set 26 h ago";
+    assert_eq!(value.as_deref(), Some(text));
+    done(late).await;
+    assert_eq!(tick(late + 10_000).await.0, alert_state::State::Resolved);
+    let (state, value) = tick(late + 27 * HOUR).await;
+    assert_eq!(state, alert_state::State::Firing);
+    assert_eq!(value.as_deref(), Some("last backup 27 h ago"));
+    unlock(m).await;
+}
+
 /// Writes one event and its sighting through the writer, the one door to these tables: one acknowledged epoch.
 async fn sighting(db: &TempDb) {
     let raw = synthetic_at(1, 1_780_000_000)[0].to_json();

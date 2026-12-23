@@ -325,11 +325,11 @@ async fn snapshots(db: &TempDb) -> Vec<String> {
 /// The statements of maintain in `db` that `of`, an SQL condition, takes, from the log of the engine, oldest first: the
 /// kind, and the start and the end in µs. A last statement of its user shows that the log holds each one before it.
 async fn logged(db: &TempDb, of: &str) -> Vec<(String, i64, i64)> {
-    let last = "SELECT 'the last statement of the test'";
+    let mark = MARKS.fetch_add(1, Ordering::Relaxed);
+    let last = format!("SELECT 'mark {mark} of the test'");
     let user = name(db);
     let ch = db.clickhouse_as(&user);
-    ch.query_raw(last).execute().await.unwrap();
-    let marks: u64 = MARKS.fetch_add(1, Ordering::Relaxed) + 1;
+    ch.query_raw(&last).execute().await.unwrap();
     let sql = format!(
         "SELECT query_kind, toInt64(toUnixTimestamp64Micro(query_start_time_microseconds)), \
                 toInt64(toUnixTimestamp64Micro(event_time_microseconds)) FROM system.query_log \
@@ -340,7 +340,7 @@ async fn logged(db: &TempDb, of: &str) -> Vec<(String, i64, i64)> {
         loop {
             let mut rows: Vec<(String, i64, i64)> = db.query_log(&sql, 1).await;
             let (own, found) = rows.drain(..).partition::<Vec<_>, _>(|r| r.0 == "Select");
-            if u64::try_from(own.len()).unwrap() == marks {
+            if !own.is_empty() {
                 return found;
             }
         }
@@ -351,7 +351,7 @@ async fn logged(db: &TempDb, of: &str) -> Vec<(String, i64, i64)> {
 /// The heavy statements: a rewrite, a backup, the restore of a verify step, a rebuild of a locator.
 const HEAVY: &str = "query_kind IN ('Optimize', 'Backup', 'Restore') \
                      OR match(query, '^INSERT INTO (id_index|tags|by_time|by_author) ')";
-/// How often `logged` ran in this process: nextest gives each test its own.
+/// How often `logged` ran in this process, so each of its marks is another statement.
 static MARKS: AtomicU64 = AtomicU64::new(0);
 
 // maintain::no_heavy_step_without_go_ahead. Property: with a backup, its verify, a compaction and a scrub due, no heavy
@@ -717,7 +717,8 @@ async fn two_maintains_run_one_heavy_job() {
 
 // Property: the time from which a job is due, on both sides of each edge. Source of truth: the table of
 // docs/spec/code.md#maintain-jobs: 03:00 UTC for a daily job; from 00:15 UTC, then every 5 min, for the checks of the
-// closed days; a job that never ran or missed its day is due at once; a run that is not done, at the time that it gave.
+// closed days; a job that never ran or missed its day is due at once; a run that is not done, at the time that it gave;
+// a run more than an hour later than the clock, made while the clock was ahead, counts as none.
 #[test]
 fn due_times() {
     let midnight = TODAY * DAY_MS;
@@ -751,6 +752,26 @@ fn due_times() {
         (Every::Checks, ran(minute(15)), minute(16), minute(20)),
         (Every::Checks, ran(minute(-2)), minute(4), minute(15)),
         (Every::Checks, ran(minute(1438)), minute(1439), minute(1443)),
+        (
+            Every::Day,
+            ran(minute(365 * 1440)),
+            minute(200),
+            minute(180),
+        ),
+        (
+            Every::Checks,
+            ran(minute(365 * 1440)),
+            minute(200),
+            minute(15),
+        ),
+        // Both sides of the hour: a step of the clock, and a clock that was ahead.
+        (
+            Every::Day,
+            ran(minute(260)),
+            minute(200),
+            minute(180 + 1440),
+        ),
+        (Every::Day, ran(minute(260) + 1), minute(200), minute(180)),
     ] {
         assert_eq!(due(every, last, now), expected, "{every:?} {last:?} {now}");
     }
@@ -761,5 +782,11 @@ fn due_times() {
             bad: None,
         });
         assert_eq!(due(every, last, minute(500)), minute(7));
+        // A run that began at the right time and failed while the clock was ahead.
+        let last = last.map(|l| Last {
+            again_at_ms: Some(minute(365 * 1440)),
+            ..l
+        });
+        assert!(due(every, last, minute(500)) <= minute(500));
     }
 }

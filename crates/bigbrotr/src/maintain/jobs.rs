@@ -146,8 +146,11 @@ impl Last {
     }
 }
 
-/// The time from which a job is due, Unix ms.
+/// The time from which a job is due, Unix ms. A last run more than `AGAIN_MS` later than `now_ms`, or one to try again
+/// later than that, comes from a clock that was ahead: it counts as none, else the job would wait until that date. A
+/// smaller step of the clock moves a run by no more than itself, and repeats none.
 fn due(every: Every, last: Option<Last>, now_ms: i64) -> i64 {
+    let last = last.filter(|l| l.again_at_ms.unwrap_or(l.started_ms) <= now_ms + AGAIN_MS);
     if let Some(at_ms) = last.and_then(|l| l.again_at_ms) {
         return at_ms;
     }
@@ -286,7 +289,7 @@ impl Jobs {
     /// The end of the last backup that is done, of any process: a `bigbrotr backup run` after the hour for heavy jobs
     /// is the backup of the day.
     pub(crate) fn backed_up(&mut self, at: Option<SystemTime>) {
-        self.backed_up = at.is_some();
+        self.backed_up |= at.is_some();
         let Some(started_ms) = at.map(unix_ms) else {
             return;
         };
@@ -392,6 +395,7 @@ impl Jobs {
                 End::Done | End::Again(_) => None,
             },
         };
+        self.backed_up |= r.job.work == Work::Backup && ran.end == End::Done;
         self.last.insert(job, last);
     }
 
