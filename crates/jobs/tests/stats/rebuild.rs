@@ -234,7 +234,8 @@ pub(crate) async fn every_table(rig: &Rig) {
 async fn equals_day_job() {
     let rig = rig().await;
     every_table(&rig).await;
-    // The day job counts a spread eight days after the first live arrival, so it begins with that day.
+    // The day job counts a spread eight days after the first live arrival, so it begins with that day. The days
+    // between have no row.
     rig.pg(&format!("UPDATE derived SET done_ins = {}", D - 7))
         .await;
     let live = Ev::new(1, &hex32(0xa3, 1), T - 6 * DAY, &hex32(0xb1, 1), D - 6).seen(
@@ -255,6 +256,9 @@ async fn equals_day_job() {
     ))
     .await;
     answers(&rig).await;
+    rig.run(D - 6).await;
+    rig.pg(&format!("UPDATE derived SET done_ins = {}", D - 1))
+        .await;
     rig.run(D + 2).await;
     let ran: BTreeSet<&str> = months(&rig).await.into_iter().collect();
     // One run writes the two tables of a step.
