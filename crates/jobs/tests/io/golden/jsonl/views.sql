@@ -5,16 +5,17 @@
 -- SCHEMA.md says what each column is, MANIFEST.json what the folder holds.
 CREATE SCHEMA IF NOT EXISTS bb;
 
--- One row per signed event. The lines hold the event alone, so the day it entered and the three marks are NULL.
+-- One row per signed event. The lines hold the event alone, so the day it entered and the three marks are NULL. Each
+-- column names its table: DuckDB 2.0.1 refuses a macro with a parameter id over a view that names a column id alone.
 CREATE OR REPLACE VIEW bb.event AS
-SELECT id, pubkey, kind, created_at, tags, content, sig, 'full' AS level,
-       CAST(strlen(content) AS UINTEGER) AS content_bytes, CAST(NULL AS DATE) AS insert_day,
+SELECT e.id, e.pubkey, e.kind, e.created_at, e.tags, e.content, e.sig, 'full' AS level,
+       CAST(strlen(e.content) AS UINTEGER) AS content_bytes, CAST(NULL AS DATE) AS insert_day,
        CAST(NULL AS BOOLEAN) AS deletion_requested, CAST(NULL AS BOOLEAN) AS expired,
        CAST(NULL AS BOOLEAN) AS vanish_requested
 FROM read_json('events/**/*.jsonl.zst', format = 'newline_delimited', hive_partitioning = false,
                maximum_object_size = 268435456,
                columns = {id: 'VARCHAR', pubkey: 'VARCHAR', created_at: 'UBIGINT', kind: 'USMALLINT',
-                          tags: 'VARCHAR[][]', content: 'VARCHAR', sig: 'VARCHAR'});
+                          tags: 'VARCHAR[][]', content: 'VARCHAR', sig: 'VARCHAR'}) AS e;
 
 -- One row per event, canonical relay, method, access and import run. created_at and kind are those of the event: NULL
 -- when the folder left the event out, because the installation does not keep its content.
@@ -55,3 +56,31 @@ WITH checks AS (SELECT host, relay, type, checked_at, status, reason, ms
                 QUALIFY row_number() OVER (PARTITION BY relay, type ORDER BY checked_at DESC, status) = 1)
 SELECT c.relay, c.type, c.checked_at, c.status, c.reason, c.ms, r.health
 FROM latest AS c LEFT JOIN read_parquet('relays/*.parquet') AS r ON r.url = c.relay;
+
+-- The lookup views, each a macro with the parameters of the view: FROM bb.event_by_id(id := '...'). They read every
+-- file of the table: a folder has no index.
+CREATE OR REPLACE MACRO bb.event_by_id(id) AS TABLE
+SELECT e.* FROM bb.event AS e WHERE e.id = lower(id);
+
+CREATE OR REPLACE MACRO bb.sightings_of(id) AS TABLE
+SELECT s.id, s.relay, s.method, s.access, s.import_id, s.first_seen,
+       -- a created_at from year 10000 on has no delay that fits: NULL
+       CASE WHEN s.method = 'live' AND s.import_id IS NULL AND s.created_at < 253402300800
+            THEN epoch_ms(s.first_seen) - CAST(s.created_at AS BIGINT) * 1000 END AS delay_ms
+FROM bb.sighting AS s WHERE s.id = lower(id);
+
+CREATE OR REPLACE MACRO bb.events_of(author, kinds) AS TABLE
+SELECT e.* FROM bb.event AS e
+WHERE e.pubkey = lower(author) AND (len(kinds) = 0 OR list_contains(kinds, e.kind))
+ORDER BY e.created_at DESC, e.id;
+
+CREATE OR REPLACE MACRO bb.feed(kind) AS TABLE
+SELECT e.* FROM (
+  -- a page that ends inside a second holds the highest ids of it, as on the instance
+  SELECT p.* FROM bb.event AS p WHERE p.kind = kind ORDER BY p.created_at DESC, p.id DESC LIMIT 100) AS e
+ORDER BY e.created_at DESC, e.id;
+
+-- The tags that NIP-01 indexes: a name of one letter, with a value.
+CREATE OR REPLACE MACRO bb.tagged(name, value) AS TABLE
+SELECT e.id, e.kind, e.pubkey, e.created_at FROM bb.event AS e
+WHERE regexp_full_match(name, '[A-Za-z]') AND len(list_filter(e.tags, lambda t: t[1] = name AND t[2] = value)) > 0;
