@@ -9,9 +9,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bigbrotr_core::Level;
-use bigbrotr_jobs::io::Error;
 use bigbrotr_jobs::io::export::{ExportCmd, Run, Said};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
+use bigbrotr_jobs::io::{Error, Name};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::Hooks;
@@ -33,7 +33,7 @@ use crate::schema;
 /// docs/spec/api.md#errors gives to the exit code, and `what` only for the relay that is not there.
 fn refusal(done: Result<(Option<Manifest>, String), Error>) -> (u8, String) {
     let e = done.expect_err("a refusal");
-    let problem = serde_json::to_value(e.problem()).unwrap();
+    let problem = serde_json::to_value(e.problem(Name::Export)).unwrap();
     let (name, status, what) = match e.exit_code() {
         2 => ("export-refused", 400, None),
         4 => ("not-found", 404, Some("relay")),
@@ -1202,7 +1202,10 @@ async fn two_exports_one_target() {
             }
         })
         .await;
-    refused(first.map(|m| (m, String::new())), &out);
+    refused(
+        first.map(|done| (fixture::manifest(done), String::new())),
+        &out,
+    );
     assert!(complete.contains(&"MANIFEST.json".to_owned()));
     assert_eq!(files(&out), complete);
     sums_hold(&out);
@@ -1215,6 +1218,76 @@ async fn two_exports_one_target() {
     refused(lost, &out);
     assert_eq!(files(&out), complete);
     sums_hold(&out);
+}
+
+// Property: `--month` is the first to the last second of a month (UTC): the event at each end is in the folder, and the
+// ones a second outside are not; the plan prints both days. February has its days, and a month with no event gives a
+// complete folder with none. `--month` beside `--since` or `--until`, and a text that is no month, are exit 2. Source
+// of truth: the four events of this test, and `date -u -d` for their seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn month_is_both_ends() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    // 2027-05-01T00:00:00Z and 2027-05-31T23:59:59Z
+    let (first, last) = (1_809_129_600, 1_811_807_999);
+    let events = [first - 1, first, last, last + 1].map(|at| stored(1, at, 1, &[], "", CUT));
+    put_events(&db, &events).await;
+    let seen: Vec<(&Stored, Seen)> = events
+        .iter()
+        .enumerate()
+        .map(|(n, e)| (e, fixture::sightings(n + 1, e)[0]))
+        .collect();
+    put_sightings(&db, &seen).await;
+    close_day(&db, CUT).await;
+    let of = |month: &str, out: &str| ExportCmd {
+        month: Some(month.to_owned()),
+        ..command(&dir.join(out))
+    };
+
+    let (manifest, said) = export(&db, of("2027-05", "may")).await.unwrap();
+    let manifest = manifest.unwrap();
+    let line = "created_at 2027-05-01 → 2027-05-31 (UTC), both days included\n";
+    assert!(said.contains(line), "{said}");
+    assert!(said.ends_with(" --month 2027-05\n"), "{said}");
+    assert_eq!(
+        (manifest.filter.since, manifest.filter.until),
+        (Some(first), Some(last))
+    );
+    let held: u64 = manifest.tables["events"].rows;
+    assert_eq!((held, manifest.tables["sightings"].rows), (2, 2));
+    let file = manifest
+        .files
+        .iter()
+        .find(|f| f.path.starts_with("events/"));
+    assert_eq!(file.unwrap().created_at, Some([first, last]));
+    if has_duckdb() {
+        assert_eq!(
+            ids(&dir.join("may")),
+            sorted(events[1..3].iter().map(Stored::id).collect())
+        );
+    }
+
+    let (manifest, said) = export(&db, of("2028-02", "none")).await.unwrap();
+    let line = "created_at 2028-02-01 → 2028-02-29 (UTC), both days included\n";
+    assert!(said.contains(line), "{said}");
+    assert_eq!(manifest.unwrap().tables["events"].rows, 0);
+    valid(&dir.join("none"));
+    sums_hold(&dir.join("none"));
+
+    for month in ["2027-13", "2027-05-01", "may", ""] {
+        let (code, text) = refusal(export(&db, of(month, "refused")).await);
+        assert_eq!(code, 2);
+        assert!(text.contains("is not a month"), "{text}");
+        assert!(!dir.join("refused").exists());
+    }
+    for other in ["--since", "--until"] {
+        let words = [
+            "export", "--out", "x", "--month", "2027-05", other, "2027-05",
+        ];
+        let e = Pasted::try_parse_from(words).err().unwrap();
+        assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(e.exit_code(), 2);
+    }
 }
 
 /// The words of a command of `export`, read as the binary reads them.
@@ -1266,6 +1339,7 @@ async fn next_time_is_pasted() {
             kinds,
             since,
             until,
+            month,
             relay,
             format,
             after,
@@ -1277,7 +1351,7 @@ async fn next_time_is_pasted() {
             "{next}"
         );
         assert_eq!(after, Some(run.out.join("MANIFEST.json")));
-        assert_eq!((out, dry_run), (PathBuf::from("new"), false));
+        assert_eq!((out, dry_run, month), (PathBuf::from("new"), false, None));
     }
 
     close_day(&db, TODAY).await;
@@ -1342,10 +1416,9 @@ async fn a_day_closes_while_it_runs() {
             }
         })
         .await
-        .unwrap()
         .unwrap();
     assert!(closed);
-    assert_eq!(during, before);
+    assert_eq!(fixture::manifest(during).unwrap(), before);
     let next = export(&db, command(&dir.join("next")))
         .await
         .unwrap()
@@ -1790,10 +1863,7 @@ async fn a_month_outside_the_filter() {
     let goes = drop_before(&db, "2026-11", Hooks::default());
     let (code, text) = refusal(export_beside(&db, november(&during), "checks", goes).await);
     assert_eq!(code, 1);
-    assert!(
-        text.ends_with(" --since 2026-11-01T00:00:00Z --until 2026-11-30T23:59:59Z"),
-        "{text}"
-    );
+    assert!(text.ends_with(" --month 2026-11"), "{text}");
     assert!(!during.join("MANIFEST.json").exists());
     let last = export(&db, november(&after)).await.unwrap().0.unwrap();
     assert_eq!(last.tables["events"].rows, first.tables["events"].rows);

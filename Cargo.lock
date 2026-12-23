@@ -304,6 +304,7 @@ dependencies = [
  "clickhouse",
  "hex",
  "nostr",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",

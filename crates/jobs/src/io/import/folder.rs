@@ -1,0 +1,632 @@
+//! An export folder as the source of an import (docs/spec/data.md#import): its files against its manifest before
+//! anything is written, then the rows of each file through a table of one ClickHouse session.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs::{self, File};
+use std::hash::{BuildHasher, RandomState};
+use std::io::Read;
+use std::num::NonZeroU16;
+use std::path::{Path, PathBuf};
+
+use bigbrotr_core::verify::Reject;
+use bigbrotr_core::{Access, EventId, Kind, Method, RelayId};
+use bigbrotr_store::ops::prune::Poorer;
+use bigbrotr_store::writer::{Block, ImportSighting};
+use clickhouse::query::{Query, RowCursor};
+use clickhouse::{RowOwned, RowRead};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::admit::{self, Admission, Row};
+use super::registry::Address;
+use super::rejects::Rejects;
+use super::report::Tally;
+use crate::io::folder::{FORMAT, FileEntry, MANIFEST, Manifest, sha256};
+use crate::io::{Error, Stop, time};
+use crate::stats::run::{self, Job};
+
+/// The most bytes of a manifest: 150 bytes a file, so more files than a record of any size gives.
+const MANIFEST_MAX: u64 = 64 << 20;
+/// The most rows of one file, so of one block (docs/spec/flow.md#epoch). `export` ends a file far below it.
+const FILE_ROWS_MAX: u64 = 1_000_000;
+/// The longest path of a file in a folder.
+const PATH_MAX: usize = 255;
+/// The memory of the engine for the rows of one file: a file of an export needs a third of it.
+const FILE_MEMORY: &str = "1000000000";
+/// The tables whose rows an import reads.
+const READ: [&str; 4] = ["relays", "checks", "events", "sightings"];
+
+/// A folder that is as its manifest says.
+pub(super) struct Source {
+    root: PathBuf,
+    pub(super) manifest: Manifest,
+    /// SHA-256 of `MANIFEST.json`.
+    pub(super) sha256: String,
+}
+
+impl Source {
+    /// Reads the manifest. Nothing of it is printed but what a rule here took.
+    pub(super) fn open(root: &Path) -> Result<Source, Error> {
+        let path = root.join(MANIFEST);
+        let refused = |why: &str| refused(root, &format!("its {MANIFEST} {why}"));
+        let unreadable = |e: std::io::Error| refused(&format!("cannot be read: {e}"));
+        let meta = fs::symlink_metadata(&path).map_err(unreadable)?;
+        if !meta.is_file() {
+            return Err(refused("is no file"));
+        }
+        if meta.len() > MANIFEST_MAX {
+            return Err(refused("is larger than any export writes"));
+        }
+        let mut bytes = Vec::new();
+        File::open(&path)
+            .and_then(|f| f.take(MANIFEST_MAX).read_to_end(&mut bytes))
+            .map_err(unreadable)?;
+        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| {
+            refused(&format!(
+                "is no {FORMAT} manifest (line {}, column {})",
+                e.line(),
+                e.column()
+            ))
+        })?;
+        if manifest.format != FORMAT {
+            return Err(refused(&format!("is no {FORMAT} manifest")));
+        }
+        if time::day(&manifest.cut.as_of).is_none() {
+            return Err(refused("has a cut that is no day"));
+        }
+        let software = &manifest.software;
+        if !is_word(&software.version) || !(software.commit.is_empty() || is_word(&software.commit))
+        {
+            return Err(refused("names no version of its software"));
+        }
+        Ok(Source {
+            root: root.to_owned(),
+            manifest,
+            sha256: hex::encode(Sha256::digest(&bytes)),
+        })
+    }
+
+    /// The name of the installation that made the folder. This build writes no `source`, and reads none.
+    pub(super) fn name() -> &'static str {
+        "unnamed"
+    }
+
+    /// Proves the folder before anything is written: each file of the manifest is in it once, is no link, has the bytes
+    /// and the SHA-256 of its entry, and the rows of a table are those of its files.
+    pub(super) async fn check(&self) -> Result<(), Error> {
+        let refused = |why: String| refused(&self.root, &why);
+        if self.manifest.access_mode != "private" {
+            return Err(refused(
+                "it is a public folder, which this build does not read".to_owned(),
+            ));
+        }
+        let root = fs::canonicalize(&self.root).map_err(|e| refused(e.to_string()))?;
+        let mut paths = BTreeSet::new();
+        for (n, entry) in self.manifest.files.iter().enumerate() {
+            if !is_path(&entry.path) {
+                return Err(refused(format!(
+                    "the path of file {n} of its {MANIFEST} is none that export writes"
+                )));
+            }
+            if !paths.insert(entry.path.as_str()) {
+                return Err(refused(format!(
+                    "its {MANIFEST} names {} twice",
+                    entry.path
+                )));
+            }
+        }
+        for name in READ {
+            let Some(table) = self.manifest.tables.get(name) else {
+                return Err(refused(format!("its {MANIFEST} has no table {name}")));
+            };
+            let files: Vec<&FileEntry> = self.files(name).collect();
+            if files.iter().any(|f| !f.path.ends_with(".parquet")) {
+                return Err(refused(format!(
+                    "its {name} are JSON lines, which this build does not read from a folder"
+                )));
+            }
+            if files
+                .iter()
+                .any(|f| f.rows.is_none_or(|rows| rows > FILE_ROWS_MAX))
+            {
+                return Err(refused(format!(
+                    "a file of {name} has no row count, or more than {FILE_ROWS_MAX} rows"
+                )));
+            }
+            let rows = files
+                .iter()
+                .try_fold(0_u64, |sum, f| sum.checked_add(f.rows.unwrap_or(0)));
+            if rows != Some(table.rows) {
+                return Err(refused(format!(
+                    "the files of {name} do not add up to the rows of the table in its {MANIFEST}"
+                )));
+            }
+        }
+        for entry in &self.manifest.files {
+            let path = root.join(&entry.path);
+            let why = |why: &str| refused(format!("{} {why}", entry.path));
+            let real = fs::canonicalize(&path).map_err(|e| why(&format!("cannot be read: {e}")))?;
+            // A link on the way gives another path, also one that stays in the folder.
+            if real != path || !path.is_file() {
+                return Err(why("is no file of the folder: a link, or a folder"));
+            }
+            let (sum, bytes) = sha256(&path)
+                .await
+                .map_err(|e| why(&format!("cannot be read: {e}")))?;
+            if bytes != entry.bytes || sum != entry.sha256 {
+                return Err(why(&format!(
+                    "is not the file that the {MANIFEST} names: its bytes or its SHA-256 differ"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The files of the table `name`, in the order of the manifest.
+    pub(super) fn files<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a FileEntry> {
+        self.manifest.files.iter().filter(move |f| {
+            f.path
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
+    /// The version and the commit that wrote the folder: `0.4.0 (3f9c2ab)`.
+    pub(super) fn written_by(&self) -> String {
+        let software = &self.manifest.software;
+        if software.commit.is_empty() {
+            return software.version.clone();
+        }
+        format!("{} ({})", software.version, software.commit)
+    }
+
+    pub(super) fn rows(&self, name: &str) -> u64 {
+        self.manifest.tables.get(name).map_or(0, |t| t.rows)
+    }
+
+    /// The addresses of the folder, one per registry URL.
+    pub(super) async fn addresses(&self, job: Job<'_>) -> Result<Vec<Address>, Stop> {
+        let mut addresses = Vec::new();
+        for file in self.files("relays") {
+            let columns = "url String, network Nullable(String), state Nullable(String), alias_of Nullable(String)";
+            let rows: Vec<Address> = self
+                .load(job, file, columns, "import.relays")
+                .await?
+                .rows(
+                    "SELECT toValidUTF8(r.url) AS url, toValidUTF8(ifNull(r.network, '')) AS network, \
+                            if(r.state IN ('active', 'dormant', 'alias', 'blocked'), assumeNotNull(r.state), '') AS state, \
+                            toValidUTF8(ifNull(r.alias_of, '')) AS alias_of FROM rows AS r",
+                )
+                .await?;
+            addresses.extend(rows);
+        }
+        Ok(addresses)
+    }
+
+    /// The URLs with a successful `open` in the last 30 days of the folder (docs/spec/data.md#import, "Addresses").
+    pub(super) async fn open_urls(&self, job: Job<'_>) -> Result<Vec<String>, Stop> {
+        let day = time::day(&self.manifest.cut.as_of).unwrap_or(0);
+        let mut urls = Vec::new();
+        for file in self.files("checks") {
+            let columns =
+                "type String, url Nullable(String), status String, checked_at DateTime64(3, 'UTC')";
+            let sql = format!(
+                "SELECT DISTINCT toValidUTF8(assumeNotNull(url)) AS url FROM rows \
+                 WHERE type = 'open' AND status = 'ok' AND url IS NOT NULL \
+                   AND checked_at >= toDateTime64({}, 3, 'UTC')",
+                (day + 1).saturating_sub(30) * time::DAY_S
+            );
+            let rows: Vec<String> = self
+                .load(job, file, columns, "import.checks")
+                .await?
+                .rows(&sql)
+                .await?;
+            urls.extend(rows);
+        }
+        Ok(urls)
+    }
+
+    /// Loads the rows of `file` into the table `rows` of a new session of the engine.
+    pub(super) async fn load<'s>(
+        &self,
+        job: Job<'s>,
+        file: &FileEntry,
+        columns: &str,
+        kind: &'static str,
+    ) -> Result<Loaded<'s>, Stop> {
+        let loaded = Loaded {
+            job,
+            path: file.path.clone(),
+            session: format!("{kind}.{:016x}", RandomState::new().hash_one(&file.path)),
+            kind,
+        };
+        let create = format!("CREATE TEMPORARY TABLE rows ({columns}) ENGINE = Memory");
+        loaded
+            .query(&create)?
+            .execute()
+            .await
+            .map_err(|e| loaded.failed(e))?;
+        let mut insert = job
+            .store
+            .job_insert("INSERT INTO rows FORMAT Parquet", kind)
+            .map_err(crate::Error::from)?
+            .with_setting("session_id", &loaded.session)
+            .with_setting("async_insert", "0")
+            .with_setting("max_insert_threads", "1")
+            .with_setting("max_memory_usage", FILE_MEMORY)
+            // With one thread that reads the table, the rows come in the order of the file: `rejects/` numbers them.
+            .with_setting("input_format_parquet_preserve_order", "1")
+            // A column that is not there is an error, never a default value.
+            .with_setting("input_format_parquet_allow_missing_columns", "0");
+        let mut bytes = File::open(self.root.join(&file.path)).map_err(Stop::Disk)?;
+        loop {
+            let mut part = vec![0; 1 << 20];
+            let n = bytes.read(&mut part).map_err(Stop::Disk)?;
+            if n == 0 {
+                break;
+            }
+            part.truncate(n);
+            insert
+                .send(part.into())
+                .await
+                .map_err(|e| loaded.failed(e))?;
+        }
+        insert.end().await.map_err(|e| loaded.failed(e))?;
+        Ok(loaded)
+    }
+}
+
+/// The rows of a file in the table `rows` of a session of the engine, which goes with the session.
+pub(super) struct Loaded<'s> {
+    job: Job<'s>,
+    path: String,
+    session: String,
+    kind: &'static str,
+}
+
+impl Loaded<'_> {
+    fn query(&self, sql: &str) -> Result<Query, Stop> {
+        Ok(self
+            .job
+            .store
+            .job_query(sql, self.kind)
+            .map_err(crate::Error::from)?
+            .with_setting("session_id", &self.session)
+            .with_setting("session_timeout", "120")
+            .with_setting("max_memory_usage", FILE_MEMORY))
+    }
+
+    /// The rows of the last statement of the session, as they come.
+    fn cursor<T: RowOwned + RowRead>(&self, sql: &str) -> Result<RowCursor<T>, Stop> {
+        self.query(sql)?
+            .with_setting("close_session", "1")
+            .fetch::<T>()
+            .map_err(|e| self.failed(e))
+    }
+
+    /// Every row of the last statement of the session.
+    async fn rows<T: RowOwned + RowRead>(self, sql: &str) -> Result<Vec<T>, Stop> {
+        self.query(sql)?
+            .with_setting("close_session", "1")
+            .fetch_all()
+            .await
+            .map_err(|e| self.failed(e))
+    }
+
+    /// An answer of the engine by its code alone: its text can repeat the values of a row.
+    fn failed(&self, e: clickhouse::error::Error) -> Stop {
+        let clickhouse::error::Error::BadResponse(text) = &e else {
+            return Stop::Job(run::failed(self.kind)(e));
+        };
+        let code: String = text
+            .strip_prefix("Code: ")
+            .unwrap_or_default()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        Stop::Text(format!(
+            "ClickHouse did not read {} (code {code})",
+            self.path
+        ))
+    }
+}
+
+/// An event as a file of a folder has it. A row with bytes that are no UTF-8 has empty texts.
+#[derive(clickhouse::Row, Deserialize)]
+struct EventRow {
+    utf8: bool,
+    id: String,
+    pubkey: String,
+    created_at: u64,
+    kind: u16,
+    tags: Vec<Vec<String>>,
+    /// Empty where the level has none, which `level` tells.
+    content: String,
+    has_content: bool,
+    sig: String,
+    level: String,
+    content_bytes: u32,
+}
+
+const EVENT_COLUMNS: &str = "id String, pubkey String, kind UInt16, created_at UInt64, tags Array(Array(String)), \
+     content Nullable(String), sig Nullable(String), level String, content_bytes UInt32";
+const EVENT_SQL: &str = "WITH isValidUTF8(r.id) AND isValidUTF8(r.pubkey) AND isValidUTF8(ifNull(r.content, '')) \
+       AND isValidUTF8(ifNull(r.sig, '')) AND isValidUTF8(r.level) \
+       AND arrayAll(t -> arrayAll(x -> isValidUTF8(x), t), r.tags) AS ok \
+     SELECT ok AS utf8, if(ok, r.id, '') AS id, if(ok, r.pubkey, '') AS pubkey, r.created_at AS created_at, \
+       r.kind AS kind, if(ok, r.tags, []) AS tags, if(ok, ifNull(r.content, ''), '') AS content, \
+       r.content IS NOT NULL AS has_content, if(ok, ifNull(r.sig, ''), '') AS sig, if(ok, r.level, '') AS level, \
+       r.content_bytes AS content_bytes FROM rows AS r SETTINGS max_threads = 1";
+
+/// The signed event as one JSON line, so a row of a file passes the admission of a line of a dump.
+#[derive(Serialize)]
+struct Signed<'a> {
+    id: &'a str,
+    pubkey: &'a str,
+    created_at: u64,
+    kind: u16,
+    tags: &'a [Vec<String>],
+    content: &'a str,
+    sig: &'a str,
+}
+
+impl EventRow {
+    fn json(&self) -> Vec<u8> {
+        let signed = Signed {
+            id: &self.id,
+            pubkey: &self.pubkey,
+            created_at: self.created_at,
+            kind: self.kind,
+            tags: &self.tags,
+            content: &self.content,
+            sig: &self.sig,
+        };
+        // Texts and numbers always serialize.
+        serde_json::to_vec(&signed).unwrap_or_default()
+    }
+
+    /// The row through the admission; a rejected one with its line for the file of rejects.
+    fn admit(&self, admission: &Admission) -> Result<Row, (Reject, Option<Vec<u8>>)> {
+        if !self.utf8 {
+            return Err((Reject::BadJson, None));
+        }
+        let json = self.json();
+        let row = match self.level.as_str() {
+            "full" if self.has_content => admission.signed(&json),
+            "full" => Err(Reject::MissingField),
+            "lean" => admission.stated(&json, Poorer::Lean, self.content_bytes),
+            "meta" => admission.stated(&json, Poorer::Meta, self.content_bytes),
+            _ => Err(Reject::BadField),
+        };
+        row.map_err(|why| (why, Some(json)))
+    }
+}
+
+/// An event of the record with no sighting.
+#[derive(clickhouse::Row, Deserialize)]
+pub(super) struct Unseen {
+    pub(super) key: [u8; 32],
+    pub(super) created_at: u64,
+    pub(super) kind: u16,
+}
+
+/// The rows that the threads take at a time: the texts of a file are never all in memory twice.
+const CHUNK: usize = 20_000;
+
+impl Source {
+    /// The bodies of a file of events.
+    pub(super) async fn events(
+        &self,
+        job: Job<'_>,
+        file: &FileEntry,
+        admission: &Admission,
+        rejects: &mut Rejects,
+    ) -> Result<(Block, Tally), Stop> {
+        let loaded = self.load(job, file, EVENT_COLUMNS, "import.events").await?;
+        let mut rows = loaded.cursor::<EventRow>(EVENT_SQL)?;
+        let (mut block, mut tally) = (Block::default(), Tally::default());
+        let mut read = 0_u64;
+        loop {
+            let mut chunk = Vec::with_capacity(CHUNK);
+            while chunk.len() < CHUNK
+                && let Some(row) = rows.next().await.map_err(|e| loaded.failed(e))?
+            {
+                chunk.push(row);
+            }
+            if chunk.is_empty() {
+                break;
+            }
+            let admission = admission.clone();
+            for row in admit::each(chunk, move |row: EventRow| row.admit(&admission)).await? {
+                read += 1;
+                match row {
+                    Ok(row) => _ = row.push(&mut block, &mut tally),
+                    Err((why, json)) => {
+                        tally.out(&why);
+                        if !matches!(why, Reject::Skipped { .. }) {
+                            rejects.row(&file.path, read, &why, json.as_deref())?;
+                        }
+                    }
+                }
+            }
+        }
+        whole(file, read)?;
+        Ok((block, tally))
+    }
+
+    /// The sightings of a file, and how many it leaves out: those of no event that the record holds, as of a rejected
+    /// one or of a skip kind, and those of an address that `relays` does not hold.
+    pub(super) async fn sightings(
+        &self,
+        job: Job<'_>,
+        file: &FileEntry,
+        relays: &HashMap<String, RelayId>,
+    ) -> Result<(Block, u64), Stop> {
+        #[derive(clickhouse::Row, Deserialize)]
+        struct Seen {
+            key: [u8; 32],
+            created_at: u64,
+            kind: u16,
+            url: String,
+            method: String,
+            access: String,
+            first_seen_ms: i64,
+            stored: bool,
+        }
+        let columns = "id String, created_at UInt64, kind UInt16, url String, method String, access String, \
+                       first_seen DateTime64(3, 'UTC')";
+        let sql = format!(
+            "SELECT {KEY} AS key, r.created_at AS created_at, r.kind AS kind, toValidUTF8(r.url) AS url, \
+                    toValidUTF8(r.method) AS method, toValidUTF8(r.access) AS access, \
+                    toUnixTimestamp64Milli(r.first_seen) AS first_seen_ms, {} AS stored \
+             FROM rows AS r",
+            stored()
+        );
+        let loaded = self.load(job, file, columns, "import.sightings").await?;
+        let mut rows = loaded.cursor::<Seen>(&sql)?;
+        let (mut block, mut read, mut left_out) = (Block::default(), 0, 0);
+        while let Some(s) = rows.next().await.map_err(|e| loaded.failed(e))? {
+            read += 1;
+            let method = match s.method.as_str() {
+                "live" => Some(Method::Live),
+                "req" => Some(Method::Req),
+                "neg" => Some(Method::Neg),
+                "import" => Some(Method::Import),
+                _ => None,
+            };
+            let access = match s.access.as_str() {
+                "anon" => Some(Access::Anon),
+                "auth" => Some(Access::Auth),
+                _ => None,
+            };
+            match (relays.get(&s.url), method, access) {
+                (Some(relay), Some(method), Some(access)) if s.stored => {
+                    block.push_sighting(ImportSighting {
+                        id: EventId(s.key),
+                        created_at: s.created_at,
+                        kind: Kind(s.kind),
+                        relay: *relay,
+                        method,
+                        access,
+                        first_seen_ms: s.first_seen_ms,
+                    });
+                }
+                _ => left_out += 1,
+            }
+        }
+        whole(file, read)?;
+        Ok((block, left_out))
+    }
+
+    /// The events of a file that the record holds with no sighting but one of `mine`: those that an earlier read of the
+    /// source wrote, by the number of the run and its placeholder relay.
+    pub(super) async fn unseen(
+        &self,
+        job: Job<'_>,
+        file: &FileEntry,
+        mine: (NonZeroU16, RelayId),
+    ) -> Result<Vec<Unseen>, Stop> {
+        let (run, RelayId(relay)) = mine;
+        let columns = "id String, created_at UInt64, kind UInt16";
+        let sql = format!(
+            "SELECT {KEY} AS key, r.created_at AS created_at, r.kind AS kind FROM rows AS r WHERE {} \
+               AND (r.created_at, {KEY}) NOT IN (SELECT created_at, id FROM sightings \
+                 WHERE created_at BETWEEN (SELECT min(created_at) FROM rows) AND (SELECT max(created_at) FROM rows) \
+                   AND id IN (SELECT {KEY} FROM rows AS r) AND NOT (src = {run} AND relay = {relay}))",
+            stored()
+        );
+        let loaded = self.load(job, file, columns, "import.unseen").await?;
+        loaded.rows(&sql).await
+    }
+}
+
+/// The id of a row `r` as the record has it; a text that is no id gives 32 zero bytes, which no event has.
+const KEY: &str =
+    "toFixedString(unhex(if(match(r.id, '^[0-9a-f]{64}$'), r.id, repeat('0', 64))), 32)";
+
+/// Whether the record holds the event of a row `r`: its id with the same `created_at` and kind. The span of the file and
+/// its kinds are the part of the key that `events` is read by.
+fn stored() -> String {
+    format!(
+        "(r.kind, r.created_at, {KEY}) IN (SELECT kind, created_at, id FROM events \
+           WHERE created_at BETWEEN (SELECT min(created_at) FROM rows) AND (SELECT max(created_at) FROM rows) \
+             AND kind IN (SELECT kind FROM rows) AND id IN (SELECT {KEY} FROM rows AS r))"
+    )
+}
+
+/// The file has the rows that its manifest names.
+fn whole(file: &FileEntry, read: u64) -> Result<(), Stop> {
+    if file.rows == Some(read) {
+        return Ok(());
+    }
+    Err(Stop::Text(format!(
+        "{} has {read} rows, not those that the {MANIFEST} names",
+        file.path
+    )))
+}
+
+fn refused(root: &Path, why: &str) -> Error {
+    Error::Refused {
+        reason: format!("{} is no whole export folder: {why}", root.display()),
+        fix: "copy the folder again, or write it again: bigbrotr export".to_owned(),
+    }
+}
+
+/// A version or a commit: a text of the manifest that the plan prints.
+fn is_word(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+}
+
+/// A path that `export` can write: names of ASCII letters, digits, `.`, `_`, `=` and `-` below the folder, so a message
+/// can name it and it leaves the folder by no `..` and no root.
+fn is_path(path: &str) -> bool {
+    path.len() <= PATH_MAX
+        && path.split('/').all(|name| {
+            !name.is_empty()
+                && !name.bytes().all(|b| b == b'.')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._=-".contains(&b))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_path;
+
+    // Property: a path of a manifest is taken when it is below the folder and made of the letters that `export` uses.
+    // Source of truth: docs/spec/data.md#export (`events/month=YYYY-MM/part-NNNN.parquet`, the text files).
+    #[test]
+    fn a_path_of_a_folder() {
+        for path in [
+            "relays/part-0000.parquet",
+            "events/month=1970-01/part-0001.parquet",
+            "SCHEMA.md",
+            "views.sql",
+        ] {
+            assert!(is_path(path), "{path}");
+        }
+        let long = "a/".repeat(200);
+        for path in [
+            "",
+            "/etc/passwd",
+            "../a",
+            "a/../../b",
+            "a//b",
+            "a/",
+            ".",
+            "a/./b",
+            "a b",
+            "a\\b",
+            "a\nb",
+            "é",
+            "a\0b",
+            long.as_str(),
+        ] {
+            assert!(!is_path(path), "{path:?}");
+        }
+    }
+}

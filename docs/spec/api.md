@@ -344,9 +344,10 @@ Rules:
 | `bigbrotr.candidates/1` | `bigbrotr relay list --candidates` (v0.3) | — | [cli.md#relay](cli.md#relay) |
 | `bigbrotr.backups/1` | `bigbrotr backup list` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup.run/1` | `bigbrotr backup run` | `id` (the backup id, as `backup list` and `restore` name it) | [cli.md#backup](cli.md#backup) |
-| `bigbrotr.export/1` | `bigbrotr export` (the manifest) | — | [Export files](#export) |
+| `bigbrotr.export/1` | `bigbrotr export` (the manifest, and `stop`) | — | [Export files](#export) |
+| `bigbrotr.export.plan/1` | `bigbrotr export --dry-run` | `stop` | [cli.md#export](cli.md#export) |
 | `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
-| `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import_id`, `events`, `sightings`, `relays`, `conflicts`, `manifest` | [cli.md#import](cli.md#import) |
+| `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import_id`, `events`, `sightings`, `relays`, `conflicts`, `manifest`, `stop` | [cli.md#import](cli.md#import) |
 | `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.restore.plan/1` | `bigbrotr restore --dry-run` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
@@ -1591,7 +1592,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `store-unavailable` | 503 | 1; 2 for a refused login | ClickHouse or PostgreSQL does not answer, or refuses the login |
 | `store-privilege` | 403 | 2 | ClickHouse refuses for a missing grant |
 | `collect-locked`, `census-locked`, `collect-fenced`, `epoch-in-flight` | 503 | 1 | another process holds the lock of the role, or the fence or an unacknowledged epoch stops the write |
-| `import-stopped` | 503 | 1 | the run of an import writes nothing more: another process writes it, an insert of its earlier process did not end in 300 s, or a request of it failed; the same command goes on after its last block ([data.md#import](data.md#import)) |
+| `import-stopped` | 503 | 1 | the run of an import writes nothing more: another process writes it, an insert of its earlier process did not end in 300 s, or a request of it failed; the same command goes on after its last block. Or it did not start: the disk has no room for it ([data.md#import](data.md#import)) |
 | `schema-mismatch` | 409 | 2; 3 when the schema is behind | the engines and the migrations of this binary differ ([deploy.md#upgrade](deploy.md#upgrade)) |
 | `schema-locked`, `schema-lost` | 503 | 1 | a migration holds the schema lock; collect lost it |
 | `census-lock-lost` | 503 | 1 | the census lost its lock |
@@ -1601,7 +1602,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `relay-timeout` | 504 | 1 | a probe with no class in its time |
 | `relay-refused`, `host-paused`, `probe-limit` | 429 | 1 | a probe with no class: the relay refused this installation; its host is paused after a refusal; the shared connections of this hour are used |
 | `interrupted` | 499 | 130 | Ctrl-C |
-| `backup-refused`, `export-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
+| `backup-refused`, `export-refused`, `import-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
 | `no-backup-target` | 400 | 2 | the command needs a backup target, and `BIGBROTR_BACKUP_URL` in `.env` names none |
 | `backup-failed`, `export-failed` | 503 | 1 | a backup or an export that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
