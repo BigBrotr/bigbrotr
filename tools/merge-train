@@ -81,7 +81,9 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    cancels has it. No cargo audit, no fuzz and no reporter issue (.github/workflows/ci.yml). The branch is deleted
    after the run. The verdict comes from the jobs, and no job of the run sums them: it would wait for a runner. A step that
    runs into its timeout-minutes fails its job (ci.yml: each long step has one), so a test that hangs is a red gate,
-   not an outage. A cancelled run with a job that failed is red too.
+   not an outage. But a run that is red only by such steps, with no failed test in their logs, runs once more at
+   once (out_of_time; "again in 0 s"): on 2026-12-23 a runner 5 to 20 times slower than the others dropped a clean
+   PR. Out of time a second time: red. A cancelled run with a job that failed is red too.
    Red at the first red job: a run with a job that failed is red whatever its other jobs do, so the tool cancels it
    then and does not wait for them (its text: "cancelled at its first red job", the failed job, the end of its log).
    The runner jobs of the run are free for the next run, and a round starts sooner. Not while hosted dev is red (below): the baseline
@@ -206,6 +208,8 @@ RERUN = re.compile(r"error: (?:doc)?test failed, to rerun pass `(.+)`$")  # the 
 # cargo-nextest, in the log of a hosted job. The status column is 12 wide and what a test prints is indented by 4 more.
 SUMMARY = re.compile(r" {5}Summary \[[^]]*\] [0-9/]+ tests? run: (.*)$")  # the tests of a share ended: the counts by result
 FINAL = re.compile(r" {0,8}(?:TRY \d+ )?([A-Z][A-Z-]*)(?: \d+/\d+)? \[ *[0-9.]+s\] \( *\d+/ *\d+\) (\S+ .+)$")  # after SUMMARY: a test that was not green at once
+TIME_UP = re.compile(r"##\[error\]The action '.*' has timed out after \d+ minutes\.$")  # GitHub: a step at its timeout-minutes
+LAST_TRY = re.compile(r" *(?:TRY 2 )?(?!TRY |SLOW|PASS|SKIP|FLAKY)[A-Z][A-Z-]* +\[")  # nextest: a test that ended red, with no try left
 COUNTS = r" in \d+s, (\d+) tests(?:, (\d+) test-s)?(?:, (\d+) flaky)?"  # the last line of tools/gate: the tests that passed, the test seconds, the flaky tests
 CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; not /tmp, which is RAM on this host
 BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
@@ -635,6 +639,12 @@ def run_log(number, jobs):
     return "failed jobs: %s\n%s" % (", ".join(red_jobs(jobs)) or "none named",
                                     "\n".join("--- %s\n%s" % (j, "\n".join(l)[-room:]) for j, l in ends.items()))
 
+def out_of_time(jobs, lines):
+    """True: each red job of a run (red_jobs) ran into the time limit of its step, and its log (log_lines) names no test
+    that failed its last try. The first try of a test may be red: on a slow runner it hits the limit of one test."""
+    texts = {name: [text for job, text in lines if job == name] for name in red_jobs(jobs)}
+    return bool(texts) and all(any(TIME_UP.match(t) for t in got) and not any(LAST_TRY.match(t) or FAILED.match(t) for t in got) for got in texts.values())
+
 class NoVerdict(Exception):
     """Hosted CI gave no verdict on a commit, also after the runs of RETRY: the train ends."""
 
@@ -659,7 +669,7 @@ def hosted(repo, asks, enough=None):
     - enough(done): done is {the place of an ask: its result}, of the runs that ended. True: the runs that are left
       can change nothing; they are cancelled and give no verdict ("not needed")."""
     stamp_ = "%s-%d" % (datetime.datetime.now(datetime.timezone.utc).strftime("%m%dT%H%M%S"), os.getpid())
-    rows = [{"commit": c, "what": w, "tries": 0, "due": 0, "branch": None, "run": p, "push": bool(p), "needs": n, "cut": False, "out": None, "start": time.time()}
+    rows = [{"commit": c, "what": w, "tries": 0, "due": 0, "branch": None, "run": p, "push": bool(p), "needs": n, "cut": False, "late": False, "out": None, "start": time.time()}
             for c, w, p, n in asks]
     named = lambda r: r["what"] + (", its push run" if r["push"] else "")
     def end(r, verdict, text, tests=None, flaky=0, seconds=0, wait=None):  # a run ended: its line; with no verdict, the next run or the end
@@ -713,6 +723,9 @@ def hosted(repo, asks, enough=None):
             if same is not None:  # red only as dev is: green for the train
                 log(repo, "baseline: run %d is red as dev is (#%d): %s" % (r["run"], hosted.dev["issue"], ", ".join(sorted(same))))
                 return end(r, True, where + "red as dev is")
+            if not verdict and not r["push"] and not r["late"] and out_of_time(jobs, log_lines(r["run"], "--log-failed")):
+                r["late"] = True
+                return end(r, None, where + "out of time with no failed test (%s)" % ", ".join(red_jobs(jobs)), wait=0)
             if not verdict:
                 return end(r, False, where + ("cancelled at its first red job; " if r["cut"] else "") + run_log(r["run"], jobs))
             if r["push"]:  # the gate of dev, not of a train: its counts are not logged
@@ -1676,16 +1689,28 @@ def self_test():
         assert code == 0 and "pr merge 9 --squash --match-head-commit " + heads[1] in made and not any(c.startswith("pr merge 8") for c in made), made
         assert "api repos/{owner}/{repo}/statuses/%s -f state=failure -f context=gate/full -f description=gate red in the train" % heads[0] in made, made
         assert "hosted run https://github.com/o/r/actions/runs/" in body and "failed jobs: tests 1/4\n--- tests 1/4\nBAD is in the tree" in body and "\x1b" not in body, body
-        print("--- a step that ran into its timeout fails its job: the run is red, the PR is dropped, the comment names the job and its last test")
+        print("--- a step that ran into its timeout with no failed test: the run starts again once, and a green one merges")
+        branches(("late0", "late0.txt"))
+        to_come("timeout", "")
+        code, text, made = far("late0")
+        assert code == 0 and re.search(r"gate: no verdict in .*out of time with no failed test \(tests 1/4\); again in 0 s\ngate: green in", text) and "merged: late0;" in text and runs(made) == 2, text
+        shape_late = lambda *failed: [{"name": j, "conclusion": "failure" if j in failed else "success"} for j in ("tests 1/4", "tests 2/4", "checks")]
+        red1, time_up = shape_late("tests 1/4"), "##[error]The action 'Share 1/4' has timed out after 16 minutes."
+        late = lambda *lines, jobs=red1: out_of_time(jobs, [("tests 1/4", l) for l in lines])
+        assert late("  TRY 1 TRMNTG [>240.000s] (---) x::t a::one", "  TRY 2 SLOW [> 30.000s] (---) x::t a::one", "        PASS [   0.1s] (1/2) x::t b", time_up), "the lines of the run 51307915882"
+        assert not late("  TRY 2 FAIL [   0.1s] (1/2) x::t a::one", time_up) and not late("        FAIL [   0.1s] (1/2) x::t a::one", time_up), "a test is red"
+        assert not late("  TRY 2 TRMNTG [>240.000s] (---) x::t a::one", time_up) and not late("test f ... FAILED", time_up), "a test hangs twice; a doc test is red"
+        assert not late("SLOW") and not late(time_up, jobs=shape_late("tests 1/4", "checks")) and not late(time_up, jobs=shape_late()), "no time limit; another red job; none"
+        print("--- a second timeout: the run is red, the PR is dropped, the comment names the job and its last test")
         heads = [commit("p%d" % n, "p%d.txt" % n, "%d\n" % n, pull=n) for n in (10, 11)]
         git("switch", "--quiet", "dev", cwd=work)
         git("fetch", "--quiet", "origin", "dev", "pull/10/head", "pull/11/head", cwd=work)
-        to_come("timeout", "", "timeout", "")  # the train; then dev alone, the train without #11, the train without #10
+        to_come("timeout", "timeout", "", "timeout", "", "timeout")  # the train, two times; then dev alone, the train without #11, the train without #10; #11 alone again
         before, at = len(calls()), len(open(loop).read())
         code = train(work, [{"number": n, "name": "#%d" % n, "head": h, "title": "p%d (#%d)" % (n, n), "draft": False} for n, h in zip((10, 11), heads)], far=True)
         made, body, text = calls()[before:], open(os.path.join(tmp, "comment")).read(), open(loop).read()[at:]
-        assert code == 0 and "no verdict" not in text and text.count("gate: red in") == 2 and "dropped #10: gate red in the train" in text and "merged: #11;" in text, text
-        assert runs(made) == 4 and "pr merge 11 --squash --match-head-commit " + heads[1] in made and not any(c.startswith("pr merge 10") for c in made), made
+        assert code == 0 and text.count("out of time with no failed test") == 2 and text.count("gate: red in") == 2 and "dropped #10: gate red in the train" in text and "merged: #11;" in text, text
+        assert runs(made) == 6 and "pr merge 11 --squash --match-head-commit " + heads[1] in made and not any(c.startswith("pr merge 10") for c in made), made
         assert train.dropped == {10} and body.endswith("failed jobs: tests 1/4\n--- tests 1/4\ntest slow has been running for over 60 seconds\n"
                                                        "##[error]The action 'Share 1/4' has timed out after 16 minutes.\n```"), body
         print("--- a green run whose shares were skipped gates nothing: red")
@@ -1699,9 +1724,9 @@ def self_test():
         assert code == 0 and "merged: u0;" in text and "gate: red" not in text and runs(made) == 1, text
         print("--- a hang on dev itself: dev alone is red twice, nothing is dropped; a run of another commit than the train gives no verdict")
         branches(("u1", "u1.txt"), ("u2", "u2.txt"))
-        to_come("timeout", "timeout", "timeout")  # the train, dev alone, dev alone again
+        to_come(*["timeout"] * 6)  # the train, dev alone, dev alone again: two runs each
         code, text, made = far("u1")
-        assert code == 0 and text.count("gate: red in") == 3 and not re.search("no verdict|dropped|merged", text) and runs(made) == 3, text
+        assert code == 0 and text.count("gate: red in") == 3 and not re.search("dropped|merged", text) and runs(made) == 6, text
         to_come("other")  # a green run, but of another commit; the next run is of the train
         code, text, made = far("u1", "u2")
         assert code == 0 and re.search(r"gate: no verdict in \d+s \(train of 2\), run \d+: hosted run \S+: it ran the commit 000000000, not [0-9a-f]{9}; again in 0 s\n"
