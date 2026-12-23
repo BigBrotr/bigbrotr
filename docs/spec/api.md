@@ -1590,7 +1590,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `store-unavailable` | 503 | 1; 2 for a refused login | ClickHouse or PostgreSQL does not answer, or refuses the login |
 | `store-privilege` | 403 | 2 | ClickHouse refuses for a missing grant |
 | `collect-locked`, `census-locked`, `collect-fenced`, `epoch-in-flight` | 503 | 1 | another process holds the lock of the role, or the fence or an unacknowledged epoch stops the write |
-| `import-stopped` | 503 | 1 | the run of an import writes nothing more: another process writes it, an insert of its earlier process did not end in 300 s, or a request of it failed; the same command goes on after its last block. Or it did not start: the disk has no room for it ([data.md#import](data.md#import)) |
+| `import-stopped` | 503 | 1 | the run of an import writes nothing more: another process writes it, an insert of its earlier process did not end in 300 s, a request of it failed, or a prune of another import set it back ([data.md#prune-import](data.md#prune-import)); the same command goes on after its last block, in the last case from the start of its source, and writes only the missing rows. Or it did not start: the disk has no room for it ([data.md#import](data.md#import)) |
 | `schema-mismatch` | 409 | 2; 3 when the schema is behind | the engines and the migrations of this binary differ ([deploy.md#upgrade](deploy.md#upgrade)) |
 | `schema-locked`, `schema-lost` | 503 | 1 | a migration holds the schema lock; collect lost it |
 | `census-lock-lost` | 503 | 1 | the census lost its lock |
@@ -1605,7 +1605,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `backup-failed`, `export-failed` | 503 | 1 | a backup or an export that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
 | `prune-no-room` | 507 | 1 | the disk has no room for the next partition of a prune |
-| `collect-not-stopped` | 503 | 1 | a prune waited 300 s and collect, or an import, did not stop ([collect.md#prune-pause](collect.md#prune-pause)); the text names the writer and what still ran of it: its lock, or its inserts with the lock free |
+| `collect-not-stopped` | 503 | 1 | a prune waited 300 s and collect, or an import, did not stop ([collect.md#prune-pause](collect.md#prune-pause)); the text names the writer and what still ran of it: its lock, or its inserts with the lock free. A prune of an import also exits at once, with no wait, while a process writes that import or another one of a folder ([data.md#prune-import](data.md#prune-import)) |
 | `sql-failed` | 422 | 1 | ClickHouse refused the statement |
 | `sql-out-failed` | 507 | 1 | the file of `sql --out` could not be written |
 | `internal` | 500 | 1 | a fault of this process or its host; the fix is the logs |

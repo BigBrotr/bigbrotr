@@ -805,7 +805,8 @@ impl<'s> Work<'s> {
         }
     }
 
-    /// Writes `block` in its `turn` with the checkpoint after it: `done`, and the counts that `add` takes from what was written.
+    /// Writes `block` in its `turn` with the checkpoint after it: `done`, and the counts that `add` takes from what was
+    /// written.
     async fn block(
         &mut self,
         turn: Turn<'s>,
