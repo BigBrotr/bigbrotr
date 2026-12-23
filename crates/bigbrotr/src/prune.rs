@@ -126,10 +126,10 @@ mod tests {
 
     // Property: the question names the object of the form and the answer it waits for is the name of the form: the
     // month of `--before` and of `--provenance`, the kinds of `--kinds` as typed, also beside `--before`, the npub of
-    // an author given in hex, the id of `--id`. Source of truth: docs/spec/cli.md#prune ("Type the month to confirm:
-    // 2025-01", "Type the kinds to confirm: 4"; name: the month, the import number, the kinds as typed, the npub or the
-    // id), #rules (a way forward is a whole command) and the key pair of the NIP-19 text (hex 3bf0c63f… is
-    // npub180cvv07t…).
+    // an author given in hex, the id of `--id`; a wrong name and the end of the input are refused with the whole command
+    // of the form. Source of truth: docs/spec/cli.md#prune ("Type the month to confirm: 2025-01", "Type the kinds to
+    // confirm: 4"; name: the month, the import number, the kinds as typed, the npub or the id), #rules (a way forward is
+    // a whole command) and the key pair of the NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
     #[test]
     fn the_question_names_the_object() {
         let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -168,11 +168,13 @@ mod tests {
                 let problem = action.confirm(Some("no name")).unwrap_err().problem;
                 // The command names an author by the npub, as the question does.
                 let flags = line.join(" ").replace(hex, name);
-                assert_eq!(
-                    problem.fix,
-                    [format!("bigbrotr prune {flags} --confirm={name}")],
-                    "{line:?}"
-                );
+                let command = [format!("bigbrotr prune {flags} --confirm={name}")];
+                assert_eq!(problem.fix, command, "{line:?}");
+                assert!(action.answered(Some(name)).is_ok(), "{line:?}");
+                // The end of the input is no answer.
+                let problem = action.answered(None).unwrap_err().problem;
+                let title = format!("prune needs the {object} to go on");
+                assert_eq!((problem.title, &problem.fix[..]), (title, &command[..]));
             });
         }
     }

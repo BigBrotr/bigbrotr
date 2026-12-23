@@ -2,11 +2,11 @@
 //! cycle and its failures, and the commands to go on.
 
 use super::super::form::{age_between, count, counted, minute};
-use super::super::inert::{inert, inert_line};
+use super::super::inert::{inert, inert_field, inert_line};
 use super::super::screen::Screen;
-use super::LABEL;
+use super::{LABEL, inert_all};
 use crate::cli::Style;
-use crate::status::backup::{BackupDoc, NO_TARGET, RunRow};
+use crate::status::backup::{BackupDoc, NO_TARGET, RunRow, RunState};
 
 pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
@@ -40,7 +40,7 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
             return;
         };
         let at = ago(run.ended_ms.unwrap_or(run.started_ms));
-        if run.state == "failed" {
+        if run.state == RunState::Failed {
             s.row(label, &[vec![format!("{} failed {at}", style.fail())]]);
             // The whole text: it says what to repair.
             let error = run.error.as_deref().map_or_else(
@@ -86,11 +86,11 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
                 format!("{}/{}", inert_line(&f.table), inert_line(&f.partition))
             };
             let mut facts = vec![name, inert_line(&f.backup)];
-            facts.extend(f.detail.as_deref().map(inert_line));
+            facts.extend(f.detail.as_deref().map(|d| inert_field(style, d)));
             let label = if style.tty { "" } else { "failed" };
             s.row(label, &[facts]);
         }
     }
-    s.fix(LABEL, &doc.fix);
+    s.fix(LABEL, &inert_all(&doc.fix));
     s.end()
 }

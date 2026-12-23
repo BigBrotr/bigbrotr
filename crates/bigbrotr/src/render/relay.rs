@@ -15,14 +15,11 @@ use super::form::{
     Columns, DOT, Listing, between, clock, count, day, first_items, hour_minute, minute,
     on_addresses, or_dash, percent, second, secs_ms, thousands, window, word,
 };
-use super::inert::{inert, inert_cut, inert_line};
+use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words, wrap};
 use super::status::docs;
 use crate::cli::Style;
-
-/// The widest URL in the column of a table on a terminal.
-const URL_CHARS: usize = 60;
 
 /// The column of the text of `relay show`, after the labels.
 const LABEL: usize = 12;
@@ -30,15 +27,6 @@ const LABEL: usize = 12;
 /// The columns of `relay list` that a wider terminal adds.
 const SEEN: usize = 5;
 const NO_OTHER: usize = 6;
-
-/// A URL of a relay as stored: whole in a pipe and in `-q`, cut to the column on a terminal.
-fn url(style: &Style, url: &str) -> String {
-    if style.tty {
-        inert_cut(url, URL_CHARS)
-    } else {
-        inert(url)
-    }
-}
 
 /// The mark of a relay: that of its health while it is active, and `◌` while it refuses this installation, which says
 /// nothing about its health; a relay that is not collected has the ring.
@@ -76,7 +64,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         .map(|r| {
             let state = word(&r.state);
             vec![
-                url(style, &r.url),
+                inert(&r.url),
                 if style.tty {
                     format!("{} {state}", mark(r.state, r.health, false).show(style))
                 } else {
@@ -195,7 +183,7 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
             let next = socket.and_then(|s| s.next_attempt_ms);
             if !style.tty {
                 return vec![
-                    url(style, &r.url),
+                    inert(&r.url),
                     state,
                     health,
                     name,
@@ -203,7 +191,7 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
                     instant(next),
                     instant(r.down_since_ms),
                     instant(refused),
-                    or_dash(error, inert_line),
+                    or_dash(error, inert),
                 ];
             }
             let since = |word: &str, at: Option<i64>| {
@@ -220,7 +208,7 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
             .flatten()
             .collect();
             let mut row = vec![
-                url(style, &r.url),
+                inert(&r.url),
                 format!("{} {state}", mark(r.state, r.health, false).show(style)),
                 health,
                 name,
@@ -255,7 +243,7 @@ pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing)
         }
         return s;
     }
-    if style.tty && listing.first() && doc.items.is_empty() {
+    if style.tty && doc.matching == 0 {
         return "no candidates\n".to_owned();
     }
     let rows: Vec<Vec<String>> = doc
@@ -263,9 +251,9 @@ pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing)
         .iter()
         .map(|c| {
             let mut row = vec![
-                url(style, &c.url),
+                inert(&c.url),
                 word(&c.network),
-                inert_line(&c.source),
+                inert_field(style, &c.source),
                 word(&c.status),
                 c.attempts.to_string(),
                 or_dash(c.next_attempt_ms, minute),
@@ -274,7 +262,7 @@ pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing)
                 Some(reason) if style.tty => {
                     row.push(format!("last attempt: {}", inert_line(reason)))
                 }
-                reason if !style.tty => row.push(or_dash(reason.as_deref(), inert_line)),
+                reason if !style.tty => row.push(or_dash(reason.as_deref(), inert)),
                 _ => {}
             }
             row
@@ -293,7 +281,10 @@ pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing)
         from: &[],
         cut: Some(0),
     };
-    listing.rows(&mut s, style, &columns, &rows);
+    // The page after the last candidate has no row to align.
+    if !rows.is_empty() {
+        listing.rows(&mut s, style, &columns, &rows);
+    }
     if style.tty && !listing.more {
         let _ = writeln!(s, "{} candidates", thousands(doc.matching));
         listing.next(&mut s, style, doc.next.as_ref());
@@ -310,7 +301,7 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
         "discovered",
         &[vec![
             format!("{} UTC", second(doc.discovered.at_ms)),
-            format!("source {}", inert_line(&doc.discovered.source)),
+            format!("source {}", inert_field(style, &doc.discovered.source)),
         ]],
     );
     if !doc.aliases.is_empty() {
@@ -370,7 +361,7 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
             ],
         );
     }
-    s.row("checks", &latest(doc));
+    s.row("checks", &latest(style, doc));
     let l = &doc.latency;
     s.row(
         "latency",
@@ -478,12 +469,12 @@ fn form(style: &Style) -> refusal::Form {
             |n| n.to_string()
         },
         window,
-        inert: inert_line,
+        inert: if style.tty { inert_line } else { inert },
     }
 }
 
 /// `14:05 UTC · open 187 ms ok · v4`, its phases, then `read 243 ms ok`.
-fn latest(doc: &RelayDoc) -> Vec<Vec<String>> {
+fn latest(style: &Style, doc: &RelayDoc) -> Vec<Vec<String>> {
     let (open, read) = (doc.latest.open.as_ref(), doc.latest.read.as_ref());
     let Some(at) = open.map(|o| o.at_ms).or(read.map(|r| r.at_ms)) else {
         return vec![vec!["none yet".to_owned()]];
@@ -491,14 +482,14 @@ fn latest(doc: &RelayDoc) -> Vec<Vec<String>> {
     let mut lines = vec![vec![format!("{} UTC", hour_minute(at))]];
     if let Some(o) = open {
         let (status, reason) = (o.status, o.reason.as_deref());
-        let text = result(o.ms, status, reason, o.reason_text.as_deref());
+        let text = result(style, o.ms, status, reason, o.reason_text.as_deref());
         lines[0].push(format!("open {text}"));
         lines[0].extend(o.family.as_deref().map(inert_line));
         lines.push(phases(o));
     }
     if let Some(r) = read {
         let (status, reason) = (r.status, r.reason.as_deref());
-        let text = result(r.ms, status, reason, r.reason_text.as_deref());
+        let text = result(style, r.ms, status, reason, r.reason_text.as_deref());
         lines.push(vec![format!("read {text}")]);
     }
     lines
@@ -524,6 +515,7 @@ fn phases(o: &OpenCheck) -> Vec<String> {
 
 /// The result of one check: `187 ms ok`, `fail timeout: no TCP connect in 10 s`.
 fn result(
+    style: &Style,
     ms: Option<u64>,
     status: CheckStatus,
     reason: Option<&str>,
@@ -534,7 +526,7 @@ fn result(
     if let Some(r) = reason {
         let _ = write!(out, " {}", inert_line(r));
         if let Some(t) = text {
-            let _ = write!(out, ": {}", inert_line(t));
+            let _ = write!(out, ": {}", inert_field(style, t));
         }
     }
     out
@@ -600,7 +592,7 @@ pub(crate) fn checks(doc: &ChecksDoc, style: &Style, listing: &mut Listing) -> S
         .iter()
         .map(|c| {
             let reason = match (&c.reason, &c.reason_text) {
-                (Some(r), Some(t)) => format!("{}: {}", inert_line(r), inert_line(t)),
+                (Some(r), Some(t)) => format!("{}: {}", inert_line(r), inert_field(style, t)),
                 (Some(r), None) => inert_line(r),
                 _ => String::new(),
             };

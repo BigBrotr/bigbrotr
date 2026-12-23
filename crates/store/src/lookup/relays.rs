@@ -64,8 +64,8 @@ pub struct RelayFilter {
     pub scope: Scope,
     pub state: Vec<RelayState>,
     pub health: Vec<Health>,
-    /// The socket state of collect (docs/spec/collect.md#backoff); a relay with no status row of collect yet is
-    /// `probe`, the state a relay starts in.
+    /// The socket state of collect (docs/spec/collect.md#backoff); a collected relay with no status row yet is
+    /// `probe`, the state a relay starts in, and one that collect never asked has none.
     pub socket: Vec<Socket>,
     pub network: Vec<Network>,
     /// A NIP of `TESTED` by `tested_nips`, any other by `declared_nips`.
@@ -127,7 +127,8 @@ impl RelayFilter {
         (self.scope == Scope::Known || i.collected)
             && any(&self.state, &i.state)
             && any(&self.health, &i.health)
-            && any(&self.socket, &r.socket.unwrap_or(Socket::Probe))
+            && (self.socket.is_empty()
+                || socket(r, i.collected).is_some_and(|s| self.socket.contains(&s)))
             && self
                 .requires
                 .is_none_or(|q| q == Requires::Auth && r.auth_required)
@@ -345,6 +346,11 @@ fn counts(
     }
 }
 
+/// The socket state that the list shows: that of the row of collect, else `probe` for a relay that collect is to ask.
+fn socket(r: &Registered, collected: bool) -> Option<Socket> {
+    r.socket.or(collected.then_some(Socket::Probe))
+}
+
 /// The item of one relay, with the `health` that the list shows. The fields of the record are `null` before v0.4
 /// (`events_30d`, `seen_on_no_other`) and v0.5 (`removals`, NIP-11 and `geo`), and for a relay that is not collected,
 /// with `not_collected` in `missing`.
@@ -358,7 +364,7 @@ fn item(r: &Registered, health: Health, facts: Option<&Facts>, collect: &Collect
             .map(|k| (k.to_owned(), MissingWord::NotCollected))
             .collect()
     };
-    let socket = r.socket.or(collected.then_some(Socket::Probe));
+    let socket = socket(r, collected);
     RelayItem {
         url: r.url.clone(),
         network: r.network,

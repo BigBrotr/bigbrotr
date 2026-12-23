@@ -406,6 +406,14 @@ async fn relays_and_backup_parts() {
     assert_eq!(doc["fix"], json!(["bigbrotr backup run"]));
     let text = stdout(&bigbrotr(&["status", "backup"], &env));
     assert!(text.contains("\nerror\tno room at the target\n"), "{text}");
+    // While a run holds the job lock another one would only wait for it, so the way forward is not to start one.
+    job::start(pg, job::BACKUP, &run, now).await.unwrap();
+    let doc = document("backup");
+    assert_eq!(doc["running"]["command"], "backup run");
+    assert_eq!(
+        (&doc["run"]["state"], &doc["fix"]),
+        (&json!("failed"), &json!([]))
+    );
     for path in [&discovered, &listed] {
         std::fs::remove_file(path).unwrap();
     }

@@ -62,12 +62,22 @@ fn spawn(args: &[&str], set: impl FnOnce(&mut Command)) -> Child {
         .unwrap()
 }
 
-/// The exit code, and `shown` with the rest of what the terminal shows.
-fn ended(child: Child, mut shown: Vec<u8>) -> (Option<i32>, String) {
-    let out = child.wait_with_output().unwrap();
-    shown.extend(out.stdout);
+/// The exit code, and `shown` with the rest of what the terminal shows. Each part goes to the output of the test when
+/// it comes, so a command that never ends leaves the last line that it showed in the log of the runner.
+fn ended(mut child: Child, mut shown: Vec<u8>) -> (Option<i32>, String) {
+    eprint!("{}", String::from_utf8_lossy(&shown));
+    let mut terminal = child.stdout.take().unwrap();
+    let mut part = [0; 4_096];
+    loop {
+        let read = terminal.read(&mut part).unwrap();
+        if read == 0 {
+            break;
+        }
+        eprint!("{}", String::from_utf8_lossy(&part[..read]));
+        shown.extend(&part[..read]);
+    }
     (
-        out.status.code(),
+        child.wait().unwrap().code(),
         String::from_utf8_lossy(&shown).into_owned(),
     )
 }

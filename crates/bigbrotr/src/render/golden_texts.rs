@@ -23,7 +23,7 @@ use super::examples::{
 };
 use super::form::Listing;
 use super::relay::relay;
-use super::status::status;
+use super::status::{backup_part, relays_part, status, tests as screens};
 use super::{plan, prune_plan, prune_result};
 use crate::cli::Style;
 use crate::rebuild::{
@@ -216,7 +216,8 @@ fn relay_list_of_cli_md() {
 
 /// render::wider_terminal_adds_columns. Property: `relay list` prints 5, 6 and 7 columns on a terminal of 80, 100 and
 /// 120, with the sentence of each column that it adds, and no line is longer than the width, also with a URL of 200
-/// characters, which is cut. Source of truth: docs/spec/cli.md#relay and #first-screen, rule 1.
+/// characters, which is cut where the line would pass the width and whole where it fits. Source of truth:
+/// docs/spec/cli.md#relay and #first-screen, rule 1.
 #[test]
 fn wider_terminal_adds_columns() {
     let mut page = relay_page(true);
@@ -243,7 +244,14 @@ fn wider_terminal_adds_columns() {
             lines.iter().all(|l| l.chars().count() <= width),
             "{width}: {text}"
         );
-        assert!(lines[2].contains("aaa… "), "{width}: {text}");
+        let whole = lines[2].starts_with(&format!("{}  ", page.items[1].url));
+        assert_eq!(whole, width == 400, "{width}: {text}");
+        assert_eq!(lines[2].contains("aaa… "), !whole, "{width}: {text}");
+        // The cut takes no more than it must: a terminal can draw each of the two marks of a row in two places.
+        assert!(
+            whole || lines.iter().any(|l| l.chars().count() + 2 >= width),
+            "{width}: {text}"
+        );
         assert_eq!(text.contains("seen 30d: "), columns > 5, "{text}");
         assert_eq!(
             text.contains("on no other: events of 2026-11"),
@@ -484,6 +492,10 @@ fn candidates_of_cli_md() {
     );
     let empty = page(0, &[], None);
     assert_eq!(candidates(&empty, &TTY), "no candidates\n");
+    // The page after the last one of a queue that shrank: the queue is not empty.
+    let mut past = empty.clone();
+    past.matching = 412;
+    assert_eq!(candidates(&past, &TTY), "412 candidates\n");
     assert_eq!(candidates(&empty, &pipe), "");
     assert_eq!(candidates(&empty, &quiet), "");
     let hostile = page(
@@ -500,6 +512,70 @@ fn candidates_of_cli_md() {
     let shown = candidates(&hostile, &TTY);
     assert_eq!(shown.lines().count(), 4, "{shown}");
     assert!(!shown.contains(['\u{1b}', '\u{202e}']), "{shown}");
+}
+
+/// render::a_pipe_is_never_cut. Property: an error text of 300 characters is whole in a pipe on each line that has one:
+/// the last reason of a candidate, the last error of a socket, the reason of a pause and of a backoff, the detail of a
+/// failed proof and the reason of a check; a terminal has at most 200 of them in a row. Source of truth:
+/// docs/spec/cli.md#first-screen, rule 1.
+#[test]
+fn a_pipe_is_never_cut() {
+    let long = "x".repeat(300);
+    let pipe = Style { tty: false, ..TTY };
+    let with = |doc: Value, at: &str| -> Value {
+        let mut doc = doc;
+        *doc.pointer_mut(at).unwrap_or_else(|| panic!("{at}")) = long.clone().into();
+        doc
+    };
+    fn read<T: serde::de::DeserializeOwned>(doc: Value) -> T {
+        serde_json::from_value(doc).unwrap()
+    }
+    let candidate = json!({
+        "format": "bigbrotr.candidates/1", "ok": true, "matching": 1, "next": null,
+        "items": [{ "url": "wss://x.example", "network": "clearnet", "source": "event", "discovered_ms": 1,
+                    "last_mentioned_ms": 1, "status": "expired", "attempts": 8, "next_attempt_ms": null,
+                    "last_reason": "" }]
+    });
+    let candidate: Candidates = read(with(candidate, "/items/0/last_reason"));
+    let error = socket("backoff", 3, 1, None, &long);
+    let page = socket_page(1, &[("wss://x.example", "down", None, error)]);
+    let part = serde_json::to_value(screens::out_of_live()).unwrap();
+    let (paused, backoff): (Value, Value) = (
+        with(part.clone(), "/paused/0/reasons/0"),
+        with(part, "/backoff/0/reason"),
+    );
+    let mut backup = serde_json::to_value(screens::failed_backup()).unwrap();
+    backup["failures"] = 1.into();
+    backup["failed"] = json!([{ "table": "events", "partition": "202705", "backup": "2027-05-11T0140Z", "at_ms": 1,
+                                "detail": long }]);
+    let checked: ChecksDoc = read(with(golden("checks"), "/items/1/reason_text"));
+    type Render = Box<dyn Fn(&Style) -> String>;
+    let renders: [(&str, Render); 6] = [
+        ("candidates", Box::new(move |st| candidates(&candidate, st))),
+        ("sockets", Box::new(move |st| sockets(&page, st))),
+        ("paused", {
+            let doc = read(paused);
+            Box::new(move |st| relays_part(&doc, st))
+        }),
+        ("backoff", {
+            let doc = read(backoff);
+            Box::new(move |st| relays_part(&doc, st))
+        }),
+        ("backup", {
+            let doc = read(backup);
+            Box::new(move |st| backup_part(&doc, st))
+        }),
+        ("checks", Box::new(move |st| checks(&checked, st))),
+    ];
+    for (name, render) in renders {
+        let text = render(&pipe);
+        assert!(text.contains(&long), "{name}: {text}");
+        let text = render(&TTY);
+        assert!(
+            text.contains("xxx") && !text.contains(&"x".repeat(201)),
+            "{name}: {text}"
+        );
+    }
 }
 
 /// render::relay_list_pipe_has_every_field. Property: in a pipe `relay list` prints every field of each row, separated

@@ -508,8 +508,9 @@ fn maintain_row(
 
 // alerts::collect_judges_maintain. Property: collect evaluates `RoleDown` for maintain at its own tick and carries its
 // value in its part of the `governor` row. With the row of maintain 31 s old the part names it, and `status` gives the
-// verdict `fail`, the reason `RoleDown` and the fix with the name of maintain; with the row 30 s old, a row `stopped` a
-// day ago, no row, or only an old row of census, the part names nothing and the verdict is `ok`. The fourth start of
+// verdict `fail`, the reason `RoleDown` and the fix with the name of maintain; with the row 30 s old or a row `stopped`
+// a day ago the part names nothing and the verdict is `ok`. An old row of census is no row of maintain: the part names
+// nothing, and the verdict of `status` is that of census. The fourth start of
 // maintain that collect sees in 10 min is down too, also while each row is fresh, and 10 min after the last it is not.
 // The part gives that count once no start can be missing from it, and before that only past the limit. Race: maintain
 // writes its row while collect reads it; the read sees one of the two rows whole. Restricted: a tick that cannot read
@@ -529,11 +530,14 @@ async fn collect_judges_maintain() {
     let hour_ago = base - s(3_600);
     let put = async |row: RoleStatus| upsert(db.postgres(), &row).await.unwrap();
 
-    put(RoleStatus {
-        role: Name::Census,
-        ..maintain_row(base - s(900), hour_ago, State::Running)
-    })
-    .await;
+    let census = async |at| {
+        put(RoleStatus {
+            role: Name::Census,
+            ..maintain_row(at, hour_ago, State::Running)
+        })
+        .await;
+    };
+    census(base - s(900)).await;
     role.tick(base).await;
     let first = part(&db).await;
     let nothing = MaintainSeen::default();
@@ -545,7 +549,19 @@ async fn collect_judges_maintain() {
     });
     assert_eq!(first.no_other, sample);
 
+    let rows = status::read(&mut c, base).await.unwrap();
+    let v = status::build(&rows, &derived, unix_ms(base))
+        .unwrap()
+        .doc
+        .verdict;
+    assert_eq!(
+        (v.state, v.reason.as_deref()),
+        (VerdictState::Fail, Some("RoleDown"))
+    );
+    assert_eq!(v.fix, ["docker compose ps", "docker compose logs census"]);
+
     let at = base + s(10);
+    census(at).await;
     for (age_s, state, down) in [
         (30, State::Running, None),
         (31, State::Running, Some("maintain status row 31 s old")),

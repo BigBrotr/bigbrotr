@@ -1567,7 +1567,8 @@ fn roles_of_the_rows() {
     assert_eq!(states, [RoleState::Stale, RoleState::Stopped]);
     assert_eq!(stale.verdict.state, VerdictState::Fail);
     assert_eq!(stale.verdict.reason.as_deref(), Some("RoleDown"));
-    assert_eq!(stale.verdict.fix, ["docker compose up -d census"]);
+    let fix = ["docker compose ps", "docker compose logs census"];
+    assert_eq!(stale.verdict.fix, fix);
 
     let closed = |part_ms: i64| {
         let mut g = governor(NOW, Some(part(part_ms)));
@@ -1713,10 +1714,6 @@ fn backup_of_the_rows() {
             Some("no \u{1b}[31mroom\u{202e}"),
         ),
         run("backup verify", job::State::Failed, None),
-        BackupRun {
-            ended: None,
-            ..run("backup verify", job::State::Running, None)
-        },
     ];
     (failed.failures, failed.last_failure) = (1, Some(at(NOW - 3_600_000)));
     failed.failed = vec![job::FailedProof {
@@ -1726,7 +1723,7 @@ fn backup_of_the_rows() {
         at: at(NOW - 3_600_000),
         detail: Some("restore".to_owned()),
     }];
-    let v = of(Some(json!("s3")), failed);
+    let v = of(Some(json!("s3")), failed.clone());
     assert_eq!(
         v.doc.backup.as_ref().unwrap().verify.last_failure_ms,
         Some(NOW - 3_600_000)
@@ -1735,7 +1732,6 @@ fn backup_of_the_rows() {
     assert_eq!(part.fix, ["bigbrotr backup run", "bigbrotr backup verify"]);
     let text = text::backup_part(&part, &PIPE);
     for line in [
-        "running\tbackup verify\tstarted 2 h ago, no end yet\n",
         "error\tno \\u{001b}[31mroom\\u{202e}\n",
         "error\tits process ended before it wrote an error\n",
         "failed\tevents/202705\t2027-05-12T0140Z\trestore\n",
@@ -1743,4 +1739,15 @@ fn backup_of_the_rows() {
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
+    // While one of the two runs, another one only waits for its lock.
+    failed.runs.push(BackupRun {
+        ended: None,
+        ..run("backup verify", job::State::Running, None)
+    });
+    let text = text::backup_part(&of(Some(json!("s3")), failed).backup_part(), &PIPE);
+    let running = "running\tbackup verify\tstarted 2 h ago, no end yet\n";
+    assert!(
+        text.contains(running) && !text.contains("\nfix\t"),
+        "{text}"
+    );
 }

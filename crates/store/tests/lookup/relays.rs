@@ -1678,13 +1678,17 @@ async fn relay_list_filters() {
             }),
             urls_of(&db, "s.class = 'nip77'").await,
         ),
-        // a relay with no status row of collect is `probe`, the state it starts in
+        // a collected relay with no status row is `probe`, the state it starts in; one that collect never asked has none
         (
             known(RelayFilter {
                 socket: vec![Socket::Probe, Socket::Backoff, Socket::Probe],
                 ..RelayFilter::default()
             }),
-            urls_of(&db, "s.socket IS NULL OR s.socket IN ('probe', 'backoff')").await,
+            urls_of(
+                &db,
+                "s.socket IN ('probe', 'backoff') OR (s.socket IS NULL AND r.state = 'active')",
+            )
+            .await,
         ),
         (
             RelayFilter {

@@ -55,14 +55,21 @@ pub(crate) struct Running {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct RunRow {
-    /// `done` or `failed`.
-    pub(crate) state: String,
+    pub(crate) state: RunState,
     /// The backup that it worked on; null for a run refused before it had one.
     pub(crate) backup: Option<String>,
     pub(crate) started_ms: i64,
     pub(crate) ended_ms: Option<i64>,
     /// Why it failed; null when it did not, and when its process died.
     pub(crate) error: Option<String>,
+}
+
+/// How a run that ended came out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RunState {
+    Done,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -88,7 +95,10 @@ pub(crate) struct FailedProof {
 impl From<&BackupRun> for RunRow {
     fn from(r: &BackupRun) -> RunRow {
         RunRow {
-            state: r.state.as_str().to_owned(),
+            state: match r.state {
+                State::Failed => RunState::Failed,
+                _ => RunState::Done,
+            },
             backup: r.id.clone(),
             started_ms: unix_ms(r.started),
             ended_ms: r.ended.map(unix_ms),
@@ -123,6 +133,8 @@ impl View {
                 .find(|g| g.id == SetupId::Backup)
                 .map(|g| g.fix.clone())
                 .unwrap_or_default(),
+            // Both commands take the one job lock, so another one only waits for the one that runs.
+            Some(_) if running.is_some() => Vec::new(),
             Some(_) => {
                 let again = failed(run) || b.last_ok.is_none() || b.failures > 0;
                 let prove = failed(verify) || b.failures > 0;

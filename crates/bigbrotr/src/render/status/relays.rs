@@ -2,7 +2,7 @@
 //! three groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
 
 use super::super::form::{age_between, count, counted, minute, word};
-use super::super::inert::{inert, inert_line};
+use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
 use super::{LABEL, last_tick, no_state, relays as relay_count, runs, start, state_mark};
 use crate::cli::Style;
@@ -110,7 +110,7 @@ fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {
         PauseState::Paused => "paused (rate limit)".to_owned(),
         PauseState::Refusing => "refuses this installation".to_owned(),
     }];
-    facts.extend(p.reasons.iter().map(|r| inert_line(r)));
+    facts.extend(p.reasons.iter().map(|r| inert_field(style, r)));
     facts.push(format!("ends in {}", age_between(now_ms, p.until_ms)));
     facts.extend(
         p.refused_since_ms
@@ -122,7 +122,7 @@ fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {
 }
 
 fn backoff(style: &Style, b: &Backoff, now_ms: i64) -> Item {
-    let mut facts: Vec<String> = b.reason.iter().map(|r| inert_line(r)).collect();
+    let mut facts: Vec<String> = b.reason.iter().map(|r| inert_field(style, r)).collect();
     let attempts = u64::try_from(b.attempts).unwrap_or(0);
     facts.push(counted(
         style,

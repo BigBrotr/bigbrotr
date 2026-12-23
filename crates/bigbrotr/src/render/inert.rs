@@ -5,6 +5,7 @@
 use std::fmt::Write;
 
 use super::mark::Mark;
+use crate::cli::Style;
 
 /// The longest line of stranger text that a view prints: content, tags and URLs are cut to it, with `…`.
 pub(crate) const LINE_CHARS: usize = 200;
@@ -59,6 +60,16 @@ pub(crate) fn inert_json(json: &str) -> String {
 /// A stranger string as one field of a line: `inert`, cut to `LINE_CHARS`.
 pub(crate) fn inert_line(text: &str) -> String {
     inert_cut(text, LINE_CHARS)
+}
+
+/// A stranger string that can be long: one field of a line on a terminal, whole in a pipe, which is never cut
+/// (docs/spec/cli.md#first-screen, rule 1).
+pub(crate) fn inert_field(style: &Style, text: &str) -> String {
+    if style.tty {
+        inert_line(text)
+    } else {
+        inert(text)
+    }
 }
 
 /// `inert(text)` cut to `max` characters: the cut text ends with `…`.
@@ -284,8 +295,10 @@ mod tests {
 
     // Property: a hostile string in any string field of any v0.3 read document leaves the text with no control byte
     // but the line feeds and the tabs of the form, no listed code point, the same count of lines and tabs as the
-    // document with its own strings, and, but in `-q`, no line on a terminal longer than 1,000 characters. Source of
-    // truth: the lists of docs/spec/security.md#output and ECMA-48, and the text of the document with its own strings.
+    // document with its own strings, and, but in `-q`, no line on a terminal longer than 1,000 characters: the one line
+    // of the cursor of the next page is whole, because a part of a cursor is none. Source of truth: the lists of
+    // docs/spec/security.md#output and ECMA-48, docs/spec/cli.md#first-screen (rule 4: a cursor is never broken), and
+    // the text of the document with its own strings.
     #[test]
     fn hostile_documents_render_inert() {
         use bigbrotr_core::doc::{
@@ -302,7 +315,9 @@ mod tests {
         use crate::render::status::tests as screens;
         use crate::render::{event, relay, status};
         use crate::status::RelayDoc as StatusRelayDoc;
+        use crate::status::backup::BackupDoc;
         use crate::status::parts::{CollectDoc, DiskDoc, HistoryDoc};
+        use crate::status::relays::RelaysDoc as OutOfLive;
 
         fn json(doc: impl serde::Serialize) -> Value {
             serde_json::to_value(doc).unwrap()
@@ -386,6 +401,17 @@ mod tests {
         far.last_error = Some("closed".to_owned());
         far.invalid = Some(serde_json::json!({ "id": "2" }));
         each!("status relay", json(far), StatusRelayDoc, status::relay);
+        each!(
+            "status relays",
+            json(screens::out_of_live()),
+            OutOfLive,
+            status::relays_part
+        );
+        let mut backup = json(screens::failed_backup());
+        backup["failures"] = 1.into();
+        backup["failed"] = serde_json::json!([{"table": "events", "partition": "202705", "at_ms": 1,
+            "backup": "2027-05-11T0140Z", "detail": "3 rows of 10"}]);
+        each!("status backup", backup, BackupDoc, status::backup_part);
         // The optional strings that the examples leave null or empty, filled: a delivery error, a warning, an
         // alert of a relay, a failed check with its reason, and the answer of each kind of refusal.
         let mut filled: Value = planned(golden("status"));
@@ -456,6 +482,11 @@ mod tests {
             "status disk/months/oldest/0/month",
             "status relay/last_error",
             "status relay/url",
+            "status relays/paused/0/reasons/0",
+            "status relays/backoff/0/reason",
+            "status backup/failed/0/detail",
+            "status backup/run/error",
+            "status backup/fix/0",
             "status filled/notify/last_error",
             "status filled/warnings/0/value",
             "status filled/roles/maintain/next/0/job",
@@ -500,8 +531,13 @@ mod tests {
                 }
                 // `-q` is for scripts: it keeps each value whole (a relay URL is at most 2,048 characters).
                 if style.tty && !style.quiet {
+                    let long = text.lines().filter(|l| l.chars().count() > 1000);
+                    let long: Vec<&str> = long.collect();
+                    let of_cursor = name.ends_with("/next");
                     assert!(
-                        text.lines().all(|l| l.chars().count() <= 1000),
+                        long.iter()
+                            .all(|l| of_cursor && l.starts_with("next: --cursor "))
+                            && long.len() <= 1,
                         "{name}: {text}"
                     );
                 }

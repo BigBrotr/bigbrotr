@@ -56,6 +56,8 @@ pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> S
             "{DASH}  no kind of this filter is stored ({})",
             skipped(&doc.skipped_kinds)
         );
+    } else if listing.first() && doc.page.next.is_some() {
+        let _ = writeln!(s, "no events in this part of the walk; it goes on");
     } else if listing.first() {
         let _ = writeln!(s, "no events");
     } else if !doc.skipped_kinds.is_empty() {
@@ -145,8 +147,8 @@ mod tests {
 
     // Property: on a terminal a page says what its filter asked for and did not get, and how to go on: the ids and the
     // coordinates of `not_found` by their number, the kinds that are not stored, the cursor whole; a page with no
-    // event says so. A pipe has the rows alone, and `--quiet` the ids. Source of truth:
-    // docs/spec/cli.md#author-coverage-query (`not found`) and docs/spec/api.md#res-events (null `items`).
+    // event says so, and that the walk goes on when it does. A pipe has the rows alone, and `--quiet` the ids. Source of
+    // truth: docs/spec/cli.md#author-coverage-query (`not found`) and docs/spec/api.md#res-events (null `items`).
     #[test]
     fn what_a_page_says() {
         let show = |doc: &EventsDoc, style: &Style| events(doc, style, &mut Listing::default());
@@ -176,6 +178,10 @@ mod tests {
         assert_eq!(show(&doc, &quiet), "e1\n");
 
         assert_eq!(show(&page(json!([]), &[], None), &TTY), "no events\n");
+        // A walk by arrival can find none in a page and more in the next one.
+        let walks = show(&page(json!([]), &[], Some("abc")), &TTY);
+        let goes_on = "no events in this part of the walk; it goes on\nnext: --cursor abc\n";
+        assert_eq!(walks, goes_on);
         let skipped = "—  no kind of this filter is stored (kind 4, 1059)\n";
         assert_eq!(show(&page(json!(null), &[], None), &TTY), skipped);
     }

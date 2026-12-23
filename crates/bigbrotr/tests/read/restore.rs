@@ -196,27 +196,47 @@ async fn asks_on_terminal() {
 }
 
 // Property: an answer that is not the id leaves the engines empty and exits 2 with the whole command as the way
-// forward, and no text of the binary repeats it: another id, the tag, nothing, 10,000 bytes that start with the id, and
-// control characters; so does the end of the input. Hostile: the long and the control answers. Race: a row written
-// while the question stands refuses the restore after the right answer. Source of truth: docs/spec/cli.md#rules and
-// #backup ("the answer is the id"), and the tables of both engines read here.
+// forward, and no text of the binary repeats it: another id, the tag, nothing, about 3,000 bytes that start with the id
+// (a line of a terminal holds 4,095), and control characters; so does the end of the input. Hostile: the long and the
+// control answers. Race: a row written while the question stands refuses the restore after the right answer. Source of
+// truth: docs/spec/cli.md#rules and #backup ("the answer is the id"), and the tables of both engines read here.
 #[tokio::test]
 async fn wrong_answer_changes_nothing() {
     let hosts = Hosts::new().await;
     let long = format!("{}{}x\n", hosts.id, " ".repeat(3_000));
     let fix = format!("bigbrotr restore {TAG} --confirm={}", hosts.id);
-    for (answer, says) in [
-        ("2020-01-01T0000Z\n", "does not name the object"),
-        ("pre-0.3.0\n", "does not name the object"),
-        ("\n", "does not name the object"),
-        (long.as_str(), "does not name the object"),
-        ("\u{202e}\u{9b}31m\n", "does not name the object"),
-        ("", "restore needs the backup id to go on"),
+    // Each answer, what the refusal says, and the texts that only a repeated answer can bring into it.
+    for (answer, says, typed) in [
+        (
+            "2020-01-01T0000Z\n",
+            "does not name the object",
+            &["2020-01-01"][..],
+        ),
+        ("pre-0.3.0\n", "does not name the object", &["pre-0.3.0"]),
+        ("\n", "does not name the object", &[]),
+        (
+            long.as_str(),
+            "does not name the object",
+            &[hosts.id.as_str(), "    x"],
+        ),
+        (
+            "\u{202e}\u{9b}31m\n",
+            "does not name the object",
+            &["\u{202e}", "\u{9b}", "202e", "31m"],
+        ),
+        ("", "restore needs the backup id to go on", &[]),
     ] {
         let (code, shown) = hosts.restore(&hosts.new, TAG, answer);
         assert_eq!(code, Some(2), "{answer:?}: {shown}");
         let (_, after) = shown.split_once(QUESTION).unwrap();
-        assert!(after.contains(says) && after.contains(&fix), "{shown}");
+        // The terminal echoes the answer, so the text of the binary is what follows it.
+        let (_, said) = after.split_once("error:").unwrap();
+        assert!(said.contains(says) && said.contains(&fix), "{shown}");
+        // The way forward has the tag and the id by itself.
+        let said = said.replace(&fix, "");
+        for text in typed {
+            assert!(!said.contains(text), "{text:?} of {answer:?}: {said}");
+        }
         assert_eq!(hosts.tables().await, (0, 0), "{answer:?}");
     }
 

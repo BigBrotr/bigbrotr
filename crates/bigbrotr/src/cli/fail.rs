@@ -239,8 +239,14 @@ impl Action<'_> {
         out: &crate::cli::Out,
         question: impl FnOnce(&crate::cli::Style) -> String,
     ) -> Result<(), Failure> {
-        match out.ask(question, &format!("Type {} to confirm: ", self.asks)) {
-            Some(answer) => self.confirm_on(Some(&answer), true).map(|_| ()),
+        let answer = out.ask(question, &format!("Type {} to confirm: ", self.asks));
+        self.answered(answer.as_deref())
+    }
+
+    /// What the typed `answer` allows; `None` is the end of the input.
+    pub(crate) fn answered(&self, answer: Option<&str>) -> Result<(), Failure> {
+        match answer {
+            Some(answer) => self.confirm_on(Some(answer), true).map(|_| ()),
             None => Err(self.refused(
                 format!("{} needs {} to go on", self.title, self.asks),
                 "the input ended before an answer; nothing was changed".into(),

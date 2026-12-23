@@ -255,7 +255,9 @@ fn ended(rows: &[Alert], now_ms: i64) -> Vec<EndedAlert> {
 }
 
 /// The verdict of docs/spec/flow.md#alerts at the time of the read: a stale role, then a maintain that collect found
-/// down, then the rules that maintain left firing. With no rule evaluated it judges the roles alone.
+/// down, then the rules that maintain left firing. With no rule evaluated it judges the roles alone. The way forward
+/// is that of `RoleDown`; for collect it is the start of the role, as its line has it, because nothing is archived
+/// until then.
 fn verdict(roles: &Roles, maintain_down: bool, rows: &[Alert], firing: &[&AlertDoc]) -> Verdict {
     let down = |fix: Vec<String>| Verdict {
         state: VerdictState::Fail,
@@ -269,7 +271,10 @@ fn verdict(roles: &Roles, maintain_down: bool, rows: &[Alert], firing: &[&AlertD
     ];
     let stale = states.iter().find(|(_, s)| *s == Some(RoleState::Stale));
     if let Some((role, _)) = stale {
-        return down(text::start(role).to_vec());
+        return down(match *role {
+            "collect" => text::start(role).to_vec(),
+            role => alerts::role_fix(role),
+        });
     }
     if maintain_down {
         return down(alerts::role_fix("maintain"));

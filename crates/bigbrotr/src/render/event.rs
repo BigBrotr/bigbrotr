@@ -15,7 +15,7 @@ use super::form::{
     Columns, DASH, DOT, Listing, count, day, first_items, milli, minute, second, secs_ms, span,
     table, word,
 };
-use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
+use super::inert::{LINE_CHARS, inert, inert_cut, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::Screen;
 use super::status::docs;
@@ -104,7 +104,7 @@ pub(crate) fn event(doc: &EventDoc, page: &SightingsDoc, style: &Style) -> Strin
                 delay_ms,
                 ..
             } => Some(vec![
-                relay_cell(style, relay),
+                inert_field(style, relay),
                 with_mark(seen(*word_seen), style),
                 word(method),
                 milli(*first_seen_ms),
@@ -260,13 +260,13 @@ pub(crate) fn absence(page: &SightingsDoc, style: &Style, listing: &mut Listing)
                 proof,
                 ..
             } => vec![
-                relay_cell(style, relay),
+                inert_field(style, relay),
                 with_mark(ABSENT, style),
                 minute(*absent_as_of_ms),
                 proof_text(proof),
             ],
             Sighting::Unknown { relay, reason, .. } => vec![
-                relay_cell(style, relay),
+                inert_field(style, relay),
                 with_mark(UNKNOWN, style),
                 DASH.to_owned(),
                 word(reason).replace('_', " "),
@@ -278,7 +278,7 @@ pub(crate) fn absence(page: &SightingsDoc, style: &Style, listing: &mut Listing)
                 first_seen_ms,
                 ..
             } => vec![
-                relay_cell(style, relay),
+                inert_field(style, relay),
                 with_mark(seen(*word_seen), style),
                 DASH.to_owned(),
                 format!("{} {}", word(method), milli(*first_seen_ms)),
@@ -335,15 +335,6 @@ fn proof_text(proof: &Proof) -> String {
             r.session,
             word(&r.cause)
         ),
-    }
-}
-
-/// A relay URL of a page: cut to a line on a terminal.
-fn relay_cell(style: &Style, relay: &str) -> String {
-    if style.tty {
-        inert_cut(relay, LINE_CHARS)
-    } else {
-        inert(relay)
     }
 }
 
