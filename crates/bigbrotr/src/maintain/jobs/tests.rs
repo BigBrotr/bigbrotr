@@ -683,10 +683,7 @@ async fn locators_after_a_restore() {
         names
     });
     assert_eq!(first.await, ["relay_map", "day_checks", "locators"]);
-    assert_eq!(
-        open().await,
-        ["by_arrival", "by_author", "by_time", "tags"]
-    );
+    assert_eq!(open().await, ["by_arrival", "by_author", "by_time", "tags"]);
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
 
