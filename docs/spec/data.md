@@ -324,7 +324,7 @@ Release: v0.1. The columns, types, key, `method` values and `src` meaning, and t
 <a id="sessions"></a>
 ## sessions: the proof of coverage
 
-"We do not have it" and "we did not ask" are two answers. `sessions` is the only proof of coverage: what was asked of which relay, with which filter, over which window, and how it ended. One row is written at open with `ended = 0` (1970-01-01); the final row has the close time in `ended`, so it replaces the open row in the merge.
+"We do not have it" and "we did not ask" are two answers. `sessions` is the only proof of coverage: what was asked of which relay, with which filter, over which window, and how it ended. One row is written at open with `ended = 0` (1970-01-01); the final row has the close time in `ended`, so it replaces the open row in the merge. A history session that asked its relay nothing has no row ([collect.md#asked](collect.md#asked)).
 
 ```sql
 CREATE TABLE bigbrotr.sessions (

@@ -2841,7 +2841,7 @@ impl Runner {
             }
             self.revisited(run.relay, &revisit, e.status, e.window);
         }
-        let (status, written) = (e.status, e.window);
+        let (status, written, asked) = (e.status, e.window, e.asked);
         if matches!(status, Status::Violation | Status::Inconsistent) {
             let ended = u64::try_from(e.ended_ms.div_euclid(1_000)).unwrap_or(0);
             self.failed.insert(run.relay, ended);
@@ -2854,7 +2854,7 @@ impl Runner {
             let errors = self.neg_errors.entry(run.relay).or_default();
             match status {
                 Status::Ok => *errors = 0,
-                Status::Interrupted if run.own_close => *errors += 1,
+                Status::Interrupted if run.own_close && asked => *errors += 1,
                 _ => {}
             }
         }

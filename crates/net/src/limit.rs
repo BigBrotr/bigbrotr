@@ -98,6 +98,8 @@ pub struct Limit<S> {
     /// Bytes read with no series: the HTTP answer of the upgrade, and on a live socket the bytes since its last frame.
     uncounted: u64,
     gate: Option<Gate>,
+    /// The bytes left that the socket reads while its owner has no request on it (`Limit::idle`).
+    idle: Option<usize>,
 }
 
 impl<S: std::fmt::Debug> std::fmt::Debug for Limit<S> {
@@ -128,6 +130,7 @@ impl<S> Limit<S> {
             counter: None,
             uncounted: 0,
             gate: None,
+            idle: None,
         }
     }
 
@@ -173,6 +176,13 @@ impl<S> Limit<S> {
                 gate.stamp += 1;
             }
         }
+    }
+
+    /// With `bytes` the socket has no request: it reads at most so many bytes, outside the budget, and then fails. A take
+    /// for each socket that stands without work would keep from the budget what no relay sends; and nothing asked for
+    /// what comes, so a relay that goes on sending must not go on for ever. `None`: its next request goes out.
+    pub(crate) fn idle(&mut self, bytes: Option<usize>) {
+        self.idle = bytes;
     }
 
     /// A number that changes at each start and each end of a wait for the budget, odd while one waits: a reader that
@@ -248,9 +258,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for Limit<S> {
                 frames.waker = Some(cx.waker().clone());
                 return Poll::Pending;
             }
-            let room = match this.gate.as_mut() {
-                Some(gate) => ready!(gate.room(cx)),
-                None => CHUNK,
+            let room = match (this.idle, this.gate.as_mut()) {
+                (Some(0), _) => return Poll::Ready(Err(io::Error::other("too much unasked"))),
+                (Some(left), _) => left.min(CHUNK),
+                (None, Some(gate)) => ready!(gate.room(cx)),
+                (None, None) => CHUNK,
             };
             let mut chunk = ReadBuf::new(frames.chunk.get_mut(..room).unwrap_or_default());
             ready!(Pin::new(&mut this.io).poll_read(cx, &mut chunk))?;
@@ -266,7 +278,9 @@ impl<S: AsyncRead + Unpin> AsyncRead for Limit<S> {
                 }
                 None => this.uncounted = this.uncounted.saturating_add(read),
             }
-            if let Some(held) = this.gate.as_mut().and_then(|g| g.held.as_mut()) {
+            if let Some(left) = this.idle.as_mut() {
+                *left = left.saturating_sub(n);
+            } else if let Some(held) = this.gate.as_mut().and_then(|g| g.held.as_mut()) {
                 held.spend(read);
             }
             frames.feed(n);

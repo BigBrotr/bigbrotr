@@ -488,6 +488,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         Report::Need { session, .. }
         | Report::Have { session, .. }
         | Report::Piece { session, .. }
+        | Report::Asked { session }
         | Report::Checkpoint { session, .. }
         | Report::Checked { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
@@ -2712,6 +2713,7 @@ mod neg;
 mod probe;
 mod refetch;
 mod relays;
+mod requests;
 mod retry;
 mod revisit;
 mod room;

@@ -137,6 +137,9 @@ pub struct SessionOpen {
     /// The history session whose window this one asks once more after AUTH (`Shared::auth`): the relay refused that
     /// one, and its end came before. `None` for every other session.
     pub retries: Option<SessionId>,
+    /// A request of the session went out. A history session opens before that, and has no row until its
+    /// `Report::Asked`.
+    pub asked: bool,
 }
 
 /// The final row of a session: every field that collect writes (docs/spec/collect.md#sessions).
@@ -171,6 +174,9 @@ pub struct SessionEnd {
     /// `neg`: up to 100 ids announced and never served.
     pub unserved: Vec<EventId>,
     pub status: Status,
+    /// A request of the session went out to the relay: with none it says nothing of the relay
+    /// (docs/spec/collect.md#sessions).
+    pub asked: bool,
     /// The start of the relay's oldest live gap that no recovery answered, as this end leaves it: `Some` for a live
     /// session or a live recovery, with `None` inside when the relay has no such gap; `None` for every other session,
     /// which changes no gap (docs/spec/collect.md#live, "the kept start of a gap").
@@ -333,6 +339,11 @@ pub enum Report {
     /// of its socket, the history part at the end of a work item. Two reports of one relay and bucket add up.
     Delivered(Delivered),
     SessionOpen(SessionOpen),
+    /// The first request of a history session went out, and the relay did not close the socket before it read it: the
+    /// session has a row from now on.
+    Asked {
+        session: SessionId,
+    },
     SessionEnd(SessionEnd),
 }
 
@@ -1057,10 +1068,19 @@ struct Running {
     /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
     /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
     within: Option<Duration>,
+    /// A history session with no request out yet (`Report::Asked`).
+    unasked: bool,
     span: Span,
 }
 
 impl Running {
+    /// The end of `within` for the request that went out last.
+    fn until(&self) -> Option<Duration> {
+        self.within
+            .zip(self.sent)
+            .map(|(within, sent)| sent + within)
+    }
+
     /// The `filter` column: the members of the filter asked, then the notes.
     fn filter_json(&self) -> String {
         let mut members = vec![self.filter.members(), self.kinds.note()];
@@ -1228,6 +1248,7 @@ impl<R> Ctx<R> {
             sent: None,
             sent_ms: 0,
             within: None,
+            unasked: false,
             span,
         }
     }
@@ -1243,6 +1264,7 @@ impl<R> Ctx<R> {
             filter: s.filter_json(),
             started_ms: s.started_ms,
             retries: s.retries,
+            asked: !s.unasked,
         })
     }
 
@@ -1288,6 +1310,7 @@ impl<R> Ctx<R> {
             rejected: s.rejected,
             unserved: Vec::new(),
             status,
+            asked: !s.unasked,
             gap_from_ms,
         })
     }

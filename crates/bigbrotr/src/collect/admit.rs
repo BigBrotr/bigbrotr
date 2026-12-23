@@ -953,6 +953,8 @@ struct Open {
     /// row went before it came (docs/spec/flow.md#history-memory, "The hold").
     opened: bool,
     asked: Asked,
+    /// The row at open of a history session that asked its relay nothing yet (`Report::Asked`).
+    row: Option<SessionRow>,
     started_ms: i64,
     /// Copies of the session that wait for a fallback answer: its final row waits for them.
     pending: u32,
@@ -983,6 +985,7 @@ impl Open {
             runner,
             opened: false,
             asked: Asked::default(),
+            row: None,
             started_ms: 0,
             pending: 0,
             out_of_filter: 0,
@@ -1294,10 +1297,20 @@ impl Stage {
                 if o.method == Method::Neg {
                     open.claims = Some(Claims::new(seed));
                 }
-                match self.open_row(o) {
-                    Some(row) => self.send(Item::Session(row, Change::Keep)).await,
-                    None => Ok(()),
+                let (session, asked) = (o.session, o.asked);
+                let row = self.open_row(o);
+                match self.sessions.get_mut(&session) {
+                    Some(open) if !asked => {
+                        open.row = row;
+                        Ok(())
+                    }
+                    _ => self.send_open(row).await,
                 }
+            }
+            Report::Asked { session } => {
+                let open = self.sessions.get_mut(&session);
+                let row = open.and_then(|open| open.row.take());
+                self.send_open(row).await
             }
             Report::SessionEnd(mut e) => {
                 // An actor that stops opens no gap (`net::actor::Stop`), and its relay can come back to the registry
@@ -1342,6 +1355,13 @@ impl Stage {
                     },
                     None => e,
                 };
+                // It says nothing of its relay (docs/spec/collect.md#sessions). One of no history kind covers its window
+                // with no request: its row is the proof.
+                if !e.asked && e.window.is_empty() {
+                    self.sessions.remove(&e.session);
+                    self.ending(e.session);
+                    return Ok(());
+                }
                 self.last_end_ms = self.last_end_ms.max(e.ended_ms);
                 self.count_rejects(&e.rejected);
                 self.board.rejected(e.relay, e.ended_ms, &e.rejected);
@@ -2269,10 +2289,25 @@ impl Stage {
                 self.send(Item::Sample(sample)).await?;
             }
             self.send(Item::Session(row, pos)).await?;
-            let ending = self.hub.as_ref().map(|h| h.state().endings.remove(&id));
-            self.rows(Vec::new(), ending.flatten().unwrap_or_default());
+            self.ending(id);
         }
         Ok(())
+    }
+
+    /// The cursors that go with the end of `session` (`Hub::end`), once its final row went.
+    fn ending(&mut self, session: SessionId) {
+        let ending = self
+            .hub
+            .as_ref()
+            .and_then(|h| h.state().endings.remove(&session));
+        self.rows(Vec::new(), ending.unwrap_or_default());
+    }
+
+    async fn send_open(&mut self, row: Option<SessionRow>) -> Result<(), Closed> {
+        match row {
+            Some(row) => self.send(Item::Session(row, Change::Keep)).await,
+            None => Ok(()),
+        }
     }
 
     /// The rows of the bodies that came for a session, or on another socket (docs/spec/collect.md#nip77): the relay

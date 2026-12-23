@@ -40,6 +40,7 @@ fn open(id: u64, relay: RelayId, method: Method, filter: &str, at: i64) -> Repor
         filter: filter.into(),
         started_ms: at,
         retries: None,
+        asked: true,
     })
 }
 
@@ -69,6 +70,7 @@ fn end_with(
         rejected,
         unserved: Vec::new(),
         status: Status::Ok,
+        asked: true,
         gap_from_ms: None,
     })
 }

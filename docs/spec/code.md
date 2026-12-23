@@ -345,6 +345,8 @@ pub enum Report {
     SessionOpen(SessionOpen),     // the row at open: relay, method, filter, started (collect.md#sessions)
                                   // `retries`: the refused history session whose window this one asks once more
                                   // after AUTH (collect.md#auth); None for every other session
+    Asked { session: SessionId }, // the first request of a history session went out: its row at open goes
+                                  // (collect.md#asked)
     SessionEnd(SessionEnd),       // relay, method, access, filter, written window, counts, status (collect.md#sessions);
                                   // a live session or recovery: the gap start its end leaves (collect.md#live)
 }
