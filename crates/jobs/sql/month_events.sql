@@ -1,7 +1,7 @@
 -- The events of the slice {a} to {b} of a month with the ids {i} to {j}, one row each, with all that the monthly tables ask
 -- of an event (docs/spec/statistics.md#month-events): its facts, the removal rules that hold for it, the write relays of its
 -- author at created_at, and its copies, one per canonical relay seen holding it. From the rows up to the insert day {d}. A
--- pseudo relay of an import holds nothing.
+-- pseudo relay of an import holds nothing. The bodies come from month_bodies.
 INSERT INTO month_events_slice
 WITH
   toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC') AS cut,
@@ -33,9 +33,8 @@ WITH
            groupUniqArrayIf(dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id), r.id != 0) AS relays
     FROM write_relay_span AS w FINAL LEFT JOIN relays AS r ON r.url = w.url
     WHERE w.t_from < w.t_to AND w.marker != 'read' AND w.pubkey IN (
-      SELECT pubkey FROM events
-      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-        AND ins <= {d:UInt16})
+      SELECT pubkey FROM month_bodies
+      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
     GROUP BY w.pubkey, w.t_from),
   seen AS (
     SELECT p.created_at AS created_at, p.id AS id, any(p.k) AS kind, min(p.since) AS first,
@@ -73,6 +72,6 @@ SELECT c.created_at, c.id, c.kind, e.pubkey, e.content_len, e.d, e.named, c.rest
                               e.expires > 0 AND e.expires <= toUnixTimestamp(x.8), 'expired', 'unexplained')), c.copies)
 FROM seen AS c
 LEFT JOIN event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, since = never, until = never,
-                       gone = 0) AS e ON e.created_at = c.created_at AND e.id = c.id
+                       gone = 0, source = '^month_bodies$') AS e ON e.created_at = c.created_at AND e.id = c.id
 ASOF LEFT JOIN lists AS l ON l.pubkey = e.pubkey AND l.t_from <= c.created_at
 SETTINGS join_use_nulls = 0

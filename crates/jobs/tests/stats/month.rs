@@ -206,9 +206,10 @@ async fn slices_sum() {
     assert_eq!(rows_of(&rig).await, one);
 }
 
-// Property: the due tables of a month run together, from one read of its events: `month_events` alone reads `sightings` and
-// `events` over the month, once per slice, and the slices do not overlap; `deletion_compliance` reads the sightings and the
-// bodies of the requests that it found by their keys, and no other table reads either. Every table has one `as_of` and the
+// Property: the due tables of a month run together, from one read of its events: `month_events` alone reads `sightings`
+// over the month, once per slice, and the slices do not overlap; `month_bodies` alone reads `events` over it, once.
+// `deletion_compliance` reads the sightings and the bodies of the requests that it found by their keys, and no other table
+// reads either. Every table has one `as_of` and the
 // rows that a run of it alone gives. Source of truth: `system.query_log`, and the runs of one table.
 #[tokio::test]
 async fn one_read_for_all() {
@@ -247,7 +248,7 @@ async fn one_read_for_all() {
     apart(&slices);
     let kinds: Vec<String> = all
         .iter()
-        .chain(&["month_events"])
+        .chain(&["month_bodies", "month_events"])
         .map(|k| format!("'{k}'"))
         .collect();
     let of = async |table: &str| -> Vec<String> {
@@ -259,13 +260,11 @@ async fn one_read_for_all() {
         );
         rig.db.query_log(&sql, 2).await
     };
-    for table in ["sightings", "events"] {
-        assert_eq!(
-            of(table).await,
-            ["deletion_compliance", "month_events"],
-            "{table}"
-        );
+    let read = [("sightings", "month_events"), ("events", "month_bodies")];
+    for (table, by) in read {
+        assert_eq!(of(table).await, ["deletion_compliance", by], "{table}");
     }
+    assert_eq!(sent(&rig, "month_bodies", 2).await.len(), months.len());
 
     for table in &all {
         for month in [202_610, MONTH] {

@@ -1180,6 +1180,18 @@ CREATE TABLE IF NOT EXISTS selective_absence_author (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
+-- The body rows of the month of a run, in the order of its slices: the key of events begins with the kind and the author
+CREATE TABLE IF NOT EXISTS month_bodies (
+  kind        UInt16               COMMENT 'Event kind.',
+  pubkey      FixedString(32)      COMMENT 'The author.',
+  created_at  UInt64               COMMENT 'created_at of the event.',
+  id          FixedString(32)      COMMENT 'Event id.',
+  content_len UInt32               COMMENT 'Bytes of content as received.',
+  tags        Array(Array(String)) COMMENT 'The d and expiration tags, and the p tags of a gift wrap.',
+  ver         UInt32               COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
+  ins         UInt16               COMMENT 'Insert day of the row.'
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+
 -- The events of one month, as the monthly tables read them (docs/spec/statistics.md#month-events), made new at each run: no
 -- fsync, and no view reads it
 CREATE TABLE IF NOT EXISTS month_events (
@@ -3452,7 +3464,9 @@ COMMENT 'How long each relay was reachable, and how fast it answered, in the las
 -- a range of the key of `events`: whether it is a version that is not the current one, whether its author asked to delete
 -- it, the canonical relays that its author vanished from at or after it (0: every relay), and when it expires (0: never).
 -- unplaced: `current` has neither this version nor a newer one, so it is superseded when it arrived more than a day before
--- its created_at, which its sightings say. d: the d tag of an addressable event. named: the keys that a gift wrap is for. {gone} = 1: only the events with a `gone` row whose `at` is in [since, until). The flags
+-- its created_at, which its sightings say. d: the d tag of an addressable event. named: the keys that a gift wrap is for.
+-- {gone} = 1: only the events with a `gone` row whose `at` is in [since, until). {source}: the bodies, `events` or the copy
+-- of a month that is read in the order of its slices, month_bodies, as a pattern of `merge`. The flags
 -- `hit` say that a joined row is there, so the result is the same with join_use_nulls on and off. event_presence says
 -- the same rule for one event.
 CREATE OR REPLACE VIEW event_causes AS
@@ -3471,7 +3485,7 @@ WITH
                      []), e.ver) AS named,
            kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS repl,
            concat(toString(kind), ':', lower(hex(pubkey)), ':', d) AS coord
-    FROM bigbrotr.events AS e
+    FROM merge(currentDatabase(), {source:String}) AS e
     WHERE e.created_at BETWEEN {a:UInt64} AND {b:UInt64} AND e.id BETWEEN unhex({i:String}) AND unhex({j:String})
       AND ({gone:UInt8} = 0 OR (e.created_at, e.id) IN (SELECT created_at, id FROM moved))
     GROUP BY e.created_at, e.id),
@@ -3538,7 +3552,8 @@ FROM (SELECT t.created_at AS created_at, t.id AS id, dictGetOrDefault('bigbrotr.
         AND t.id BETWEEN unhex({i:String}) AND unhex({j:String})
         AND t.at >= {since:DateTime64(3)} AND t.at < {until:DateTime64(3)}) AS g
 INNER JOIN bigbrotr.event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
-                                 since = {since:DateTime64(3)}, until = {until:DateTime64(3)}, gone = 1) AS ev
+                                 since = {since:DateTime64(3)}, until = {until:DateTime64(3)}, gone = 1,
+                                 source = '^events$') AS ev
         ON ev.created_at = g.created_at AND ev.id = g.id
 WHERE ev.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted'));
 

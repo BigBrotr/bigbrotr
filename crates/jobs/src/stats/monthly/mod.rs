@@ -44,8 +44,10 @@ const GROUP_MIN_SHARED: u64 = 10_000;
 const OVERLAP: &str = "overlap";
 /// The events of the month of a run, which every table but `author_volume_month` reads.
 const EVENTS: &str = "month_events";
+/// The bodies of that month, which `month_events` is made from.
+const BODIES: &str = "month_bodies";
 /// What the slices of a month count.
-const SLICED_BY: &[&str] = &["events"];
+const SLICED_BY: &[&str] = &[BODIES];
 /// The job lock of `month_events`.
 pub(super) const LOCK: &str = "month_events";
 /// Two tables of one run: the counts of one set of pairs, per kind and per author.
@@ -444,10 +446,13 @@ async fn months_of(
         took(job, session, table, month, Some(&pass), k, ran).await;
     }
     session.prove().await?;
-    place::renew(job.store, EVENTS).await
+    for table in [BODIES, EVENTS] {
+        place::renew(job.store, table).await?;
+    }
+    Ok(())
 }
 
-/// Fills `month_events` with `month`.
+/// Fills `month_events` with `month`, from one copy of its bodies.
 async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pass, Error> {
     const OF: &str = "relay_day";
     let row = derived::get(&session.pg, OF).await?;
@@ -456,13 +461,25 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
     })?;
     let day = day.done_ins;
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
-    let counts = count(job, SLICED_BY, (0, d), seconds(month)?, k).await?;
+    session.prove().await?;
+    for table in [BODIES, EVENTS] {
+        place::renew(job.store, table).await?;
+    }
+    let copy = Sliced {
+        target: Target::Working(BODIES),
+        sql: sql::load(BODIES)?,
+        params: &[],
+        tables: &["events"],
+        days: (0, u16::MAX),
+    };
+    let of_month = seconds(month)?;
+    let whole = Slice::new(*of_month.start(), *of_month.end());
+    sliced(job, session, copy, whole).await?;
+    let counts = count(job, SLICED_BY, (0, d), of_month, k).await?;
     let pass = Pass {
         d,
         slices: slices(&counts, k),
     };
-    session.prove().await?;
-    place::renew(job.store, EVENTS).await?;
     let params = [("d", d.into()), restricted()];
     let target = Target::Working(EVENTS);
     in_slices(job, session, sql::load(EVENTS)?, target, &params, &pass).await?;
