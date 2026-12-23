@@ -113,7 +113,7 @@ fn change_block_renders() {
     }
     let (head, rest) = text.split_once('\n').unwrap();
     let from = rest.find("  collect has run since").unwrap();
-    let to = rest.find("\n0 errors").unwrap() + 1;
+    let to = rest.find("\nwarning: ").unwrap() + 1;
     let shown = format!("$ bigbrotr config check\n{head}\n  …\n{}", &rest[from..to]);
     let of_spec = spec("config.md");
     let of_spec = of_spec.split("Example, a change (").nth(1).unwrap();
@@ -314,7 +314,7 @@ fn changes_of_other_keys() {
             json!(["clearnet", "tor"]),
             json!(["tor", "clearnet"]),
             "bigbrotr.toml:6",
-            every,
+            &["collect", "census", "maintain", "migrate"],
             &["the same items in another order"],
         ),
         row(

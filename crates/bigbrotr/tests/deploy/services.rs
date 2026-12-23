@@ -119,7 +119,7 @@ fn key_secrets_by_role(release: &Release) {
         .replace("[collect.kinds]\nencrypted = \"skip\"\n\n", "");
     fs::write(release.dir.join("bigbrotr.toml"), toml).unwrap();
     release.bigbrotr(&["config", "env"]);
-    release.up();
+    text(&release.compose(&["up", "-d"]), "up");
     assert!(running(release).contains("collect"));
     let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
     let identity = "BIGBROTR_IDENTITY_KEY_FILE=/run/secrets/identity_key";
@@ -157,10 +157,13 @@ fn services_follow_the_configuration() {
     fs::write(release.dir.join("bigbrotr.toml"), MONITOR_ONLY).unwrap();
     release.secret("probe_key", &"7".repeat(64));
     release.bigbrotr(&["config", "env"]);
-    release.wait_for(&[]);
+    release.wait_for(&["maintain", "tor"]);
+    text(&release.compose(&["up", "-d"]), "up");
     let mut cases = Cases::default();
-    cases.run("monitor_only_stack", || monitor_only_stack(&release));
     cases.run("tor_container", || tor_container(&release));
+    // The first round of the census ends at the next 5 minutes of the clock, and the row comes a minute later.
+    release.wait_for(&[]);
+    cases.run("monitor_only_stack", || monitor_only_stack(&release));
     cases.run("key_secrets_by_role", || key_secrets_by_role(&release));
 }
 
