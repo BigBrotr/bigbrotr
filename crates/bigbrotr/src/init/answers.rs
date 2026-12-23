@@ -1,0 +1,378 @@
+//! The answers of the four questions and of the flags, and what they give (docs/spec/config.md#questions). `draft` reads
+//! them through the parser of `bigbrotr.toml`, so an answer is right exactly when its line of the file is, and every
+//! number comes from the file that `init` would write.
+
+use std::fmt::Write as _;
+
+use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::{Kind, Level, shell_word};
+
+use crate::cli::Failure;
+use crate::cli::args::InitArgs;
+use crate::config::estimate::Disk;
+use crate::config::kinds::{Left, level_name, rank};
+use crate::config::seeds::Seeds;
+use crate::config::{self, Config, Derived, GB, Since, duration, kind_left, size};
+use crate::date::Date;
+
+/// Question 1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Which {
+    Discovered,
+    /// The first N relays of the seed list.
+    Seeds(usize),
+    Own(Vec<RelayUrl>),
+}
+
+/// The answers and the flags that write a line of `bigbrotr.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Answers {
+    pub(super) which: Which,
+    /// Question 2: `full`, `lean` or `meta`.
+    pub(super) store: Level,
+    /// `--kinds`: numbers and ranges, sorted; empty: every kind.
+    pub(super) kinds: Vec<Left>,
+    /// `--encrypted`, when it is another level than `store` and `kinds` give.
+    pub(super) encrypted: Option<Level>,
+    pub(super) provenance: bool,
+    pub(super) since: Since,
+    /// `None`: the computed need.
+    pub(super) memory: Option<u64>,
+}
+
+/// The answers as a checked file: its keys, and what they give.
+pub(super) struct Draft {
+    pub(super) config: Config,
+    pub(super) derived: Derived,
+}
+
+impl Default for Answers {
+    /// Enter at every question.
+    fn default() -> Answers {
+        Answers {
+            which: Which::Discovered,
+            store: Level::Full,
+            kinds: Vec::new(),
+            encrypted: None,
+            provenance: true,
+            since: Since::All,
+            memory: None,
+        }
+    }
+}
+
+/// `discovered` or `seeds:N`. `Err` names the flag of a URL; a URL that can hold a secret is not repeated.
+pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
+    if text == "discovered" {
+        return Ok(Which::Discovered);
+    }
+    let Some(n) = text.strip_prefix("seeds:") else {
+        let url = canonical(text).ok().filter(|url| !url.secret_path());
+        let url = url.as_ref().map_or("wss://x", RelayUrl::as_str);
+        return Err(format!(
+            "--relays takes discovered or seeds:N; for a URL write --relay {url}"
+        ));
+    };
+    best(n, seeds)
+}
+
+/// The best `n` relays of the seed list.
+pub(super) fn best(n: &str, seeds: &Seeds) -> Result<Which, String> {
+    let most = seeds.lines.len();
+    match n.parse() {
+        Ok(n) if (1..=most).contains(&n) => Ok(Which::Seeds(n)),
+        _ => Err(format!(
+            "the seed list has {most} relays: write a number from 1 to {most}"
+        )),
+    }
+}
+
+/// `all`, `none`, a day, a month, or a duration in its short or its long form.
+pub(super) fn since(text: &str) -> Result<Since, String> {
+    match text {
+        "all" => return Ok(Since::All),
+        "none" => return Ok(Since::None),
+        _ => {}
+    }
+    if let Some(day) = Date::parse_day(text).or_else(|| Date::parse_month(text)) {
+        return Ok(Since::Day(day));
+    }
+    match duration(text) {
+        Ok(since) => Ok(since),
+        Err(Some(long)) => duration(&long).map_err(|_| long),
+        Err(None) => Err(String::new()),
+    }
+    .map_err(|_| {
+        "write all, a duration such as 180d, a month such as 2025-01, a date such as 2025-01-01, or none"
+            .to_owned()
+    })
+}
+
+/// `--since` in its short form: `180d`.
+fn since_flag(since: Since) -> String {
+    match since {
+        Since::Back(n, unit) => format!("{n}{}", unit.short()),
+        other => other.to_string(),
+    }
+}
+
+/// `0,3,30000-30099`: numbers and closed ranges, sorted, each once.
+pub(super) fn kinds(text: &str) -> Result<Vec<Left>, String> {
+    let mut kinds = text
+        .split(',')
+        .map(|kind| kind_left(kind.trim()))
+        .collect::<Result<Vec<Left>, String>>()?;
+    kinds.sort_by_key(|k| k.span());
+    kinds.dedup();
+    Ok(kinds)
+}
+
+/// The kinds as `--kinds` takes them.
+pub(super) fn kind_list(kinds: &[Left]) -> String {
+    let kinds: Vec<String> = kinds
+        .iter()
+        .filter_map(|k| k.span())
+        .map(|(a, b)| {
+            if a == b {
+                a.to_string()
+            } else {
+                format!("{a}-{b}")
+            }
+        })
+        .collect();
+    kinds.join(",")
+}
+
+impl Answers {
+    /// The answers of the flags; a question without its flag has its default.
+    pub(super) fn of(args: &InitArgs, seeds: &Seeds) -> Result<Answers, Failure> {
+        let usage = |title: &str| {
+            let title = title.to_owned();
+            |why: String| Failure::usage(title, why, vec!["bigbrotr init --help".into()])
+        };
+        let mut answers = Answers {
+            store: args.store.map_or(Level::Full, Into::into),
+            provenance: args.provenance.is_none(),
+            ..Answers::default()
+        };
+        if let Some(text) = &args.relays {
+            answers.which = which(text, seeds).map_err(usage("--relays is not an answer"))?;
+        }
+        if !args.relay.is_empty() {
+            let mut own = Vec::new();
+            for url in &args.relay {
+                let url = crate::cli::relay_url(url)?;
+                if !own.contains(&url) {
+                    own.push(url);
+                }
+            }
+            answers.which = Which::Own(own);
+        }
+        if let Some(text) = &args.kinds {
+            answers.kinds = kinds(text).map_err(usage("--kinds is not a list of kinds"))?;
+        }
+        if let Some(text) = &args.since {
+            answers.since = since(text).map_err(usage("--since is not an answer"))?;
+        }
+        if let Some(text) = &args.memory {
+            let bytes = size::parse(text).map_err(|e| e.to_string());
+            answers.memory = Some(bytes.map_err(usage("--memory is not a size"))?);
+        }
+        if let Some(level) = args.encrypted {
+            let level = level.into();
+            answers.encrypted = Some(level).filter(|l| *l != answers.implied());
+        }
+        Ok(answers)
+    }
+
+    /// The level of the encrypted kinds without `--encrypted`.
+    fn implied(&self) -> Level {
+        match self.store {
+            _ if !self.kinds.is_empty() => Level::Skip,
+            Level::Meta => Level::Meta,
+            _ => Level::Lean,
+        }
+    }
+
+    /// `encrypted` as the file writes it; `None`: its default, which needs no line.
+    fn encrypted(&self) -> Option<Level> {
+        let level = self.encrypted.unwrap_or_else(|| self.implied());
+        (self.encrypted.is_some() || level != Level::Lean).then_some(level)
+    }
+
+    /// The rules of `[collect.kinds]` but `encrypted`: the list, and the deletion and vanish requests at `lean`, without
+    /// which a list with a replaceable or an addressable kind shows deleted events as live.
+    pub(super) fn rules(&self) -> Vec<(Left, Level)> {
+        let mut rules: Vec<_> = self.kinds.iter().map(|k| (*k, self.store)).collect();
+        let current = |left: &Left| {
+            let (a, b) = left.span().unwrap_or((0, 0));
+            (a..=b).any(|k| {
+                matches!(
+                    Kind(k).class(),
+                    Some(KindClass::Replaceable | KindClass::Addressable)
+                )
+            })
+        };
+        let all = self.kinds.is_empty() && self.store == Level::Meta;
+        if all || self.kinds.iter().any(current) {
+            for request in [5, 62] {
+                let holds = |l: &Left| l.span().is_some_and(|(a, b)| (a..=b).contains(&request));
+                let kept =
+                    rules.iter().any(|(l, _)| holds(l)) && rank(self.store) >= rank(Level::Lean);
+                if !kept {
+                    rules.retain(|(l, _)| *l != Left::Kind(request));
+                    rules.push((Left::Kind(request), Level::Lean));
+                }
+            }
+        }
+        rules.sort_by_key(|(l, _)| l.span());
+        rules
+    }
+
+    /// The URLs of a listed answer, in the order of the file.
+    pub(super) fn urls<'a>(&'a self, seeds: &'a Seeds) -> Vec<&'a str> {
+        match &self.which {
+            Which::Discovered => Vec::new(),
+            Which::Seeds(n) => seeds
+                .lines
+                .iter()
+                .take(*n)
+                .map(|l| l.url.as_str())
+                .collect(),
+            Which::Own(own) => own.iter().map(RelayUrl::as_str).collect(),
+        }
+    }
+
+    /// The keys that the answers set, as TOML; `memory` in bytes of a whole GB.
+    fn keys(&self, seeds: &Seeds, memory: u64) -> String {
+        let mut text = "[collect]\n".to_owned();
+        let relays = match self.which {
+            Which::Discovered => "\"discovered\"".to_owned(),
+            _ => serde_json::Value::from(self.urls(seeds)).to_string(),
+        };
+        let _ = writeln!(text, "relays = {relays}\nsince = \"{}\"", self.since);
+        let default = if self.kinds.is_empty() {
+            self.store
+        } else {
+            Level::Skip
+        };
+        let _ = writeln!(text, "default = \"{}\"", level_name(default));
+        if !self.provenance {
+            text.push_str("provenance = \"off\"\n");
+        }
+        text.push_str("[collect.kinds]\n");
+        if let Some(level) = self.encrypted() {
+            let _ = writeln!(text, "encrypted = \"{}\"", level_name(level));
+        }
+        for (left, level) in self.rules() {
+            let _ = writeln!(text, "{} = \"{}\"", left.key(), level_name(level));
+        }
+        let _ = writeln!(text, "[resources]\nmemory = \"{}\"", size::text(memory));
+        text
+    }
+
+    /// The file of these answers, checked. `Err` is the rule that an answer breaks.
+    pub(super) fn draft(&self, seeds: &Seeds, today: Date) -> Result<Draft, String> {
+        let read = |memory: u64| {
+            let checked = config::check_text(self.keys(seeds, memory), today, seeds);
+            match checked.valid {
+                Some((config, derived)) => Ok(Draft { config, derived }),
+                None => {
+                    let error = checked.errors.first();
+                    Err(self.masked(error.map_or("", |f| f.message.as_str())))
+                }
+            }
+        };
+        let memory = match self.memory {
+            Some(memory) => memory,
+            // No answer but the memory depends on the memory, so any size that holds them all gives the need.
+            None => read(1_000_000 * GB)?.need(),
+        };
+        read(memory)
+    }
+
+    /// `--relays` and the other flags of the answers that differ from their default, each a word of a shell. A relay
+    /// with a secret path is left out.
+    pub(super) fn flags(&self, draft: &Draft) -> Vec<String> {
+        let mut flags = Vec::new();
+        let mut flag = |name: &str, value: &str| {
+            flags.push(name.to_owned());
+            flags.push(shell_word(value).into_owned());
+        };
+        match &self.which {
+            Which::Discovered => {}
+            Which::Seeds(n) => flag("--relays", &format!("seeds:{n}")),
+            Which::Own(own) => {
+                for url in own {
+                    flag("--relay", &shown(url));
+                }
+            }
+        }
+        if self.store != Level::Full {
+            flag("--store", level_name(self.store));
+        }
+        if !self.kinds.is_empty() {
+            flag("--kinds", &kind_list(&self.kinds));
+        }
+        if let Some(level) = self.encrypted {
+            flag("--encrypted", level_name(level));
+        }
+        if !self.provenance {
+            flag("--provenance", "off");
+        }
+        if self.since != Since::All {
+            flag("--since", &since_flag(self.since));
+        }
+        if draft.derived.memory != draft.need() {
+            flag("--memory", &size::text(draft.derived.memory));
+        }
+        flags
+    }
+
+    /// `text` without the secret path of a relay.
+    fn masked(&self, text: &str) -> String {
+        let Which::Own(own) = &self.which else {
+            return text.to_owned();
+        };
+        own.iter()
+            .filter(|url| url.secret_path())
+            .fold(text.to_owned(), |text, url| {
+                text.replace(url.as_str(), &shown(url))
+            })
+    }
+
+    /// Whether a relay of the answer has a secret path, which no text but the list of the file shows.
+    pub(super) fn has_secret(&self) -> bool {
+        matches!(&self.which, Which::Own(own) if own.iter().any(RelayUrl::secret_path))
+    }
+}
+
+impl Draft {
+    /// The default of question 4: the computed need in whole GB, at least the smallest supported memory.
+    pub(super) fn need(&self) -> u64 {
+        super::whole_need(self.derived.need)
+    }
+
+    /// The numbers of the disk; `Err` says why there are none.
+    pub(super) fn disk(&self) -> Result<&Disk, &str> {
+        match &self.derived.estimate {
+            Ok(estimate) => estimate
+                .disk
+                .as_ref()
+                .ok_or("unknown until 24 h of collection"),
+            Err(why) => Err(why),
+        }
+    }
+}
+
+/// A relay URL in a text for people: the path of a secret one is `/…` (docs/spec/data.md, `export --public`).
+pub(crate) fn shown(url: &RelayUrl) -> String {
+    if !url.secret_path() {
+        return url.as_str().to_owned();
+    }
+    let host = url.as_str().find(url.host()).unwrap_or(0);
+    let path = url.as_str()[host..].find('/');
+    let end = path.map_or(url.as_str().len(), |at| host + at);
+    format!("{}/…", &url.as_str()[..end])
+}

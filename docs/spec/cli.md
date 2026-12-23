@@ -299,7 +299,7 @@ Keys that are flags only, never questions ([config.md#questions](config.md#quest
 - `--kinds <list>` (numbers and closed ranges, for example `--kinds 0,3,10002,10050`) writes `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2. When the list holds a replaceable or addressable kind, it also writes `"5" = "lean"` and `"62" = "lean"` with a comment, so the file carries no warning. The file always holds numbers.
 - `--encrypted <level>` (`full` keeps the content of the `encrypted` kind group, [config.md#encrypted](config.md#encrypted)) wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`.
 - `--provenance off`; `--search off` (v0.9, [config.md#search](config.md#search)); `--data <dir>` (the data folder, default `./data`, [deploy.md#data-folder](deploy.md#data-folder)); `--yes` (no questions: every unanswered question takes its default); `--force` (write the files on a machine below the smallest supported memory, for another host).
-- `--secrets` writes only the secret files that are missing and never overwrites one ([deploy.md#secrets](deploy.md#secrets)).
+- `--secrets` writes only the secret files that are missing and never overwrites one ([deploy.md#secrets](deploy.md#secrets)); with `--json` it prints `bigbrotr.init.secrets/1`: the files it wrote, and what a new password or key needs.
 - `--backup <url>` writes the backup target into `.env` as `BIGBROTR_BACKUP_URL` (`file:///mnt/usb/bigbrotr-backups` or `s3://bucket/prefix`, [deploy.md#backup](deploy.md#backup)), so an install command can close the first setup gap; the summary then prints `backup` with the target kind, and for an `s3://` target the line `write secrets/backup_credentials before the first start`.
 - `--relays` takes `discovered` or `seeds:N`, and `--relay` takes a URL. `--relays wss://x` exits 2 with `--relays takes discovered or seeds:N; for a URL write --relay wss://x`.
 
@@ -307,7 +307,7 @@ Keys that are flags only, never questions ([config.md#questions](config.md#quest
 
 **Machine facts are shown, never used to decide.** `init` prints the cores, the total and available memory (`MemAvailable`, or the container limit), and the device, type and free space of the data folder's file system. It uses them only to check: the memory need against the available memory, and the disk the answers need against the free space. When an answer does not fit, `init` says so after the answer, names a narrower answer that fits with its numbers, and changes nothing itself; at the end it asks whether to change the answers. It never chooses relays, levels, the history window or memory from the machine. When the available memory is below the smallest supported memory (`"6GB"`), no answer fits: `init` says that BigBrotr does not run on this machine, writes nothing and exits 2, also with `--yes`; `--force` writes the files for another host ([config.md#detection](config.md#detection)).
 
-**The estimate** after each answer and in the summary reads the header of the shipped `config/seeds.txt` (measured on the staging instance, [census.md#seeds](census.md#seeds)): the network rate, the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. For `seeds:N` the rate is the network rate times the share of the first N lines. For a URL that is not in the seed list, the disk and traffic estimates say `unknown until 24 h of collection`, and `status` prints them then. The arithmetic is that of [config.md#init-files](config.md#init-files) and [deploy.md#sizing](deploy.md#sizing).
+**The estimate** after each answer and in the summary reads the header of the shipped `config/seeds.txt` (measured on the staging instance, [census.md#seeds](census.md#seeds)): the network rate, the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. For `seeds:N` the rate is the network rate times the share of the first N lines. For a URL that is not in the seed list, and for a list of URLs that is not its first lines, the disk and traffic estimates say `unknown until 24 h of collection`, and `status` prints them then. The arithmetic is that of [config.md#init-files](config.md#init-files) and [deploy.md#sizing](deploy.md#sizing).
 
 With `--json`, `init` prints `bigbrotr.init/1` after it writes the files. Keys read by tests: `estimate.bytes_per_event`, an object with one number per kind group of [data.md#kind-groups](data.md#kind-groups) (`encrypted`, `app`, `social`, `other`) and `total`, the bytes per stored event at the answers' levels; `estimate.event_share`, the share of events of each group, from the same header. With the default levels both equal the header of `config/seeds.txt`: staging runs the default levels ([census.md#seeds](census.md#seeds)).
 
@@ -318,12 +318,14 @@ With `--json`, `init` prints `bigbrotr.init/1` after it writes the files. Keys r
 | `compose.yaml` | the file of this release, the same bytes as the release attachment. `init` copies it from `/usr/share/bigbrotr/compose.yaml` of the image that runs it; the file pins the runtime image, which is built before the layer that adds the file, so no image names its own digest ([deploy.md#compose](deploy.md#compose)). The install fetches no file and names the version once. Where the file is not there (the static binary), `init` exits 2 and names the release attachment. `bigbrotr upgrade` replaces it |
 | `bigbrotr.toml` | `relays` and `memory` as active lines, the keys an answer or a flag set, and every other key as a commented line with its default; the header names the machine, the answers and the same command with flags ([config.md#init-files](config.md#init-files)) |
 | `.env` | your lines (`BIGBROTR_DATA`, `BIGBROTR_UID`, `BIGBROTR_GID`, `BIGBROTR_INSTANCE` set to the name of the install folder, an empty `BIGBROTR_BACKUP_URL` and `COMPOSE_PROFILES`) and the generated block ([deploy.md#compose](deploy.md#compose)) |
-| `secrets/` | one password per engine user; the `identity_key` (from v0.3, used from v0.5); the `ops` serve token, `ch_reader_public` and `serve_cookie_key` (from v0.6); mode 0600, owned by the person who runs `init` |
+| `secrets/` | one password per engine user (`ch_admin`, `ch_collect`, `ch_census`, `ch_reader`, `ch_reader_public`, `pg_bigbrotr`); the `identity_key` (from v0.3, used from v0.5); the `ops` serve token and `serve_cookie_key` (from v0.6); mode 0600, owned by the person who runs `init` |
 | `deploy/` | generated by the same code as `config env` |
 | the data folder | `clickhouse/`, `postgres/` (mode 0700), owned by the same person |
 | `bigbrotr`, `README` | the wrapper ([deploy.md#static-binary](deploy.md#static-binary)) and the handover document ([deploy.md#handover](deploy.md#handover)); the `README` prints its commands as `./bigbrotr …` |
 
-`init` runs with `--user "$(id -u):$(id -g)"` in the documented command, so every file belongs to the operator, and it writes that uid and gid into `.env`. It never overwrites a file: in a folder that holds one of its files it exits 2, names the files it found and says how to start again (`found bigbrotr.toml, .env, secrets/. init never overwrites. To start again: mkdir ../bigbrotr-new && cd ../bigbrotr-new`). Outside a terminal it asks nothing and needs `--yes`; without it, it exits 2 and prints the command with `--yes`.
+`init` runs with `--user "$(id -u):$(id -g)"` in the documented command, so every file belongs to the operator, and it writes that uid and gid into `.env`. It never overwrites a file: in a folder that holds one of its files it exits 2, names the files it found (an engine folder with files in it counts: its passwords are not the new ones) and says how to start again (`found bigbrotr.toml, .env, secrets/. init never overwrites. To start again: mkdir ../bigbrotr-new && cd ../bigbrotr-new`). Outside a terminal it asks nothing and needs `--yes`; without it, it exits 2 and prints the command with `--yes`. A run that cannot end takes away the files that it made, so the next one finds the folder as it was.
+
+The secret path of a relay URL (never published, [data.md#export](data.md#export)) stands only in the list of `bigbrotr.toml`, which then has mode 0600. Every other line shows it as `/…`, and in place of the command that gives the same result `init` says that no command shows the answers.
 
 The `next:` block has two commands, and both work as pasted in the install folder: `docker compose up -d` and `./bigbrotr status`. `config check` is not a step of the install, because `init` has checked the file that it wrote; it is the line `after an edit of bigbrotr.toml`. `init` cannot see the Docker version from inside its container, so the first line of the install page is the check `docker version --format '{{.Server.Version}}'` (27 or newer, [deploy.md#compose](deploy.md#compose)).
 
@@ -339,46 +341,45 @@ Examples:
   bigbrotr init --store nothing                measure relays, store no event
 ```
 
-The default installation, Enter at every question (v0.5.0; at v0.3 and v0.4 question 2 has three answers):
+The default installation, Enter at every question (v0.3.0; from v0.5 question 2 has the fourth answer `4 nothing: measure relays only`):
 
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" \
-    -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
-bigbrotr init 0.5.0 · this folder becomes an installation
+    -w /work ghcr.io/bigbrotr/bigbrotr:0.3.0 init
+bigbrotr init 0.3.0 · this folder becomes an installation
 this machine   16 cores · 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
-network rate   3.0 M new events a day (staging instance, 2027-04)
+network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
 To try it small first, answer 2 with 20 relays, then 7d.
 
 ? 1/4 Which relays?
     1 discovered: every relay of the registry (now 1,812 seed relays)
-    2 the best N relays of the seed list (100 cover about 84 % of events)
+    2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → about 1,800 relays · memory need about 11 GB
+  → 1,812 relays · memory need 10.9 GB
     traffic: live about 2.2 TB a month
 
-? 2/4 What to store of each event?                     per event   a month
-    1 full: every field (encrypted content not stored)    481 B      44 GB
-    2 lean: no content; tags and signature stay           368 B      34 GB
-    3 meta: id, author, kind, time                        204 B      19 GB
-    4 nothing: measure relays only                            —          —  [1]
+? 2/4 What to store of each event?                   per event  a month
+    1 full: every field (encrypted content not stored)   481 B    44 GB
+    2 lean: no content; tags and signature stay          368 B    34 GB
+    3 meta: id, author, kind, time                       204 B    19 GB [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
 ? 3/4 How far back should history go?
-      all, a duration (180d), a month (2025-01), or none             [all]
-  → about 1.4 billion events: about 673 GB once, then 44 GB a month
+      all, a duration (180d), a month (2025-01), or none              [all]
+  → 1.4 billion events: about 673 GB once, then 44 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
     this disk reaches the history guard in about 5 years
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)             [11GB]
-  → live first: about 1,800 live sockets, then 400 for history
+? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+  → live first: 1,812 live sockets, then 400 for history
 
 summary
-  relays    discovered · about 1,800 now
+  relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
   history   all · about 673 GB once, then about 44 GB a month
   disk      history guard in about 5 years (estimate)
@@ -388,12 +389,12 @@ summary
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
-            how: https://bigbrotr.com/docs/0.5/setup
-✓ wrote compose.yaml    bigbrotr 0.5.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active keys (relays, memory) · hash 5e1d07c2
+            how: https://bigbrotr.com/docs/0.3/setup
+✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 5a71497a
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
-✓ wrote secrets/        5 engine passwords and the identity key, mode 0600
+✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
 ✓ made  data/           clickhouse/ · postgres/
@@ -413,63 +414,84 @@ A machine where the need does not fit (8 GB of RAM, a 500 GB disk with 466 GB fr
 
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" \
-    -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
-bigbrotr init 0.5.0 · this folder becomes an installation
+    -w /work ghcr.io/bigbrotr/bigbrotr:0.3.0 init
+bigbrotr init 0.3.0 · this folder becomes an installation
 this machine   4 cores · 8.0 GB RAM, 6.9 GB available
 data folder    ./data on /dev/sda2 (ext4, SSD) · 466 GB free
-network rate   3.0 M new events a day (staging instance, 2027-04)
+network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
 To try it small first, answer 2 with 20 relays, then 7d.
 
-? 1/4 Which relays?  1 discovered · 2 the best N · 3 my own URLs       [1]
-  → about 1,800 relays · memory need about 11 GB
+? 1/4 Which relays?
+    1 discovered: every relay of the registry (now 1,812 seed relays)
+    2 the best N relays of the seed list (100 cover 83.6 % of events)
+    3 my own relays (URLs)                                              [1]
+  → 1,812 relays · memory need 10.9 GB
     traffic: live about 2.2 TB a month
-  ! 11 GB does not fit in 6.9 GB available. With less memory live comes
-    first: the relays beyond the live sockets get one req revisit a day.
-    Narrower: 2 with N = 20 needs 5.9 GB (6GB).
-? 2/4 What to store of each event?  1 full · 2 lean · 3 meta · 4 nothing [1]
-  → full · 481 B per event · 44 GB a month · encrypted content not stored
-? 3/4 How far back should history go?                                [all]
-  → about 673 GB once
-  ! does not fit: 466 GB free, and history stops at 52 GB free.
-    Narrower: 180d (about 260 GB).
-? 4/4 Memory for the whole installation (need: 10.9 GB)             [11GB]
+  ! 11 GB of memory does not fit in 6.9 GB available. With less memory live
+    comes first: the relays beyond the live sockets get one revisit a day.
+    Narrower: seeds:20 needs 5.9 GB (6GB).
+
+? 2/4 What to store of each event?                   per event  a month
+    1 full: every field (encrypted content not stored)   481 B    44 GB
+    2 lean: no content; tags and signature stay          368 B    34 GB
+    3 meta: id, author, kind, time                       204 B    19 GB [1]
+  → full · the content of the encrypted kinds is not stored
+    to keep it: --encrypted full (646 B per event, 59 GB a month)
+
+? 3/4 How far back should history go?
+      all, a duration (180d), a month (2025-01), or none              [all]
+  → 1.4 billion events: about 673 GB once, then 44 GB a month
+    download: at most 37 to 74 TB once, about 20 to 33 days
+    (the largest hosts set the end)
+  ! about 673 GB of history does not fit: 466 GB free, and history stops at
+    52 GB free. Narrower: 180d (about 260 GB).
+
+? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+  → live first: 1,812 live sockets, then 400 for history
 
 these answers do not fit this machine
-  memory    11 GB needed · 6.9 GB available
-  disk      673 GB of history · 414 GB usable above the history guard
+  ! 11 GB of memory does not fit in 6.9 GB available
+  ! about 673 GB of history does not fit: 466 GB free, and history stops at
+    52 GB free
 ? Change the answers? [Y/n]
-? 1/4 Which relays?                                                  [1] 2
-? How many of the seed list?                                          [20]
-  → 20 relays, about 65 % of events (seed list) · memory need 5.9 GB
-    traffic: live about 0.23 TB a month
-? 2/4 What to store of each event?                                     [1]
-  → full · 424 B per event · 25 GB a month · encrypted content not stored
-? 3/4 How far back should history go?                           [all] 180d
-  → about 148 GB once · history stops at 33 GB free
+? 1/4 Which relays?  1 discovered · 2 the best N · 3 my own relays      [1] 2
+? How many of the seed list?                                           [20]
+  → 20 relays, 64.8 % of events (seed list) · memory need 5.9 GB
+    traffic: live about 230 GB a month
+
+? 2/4 What to store of each event?  1 full · 2 lean · 3 meta            [1]
+  → full · the content of the encrypted kinds is not stored
+    to keep it: --encrypted full (590 B per event, 35 GB a month)
+
+? 3/4 How far back should history go?                                 [all] 180d
+  → 350 M events: about 149 GB once, then 25 GB a month
+    download: at most 1.5 to 3.0 TB once, about 8 to 13 days
+    (the largest hosts set the end)
     this disk reaches the history guard in about 11 months
-? 4/4 Memory for the whole installation (need: 5.9 GB)               [6GB]
+
+? 4/4 Memory for the whole installation (need: 5.9 GB)                [6GB]
+  → live first: 20 live sockets, then 20 for history
 
 summary
-  relays    the best 20 of seeds.txt (2027-04), written as a list
-            about 65 % of events (seed list)
+  relays    the best 20 of seeds.txt (2027-01-20), written as a list
+            64.8 % of events (seed list)
   store     full · provenance all · encrypted content not stored
-  history   180 days · about 148 GB once, then about 25 GB a month
+  history   180 days · about 149 GB once, then about 25 GB a month
   disk      history guard in about 11 months (estimate)
-            status counts it down
   data      ./data on /dev/sda2 (ext4, SSD) · 466 GB free
             elsewhere: --data <dir>
-  traffic   live about 0.23 TB a month (estimate)
+  traffic   live about 230 GB a month · history 1.5 to 3.0 TB once (estimate)
             to cap it: transfer_per_month in [resources]
   memory    6GB, the computed need · 6.9 GB available
   setup     backup none · notify off · heartbeat off
-            how: https://bigbrotr.com/docs/0.5/setup
-✓ wrote compose.yaml    bigbrotr 0.5.0, every image pinned by digest
-✓ wrote bigbrotr.toml   3 active keys (relays: 20 URLs, since, memory)
-                        every other key as a comment · hash 81d0aa47
+            how: https://bigbrotr.com/docs/0.3/setup
+✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
+✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 150d378d
+                        every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
-✓ wrote secrets/        5 engine passwords and the identity key, mode 0600
+✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
 ✓ made  data/           clickhouse/ · postgres/
@@ -485,21 +507,23 @@ to type bigbrotr in any folder:
   sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr
 ```
 
-The history guard of the second session follows the rule of [config.md#init-files](config.md#init-files) at the answers' rate: a month of `events` at 1.94 M a day is 16.6 GB, so `disk_free_min` is 20 GB and the history guard 33 GB; (466 − 148 − 33) ÷ 25.1 = 11.4 months (estimate).
+The history guard of the second session follows the rule of [config.md#init-files](config.md#init-files) at the answers' rate: a month of `events` at 1.94 M a day is 16.6 GB, so `disk_free_min` is 20 GB and the history guard 33 GB; (466 − 149 − 33) ÷ 25.1 = 11.3 months (estimate). A duration counts its days at the answers' rate: 180 days are 350 M events. In the second round each question is one line. With `--yes` the same warnings stand under the summary, each narrower answer as its flag.
 
 A machine below the smallest supported memory (4 GB of RAM):
 
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" \
-    -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
-bigbrotr init 0.5.0 · this folder becomes an installation
+    -w /work ghcr.io/bigbrotr/bigbrotr:0.3.0 init
+bigbrotr init 0.3.0 · this folder becomes an installation
 this machine   2 cores · 4.0 GB RAM, 3.4 GB available
-✗ BigBrotr does not run on this machine: 3.4 GB available,
-  and the smallest supported memory is 6GB.
-  The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD
-  (https://bigbrotr.com/docs/0.5/requirements).
-  to prepare the files here for another host: add --force
-Nothing was written.
+data folder    ./data on /dev/sda2 (ext4, SSD) · 466 GB free
+network rate   3.0 M new events a day (seed list of 2027-01-20)
+error: BigBrotr does not run on this machine
+3.4 GB of memory available, and the smallest supported memory is 6GB.
+The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD
+(https://bigbrotr.com/docs/0.3/requirements). Nothing was written.
+To prepare the files here for another host:
+  bigbrotr init --force
 $ echo $?
 2
 ```
@@ -856,7 +880,7 @@ $ echo $?
 2
 ```
 
-`relay check` and `relay sync` print what collect does for one relay; examples in [collect.md#class](collect.md#class) and [collect.md#nip77](collect.md#nip77). `relay check` tests one relay now, and it is the one command that does: at v0.2 it finds the class of the relay, with no `nip-11` line before v0.5; from v0.5 it also runs every census check on the relay and prints it without storing it, and `--store` writes it as a round (example in [census.md#checks](census.md#checks)). `relay sync` takes one window: `--month`, or `--since` with `--until`. `relay add` (its validation), `relay check` and `relay sync` open their connections through the same per-relay and per-host connection budget as the roles: they read the host pause and count their connections and requests in the same PostgreSQL columns, so the total holds across the roles and the CLI ([collect.md#limits](collect.md#limits)). They write no `checks` row.
+`relay check` and `relay sync` print what collect does for one relay; examples in [collect.md#class](collect.md#class) and [collect.md#nip77](collect.md#nip77). `relay check` tests one relay now, and it is the one command that does: at v0.2 it finds the class of the relay, with no `nip-11` line before v0.5; from v0.5 it also runs every census check on the relay and prints it without storing it, and `--store` writes it as a round (example in [census.md#checks](census.md#checks)). `relay sync` takes one window: `--month`, or `--since` with `--until`. `relay add` (its validation), `relay check` and `relay sync` open their connections through the same per-relay and per-host connection budget as the roles: they read the host pause and count their connections and requests in the same PostgreSQL columns, so the total holds across the roles and the CLI ([collect.md#limits](collect.md#limits)). They write no `checks` row. `relay add` and `relay check` name the contact of `[identity]` in their requests, so an error in `bigbrotr.toml` ends them with exit 2 before a connection.
 
 Release: v0.2 (`check` with the class), v0.3 (`sync`; a relay by its host or its number, `list`, `show` with `live`, `received`, `alerts`, `--sessions`, `--checks`; `add`, `normalize`, `block`, `unblock`), v0.4 (`SEEN 30D`, `ON NO OTHER`, `relay alias`, `--format csv`), v0.5 (the census checks of `check` and `--store`, every check in `show` and `--checks`, the `removals` line, `--sort unexplained_share`, NIP-11), v0.6 (`--count-by`, `--nip11`)
 
@@ -1625,12 +1649,14 @@ Relays that allow-listed it (paid or member relays) must be told the new npub. N
 then come from a new author. The old file stays as secrets/identity_key.old-2027-05-18.
 Type "identity" to confirm: identity
 ✓ new identity key npub1z7ad…9mqe · secrets/identity_key, mode 0600
+✓ wrote .env
   keep a copy off this host · restart the roles that use it: docker compose up -d
 $ ./bigbrotr key import identity /tmp/registered.nsec
 ✓ checked: nsec, one line, mode 0600 · npub1r4w2…0hjl · secrets/identity_key (old file kept as identity_key.old-2027-05-18)
+✓ wrote .env
 ```
 
-After `key new identity` and `key import identity` the last line names the restart of the roles that use the key, `docker compose up -d --force-recreate collect census`: only the content of a secret file changed, so `docker compose up -d` alone sees no change and makes no container again ([deploy.md#secrets](deploy.md#secrets)). `key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted; the file is in the install folder, or `-` reads the key from standard input, so it need not touch the disk of the host twice. `key new probe` makes the probe key and `key new nip85` the NIP-85 secret; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new secret changes every service key, and readers must update their kind 10040. `key show` prints the service key of the current view beside `nip85_key`. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.keys/1` (npubs and users only, never a secret; `used_by` is `[]` before v0.5); `key new` and `key import` print `bigbrotr.key.new/1` and `bigbrotr.key.import/1` (the npub, the file, its mode and the old file kept). A replacement keeps at most one old file a day: a second `key new` or `key import` on the same UTC day exits 2 and changes nothing, so no old key is overwritten. A key file that is a symbolic link is not replaced (exit 2, nothing changed): the old copy would be the link, not the key. The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
+Both run `config env` after the key file, because `.env` names the installation by the npub of the key ([config.md#identity](config.md#identity)): `✓ wrote .env`, and each other file that was not current. When `config env` cannot run (an error in `bigbrotr.toml`), the new key is in place, the old one is kept, and the command exits 1 with the fix; `config check` says `generated files stale` until then. After `key new identity` and `key import identity` the last line names the restart of the roles that use the key, `docker compose up -d --force-recreate collect census`: only the content of a secret file changed, so `docker compose up -d` alone sees no change and makes no container again ([deploy.md#secrets](deploy.md#secrets)). `key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted; the file is in the install folder, or `-` reads the key from standard input, so it need not touch the disk of the host twice. `key new probe` makes the probe key and `key new nip85` the NIP-85 secret; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new secret changes every service key, and readers must update their kind 10040. `key show` prints the service key of the current view beside `nip85_key`. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.keys/1` (npubs and users only, never a secret; `used_by` is `[]` before v0.5); `key new` and `key import` print `bigbrotr.key.new/1` and `bigbrotr.key.import/1` (the npub, the file, its mode and the old file kept). A replacement keeps at most one old file a day: a second `key new` or `key import` on the same UTC day exits 2 and changes nothing, so no old key is overwritten. A key file that is a symbolic link is not replaced (exit 2, nothing changed): the old copy would be the link, not the key. The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
 
 Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show` prints "used from v0.5"); v0.5 (`key new probe`, the keys used by collect and census); v0.10 (`key new nip85`)
 

@@ -169,29 +169,8 @@ impl Store {
     /// URL rules, so a row that they refuse costs that relay only. A row with an id below 0 has no relay id (no
     /// `relays` copy can name it) and is left out.
     pub async fn relays(&self) -> Result<Vec<Registered>, Error> {
-        let at = "read the registry";
-        let rows = self
-            .postgres_run(Again::Always, |pg| async move {
-                pg.query(
-                    "SELECT id, url, network, state, host FROM relay WHERE id >= 0 ORDER BY id",
-                    &[],
-                )
-                .await
-                .map_err(pg_error(at))
-            })
-            .await?;
-        rows.iter()
-            .map(|r| {
-                let id: i32 = r.try_get(0).map_err(pg_error(at))?;
-                Ok(Registered {
-                    id: RelayId(u32::try_from(id).unwrap_or(0)),
-                    url: r.try_get(1).map_err(pg_error(at))?,
-                    network: r.try_get(2).map_err(pg_error(at))?,
-                    state: r.try_get(3).map_err(pg_error(at))?,
-                    host: host_id(r.try_get(4).map_err(pg_error(at))?),
-                })
-            })
-            .collect()
+        self.postgres_run(Again::Always, |pg| async move { registered(pg).await })
+            .await
     }
 
     /// The probe fields and the depth limit of each relay of `relays` that has a `relay_status` row, in relay order
@@ -775,6 +754,25 @@ fn endpoint_row(r: &tokio_postgres::Row) -> Result<Option<Endpoint>, tokio_postg
         step1,
         catch_all_at: r.try_get(5)?,
     }))
+}
+
+/// Every relay of the registry in id order, without the import pseudo relays.
+pub(crate) async fn registered(pg: &tokio_postgres::Client) -> Result<Vec<Registered>, Error> {
+    let at = "read the registry";
+    let sql = "SELECT id, url, network, state, host FROM relay WHERE id >= 0 ORDER BY id";
+    let rows = pg.query(sql, &[]).await.map_err(pg_error(at))?;
+    rows.iter()
+        .map(|r| {
+            let id: i32 = r.try_get(0).map_err(pg_error(at))?;
+            Ok(Registered {
+                id: RelayId(u32::try_from(id).unwrap_or(0)),
+                url: r.try_get(1).map_err(pg_error(at))?,
+                network: r.try_get(2).map_err(pg_error(at))?,
+                state: r.try_get(3).map_err(pg_error(at))?,
+                host: host_id(r.try_get(4).map_err(pg_error(at))?),
+            })
+        })
+        .collect()
 }
 
 /// The host id of a `relay` row as its `relays` copy holds it (`Writer::copy_registry`): 0 for none, the host of an

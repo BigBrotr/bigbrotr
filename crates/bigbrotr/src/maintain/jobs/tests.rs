@@ -27,7 +27,6 @@ use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
 
 use super::*;
 use crate::alerts::notify::tests::courier;
-use crate::maintain::keep as maintain_keep;
 use crate::maintain::tick::Maintain;
 use crate::maintain::tick::tests::{checked, maintain, stored_row, unlock};
 use crate::status::tests::{NOW, at, derived_of, governor, part};
@@ -60,7 +59,7 @@ async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
         url,
         checked(),
         facts,
-        maintain_keep(),
+        Keep::default(),
     );
     m
 }
@@ -622,7 +621,7 @@ async fn a_lost_lock_holds_back_no_alert() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let store = db.store_as("census").await;
     assert!(bulk::cancel(&store).await.is_err());
-    m.jobs = Jobs::new(&[], store, url, checked(), no_target(), maintain_keep());
+    m.jobs = Jobs::new(&[], store, url, checked(), no_target(), Keep::default());
     collect(&db, 0, Bulk::MayStart, NOW).await;
     m.tick(at(NOW)).await;
     let row = stored_row(&db, "RoleDown").await;
@@ -1535,7 +1534,7 @@ async fn slice_size_from_shares() {
             db.postgres_url(),
             config,
             no_target(),
-            maintain_keep(),
+            Keep::default(),
         );
         let k = jobs.with.k();
         assert_eq!(k, split.clickhouse / 3 / 400, "{memory}");
