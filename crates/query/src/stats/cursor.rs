@@ -55,11 +55,7 @@ pub(super) fn not_one() -> ReadError {
 }
 
 fn hash(question: Question, args: &str) -> String {
-    let count_by = match question {
-        Question::Replication(count_by) => Some(count_by),
-        _ => None,
-    };
-    let filter = serde_json::json!([question.word(), count_by, args]).to_string();
+    let filter = serde_json::json!([question.word(), args]).to_string();
     let hash = blake3::hash(filter.as_bytes());
     hash.to_hex().chars().take(16).collect()
 }
@@ -87,7 +83,7 @@ mod tests {
     const KINDS: &str = "--kinds 1";
 
     // Property: a cursor gives its key and its day back to its own question and filter, and is `cursor-filter-mismatch`
-    // for any other, also for the same filter of another question or `count_by`; a text that no page gave is
+    // for any other, also for the same filter of another question; a text that no page gave is
     // `invalid-filter`, whatever is wrong in it. Source of truth: docs/spec/api.md#pagination, and the cursor written in
     // the example of docs/spec/api.md#res-stats.
     #[test]
@@ -107,12 +103,6 @@ mod tests {
             let other = problem(read(&page, question, args).unwrap_err());
             assert_eq!(other, "/docs/problems#cursor-filter-mismatch");
         }
-        let seen = Question::Replication(CountBy::SeenAtAnyTime);
-        let groups = Question::Replication(CountBy::ContentGroups);
-        let page = Cursor::after(seen, KINDS, &[202_611, 1], 20_796).text();
-        let other = problem(read(&page, groups, KINDS).unwrap_err());
-        assert_eq!(other, "/docs/problems#cursor-filter-mismatch");
-
         let hash = hash(Question::Events, KINDS);
         let wire = |k: &str, c: &str, more: &str| {
             let json = format!(r#"{{"k":{k},"f":"{hash}","c":"{c}"{more}}}"#);

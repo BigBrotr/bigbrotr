@@ -14,6 +14,7 @@ bigbrotr-store.workspace = true
 blake3.workspace = true
 # The read paths, as the ClickHouse user of the caller (docs/spec/code.md#dependency-rules, rule 7).
 clickhouse.workspace = true
+futures-util.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1602,6 +1602,13 @@ async fn before_the_first_day() {
         "statistics-unavailable"
     );
 
+    let documented = include_str!("../../core/tests/problems.jsonl").lines();
+    let mut documented = documented.map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let kind = "/docs/problems#statistics-unavailable";
+    let documented = documented.find(|p| p["type"] == kind).unwrap();
+    let problem = refused(ask(&db, &q, "events", WHOLE).await).1;
+    assert_eq!(problem, documented);
+
     close(&db, &["kind_day", "active_authors"], D).await;
     let events = whole(&db, &q, "events").await;
     assert_eq!(
@@ -1802,6 +1809,10 @@ async fn hostile_requests() {
         let (kind, _) = refused(ask(&db, &q, command, page(1, Some(good))).await);
         assert_eq!(kind, mismatch, "{command}");
     }
+    let seen = ask(&db, &q, "replication", page(1, None)).await.unwrap();
+    let by_groups = "replication --count-by content_groups";
+    let answer = ask(&db, &q, by_groups, page(1, seen["next"].as_str())).await;
+    assert_eq!(refused(answer).0, mismatch);
     let fields = fields_of(&db, &first["next"]).await;
     assert_eq!(fields["c"], "2026-12-09");
     let invalid = "invalid-filter";

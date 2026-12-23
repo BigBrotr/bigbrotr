@@ -349,6 +349,7 @@ dependencies = [
  "bigbrotr-store",
  "blake3",
  "clickhouse",
+ "futures-util",
  "hex",
  "serde",
  "serde_json",

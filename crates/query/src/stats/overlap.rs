@@ -10,6 +10,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
+use futures_util::{StreamExt, TryStreamExt, stream};
 
 use super::ask::{Filter, Paging, Range, first_day, month_name, next_month};
 use super::cursor::not_one;
@@ -25,6 +26,10 @@ const TABLES: Tables = Tables {
 
 /// The recipe of docs/spec/api.md#sql-recipes that counts one pair from the record.
 const RECIPE: u32 = 13;
+
+/// The content groups of a month take most of the time of an answer: 0.8 s for 1,000 relays, measured, whatever the
+/// items of the page.
+const MONTHS_AT_ONCE: usize = 4;
 
 /// The groups of a month, one row for each relay of its stored set.
 const CONTENT_GROUPS: &str = include_str!("../../../jobs/sql/content_groups.sql");
@@ -160,10 +165,8 @@ pub async fn overlap(
     let next = next.map(|p| frame.next([p.month, p.a.0, p.b.0]));
 
     let of_page: BTreeSet<u32> = found.iter().map(|p| p.month).collect();
-    let mut months = Vec::new();
-    for month in &of_page {
-        months.push(groups(r, *month, ask).await?);
-    }
+    let months = stream::iter(&of_page).map(|month| groups(r, *month, ask));
+    let months: Vec<MonthGroups> = months.buffered(MONTHS_AT_ONCE).try_collect().await?;
     let kept = frame.kept("overlap", &runs(r, &of_page).await?);
     let items = found.into_iter().map(|p| OverlapPair {
         month: month_name(p.month),
