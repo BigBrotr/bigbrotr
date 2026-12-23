@@ -2,11 +2,12 @@
 //! docs/spec/security.md#input-limits), and its canonical JSON, which the hash of a cursor reads
 //! (docs/spec/api.md#pagination).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use bigbrotr_core::doc::ProblemField;
 use bigbrotr_core::nip19::{self, Coordinate, Input};
+use bigbrotr_core::time::{self, Axis, End, Time};
 use bigbrotr_core::url::{self, RelayUrl};
 use bigbrotr_core::{EventId, PubKey};
 use serde::Deserialize;
@@ -16,27 +17,74 @@ use serde_json::{Map, Value};
 use crate::ReadError;
 use crate::cursor::digest;
 
-/// The most values of one list: `ids`, `addresses`, `authors`, `kinds`, and each tag (start value).
+/// The most values of one list: `ids`, `coordinates`, `authors`, `kinds`, and each tag (start value).
 pub const MAX_VALUES: usize = 1_000;
 /// The page size when the filter names none.
 pub const DEFAULT_LIMIT: u16 = 100;
 pub const MAX_LIMIT: u16 = 500;
 
-/// The order of a list (docs/spec/api.md#pagination).
+/// The field that orders a list (docs/spec/api.md#pagination); each has one direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Order {
+pub enum EventSort {
     /// Newest first: (`created_at` DESC, `id` ASC).
     #[default]
-    Created,
-    /// By (insert epoch ASC, `id` ASC), to follow new data (docs/spec/api.md#arrival).
-    Arrival,
+    CreatedAt,
+    /// Oldest first: (epoch number ASC, `id` ASC), to follow new data (docs/spec/api.md#arrival).
+    ArrivedMs,
 }
 
-impl Order {
+impl EventSort {
+    const ALL: [EventSort; 2] = [EventSort::CreatedAt, EventSort::ArrivedMs];
+
     pub fn as_str(self) -> &'static str {
         match self {
-            Order::Created => "created",
-            Order::Arrival => "arrival",
+            EventSort::CreatedAt => "created_at",
+            EventSort::ArrivedMs => "arrived_ms",
+        }
+    }
+}
+
+/// A bound of the filter that a time value gives (docs/spec/api.md#time-values), in the order in which a cursor holds
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Bound {
+    Since,
+    Until,
+    ArrivedSince,
+    ArrivedUntil,
+}
+
+/// The two bounds of a range, the start first.
+const CREATED: [Bound; 2] = [Bound::Since, Bound::Until];
+const ARRIVED: [Bound; 2] = [Bound::ArrivedSince, Bound::ArrivedUntil];
+
+/// `arrived_since=now`: the end of the data, which is no time of a clock (docs/spec/api.md#arrival).
+const NOW: &str = "now";
+
+impl Bound {
+    const ALL: [Bound; 4] = [
+        Bound::Since,
+        Bound::Until,
+        Bound::ArrivedSince,
+        Bound::ArrivedUntil,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Bound::Since => "since",
+            Bound::Until => "until",
+            Bound::ArrivedSince => "arrived_since",
+            Bound::ArrivedUntil => "arrived_until",
+        }
+    }
+
+    /// The axis of its instant, and the end of a day, a month or a second that it takes.
+    fn reads(self) -> (Axis, End) {
+        match self {
+            Bound::Since => (Axis::CreatedAt, End::First),
+            Bound::Until => (Axis::CreatedAt, End::Last),
+            Bound::ArrivedSince => (Axis::Clock, End::First),
+            Bound::ArrivedUntil => (Axis::Clock, End::Last),
         }
     }
 }
@@ -46,9 +94,10 @@ impl Order {
 /// built by hand is held to them too.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
+    /// In the order of the request, as `coordinates`: `not_found` keeps it.
     pub ids: Vec<EventId>,
     /// The current version of each coordinate (docs/spec/data.md#current-state).
-    pub addresses: Vec<Coordinate>,
+    pub coordinates: Vec<Coordinate>,
     pub authors: Vec<PubKey>,
     pub kinds: Vec<u16>,
     /// Single-letter tags only (`[A-Za-z]`, NIP-01), each to its values.
@@ -61,17 +110,27 @@ pub struct Filter {
     pub relay: Option<RelayUrl>,
     /// NIP-50, from v0.9.
     pub search: Option<String>,
-    pub order: Order,
+    pub sort: EventSort,
+    /// With `ArrivedMs`: the first epoch number of the walk, milliseconds, inclusive. `None` for `now` until a cursor
+    /// gives the end at which its walk began.
+    pub arrived_since: Option<u64>,
+    /// With `ArrivedMs`: the last epoch number of the walk, milliseconds, inclusive.
+    pub arrived_until: Option<u64>,
+    /// The bounds measured from the request, as written: a span back from now, or `now`. The hash takes them so,
+    /// because the next page has another "now"; its cursor has their instants.
+    pub written: BTreeMap<Bound, String>,
     pub limit: u16,
 }
 
 impl Filter {
     /// The filter of a JSON object with the keys of NIP-01 (`ids`, `authors`, `kinds`, `#<letter>`, `since`, `until`,
-    /// `limit`), NIP-50 (`search`) and the extensions of this core (`addresses`, `relay`, `order`): the keys of the
-    /// canonical JSON and `limit`, so `parse(canonical(f))` gives `f` again with the default page size. An unknown or
-    /// repeated key, a value of the wrong form, a list over its limit or an empty list is `400 invalid-filter`, with
-    /// one entry per field, its first reason.
-    pub fn parse(json: &[u8]) -> Result<Filter, ReadError> {
+    /// `limit`), NIP-50 (`search`) and the extensions of this core (`coordinates`, `relay`, `month`, `sort`,
+    /// `arrived_since`, `arrived_until`). The bounds and `month` take a time value (docs/spec/api.md#time-values), a span
+    /// back from `now_ms`. The canonical JSON has these keys without `limit`, and `since` and `until` for a `month`, so
+    /// `parse(canonical(f))` gives `f` again with the default page size, but for the instants of the arrival, which it
+    /// holds in milliseconds. An unknown or repeated key, a value of the wrong form, a list over its limit
+    /// or an empty list is `400 invalid-filter`, with one entry per field, its first reason.
+    pub fn parse(json: &[u8], now_ms: i64) -> Result<Filter, ReadError> {
         let entries = match serde_json::from_slice::<Entries>(json) {
             Ok(e) => e,
             Err(e) => {
@@ -94,22 +153,71 @@ impl Filter {
             let reason = match seen.get(key.as_str()) {
                 Some(true) => continue,
                 Some(false) => Some("given twice".to_owned()),
-                None => filter.set(key, value).err(),
+                None => filter.set(key, value, now_ms).err(),
             };
             seen.insert(key, reason.is_some());
             if let Some(reason) = reason {
                 errors.push(ProblemField::new(key, reason));
             }
         }
+        let is_given = |key: &str| seen.contains_key(key);
+        if seen.get("month") == Some(&false) && (is_given("since") || is_given("until")) {
+            errors.push(ProblemField::new(
+                "month",
+                "not beside since or until: it is short for both".to_owned(),
+            ));
+        } else {
+            // A span moves against a date: a later page has the bounds of the first one in its cursor, so `check` judges
+            // these two.
+            let is_written = |b: Bound| filter.written.contains_key(&b);
+            let fixed = |[s, u]: [Bound; 2]| is_written(s) == is_written(u);
+            errors.extend(filter.reversed(fixed));
+        }
         if !errors.is_empty() {
             return Err(invalid(errors));
         }
+        unique(&mut filter.ids, |id| *id);
+        unique(&mut filter.coordinates, coordinate_text);
         filter.normalize();
         Ok(filter)
     }
 
+    /// The filter of the parameters of a `GET`, decoded, and of the flags of `bigbrotr query`
+    /// (docs/spec/api.md#query-encoding): the JSON object that asks the same, by `parse`. A list parameter given again
+    /// adds its values; another one given again is written twice, and refused as a repeated key.
+    pub fn of_parameters(pairs: &[(String, String)], now_ms: i64) -> Result<Filter, ReadError> {
+        let mut fields: Vec<(&str, Value)> = Vec::new();
+        for (name, value) in pairs {
+            let values: Option<Vec<Value>> = match name.as_str() {
+                "ids" | "authors" => Some(value.split(',').map(Value::from).collect()),
+                "kinds" => Some(value.split(',').map(number).collect()),
+                // Never split: a coordinate and a tag value can hold a comma.
+                "coordinates" => Some(vec![Value::from(value.as_str())]),
+                tag if tag.starts_with('#') => Some(vec![Value::from(value.as_str())]),
+                _ => None,
+            };
+            let Some(values) = values else {
+                let value = match name.as_str() {
+                    "limit" => number(value),
+                    _ => Value::from(value.as_str()),
+                };
+                fields.push((name, value));
+                continue;
+            };
+            match fields.iter_mut().find(|(n, _)| *n == name.as_str()) {
+                Some((_, Value::Array(list))) => list.extend(values),
+                _ => fields.push((name, Value::Array(values))),
+            }
+        }
+        let fields: Vec<String> = fields
+            .into_iter()
+            .map(|(name, value)| format!("{}:{value}", Value::from(name)))
+            .collect();
+        Filter::parse(format!("{{{}}}", fields.join(",")).as_bytes(), now_ms)
+    }
+
     /// One key of the JSON into the filter, or the reason it is refused.
-    fn set(&mut self, key: &str, value: &Value) -> Result<(), String> {
+    fn set(&mut self, key: &str, value: &Value, now_ms: i64) -> Result<(), String> {
         match key {
             "ids" => {
                 self.ids = refs(value, |input| match input {
@@ -126,19 +234,25 @@ impl Filter {
                 })
                 .map_err(|e| e.words("an author key (64 hex, npub1 or nprofile1)"))?;
             }
-            "addresses" => {
-                self.addresses = refs(value, |input| match input {
+            "coordinates" => {
+                self.coordinates = refs(value, |input| match input {
                     Input::Address(c) => Some(c),
                     _ => None,
                 })
-                .map_err(|e| e.words("an address (naddr1 or kind:pubkey:d)"))?;
+                .map_err(|e| e.words("a coordinate (naddr1 or kind:pubkey:d)"))?;
             }
             "kinds" => {
                 self.kinds = list(value, |v| v.as_u64().and_then(|k| u16::try_from(k).ok()))
                     .map_err(|e| e.words("a kind (0 to 65535)"))?;
             }
-            "since" => self.since = Some(seconds(value)?),
-            "until" => self.until = Some(seconds(value)?),
+            "since" => self.set_bound(Bound::Since, value, now_ms)?,
+            "until" => self.set_bound(Bound::Until, value, now_ms)?,
+            "arrived_since" => self.set_bound(Bound::ArrivedSince, value, now_ms)?,
+            "arrived_until" => self.set_bound(Bound::ArrivedUntil, value, now_ms)?,
+            "month" => {
+                let (first, last) = time::month(value.as_str().ok_or("not a string")?)?;
+                (self.since, self.until) = (Some(first), Some(last));
+            }
             "limit" => {
                 self.limit = value
                     .as_u64()
@@ -152,12 +266,11 @@ impl Filter {
                     Some(url::canonical(text).map_err(|e| format!("not a relay URL: {e}"))?);
             }
             "search" => self.search = Some(value.as_str().ok_or("not a string")?.to_owned()),
-            "order" => {
-                self.order = match value.as_str() {
-                    Some("created") => Order::Created,
-                    Some("arrival") => Order::Arrival,
-                    _ => return Err("created or arrival".to_owned()),
-                };
+            "sort" => {
+                self.sort = EventSort::ALL
+                    .into_iter()
+                    .find(|s| value.as_str() == Some(s.as_str()))
+                    .ok_or("created_at or arrived_ms")?;
             }
             _ => {
                 let letter =
@@ -170,24 +283,79 @@ impl Filter {
         Ok(())
     }
 
-    /// Every list sorted with no repeat: two filters that ask the same are equal.
+    /// The time value `value` of `bound`: a number of seconds, as NIP-01 has it, or a text.
+    fn set_bound(&mut self, bound: Bound, value: &Value, now_ms: i64) -> Result<(), String> {
+        let (axis, end) = bound.reads();
+        let time = match (value.as_str(), value.as_u64()) {
+            (Some(NOW), _) if bound == Bound::ArrivedSince => {
+                self.written.insert(bound, NOW.to_owned());
+                return Ok(());
+            }
+            (Some(text), _) => time::parse(text, axis, end)?,
+            (None, Some(seconds)) => time::parse(&seconds.to_string(), axis, end)?,
+            (None, None) => {
+                return Err("not a whole number of seconds from 0 to 2^64 - 1".to_owned());
+            }
+        };
+        if let Time::Back(span) = time {
+            self.written.insert(bound, span.to_string());
+        }
+        *self.instant_mut(bound) = Some(time.resolve(axis, now_ms));
+        Ok(())
+    }
+
+    /// The instant of `bound`, on its axis; `None` without it, and for a `now` that no walk has read yet.
+    pub(crate) fn instant(&self, bound: Bound) -> Option<u64> {
+        match bound {
+            Bound::Since => self.since,
+            Bound::Until => self.until,
+            Bound::ArrivedSince => self.arrived_since,
+            Bound::ArrivedUntil => self.arrived_until,
+        }
+    }
+
+    pub(crate) fn instant_mut(&mut self, bound: Bound) -> &mut Option<u64> {
+        match bound {
+            Bound::Since => &mut self.since,
+            Bound::Until => &mut self.until,
+            Bound::ArrivedSince => &mut self.arrived_since,
+            Bound::ArrivedUntil => &mut self.arrived_until,
+        }
+    }
+
+    /// Whether the walk by arrival starts at the end of the data, on its first page.
+    pub(crate) fn is_from_now(&self) -> bool {
+        self.arrived_since.is_none() && self.written.contains_key(&Bound::ArrivedSince)
+    }
+
+    /// The refusal of each range that `of` takes and whose start is after its end.
+    fn reversed(&self, of: impl Fn([Bound; 2]) -> bool) -> Vec<ProblemField> {
+        let is_reversed = |[since, until]: &[Bound; 2]| {
+            let range = self.instant(*since).zip(self.instant(*until));
+            range.is_some_and(|(since, until)| since > until)
+        };
+        [CREATED, ARRIVED]
+            .into_iter()
+            .filter(|range| of(*range) && is_reversed(range))
+            .map(|[s, u]| ProblemField::new(s.as_str(), format!("after {}", u.as_str())))
+            .collect()
+    }
+
+    /// Each list whose order no answer shows, sorted with no repeat.
     fn normalize(&mut self) {
-        sort(&mut self.ids);
         sort(&mut self.authors);
         sort(&mut self.kinds);
-        self.addresses.sort_by_cached_key(address_text);
-        self.addresses.dedup();
         for values in self.tags.values_mut() {
             sort(values);
         }
     }
 
-    /// The limits of the filter, for one that did not come through `parse`.
+    /// What `parse` leaves to the request, and the limits of a filter that did not come through it.
     pub fn check(&self) -> Result<(), ReadError> {
         let mut errors = Vec::new();
         for (field, n) in [
             ("ids", self.ids.len()),
-            ("addresses", self.addresses.len()),
+            ("coordinates", self.coordinates.len()),
             ("authors", self.authors.len()),
             ("kinds", self.kinds.len()),
         ] {
@@ -211,12 +379,21 @@ impl Filter {
                 "limit",
                 format!("not a number from 0 to {MAX_LIMIT}"),
             ));
-        } else if self.limit == 0 && self.order == Order::Arrival {
+        } else if self.limit == 0 && self.sort == EventSort::ArrivedMs {
             // its empty page would read as the end of the data (docs/spec/api.md#arrival)
             errors.push(ProblemField::new(
                 "limit",
                 "a page by arrival has at least 1 event".to_owned(),
             ));
+        }
+        errors.extend(self.reversed(|_| true));
+        if self.sort != EventSort::ArrivedMs {
+            let is_given = |b: &Bound| self.instant(*b).is_some() || self.written.contains_key(b);
+            let given = ARRIVED.into_iter().filter(is_given);
+            errors
+                .extend(given.map(|b| {
+                    ProblemField::new(b.as_str(), "only with sort=arrived_ms".to_owned())
+                }));
         }
         if errors.is_empty() {
             Ok(())
@@ -225,12 +402,15 @@ impl Filter {
         }
     }
 
-    /// The canonical JSON of the rows that the filter selects: keys in byte order, each list sorted with no repeat, the
-    /// order always written, an empty list or an absent value left out. The page size is no part of it: a walk may
+    /// The canonical JSON of the rows that the filter selects: keys in byte order, each list sorted with no repeat,
+    /// `sort` always written, an empty list or an absent value left out. The page size is no part of it: a walk may
     /// change `limit` and keep its cursor (docs/spec/api.md#arrival). The cursor binds a page to its hash.
     pub fn canonical(&self) -> String {
         let mut f = self.clone();
         f.normalize();
+        sort(&mut f.ids);
+        f.coordinates.sort_by_cached_key(coordinate_text);
+        f.coordinates.dedup();
         let mut map = Map::new();
         let hex_list = |items: Vec<String>| Value::from(items);
         if !f.ids.is_empty() {
@@ -239,10 +419,10 @@ impl Filter {
                 hex_list(f.ids.iter().map(|i| hex::encode(i.0)).collect()),
             );
         }
-        if !f.addresses.is_empty() {
+        if !f.coordinates.is_empty() {
             map.insert(
-                "addresses".into(),
-                hex_list(f.addresses.iter().map(address_text).collect()),
+                "coordinates".into(),
+                hex_list(f.coordinates.iter().map(coordinate_text).collect()),
             );
         }
         if !f.authors.is_empty() {
@@ -259,11 +439,11 @@ impl Filter {
                 map.insert(format!("#{letter}"), Value::from(values.clone()));
             }
         }
-        if let Some(since) = f.since {
-            map.insert("since".into(), Value::from(since));
-        }
-        if let Some(until) = f.until {
-            map.insert("until".into(), Value::from(until));
+        for bound in Bound::ALL {
+            let written = f.written.get(&bound).map(|text| Value::from(text.as_str()));
+            if let Some(value) = written.or_else(|| f.instant(bound).map(Value::from)) {
+                map.insert(bound.as_str().into(), value);
+            }
         }
         if let Some(relay) = &f.relay {
             map.insert("relay".into(), Value::from(relay.as_str()));
@@ -271,9 +451,19 @@ impl Filter {
         if let Some(search) = &f.search {
             map.insert("search".into(), Value::from(search.as_str()));
         }
-        map.insert("order".into(), Value::from(f.order.as_str()));
+        map.insert("sort".into(), Value::from(f.sort.as_str()));
         // serde_json's map is a BTreeMap here (no preserve_order): the keys come out in byte order.
         Value::Object(map).to_string()
+    }
+
+    /// Whether `ids` is its one field: a first page then reads every asked id, and no other field drops one.
+    pub(crate) fn is_of_ids_alone(&self) -> bool {
+        let others = Filter {
+            ids: Vec::new(),
+            limit: 0,
+            ..self.clone()
+        };
+        !self.ids.is_empty() && others == Filter::default()
     }
 
     /// The filter hash of its cursors (docs/spec/api.md#pagination).
@@ -300,10 +490,19 @@ fn tag_letter(key: &str) -> Option<char> {
     }
 }
 
-fn seconds(value: &Value) -> Result<u64, String> {
-    value
-        .as_u64()
-        .ok_or_else(|| "not a whole number of seconds from 0 to 2^64 - 1".to_owned())
+/// Decimal digits as a number; any other text as itself, which `parse` refuses with its reason.
+fn number(text: &str) -> Value {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    digits
+        .then(|| text.parse::<u64>().ok())
+        .flatten()
+        .map_or_else(|| Value::from(text), Value::from)
+}
+
+/// The first of each repeat, in the order of the list.
+fn unique<T, K: std::hash::Hash + Eq>(items: &mut Vec<T>, key: impl Fn(&T) -> K) {
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(key(item)));
 }
 
 fn sort<T: Ord>(items: &mut Vec<T>) {
@@ -312,7 +511,7 @@ fn sort<T: Ord>(items: &mut Vec<T>) {
 }
 
 /// `kind:pubkey:d`, the text form of `nip19::encode`.
-fn address_text(c: &Coordinate) -> String {
+pub(crate) fn coordinate_text(c: &Coordinate) -> String {
     nip19::encode(&Input::Address(c.clone()))
 }
 

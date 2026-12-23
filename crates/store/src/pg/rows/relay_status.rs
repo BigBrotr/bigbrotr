@@ -478,6 +478,20 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
     rows.iter().map(|r| decode(r, at)).collect()
 }
 
+/// The rows of the relays in the state `active` whose socket is in `backoff` or `revisit`, or whose host is paused at
+/// `at`: an actor that ended leaves the last socket state in the row of a relay that collect no longer asks.
+pub async fn out_of_live(c: &impl GenericClient, at: SystemTime) -> Result<Vec<Listed>, Error> {
+    let step = "read the relays without a live socket";
+    let filter = "WHERE r.state = 'active' \
+                    AND (s.socket IN ('backoff', 'revisit') OR s.refused_until > $1)";
+    c.query(select_sql(filter).as_str(), &[&at])
+        .await
+        .map_err(pg_error(step))?
+        .iter()
+        .map(|r| decode(r, step))
+        .collect()
+}
+
 /// The counts and the pause of `host` at `at`, in one statement. A row whose hour or day is not the one of `at`
 /// counts 0 in that hour or day.
 pub async fn read_host(

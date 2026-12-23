@@ -607,7 +607,7 @@ async fn inputs_from_status_rows() {
     let restricted = format!("{scheme}://{user}:ro@{}", rest.split_once('@').unwrap().1);
     let got = async {
         let mut c = Coordination::connect(&restricted).await?;
-        let rows = read(&mut c).await?;
+        let rows = read(&mut c, at(NOW)).await?;
         let relays = c.relay_statuses().await?;
         Ok::<_, bigbrotr_store::Error>((rows, relays))
     }
@@ -668,7 +668,7 @@ async fn inputs_hostile_and_race() {
         .unwrap();
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let i = inputs(
-        &read(&mut c).await.unwrap(),
+        &read(&mut c, at(NOW)).await.unwrap(),
         &[],
         &d,
         &Beside::default(),
@@ -690,7 +690,7 @@ async fn inputs_hostile_and_race() {
         row::upsert(db.postgres(), &governor(NOW - 1_000, None))
             .await
             .unwrap();
-        let rows = read(&mut c).await.unwrap();
+        let rows = read(&mut c, at(NOW)).await.unwrap();
         let view = status::build(&rows, &d, NOW).unwrap();
         assert_eq!(
             view.doc.roles.collect.unwrap().state == RoleState::Stale,
@@ -749,7 +749,7 @@ async fn seen_on_no_other_fires() {
             "tick {n}"
         );
         assert_eq!(of(alone).row.tick.socket, relay_status::Socket::Backoff);
-        let rows = read(&mut c).await.unwrap();
+        let rows = read(&mut c, at(NOW)).await.unwrap();
         let i = inputs(&rows, &relays, &derived(), &asked(&relays), now).unwrap();
         let e = evaluate(&i, &prev, now);
         let changes: Vec<_> = e
@@ -816,7 +816,7 @@ async fn commit_slow_reads_the_governor_row() {
             .await
             .unwrap();
         let i = inputs(
-            &read(&mut c).await.unwrap(),
+            &read(&mut c, at(NOW)).await.unwrap(),
             &[],
             &d,
             &Beside::default(),
@@ -832,7 +832,7 @@ async fn commit_slow_reads_the_governor_row() {
         assert_eq!(holding(&i), want, "{key:?}");
     }
     let i = inputs(
-        &read(&mut c).await.unwrap(),
+        &read(&mut c, at(NOW)).await.unwrap(),
         &[],
         &d,
         &Beside::default(),
@@ -854,7 +854,7 @@ async fn commit_slow_reads_the_governor_row() {
             .await
             .unwrap();
         let i = inputs(
-            &read(&mut c).await.unwrap(),
+            &read(&mut c, at(NOW)).await.unwrap(),
             &[],
             &d,
             &Beside::default(),
@@ -868,7 +868,7 @@ async fn commit_slow_reads_the_governor_row() {
         .await
         .unwrap();
     let i = inputs(
-        &read(&mut c).await.unwrap(),
+        &read(&mut c, at(NOW)).await.unwrap(),
         &[],
         &d,
         &Beside::default(),
@@ -887,7 +887,7 @@ async fn commit_slow_reads_the_governor_row() {
     row::upsert(db.postgres(), &governor(NOW - 1_000, None))
         .await
         .unwrap();
-    let rows = read(&mut c).await.unwrap();
+    let rows = read(&mut c, at(NOW)).await.unwrap();
     assert!(
         rows.governor
             .as_ref()
@@ -910,8 +910,8 @@ async fn commit_slow_reads_the_governor_row() {
     let after = with_limit(NOW, Some(5_000.into()));
     let (wrote, first, second) = tokio::join!(
         row::upsert(db.postgres(), &after),
-        read(&mut c),
-        read(&mut other)
+        read(&mut c, at(NOW)),
+        read(&mut other, at(NOW))
     );
     wrote.unwrap();
     for rows in [first.unwrap(), second.unwrap()] {

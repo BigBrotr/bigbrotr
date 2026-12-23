@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS events (
   content_len UInt32               CODEC(ZSTD(3)),   -- bytes of content as received, at every level
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) CODEC(ZSTD(1)),
   ins         UInt16               CODEC(ZSTD(3)),   -- insert day of the first body row of this id
-  ver         UInt32 MATERIALIZED 65536 * toUInt8(level) + (65535 - ins) CODEC(ZSTD(1)),
+  lowered     UInt8 DEFAULT 0      CODEC(ZSTD(1)),   -- 1: a marked event, kept at this level for good
+  ver         UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
+                                  + (65535 - ins) CODEC(ZSTD(1)),
   INDEX ins_mm ins TYPE minmax GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(ver)
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,

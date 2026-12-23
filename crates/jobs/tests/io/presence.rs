@@ -91,7 +91,6 @@ async fn core(here: &Here) -> Query {
     };
     Query::new(
         here.db.store_as(&reader).await,
-        here.db.clickhouse_as(&reader),
         coordination,
         collect,
         KindPolicy::all(Level::Full),
@@ -278,7 +277,7 @@ async fn values_of_two_imports(at: u64, removed: bool) {
 /// The marks by a request of `of` in a page of events, and the fields that `missing` of the page names.
 async fn in_a_page(q: &Query, of: &Stored) -> ([Option<bool>; 2], Vec<String>) {
     let by_id = format!(r#"{{"ids": ["{}"]}}"#, of.id());
-    let filter = Filter::parse(by_id.as_bytes()).unwrap();
+    let filter = Filter::parse(by_id.as_bytes(), 0).unwrap();
     let page = q.events(&filter, None, ANSWER).await.unwrap();
     let marks = &page.items.as_ref().unwrap()[0].marks;
     let words = page.missing.0.iter().map(|(field, _)| field.clone());

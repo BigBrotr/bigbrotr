@@ -9,6 +9,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::{Clock, Wall};
@@ -217,12 +218,12 @@ impl Query {
         unknown.map_or(Ok(()), |kind| Err(self.not_known(*kind)))
     }
 
-    /// The page of the collected relays of the event `id` at `at_ms` that `filter` names, with the summary of all of
-    /// them, after the cursor `after`, a `next` of this event, filter and `at_ms`.
+    /// The page of the collected relays of the event `id` at `at` that `filter` names, with the summary of all of them,
+    /// after the cursor `after`, a `next` of this event, filter and `at`.
     pub async fn event_relays(
         &self,
         id: &EventId,
-        at_ms: Option<i64>,
+        at: Option<Time>,
         filter: &EventRelayFilter,
         limit: u16,
         after: Option<&str>,
@@ -230,7 +231,7 @@ impl Query {
     ) -> Result<EventRelaysDoc, ReadError> {
         let limit = rows(limit)?;
         let (door, now_ms) = (self.door(Rest::of(budget)), Wall.now_ms());
-        lookup::event_relays(door, id, at_ms, now_ms, filter, limit, after)
+        lookup::event_relays(door, id, at, now_ms, filter, limit, after)
             .await
             .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
     }
@@ -492,7 +493,6 @@ mod tests {
         let reader = db.reader().await;
         let q = Query::new(
             db.store_as(&reader).await,
-            db.clickhouse_as(&reader),
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Collect {
                 runs: true,
