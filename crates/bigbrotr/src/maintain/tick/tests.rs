@@ -1144,12 +1144,12 @@ async fn a_block_ends_it_whatever_collect_does() {
     unlock(m).await;
 }
 
-// alerts::seen_on_no_other_ends. Property: `SeenOnNoOtherHigh` ends when collect knows that no relay is above 25%, and
-// only then. A NULL share of a sample that is new (a start of collect), and NULL shares beside a part that still says
-// "enough ids" (the first tick of a new collect wrote the rows and not yet its part), keep it, with its `since`; NULL
-// with a sample of 24 h ends it (the flood is over, and a small installation gets too few ids for a share). A relay
-// that collect no longer asks ends it too, though its row keeps the last share: `relay block`, the `fix` of the alert,
-// and a list that lacks the relay. A share of 25% ends it, and one above fires it again. Source of truth:
+// alerts::seen_on_no_other_ends. Property: `SeenOnNoOtherHigh` ends when the share of its relay is known and no known
+// share is above 25%, and only then. A NULL share of a sample that is new (a start of collect), and NULL shares beside a
+// part that still says "enough ids" (the first tick of a new collect wrote the rows and not yet its part), keep it, with
+// its `since`; NULL with a sample of 24 h ends it (the flood is over, and a small installation gets too few ids for a
+// share). A relay that collect no longer asks ends it too, though its row keeps the last share: `relay block`, the `fix`
+// of the alert, and a list that lacks the relay. A share of 25% ends it, and one above fires it again. Source of truth:
 // docs/spec/flow.md#seen-on-no-other (when a share is known) and #alerts (above 25%), the rows planted here.
 #[tokio::test]
 async fn seen_on_no_other_ends() {
