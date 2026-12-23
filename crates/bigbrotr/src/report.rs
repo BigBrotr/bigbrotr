@@ -111,9 +111,11 @@ pub(crate) fn command(full: bool, strict: bool, global: &Global, out: &Out) -> u
         strict: false,
         kinds: Vec::new(),
     }));
+    let settings = settings();
     let strip = Strip {
         relays: relay_numbers(),
-        secrets: secrets(),
+        names: names(&settings, &global.config, &config),
+        secrets: secrets(&settings),
     };
     let doc = ReportDoc {
         format: ReportFormat::V1,
@@ -167,7 +169,7 @@ fn without_text(mut config: Value) -> Value {
     {
         config["relays_see"] = format!("{software}; {TEXT})").into();
     }
-    for list in ["errors", "warnings"] {
+    for list in ["errors", "warnings", "notes"] {
         if let Some(findings) = config.get_mut(list) {
             *findings = each_text(findings.take(), &no_quoted);
         }
@@ -269,16 +271,14 @@ fn is_word(text: &str) -> bool {
         || ((1..=6).contains(&digits) && UNITS.contains(&unit.trim_start()))
 }
 
-/// `value` with `change` on each text of it, the keys too.
+/// `value` with `change` on each text of it. A key is a word of the program and stays.
 fn each_text(value: Value, change: &impl Fn(&str) -> String) -> Value {
     match value {
         Value::String(text) => change(&text).into(),
         Value::Array(list) => list.into_iter().map(|v| each_text(v, change)).collect(),
         Value::Object(fields) => {
             let fields = fields.into_iter();
-            fields
-                .map(|(k, v)| (change(&k), each_text(v, change)))
-                .collect()
+            fields.map(|(k, v)| (k, each_text(v, change))).collect()
         }
         other => other,
     }
@@ -287,6 +287,8 @@ fn each_text(value: Value, change: &impl Fn(&str) -> String) -> Value {
 /// What must not leave the host, in any text of any part: an error of an engine, a file or a stranger can repeat it.
 struct Strip {
     relays: HashMap<String, u32>,
+    /// Those of `names`.
+    names: Vec<String>,
     secrets: HashSet<String>,
 }
 
@@ -295,8 +297,8 @@ impl Strip {
         each_text(value, &|text| self.text(text))
     }
 
-    /// `text` with `relay <number>` for each relay URL, `(URL)` for every other one but the page of the software, and
-    /// `(secret)` for each secret.
+    /// `text` with `relay <number>` for each relay URL, `(URL)` for every other one but the page of the software,
+    /// `(path)` or `(name)` for each name of the installation, and `(secret)` for each secret.
     fn text(&self, text: &str) -> String {
         const SCHEME: &str = "://";
         // A URL can hold any of `,;()'`, so it ends only where no URL goes on, and gives back the end of a sentence.
@@ -311,11 +313,17 @@ impl Strip {
                 });
             let end = at + rest[at..].find(ends).unwrap_or(rest.len() - at);
             let url = rest[scheme..end].trim_end_matches(|c| ".,;:!?)]}'".contains(c));
-            out.push_str(&self.no_secret(&rest[..scheme]));
+            out.push_str(&self.no_name(&rest[..scheme]));
             out.push_str(&self.url(url));
             rest = &rest[scheme + url.len()..];
         }
-        out + &self.no_secret(rest)
+        out + &self.no_name(rest)
+    }
+
+    /// The text between two URLs.
+    fn no_name(&self, text: &str) -> String {
+        let names = self.names.iter();
+        self.no_secret(&names.fold(text.to_owned(), |text, name| without(text, name)))
     }
 
     fn url(&self, url: &str) -> String {
@@ -352,24 +360,156 @@ impl Strip {
     }
 }
 
+/// `text` with a mark in each place where `name` stands alone, or as the start of a longer path.
+fn without(text: String, name: &str) -> String {
+    if !text.contains(name) {
+        return text;
+    }
+    let mark = if name.contains('/') {
+        "(path)"
+    } else {
+        "(name)"
+    };
+    let in_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some((before, after)) = rest.split_once(name) {
+        let part = before.ends_with(in_word) || after.starts_with(in_word);
+        out.push_str(before);
+        out.push_str(if part { name } else { mark });
+        rest = after;
+    }
+    out + rest
+}
+
 fn is_token(c: char) -> bool {
     c.is_alphanumeric() || c == '-' || c == '_'
 }
 
+/// What the operator set around the file: the variables of this process and the lines of the `.env` of the install
+/// folder.
+fn settings() -> Vec<(String, String)> {
+    let text = |text: std::ffi::OsString| text.to_string_lossy().into_owned();
+    let process = std::env::vars_os().map(|(k, v)| (text(k), text(v)));
+    process.chain(crate::deploy::env::set_here()).collect()
+}
+
+/// What tells a stranger whose installation this is: each folder, file, host and user that `settings` and the values of
+/// the file name, every other value of the file that is no word of the program, `file` itself, and the host, the user
+/// and the folders of this process. The longest first, so that a folder goes before the one that holds it.
+fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<String> {
+    /// The names that the release gives to its services, logins and folders, and the loopback host.
+    const OURS: &[&str] = &[
+        "bigbrotr",
+        "clickhouse",
+        "postgres",
+        "default",
+        "collect",
+        "census",
+        "serve",
+        "maintain",
+        "reader",
+        "admin",
+        "backup",
+        "backups",
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        "/etc/bigbrotr/bigbrotr.toml",
+    ];
+    let mut found = vec![file.display().to_string()];
+    for (key, value) in settings {
+        match key.as_str() {
+            "HOME" | "USER" | "LOGNAME" | "HOSTNAME" | "BIGBROTR_DOMAIN" | "BIGBROTR_INSTANCE" => {
+                found.push(value.clone());
+            }
+            _ if key.starts_with("BIGBROTR_") => named(value, &mut found),
+            _ => {}
+        }
+    }
+    let here = std::env::current_dir();
+    found.extend(here.map(|folder| folder.display().to_string()));
+    found.extend(std::fs::read_to_string("/proc/sys/kernel/hostname"));
+    let mut values: Vec<&Value> = config["values"].as_array().into_iter().flatten().collect();
+    while let Some(value) = values.pop() {
+        match value {
+            Value::Array(list) => values.extend(list),
+            Value::Object(fields) => values.extend(
+                fields
+                    .get("value")
+                    .map_or_else(|| fields.values().collect::<Vec<_>>(), |value| vec![value]),
+            ),
+            Value::String(text) if !is_word(text) && canonical(text).is_err() => {
+                named(text, &mut found);
+                found.push(text.clone());
+            }
+            _ => {}
+        }
+    }
+    let mut names = HashSet::new();
+    for name in found {
+        let name = name.trim().trim_end_matches('/');
+        // A folder by its other name, and as a command for a shell writes it.
+        let real = std::fs::canonicalize(name).ok();
+        let real = real.filter(|_| name.contains('/'));
+        for name in [Some(name.to_owned()), real.map(|p| p.display().to_string())] {
+            let name = name.unwrap_or_default();
+            let word = bigbrotr_core::shell_word(&name);
+            names.extend([word.trim_matches('\'').to_owned(), name]);
+        }
+    }
+    names.retain(|name| {
+        name.len() > 1 && name.contains(char::is_alphanumeric) && !OURS.contains(&name.as_str())
+    });
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    names
+}
+
+/// Adds to `found` what `value` names: a path, the folder of a `file://` URL, or the user and the host of another URL
+/// and of the URLs in its query.
+fn named(value: &str, found: &mut Vec<String>) {
+    let Some((scheme, rest)) = value.split_once("://") else {
+        if value.contains('/') {
+            found.push(value.to_owned());
+        }
+        return;
+    };
+    if scheme.eq_ignore_ascii_case("file") {
+        found.push(rest.to_owned());
+        return;
+    }
+    let (address, after) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let (login, host) = address.rsplit_once('@').unwrap_or(("", address));
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let user = login.split(':').next().unwrap_or_default();
+    found.extend([user, host].map(str::to_owned));
+    // The host of an s3 URL is its bucket, and its path is the folder in the bucket.
+    if scheme == "s3" {
+        let prefix = after.split('?').next().unwrap_or_default();
+        found.push(prefix.trim_matches('/').to_owned());
+    }
+    if after.contains("://") {
+        named(after, found);
+    }
+}
+
 /// The parts of each secret that this process can read: of the files in the secrets folder and of those that a variable
-/// `*_FILE` names, and the password of each URL in the environment. A text is compared part by part, so a secret that
+/// `*_FILE` names, and the password of each URL in `settings`. A text is compared part by part, so a secret that
 /// stands inside a longer word changes nothing. A part that is itself a plain word (no digit and no capital) or shorter
 /// than 8 stays: with a hole for every `bigbrotr` of a report, a password `bigbrotr` would be easy to read.
-fn secrets() -> HashSet<String> {
+fn secrets(settings: &[(String, String)]) -> HashSet<String> {
     let folder = std::fs::read_dir(Facts::default().secrets)
         .into_iter()
         .flatten();
     let mut files: Vec<PathBuf> = folder.flatten().map(|file| file.path()).collect();
     let mut texts = Vec::new();
-    for (name, value) in std::env::vars_os() {
-        let (name, value) = (name.to_string_lossy(), value.to_string_lossy());
+    for (name, value) in settings {
         if name.starts_with("BIGBROTR_") && name.ends_with("_FILE") {
-            files.push(Path::new(value.as_ref()).to_owned());
+            files.push(PathBuf::from(value));
         } else if let Some((_, rest)) = value.split_once("://")
             && let Some((login, _)) = rest.rsplit_once('@')
             && let Some((_, password)) = login.split_once(':')
@@ -399,8 +539,9 @@ mod tests {
 
     // Property: each relay URL of a text becomes the number of its relay, in any spelling and with a secret path, also
     // one that holds the punctuation of a sentence; one that the registry does not have is `relay ?`; every other URL
-    // goes whole; a secret goes where it stands alone, and a longer word that holds it stays. A text of 20,000 relays
-    // keeps each. Source of truth: the texts written here.
+    // goes whole; a folder, a host and a user go where they stand alone or start a longer path; a secret goes where it
+    // stands alone, and a longer word that holds it stays. A text of 20,000 relays keeps each. Source of truth: the
+    // texts written here.
     #[test]
     fn strips_urls_and_secrets() {
         let relays = [
@@ -409,6 +550,14 @@ mod tests {
         ];
         let strip = Strip {
             relays: relays.map(|(url, n)| (url.to_owned(), n)).into(),
+            names: [
+                "/home/bob it's/data",
+                "db.example.net",
+                "/home/bob it's",
+                "bob",
+            ]
+            .map(str::to_owned)
+            .into(),
             secrets: HashSet::from(["bigbrotr1".to_owned()]),
         };
         for (text, expected) in [
@@ -433,6 +582,14 @@ mod tests {
                 "password=bigbrotr1; bigbrotr12 bigbrotr",
                 "password=(secret); bigbrotr12 bigbrotr",
             ),
+            (
+                "chown /home/bob it's/data/clickhouse; ls /home/bob it's/db2 /srv/home/bob it's",
+                "chown (path)/clickhouse; ls (path)/db2 /srv(path)",
+            ),
+            (
+                "user \"bob\" of db.example.net:5432, bobby, bob_x, bob-laptop",
+                "user \"(name)\" of (name):5432, bobby, bob_x, (name)-laptop",
+            ),
             ("http://a", "(URL)"),
             (bigbrotr_net::USER_AGENT, bigbrotr_net::USER_AGENT),
             ("", ""),
@@ -442,6 +599,73 @@ mod tests {
         let long = vec!["wss://a.example.com down"; 20_000].join(", ");
         let short = vec!["relay 7 down"; 20_000].join(", ");
         assert_eq!(strip.text(&long), short);
+    }
+
+    // Property: the names of an installation are its folders, files, hosts and users, from the variables, from the URLs
+    // in them, from the values of the file and as a shell command quotes them; the longer one comes first. A number, a
+    // relay, a word of the program and a name that the release gives are none. Source of truth: the values written here.
+    #[test]
+    fn names_of_an_installation() {
+        let settings = [
+            ("BIGBROTR_DATA", "/srv/MARK it's/data/"),
+            ("BIGBROTR_UID", "4242"),
+            ("BIGBROTR_VERSION", "0.5.0"),
+            (
+                "BIGBROTR_BACKUP_URL",
+                "s3://buck-MARK/to/MARK?endpoint=https://s3.MARK.net:9&region=eu",
+            ),
+            (
+                "BIGBROTR_POSTGRES_URL",
+                "postgres://user-MARK:pass@[fd00::MARK]:5432/bigbrotr",
+            ),
+            (
+                "BIGBROTR_CLICKHOUSE_URL",
+                "http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr",
+            ),
+            ("BIGBROTR_SEEDS", "file:///seeds/MARK"),
+            ("BIGBROTR_DOMAIN", "MARK.example.org"),
+            ("EDITOR", "/usr/bin/other"),
+        ];
+        let settings = settings.map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let config = json!({ "values": [
+            { "key": "identity.name", "value": "The MARK archive" },
+            { "key": "collect.relays", "value": ["wss://a.example.com/MARK"] },
+            { "key": "collect.keep", "value": "18 months" },
+            { "key": "serve.later", "value": { "page": "https://web.MARK.org/x", "on": true } },
+        ] });
+        let names = names(&settings, Path::new("./MARK.toml"), &config);
+        for name in [
+            "/srv/MARK it's/data",
+            r"/srv/MARK it'\''s/data",
+            "buck-MARK",
+            "to/MARK",
+            "s3.MARK.net",
+            "user-MARK",
+            "[fd00::MARK]",
+            "/seeds/MARK",
+            "MARK.example.org",
+            "The MARK archive",
+            "web.MARK.org",
+            "./MARK.toml",
+        ] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:#?}");
+        }
+        for other in [
+            "4242",
+            "0.5.0",
+            "bigbrotr",
+            "clickhouse",
+            "pass",
+            "18 months",
+            "/usr/bin/other",
+        ] {
+            assert!(!names.iter().any(|n| n == other), "{other}");
+        }
+        assert!(
+            !names.iter().any(|n| n.contains("a.example.com")),
+            "{names:#?}"
+        );
+        assert!(names.is_sorted_by_key(|n| std::cmp::Reverse(n.len())));
     }
 
     // Property: of the values of the file only a number, a truth value, a word of the program, a kind, a size and a day

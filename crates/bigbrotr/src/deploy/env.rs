@@ -202,6 +202,15 @@ pub(crate) fn is_install_folder() -> bool {
     )
 }
 
+/// The keys that the operator set in the `.env` of the working folder, with their values; empty when it cannot be read.
+pub(crate) fn set_here() -> Vec<(String, String)> {
+    let env = fs::read_to_string(ENV)
+        .ok()
+        .and_then(|text| DotEnv::parse(text).ok());
+    let env = env.unwrap_or_default();
+    env.set().map(|(k, v)| (k.into(), v.into())).collect()
+}
+
 fn compare(plan: &Plan) -> Result<Installed, Refusal> {
     let machine = &plan.machine;
     let mut stale = plan.changed();

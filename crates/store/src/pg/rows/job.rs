@@ -594,7 +594,7 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
 /// How far the jobs of maintain are (docs/spec/flow.md#metrics), from one committed state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JobsDone {
-    /// The lowest `done_ins` of the tables of the day job; `None`: none of them has a row.
+    /// The lowest `done_ins` of the tables of the day job that hold a day; `None`: none of them does.
     pub day: Option<i32>,
     /// The end, Unix ms, of the first daily compaction that left a partition; `None`: the last one left none.
     pub waits_since: Option<i64>,
@@ -612,7 +612,7 @@ async fn jobs_done(
     let at = "read how far the jobs are";
     let row = c
         .query_one(
-            "SELECT (SELECT min(done_ins) FROM derived WHERE tbl = ANY($1)), \
+            "SELECT (SELECT min(done_ins) FROM derived WHERE tbl = ANY($1) AND done_ins > 0), \
                     (SELECT checkpoint -> $3 FROM job WHERE name = $2 ORDER BY id DESC LIMIT 1), \
                     (SELECT max(started) FROM job \
                      WHERE name = $4 AND state = 'done' AND args ->> 'by' = $5 AND ended <= $6)",

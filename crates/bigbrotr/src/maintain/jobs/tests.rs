@@ -2069,7 +2069,8 @@ fn age(ms: i64) -> Option<f64> {
 // maintain::lag_stats. Property: with no statistics table in `derived`, but a name that this build does not know, there
 // is no series. With two closed insert days and the statistics done for the first, the lag is the time since the end of
 // the second; after the job it is 0, also for a clock that goes back before the days that are done. A table in
-// `rebuilding` whose `done_ins` is 3 days behind gives the time since the end of the first of those 3 days. Source of
+// `rebuilding` whose `done_ins` is 3 days behind gives the time since the end of the first of those 3 days; one whose
+// first build runs holds no day and changes nothing, and with only such tables there is no series. Source of
 // truth: docs/spec/flow.md#metrics, the days written here: 2027-05-31, 2027-06-01, and the tick on 2027-06-02.
 #[tokio::test]
 async fn lag_stats() {
@@ -2104,8 +2105,16 @@ async fn lag_stats() {
     let (mut m, registry) = lagging(&db, &JOBS).await;
     assert_eq!(step(&mut m, day(0) + MINUTE_MS).await, None);
     assert_eq!(lag(&registry, "stats"), None);
-    let (names, _) = until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
-    assert_eq!(names, ["rebuilds"]);
+    // The first build of each table, with ticks beside it.
+    let now = day(0) + 15 * MINUTE_MS;
+    m.tick(at(now)).await;
+    assert_eq!(running(&m), ["rebuilds"]);
+    while !running(&m).is_empty() {
+        m.tick(at(now)).await;
+        let lag = lag(&registry, "stats");
+        assert!(lag.is_none_or(|s| s <= 900.0), "{lag:?}");
+    }
+    until_idle(&mut m, now).await;
     assert_eq!(lag(&registry, "stats"), Some(0.0));
 
     bring(100, day(0) + 12 * HOUR_MS).await;
@@ -2121,6 +2130,17 @@ async fn lag_stats() {
     m.jobs.table = &[];
     m.tick(at(now)).await;
     assert_eq!(lag(&registry, "stats"), age(now - day(-1)));
+    let first = "UPDATE derived SET state = 'rebuilding', done_ins = 0 WHERE tbl = 'author_day'";
+    pg.batch_execute(first).await.unwrap();
+    m.tick(at(now)).await;
+    assert_eq!(lag(&registry, "stats"), age(now - day(-1)));
+    let all =
+        "CREATE TABLE days AS SELECT tbl, done_ins FROM derived; UPDATE derived SET done_ins = 0";
+    pg.batch_execute(all).await.unwrap();
+    m.tick(at(now)).await;
+    assert_eq!(lag(&registry, "stats"), None);
+    let back = "UPDATE derived d SET done_ins = b.done_ins FROM days b WHERE b.tbl = d.tbl";
+    pg.batch_execute(back).await.unwrap();
     m.tick(at(day(-3))).await;
     assert_eq!(lag(&registry, "stats"), Some(0.0));
 }

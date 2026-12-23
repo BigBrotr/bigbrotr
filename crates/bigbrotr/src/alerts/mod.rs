@@ -307,7 +307,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.repeated_bodies.is_some(),
         says: "the dedupe map leaks: memory or a bug",
-        fix: "`bigbrotr status collect` (dedupe line); report it with the output of `bigbrotr doctor`",
+        fix: "`bigbrotr status collect` (dedupe line); report it with `bigbrotr doctor --report`",
     },
     Rule {
         name: "DiskLow",

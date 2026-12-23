@@ -1,6 +1,7 @@
 //! `doctor --report` through the binary (docs/spec/cli.md#doctor).
 
 use std::fmt::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -25,8 +26,14 @@ type Env = Vec<(&'static str, String)>;
 
 /// The exit code, stdout and stderr of a run with `env`.
 fn run(args: &[&str], env: &Env) -> (Option<i32>, String, String) {
+    run_in(Path::new("."), args, env)
+}
+
+/// `run` with the working folder `dir`.
+fn run_in(dir: &Path, args: &[&str], env: &Env) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(args)
+        .current_dir(dir)
         .env_remove("BIGBROTR_BACKUP_URL")
         .envs(env.iter().map(|(k, v)| (*k, v)))
         .stdin(Stdio::null())
@@ -38,7 +45,12 @@ fn run(args: &[&str], env: &Env) -> (Option<i32>, String, String) {
 
 /// The report of a run that ends with `code`: one document, valid under its schema, and the line about the logs last.
 fn report(env: &Env, code: i32) -> (Value, String) {
-    let (exit, stdout, stderr) = run(&["doctor", "--report"], env);
+    report_in(Path::new("."), env, code)
+}
+
+/// `report` with the working folder `dir`.
+fn report_in(dir: &Path, env: &Env, code: i32) -> (Value, String) {
+    let (exit, stdout, stderr) = run_in(dir, &["doctor", "--report"], env);
     assert_eq!(exit, Some(code), "{stdout}{stderr}");
     assert_eq!(stderr.lines().last(), Some(LOGS));
     let doc: Value = serde_json::from_str(&stdout).unwrap();
@@ -94,7 +106,7 @@ fn installed(db: &TempDb, urls: &[String], files: &[(&str, &str)]) -> Env {
 
 // doctor::report_holds_four_documents. Property: `doctor --report` prints one document that is valid under
 // `schema json report`; each of its four parts equals the document of its command, but the relays of the file, which
-// are a count; the versions are those of the binary, of the engines and of their schemas; the exit code is that of
+// are a count, and the path of the file, which is `(path)`; the versions are those of the binary, of the engines and of their schemas; the exit code is that of
 // `doctor`. Source of truth: docs/spec/cli.md#doctor, the four commands run before and after, `bigbrotr --version`,
 // `version()` of ClickHouse.
 #[tokio::test]
@@ -110,6 +122,8 @@ async fn report_holds_four_documents() {
         PARTS.map(|(part, args)| {
             let (code, stdout, stderr) = run(&[args, &["--json"]].concat(), &env);
             assert_eq!(code, Some(0), "{part}: {stdout}{stderr}");
+            let config = &env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap().1;
+            let stdout = stdout.replace(config.as_str(), "(path)");
             let mut doc: Value = serde_json::from_str(&stdout).unwrap();
             let values = doc.get_mut("values").and_then(Value::as_array_mut);
             for setting in values.into_iter().flatten() {
@@ -252,6 +266,92 @@ async fn report_has_no_secret() {
     );
     for part in ["doctor", "status", "status_census"] {
         assert_eq!(doc[part]["format"], "bigbrotr.problem/1", "{part}");
+    }
+}
+
+// doctor::report_has_no_path. Property: in an install folder whose own path, data folder, backup folder, secret files,
+// host, instance and user hold a marker, no byte of it is in the report: with every folder in order, with the backup
+// folder of another uid, and then with a data folder of another uid; the finding and the problem of `doctor` say
+// `(path)`, and keep the uid and the command. Source of truth: docs/spec/cli.md#doctor, the marker written here, the
+// text of the report itself.
+#[tokio::test]
+async fn report_has_no_path() {
+    const MARK: &str = "5d2b81e0c7";
+    let db = TempDb::new().await;
+    let mut env = installed(&db, &["wss://relay.example.org".to_owned()], &[]);
+    collect_ticks(&db).await;
+    let at = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("report")
+        .join(format!("{} {MARK} it's", db.name()));
+    let (dir, data, backups) = (at.join("install"), at.join("data"), at.join("backups"));
+    let secrets = dir.join("secrets");
+    for folder in [&secrets, &backups] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let config = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
+    let mut text = std::fs::read_to_string(&config.1).unwrap();
+    write!(text, "\n[identity]\nname = \"The {MARK} archive\"\n").unwrap();
+    std::fs::write(dir.join("bigbrotr.toml"), text).unwrap();
+    env.retain(|(k, _)| !["BIGBROTR_CONFIG", "BIGBROTR_SECRETS_DIR"].contains(k));
+    let path = |path: &Path| path.display().to_string();
+    env.extend([
+        ("BIGBROTR_CONFIG", path(&dir.join("bigbrotr.toml"))),
+        ("BIGBROTR_SECRETS_DIR", path(&secrets)),
+        (
+            "BIGBROTR_NOTIFY_URL_FILE",
+            secret(&secrets, "notify_url", "http://127.0.0.1:9/x"),
+        ),
+        ("BIGBROTR_BACKUP_URL", format!("file://{}", path(&backups))),
+        ("BIGBROTR_INSTANCE", format!("i-{MARK}")),
+        ("BIGBROTR_DOMAIN", format!("{MARK}.example.org")),
+        ("HOME", path(&at)),
+        ("USER", format!("u-{MARK}")),
+    ]);
+    secret(&secrets, "ch_admin", "a password of the admin");
+    let owner = std::fs::metadata(&dir).unwrap();
+    let dot_env = |uid: u32| {
+        let text = format!(
+            "BIGBROTR_DATA=\"{}\"\nBIGBROTR_UID={uid}\nBIGBROTR_GID={}\nBIGBROTR_BACKUP_URL=\"file://{}\"\n",
+            path(&data),
+            owner.gid(),
+            path(&backups)
+        );
+        std::fs::write(dir.join(".env"), text).unwrap();
+    };
+    let clean = |code: i32| {
+        let (doc, text) = report_in(&dir, &env, code);
+        assert!(!text.contains(MARK), "{text}");
+        doc
+    };
+
+    dot_env(owner.uid());
+    let doc = clean(0);
+    assert_eq!(doc["config_check"]["files"]["data"], "(path)");
+    assert_eq!(doc["config_check"]["file"], "(path)");
+
+    let other = owner.uid() + 1;
+    dot_env(other);
+    for (folder, says) in [
+        (&backups, "(path)"),
+        (&data.join("clickhouse"), "(path)/clickhouse"),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+        let doc = clean(2);
+        let title = doc["doctor"]["title"].as_str().unwrap();
+        assert!(
+            title.contains(&format!("the folder {says} is owned by uid")),
+            "{title}"
+        );
+        let fix = doc["doctor"]["fix"].to_string();
+        assert!(
+            fix.contains(&format!("chown -R {other}:")) && fix.contains(says),
+            "{fix}"
+        );
+        let findings = doc["config_check"]["errors"].to_string();
+        assert!(
+            findings.contains(says) && findings.contains("bind-folder"),
+            "{findings}"
+        );
     }
 }
 
