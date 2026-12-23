@@ -1,4 +1,6 @@
 $ bigbrotr status relays
+collect   ○ stale     last tick 115740740 d 17 h ago, its last sockets:
+          fix: docker compose up -d collect
 revisit   1 relay without a live socket, read once a day
   wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
           beyond the live budget or the per-address cap

@@ -5,7 +5,7 @@
 mod github;
 mod release;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
@@ -41,6 +41,7 @@ pub(crate) const STEPS: [&str; 4] = [
 /// `bigbrotr.upgrade/1`: with no argument the release that this installation can take; with one what the upgrade
 /// checked and wrote.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct UpgradeDoc {
     format: UpgradeFormat,
     ok: bool,
@@ -70,12 +71,14 @@ pub(crate) struct UpgradeDoc {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) enum UpgradeFormat {
     #[serde(rename = "bigbrotr.upgrade/1")]
     V1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct Image {
     pub(crate) name: String,
     pub(crate) version: String,
@@ -86,6 +89,7 @@ pub(crate) struct Image {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct PreBackup {
     pub(crate) tag: String,
     /// The target, with no credentials and no query.

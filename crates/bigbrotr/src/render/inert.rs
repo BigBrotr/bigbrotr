@@ -304,8 +304,13 @@ mod tests {
             let column = " ".repeat(if list { 2 } else { 9 });
             let mut paths = Vec::new();
             strings(&screen.doc, String::new(), &mut paths);
-            // The strings of `migrate` are names in this binary, but the id of a backup is a folder at the target.
-            paths.retain(|p| !screen.name.starts_with("migrate/") || p == "/backup/id");
+            // `migrate` and `upgrade` print names and versions that this binary made or checked; the others are a folder
+            // at the backup target, a folder of `--from` and the images of a `compose.yaml`.
+            paths.retain(|p| match screen.name.split('/').next() {
+                Some("migrate") => p == "/backup/id",
+                Some("upgrade") => p == "/source" || p.starts_with("/images/"),
+                _ => true,
+            });
             for style in [TTY, PIPE, quiet(TTY), quiet(PIPE)] {
                 let shape = |text: &str| {
                     let own = |l: &&str| !style.tty || !l.starts_with(&column);

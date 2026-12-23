@@ -13,6 +13,7 @@ use super::*;
 use crate::cli::{Cli, Command};
 use crate::config::GB;
 use crate::config::check_tests::{block, fixture, large_machine, spec};
+use crate::render::screens::{Reference, TTY};
 
 /// The bytes of a release `compose.yaml` that is no other file.
 const COMPOSE_YAML: &[u8] = b"# compose.yaml of the release\nservices: {}\n";
@@ -71,13 +72,11 @@ struct Shown {
     doc: Result<InitDoc, Failure>,
 }
 
-/// `text` of uid and gid 1000, those of the golden copies and of the sessions of the specification, with the ones of
-/// `host`.
+/// `text` of uid and gid 1000, those of the golden copies, with the ones of `host`.
 fn of_user(text: &str, host: &Host<'_>) -> String {
     let (uid, gid) = (host.uid, host.gid);
     text.replace("_UID=1000\n", &format!("_UID={uid}\n"))
         .replace("_GID=1000\n", &format!("_GID={gid}\n"))
-        .replace("uid 1000 · gid 1000", &format!("uid {uid} · gid {gid}"))
 }
 
 /// `init FLAGS` on `host` with `answers` typed at its questions, in the working folder.
@@ -97,7 +96,7 @@ fn session(flags: &[&str], host: &Host<'_>, answers: &[&str]) -> Shown {
     let doc = run(&args, host, COMPOSE_YAML, backup.as_ref(), &mut terminal);
     assert!(answers.is_empty(), "not asked for {answers:?}: {text}");
     if let Ok(doc) = &doc {
-        text.push_str(&text::installed(doc, host, args.yes, &TERMINAL));
+        text.push_str(&text::installed(doc, host, args.yes, &TTY));
     }
     Shown { text, doc }
 }
@@ -117,13 +116,6 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[3],
     files::TABLES[4],
 ];
-
-const TERMINAL: Style = Style {
-    tty: true,
-    color: false,
-    quiet: false,
-    width: 80,
-};
 
 /// `init FLAGS --yes`, which asks nothing.
 fn yes(flags: &[&str], host: &Host<'_>) -> Shown {
@@ -182,7 +174,7 @@ fn failure(shown: Shown) -> (u8, String) {
     let Err(failure) = shown.doc else {
         panic!("no failure: {}", shown.text);
     };
-    let text = crate::render::problem(&failure.problem, &TERMINAL);
+    let text = crate::render::problem(&failure.problem, &TTY);
     (crate::exit_code(failure.class), text)
 }
 
@@ -812,29 +804,9 @@ fn history_download_lines() {
     );
 }
 
-/// Property: each session of the specification is what `init` prints, line by line, and no line of it but the command
-/// of the shell is longer than 80 columns. Source of truth: docs/spec/cli.md#init; the machines are its first lines.
-#[test]
-fn session_text() {
-    let cli = spec("cli.md");
-    let section = cli.split("<a id=\"init\"></a>").nth(1).unwrap();
-    let section = section.split("<a id=").next().unwrap();
-    let shell = "```\n~/bigbrotr $ docker run ";
-    let sessions: Vec<Vec<&str>> = section
-        .split(shell)
-        .skip(1)
-        .map(|s| {
-            s.split("\n```")
-                .next()
-                .unwrap()
-                .lines()
-                .skip(2)
-                .map(str::trim_end)
-                .collect()
-        })
-        .collect();
-    assert_eq!(sessions.len(), 3);
-
+/// The reference screens of `init`: a session with the answers taken, one on a small machine with answers of its own, and
+/// a machine that is too small. It moves to a folder of its own, as every test of `init`.
+pub(crate) fn references() -> Vec<Reference> {
     let seeds = fixture(3_000_000);
     let little = Host {
         cores: 2,
@@ -846,24 +818,26 @@ fn session_text() {
     };
     let again = ["", "", "", "", "", "2", "", "", "180d", ""];
     let cases = [
-        (host(&seeds), &[""; 4][..]),
-        (small(&seeds), &again),
-        (little, &[]),
+        ("init/init", host(&seeds), &[""; 4][..]),
+        ("init/changed", small(&seeds), &again),
+        ("init/too-small", little, &[]),
     ];
-    for (example, (host, answers)) in sessions.iter().zip(cases) {
+    let screen = |(name, host, answers): (&'static str, Host<'_>, &[&str])| {
         empty("bigbrotr");
         let shown = session(&[], &host, answers);
         let mut text = shown.text;
         if let Err(failure) = shown.doc {
-            text.push_str(&crate::render::problem(&failure.problem, &TERMINAL));
-            text.push_str(&format!("$ echo $?\n{}\n", crate::exit_code(failure.class)));
+            text.push_str(&crate::render::problem(&failure.problem, &TTY));
         }
-        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-        assert_eq!(lines.join("\n"), of_user(&example.join("\n"), &host));
-        for line in lines {
-            assert!(line.chars().count() <= 80, "{line}");
-        }
-    }
+        // An answer that is taken leaves the space of its prompt at the end of the line.
+        let lines = text.lines().map(|l| format!("{}\n", l.trim_end()));
+        let of_host = format!("uid {} · gid {}", host.uid, host.gid);
+        let text = lines
+            .collect::<String>()
+            .replace(&of_host, "uid 1000 · gid 1000");
+        Reference::dialog(name, "bigbrotr init", text)
+    };
+    cases.into_iter().map(screen).collect()
 }
 
 /// Property: a wrong answer says what is right and asks again, a flag answers its question for the first round, a relay

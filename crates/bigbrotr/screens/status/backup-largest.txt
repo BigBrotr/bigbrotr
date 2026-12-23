@@ -1,10 +1,13 @@
 $ bigbrotr status backup
 target    s3
 last ok   31 h ago · 2027-05-11 01:54 UTC · 2027-05-11T0140Z
+running   bigbrotr backup verify --all · started 24 h ago, no end yet
 backup    ✗ failed 7 h ago
           clickhouse: BACKUP of events/202705: the target answered HTTP 403
           AccessDenied; the last complete backup stays
-verify    ✓ ended 30 h ago
+verify    ✗ failed 7 h ago
+          clickhouse: BACKUP of events/202705: the target answered HTTP 403
+          AccessDenied; the last complete backup stays
 cycle     verified 41 of 112 partitions
 failures  ✗ 9,999,999,999,999 failed proofs · the newest 2027-05-12 08:54 UTC
           events/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp…

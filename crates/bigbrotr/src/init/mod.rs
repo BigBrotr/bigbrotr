@@ -5,7 +5,7 @@ pub(crate) mod answers;
 mod files;
 mod session;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod text;
 
 use std::fmt::Write as _;

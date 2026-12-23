@@ -9,8 +9,8 @@ twin        same host also as ws://relay.example.com
 refused     refuses this installation since 2026-10-02 (a rate-limited answer)
 live        socket connected · sockets live 1, history 1
             session 4,118,022 open since 2026-12-09 04:20:00 UTC
-received    544,918 in the sessions of the last 24 h
-            1,733,207 in all sessions · 0 rejected
+received    544,918 in the sessions of the last 24 h · 0 announced
+            1,733,207 in all sessions · 9,104,331 announced · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered
             last history session ok
 checks      14:05 UTC · open 187 ms ok · v4

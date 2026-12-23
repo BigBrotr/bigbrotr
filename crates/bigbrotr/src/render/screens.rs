@@ -118,6 +118,9 @@ pub(crate) fn all() -> Vec<Reference> {
     let mut all = super::status::tests::references();
     all.extend(super::golden_texts::references());
     all.extend(super::migrate::tests::references());
+    all.extend(crate::init::tests::references());
+    all.extend(crate::probe::tests::references());
+    all.extend(crate::upgrade::tests::references());
     all
 }
 

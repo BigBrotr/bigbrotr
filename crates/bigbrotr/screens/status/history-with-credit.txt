@@ -1,0 +1,14 @@
+$ bigbrotr status history
+history   1,211 of 1,812 relays done
+          since all · open windows 2026-11 → 2027-05
+governor  credit 50 % of 640 MB
+  parts max   87 (halves above 300, zero above 600) ✓
+  merges      31 % of the pool (halves above 90 %) ✓
+  chain       0.32 s of 2 s, 16 % (halves above 50 %) ✓
+  delayed     not read (halves above 0)
+  wanted      12,408 (no new NIP-77 session above 5,000,000) ✓
+  disk        3.19 TB free (history stops below 17 GB) ✓
+  cold rows   41 MB (history waits at 512 MB) ✓
+→ nothing holds the credit now.
+  It climbs 5 % at each calm tick: below 150 parts, 70 % of merges, 25 % of the
+  epoch.

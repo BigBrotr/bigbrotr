@@ -2,6 +2,7 @@ $ bigbrotr status relay wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
             relay 2147483647 · paged
   socket    ○ backoff · 2,147,483,647 attempts failed
+            next attempt 2027-05-13 08:54:03 UTC
             last error: a cause of many words a cause of many words a cause of
             many words a cause of many words a cause of many words a cause of
             many words a cause of many words a cause of many words a cause of

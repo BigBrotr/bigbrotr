@@ -1,0 +1,5 @@
+$ bigbrotr relay show wss://relay.example.com/inbox
+wss://relay.example.com/inbox · relay 204 · clearnet
+state       ○ alias     of wss://relay.example.com
+no measurements: while its target is not an alias itself, its sightings count
+under the target
