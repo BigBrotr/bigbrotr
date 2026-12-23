@@ -10,11 +10,12 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
 use bigbrotr_store::migrations::SchemaLock;
+use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Refusal, Socket, Tick};
-use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
+use bigbrotr_store::pg::rows::role_status::{self, PRUNE_PAUSE, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::json;
@@ -1203,7 +1204,8 @@ async fn role_statuses_with_the_chain_held() {
 
 // coordination::sessions_of_the_roles. Property: a role is alive from the take of its schema lock to the end of its
 // connection, by its name and with the start of its session, beside a row of any age: none before, two roles, one after
-// the other let go. A session that holds another lock, or that waits with no lock, is no role. The oldest open epoch
+// the other let go; so is a role that waits for a prune, by its own lock, beside the prune that holds the pause. A
+// session that holds another lock, or that waits with no lock, is no role. The oldest open epoch
 // is that of collect, never one of an import. Source of truth: the locks taken here, `pg_stat_activity`, and the rows
 // of `open_epoch` written here with SQL.
 #[tokio::test]
@@ -1247,5 +1249,16 @@ async fn sessions_of_the_roles() {
     census.unwrap().release().await.unwrap();
     let (_, alive) = c.roles_alive().await.unwrap();
     assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect"]);
-    drop(collect);
+
+    // A collect that waits for a prune holds no schema lock, and its session is the sign of its life.
+    collect.unwrap().release().await.unwrap();
+    pg.execute("SELECT pg_advisory_lock(hashtext('prune_pause'))", &[])
+        .await
+        .unwrap();
+    let (_, alive) = c.roles_alive().await.unwrap();
+    assert_eq!(alive.keys().collect::<Vec<_>>(), [PRUNE_PAUSE]);
+    let waits = Waiting::open(db.store(), "collect").await.unwrap();
+    let (_, alive) = c.roles_alive().await.unwrap();
+    assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect", PRUNE_PAUSE]);
+    drop(waits);
 }

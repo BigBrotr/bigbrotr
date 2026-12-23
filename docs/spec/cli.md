@@ -1674,6 +1674,8 @@ $ ./bigbrotr prune --before 2025-01
 plan     drop 49 months 2020-11 → 2024-12 of events, sightings, transitions, samples, locators · 412 GB · frees at once
          statistics keep these rows (counts of what was observed); to remove them: bigbrotr rebuild <table> --drop-removed
 check    bigbrotr.toml: since = "2025-01-01" ✓
+collect  stands still until the prune ends: no relay is read;
+         then it asks the relays for the gap
 Type the month to confirm: 2025-01
 ✓ dropped 49 months · 412 GB free now · marker removed for 2020-11 → 2024-12 (presence there: unknown, removed)
 $ ./bigbrotr prune --kinds 4,1059 --to lean
@@ -1708,6 +1710,8 @@ frees    about 2.1 GB (estimate), as maintain compacts
          one at a time at its daily heavy hour, above the history guard
 rebuild  every statistics table, without import 2:
          an import is not an observation
+collect  stands still until the prune ends: no relay is read;
+         then it asks the relays for the gap
 Type the import number to confirm: 2
 ✓ removed import 2: 9,879,959 sightings, 3,103,208 events
 queued 14 partitions for compaction and 27 statistics tables for rebuild

@@ -163,6 +163,7 @@ async fn run(
         lock: None,
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
+        answer_wait: tick::ANSWER_WAIT,
         answered_ms: None,
         waits: false,
         silent_ms: None,

@@ -31,7 +31,7 @@ use super::mark::Mark;
 use super::screen::Screen;
 use crate::cli::Style;
 use crate::config::size;
-use crate::status::MIGRATE_LOG;
+use crate::status::{MIGRATE_LOG, PRUNE};
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
@@ -282,8 +282,12 @@ fn role(
 /// events and the live lag. A count of 0 is left out, but the live one.
 pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<Vec<String>> {
     if c.state == RoleState::Paused {
+        let why = match c.held_by.as_deref() {
+            Some(PRUNE) => "waits for a prune",
+            _ => "live subscriptions closed",
+        };
         return vec![
-            vec!["live subscriptions closed".to_owned()],
+            vec![why.to_owned()],
             vec!["the live gap is fetched again when collection resumes".to_owned()],
         ];
     }

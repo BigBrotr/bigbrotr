@@ -17,13 +17,13 @@ use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::governor::Live;
 use bigbrotr_store::pg::rows::relay_status::Listed;
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
+use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, Role, RoleStatus, Sessions, State};
 
 use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::render::form::{age, size};
 use crate::status::stages::{CHAIN_HOT, Collect, MaintainSeen, PARTS_HOT};
-use crate::status::{self, Rows, STALE_MS, Unread};
+use crate::status::{self, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use eval::{Change, Evaluation, Previous, Starts, evaluate, verdict};
 pub(crate) use reference::{AlertRule, AlertRulesDoc};
@@ -130,7 +130,7 @@ impl Rule {
 /// What the row and the session of a role say of its process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Life {
-    /// It ticks, or its operator stopped it.
+    /// It ticks, its operator stopped it, or a prune has it wait.
     Well,
     /// Its process lives, and its last tick is older than 3 ticks: slow is not down.
     Late,
@@ -148,7 +148,7 @@ pub(crate) struct RoleRow {
     pub(crate) alive: bool,
     /// The role never gave a tick: it has no row.
     pub(crate) no_row: bool,
-    /// The stage that holds a late role, when a row tells it.
+    /// What holds a role that does not tick, when it is known: a stage, by a row, or `PRUNE`, by its lock.
     pub(crate) held_by: Option<&'static str>,
     /// The row says the role stopped cleanly: its operator stopped it, so it is not down.
     pub(crate) stopped: bool,
@@ -164,13 +164,18 @@ impl RoleRow {
     /// The one judgement of a role from its row and its session (docs/spec/flow.md#alerts); its restarts are apart.
     pub(crate) fn life(&self) -> Life {
         let most = if self.no_row { FIRST_TICK_MS } else { STALE_MS };
-        if self.stopped || self.age_ms <= most {
+        if self.stopped || self.waits() || self.age_ms <= most {
             Life::Well
         } else if self.alive && self.age_ms <= LATE_MS {
             Life::Late
         } else {
             Life::Down
         }
+    }
+
+    /// A prune has the role stand still, however long it takes, and its process lives.
+    pub(crate) fn waits(&self) -> bool {
+        self.held_by == Some(PRUNE)
     }
 
     /// `collect late 47 s: chain`, for a role that is late or was for too long.
@@ -785,15 +790,23 @@ pub(crate) fn roles(
     let held = rows
         .open_epoch
         .is_some_and(|e| now_ms.saturating_sub(e) > STALE_MS);
+    // A collect that waits holds a session of its own, and one that died in the wait does not
+    // (docs/spec/collect.md#prune-pause).
+    let alive = rows.sessions.contains_key(COLLECT);
+    let prunes = alive && rows.sessions.contains_key(PRUNE_PAUSE);
     let at_ms = collect.map_or(0, |c| c.started_ms.map_or(c.at_ms, |s| s.max(c.at_ms)));
     let since_ms = collect.map_or(now_ms, |c| c.since_ms);
     let mut roles: Vec<RoleRow> = collects
         .then(|| RoleRow {
             role: COLLECT,
             age_ms: last_sign(&rows.sessions, COLLECT, at_ms, now_ms),
-            alive: rows.sessions.contains_key(COLLECT),
+            alive,
             no_row: collect.is_none(),
-            held_by: held.then_some(CHAIN),
+            held_by: if prunes {
+                Some(PRUNE)
+            } else {
+                held.then_some(CHAIN)
+            },
             stopped: collect.is_some_and(|c| c.stopped),
             since_ms,
             restarts: 0,

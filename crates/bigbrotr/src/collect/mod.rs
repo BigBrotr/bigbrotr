@@ -55,6 +55,7 @@ use bigbrotr_store::dedupe::{self, Map, fallback};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
+use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::ops::{LOCATORS, prune, reconcile};
 use bigbrotr_store::pg::{CollectLock, SessionIds, State};
 use bigbrotr_store::transfer::Received;
@@ -97,10 +98,10 @@ const DAY_MS: i64 = 86_400_000;
 
 /// How one start of the role ended: stopped by a signal, or paused for a migration announcement or a prune with its
 /// last epoch acknowledged, the schema lock released and the writer closed (docs/spec/collect.md#start-stop-crash, "An
-/// upgrade"; #prune-pause, step 2).
+/// upgrade"; #prune-pause, step 2). `Paused` for a prune holds the sign that the process lives.
 enum Outcome {
     Stopped(Stopped),
-    Paused,
+    Paused(Option<Waiting>),
 }
 
 enum Ended {
@@ -315,17 +316,18 @@ async fn run(
         handles,
         resolver: Arc::new(resolver),
     };
+    let mut waiting = None;
     loop {
-        match Box::pin(inputs.once(&mut signals)).await? {
+        match Box::pin(inputs.once(&mut signals, waiting.take())).await? {
             Outcome::Stopped(how) => return Ok(how),
             // Paused: nothing is written until the announcement and the pause of a prune are gone, then the role
             // resumes as after a start.
-            Outcome::Paused => {
+            Outcome::Paused(sign) => {
                 // No tick sets them until the resume: every live copy is acknowledged, and no relay has an actor.
                 handles.bigbrotr.live_lag_seconds.set(0.0);
                 handles.bigbrotr.relays_without_live.set(0);
                 tokio::select! {
-                    () = gone_after_free(|| connect(ch, pg)) => {}
+                    sign = gone_after_free(|| connect(ch, pg), sign) => waiting = sign,
                     how = signals.next() => {
                         tracing::info!(reason = how.signal(), "collect stopped in its pause");
                         return Ok(how);
@@ -337,8 +339,13 @@ async fn run(
 }
 
 impl Inputs<'_> {
-    /// One start of the role and its run, to a signal or to the pause of an announcement or a prune.
-    async fn once(&self, signals: &mut Signals) -> Result<Outcome, Ended> {
+    /// One start of the role and its run, to a signal or to the pause of an announcement or a prune. `waiting`: the sign
+    /// of life of the pause before it.
+    async fn once(
+        &self,
+        signals: &mut Signals,
+        waiting: Option<Waiting>,
+    ) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
         let ((pool, lists), governed, (bandwidth, gap), (cold_quota, cold_per_relay)) =
             self.pools.clone();
@@ -352,6 +359,7 @@ impl Inputs<'_> {
                 (self.urls.clone(), &self.setup),
                 &self.logged,
                 &handles.store,
+                waiting,
             )
             .await?;
             // The governor, the relay status rows and the connection budget have connections of their own, so a row
@@ -686,6 +694,11 @@ async fn stop_end(
         }
         Err(why) => why,
     };
+    // Before the schema lock goes, so that no reader finds this process with neither.
+    let waiting = match (&why, &schema) {
+        (flow::Pause::Prune, Some((_, store))) => waiting(store).await,
+        _ => None,
+    };
     // After the last epoch: `migrate` takes the lock in exclusive mode only once no row of this run can come. A release
     // that fails had lost its connection, and the lock with it.
     if let Some((schema, _)) = schema
@@ -703,7 +716,18 @@ async fn stop_end(
              resumes with a new dedupe map once the prune ends"
         ),
     }
-    Ok(Outcome::Paused)
+    Ok(Outcome::Paused(waiting))
+}
+
+/// The sign that this process lives while it waits for a prune. Without it `status` calls collect down, which costs a
+/// false alert and no row, so an error does not end the wait.
+async fn waiting(store: &Store) -> Option<Waiting> {
+    Waiting::open(store, flow::ROLE)
+        .await
+        .inspect_err(
+            |e| tracing::warn!(error = %e, "the sign of life of a waiting collect was not given"),
+        )
+        .ok()
 }
 
 /// The end with no clean stop after a schema lock that cannot be proven again, as beside another holder of the collect
@@ -720,27 +744,41 @@ async fn schema_lost(chain: JoinHandle<Result<(), Error>>, why: Cow<'static, str
 /// paused role holds nothing that `migrate` or a prune waits for or names (docs/spec/deploy.md#upgrade, steps 2 and 4),
 /// and nothing is written. A read that fails is tried again at the next tick: a lost engine pauses the role as long as
 /// it is lost. Also returns when `ticks` ends.
-async fn gone<F>(store: impl Fn() -> F, mut ticks: impl governor::Clock)
+///
+/// Each read that finds no announcement gives the sign of life of this process again on a new session, so its start is
+/// at most one tick old when the pause ends, however long that was; the last one is returned, for the start to hold until
+/// it has the schema lock. While a migration is announced there is none: `status` says then that the roles wait for it.
+async fn gone<F>(
+    store: impl Fn() -> F,
+    mut ticks: impl governor::Clock,
+    mut sign: Option<Waiting>,
+) -> Option<Waiting>
 where
     F: Future<Output = Result<Store, Error>>,
 {
     while ticks.tick().await.is_some() {
-        let free = async {
+        let read = async {
             let store = store().await?;
-            Ok::<_, Error>(
-                migrations::announcement(&store).await?.is_none()
-                    && !prune::pause_held(&store).await?,
-            )
+            if migrations::announcement(&store).await?.is_some() {
+                return Ok((false, None));
+            }
+            let free = !prune::pause_held(&store).await?;
+            Ok::<_, Error>((free, waiting(&store).await))
         };
-        match free.await {
-            Ok(true) => return,
-            Ok(false) => {}
+        match read.await {
+            Ok((free, new)) => {
+                sign = new;
+                if free {
+                    return sign;
+                }
+            }
             Err(e) => tracing::warn!(
                 error = %e,
                 "the announcement or prune_pause is not read; read again at the next tick"
             ),
         }
     }
+    sign
 }
 
 /// `gone` after this process let the collect lock go: the first read is one tick later, not at once. The next take
@@ -749,11 +787,11 @@ where
 /// announcement or `prune_pause` just gone would let the take come that early. The backend was idle when its
 /// connection closed, so it ends at once; the tick (`governor::TICK`, 10 s) is twice the wait of a take for a backend
 /// of its own (`LOCK_WAIT_MS` of the store).
-async fn gone_after_free<F>(store: impl Fn() -> F)
+async fn gone_after_free<F>(store: impl Fn() -> F, sign: Option<Waiting>) -> Option<Waiting>
 where
     F: Future<Output = Result<Store, Error>>,
 {
-    gone(store, ticks(Instant::now() + tick())).await;
+    gone(store, ticks(Instant::now() + tick()), sign).await
 }
 
 /// The ticks of the governor of the role and of a paused role, the first at `first`.
@@ -917,13 +955,16 @@ async fn start(
     (urls, setup): (Vec<RelayUrl>, &history::Setup),
     logged: &ConfigStart,
     metrics: &StoreMetrics,
+    waiting: Option<Waiting>,
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
     migrated(&store).await?;
     // Before the lock: its take clears the mark.
     let clean = store.collect_clean().await?;
-    let lock = collect_lock(&store, || connect(ch, pg)).await?;
+    let (lock, waiting) = collect_lock(&store, waiting, || connect(ch, pg)).await?;
     let schema = schema(&store, flow::ROLE).await?;
+    // The session of the schema lock is the sign of life from here on.
+    drop(waiting);
     let mut writer = store
         .collect_writer(lock)
         .await?
@@ -988,20 +1029,27 @@ fn lookup(guard: Guard, resolver: Arc<Resolver>) -> history::Lookup {
 /// on stores of `store_of`), then takes the lock and reads once more. The take writes a new token of the collect
 /// fence, and the prune writes its token before it reads the lock, so a start and a prune never both go on: the start
 /// reads the pause held, or the prune reads the lock held and waits for the pause of the role (#collect-fence).
-async fn collect_lock<F>(store: &Store, store_of: impl Fn() -> F) -> Result<CollectLock, Error>
+async fn collect_lock<F>(
+    store: &Store,
+    mut sign: Option<Waiting>,
+    store_of: impl Fn() -> F,
+) -> Result<(CollectLock, Option<Waiting>), Error>
 where
     F: Future<Output = Result<Store, Error>>,
 {
     loop {
         let lock = store.collect_lock().await?;
         if !prune::pause_held(store).await? {
-            return Ok(lock);
+            return Ok((lock, sign));
+        }
+        if sign.is_none() {
+            sign = waiting(store).await;
         }
         drop(lock);
         tracing::warn!(
             "collect waits for a prune: the collect lock is free, and nothing is written until prune_pause is free"
         );
-        gone_after_free(&store_of).await;
+        sign = gone_after_free(&store_of, sign).await;
     }
 }
 
@@ -1466,7 +1514,7 @@ mod tests {
         );
         for (name, (end, written), want_stop) in [("stop", stop, true), ("pause", pause, false)] {
             match (want_stop, end) {
-                (true, Ok(Outcome::Stopped(Stopped::Term))) | (false, Ok(Outcome::Paused)) => {}
+                (true, Ok(Outcome::Stopped(Stopped::Term))) | (false, Ok(Outcome::Paused(_))) => {}
                 (_, Ok(_)) => panic!("{name}: another outcome"),
                 (_, Err(Ended::Store(e))) => panic!("{name}: {e}"),
                 (_, Err(_)) => panic!("{name}: another end"),
@@ -1591,9 +1639,9 @@ mod tests {
                 .unwrap();
         };
         let mut signals = Signals::new().unwrap();
-        let (end, ()) = tokio::join!(Box::pin(inputs.once(&mut signals)), prune);
+        let (end, ()) = tokio::join!(Box::pin(inputs.once(&mut signals, None)), prune);
         match end {
-            Ok(Outcome::Paused) => {}
+            Ok(Outcome::Paused(_)) => {}
             Ok(_) => panic!("another outcome"),
             Err(Ended::Store(e)) => panic!("{e}"),
             Err(_) => panic!("another end"),
@@ -1679,7 +1727,8 @@ mod tests {
             reads.lock().unwrap().push(freed.elapsed().as_secs());
             async { Err(Error::CollectLocked) }
         };
-        let waited = tokio::time::timeout(Duration::from_secs(35), gone_after_free(lost)).await;
+        let waited =
+            tokio::time::timeout(Duration::from_secs(35), gone_after_free(lost, None)).await;
         assert!(waited.is_err(), "the wait ended with no read");
         assert_eq!(*reads.lock().unwrap(), [10, 20, 30]);
     }

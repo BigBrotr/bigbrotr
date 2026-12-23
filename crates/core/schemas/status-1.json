@@ -460,7 +460,7 @@
           "minimum": 0
         },
         "held_by": {
-          "description": "`chain`: an epoch waits for the engines for longer than 3 ticks; null while nothing is known to hold collect.",
+          "description": "`chain`: an epoch waits for the engines for longer than 3 ticks; `prune`: collect stands still until a prune ends;\nnull while nothing is known to hold collect.",
           "type": [
             "string",
             "null"
@@ -1101,7 +1101,7 @@
       ]
     },
     "RoleState": {
-      "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives. `stale`: the role gives no sign of\nlife, or it is late for more than 10 min. `paused`: collect at the collection guard, with every live subscription\nclosed (docs/spec/flow.md#disk).",
+      "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the\nrole gives no sign of life. `paused`: collect with every live subscription closed, at the\ncollection guard (docs/spec/flow.md#disk) or while a prune runs (docs/spec/collect.md#prune-pause).",
       "type": "string",
       "enum": [
         "running",
