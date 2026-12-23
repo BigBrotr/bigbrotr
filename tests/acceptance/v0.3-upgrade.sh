@@ -3,7 +3,7 @@
 #   1. this build (CI artefact `candidate`, docs/spec/code.md#artefacts) installed with `init --yes` and a file://
 #      backup target, 10 minutes of collect, a backup (`backup run`);
 #   2. the documented upgrade (docs/spec/deploy.md#upgrade): `upgrade --from <dir>` to this build with one added
-#      `online` test migration (CI artefact `candidate-next`), config env, migrate --plan (it lists that one ClickHouse
+#      `online` test migration (CI artefact `candidate-next`), config env, migrate --dry-run (it lists that one ClickHouse
 #      migration as pending and `online`, docs/spec/cli.md#migrate), docker compose up -d, doctor;
 #   3. the documented rollback (docs/spec/deploy.md#restore): docker compose down, the kept compose.yaml.<old>, a new
 #      data folder (BIGBROTR_DATA=./data-rollback), config env, the engines, `restore` of the backup tagged pre-<new>,
@@ -79,12 +79,12 @@ mkdir -p "$a/next" && cp "$next/compose.yaml" "$next/SHA256SUMS" "$a/next/"
 bb "$a" upgrade --from next > "$a/upgrade.out" || acc_fail "upgrade --from exited $?"
 test -s "$a/compose.yaml.$old" || acc_fail "upgrade kept no compose.yaml.$old"
 bb "$a" config env > /dev/null || acc_fail "config env after the upgrade failed"
-bb "$a" migrate --plan > "$a/migrate-plan.out" || acc_fail "migrate --plan failed"
+bb "$a" migrate --dry-run > "$a/migrate-plan.out" || acc_fail "migrate --dry-run failed"
 # The pending migrations of the plan (docs/spec/cli.md#migrate: one line per migration, engine, name, what, type): one,
 # the ClickHouse probe of candidate-next, of type online.
 grep -E '^ +(ch|pg) +[0-9]+_[A-Za-z0-9_]+ ' "$a/migrate-plan.out" > "$a/migrate-plan.pending" || true
 { [ "$(grep -c . "$a/migrate-plan.pending")" = 1 ] && grep -qE '^ +ch .* online( |$)' "$a/migrate-plan.pending"; } \
-  || { cat "$a/migrate-plan.out" >&2; acc_fail "migrate --plan does not list one pending migration, the ClickHouse probe of type online"; }
+  || { cat "$a/migrate-plan.out" >&2; acc_fail "migrate --dry-run does not list one pending migration, the ClickHouse probe of type online"; }
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the upgrade failed"
 bb "$a" doctor > "$a/doctor-upgrade.out" || acc_fail "doctor after the upgrade exited $? (want 0)"
 runs "$new" "$new_image" "after the upgrade"
