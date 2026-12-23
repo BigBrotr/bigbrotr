@@ -8,6 +8,7 @@ use bigbrotr_store::ops::page::Page;
 use clap::{ArgGroup, Subcommand, ValueEnum};
 
 use crate::date::Date;
+use crate::upgrade::Version;
 
 /// `event <ref> [--at T] [--raw] [--absence] [--scan --since D]` (docs/spec/cli.md#event).
 #[derive(clap::Args, Debug)]
@@ -280,18 +281,20 @@ pub(crate) enum KeyName {
     Identity,
 }
 
-/// `upgrade <version> | --from <dir> [--confirm=<version>]` (docs/spec/cli.md#upgrade).
+/// `upgrade [<version> | --from <dir>] [--dry-run] [--confirm=<version>]` (docs/spec/cli.md#upgrade).
 #[derive(clap::Args, Debug)]
-#[command(group(ArgGroup::new("target").required(true).args(["version", "from"])))]
+#[command(group(ArgGroup::new("target").args(["version", "from"])))]
 pub(crate) struct UpgradeArgs {
-    /// The next release, as 0.5.0
-    #[arg(value_parser = parse_version)]
-    pub(crate) version: Option<String>,
+    /// The release to move to, as 0.5.0; without it, print which one is next
+    pub(crate) version: Option<Version>,
     /// A folder with the compose.yaml and SHA256SUMS of a candidate build
     #[arg(long, value_name = "DIR")]
     pub(crate) from: Option<PathBuf>,
+    /// Check the release, print the backup and the files, and change nothing
+    #[arg(long, requires = "target")]
+    pub(crate) dry_run: bool,
     /// The version, in a script without a backup target
-    #[arg(long, value_name = "VERSION")]
+    #[arg(long, value_name = "VERSION", requires = "target")]
     pub(crate) confirm: Option<String>,
 }
 
@@ -339,24 +342,8 @@ pub(crate) fn parse_month(text: &str) -> Result<Date, String> {
     Date::parse_month(text).ok_or_else(|| "not a month 2026-11".to_owned())
 }
 
-/// `X.Y.Z`, three decimal numbers: a release (docs/spec/cli.md#upgrade).
-fn parse_version(text: &str) -> Result<String, String> {
-    let parts: Vec<&str> = text.split('.').collect();
-    let decimal = |p: &&str| {
-        !p.is_empty()
-            && p.bytes().all(|b| b.is_ascii_digit())
-            && (p.len() == 1 || !p.starts_with('0'))
-    };
-    if parts.len() == 3 && parts.iter().all(decimal) {
-        Ok(text.to_owned())
-    } else {
-        Err(format!("\"{text}\" is not a release version as 0.5.0"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     // Property: the two forms of the window of `relay sync` give the same first and last time, and the earlier flag
     // `--window` is a usage error (exit 2). Source of truth: docs/spec/cli.md#grammar ("both ends of a range are
@@ -407,15 +394,6 @@ mod tests {
                 );
                 crate::cli::Cli::try_parse_from(line.split(' ')).unwrap();
             }
-        }
-    }
-
-    // Property: a release version has three decimal numbers. Source of truth: docs/spec/cli.md#upgrade.
-    #[test]
-    fn versions() {
-        assert_eq!(parse_version("0.5.0"), Ok("0.5.0".to_owned()));
-        for bad in ["v0.5.0", "0.5", "0.05.0", "0.5.0-rc1", "0..0"] {
-            assert!(parse_version(bad).is_err(), "{bad}");
         }
     }
 }

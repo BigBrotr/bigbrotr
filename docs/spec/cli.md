@@ -1512,7 +1512,7 @@ $ ./bigbrotr backup list --json
            "verified_partitions":42,"partitions":112}]}
 ```
 
-`backup run --json` prints `bigbrotr.backup.run/1`: `id`, `tag`, `target` (no credential, no query), `expiry_before` and `expiry_after` (`backups`, `incomplete`, `pieces` removed), `postgres` (`tables`, `rows`, `bytes`), `tables` (per record table in copy order: `partitions`, and the partitions copied as `bases` and as `increments`), `config`, `pieces` and `pieces_shared` (named by the manifest, and of them written by earlier backups), `elapsed_s`.
+`backup run --json` prints `bigbrotr.backup.run/1`: `id`, `tag`, `target` (no credential, no query), `expiry_before` and `expiry_after` (`backups`, `incomplete`, `pieces` removed), `postgres` (`tables`, `rows`, `bytes`), `tables` (per record table in copy order: `partitions`, and the partitions copied as `bases` and as `increments`), `config`, `pieces` and `pieces_shared` (named by the manifest, and of them written by earlier backups), `bytes_written` (as `backup list` gives it), `elapsed_s`.
 
 `backup verify` runs the next daily step now; `backup verify <id> --all` proves every partition of that backup one at a time, in the space of one partition (stopped and run again, it proves first the partitions that it had not reached), and exits 3 when a count differs or a config file of the backup is missing at the target. A step that fails marks the chain of that partition bad and raises the alert `BackupVerifyFailed` ([flow.md#alerts](flow.md#alerts)); the next backup starts a new base for that partition, and `bigbrotr backup run` does it now ([deploy.md#backup-verify](deploy.md#backup-verify)). A step that would bring free space below the history guard waits and says how much space it needs. `backup run` refuses a `file://` target on the same file system as the ClickHouse data (exit 2).
 
@@ -1717,10 +1717,10 @@ Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show`
 $ ./bigbrotr upgrade 1.5.0
 release   1.4.0 → 1.5.0 · the next release ✓
 fetch     compose.yaml, SHA256SUMS · checksum ✓
-          from github.com/BigBrotr/bigbrotr/releases/v1.5.0
-images    bigbrotr 1.5.0 · clickhouse 26.8.62.4 (was 26.8.59.11)
-          postgres 18.1 · each pinned by digest
-backup    pre-1.5.0 → s3 · 2027-05-18T0911Z · 0.7 GB written · 31 s ✓
+          from github.com/BigBrotr/bigbrotr/releases/tag/v1.5.0
+images    bigbrotr 1.5.0 · clickhouse 26.8.62.4 (was 26.8.59.11) · postgres 18.1
+          each pinned by digest
+backup    pre-1.5.0 → s3 · 2027-05-18T0911Z · 700 MB written · 31 s ✓
 compose   kept compose.yaml.1.4.0 · wrote compose.yaml (1.5.0)
 next:
   bigbrotr config env         (now runs 1.5.0: deploy/, the .env block,
@@ -1731,16 +1731,18 @@ next:
 roll back: compose.yaml.1.4.0 and the backup pre-1.5.0
   https://bigbrotr.com/docs/1.5/restore#rollback
 $ ./bigbrotr upgrade 1.6.0
-error: this installation runs 1.4.0. Upgrades go from one release
-to the next: bigbrotr upgrade 1.5.0 first.
-Nothing was changed.
+error: this installation runs 1.4.0 and cannot take 1.6.0
+upgrades go one release at a time, so 1.5.0 comes first; nothing was changed
+  bigbrotr upgrade 1.5.0
 $ echo $?
 2
 ```
 
 **A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml` (a suffix such as `0.4.0-next` counts as that release), and then does what it does for a release: the check of the release, the `pre-<version>` backup with the version without its suffix (`pre-0.4.0` for `0.4.0-next`), `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
 
-`bigbrotr upgrade` with no argument changes nothing: it reads the release list and prints `this installation runs 1.4.0 · the next release is 1.5.0 (2027-04-28) · newest 1.6.0` and `to upgrade: bigbrotr upgrade 1.5.0`, so the operator need not know the number (the release that it names is the newest one that this installation can take); it is the upgrade check of [product.md#outbound](product.md#outbound), on request only. `--dry-run` with a version does the release check, the fetch and the checksum, prints the backup and the files it would write, and writes nothing. Without a backup target, `upgrade` says that a rollback is then impossible and asks for the version (`--confirm=1.5.0` in a script). A checksum that does not match exits 3 and writes nothing. `--json` prints `bigbrotr.upgrade/1`.
+`bigbrotr upgrade` with no argument changes nothing: it reads the release list and prints `this installation runs 1.4.0 · the next release is 1.5.0 (2027-04-28) · newest 1.6.0` and `to upgrade: bigbrotr upgrade 1.5.0`, so the operator need not know the number (the release that it names is the newest one that this installation can take); it is the upgrade check of [product.md#outbound](product.md#outbound), on request only. `--dry-run` with a version does the release check, the fetch and the checksum, prints the backup and the files it would write, and writes nothing. Without a backup target, `upgrade` says that a rollback is then impossible and asks for the version (`--confirm=1.5.0` in a script). A checksum that does not match exits 3 and writes nothing. A `compose.yaml.<old version>` that is there already and is another file than `compose.yaml` is the way back of an earlier upgrade: `upgrade` never writes over it, and refuses (exit 2) before the backup. Of two upgrades of one folder at once, the second finds the `compose.yaml` of the first and changes nothing (exit 2). GitHub that does not answer exits 1, and a release that is not there exits 4. The release check asks GitHub for the newest 100 releases and leaves out drafts and pre-releases.
+
+`--json` prints `bigbrotr.upgrade/1`: `from` and `to` (the builds; `to` is `null` when there is no release to take), `released` and `newest` (only with no argument), `candidate`, `source`, `images` (`name`, `version`, `was`, `pinned`), `backup` (`tag`, `target`, and after the run `id`, `bytes_written`, `elapsed_s`; `null` with no target), `dry_run`, `kept` and `wrote` (the two files) and `next` (the commands to run now). With `--dry-run` these last ones say what an upgrade would do.
 
 Release: v0.3 (the command with no argument, with `<version>` and with `--from <dir>`, `--dry-run`, with a fast proof); v1.0 (the upgrade promise)
 

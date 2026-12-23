@@ -16,9 +16,6 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Method, Request, Uri};
-use hyper_rustls::HttpsConnector;
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -26,6 +23,7 @@ use tokio::sync::mpsc;
 use super::eval::{Change, at};
 use super::{Severity, anchor};
 use crate::date::unix_ms;
+use crate::https::{self, HttpsClient};
 use crate::status::HEARTBEAT;
 
 /// The variables that name the two secret files.
@@ -231,7 +229,7 @@ struct Beat {
 pub(crate) struct Courier {
     targets: Arc<Targets>,
     instance: String,
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    client: HttpsClient,
     /// A request with no answer in this time failed (`ANSWER_WITHIN`).
     answer_within: Duration,
     /// The posts that wait: (due, what); at most one per alert.
@@ -255,19 +253,10 @@ impl Courier {
         instance: String,
         answer_within: Duration,
     ) -> Result<Courier, String> {
-        // ring, never aws-lc-rs (docs/spec/code.md#admission), as the backup target of the store.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_provider_and_webpki_roots(provider)
-            .map_err(|e| format!("TLS of the alert targets: {e}"))?
-            .https_or_http()
-            .enable_http1()
-            .build();
         Ok(Courier {
             targets: Arc::new(targets),
             instance,
-            client: Client::builder(hyper_util::rt::TokioExecutor::new()).build(https),
+            client: https::client().map_err(|e| format!("TLS of the alert targets: {e}"))?,
             answer_within,
             queue: Vec::new(),
             in_flight: BTreeSet::new(),

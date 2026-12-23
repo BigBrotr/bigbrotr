@@ -29,6 +29,7 @@ pub(crate) mod relay;
 pub(crate) mod screen;
 pub(crate) mod sql;
 pub(crate) mod status;
+pub(crate) mod upgrade;
 
 #[cfg(test)]
 mod examples;

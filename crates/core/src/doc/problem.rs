@@ -84,8 +84,10 @@ problem_types! {
     ImportRefused = "import-refused", 400;
     PruneRefused = "prune-refused", 400;
     MigrateRefused = "migrate-refused", 400;
+    UpgradeRefused = "upgrade-refused", 400;
     SqlRefused = "sql-refused", 400;
     BackupFailed = "backup-failed", 503;
+    ReleaseUnavailable = "release-unavailable", 503;
     ExportFailed = "export-failed", 503;
     PruneRunning = "prune-running", 409;
     RebuildRunning = "rebuild-running", 409;
@@ -272,6 +274,8 @@ pub enum Sought {
     /// A statistics question.
     Question,
     Backup,
+    /// A release of BigBrotr, or one of its files.
+    Release,
     /// A path of the HTTP surface.
     Route,
 }
@@ -286,6 +290,7 @@ impl Sought {
             Sought::Relay => "relay",
             Sought::Question => "question",
             Sought::Backup => "backup",
+            Sought::Release => "release",
             Sought::Route => "route",
         }
     }

@@ -9,6 +9,7 @@ mod date;
 mod deploy;
 mod doc;
 mod event;
+mod https;
 mod key;
 mod logs;
 mod maintain;
@@ -28,6 +29,7 @@ mod status;
 mod transfer;
 #[cfg(test)]
 mod turns;
+mod upgrade;
 
 use std::process::ExitCode;
 
@@ -155,6 +157,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
         Command::Status(args) => status::command(args, global, out),
+        Command::Upgrade(args) => upgrade::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
@@ -176,8 +179,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Query(args) => read::query(&args, global, out),
         Command::Stats(cmd) => ended(read::stats(&cmd), out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
-        // #638: upgrade.
-        Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
         Command::Maintain => maintain::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
     }
@@ -202,10 +203,6 @@ fn config_check(
     let files = deploy::check(&mut checked);
     let path = path.display().to_string();
     ConfigCheckDoc::new(path, checked, strict, kinds, setup, files)
-}
-
-fn unbuilt(command: &str) -> Result<u8, Failure> {
-    Err(Failure::unbuilt(command))
 }
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the

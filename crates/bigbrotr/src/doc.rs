@@ -23,6 +23,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::deploy::ConfigEnvDoc),
         },
         Document {
+            name: "upgrade",
+            major: 1,
+            schema: || schemars::schema_for!(crate::upgrade::UpgradeDoc),
+        },
+        Document {
             name: "relay.probe",
             major: 1,
             schema: || schemars::schema_for!(crate::probe::ProbeDoc),

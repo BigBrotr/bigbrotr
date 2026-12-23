@@ -347,6 +347,8 @@ pub struct RunDoc {
     /// The pieces that the manifest names, and how many of them earlier backups wrote.
     pub pieces: u64,
     pub pieces_shared: u64,
+    /// The bytes that this run wrote: its own pieces, the PostgreSQL files and the config files.
+    pub bytes_written: u64,
     pub expiry_after: Expired,
     pub elapsed_s: u64,
 }
@@ -892,6 +894,7 @@ async fn backup(
         config,
         pieces: u64::try_from(named.len()).unwrap_or(u64::MAX),
         pieces_shared: u64::try_from(pieces_shared).unwrap_or(u64::MAX),
+        bytes_written: manifest.bytes_written,
         expiry_after,
         elapsed_s: 0,
     };
