@@ -574,7 +574,7 @@ fn lines_of<'a>(text: &'a str, label: &str) -> Vec<&'a str> {
     text.lines().filter(|l| l.starts_with(label)).collect()
 }
 
-// Property: of the six jobs of maintain the line names the next two of `backup`, `verify`, `compaction` and `scrub`, in
+// Property: of the eight jobs of maintain the line names the next two of `backup`, `verify`, `compaction` and `scrub`, in
 // the order of the document, with a backup target and with none; a job that is due says so; with no job at all none is
 // planned. Source of truth: the line `maintain` of docs/spec/cli.md#status, docs/spec/code.md#maintain-jobs.
 #[test]

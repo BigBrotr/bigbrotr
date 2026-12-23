@@ -349,9 +349,10 @@ Rules:
 | `bigbrotr.candidates/1` | `bigbrotr relay list --candidates` (v0.3) | — | [cli.md#relay](cli.md#relay) |
 | `bigbrotr.backups/1` | `bigbrotr backup list` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup.run/1` | `bigbrotr backup run` | `id` (the backup id, as `backup list` and `restore` name it) | [cli.md#backup](cli.md#backup) |
-| `bigbrotr.export/1` | `bigbrotr export` (the manifest) | — | [Export files](#export) |
+| `bigbrotr.export/1` | `bigbrotr export` (the manifest, and `stop`) | — | [Export files](#export) |
+| `bigbrotr.export.plan/1` | `bigbrotr export --dry-run` | `stop` | [cli.md#export](cli.md#export) |
 | `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
-| `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import_id`, `events`, `sightings`, `relays`, `conflicts`, `manifest` | [cli.md#import](cli.md#import) |
+| `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import_id`, `events`, `sightings`, `relays`, `conflicts`, `manifest`, `stop` | [cli.md#import](cli.md#import) |
 | `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.restore.plan/1` | `bigbrotr restore --dry-run` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
@@ -378,7 +379,7 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 | the filter keys `addresses` and `order` (`created`, `arrival`) | `coordinates` and `sort` (`created_at`, `arrived_ms`) | the filter of the query core; `bigbrotr query` | #2402 |
 | `GET /v1/count`; `…/-/docs`, `links.docs` | `GET /v1/events/count`; `…/-/nip11`, `links.nip11` | the example of [Counts](#counts); `bigbrotr.relay/1` and the example of [census.md#reading](census.md#reading) | #787; #2324 |
 | `bigbrotr.rank/1` for the estimate from one key; its `method` and `error` as sentences | `bigbrotr.rank_estimate/1`, with `walks` as a number; the sentence on the error is its `meaning` | [Rank](#res-rank) (v0.10) | #893 |
-| `follows(dst, src)` in an export | `follows(followed, follower)` | [Export files](#export) (v0.10) | #898 |
+| `follows(dst, src)`, and `target`, `author`, `list`, `ins` of `follow_span`, in an export | `follows(followed, follower)`; `followed`, `follower`, `list_id`, `insert_day` | [Export files](#export) (v0.10) | #898 |
 
 The names of `bigbrotr.status/1` and of the texts of the commands are in [cli.md](cli.md). A built name that the vocabulary refuses and that this table does not hold is a defect of the table: its fix adds the row with its issue.
 
@@ -1603,7 +1604,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `store-unavailable` | 503 | 1; 2 for a refused login | ClickHouse or PostgreSQL does not answer, or refuses the login |
 | `store-privilege` | 403 | 2 | ClickHouse refuses for a missing grant |
 | `collect-locked`, `census-locked`, `collect-fenced`, `epoch-in-flight` | 503 | 1 | another process holds the lock of the role, or the fence or an unacknowledged epoch stops the write |
-| `import-stopped` | 503 | 1 | the run of an import writes nothing more: another process writes it, an insert of its earlier process did not end in 300 s, or a request of it failed; the same command goes on after its last block ([data.md#import](data.md#import)) |
+| `import-stopped` | 503 | 1 | the run of an import writes nothing more: another process writes it, an insert of its earlier process did not end in 300 s, or a request of it failed; the same command goes on after its last block. Or it did not start: the disk has no room for it ([data.md#import](data.md#import)) |
 | `schema-mismatch` | 409 | 2; 3 when the schema is behind | the engines and the migrations of this binary differ ([deploy.md#upgrade](deploy.md#upgrade)) |
 | `schema-locked`, `schema-lost` | 503 | 1 | a migration holds the schema lock; collect lost it |
 | `census-lock-lost` | 503 | 1 | the census lost its lock |
@@ -1613,7 +1614,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `relay-timeout` | 504 | 1 | a probe with no class in its time |
 | `relay-refused`, `host-paused`, `probe-limit` | 429 | 1 | a probe with no class: the relay refused this installation; its host is paused after a refusal; the shared connections of this hour are used |
 | `interrupted` | 499 | 130 | Ctrl-C |
-| `backup-refused`, `export-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
+| `backup-refused`, `export-refused`, `import-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
 | `no-backup-target` | 400 | 2 | the command needs a backup target, and `BIGBROTR_BACKUP_URL` in `.env` names none |
 | `backup-failed`, `export-failed` | 503 | 1 | a backup or an export that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
@@ -1927,7 +1928,7 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
 | Relay reach | `bb.relay_reach(days)` | ms | v0.5 |
-| Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | ms | v0.10 |
+| Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | under 1 s; seconds for `bb.follow_span` and `bb.author_counts`, which read every row: one key is `bigbrotr.follow_span` by `target`, `bigbrotr.author_counts` by `pubkey` | v0.10 |
 | Checks of one relay over time | `bb.relay_check_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms | v0.3 |
 | One event by id | `bb.event_by_id(id)` | ms | v0.3 |
 | Which relays had an event, first seen when | `bb.sightings_of(id)` | ms | v0.3 |

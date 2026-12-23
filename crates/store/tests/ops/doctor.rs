@@ -1,10 +1,8 @@
 //! `doctor` (docs/spec/cli.md#doctor): the six invariants of docs/spec/data.md#write-chain, the document and its
 //! committed schema.
 
-use bigbrotr_core::Event;
-use bigbrotr_core::Level;
-use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
+use bigbrotr_core::{Access, Event, Level, Method, RelayId};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use std::collections::{BTreeMap, HashSet};
@@ -24,7 +22,9 @@ use bigbrotr_store::pg::rows::epoch_journal::{self, Entry};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
+use bigbrotr_store::writer::{
+    Block, Checkpoint, Epoch, ImportSighting, SessionMethod, SessionRow, Writer,
+};
 use serde_json::Value;
 
 use super::{
@@ -148,13 +148,34 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
 
 // Property: each planted fault raises exactly its invariant to 1 and leaves the other five at 0; doctor exits 3, and
 // the three invariants that reconcile repairs print it as their repair. The record with no fault has every invariant
-// at 0 and exits 0. Source of truth: the faults planted here with SQL, one rule of docs/spec/data.md#write-chain
-// each, on a record written by the writer.
+// at 0 and exits 0; a sighting of an import is counted, and its placeholder relay is no relay with sightings
+// (docs/spec/cli.md#import). Source of truth: the faults planted here with SQL, one rule of
+// docs/spec/data.md#write-chain each, on a record written by the writer.
 #[tokio::test]
 async fn finds_seeded_faults() {
     let events = synthetic(20);
     let db = TempDb::new().await;
     record(&db, &events).await;
+    let sql = "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+               VALUES ('import:x', 1, 'import', 'dormant', now(), now(), 'import:1') \
+               RETURNING id, nextval('import_id')";
+    let placeholder = db.postgres().query_one(sql, &[]).await.unwrap();
+    let run = u16::try_from(placeholder.get::<_, i64>(1)).unwrap();
+    let first = Checkpoint::new();
+    let import = db.store().import(run.try_into().unwrap(), &first);
+    let import = import.await.unwrap();
+    let mut block = Block::default();
+    block.push_sighting(ImportSighting {
+        id: events[0].id,
+        created_at: events[0].created_at,
+        kind: events[0].kind,
+        relay: RelayId(u32::try_from(placeholder.get::<_, i32>(0)).unwrap()),
+        method: Method::Import,
+        access: Access::Anon,
+        first_seen_ms: W_MS - 1_000,
+    });
+    import.block(block, |_| Checkpoint::new()).await.unwrap();
+    import.finish().await.unwrap();
     let (report, clean) = doctor(&db).await;
     let invariants = clean.invariants.unwrap();
     assert!(
@@ -165,7 +186,7 @@ async fn finds_seeded_faults() {
     let data = clean.data.unwrap();
     assert_eq!(
         (data.events, data.sightings, data.relays_with_sightings),
-        (20, 40, 2)
+        (20, 41, 2)
     );
     assert_eq!(data.span_s, Some(0));
 

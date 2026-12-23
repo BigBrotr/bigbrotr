@@ -12,7 +12,7 @@ use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventsDoc;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query, ReadError};
-use bigbrotr_store::ops::repair;
+use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use common::{
@@ -1179,7 +1179,9 @@ async fn incomplete_not_absent() {
         "{err:?}"
     );
 
-    repair::rebuild_marked(db.store()).await.unwrap();
+    repair::rebuild_marked_with(db.store(), None, Hooks::default())
+        .await
+        .unwrap();
     assert_eq!(
         q.event(&id(&id_of(2)), None, ANSWER)
             .await

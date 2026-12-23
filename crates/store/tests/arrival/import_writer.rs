@@ -28,9 +28,14 @@ fn job_key(run: u16) -> String {
 
 /// The writer of `RUN`, taken from the sequence `import_id`, whose blocks are sealed at `SEAL_MS`.
 async fn import(db: &TempDb, store: &Store) -> ImportWriter {
+    import_from(db, store, &Checkpoint::new()).await
+}
+
+/// `import` of a run that starts at `first`.
+async fn import_from(db: &TempDb, store: &Store, first: &Checkpoint) -> ImportWriter {
     let given = format!("SELECT setval('import_id', {RUN})");
     db.postgres().batch_execute(&given).await.unwrap();
-    let writer = store.import(RUN).await.unwrap();
+    let writer = store.import(RUN, first).await.unwrap();
     writer.with_clock(Arc::new(Manual::new(SEAL_MS)))
 }
 
@@ -159,9 +164,10 @@ async fn last_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
 // length of the source. A block with no row is an epoch too. Each block has a `batch` row of `import:7` with the insert
 // day of its seal, the job row holds the checkpoint of the last block and is `done` after `finish`, when the job lock is
 // free.
-// A run that another process writes is refused. A run that is done can be written again, from an empty checkpoint: its
-// rows are there, so the record stays as it was. Source of truth: the input built here, read
-// back with the SQL of this test.
+// A run that another process writes is refused. A run that is done can be written again: its rows are there, so the
+// record stays as it was. The first checkpoint of its caller is in the job row as soon as it is `running`, for a new run
+// and for one that was done; one that stopped keeps its own. Source of truth: the input built here, read back with the
+// SQL of this test.
 #[tokio::test]
 async fn rows_and_batches() {
     let db = TempDb::without_fsync().await;
@@ -176,10 +182,14 @@ async fn rows_and_batches() {
         tags.map(|t| t.map(str::to_owned).to_vec()).to_vec(),
         "text".to_owned(),
     );
-    let run = import(&db, db.store()).await;
-    assert!(run.checkpoint().is_empty());
-    assert_eq!(job(&db).await, ("running".to_owned(), false, None));
-    let busy = db.store().import(RUN).await;
+    let from = |n: u8| progress(json!({"source": n}));
+    let of = |n: u8| Some(format!(r#"{{"source": {n}}}"#));
+    drop(import_from(&db, db.store(), &from(1)).await);
+    assert_eq!(job(&db).await, ("running".to_owned(), false, of(1)));
+    let run = import_from(&db, db.store(), &from(2)).await;
+    assert_eq!(run.checkpoint(), &from(1));
+    assert_eq!(job(&db).await, ("running".to_owned(), false, of(1)));
+    let busy = db.store().import(RUN, &from(3)).await;
     assert!(matches!(busy, Err(Error::Import { run: RUN, .. })));
 
     let seen = [
@@ -224,17 +234,17 @@ async fn rows_and_batches() {
     };
     let [first, second] = blocks();
     let a = run
-        .block(first, &progress(json!({"row": 3})))
+        .block(first, |_| progress(json!({"row": 3})))
         .await
         .unwrap();
     let b = run
-        .block(second, &progress(json!({"row": 6})))
+        .block(second, |_| progress(json!({"row": 6})))
         .await
         .unwrap();
     assert_eq!((a.new, a.richer, a.known, a.sightings), (3, 0, 0, 4));
     assert_eq!((b.new, b.richer, b.known, b.sightings), (3, 0, 0, 3));
     let empty = run
-        .block(Block::default(), &progress(json!({"row": 7})))
+        .block(Block::default(), |_| progress(json!({"row": 7})))
         .await
         .unwrap();
     assert_eq!((empty.new, empty.sightings), (0, 0));
@@ -343,26 +353,114 @@ async fn rows_and_batches() {
         (
             "running".to_owned(),
             false,
-            Some(r#"{"row": 7}"#.to_owned())
+            Some(r#"{"row": 7, "source": 1}"#.to_owned())
         )
     );
     run.finish().await.unwrap();
     assert_eq!(
         job(&db).await,
-        ("done".to_owned(), true, Some(r#"{"row": 7}"#.to_owned()))
+        (
+            "done".to_owned(),
+            true,
+            Some(r#"{"row": 7, "source": 1}"#.to_owned())
+        )
     );
     assert!(lock_is_free(&session(&db).await).await);
-    let again = import(&db, db.store()).await;
-    assert!(again.checkpoint().is_empty());
-    assert_eq!(job(&db).await, ("running".to_owned(), false, None));
+    let again = import_from(&db, db.store(), &from(4)).await;
+    assert_eq!(again.checkpoint(), &from(4));
+    assert_eq!(job(&db).await, ("running".to_owned(), false, of(4)));
     for b in blocks() {
-        let ack = again.block(b, &progress(json!({}))).await.unwrap();
+        let ack = again.block(b, |_| progress(json!({}))).await.unwrap();
         assert_eq!((ack.new, ack.richer, ack.known), (0, 0, 3));
     }
     assert_eq!(sightings().await, want);
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 6);
     again.finish().await.unwrap();
     assert_eq!(broken(&db).await, []);
+}
+
+// Property: the checkpoint of a block is made from what the block wrote, and holds it when the block is acknowledged; the
+// keys of `note` stay beside it. Bodies of new ids are counted by level, and one that replaces a poorer row is richer.
+// Each richer row of a kind whose table was rebuilt after a level raise adds 1 to `late` of that mark, in the
+// transaction of the block; a mark that still waits, or is rebuilt now, gets none, and a block with none richer adds
+// none. Source of truth: the rows that this test puts in first, and docs/spec/statistics.md#level-raise.
+#[tokio::test]
+async fn checkpoint_counts_what_was_written() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let of = |n: usize, kind| {
+        let text = format!("text {n}");
+        signed(&keys()[0], 1_790_000_000, Kind(kind), Vec::new(), text)
+    };
+    let held = [of(0, 1), of(1, 1), of(2, 5), of(3, 7), of(4, 1)];
+    let new = [of(5, 1), of(6, 1), of(7, 1), of(8, 1)];
+    let run = import(&db, db.store()).await;
+    run.note(&progress(json!({"source": "x", "read": 0})))
+        .await
+        .unwrap();
+    let mut poorer = Block::default();
+    for e in &held[..4] {
+        poorer.push_stated(&stripped(e, Level::Lean), Poorer::Lean, 6);
+        poorer.push_sighting(sighting(e, relay, Method::Req, Access::Anon, 1_000));
+    }
+    run.block(poorer, |_| progress(json!({}))).await.unwrap();
+    run.block(block(&held[4..], relay), |_| progress(json!({})))
+        .await
+        .unwrap();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO level_raise (tbl, kind, raised, state, late) VALUES \
+             ('facet_month', 1, now(), 'done', 0), ('deletion', 1, now(), 'done', 3), \
+             ('deletion', 5, now(), 'waiting', 0), ('deletion', 7, now(), 'rebuilding', 0), \
+             ('deletion', 6, now(), 'done', 0)",
+        )
+        .await
+        .unwrap();
+    let marks = async || -> Vec<(String, i64)> {
+        let sql = "SELECT tbl || ' ' || kind, late FROM level_raise ORDER BY tbl, kind";
+        let rows = db.postgres().query(sql, &[]).await.unwrap();
+        rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+    };
+    let late = [
+        ("deletion 1", 5),
+        ("deletion 5", 0),
+        ("deletion 6", 0),
+        ("deletion 7", 0),
+        ("facet_month 1", 2),
+    ]
+    .map(|(mark, late)| (mark.to_owned(), late));
+    for (n, want) in [[4, 1, 2, 4, 1], [0, 0, 0, 0, 9]].into_iter().enumerate() {
+        let mut all = block(&held, relay);
+        for (e, level) in new.iter().zip([
+            None,
+            Some(Poorer::Lean),
+            Some(Poorer::Meta),
+            Some(Poorer::Meta),
+        ]) {
+            match level {
+                None => all.push_body(&known_copy(e, relay, 1)),
+                Some(Poorer::Lean) => all.push_stated(&stripped(e, Level::Lean), Poorer::Lean, 6),
+                Some(Poorer::Meta) => all.push_stated(&stripped(e, Level::Meta), Poorer::Meta, 6),
+            }
+        }
+        let ack = run
+            .block(all, |a| {
+                progress(json!({
+                    "block": n,
+                    "read": [a.new, a.new_lean, a.new_meta, a.richer, a.known],
+                }))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            [ack.new, ack.new_lean, ack.new_meta, ack.richer, ack.known],
+            want
+        );
+        let (_, _, checkpoint) = job(&db).await;
+        let checkpoint: Value = serde_json::from_str(&checkpoint.unwrap()).unwrap();
+        assert_eq!(checkpoint, json!({"source": "x", "block": n, "read": want}));
+        assert_eq!(marks().await, late);
+    }
 }
 
 /// `e` as a source at `level` holds it (docs/spec/data.md#levels).
@@ -390,8 +488,8 @@ async fn ids() {
     assert!(!db.store().import_stopped(RUN).await.unwrap());
     let (one, two) = (progress(json!({"a": 1})), progress(json!({"b": 2})));
     let (a, b) = tokio::join!(
-        run.block(block(&events[..20], relay), &one),
-        run.block(block(&events[20..], relay), &two),
+        run.block(block(&events[..20], relay), |_| one),
+        run.block(block(&events[20..], relay), |_| two),
     );
     assert_ne!(a.unwrap().epoch, b.unwrap().epoch);
     assert!(!db.store().import_stopped(RUN).await.unwrap());
@@ -466,7 +564,7 @@ async fn pauses_for_a_prune() {
     let relay = relays(&db, 1).await[0];
     let events = synthetic(4);
     let run = Arc::new(import(&db, db.store()).await);
-    run.block(block(&events[..2], relay), &progress(json!({"a": 1})))
+    run.block(block(&events[..2], relay), |_| progress(json!({"a": 1})))
         .await
         .unwrap();
     let (prune, pg) = (session(&db).await, session(&db).await);
@@ -478,7 +576,7 @@ async fn pauses_for_a_prune() {
     assert!(!lock_is_free(&pg).await);
     let waiting = {
         let (run, block) = (Arc::clone(&run), block(&events[2..], relay));
-        tokio::spawn(async move { run.block(block, &progress(json!({"a": 2}))).await })
+        tokio::spawn(async move { run.block(block, |_| progress(json!({"a": 2}))).await })
     };
     while !lock_is_free(&pg).await {
         assert!(!waiting.is_finished(), "the block did not wait");
@@ -522,14 +620,16 @@ async fn dropped_in_a_pause_ends_the_run() {
         while pg_count(&db, polls).await + pg_count(&db, polls).await < 2 {}
     };
     tokio::select! {
-        waited = run.block(block(&events[..1], relay), &done) => panic!("the block did not wait: {waited:?}"),
+        waited = run.block(block(&events[..1], relay), |_| done.clone()) => panic!("the block did not wait: {waited:?}"),
         () = waits => {}
     }
     prune
         .batch_execute(&format!("SELECT pg_advisory_unlock({key})"))
         .await
         .unwrap();
-    let later = run.block(block(&events[1..], relay), &done).await;
+    let later = run
+        .block(block(&events[1..], relay), |_| done.clone())
+        .await;
     assert!(
         matches!(later, Err(Error::Import { run: RUN, .. })),
         "{later:?}"
@@ -538,7 +638,9 @@ async fn dropped_in_a_pause_ends_the_run() {
     assert_eq!(numbers(&db, "import:7").await, Vec::<u64>::new());
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
     let next = import(&db, db.store()).await;
-    next.block(block(&events[1..], relay), &done).await.unwrap();
+    next.block(block(&events[1..], relay), |_| done.clone())
+        .await
+        .unwrap();
     assert_eq!(numbers(&db, "import:7").await.len(), 1);
 }
 
@@ -573,7 +675,7 @@ async fn open_block_keeps_its_day_open() {
         let release = hold_inserts(&db, "events", &held).await;
         let a = {
             let (run, block) = (Arc::clone(&run), block(&events[..1], relay));
-            tokio::spawn(async move { run.block(block, &progress(json!({"a": 1}))).await })
+            tokio::spawn(async move { run.block(block, |_| progress(json!({"a": 1}))).await })
         };
         let open = loop {
             assert!(!a.is_finished(), "block A was not held");
@@ -584,7 +686,7 @@ async fn open_block_keeps_its_day_open() {
         assert_eq!(open, ahead.map_or(SEAL_MS, |n| n + 1));
         clock.set(next_day);
         let b = run
-            .block(block(&events[1..], relay), &progress(json!({"b": 1})))
+            .block(block(&events[1..], relay), |_| progress(json!({"b": 1})))
             .await
             .unwrap();
         assert_eq!(b.epoch, u64::try_from(next_day).unwrap());
@@ -625,7 +727,7 @@ async fn block_is_an_epoch() {
     epochs.push((collect.commit(&epoch).await.unwrap().epoch, first.to_vec()));
     let taken = [lean, known, new].concat();
     let ack = run
-        .block(block(&taken, relay), &progress(json!({"a": 1})))
+        .block(block(&taken, relay), |_| progress(json!({"a": 1})))
         .await
         .unwrap();
     assert_eq!((ack.new, ack.richer, ack.known), (2, 2, 2));
@@ -675,7 +777,7 @@ async fn block_is_an_epoch() {
     }
 
     let again = run
-        .block(block(&taken, relay), &progress(json!({"a": 2})))
+        .block(block(&taken, relay), |_| progress(json!({"a": 2})))
         .await
         .unwrap();
     assert_eq!((again.new, again.richer, again.known), (0, 0, 6));
@@ -717,7 +819,7 @@ async fn lower_number_ends_last() {
         .await
         .unwrap();
     let block = block(&events[1..3], relay);
-    let block = tokio::spawn(async move { run.block(block, &progress(json!({"a": 1}))).await });
+    let block = tokio::spawn(async move { run.block(block, |_| progress(json!({"a": 1}))).await });
     while !arrivals(&db).await.iter().any(|(n, _)| *n > before) {
         assert!(!block.is_finished());
     }
@@ -753,17 +855,17 @@ async fn run_that_goes_on_frees_first() {
     let with_role = async || import(&db, &role).await;
     let run = with_role().await;
     let first = run
-        .block(block(&events[..1], relay), &progress(json!({"file": 1})))
+        .block(block(&events[..1], relay), |_| progress(json!({"file": 1})))
         .await
         .unwrap();
     refuse(&db, "events").await;
     let failed = run
-        .block(block(&events[1..], relay), &progress(json!({"file": 2})))
+        .block(block(&events[1..], relay), |_| progress(json!({"file": 2})))
         .await;
     assert!(matches!(failed, Err(Error::ClickHouse { .. })));
     allow(&db, "events").await;
     let later = run
-        .block(block(&events[1..], relay), &progress(json!({"file": 2})))
+        .block(block(&events[1..], relay), |_| progress(json!({"file": 2})))
         .await;
     assert!(matches!(later, Err(Error::Import { run: RUN, .. })));
     assert!(matches!(run.finish().await, Err(Error::Import { .. })));
@@ -779,7 +881,7 @@ async fn run_that_goes_on_frees_first() {
     let sealed = Arc::new(Manual::new(SEAL_MS + 60_000));
     let run = run.with_clock(sealed);
     let second = run
-        .block(block(&events[1..], relay), &progress(json!({"file": 2})))
+        .block(block(&events[1..], relay), |_| progress(json!({"file": 2})))
         .await
         .unwrap();
     assert_eq!(
@@ -789,10 +891,9 @@ async fn run_that_goes_on_frees_first() {
     assert_eq!(end().await, Some(second.epoch));
 
     let unknown = run
-        .block(
-            block(&events[..1], RelayId(999)),
-            &progress(json!({"file": 3})),
-        )
+        .block(block(&events[..1], RelayId(999)), |_| {
+            progress(json!({"file": 3}))
+        })
         .await;
     assert!(matches!(unknown, Err(Error::NoRelay { relay: 999 })));
     assert_eq!(open_rows(&db).await, []);
