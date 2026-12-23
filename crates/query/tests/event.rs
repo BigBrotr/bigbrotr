@@ -109,10 +109,10 @@ async fn get(q: &Query, n: u8) -> EventDoc {
 // current version, by address; an event with none has four times false, also when its author asked one relay alone to
 // forget him. `references` counts each stored note, reaction, repost of either kind and zap that cites the event with
 // an `e` tag once: not twice for two such tags or for rows that the engine did not merge, and never an event of another
-// kind, with another tag or that cites another event. Cited by none is four times 0. A reader with a budget that holds
-// the document and not the rows of a popular event gets the document with `references` null. Source of truth: the
-// events and the requests written here by the rules of docs/spec/data.md#current-state, the counts by hand, and
-// `direct`.
+// kind, with another tag or that cites another event. Cited by none is four times 0. The scan, which has neither
+// sightings nor presence, gives the same marks and references. A reader with a budget that holds the document and not
+// the rows of a popular event gets the document with `references` null. Source of truth: the events and the requests
+// written here by the rules of docs/spec/data.md#current-state, the counts by hand, and `direct`.
 #[tokio::test]
 async fn marks_and_references() {
     let db = database().await;
@@ -190,6 +190,13 @@ async fn marks_and_references() {
         let doc = get(&q, n).await;
         assert_eq!((doc.marks, missing(&doc)), (want, vec![]), "event {n}");
         assert_eq!(doc.references, Some(direct(&db, &id(n)).await), "event {n}");
+        let scan = q.event_scan(&EventId(bytes(&id(n))), AT).await.unwrap();
+        assert!(scan.sightings.is_none() && scan.presence.is_none());
+        assert_eq!(
+            (scan.marks, scan.references, missing(&scan)),
+            (want, doc.references, vec![]),
+            "scan of event {n}"
+        );
     }
     let address = Input::Address(Coordinate {
         kind: Kind(30_023),
@@ -233,8 +240,11 @@ async fn marks_and_references() {
 // Property: what the installation cannot know is null, with its word, and never false or 0. Before the first closed day
 // of the job no request is known, and `expired` and `replaced` are; while `tags` can lack rows there is no count, and
 // after its rebuild there is. Where the installation stores no request, none found is no answer, but one that it has
-// from before still marks its event; where it stores no reaction, or zaps without their tags, there is no count. Source
-// of truth: docs/spec/api.md#conventions ("Missing words") and docs/spec/data.md#current-state ("Levels").
+// from before still marks its event; where it stores no reaction, or zaps without their tags, there is no count. A
+// period that stored a kind at `meta` leaves its events with no tags after a raise too: a reaction and a request of that
+// time are stored and in no count, so the answer is as while the kind is at `meta`. A period at `lean` or `skip` changes
+// nothing. The scan says the same. Source of truth: docs/spec/api.md#conventions ("Missing words"),
+// docs/spec/data.md#current-state ("Levels") and docs/spec/config.md#change-level.
 #[tokio::test]
 async fn not_known_is_null() {
     let db = database().await;
@@ -309,5 +319,41 @@ async fn not_known_is_null() {
         let doc = get(&storing(kind, level).await, 1).await;
         assert_eq!((doc.references, doc.marks), (None, marked));
         assert_eq!(missing(&doc), [("references", word)]);
+    }
+
+    let period = async |levels: &str| {
+        run(
+            &db,
+            &format!("INSERT INTO config_log (at, provenance, levels) VALUES (now64(3), 'all', '{levels}')"),
+        )
+        .await;
+    };
+    let q = query(&db).await;
+    period(r#"{"5":"skip","6":"lean","7":"skip","default":"full"}"#).await;
+    let doc = get(&q, 2).await;
+    assert_eq!(doc.marks, unmarked(Some(false), Some(false)));
+    assert_eq!((get(&q, 1).await.references, missing(&doc)), (one, vec![]));
+    // a reaction to event 1, and a request of its author to delete event 2, as `meta` stores them
+    let bodies =
+        [(4, 7, A2), (5, 5, A1)].map(|(n, kind, author)| (n, kind, author, AT, "[]".to_owned()));
+    events(&db, &bodies).await;
+    period(r#"{"7":"meta","default":"full"}"#).await;
+    let doc = get(&q, 1).await;
+    assert_eq!((doc.references, doc.marks), (None, marked));
+    assert_eq!(missing(&doc), [("references", not_measured)]);
+    period(r#"{"default":"meta"}"#).await;
+    period(r#"{"default":"full"}"#).await;
+    let doc = get(&q, 1).await;
+    assert_eq!(doc.marks, unmarked(Some(true), None));
+    let unknown = [
+        (deletion, not_measured),
+        (vanish, not_measured),
+        ("references", not_measured),
+    ];
+    assert_eq!(missing(&doc), unknown[1..]);
+    let scan = q.event_scan(&EventId(bytes(&id(2))), AT).await.unwrap();
+    for doc in [get(&q, 2).await, scan] {
+        assert_eq!((doc.references, doc.marks), (None, unmarked(None, None)));
+        assert_eq!(missing(&doc), unknown);
     }
 }

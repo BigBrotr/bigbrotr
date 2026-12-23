@@ -461,8 +461,8 @@ async fn statements(db: &TempDb, reader: &str, n: usize) -> Vec<(String, String,
 }
 
 // Property: `event_scan` finds an event of a month of 50,000 whatever the budget of a request, and `checks` of a relay
-// with more rows than its budget is `422 query-too-broad` with the budget, no estimate and what to change; of their
-// statements only those of `checks` carry `max_rows_to_read`. An unknown id is `404 not-found`. Source of truth:
+// with more rows than its budget is `422 query-too-broad` with the budget, no estimate and what to change; the statement
+// of `checks` carries `max_rows_to_read` and those of the scan none. An unknown id is `404 not-found`. Source of truth:
 // docs/spec/api.md#budget ("the one read of the core under the limits of SQL") and `system.query_log`.
 #[tokio::test]
 async fn scan_under_sql_limits() {

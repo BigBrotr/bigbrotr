@@ -273,6 +273,7 @@ async fn marks_of_items() {
         (35, 1, A1, T0, until("soon"), ""),
         (36, 1, A1, T0, until("99999999999999999999999"), ""),
         (37, 1, A1, T0, "[['expiration']]".to_owned(), ""),
+        (39, 1, A1, T0, until("+1600000000"), ""),
         (38, 1, A1, T0, until("5"), "e"),
         // the vanish request of A2 for all relays: at its time, after it, with a deletion too
         (40, 1, A2, T0, "[]".to_owned(), "v"),
@@ -365,9 +366,10 @@ async fn marks_of_items() {
 }
 
 // Property: an item whose requests are not known has `null` for their marks, never false, and the page names the reason:
-// before the first closed day of the job, and where the installation stores no request of the kind; a request that it
-// has from before still marks its event. A page with no item has no reason. Source of truth:
-// docs/spec/data.md#current-state ("Levels") and docs/spec/api.md#conventions ("Missing words").
+// before the first closed day of the job, where the installation stores no request of the kind, and where a period of it
+// stored them with no tags, at `meta`; a request that it has from before still marks its event. A page with no item has
+// no reason. Source of truth: docs/spec/data.md#current-state ("Levels"), docs/spec/config.md#change-level and
+// docs/spec/api.md#conventions ("Missing words").
 #[tokio::test]
 async fn marks_not_known() {
     let db = database().await;
@@ -430,6 +432,16 @@ async fn marks_not_known() {
         &[(vanish, word)],
     )
     .await;
+
+    for levels in [r#"{"5":"meta","default":"full"}"#, r#"{"default":"full"}"#] {
+        run(
+            &db,
+            &format!("INSERT INTO config_log (at, provenance, levels) VALUES (now64(3), 'all', '{levels}')"),
+        )
+        .await;
+    }
+    let word = MissingWord::NotMeasured;
+    check(&q, [(None, no), (Some(true), no)], &[(deletion, word)]).await;
 }
 
 // Property: the marks of a page are read inside its budget. Where those of its items do not fit, a page by arrival ends
