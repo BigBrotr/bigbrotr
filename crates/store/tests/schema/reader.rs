@@ -250,6 +250,7 @@ async fn reader_cannot_raise_limits() {
         ("use_concurrency_control", "0"),
         ("http_wait_end_of_query", "0"),
         ("cancel_http_readonly_queries_on_client_close", "0"),
+        ("memory_usage_overcommit_max_wait_microseconds", "5000000"),
         ("workload", "'reads_operator'"),
         ("readonly", "2"),
     ] {

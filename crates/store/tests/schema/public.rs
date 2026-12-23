@@ -175,6 +175,84 @@ async fn public_fills_only_its_slots() {
     );
 }
 
+// Property: an anonymous read that finds the memory of all anonymous reads used fails at once: it does not wait for
+// memory, which would keep its CPU slot from the others. One read holds two sets of 134 MB and works on; a second asks
+// for 200 MB in one allocation. Alone it answers; beside the first, where the user has 400 MB, it fails with
+// MEMORY_LIMIT_EXCEEDED after no wait, the first still runs, and a small read answers. The user has no limit of time or
+// rows, so only the memory decides. Source of truth: docs/spec/api.md#public-slots, and the counter of the engine for
+// the wait in system.query_log (5 s with the default of ClickHouse).
+#[tokio::test]
+async fn public_memory_makes_no_read_wait() {
+    let db = TempDb::new().await;
+    let public = db.reader_public().await;
+    db.clickhouse()
+        .query(&format!(
+            "ALTER USER {public} SETTINGS PROFILE 'bb_public', max_execution_time = 0, max_rows_to_read = 0, \
+             max_memory_usage = 400000000, max_memory_usage_for_user = 400000000"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    let large = "SELECT toString(length(range(materialize(toUInt64(25000000)))))";
+    assert_eq!(
+        read(&db, &public, large).await,
+        Ok(vec!["25000000".to_owned()]),
+        "alone"
+    );
+    let ch = db.clickhouse_as(&public);
+    let first = tokio::spawn(async move {
+        ch.query(
+            "SELECT count() FROM numbers(1000000000000) \
+             WHERE cityHash64(number) IN (SELECT number FROM numbers(4000000)) \
+             OR sipHash64(number) IN (SELECT number + 5000000000 FROM numbers(4000000))",
+        )
+        .execute()
+        .await
+    });
+    // The rows of the two sets, and one more: the sets are built.
+    let sets_built = async || -> bool {
+        db.clickhouse()
+            .query("SELECT toUInt8(max(read_rows) > 8000000) FROM system.processes WHERE user = ?")
+            .bind(&public)
+            .fetch_one::<u8>()
+            .await
+            .unwrap()
+            == 1
+    };
+    while !sets_built().await {
+        assert!(!first.is_finished(), "the first read ended");
+    }
+    let second = read(&db, &public, large).await;
+    let small = read(&db, &public, WORK).await;
+    let runs = !first.is_finished();
+    db.clickhouse()
+        .query("KILL QUERY WHERE user = ? SYNC")
+        .bind(&public)
+        .execute()
+        .await
+        .unwrap();
+    let first = first.await.unwrap();
+    assert!(
+        second
+            .as_ref()
+            .is_err_and(|e| e.contains("MEMORY_LIMIT_EXCEEDED")),
+        "{second:?}"
+    );
+    assert_eq!(small, Ok(vec!["500000".to_owned()]));
+    assert!(runs, "the first read ended: {first:?}");
+    let waited: Vec<u64> = db
+        .query_log(
+            &format!(
+                "SELECT ProfileEvents['MemoryOvercommitWaitTimeMicroseconds'] FROM system.query_log \
+                 WHERE current_database = ? AND user = '{public}' AND type = 'ExceptionWhileProcessing' \
+                 AND exception_code = 241"
+            ),
+            1,
+        )
+        .await;
+    assert_eq!(waited, [0], "microseconds");
+}
+
 // Property: long statements of the operator stop no anonymous read: beside 4 scans of `reader`, which together want 16
 // CPU slots of the workload `reads` (all of them on up to 32 cores), an anonymous read answers. Source of truth:
 // docs/spec/api.md#public-slots.
