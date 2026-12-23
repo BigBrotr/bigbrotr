@@ -46,15 +46,17 @@ hyper = { version = "=1.13.1", default-features = false, features = ["client", "
 hyper-rustls = { version = "=0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-roots"] }
 hyper-util = { version = "=0.1.22", default-features = false, features = ["client-legacy", "http1", "tokio"] }
 hickory-resolver = "=0.26.4"  # the defaults are the need: system-config (/etc/resolv.conf, /etc/hosts) and tokio
+# NFKC of the search analyzer (DECISIONS.md); idna builds the crate too.
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 idna = "=1.1.0"
 negentropy = "=0.5.3"
 nostr = { version = "=0.45.10", default-features = false, features = ["std"] }  # std: Event::verify
 prometheus-client = "=0.26.0"
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 rand = "=0.10.5"
-# The patterns of the test schema::no_trail, which it reads from docs/spec/README.md#no-trail: a dev-dependency of
-# store only (DECISIONS.md).
-regex = "=1.13.2"
+# The character classes of the search analyzer, those of RE2 in ClickHouse (DECISIONS.md). A test that reads large
+# texts adds the features of speed.
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode-age", "unicode-gencat", "unicode-script"] }
 # Signs the requests to an s3:// backup target; the bytes go through hyper (DECISIONS.md). The default features: SHA-2
 # and HMAC of RustCrypto, and the XML of a list.
 rusty-s3 = "=0.12.0"

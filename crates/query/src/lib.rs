@@ -13,6 +13,7 @@ pub mod plan;
 mod presence;
 mod provenance;
 pub mod resolve;
+pub mod search;
 mod slice;
 pub mod stats;
 mod walk;

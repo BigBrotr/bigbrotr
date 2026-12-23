@@ -38,7 +38,8 @@ bigbrotr-replay.workspace = true
 bigbrotr-store = { path = ".", features = ["testkit"] }
 nostr.workspace = true  # the reference of scrub's test only, never a normal dependency
 proptest.workspace = true
-regex.workspace = true  # schema::no_trail reads its patterns from the specification
+# schema::no_trail reads its patterns from the specification, and every file of the product.
+regex = { workspace = true, features = ["perf", "unicode"] }
 
 [features]
 # TempDb for the tests of other crates, as a dev-dependency (docs/spec/code.md#integration).
