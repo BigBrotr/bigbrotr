@@ -103,7 +103,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `prune --before YYYY-MM` | drop whole months of the record ([prune](#prune)) | v0.3 |
 | `prune --import <N>` | remove every row of one import | v0.4 |
 | `prune --provenance` · `--kinds` · `--marked` · `--author` · `--id` | the other prune forms | v0.5 |
-| `refetch --kinds <list> [--since D]` | fetch richer bodies after a level raise ([refetch](#refetch)) | v0.5 |
+| `refetch --kinds <list> [--since D]` · `--cancel` | fetch richer bodies after a level raise ([refetch](#refetch)) | v0.5 |
 | `reconcile` | rebuild cursors and identity sequences from the record | v0.2 |
 | `scrub [--sample N]` | compute ids and verify signatures of stored events again | v0.1 |
 | `rebuild <table> [--drop-removed [--confirm=<table>] [--dry-run]]` | rebuild one derived table from the record now ([rebuild](#rebuild)) | v0.3 |
@@ -1628,6 +1628,12 @@ plan     kind 30023 lean → full · 481,220 rows created since 2024-01
 ```
 
 A relay that no longer serves an id leaves that row at its level; the final line counts rows made richer, rows not served, and rows with no holder. `--json` prints `bigbrotr.refetch/1`.
+
+- The kinds run one after the other, in the order typed, each as one job. A kind that the list names alone always has its plan line, also with no row below the level. A range takes the kinds that have a stored event and that the file does not `skip`.
+- The command starts nothing and exits 2 (`refetch-refused`) for a kind named alone that the file sets to `skip`; for a kind that collect runs at another level than the file, as the bodies would come at that level (apply the file first); and for a kind whose refetch waits or runs. `--dry-run` answers also when collect runs at another level.
+- `--cancel` stops every refetch, or with `--kinds` those of the list, the waiting ones too. The rows made richer so far stay, and no `wanted` row of a stopped refetch is left. The same command starts it again: it reads only what is still below the level.
+
+How the rows reach collect, and what the end of a refetch leaves in its `job` row: [collect.md#refetch](collect.md#refetch).
 
 Release: v0.5
 

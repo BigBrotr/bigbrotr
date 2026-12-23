@@ -7,6 +7,22 @@ use crate::ops::PER_PARTITION;
 use crate::ops::prune::{Poorer, window};
 use crate::{Error, Store, ch_error};
 
+/// Writes the `meta` row of the stored event `id` with `lowered = 1` and its `ins`, as a mark leaves it
+/// (docs/spec/data.md#marked-level): the rows that a test needs beside the code that respects them.
+#[cfg(feature = "testkit")]
+pub(crate) async fn lower(store: &Store, id: &bigbrotr_core::EventId) -> Result<(), Error> {
+    store
+        .clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins, lowered) \
+             SELECT kind, pubkey, created_at, id, content_len, 'meta', ins, 1 FROM events FINAL WHERE id = unhex(?)",
+        )
+        .bind(hex::encode(id.0))
+        .execute()
+        .await
+        .map_err(ch_error("lower an event"))
+}
+
 /// The rows of a kind above a level, and the level they are written at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rewrite {

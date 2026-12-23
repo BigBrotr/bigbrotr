@@ -234,14 +234,32 @@ impl Cold {
     /// `now_ms`, and the permit with it; else into that buffer, where the bytes of its rows move from the permit to
     /// the total quota, or the permit stays with them (`add`).
     pub fn copy(&mut self, open: &mut Epoch, a: Admitted, seen: Seen, permit: Permit, now_ms: i64) {
+        self.body(open, a, (seen, None), permit, now_ms);
+    }
+
+    /// A body that makes the stored row of its id richer, routed as a copy; `ins` is the insert day of that row
+    /// (`Epoch::push_stored`).
+    pub fn raised(&mut self, open: &mut Epoch, a: Admitted, ins: u16, permit: Permit, now_ms: i64) {
+        self.body(open, a, (Seen::New, Some(ins)), permit, now_ms);
+    }
+
+    fn body(
+        &mut self,
+        open: &mut Epoch,
+        a: Admitted,
+        (seen, stored): (Seen, Option<u16>),
+        permit: Permit,
+        now_ms: i64,
+    ) {
         let month = partition(a.event().created_at);
         if self.goes_open(open, month, now_ms) {
-            let bytes = open.push_copy(&a, seen, None);
+            let bytes = open.push_copy(&a, seen, stored);
             open.keep(permit, bytes);
             return;
         }
         let (relay, recv) = (a.relay(), a.recv_ms());
-        let bytes = self.buffer(month, now_ms).rows.push_copy(&a, seen, None);
+        let rows = &mut self.buffer(month, now_ms).rows;
+        let bytes = rows.push_copy(&a, seen, stored);
         self.add(month, relay, bytes, recv, Some(permit));
     }
 

@@ -10,7 +10,7 @@
 //! the same bytes needs CREATE TEMPORARY TABLE ON *.*, which the user of collect does not have. An external table
 //! would need a file part, which the client does not send.
 
-use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
 use serde::Deserialize;
 
 use crate::{Error, Store, ch_error};
@@ -60,12 +60,27 @@ struct Row {
     ins: u16,
 }
 
-/// What `events` holds of an id: its richest level, as `events.level`, and its first insert day.
+/// What `events` holds of an id: its richest level, as `events.level`, its first insert day, and whether one of its
+/// rows is lowered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clickhouse::Row, Deserialize)]
-pub(crate) struct Stored {
-    pub(crate) id: [u8; 32],
-    pub(crate) level: i8,
-    pub(crate) ins: u16,
+pub struct Stored {
+    pub id: [u8; 32],
+    level: i8,
+    ins: u16,
+    lowered: u8,
+}
+
+impl Stored {
+    /// The insert day that a body at `level` keeps when it makes the stored row richer; `None`: the row stays as it is,
+    /// at this level or above it, or lowered for good (docs/spec/data.md#marked-level).
+    pub fn raised_by(&self, level: Level) -> Option<u16> {
+        self.raised_by_value(crate::writer::level_value(level)?)
+    }
+
+    /// `raised_by` a body whose level is `level` as `events.level`.
+    pub(crate) fn raised_by_value(&self, level: i8) -> Option<u16> {
+        (level > self.level && self.lowered == 0).then_some(self.ins)
+    }
 }
 
 /// The keys of `keys` that `events` holds. One read per `BATCH` keys; none for no key.
@@ -90,10 +105,16 @@ pub(crate) async fn read(ch: &clickhouse::Client, keys: &[Key]) -> Result<Vec<Fo
         .collect())
 }
 
-/// `read` with the stored level of each key: an import writes a body again only at a richer level
+/// `resolve` with the stored level of each key, for the bodies of a refetch (docs/spec/collect.md#refetch).
+pub async fn resolve_levels(store: &Store, keys: &[Key]) -> Result<Vec<Stored>, Error> {
+    stored(store.clickhouse(), keys).await
+}
+
+/// `read` with the stored level of each key: an import and a refetch write a body again only at a richer level
 /// (docs/spec/data.md#import).
 pub(crate) async fn stored(ch: &clickhouse::Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
-    rows(ch, keys, "id, max(level) AS level, min(ins) AS ins").await
+    let columns = "id, max(level) AS level, min(ins) AS ins, max(lowered) AS lowered";
+    rows(ch, keys, columns).await
 }
 
 /// `columns` of each key of `keys` that `events` holds, one row a key.
