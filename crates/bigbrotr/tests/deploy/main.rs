@@ -33,6 +33,7 @@ mod logs;
 mod network;
 mod postgres;
 mod release;
+mod security_run;
 mod stack;
 
 fn root() -> PathBuf {

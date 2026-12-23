@@ -10,9 +10,10 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use bigbrotr_core::Event;
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
-use bigbrotr_replay::{Config, Rate, Server};
+use bigbrotr_replay::{Config, Paths, Rate, Server};
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::{Value, json};
 
@@ -80,14 +81,31 @@ pub(super) fn docker(args: &[&str]) -> String {
 
 /// An installation of the release Compose in a project of its own, made by `init --yes`; taken down when it goes.
 pub(super) struct Release {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     pub(super) project: String,
     _removed: Removed,
 }
 
 /// The stack runs the release image that `IMAGE` names, not the binary of this build.
-fn released() -> bool {
+pub(super) fn released() -> bool {
     std::env::var(IMAGE).is_ok_and(|v| !v.is_empty())
+}
+
+/// `more` into `file`, as Compose joins two files: the keys of an object one by one, the volumes of both, else `more`.
+fn merge(file: &mut Value, more: &Value) {
+    let Some(more) = more.as_object() else {
+        *file = more.clone();
+        return;
+    };
+    if !file.is_object() {
+        *file = json!({});
+    }
+    for (key, value) in more {
+        match (key.as_str(), file[key].as_array_mut(), value.as_array()) {
+            ("volumes", Some(own), Some(value)) => own.extend(value.iter().cloned()),
+            _ => merge(&mut file[key], value),
+        }
+    }
 }
 
 impl Release {
@@ -97,8 +115,8 @@ impl Release {
     }
 
     /// `init --yes FLAGS` in the container of the install command; `relays`: names of relays on this host, for the roles;
-    /// `more`: services and configs of the test, in the operator's own Compose file.
-    fn beside_services(flags: &[&str], relays: &[String], more: &Value) -> Release {
+    /// `more`: what the test adds to the operator's own Compose file, a service of its own or keys of one that is there.
+    pub(super) fn beside_services(flags: &[&str], relays: &[String], more: &Value) -> Release {
         let project = fresh_name();
         let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
         let dir = at.join("install");
@@ -146,7 +164,7 @@ impl Release {
         run.args(["--entrypoint", BIN]).arg(image);
         let out = run
             .args([
-                "init", "--yes", "--force", "--memory", "6GB", "--since", "7d",
+                "init", "--yes", "--force", "--memory", "7GB", "--since", "7d",
             ])
             .args(flags)
             .stdin(Stdio::null())
@@ -195,14 +213,9 @@ impl Release {
             }
             services[name] = role;
         }
-        if let Some(own) = more["services"].as_object() {
-            services.as_object_mut().unwrap().extend(own.clone());
-        }
         // JSON is YAML; the tag is not JSON, so the one line that needs it stands in place of a mark.
         let mut file = json!({"services": services});
-        if let Some(configs) = more.get("configs") {
-            file["configs"] = configs.clone();
-        }
+        merge(&mut file, more);
         file.to_string().replace(
             "\"clickhouse\":{",
             "\"clickhouse\": {\"ports\": !override [\"127.0.0.1::8123\"], ",
@@ -229,7 +242,7 @@ impl Release {
 
     /// `docker compose up -d`, and every role but the census is healthy: the census is after its first round, which
     /// takes up to 5 minutes.
-    fn up(&self) {
+    pub(super) fn up(&self) {
         self.wait_for(&["collect", "maintain"]);
         text(&self.compose(&["up", "-d"]), "up");
     }
@@ -246,7 +259,7 @@ impl Release {
     }
 
     /// `./bigbrotr ARGS`, which has to end well.
-    fn bigbrotr(&self, args: &[&str]) -> String {
+    pub(super) fn bigbrotr(&self, args: &[&str]) -> String {
         text(
             &self.command("./bigbrotr", args).output().unwrap(),
             &format!("{args:?}"),
@@ -268,6 +281,13 @@ impl Release {
         .unwrap();
     }
 
+    /// The secret file `name` with one line, as its operator writes it.
+    pub(super) fn secret(&self, name: &str, line: &str) {
+        let file = self.dir.join("secrets").join(name);
+        fs::write(&file, format!("{line}\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     /// `write_env`, then `config env`, as docs/spec/config.md#reload says.
     fn set_env(&self, keys: &[&str], lines: &str) {
         self.write_env(keys, lines);
@@ -282,7 +302,7 @@ impl Release {
     }
 
     /// `docker inspect` of the container of `service`.
-    fn inspect(&self, service: &str) -> Value {
+    pub(super) fn inspect(&self, service: &str) -> Value {
         let doc: Value =
             serde_json::from_str(&docker(&["inspect", &self.container(service)])).unwrap();
         doc[0].clone()
@@ -295,7 +315,7 @@ impl Release {
     }
 
     /// The answer of ClickHouse to `sql` as `admin`, with the password of its file.
-    fn admin(&self, sql: &str) -> String {
+    pub(super) fn admin(&self, sql: &str) -> String {
         let password = fs::read_to_string(self.dir.join("secrets/ch_admin")).unwrap();
         let client = [
             "clickhouse",
@@ -482,41 +502,43 @@ fn release_files_refuse_a_loose_image() {
 }
 
 /// The names under which the roles reach a listener of the test on this host.
-fn relays_of(n: usize) -> Vec<String> {
+pub(super) fn relays_of(n: usize) -> Vec<String> {
     (0..n)
         .map(|i| format!("r{i}.replay.test:host-gateway"))
         .collect()
 }
 
+/// `n` events of the last `n` seconds.
+pub(super) fn recent(n: usize) -> Vec<Event> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    synthetic_at(n, now.unwrap().as_secs() - u64::try_from(n).unwrap())
+}
+
+/// The address of this host that a container reaches as `host-gateway`.
+pub(super) fn host_gateway() -> IpAddr {
+    let format = "{{(index .IPAM.Config 0).Gateway}}";
+    let gateway = docker(&["network", "inspect", "bridge", "--format", format]);
+    gateway.trim().parse().unwrap()
+}
+
 /// Replay relays that listen on 127.0.0.2, as every replay relay, with a listener on the address of the host in the
 /// default bridge for each: the containers reach it as `host-gateway`, and it is in the range of the test network that a
 /// test build may dial. Their URLs.
-async fn replay_for_containers(
+pub(super) async fn replay_for_containers(
     relays: usize,
-    events: usize,
+    corpus: Vec<Event>,
+    paths: Vec<Paths>,
 ) -> (bigbrotr_replay::Handle, Vec<String>) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let net = Server::spawn(Config {
-        corpus: synthetic_at(events, now - u64::try_from(events).unwrap()),
+    let config = Config {
+        corpus,
         relays,
         rate: Rate::off(),
         hostile: Vec::new(),
         classes: Vec::new(),
         served_log: None,
-    })
-    .await
-    .unwrap();
-    let gateway = docker(&[
-        "network",
-        "inspect",
-        "bridge",
-        "--format",
-        "{{(index .IPAM.Config 0).Gateway}}",
-    ]);
-    let gateway: IpAddr = gateway.trim().parse().unwrap();
+    };
+    let net = Server::spawn_with_paths(config, paths).await.unwrap();
+    let gateway = host_gateway();
     let mut urls = Vec::new();
     for relay in 0..relays {
         let listener = tokio::net::TcpListener::bind((gateway, 0)).await.unwrap();
@@ -531,7 +553,13 @@ async fn replay_for_containers(
                 });
             }
         });
-        urls.push(format!("ws://r{relay}.replay.test:{port}"));
+        let url = net.url(relay);
+        let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+        urls.push(
+            format!("ws://r{relay}.replay.test:{port}/{path}")
+                .trim_end_matches('/')
+                .to_owned(),
+        );
     }
     (net, urls)
 }
@@ -784,7 +812,7 @@ async fn move_data_folder() {
     if released() {
         return; // the dial guard of a release refuses every relay of a test
     }
-    let (_net, urls) = replay_for_containers(2, EVENTS).await;
+    let (_net, urls) = replay_for_containers(2, recent(EVENTS), Vec::new()).await;
     let relays: Vec<&str> = urls.iter().flat_map(|u| ["--relay", u]).collect();
     let release = Release::new(&relays, &relays_of(2));
     release.up();
@@ -826,8 +854,10 @@ async fn move_data_folder() {
 const BUCKET: &str = "bb-release";
 const KEY: &str = "bigbrotr-test bigbrotr-test-secret";
 
-/// The S3 server of compose.yaml (docs/spec/deploy.md#test-s3) as a service of the stack, on the network of the stack.
-fn object_store() -> Value {
+/// A stack with the S3 server of compose.yaml (docs/spec/deploy.md#test-s3) as a service on its network, its bucket and
+/// `secrets/backup_credentials`; the backup target is a folder of that bucket. `flags`, `relays` and `more`: of
+/// `Release::beside_services`. No role runs yet.
+pub(super) fn with_object_store(flags: &[&str], relays: &[String], more: &Value) -> Release {
     let compose = root().join("compose.yaml");
     let args = ["--profile", "test", "config", "--format", "json"];
     let doc = docker(&[&["compose", "-f", compose.to_str().unwrap()], &args[..]].concat());
@@ -837,7 +867,17 @@ fn object_store() -> Value {
         s3.as_object_mut().unwrap().remove(key);
     }
     let configs = json!({"s3-identities": {"content": doc["configs"]["s3-identities"]["content"]}});
-    json!({"services": {"s3": s3}, "configs": configs})
+    let mut all = json!({"services": {"s3": s3}, "configs": configs});
+    merge(&mut all, more);
+    let target = format!("s3://{BUCKET}/install?endpoint=http://s3:18333");
+    let release = Release::beside_services(&[flags, &["--backup", &target]].concat(), relays, &all);
+    release.secret("backup_credentials", KEY);
+    release.bigbrotr(&["config", "env"]);
+    release.wait_for(&["s3"]);
+    let make = format!("echo 's3.bucket.create -name {BUCKET}' | weed shell");
+    let made = release.compose(&[&EXEC[..], &["s3", "sh", "-c", &make]].concat());
+    text(&made, "the bucket");
+    release
 }
 
 /// Property: with an `s3://` target, `backup run` and `backup verify` end well, and `restore` of that backup into empty
@@ -845,18 +885,9 @@ fn object_store() -> Value {
 /// docs/spec/cli.md#exit-codes, the ids of the events of the test, docs/spec/deploy.md#restore.
 #[test]
 fn backup_to_an_object_store() {
-    let target = format!("s3://{BUCKET}/install?endpoint=http://s3:18333");
-    let flags = ["--relay", "wss://relay.example.com", "--backup", &target];
-    let release = Release::beside_services(&flags, &[], &object_store());
-    let credentials = release.dir.join("secrets/backup_credentials");
-    fs::write(&credentials, format!("{KEY}\n")).unwrap();
-    fs::set_permissions(&credentials, fs::Permissions::from_mode(0o600)).unwrap();
-    release.bigbrotr(&["config", "env"]);
+    let release = with_object_store(&["--relay", "wss://relay.example.com"], &[], &json!({}));
     // No maintain yet: its first backup of the day and that of the command would have the id of one minute.
-    release.wait_for(&["s3", "collect"]);
-    let make = format!("echo 's3.bucket.create -name {BUCKET}' | weed shell");
-    let made = release.compose(&[&EXEC[..], &["s3", "sh", "-c", &make]].concat());
-    text(&made, "the bucket");
+    release.wait_for(&["collect"]);
     let events = synthetic(200);
     let lines = events
         .iter()
