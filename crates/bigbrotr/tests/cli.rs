@@ -16,6 +16,8 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
 mod common;
+#[path = "cli/errors.rs"]
+mod errors;
 
 /// Environment variables of one run.
 type Env<'a> = &'a [(&'a str, &'a str)];

@@ -38,16 +38,16 @@ mod upgrade;
 use std::process::ExitCode;
 
 use bigbrotr_census::CensusCmd;
-use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
+use bigbrotr_core::doc::ProblemType;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_store::migrations::Machine;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
-use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
+use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::restore::whole;
 use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
-use bigbrotr_store::{Error, Report, Store, StoreCmd};
+use bigbrotr_store::{Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
 
@@ -582,301 +582,11 @@ fn with_store<T>(out: &Out, work: impl AsyncFnOnce(Store) -> Result<T, Failure>)
         .map_err(|failure| failure.print(out))
 }
 
-/// The exit code of a store error. A refused login or a missing grant fails again on a retry without a change: 2
-/// (docs/spec/cli.md#exit-codes); the rest takes `Error::exit_code`.
-fn store_exit(e: &Error) -> u8 {
-    match e {
-        Error::ClickHouse { source, .. } if clickhouse_needs_change(&source.to_string()) => 2,
-        Error::Postgres { .. } if postgres_refused(e) => 2,
-        _ => e.exit_code(),
-    }
-}
-
-fn store_problem(e: &Error) -> ProblemDoc {
-    let (kind, title, fix): (_, String, _) = match e {
-        Error::Url { .. } => (
-            ProblemType::EngineUrl,
-            "an engine URL cannot be read".into(),
-            "check BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
-        ),
-        // A refused login is not an engine that does not answer: the fix is the URL, not the engine.
-        Error::ClickHouse { source, .. } if clickhouse_refused(&source.to_string()) => (
-            ProblemType::StoreUnavailable,
-            "ClickHouse refused the login".into(),
-            "check the user and password in BIGBROTR_CLICKHOUSE_URL",
-        ),
-        // The user logs in but lacks a grant that a migration gives (found in #1180).
-        Error::ClickHouse { source, .. } if clickhouse_denied(&source.to_string()) => (
-            ProblemType::StorePrivilege,
-            format!(
-                "the ClickHouse user lacks {}",
-                missing_grant(&source.to_string())
-            ),
-            "bigbrotr migrate",
-        ),
-        Error::Postgres { .. } if postgres_refused(e) => (
-            ProblemType::StoreUnavailable,
-            "PostgreSQL refused the login".into(),
-            "check the user and password in BIGBROTR_POSTGRES_URL",
-        ),
-        // The engine answered, so no way forward looks at its container (docs/spec/cli.md#errors).
-        Error::ClickHouse { source, .. } if clickhouse_answered(&source.to_string()) => {
-            return clickhouse_refusal(e, &source.to_string());
-        }
-        Error::ClickHouse { .. } => (
-            ProblemType::StoreUnavailable,
-            "ClickHouse does not answer".into(),
-            "docker compose ps clickhouse",
-        ),
-        Error::ChainHeld { form, .. } => {
-            return ProblemDoc::new(
-                ProblemType::StoreUnavailable,
-                "an insert of an earlier process still runs in ClickHouse".into(),
-                e.to_string(),
-                vec![
-                    format!(
-                        "docker compose exec clickhouse clickhouse-client --user admin --ask-password -q \"SELECT user, \
-                         elapsed, query_kind FROM system.processes WHERE startsWith(query_id, '{form}:')\""
-                    ),
-                    "run the same command again when that query has ended".into(),
-                ],
-            );
-        }
-        Error::Postgres { source, .. } if postgres_unreadable(&source.to_string()) => (
-            ProblemType::Internal,
-            "PostgreSQL holds a row that this binary cannot read".into(),
-            "bigbrotr backup list",
-        ),
-        Error::Postgres { .. } if postgres_answered(e) => (
-            ProblemType::StoreUnavailable,
-            "PostgreSQL refused a statement".into(),
-            "bigbrotr doctor",
-        ),
-        Error::Postgres { .. } | Error::Timeout { .. } => (
-            ProblemType::StoreUnavailable,
-            "PostgreSQL does not answer".into(),
-            "docker compose ps postgres",
-        ),
-        Error::CollectLocked => (
-            ProblemType::CollectLocked,
-            "another collect holds this database".into(),
-            "docker compose ps collect",
-        ),
-        // Compose starts collect again, and that start loads a new dedupe map (docs/spec/collect.md#collect-fence).
-        Error::CollectFenced => (
-            ProblemType::CollectFenced,
-            "collect lost its lock session while a prune or another collect changed the database"
-                .into(),
-            "docker compose ps collect",
-        ),
-        Error::CensusLocked => (
-            ProblemType::CensusLocked,
-            "another census holds this database".into(),
-            "docker compose ps census",
-        ),
-        // The same `import` again goes on from the checkpoint of its job row (docs/spec/collect.md#prune-pause, step 3).
-        Error::Import { .. } => (
-            ProblemType::ImportStopped,
-            "the import writes nothing more".into(),
-            "run the same import again: it writes only missing rows",
-        ),
-        Error::EpochInFlight { .. } => (
-            ProblemType::EpochInFlight,
-            "an epoch of collect is still in flight".into(),
-            "run bigbrotr doctor again; if the same epoch stays in flight: docker compose logs collect --tail 50",
-        ),
-        Error::NoRelay { .. } => (
-            ProblemType::Internal,
-            "an epoch cites a relay that the registry does not hold".into(),
-            "bigbrotr doctor",
-        ),
-        Error::NoOkFinalRow { .. } => (
-            ProblemType::Internal,
-            "an epoch holds a transition or a retention row without the ok final row of its session".into(),
-            "docker compose logs collect --tail 50",
-        ),
-        Error::ProvenanceOffRow { .. } => (
-            ProblemType::Internal,
-            "an epoch with provenance off holds sightings or samples".into(),
-            "docker compose logs collect --tail 50",
-        ),
-        Error::Behind { .. } => (
-            ProblemType::SchemaMismatch,
-            "the schema is older than this binary".into(),
-            "bigbrotr migrate",
-        ),
-        Error::Changed { .. } | Error::Newer { .. } => (
-            ProblemType::SchemaMismatch,
-            "the schema does not match this binary".into(),
-            "bigbrotr doctor",
-        ),
-        Error::BackupRefused { reason, .. } if reason == NOT_ITS_CURSOR => {
-            return *Failure::cursor().problem;
-        }
-        Error::NoBackupTarget => {
-            return ProblemDoc::new(
-                ProblemType::NoBackupTarget,
-                "no backup target is set".into(),
-                e.to_string(),
-                vec![
-                    "set BIGBROTR_BACKUP_URL in .env: a folder of another disk (file:///backup) or a bucket (s3://…)"
-                        .into(),
-                    "bigbrotr config env".into(),
-                ],
-            );
-        }
-        Error::BackupRefused { fix, .. } => (
-            ProblemType::BackupRefused,
-            "the backup was refused".into(),
-            fix.as_str(),
-        ),
-        Error::BackupFailed { fix, .. } => (
-            ProblemType::BackupFailed,
-            "the backup did not end".into(),
-            fix.as_str(),
-        ),
-        Error::BackupNotFound { fix, .. } => {
-            return ProblemDoc::not_found(
-                Sought::Backup,
-                "no such backup".into(),
-                e.to_string(),
-                vec![fix.clone()],
-            );
-        }
-        Error::PruneRefused { fix, .. } => (
-            ProblemType::PruneRefused,
-            "prune refused".into(),
-            fix.as_str(),
-        ),
-        Error::PruneRunning { .. } => (
-            ProblemType::PruneRunning,
-            "another prune runs on this database".into(),
-            "bigbrotr doctor",
-        ),
-        Error::PruneNoRoom { fix, .. } => (
-            ProblemType::PruneNoRoom,
-            "the disk has no room for this prune".into(),
-            fix.as_str(),
-        ),
-        Error::PruneIndexIncomplete { fix, .. } => (
-            ProblemType::IndexIncomplete,
-            "the prune cannot find the event now: the index is incomplete".into(),
-            fix.as_str(),
-        ),
-        Error::CollectNotStopped { fix, .. } => (
-            ProblemType::CollectNotStopped,
-            "a writer of the record did not stop for the prune".into(),
-            fix.as_str(),
-        ),
-        Error::SchemaHeld { .. } => (
-            ProblemType::SchemaLocked,
-            "the old roles still hold the schema lock".into(),
-            "docker compose up -d again in a few minutes",
-        ),
-        Error::MigrateRefused { fix, .. } => (
-            ProblemType::MigrateRefused,
-            "migrate refused".into(),
-            fix.as_str(),
-        ),
-        Error::SqlFailed { fix, .. } => (
-            ProblemType::SqlFailed,
-            "the statement failed".into(),
-            fix.as_str(),
-        ),
-        Error::SqlRefused { fix, .. } => {
-            (ProblemType::SqlRefused, "sql refused".into(), fix.as_str())
-        }
-        Error::SqlOutFailed { fix, .. } => (
-            ProblemType::SqlOutFailed,
-            "the rows could not be written to the file of --out".into(),
-            fix.as_str(),
-        ),
-        Error::Interrupted { fix, .. } => (
-            ProblemType::Interrupted,
-            "the command was interrupted".into(),
-            fix.as_str(),
-        ),
-    };
-    ProblemDoc::new(kind, title, e.to_string(), vec![fix.into()])
-}
-
-/// The grant that ClickHouse names in an `ACCESS_DENIED` (497) text: "it's necessary to have the grant <grant>.".
-fn missing_grant(text: &str) -> String {
-    text.split_once("necessary to have the grant ")
-        .and_then(|(_, rest)| rest.split_once(". ").or_else(|| rest.split_once(" (")))
-        .map_or_else(
-            || "a grant".to_owned(),
-            |(grant, _)| format!("the grant {}", grant.trim_end_matches('.')),
-        )
-}
-
-/// PostgreSQL refused the login: SQLSTATE class 28, invalid authorization specification (28000, 28P01).
-fn postgres_refused(e: &Error) -> bool {
-    matches!(e, Error::Postgres { source, .. }
-        if source.as_db_error().is_some_and(|d| d.code().code().starts_with("28")))
-}
-
-/// A refused login or a missing grant: the text of the ClickHouse error names its code.
-fn clickhouse_needs_change(text: &str) -> bool {
-    clickhouse_refused(text) || clickhouse_denied(text)
-}
-
-/// The ClickHouse error name of a missing grant: `ACCESS_DENIED` (497).
-fn clickhouse_denied(text: &str) -> bool {
-    text.contains("(ACCESS_DENIED)")
-}
-
-/// ClickHouse read the statement and gave an error of its own; an answer without it comes from something between.
-fn clickhouse_answered(text: &str) -> bool {
-    text.contains("DB::Exception")
-}
-
-/// The problem of a statement that ClickHouse refused: over a memory limit the same statement can pass later; a table
-/// that is gone comes back from a backup only.
-fn clickhouse_refusal(e: &Error, text: &str) -> ProblemDoc {
-    let (title, fix): (&str, &[&str]) = if text.contains("(MEMORY_LIMIT_EXCEEDED)") {
-        (
-            "ClickHouse refused a statement: over its memory limit",
-            &[
-                "run the same command again: other reads share the limit",
-                "bigbrotr status collect",
-            ],
-        )
-    } else if text.contains("(UNKNOWN_TABLE)") {
-        (
-            "a table of the record is missing in ClickHouse",
-            &["bigbrotr doctor", "bigbrotr backup list"],
-        )
-    } else {
-        ("ClickHouse refused a statement", &["bigbrotr doctor"])
-    };
-    let fix = fix.iter().map(|&f| f.to_owned()).collect();
-    ProblemDoc::new(
-        ProblemType::StoreUnavailable,
-        title.into(),
-        e.to_string(),
-        fix,
-    )
-}
-
-/// PostgreSQL answered with an error of its own, and it is not stopping or starting (SQLSTATE 57P01 to 57P03).
-fn postgres_answered(e: &Error) -> bool {
-    matches!(e, Error::Postgres { source, .. }
-        if source.as_db_error().is_some_and(|d| !d.code().code().starts_with("57P0")))
-}
-
-/// The client's texts for a value that is no value of its type, as a torn row of `epoch_journal` gives.
-fn postgres_unreadable(text: &str) -> bool {
-    text.starts_with("error deserializing column") || text.starts_with("invalid column")
-}
-
-/// The ClickHouse error names of a refused login: `AUTHENTICATION_FAILED` (516), `REQUIRED_PASSWORD` (194).
-fn clickhouse_refused(text: &str) -> bool {
-    text.contains("(AUTHENTICATION_FAILED)") || text.contains("(REQUIRED_PASSWORD)")
-}
-
 #[cfg(test)]
 mod tests {
+    use bigbrotr_core::doc::Sought;
+    use bigbrotr_store::Error;
+
     use super::*;
 
     // Property: each class of failure exits with its code, and "cannot answer" is never "not found": an
@@ -900,31 +610,6 @@ mod tests {
             2
         );
         assert_eq!(exit_code(Class::Check), 3);
-    }
-
-    // Property: a census that finds the census lock taken exits 1 with the problem `census-locked`, as a second collect
-    // exits with `collect-locked`. Source of truth: the problem, title, status and fix that issue #1740 writes, and
-    // docs/spec/census.md#life-cycle ("exits with code 1 if the lock is taken").
-    #[test]
-    fn census_locked_problem() {
-        let e = Error::CensusLocked;
-        let p = store_problem(&e);
-        assert_eq!(
-            (
-                p.kind.as_str(),
-                p.title.as_str(),
-                p.status,
-                p.detail.as_str()
-            ),
-            (
-                "/docs/problems#census-locked",
-                "another census holds this database",
-                503,
-                "another census holds this database"
-            )
-        );
-        assert_eq!(p.fix, ["docker compose ps census"]);
-        assert_eq!(store_exit(&e), 1);
     }
 
     // Property: each failure that a crate or this binary builds exits with the code that the table of the problem types
@@ -1092,68 +777,6 @@ mod tests {
         }
     }
 
-    // Property: a statement that ClickHouse refused, or an insert of an earlier process that still runs, is never
-    // "does not answer" and sends nobody to the container; the engine's text stays the detail. Source of truth: the
-    // error texts of ClickHouse 26.8 (codes 241, 60 and 47); docs/spec/cli.md#errors ("no way forward looks at the
-    // container").
-    #[test]
-    fn refused_statement_is_no_outage() {
-        let refusal = |text: &str| clickhouse_refusal(&Error::CollectLocked, text);
-        for (text, title) in [
-            (
-                "bad response: Code: 241. DB::Exception: Query memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)",
-                "ClickHouse refused a statement: over its memory limit",
-            ),
-            (
-                "bad response: Code: 60. DB::Exception: Unknown table 'bb.events'. (UNKNOWN_TABLE)",
-                "a table of the record is missing in ClickHouse",
-            ),
-            (
-                "bad response: Code: 47. DB::Exception: Unknown identifier `x`. (UNKNOWN_IDENTIFIER)",
-                "ClickHouse refused a statement",
-            ),
-        ] {
-            assert!(clickhouse_answered(text), "{text}");
-            let p = refusal(text);
-            assert_eq!((p.title.as_str(), p.status), (title, 503));
-            assert!(!p.fix.is_empty());
-            assert!(!p.fix.iter().any(|f| f.contains("docker")), "{:?}", p.fix);
-        }
-        assert!(!clickhouse_answered(
-            "network error: client error (Connect)"
-        ));
-
-        let held = Error::ChainHeld {
-            table: "events",
-            form: "chain",
-        };
-        let p = store_problem(&held);
-        assert_eq!(
-            p.title,
-            "an insert of an earlier process still runs in ClickHouse"
-        );
-        assert!(p.fix[0].contains("system.processes WHERE startsWith(query_id, 'chain:')"));
-        assert!(!p.fix.iter().any(|f| f.contains("compose ps")));
-        assert_eq!(store_exit(&held), 1);
-    }
-
-    // Property: a `prune --id` whose event the index can hide is `index-incomplete` with exit 1, as a retry later can
-    // succeed, never `prune-refused` (2: a retry fails again) nor `prune-no-room` (free space changes nothing), and its
-    // text and its fix are those of the store. Source of truth: docs/spec/cli.md#exit-codes and #prune,
-    // docs/spec/api.md#errors.
-    #[test]
-    fn prune_waits_for_the_index_problem() {
-        let e = Error::PruneIndexIncomplete {
-            detail: "the event is still stored".into(),
-            fix: "bigbrotr rebuild id_index".into(),
-        };
-        let p = store_problem(&e);
-        assert_eq!(p.kind, "/docs/problems#index-incomplete");
-        assert_eq!((p.status, store_exit(&e)), (503, 1));
-        assert_eq!(p.detail, "the event is still stored");
-        assert_eq!(p.fix, ["bigbrotr rebuild id_index"]);
-    }
-
     /// The `Facts` of `bigbrotr -c <file> backup <command>` as `run` gives them to the store, with the header and first
     /// line of `config/tracer-seeds.txt` as the seed list.
     fn backup_facts(file: &std::path::Path, command: &str) -> bigbrotr_store::ops::Facts {
@@ -1223,7 +846,7 @@ mod tests {
                 }
                 if want.is_none() {
                     let refused = facts.config(&format!("backup {command}")).unwrap_err();
-                    assert_eq!(store_exit(&refused), 2, "{refused}");
+                    assert_eq!(refused.exit_code(), 2, "{refused}");
                     assert!(refused.to_string().contains("disk_free_min"), "{refused}");
                 }
             }

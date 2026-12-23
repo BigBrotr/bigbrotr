@@ -579,7 +579,7 @@ impl std::error::Error for Error { fn source(&self) -> Option<&(dyn std::error::
 
 - One enum per library crate, explicit variants, no macros, no `thiserror`, no `anyhow`, no `Other(String)`. A caller must tell "retry" from "stop".
 - `main` maps errors to exit codes: 0 ok, 1 runtime or engine error, 2 usage, configuration, schema or a request that can never succeed (a too-broad filter), 3 a check found a problem, 4 not found ([cli.md#exit-codes](cli.md#exit-codes)).
-- The exit code of an error is a method beside its enum (`store::Error::exit_code`). The problem document of a store error is made by `store_problem` in `crates/bigbrotr/src/main.rs` (lane `app`), a `match` with no wildcard arm: the PR that adds a variant to `store::Error` adds its arm there ([the compile rule](#compile-rule)).
+- The exit code and the problem document of an error are two methods beside its enum (`store::Error::exit_code`, `store::Error::problem`, the same for `census::Error`), each a `match` with no wildcard arm: a new variant gets its arms in its own crate, and the binary matches no variant to say what went wrong.
 
 Release: v0.1.
 

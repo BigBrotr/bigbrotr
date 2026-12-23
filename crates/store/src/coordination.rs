@@ -32,6 +32,7 @@ use crate::pg::rows::relay_status::{self, HostStatus, Listed, Refusal, RelayStat
 use crate::pg::rows::role_status::{self, Role, RoleStatus};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
+use crate::reach::{self, Tries};
 use crate::{Error, pg, pg_error};
 
 /// The writer name of the `batch` rows of collect.
@@ -103,11 +104,23 @@ impl From<Option<Option<RelayStatus>>> for RelayLookup {
 }
 
 impl Coordination {
-    /// `postgres_url`: a libpq URL, as for `Store::connect`. No ClickHouse request: the connection is the only I/O.
+    /// `postgres_url`: a libpq URL, as for `Store::connect`, with its 3 tries in 6 s. No ClickHouse request: the
+    /// connection is the only I/O.
     pub async fn connect(postgres_url: &str) -> Result<Coordination, Error> {
-        let mut pg = Connection::new(crate::postgres_config(postgres_url)?, false);
-        pg.client().await?;
-        Ok(Coordination { pg: Slot::new(pg) })
+        Coordination::reach(postgres_url, Tries::patient()).await
+    }
+
+    /// `connect` with one try, as `Store::connect_once`.
+    pub async fn connect_once(postgres_url: &str) -> Result<Coordination, Error> {
+        Coordination::reach(postgres_url, Tries::one()).await
+    }
+
+    async fn reach(postgres_url: &str, tries: Tries) -> Result<Coordination, Error> {
+        let config = crate::postgres_config(postgres_url)?;
+        let opened = reach::postgres(&config, tries).await?;
+        Ok(Coordination {
+            pg: Slot::new(Connection::opened(config, opened)),
+        })
     }
 
     /// The governor row, the newest `n` epochs of collect, the marked days, the role rows and what collect has

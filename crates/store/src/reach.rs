@@ -1,0 +1,291 @@
+//! The first connection of a command to an engine (docs/spec/cli.md#errors): how often it is tried, and what a person
+//! reads when no try got through.
+
+use std::error::Error as StdError;
+use std::io::{self, ErrorKind};
+use std::time::{Duration, Instant};
+
+use tokio_postgres::config::Host;
+
+use crate::problem::{clickhouse_answered, postgres_answered};
+use crate::{Engine, Error};
+
+/// The waits between the tries of a command: 3 tries in 6 s carry the restart of an engine that is up again at once,
+/// and a person at a terminal still gets the answer while looking at it.
+const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
+
+/// The longest wait for the first answer of an engine, and for each new PostgreSQL connection whose URL sets no
+/// `connect_timeout`. A started engine answers in milliseconds; one that takes the connection and says nothing would
+/// hold the caller for good.
+pub(crate) const ANSWER: Duration = Duration::from_secs(30);
+
+/// Where an engine is and why it gave no connection.
+#[derive(Debug)]
+pub struct NoConnection {
+    /// As its URL gives it, with no user and no password.
+    pub address: String,
+    /// In words: `connection refused`.
+    pub cause: String,
+}
+
+/// An engine that took no connection in any try.
+#[derive(Debug)]
+pub struct Unreachable {
+    pub engine: Engine,
+    pub address: String,
+    pub cause: String,
+    pub tries: u32,
+    pub after_s: u64,
+    /// What PostgreSQL did meanwhile, when the engine is ClickHouse.
+    pub postgres: Option<Result<(), NoConnection>>,
+}
+
+/// The tries of one connect. It only decides, so a test needs no clock: the caller sleeps what `next` gives.
+pub(crate) struct Tries {
+    waits: std::slice::Iter<'static, Duration>,
+    made: u32,
+    waited: Duration,
+    began: Instant,
+}
+
+impl Tries {
+    /// A command: a person waits for its answer.
+    pub(crate) fn patient() -> Tries {
+        Tries::with(&WAITS)
+    }
+
+    /// A check that says how an engine is now, or a caller with a loop of its own.
+    pub(crate) fn one() -> Tries {
+        Tries::with(&[])
+    }
+
+    fn with(waits: &'static [Duration]) -> Tries {
+        Tries {
+            waits: waits.iter(),
+            made: 0,
+            waited: Duration::ZERO,
+            began: Instant::now(),
+        }
+    }
+
+    /// After a try on `engine` at `address` that ended with `e`: the wait before the next one, or the error of the
+    /// connect. An engine that answered with a refusal gets no second try, and neither does one that was silent until
+    /// the limit: in that time the host sent the connection request again by itself.
+    pub(crate) fn next(
+        &mut self,
+        engine: Engine,
+        address: impl FnOnce() -> String,
+        e: Error,
+    ) -> Result<Duration, Error> {
+        let Some(cause) = no_connection(&e) else {
+            return Err(e);
+        };
+        self.made += 1;
+        if cause != TIMED_OUT
+            && let Some(wait) = self.waits.next()
+        {
+            self.waited += *wait;
+            return Ok(*wait);
+        }
+        Err(Error::Unreachable(Box::new(Unreachable {
+            engine,
+            address: address(),
+            cause,
+            tries: self.made,
+            after_s: self.waited.max(self.began.elapsed()).as_secs(),
+            postgres: None,
+        })))
+    }
+}
+
+const TIMED_OUT: &str = "timed out";
+
+/// Why there is no session, also when the engine refused it.
+pub(crate) fn why(e: &Error) -> String {
+    no_connection(e).unwrap_or_else(|| match e {
+        Error::Postgres { source, .. } => in_words(source),
+        _ => e.to_string(),
+    })
+}
+
+/// Why `e` is a connection that did not come about; `None` for an answer of an engine.
+fn no_connection(e: &Error) -> Option<String> {
+    match e {
+        Error::ClickHouse { source, .. } => {
+            (!clickhouse_answered(&source.to_string())).then(|| in_words(source))
+        }
+        Error::Postgres { .. } if postgres_answered(e) => None,
+        Error::Postgres { source, .. } => Some(in_words(source)),
+        Error::Timeout { .. } => Some(TIMED_OUT.to_owned()),
+        _ => None,
+    }
+}
+
+/// The cause under an error of an engine client in the words of a person. The texts of the clients name their own
+/// layers ("client error (Connect)"), and an answer that something between gave can hold anything.
+pub(crate) fn in_words(e: &(dyn StdError + 'static)) -> String {
+    if let Some(answer) = e.downcast_ref::<clickhouse::error::Error>() {
+        match answer {
+            clickhouse::error::Error::TimedOut => return TIMED_OUT.to_owned(),
+            clickhouse::error::Error::BadResponse(_) => {
+                return "the answer is not from ClickHouse".to_owned();
+            }
+            _ => {}
+        }
+    }
+    // PostgreSQL that starts or stops says so.
+    if let Some(db) = e
+        .downcast_ref::<tokio_postgres::Error>()
+        .and_then(tokio_postgres::Error::as_db_error)
+    {
+        return db.message().to_owned();
+    }
+    let mut deepest = e;
+    loop {
+        if let Some(io) = deepest.downcast_ref::<io::Error>()
+            && let Some(words) = of_kind(io)
+        {
+            return words.to_owned();
+        }
+        match deepest.source() {
+            Some(under) => deepest = under,
+            None => return deepest.to_string(),
+        }
+    }
+}
+
+fn of_kind(e: &io::Error) -> Option<&'static str> {
+    match e.kind() {
+        ErrorKind::ConnectionRefused => Some("connection refused"),
+        ErrorKind::TimedOut => Some(TIMED_OUT),
+        ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable => Some("no route to the host"),
+        ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::BrokenPipe
+        | ErrorKind::UnexpectedEof => Some("the connection was closed"),
+        // The resolver of the C library has no kind of its own for a name that it does not find.
+        _ if e.to_string().contains("failed to lookup address") => Some("name not found"),
+        _ => None,
+    }
+}
+
+/// One PostgreSQL connection, tried again as `tries` says.
+pub(crate) async fn postgres(
+    config: &tokio_postgres::Config,
+    mut tries: Tries,
+) -> Result<(tokio_postgres::Client, crate::pg::Ended), Error> {
+    loop {
+        match crate::postgres_client(config).await {
+            Ok(opened) => return Ok(opened),
+            Err(e) => {
+                let wait = tries.next(Engine::Postgres, || postgres_address(config), e)?;
+                tokio::time::sleep(wait).await;
+            }
+        }
+    }
+}
+
+/// `host:port` of each host of a libpq URL, or the folder of its socket.
+pub(crate) fn postgres_address(config: &tokio_postgres::Config) -> String {
+    let ports = config.get_ports();
+    let port = |i: usize| ports.get(i).or_else(|| ports.first()).unwrap_or(&5432);
+    let named: Vec<String> = config
+        .get_hosts()
+        .iter()
+        .enumerate()
+        .map(|(i, host)| match host {
+            Host::Tcp(name) if name.contains(':') => format!("[{name}]:{}", port(i)),
+            Host::Tcp(name) => format!("{name}:{}", port(i)),
+            Host::Unix(folder) => folder.display().to_string(),
+        })
+        .collect();
+    if !named.is_empty() {
+        return named.join(", ");
+    }
+    let addresses = config.get_hostaddrs().iter().enumerate();
+    let addresses: Vec<String> = addresses
+        .map(|(i, ip)| std::net::SocketAddr::new(*ip, *port(i)).to_string())
+        .collect();
+    addresses.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn closed(kind: ErrorKind) -> Error {
+        let under = Box::new(io::Error::from(kind));
+        Error::ClickHouse {
+            at: "connect".into(),
+            source: clickhouse::error::Error::Network(under),
+        }
+    }
+
+    // Property: a command waits 2 s, then 4 s, and the third refused connection is the end, with the address, the cause
+    // and "3 tries in 6 s"; a check has one try; a connection that was silent until its limit has no second one; the
+    // answer of the engine is the error itself, at the first try. Source of truth: docs/spec/cli.md#errors ("3 tries in
+    // 6 s"). No clock: `next` only says how long to wait.
+    #[test]
+    fn three_tries_in_six_seconds() {
+        let at = || "http://clickhouse:8123".to_owned();
+        let mut tries = Tries::patient();
+        let mut next = |e| tries.next(Engine::ClickHouse, at, e);
+        for wait in [2, 4] {
+            let given = next(closed(ErrorKind::ConnectionRefused)).unwrap();
+            assert_eq!(given, Duration::from_secs(wait));
+        }
+        let end = |e: Result<Duration, Error>| match e {
+            Err(Error::Unreachable(u)) => (u.address, u.cause, u.tries, u.after_s),
+            other => panic!("{other:?}"),
+        };
+        let refused = "connection refused".to_owned();
+        assert_eq!(
+            end(next(closed(ErrorKind::ConnectionRefused))),
+            (at(), refused.clone(), 3, 6)
+        );
+        let mut one = Tries::one();
+        assert_eq!(
+            end(one.next(Engine::ClickHouse, at, closed(ErrorKind::ConnectionRefused))),
+            (at(), refused, 1, 0)
+        );
+        let mut silent = Tries::patient();
+        let e = Error::Timeout {
+            at: "connect".into(),
+            after_s: 30,
+        };
+        let (_, cause, made, _) = end(silent.next(Engine::Postgres, at, e));
+        assert_eq!((cause.as_str(), made), ("timed out", 1));
+
+        let answer = Error::ClickHouse {
+            at: "connect".into(),
+            source: clickhouse::error::Error::BadResponse(
+                "Code: 81. DB::Exception: Database x does not exist. (UNKNOWN_DATABASE)".into(),
+            ),
+        };
+        let given = Tries::patient().next(Engine::ClickHouse, at, answer);
+        assert!(matches!(given, Err(Error::ClickHouse { .. })), "{given:?}");
+    }
+
+    // Property: the address of a libpq URL is each host with its port, or the folder of the socket, and never the user
+    // or the password. Source of truth: the URL forms of the libpq manual (34.1.1.2), read by hand.
+    #[test]
+    fn postgres_address_case_table() {
+        for (url, want) in [
+            ("postgres://u:s3cret@postgres/bb", "postgres:5432"),
+            ("postgres://u:s3cret@postgres:15432/bb", "postgres:15432"),
+            ("postgres://u:s3cret@[::1]:5433/bb", "[::1]:5433"),
+            ("postgres://u:s3cret@a:1,b:2/bb", "a:1, b:2"),
+            (
+                "host=/run/postgresql user=u password=s3cret",
+                "/run/postgresql",
+            ),
+            (
+                "hostaddr=10.0.0.7 port=5433 user=u password=s3cret",
+                "10.0.0.7:5433",
+            ),
+        ] {
+            let config = crate::postgres_config(url).unwrap();
+            assert_eq!(postgres_address(&config), want);
+        }
+    }
+}

@@ -45,7 +45,7 @@ pub(crate) fn starts(role: Role) -> SystemTime {
         .build();
     if let (Ok(pg), Ok(runtime)) = (std::env::var("BIGBROTR_POSTGRES_URL"), runtime) {
         let written = runtime.block_on(async {
-            Coordination::connect(&pg)
+            Coordination::connect_once(&pg)
                 .await?
                 .start_role(role, since)
                 .await

@@ -1993,18 +1993,21 @@ $ echo $?
 1
 $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18 --json
 {"format":"bigbrotr.problem/1","type":"/docs/problems#store-unavailable","title":"ClickHouse does not answer","status":503,
- "detail":"connection refused, 3 tries in 6 s","engine":"clickhouse",
+ "detail":"connection refused, 3 tries in 6 s.\nPostgreSQL answers: bigbrotr status shows the roles.",
+ "engine":"clickhouse","address":"http://clickhouse:8123",
  "fix":["docker compose ps clickhouse","docker compose logs clickhouse --tail 50","bigbrotr doctor"]}
 ```
+
+A command, and a role at its start, tries the first connection of an engine 3 times, with waits of 2 s and 4 s (start values): that carries the restart of an engine, and a person still looks at the terminal. No second try follows an engine that answers (a refused login, a database that is not there) or one that was silent for 30 s. A check of how an engine is now (`health`, the block of `config check` about the record) has one try. The cause is in words: `connection refused`, `name not found`, `timed out`, `no route to the host`, `the connection was closed`, `the answer is not from ClickHouse`.
 
 An engine that answers and refuses a statement is another problem than "ClickHouse does not answer", and no way forward looks at the container. Its type says what helps:
 
 - **`query-too-broad`, 422, exit 2:** a read of the query core over the rows, the time or the memory of one query. The same read fails again, and a narrower one fits ([api.md#budget](api.md#budget)).
-- **`store-refused`, 503, exit 1:** a read of the core over the memory that all the queries of its user or of the server share, and a statement of a command that does not read through the core (`doctor`) over any limit. The text is the engine's, and the same statement can pass later.
+- **`store-refused`, 503, exit 1:** a read of the core over the memory that all the queries of its user or of the server share, and a statement of a command that does not read through the core (`doctor`) over any limit, a full disk, a missing table. The text is the engine's, and the same statement can pass later. An answer of the API has this type with words of its own: the text of the engine can hold bytes of the record.
 - **`store-privilege`, 403, exit 2:** a missing grant. The way forward is `bigbrotr migrate`.
 - **`sql-failed`, 422, exit 1:** the statement of `bigbrotr sql`, for each of these causes ([SQL](#sql)).
 
-The type `store-refused` comes with #2435; until then these cases are `store-unavailable`, with the same status and exit code. `event` and `relay` read through the core from #702 on; until then a limit of one query is for them what it is for `doctor`.
+`event` and `relay` read through the core from #702 on; until then a limit of one query is for them what it is for `doctor`.
 
 A statement of `doctor` over the memory that other reads share:
 

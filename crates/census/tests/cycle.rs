@@ -504,10 +504,10 @@ async fn rounds_tile_time() {
     );
 }
 
-// Property: a run ends with `LockLost` as soon as the session of its lock ends: (1) while the loop waits in an open
-// round, which is then never stored; (2) during the clean stop while the chain sends a closed round again and again
-// because the engine refuses it: the run does not wait for the chain, and the round is never stored, also after the
-// engine takes inserts again. A census that takes the free lock afterwards numbers from 1. Source of truth:
+// Property: a run ends with `LockLost`, the problem `census-lock-lost` with exit 1, as soon as the session of its lock
+// ends: (1) while the loop waits in an open round, which is then never stored; (2) during the clean stop while the
+// chain sends a closed round again and again because the engine refuses it: the run does not wait for the chain, and
+// the round is never stored, also after the engine takes inserts again. A census that takes the free lock afterwards numbers from 1. Source of truth:
 // docs/spec/census.md#life-cycle ("Census not running": one census per database, the lock on a session it keeps);
 // the backend pid in `pg_locks`, `pg_terminate_backend` of it, a REVOKE of INSERT on `rounds` from the user `census`,
 // and `rounds` counted with SQL.
@@ -518,7 +518,10 @@ async fn lost_lock_ends_the_run() {
 
     let run = Run::start(&db, &clock).await;
     end_lock_session(&db).await;
-    assert!(matches!(run.ended().await, Err(Error::LockLost)));
+    let e = run.ended().await.unwrap_err();
+    assert!(matches!(e, Error::LockLost), "{e}");
+    assert_eq!(e.problem().kind, "/docs/problems#census-lock-lost");
+    assert_eq!((e.problem().status, e.exit_code()), (503, 1));
     clock.set(T0 + SLICE_MS);
     assert!(rounds(&db).await.is_empty());
 

@@ -1039,14 +1039,14 @@ async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>,
         .map_err(Ended::Engine)
 }
 
-/// The engines, tried again for `ENGINES_WAIT` while they do not answer; a URL that cannot be read fails at once.
+/// The engines, tried again for `ENGINES_WAIT` while they do not answer; a URL that cannot be read, a refused login and
+/// a missing grant fail at once, as each later try would.
 async fn connect(ch: &str, pg: &str) -> Result<Store, Error> {
     let first = Instant::now();
     loop {
-        match Store::connect(ch, pg).await {
+        match Store::connect_once(ch, pg).await {
             Ok(store) => return Ok(store),
-            Err(e @ Error::Url { .. }) => return Err(e),
-            Err(e) if first.elapsed() >= ENGINES_WAIT => return Err(e),
+            Err(e) if e.exit_code() == 2 || first.elapsed() >= ENGINES_WAIT => return Err(e),
             Err(e) => {
                 tracing::warn!(error = %e, "an engine does not answer; collect tries again");
                 tokio::time::sleep(ENGINES_RETRY).await;

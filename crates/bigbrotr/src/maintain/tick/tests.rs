@@ -1652,10 +1652,7 @@ async fn tick_frees_a_dead_collect() {
         answer => answer,
     };
     let ended = ended.unwrap_err();
-    assert_eq!(
-        crate::store_problem(&ended).kind,
-        "/docs/problems#collect-fenced"
-    );
+    assert_eq!(ended.problem().kind, "/docs/problems#collect-fenced");
 
     db.postgres()
         .batch_execute(&format!("DELETE FROM governor; {open}"))

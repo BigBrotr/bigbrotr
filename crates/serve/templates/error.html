@@ -12,7 +12,7 @@
 {% call b::line() %}<a href="/login">Operator login</a>: paste the token.{% endcall %}
 {% call b::line() %}On the host, <code>bigbrotr open</code> prints a link that logs this browser in.{% endcall %}
 </ul>{% endcall %}
-{% else if kind == "store-unavailable" %}
+{% else if kind == "store-unavailable" || kind == "store-refused" %}
 {% call b::block("next", "Ways forward") %}<ul class="marks">
 {% call b::line() %}The numbers of this page are <b>unknown now</b>, not zero. Load it again in a minute: nothing else is needed when the store comes back.{% endcall %}
 {% if !page.places().is_empty() %}{% call b::line() %}<a href="/about">About</a> still answers, and for an operator <a href="/status">Status</a> and <a href="/config">Config</a>.{% endcall %}{% endif %}

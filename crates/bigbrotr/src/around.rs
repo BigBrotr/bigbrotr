@@ -46,9 +46,9 @@ pub(crate) fn compare(
 fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
     let (config, _) = checked.valid.as_ref()?;
     let read = read(async {
-        let coordination = Coordination::connect(postgres_url).await;
+        let coordination = Coordination::connect_once(postgres_url).await;
         let relays = async { coordination?.relays().await };
-        relays.await.map_err(|e| crate::store_problem(&e).title)
+        relays.await.map_err(|e| e.problem().title)
     });
     let registry = match read {
         Ok(registry) => registry,
@@ -122,8 +122,8 @@ fn keep(checked: &mut Checked, urls: Option<(String, String)>) -> Option<KeepPla
     };
     let of_record = urls.map(|(clickhouse, postgres)| {
         read(async {
-            let store = Store::connect(&clickhouse, &postgres).await;
-            let store = store.map_err(|e| crate::store_problem(&e).title)?;
+            let store = Store::connect_once(&clickhouse, &postgres).await;
+            let store = store.map_err(|e| e.problem().title)?;
             let disk_free_min = config.disk_free_min.of_store();
             let job = Job {
                 store: &store,
@@ -132,14 +132,14 @@ fn keep(checked: &mut Checked, urls: Option<(String, String)>) -> Option<KeepPla
             };
             let plan = keep::plan(job, &config.keep, SystemTime::now()).await;
             let plan = plan.map_err(|e| match e {
-                bigbrotr_jobs::Error::Store(e) => crate::store_problem(&e).title,
+                bigbrotr_jobs::Error::Store(e) => e.problem().title,
                 other => other.to_string(),
             })?;
             let of_disk =
                 async { Ok((disk::volume(&store).await?, disk::partitions(&store).await?)) };
             let (volume, partitions) = of_disk
                 .await
-                .map_err(|e: bigbrotr_store::Error| crate::store_problem(&e).title)?;
+                .map_err(|e: bigbrotr_store::Error| e.problem().title)?;
             Ok((plan, volume, partitions))
         })
     });

@@ -1919,8 +1919,9 @@ async fn parts_read_beside_merges_and_a_prune() {
 }
 
 // Property (restricted): a ClickHouse user that may not read `system.detached_parts` gets no document and the
-// engine's ACCESS_DENIED that names the table, never a 0 for a check it could not do. Source of truth: the grants of
-// the user `census` in the migrations, which name no system table.
+// engine's ACCESS_DENIED that names the table, never a 0 for a check it could not do, and exit 2: a retry fails again.
+// Source of truth: the grants of the user `census` in the migrations, which name no system table;
+// docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn detached_read_denied_is_an_error() {
     let db = TempDb::new().await;
@@ -1934,7 +1935,7 @@ async fn detached_read_denied_is_an_error() {
         text.contains("ACCESS_DENIED") && text.contains("system.detached_parts"),
         "{text}"
     );
-    assert_eq!(e.exit_code(), 1);
+    assert_eq!(e.exit_code(), 2);
 }
 
 // Property (race): while a prune action is `running` in `prune_log` (here one killed after its step 2: the sightings

@@ -941,6 +941,18 @@ impl Connection {
         }
     }
 
+    /// A connection without the collect lock, on the session that `reach::postgres` opened.
+    pub(crate) fn opened(
+        config: tokio_postgres::Config,
+        (client, ended): (Client, Ended),
+    ) -> Connection {
+        Connection {
+            client: Some(client),
+            ended: Some(ended),
+            ..Connection::new(config, false)
+        }
+    }
+
     /// The open connection, or a new one.
     pub(crate) async fn client(&mut self) -> Result<&mut Client, Error> {
         let client = self.take_client(self.timeouts.seen()).await?;
