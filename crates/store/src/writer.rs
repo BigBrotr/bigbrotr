@@ -141,9 +141,9 @@ type Found = HashMap<[u8; 32], Stored>;
 impl Body {
     /// Whether it replaces a poorer row of a stored id.
     fn raises(&self, found: &Found) -> bool {
-        found
-            .get(&self.row.id)
-            .map_or(self.stored.is_some(), |s| self.row.level > s.level)
+        found.get(&self.row.id).map_or(self.stored.is_some(), |s| {
+            s.raised_by_value(self.row.level).is_some()
+        })
     }
 }
 
