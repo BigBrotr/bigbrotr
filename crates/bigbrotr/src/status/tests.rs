@@ -1210,7 +1210,7 @@ fn collect_part_without_entries() {
     ] {
         let out = text::collect(&view(entries).unwrap().collect_part(), &PIPE);
         let line = out.lines().find(|l| l.starts_with("dedupe")).unwrap();
-        assert!(line.ends_with(&format!("\t{want}")), "{line}");
+        assert!(line.split('\t').any(|cell| cell == want), "{line}");
     }
     for entries in [json!("24"), json!(-1), json!(24.0)] {
         let refused = view(Some(entries.clone()));

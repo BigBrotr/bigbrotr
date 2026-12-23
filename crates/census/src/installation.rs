@@ -35,6 +35,12 @@ impl Installation {
         (point < finished).then_some(point)
     }
 
+    /// The number of the interval of `period` that holds `at_ms`, for the relay or the host with the number `id`: the
+    /// intervals of each start at an offset of its own, so its checks of one interval do not come with those of all.
+    pub fn interval(self, id: u32, period: i64, at_ms: i64) -> i64 {
+        (at_ms - self.offset(RelayId(id), period)).div_euclid(period)
+    }
+
     /// The time from a boundary to the canary probe.
     pub fn probe_delay_ms(self) -> i64 {
         below(mix(self.0), PROBE_DELAY_MAX_MS + 1)
@@ -59,4 +65,35 @@ fn mix(z: u64) -> u64 {
 fn below(hash: u64, end: i64) -> i64 {
     let end = u64::try_from(end.max(1)).unwrap_or(1);
     i64::try_from(hash % end).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: the intervals of a subject tile the time: each has the length of the period, a new one starts at its
+    // check point and nowhere else, before the epoch too; and two subjects of an installation start theirs at other
+    // times. Source of truth: docs/spec/census.md#cadence ("intervals at a fixed offset"); `point`, the check point of
+    // the same number.
+    #[test]
+    fn intervals() {
+        const PERIOD: i64 = 21_600_000;
+        let of = Installation::new(7_446_019_283_745_120_001);
+        let mut starts = Vec::new();
+        for from in [-PERIOD, 1_796_853_600_000] {
+            for id in 1..=20 {
+                let start = of
+                    .point(RelayId(id), PERIOD, from, from + PERIOD)
+                    .expect("one point a period");
+                let number = of.interval(id, PERIOD, start);
+                assert_eq!(of.interval(id, PERIOD, start - 1), number - 1);
+                assert_eq!(of.interval(id, PERIOD, start + PERIOD - 1), number);
+                assert_eq!(of.interval(id, PERIOD, start + PERIOD), number + 1);
+                starts.push(start);
+            }
+        }
+        starts.sort_unstable();
+        starts.dedup();
+        assert_eq!(starts.len(), 40);
+    }
 }

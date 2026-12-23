@@ -4,7 +4,8 @@
 mod common;
 
 use bigbrotr_core::doc::{
-    AccessMode, CensusSurface, CollectionOf, CollectionRole, MetaDoc, MissingWord, Software,
+    AccessMode, CensusSurface, CollectionOf, CollectionRole, MetaDoc, MissingWord, RankSurface,
+    Software,
 };
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::meta::{self, About};
@@ -36,6 +37,7 @@ fn about() -> About {
         web: false,
         geo: false,
         nip66: true,
+        has_seeds: false,
     }
 }
 
@@ -225,6 +227,14 @@ async fn fields_per_installation() {
     let doc = meta(&q).await;
     assert_eq!(doc.collection.roles, []);
     assert_eq!(doc.imports.unwrap().len(), 2);
+
+    let seeded = About {
+        has_seeds: true,
+        ..about()
+    };
+    let limits = meta::limits(Budget::OPERATOR, None, None);
+    let doc = q.meta(&seeded, limits, ANSWER).await.unwrap();
+    assert_eq!(doc.surfaces.rank, RankSurface::NoConvergedRun);
 }
 
 // Property (`meta::monitor_only_not_collected`): on an installation that runs only the census and never stored an

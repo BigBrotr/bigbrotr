@@ -20,7 +20,7 @@ use super::dotenv::{Broken, DotEnv};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
 use crate::cli::{Class, Failure};
-use crate::config::{CENSUS, GB, MAINTAIN, Split};
+use crate::config::{CENSUS, GB, Split};
 
 const ENV: &str = ".env";
 const DEPLOY: &str = "deploy";
@@ -204,6 +204,15 @@ pub(crate) fn is_install_folder() -> bool {
         |_| env.contains("BIGBROTR_DATA"),
         |env| env.get("BIGBROTR_DATA") != Ok(""),
     )
+}
+
+/// The keys that the operator set in the `.env` of the working folder, with their values; empty when it cannot be read.
+pub(crate) fn set_here() -> Vec<(String, String)> {
+    let env = fs::read_to_string(ENV)
+        .ok()
+        .and_then(|text| DotEnv::parse(text).ok());
+    let env = env.unwrap_or_default();
+    env.set().map(|(k, v)| (k.into(), v.into())).collect()
 }
 
 /// The value of `key`, a line of yours: in the `.env` of the install folder that the working folder is, else in the
@@ -568,6 +577,10 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     let small = input.memory < SMALL;
     let files = vec![
         file(
+            "deploy/clickhouse/config.d/database.xml",
+            include_str!("clickhouse/database.xml"),
+        ),
+        file(
             "deploy/clickhouse/config.d/listen.xml",
             include_str!("clickhouse/listen.xml"),
         ),
@@ -640,7 +653,7 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         limit("POSTGRES", split.postgres),
         limit("COLLECT", split.collect),
         limit("CENSUS", CENSUS),
-        limit("MAINTAIN", MAINTAIN),
+        limit("MAINTAIN", split.maintain),
         limit("SERVE", split.serve),
     ];
     lines.extend(input.npub.as_ref().map(|npub| format!("{NPUB}={npub}")));

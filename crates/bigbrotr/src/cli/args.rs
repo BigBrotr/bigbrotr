@@ -290,6 +290,18 @@ pub(crate) struct RelayAddArgs {
     pub(crate) file: Option<PathBuf>,
 }
 
+/// `relay discover [--dry-run] [--since D]`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct RelayDiscoverArgs {
+    /// Print what the pass finds and write nothing
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Read again the events that arrived from here on: a day, a month, a duration (24h, 30d) or a time, from the start
+    /// of its day; default: what the last pass left
+    #[arg(long, value_name = "D", value_parser = clock_since)]
+    pub(crate) since: Option<Time>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Scope {
     Collected,
@@ -363,7 +375,7 @@ pub(crate) enum CheckType {
     Read,
 }
 
-/// `key show` · `key new identity|probe` · `key import identity <file>` (docs/spec/cli.md#key).
+/// `key show` · `key new identity|probe|nip85` · `key import identity <file>` (docs/spec/cli.md#key).
 #[derive(Subcommand, Debug)]
 pub(crate) enum KeyCmd {
     /// The keys of this installation: npubs and files, never a secret
@@ -413,13 +425,15 @@ pub(crate) enum TokenCmd {
     },
 }
 
-/// The keys that `key new` makes: `nip85` is v0.10.
+/// The keys that `key new` makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum NewKey {
     /// The one name of the installation
     Identity,
     /// The key of the test writes of [census] write_probe
     Probe,
+    /// The secret of the keys that sign the ranking, for [rank.publish]
+    Nip85,
 }
 
 /// The one key that another installation can hold already.

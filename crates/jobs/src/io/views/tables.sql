@@ -1,12 +1,20 @@
 -- One row per relay URL, with its state at the cut of the folder.
 CREATE OR REPLACE VIEW bb.relay AS
 SELECT relay_id, url, relay, network, state, state_reason, health, round_outcome, alias_of, discovered_at,
-       discovered_source
+       discovered_source, software, version
 FROM read_parquet('relays/*.parquet');
 
 -- One row per closed session: what was asked of which URL, over which window, and how it ended.
 CREATE OR REPLACE VIEW bb.session AS
 SELECT * FROM read_parquet('sessions/*.parquet');
+
+-- One row per event that an audit found gone from inside the retained range of a relay, or back on it.
+CREATE OR REPLACE VIEW bb.transition AS
+SELECT id, created_at, relay, change, observed_at, session FROM read_parquet('transitions/*.parquet');
+
+-- One row per audit session that found a horizon of a relay.
+CREATE OR REPLACE VIEW bb.retention AS
+SELECT relay, access, observed_at, session, t_from, t_min, gone_events FROM read_parquet('retention/*.parquet');
 
 -- One row per event id that a spot check asked a relay again.
 CREATE OR REPLACE VIEW bb.spot_check AS
@@ -15,13 +23,21 @@ FROM read_parquet('samples/*.parquet');
 
 -- The latest check of each type per canonical relay up to the cut, the checks of its host included.
 CREATE OR REPLACE VIEW bb.relay_check_latest AS
-WITH checks AS (SELECT host, relay, type, checked_at, status, reason, ms
+WITH checks AS (SELECT host, url, relay, type, port, checked_at, status, reason, ms
                 FROM read_parquet('checks/*.parquet') WHERE type <> 'live'),
-     hosts AS (SELECT DISTINCT host, relay FROM checks WHERE relay IS NOT NULL),
-     of_relay AS (SELECT * EXCLUDE (host) FROM checks WHERE relay IS NOT NULL
+     -- an ssl row is of the wss relays of its port; the one with no port of the relays with no public certificate. The
+     -- port is the digits before the path or the end: the last group of an IPv6 host has a bracket after it
+     hosts AS (SELECT DISTINCT c.host, c.relay,
+                      CASE WHEN r.network = 'clearnet' AND c.url LIKE 'wss://%'
+                           THEN coalesce(TRY_CAST(regexp_extract(c.url, '^wss://[^/]*:([0-9]+)(?:/|$)', 1)
+                                                  AS INTEGER), 443) END AS tls_port
+               FROM checks AS c LEFT JOIN read_parquet('relays/*.parquet') AS r ON r.url = c.url
+               WHERE c.relay IS NOT NULL),
+     of_relay AS (SELECT * EXCLUDE (host, url, port) FROM checks WHERE relay IS NOT NULL
                   UNION ALL
-                  SELECT h.relay, c.* EXCLUDE (host, relay)
-                  FROM checks AS c JOIN hosts AS h ON h.host = c.host WHERE c.relay IS NULL),
+                  SELECT h.relay, c.* EXCLUDE (host, url, port, relay)
+                  FROM checks AS c JOIN hosts AS h ON h.host = c.host
+                  WHERE c.relay IS NULL AND (c.type <> 'ssl' OR c.port IS NOT DISTINCT FROM h.tls_port)),
      latest AS (SELECT * FROM of_relay
                 QUALIFY row_number() OVER (PARTITION BY relay, type ORDER BY checked_at DESC, status) = 1)
 SELECT c.relay, c.type, c.checked_at, c.status, c.reason, c.ms, r.health

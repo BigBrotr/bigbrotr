@@ -171,6 +171,48 @@ pub struct DocRow {
     pub rule_version: u8,
 }
 
+/// One `certs` row: a leaf certificate that an `ssl` check got (docs/spec/census.md#check-result, "Content-addressed
+/// documents"). Its fields are empty when the DER is no certificate that the census can read.
+#[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Serialize)]
+pub struct CertRow {
+    /// The SHA-256 of `der`.
+    pub fingerprint: [u8; 32],
+    #[serde(serialize_with = "raw")]
+    pub der: Vec<u8>,
+    pub subject_cn: String,
+    pub san: Vec<String>,
+    pub issuer_org: String,
+    pub issuer_cn: String,
+    /// In seconds; a time outside the range of `DateTime` is the nearest one inside.
+    pub not_before: u32,
+    pub not_after: u32,
+    pub key_type: String,
+}
+
+/// Bytes that need not be UTF-8, as a `String` of ClickHouse.
+fn raw<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_bytes(bytes)
+}
+
+/// One `ip_info` row: what the edition `edition` of an address database says of `ip`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IpInfoRow {
+    /// An IPv4 address is mapped.
+    pub ip: Ipv6Addr,
+    pub edition: String,
+    pub asn: Option<u32>,
+    pub as_org: String,
+    /// The announced prefix, from the ASN database.
+    pub prefix: String,
+    /// ISO 3166-1 alpha-2; `None` when the database has none.
+    pub country: Option<[u8; 2]>,
+    pub lat: Option<f32>,
+    pub lon: Option<f32>,
+    pub accuracy_km: Option<u16>,
+    /// The provider of the CDN range that holds `ip`; empty outside every range.
+    pub cdn: String,
+}
+
 impl CheckRow {
     /// A row with these key fields and every other column empty: port 0, round 0, monitor 0, method 0, no reason.
     pub fn new(
@@ -402,6 +444,8 @@ pub struct CensusEpoch {
     hosts: BTreeMap<u32, HostRecord>,
     relays: BTreeMap<u32, RelayRow>,
     docs: Vec<DocRow>,
+    certs: Vec<CertRow>,
+    ip_info: Vec<IpInfoRecord>,
     checks: Vec<CheckRecord>,
     state_log: Vec<StateLogRecord>,
     rounds: Vec<RoundRecord>,
@@ -420,6 +464,8 @@ pub struct CensusEpoch {
 #[derive(Clone, Copy, Debug, Default)]
 struct Done {
     docs: bool,
+    certs: bool,
+    ip_info: bool,
     checks: bool,
     state_log: bool,
     rounds: bool,
@@ -474,6 +520,16 @@ impl CensusEpoch {
     /// A document that a check of this epoch names in its `doc`, or new facts of a stored one.
     pub fn push_doc(&mut self, d: DocRow) {
         self.docs.push(d);
+    }
+
+    /// A certificate that a check of this epoch names in its `cert`.
+    pub fn push_cert(&mut self, c: CertRow) {
+        self.certs.push(c);
+    }
+
+    /// What a database says of an address that a check of this epoch names in its `ip` and `ip_edition`.
+    pub fn push_ip_info(&mut self, i: IpInfoRow) {
+        self.ip_info.push(IpInfoRecord::from(i));
     }
 
     /// A check of the census in `round`, after the copies of its host and relay. Its `round` and `monitor` are those
@@ -545,6 +601,8 @@ impl CensusEpoch {
             self.hosts.len()
                 + self.relays.len()
                 + self.docs.len()
+                + self.certs.len()
+                + self.ip_info.len()
                 + self.checks.len()
                 + self.state_log.len()
                 + self.rounds.len()
@@ -577,6 +635,8 @@ impl CensusEpoch {
             self.relays.entry(id).or_insert(r);
         }
         self.docs.extend(other.docs);
+        self.certs.extend(other.certs);
+        self.ip_info.extend(other.ip_info);
         self.checks.extend(other.checks);
         self.state_log.extend(other.state_log);
         self.rounds.extend(other.rounds);
@@ -591,7 +651,7 @@ impl CensusEpoch {
 }
 
 impl Writer {
-    /// Writes a census epoch: hosts, then relays, the copies that do not exist yet; docs; checks and the
+    /// Writes a census epoch: hosts, then relays, the copies that do not exist yet; docs, certs and ip_info at once; checks and the
     /// `relay_state_log` copy at once; rounds; relay_latest; then the `copied` marks of the PostgreSQL log rows that
     /// the epoch holds or that ClickHouse held before, on the writer's connection. Each step waits for the one before.
     /// `Err` means the epoch is not acknowledged; the same epoch sent again skips each step already acknowledged, so
@@ -625,14 +685,32 @@ impl Writer {
         self.copied.extend(relays.iter().map(|r| r.id));
 
         let done = epoch.done;
-        step(
-            &m,
-            done.docs,
-            "docs",
-            self.insert_census("docs", epoch.docs.iter()),
-        )
-        .await?;
-        epoch.done.docs = true;
+        let (docs, certs, ip_info) = tokio::join!(
+            step(
+                &m,
+                done.docs,
+                "docs",
+                self.insert_census("docs", epoch.docs.iter())
+            ),
+            step(
+                &m,
+                done.certs,
+                "certs",
+                self.insert_census("certs", epoch.certs.iter())
+            ),
+            step(
+                &m,
+                done.ip_info,
+                "ip_info",
+                self.insert_census("ip_info", epoch.ip_info.iter())
+            ),
+        );
+        epoch.done.docs |= docs.is_ok();
+        epoch.done.certs |= certs.is_ok();
+        epoch.done.ip_info |= ip_info.is_ok();
+        docs?;
+        certs?;
+        ip_info?;
         let (checks, state_log) = tokio::join!(
             step(
                 &m,
@@ -680,6 +758,8 @@ impl Writer {
             ("hosts", new_hosts),
             ("relays", new_relays),
             ("docs", count(epoch.docs.len())),
+            ("certs", count(epoch.certs.len())),
+            ("ip_info", count(epoch.ip_info.len())),
             ("checks", count(epoch.checks.len())),
             ("relay_state_log", count(epoch.state_log.len())),
             ("rounds", count(epoch.rounds.len())),
@@ -761,6 +841,37 @@ pub(super) struct HostRecord {
     pub(super) id: u32,
     pub(super) name: String,
     pub(super) network: i8,
+}
+
+#[derive(Clone, Debug, clickhouse::Row, Serialize)]
+struct IpInfoRecord {
+    ip: [u8; 16],
+    edition: String,
+    asn: Option<u32>,
+    as_org: String,
+    prefix: String,
+    country: [u8; 2],
+    lat: Option<f32>,
+    lon: Option<f32>,
+    accuracy_km: Option<u16>,
+    cdn: String,
+}
+
+impl From<IpInfoRow> for IpInfoRecord {
+    fn from(i: IpInfoRow) -> IpInfoRecord {
+        IpInfoRecord {
+            ip: i.ip.octets(),
+            edition: i.edition,
+            asn: i.asn,
+            as_org: i.as_org,
+            prefix: i.prefix,
+            country: i.country.unwrap_or_default(),
+            lat: i.lat,
+            lon: i.lon,
+            accuracy_km: i.accuracy_km,
+            cdn: i.cdn,
+        }
+    }
 }
 
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]

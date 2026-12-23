@@ -14,39 +14,50 @@ use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
 use crate::author_cohort::whole_rows;
 use crate::authors::three_days;
+use crate::month::answers;
 use crate::overlap::{START, monthly_rows};
 use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 
 /// The monthly tables that count relays, whose rows of one key from two slices stay apart.
-const MONTHLY: [&str; 4] = [
+const MONTHLY: [&str; 8] = [
     "overlap",
     "seen_only_here",
     "replication_month",
     "holder_month",
+    "deletion_compliance",
+    "no_holder_left",
+    "selective_absence",
+    "selective_absence_author",
 ];
 /// The tables of the month end that count authors.
 const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
-const OF_RELAYS: [&str; 18] = [
+const OF_RELAYS: [&str; 24] = [
+    "arrival_spread",
     "author_dist",
     "author_relay",
     "coverage_month",
     "coverage_span",
     "delay_first",
+    "deletion_compliance",
     "holder_month",
     "id_checks",
+    "no_holder_left",
     "overlap",
     "relay_day",
     "relay_declared",
     "relay_kind_month",
     "relay_lag",
     "relay_list_stats",
+    "relay_removal_month",
     "relay_span",
     "replication",
     "replication_month",
     "seen_day",
     "seen_only_here",
+    "selective_absence",
+    "selective_absence_author",
 ];
 
 fn all() -> Vec<&'static str> {
@@ -98,15 +109,29 @@ async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64)
 
 /// The rows of `table` as a reader sees them. The `as_of` of a table that a day writes in part names the day of each row,
 /// and a rebuild writes every row on one.
-async fn rows(rig: &Rig, table: &str) -> Vec<String> {
+pub(crate) async fn rows(rig: &Rig, table: &str) -> Vec<String> {
     let from = match table {
         "follows"
+        | "follow_span"
+        | "mutes"
         | "relay_list"
         | "write_relay_span"
         | "relay_declared"
         | "relay_list_stats"
-        | "author_volume_month" => {
+        | "author_volume_month"
+        | "selective_absence"
+        | "selective_absence_author" => {
             format!("SELECT * FROM {table}")
+        }
+        "deletion_compliance" => {
+            "SELECT month, relay, kind, as_of, sum(told), sum(still_served), sum(still_announced), \
+                                         sum(removed) FROM deletion_compliance GROUP BY ALL"
+                .to_owned()
+        }
+        "no_holder_left" => {
+            "SELECT month, kind, as_of, sum(events), sum(not_audited), sum(caused), sum(none_left) \
+                             FROM no_holder_left GROUP BY ALL"
+                .to_owned()
         }
         "author_cohort" | "author_dist" => {
             format!("SELECT * EXCEPT authors, sum(authors) FROM {table} GROUP BY ALL")
@@ -209,9 +234,37 @@ pub(crate) async fn every_table(rig: &Rig) {
 async fn equals_day_job() {
     let rig = rig().await;
     every_table(&rig).await;
+    // The day job counts a spread eight days after the first live arrival, so it begins with that day. The days
+    // between have no row.
+    rig.pg(&format!("UPDATE derived SET done_ins = {}", D - 7))
+        .await;
+    let live = Ev::new(1, &hex32(0xa3, 1), T - 6 * DAY, &hex32(0xb1, 1), D - 6).seen(
+        2,
+        "live",
+        T - 6 * DAY + 9,
+        D - 6,
+    );
+    let mutes = Ev::new(10_000, &hex32(0xa3, 1), T, &hex32(0xb1, 2), D).tag(&["p", &hex32(1, 1)]);
+    rig.write(&[live, mutes]).await;
+    // And an audit found a note of October gone.
+    rig.ch(&format!(
+        "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
+         ({}, unhex('{}'), 1, toDateTime64({}, 3, 'UTC'), 'gone', 1)",
+        T - 60 * DAY,
+        hex32(0xb0, 6),
+        T + DAY + 60
+    ))
+    .await;
+    answers(&rig).await;
+    rig.run(D - 6).await;
+    rig.pg(&format!("UPDATE derived SET done_ins = {}", D - 1))
+        .await;
     rig.run(D + 2).await;
     let ran: BTreeSet<&str> = months(&rig).await.into_iter().collect();
-    assert_eq!(ran, MONTHLY.into_iter().chain(OF_AUTHORS).collect());
+    // One run writes the two tables of a step.
+    let mut one_each: BTreeSet<&str> = MONTHLY.into_iter().chain(OF_AUTHORS).collect();
+    one_each.remove("selective_absence_author");
+    assert_eq!(ran, one_each);
     let before = every_row(&rig).await;
     let empty = async || {
         for table in all() {
@@ -224,7 +277,7 @@ async fn equals_day_job() {
     empty().await;
     let report = run(&rig, &all(), Removed::Keep, D + 2, ONE).await;
     let read: Vec<u32> = report.months.iter().map(|m| m.0).collect();
-    assert_eq!(read, [0, 202_609, 202_610, 202_612, 1]);
+    assert_eq!(read, [0, 202_609, 202_610, 202_611, 202_612, 1]);
     let after = every_row(&rig).await;
     for (table, rows) in &before {
         assert_eq!(&after[table], rows, "{table}");
@@ -332,6 +385,7 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
         ("seen_only_here", "month"),
         ("replication_month", "month"),
         ("holder_month", "toYYYYMM(month)"),
+        ("no_holder_left", "month"),
         ("author_volume_month", "toYYYYMM(month)"),
     ] {
         let merged = if MONTHLY.contains(&table) || OF_AUTHORS.contains(&table) {
@@ -374,8 +428,9 @@ async fn removed_months() {
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
     // Fourteen of them are those of `author_volume_month`: two rows for each of the seven groups of the two kinds. Three
-    // are of the tags: the notes in `facet_month` and in `facet_day`, and the tag name of the list, which one key used.
-    assert_eq!(before.len(), 47, "{before:#?}");
+    // are of the tags: the notes in `facet_month` and in `facet_day`, and the tag name of the list, which one key used. One
+    // is that of `no_holder_left`: no audit covers the events of kind 1.
+    assert_eq!(before.len(), 50, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
@@ -456,9 +511,38 @@ async fn removed_months() {
     assert_eq!(rig.read(cohorts).await, [of_new]);
 }
 
+// Property: a request that came into a month that `prune --before` removed is in `deletion`, after its day and after a
+// rebuild, so the marks of a stored event see it. Source of truth: the two requests written here, and
+// docs/spec/data.md#current-state.
+#[tokio::test]
+async fn requests_of_a_removed_month() {
+    let rig = rig().await;
+    rig.ch("INSERT INTO prune_log VALUES (1, now64(3), 'months', '[202610]', ['events'], 'done', 3, 1, now64(3))")
+        .await;
+    let (author, at, target) = (hex32(0xa1, 1), START - 5 * DAY, hex32(1, 1));
+    let request = |kind: u16, n: u64| Ev::new(kind, &author, at, &hex32(1, n), D);
+    rig.write(&[
+        request(5, 2).tag(&["e", &target]),
+        request(62, 3).tag(&["relay", "ALL_RELAYS"]),
+    ])
+    .await;
+    let rows =
+        "SELECT concat(toString(tk), ' ', lower(hex(target))) FROM deletion FINAL ORDER BY tk";
+    let want = [format!("e {target}"), format!("v {author}")];
+    rig.run(D).await;
+    assert_eq!(rig.read(rows).await, want);
+    run(&rig, &["deletion"], Removed::Keep, D, ONE).await;
+    assert_eq!(rig.read(rows).await, want);
+}
+
 /// Rebuilds `table` at 00:15 UTC after the insert day `day` as a person asks for it, without the rows of the removed
 /// months `drop`: how it ended, the rows that it counted, and what it said, each month with no time.
-async fn asked(rig: &Rig, table: &str, drop: &[u32], day: i32) -> ((Ended, u64), Vec<Said>) {
+pub(crate) async fn asked(
+    rig: &Rig,
+    table: &str,
+    drop: &[u32],
+    day: i32,
+) -> ((Ended, u64), Vec<Said>) {
     let said = Mutex::new(Vec::new());
     let tell = |mut what: Said| {
         if let Said::Month { took, .. } = &mut what {
@@ -561,6 +645,7 @@ async fn leaving_is_what_goes() {
         .await;
     assert!(ticks.unwrap().is_empty());
     of_months.sort_unstable();
+    // Those with rows here: `arrival_spread` and `relay_removal_month` have none.
     let with_a_month = [
         "active_authors",
         "author_cohort",
@@ -571,6 +656,7 @@ async fn leaving_is_what_goes() {
         "facet_month",
         "holder_month",
         "kind_day",
+        "no_holder_left",
         "overlap",
         "relay_day",
         "relay_kind_month",
@@ -862,9 +948,11 @@ fn on_three_and_one(at: u64, n: u64) -> [Ev; 3] {
 }
 
 /// The tables with a month whose rows count canonical relays, so they read `sightings`.
-const MONTHS_OF_RELAYS: [&str; 10] = [
+/// `arrival_spread` and `relay_removal_month` have a month too, and no row here.
+const MONTHS_OF_RELAYS: [&str; 11] = [
     "delay_first",
     "holder_month",
+    "no_holder_left",
     "overlap",
     "relay_day",
     "relay_kind_month",

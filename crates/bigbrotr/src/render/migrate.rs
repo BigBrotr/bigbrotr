@@ -1,22 +1,25 @@
 //! `migrate` (docs/spec/cli.md#migrate): the migrations applied; with `--dry-run` each pending one with its type and
-//! the size of its rewrite; the check of the backup; the rewrite of each heavy migration in the ledger; then the
-//! schema.
+//! the size of its rewrite, and what the release changes in the configuration file; the check of the backup; the
+//! rewrite of each heavy migration in the ledger; then the schema.
 
 use std::fmt::Write;
 
-use bigbrotr_store::MigrateDoc;
 use bigbrotr_store::migrations::{BackupCheck, BackupResult, Kind, Planned, Rewrite};
 
 use super::form::{DASH, DOT, count, size, span, word};
-use super::inert::inert_line;
+use super::inert::{inert, inert_line};
+use super::screen::{WIDTH, words};
 use crate::cli::Style;
+use crate::config::Changes;
+use crate::doc::MigrateDoc;
 
-/// With `--dry-run` the schema of each engine now and after, one line per pending migration, the backup, the rewrites,
-/// then what runs at start; else one line per migration applied, the backup, the rewrites, then the result. A pipe or
-/// a file gets the same lines, with the words of the symbols and bare counts: `migrate --dry-run > plan.txt` is a plan
-/// to read, and the upgrade check of docs/EXIT.md#v0.3 (row 3) reads its lines from such a file. `-q` leaves out the
-/// lines of the migrations applied.
-pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
+/// With `--dry-run` the schema of each engine now and after, one line per pending migration, the keys that the release
+/// changes, the backup, the rewrites, then what runs at start; else one line per migration applied, the backup, the
+/// rewrites, then the result. A pipe or a file gets the same lines, with the words of the symbols and bare counts:
+/// `migrate --dry-run > plan.txt` is a plan to read, and the upgrade check of docs/EXIT.md#v0.3 (row 3) reads its lines
+/// from such a file. `-q` leaves out the lines of the migrations applied.
+pub(crate) fn migrate(whole: &MigrateDoc, style: &Style) -> String {
+    let doc = &whole.store;
     let mut s = String::new();
     if !style.quiet {
         for a in &doc.applied {
@@ -45,6 +48,9 @@ pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
         );
     }
     pending(&mut s, &doc.pending, style);
+    if let Some(changes) = &whole.config {
+        config(&mut s, changes, style);
+    }
     backup(&mut s, &doc.backup, style);
     for r in &doc.rewrites {
         rewrite(&mut s, r);
@@ -123,6 +129,42 @@ fn pending(s: &mut String, pending: &[Planned], style: &Style) {
     }
 }
 
+/// The keys that the release adds and the keys of the file that this binary does not read, then for each of these the
+/// error of `config check`; or why the file was not read. The names come from the file, so they print inert.
+fn config(s: &mut String, changes: &Changes, style: &Style) {
+    if let Some(why) = &changes.not_read {
+        s.push_str("config  not read\n");
+        under(s, "  ", why, style);
+        return;
+    }
+    let list = |keys: Vec<&str>| match keys.as_slice() {
+        [] => "none".to_owned(),
+        keys => keys.join(", "),
+    };
+    let new = list(changes.new_keys.iter().map(String::as_str).collect());
+    let removed = list(changes.removed_keys.iter().map(|r| &*r.key).collect());
+    let keys = format!("new keys: {new}{DOT}removed keys: {removed}");
+    under(s, "config  ", &keys, style);
+    for key in &changes.removed_keys {
+        under(s, "  ", &key.message, style);
+    }
+}
+
+/// `text` after `head`; on a terminal its next lines stand under its first word.
+fn under(s: &mut String, head: &str, text: &str, style: &Style) {
+    let text = inert(text);
+    let indent = head.len();
+    let lines = if style.tty {
+        words(&text, WIDTH - indent)
+    } else {
+        vec![text]
+    };
+    for (i, line) in lines.iter().enumerate() {
+        let head = if i == 0 { head } else { "" };
+        let _ = writeln!(s, "{head:<indent$}{line}");
+    }
+}
+
 /// The check of the backup before the migrations; none when nothing was pending.
 fn backup(s: &mut String, b: &BackupCheck, style: &Style) {
     let tag = &b.tag;
@@ -181,13 +223,14 @@ fn at_start(s: &mut String, pending: &[Planned]) {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_store::MigrateDoc;
     use bigbrotr_store::migrations::{
         Applied, BackupCheck, BackupResult, Kind, MigrateFormat, Planned, Rewrite, SchemaAfter,
     };
 
     use super::migrate;
     use crate::cli::Style;
+    use crate::config::{Changes, RemovedKey};
+    use crate::doc::MigrateDoc;
     use crate::render::examples::output;
 
     const TERMINAL: Style = Style {
@@ -243,7 +286,7 @@ mod tests {
     }
 
     fn doc(pending: Vec<Planned>, backup: BackupCheck, schema: (u32, u32)) -> MigrateDoc {
-        MigrateDoc {
+        let store = bigbrotr_store::MigrateDoc {
             format: MigrateFormat::V1,
             ok: true,
             applied: Vec::new(),
@@ -254,6 +297,10 @@ mod tests {
                 clickhouse: schema.0,
                 postgres: schema.1,
             },
+        };
+        MigrateDoc {
+            store,
+            config: None,
         }
     }
 
@@ -266,9 +313,9 @@ mod tests {
     }
 
     /// The `--dry-run` of the example: two pending ClickHouse migrations, one online and one heavy, one pending
-    /// PostgreSQL migration, and the backup `pre-0.5.0` found.
+    /// PostgreSQL migration, the backup `pre-0.5.0` found, and a release that adds the table `[identity]`.
     fn example_plan() -> MigrateDoc {
-        doc(
+        let plan = doc(
             vec![
                 online("clickhouse", "0013_checks_profile"),
                 heavy(),
@@ -276,28 +323,42 @@ mod tests {
             ],
             check(BackupResult::Found, Some("2027-05-18T0911Z")),
             (12, 8),
-        )
+        );
+        MigrateDoc {
+            config: Some(changes(&["[identity]"], &[])),
+            ..plan
+        }
+    }
+
+    fn changes(new: &[&str], removed: &[(&str, &str)]) -> Changes {
+        Changes {
+            not_read: None,
+            new_keys: new.iter().map(|k| (*k).to_owned()).collect(),
+            removed_keys: removed
+                .iter()
+                .map(|(key, message)| RemovedKey {
+                    key: (*key).to_owned(),
+                    message: (*message).to_owned(),
+                })
+                .collect(),
+        }
     }
 
     // Property: the documents of `migrate --dry-run` and of `migrate --confirm` in the example of
-    // docs/spec/cli.md#migrate render to the text of that example, line by line, but the `config` line of `--dry-run`.
-    // Source of truth: the example, read from the spec at test time.
+    // docs/spec/cli.md#migrate render to the text of that example, line by line. Source of truth: the example, read
+    // from the spec at test time.
     #[test]
     fn examples_of_cli_md() {
         let plan = migrate(&example_plan(), &TERMINAL);
-        // `bigbrotr.migrate/1` has no `config` field yet: plan PR #2182, the migrate --dry-run config line, builds it,
-        // and its issue takes this filter out.
-        let want: String = output("cli.md", "migrate", "$ ./bigbrotr migrate --dry-run")
-            .lines()
-            .filter(|l| !l.starts_with("config  "))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        assert_eq!(plan, want);
+        assert_eq!(
+            plan,
+            output("cli.md", "migrate", "$ ./bigbrotr migrate --dry-run")
+        );
         for line in plan.lines() {
             assert!(line.chars().count() <= 80, "{line}");
         }
         let mut confirmed = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
-        confirmed.rewrites = vec![Rewrite {
+        confirmed.store.rewrites = vec![Rewrite {
             name: "0014_tags_codec".to_owned(),
             state: "queued".to_owned(),
         }];
@@ -386,12 +447,12 @@ mod tests {
             ),
             (14, 9),
         );
-        run.applied = vec![Applied {
+        run.store.applied = vec![Applied {
             engine: "clickhouse".to_owned(),
             version: 14,
             name: "tags_codec".to_owned(),
         }];
-        run.rewrites = ["waiting", "running", "done", "failed"]
+        run.store.rewrites = ["waiting", "running", "done", "failed"]
             .map(|state| Rewrite {
                 name: "0014_tags_codec".to_owned(),
                 state: state.to_owned(),

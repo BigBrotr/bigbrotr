@@ -121,7 +121,6 @@ fn path_that_ends_with_the_container() {
     // The engines, and an event to import, on the other disk.
     let (code, text) = ended(&stack.compose(&["up", "-d", "--wait", "clickhouse", "postgres"]));
     assert_eq!(code, Some(0), "{text}");
-    stack.admin("CREATE DATABASE IF NOT EXISTS bigbrotr");
     let (code, text) = run(&["migrate"]);
     assert_eq!(code, Some(0), "{text}");
     let event = Signer::from_secret([7; 32]).unwrap().sign(
@@ -212,8 +211,11 @@ fn path_that_ends_with_the_container() {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["-c", "bigbrotr.toml", "export", "--out", "/tmp/x"])
         .current_dir(&dir)
-        .env("BIGBROTR_CLICKHOUSE_URL", "http://127.0.0.1:1/none")
-        .env("BIGBROTR_POSTGRES_URL", "postgres://127.0.0.1:1/none")
+        .env("BIGBROTR_CLICKHOUSE_URL", "http://admin:x@127.0.0.1:1/none")
+        .env(
+            "BIGBROTR_POSTGRES_URL",
+            "postgres://bigbrotr:x@127.0.0.1:1/none",
+        )
         .env("BIGBROTR_SEEDS", root().join("config/tracer-seeds.txt"))
         .output()
         .unwrap();

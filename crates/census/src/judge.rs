@@ -1,17 +1,14 @@
 //! The judgement of a round (docs/spec/census.md#health-evidence, #life-cycle, #registry-writes): the evidence of its
-//! slice, which is the checks of the round and the rows of collect in it, goes through the one rule of
-//! `core::relay_state`, and each change of state, health or outcome into the registry with its log row.
-//!
-//! The rows are judged by time: an `open` with its `read` in the slice that holds its `at`, a `live` row in each slice
-//! that `[at, last_at]` overlaps. A slice stored `unknown` discards the rows of collect in it and ends both runs of
-//! failures of every relay, also of one with no row in it.
+//! slice (`store::evidence`), which is the checks of the round and the rows of collect in it, goes through the one rule
+//! of `core::relay_state`, and each change of state, health or outcome into the registry with its log row. A slice
+//! stored `unknown` discards the rows of collect in it and ends both runs of failures of every relay, also of one with
+//! no row in it.
 //!
 //! `Judge` keeps each relay as the rule left it, with the counters that no table holds: the failed rounds and the
 //! failed connections of collect in a row, and the last answered round. A relay that it does not hold, or whose
 //! registry row another writer changed (a `relay block`, a new address), is read from the registry and the head of its
 //! state log, and its counters come from the stored rounds and checks since its state began (`Judge::load`): so a
-//! census that starts again judges as one that never stopped. Evidence from before the state of a relay began is not
-//! evidence of it.
+//! census that starts again judges as one that never stopped.
 //!
 //! The run of refusals (docs/spec/census.md#refusals) is a counter that a table holds, `refused_since` of
 //! `relay_status`, as other surfaces read it; its two facts, whether each refusal was HTTP 403 and had `cf-mitigated`,
@@ -23,8 +20,8 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{
-    self, Attempt, ChangeReason, CheckReason, DOWN_DORMANT_MS, Open, Outcome, Read, Relay, Round,
-    Slice, Words, Writer,
+    self, Attempt, ChangeReason, CheckReason, Open, Outcome, Read, Relay, Round, Slice, Words,
+    Writer,
 };
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
@@ -32,6 +29,7 @@ use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::census_reads::{CensusRelay, CensusRow, Check, LogHead};
+use bigbrotr_store::evidence::{Evidence, Span, WINDOW_MS, evidence};
 use bigbrotr_store::pg::rows::relay_state::{Change, Judged, Judgement};
 use bigbrotr_store::writer::{CheckKind, CheckRow};
 
@@ -40,82 +38,6 @@ use futures_util::StreamExt;
 use crate::Error;
 use crate::canary::{Family, Tally};
 use crate::checks::{DORMANT_MS, Net, PARALLEL, system_time};
-use crate::cycle::SLICE_MS;
-
-/// How far back the counters of a relay are read again: past the longest time that the rule measures from the last
-/// answered round. An older answer gives the same judgement as one of this age.
-const WINDOW_MS: i64 = DOWN_DORMANT_MS + SLICE_MS;
-/// The rounds of one read of the checks in `Judge::load`: 6 hours, so the rows of a week are never in memory at once.
-const ROUNDS_A_READ: usize = 72;
-
-/// The slice of a round and how the round is stored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Span {
-    pub round: u32,
-    pub from_ms: i64,
-    pub to_ms: i64,
-    /// Nothing in the slice is evidence of a relay (docs/spec/census.md#canary).
-    pub unknown: bool,
-}
-
-/// The rows of one relay in one slice.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Evidence {
-    attempts: Vec<Attempt>,
-    live: Vec<(i64, i64)>,
-}
-
-/// The rows of `rows` by slice of `spans`, in the order of time, and by relay. A `read` joins the `open` of the same
-/// writer and time. A row in no slice is no evidence: no round holds it.
-pub fn evidence(spans: &[Span], rows: &[CensusRow]) -> Vec<HashMap<RelayId, Evidence>> {
-    let mut out: Vec<HashMap<RelayId, Evidence>> = Vec::new();
-    out.resize_with(spans.len(), HashMap::new);
-    // The first slice that ends after a time: the one that holds it, or the next one.
-    let after = |at_ms: i64| spans.partition_point(|s| s.to_ms <= at_ms);
-    let holds = |at_ms: i64| {
-        let i = after(at_ms);
-        spans
-            .get(i)
-            .is_some_and(|s| s.from_ms <= at_ms)
-            .then_some(i)
-    };
-    for r in rows {
-        match r.check {
-            Check::Open(open) => {
-                if let Some(i) = holds(r.at_ms) {
-                    out[i].entry(r.relay).or_default().attempts.push(Attempt {
-                        at_ms: r.at_ms,
-                        writer: r.writer,
-                        open,
-                        read: None,
-                    });
-                }
-            }
-            Check::Live { last_at_ms } => {
-                for i in after(r.at_ms)..spans.len() {
-                    if spans[i].from_ms > last_at_ms {
-                        break;
-                    }
-                    let e = out[i].entry(r.relay).or_default();
-                    e.live.push((r.at_ms, last_at_ms));
-                }
-            }
-            Check::Read(_) => {}
-        }
-    }
-    for r in rows {
-        if let Check::Read(read) = r.check
-            && let Some(e) = holds(r.at_ms).and_then(|i| out[i].get_mut(&r.relay))
-            && let Some(a) = e
-                .attempts
-                .iter_mut()
-                .find(|a| (a.writer, a.at_ms) == (r.writer, r.at_ms) && a.read.is_none())
-        {
-            a.read = Some(read);
-        }
-    }
-    out
-}
 
 /// A check of the open round as the rule reads it: what `Store::census_rows` gives of its stored row.
 fn stored(c: &CheckRow) -> Option<CensusRow> {
@@ -160,26 +82,8 @@ struct Known {
     since_ms: i64,
     /// `at` of the newest row of its state log: each later change comes after it.
     logged: Option<SystemTime>,
-}
-
-impl Known {
-    /// The part of `span` after the state of the relay began, with the rows of `e` in it; `None` when there is none.
-    fn slice(&self, span: &Span, e: Option<&Evidence>) -> Option<Slice> {
-        let from_ms = span.from_ms.max(self.since_ms);
-        (from_ms < span.to_ms).then(|| Slice {
-            round: span.round,
-            from_ms,
-            to_ms: span.to_ms,
-            unknown: span.unknown,
-            live: e.map(|e| e.live.clone()).unwrap_or_default(),
-            attempts: e
-                .into_iter()
-                .flat_map(|e| &e.attempts)
-                .filter(|a| a.at_ms >= from_ms)
-                .copied()
-                .collect(),
-        })
-    }
+    /// The last round of the relay that this census judged.
+    last: Option<Round>,
 }
 
 /// `relay`, the relay `id`, after `slice`, its rounds in it and its changes, both in the order of `at`. Pure: the rule
@@ -251,7 +155,8 @@ impl Rule403 {
 /// 403 rule begins, renews or ends, and how the relays that were `up` before it did.
 #[derive(Debug, Default)]
 pub struct Decision {
-    after: HashMap<RelayId, Relay>,
+    /// With its last round of the slice, when it has one.
+    after: HashMap<RelayId, (Relay, Option<Round>)>,
     judged: Vec<Judged>,
     /// By the time of the round, with the host.
     rules: Vec<(i64, u32, Rule403)>,
@@ -415,7 +320,7 @@ impl Judge {
             let Some(k) = self.known.get(&id) else {
                 continue;
             };
-            let Some(slice) = k.slice(span, found.get(&id)) else {
+            let Some(slice) = span.slice(k.since_ms, found.get(&id)) else {
                 continue;
             };
             let (after, rounds, judged) = judge(id, &k.relay, k.logged, &slice);
@@ -428,7 +333,7 @@ impl Judge {
             if let Some((at_ms, rule)) = Rule403::of(&k.relay, &after, &rounds) {
                 out.rules.push((at_ms, k.host, rule));
             }
-            out.after.insert(id, after);
+            out.after.insert(id, (after, rounds.last().copied()));
             out.judged.extend(judged);
         }
         // Two relays of one host can say the opposite in one round: the later one holds.
@@ -450,7 +355,7 @@ impl Judge {
             rules,
             ..
         } = decision;
-        for (id, relay) in &after {
+        for (id, (relay, _)) in &after {
             let since = relay.refused_since_ms.map(system_time);
             if self.known.get(id).is_some_and(|k| k.refused_since != since) {
                 lock.refused_since(*id, since).await.map_err(Error::Store)?;
@@ -468,9 +373,10 @@ impl Judge {
             true => Vec::new(),
             false => lock.judge(&judged).await.map_err(Error::Store)?,
         };
-        for (id, relay) in after {
+        for (id, (relay, last)) in after {
             if let Some(k) = self.known.get_mut(&id) {
                 k.relay = relay;
+                k.last = last.or(k.last);
             }
         }
         for (j, result) in judged.iter().zip(written) {
@@ -501,6 +407,12 @@ impl Judge {
         self.known
             .get(&relay)
             .map_or(Health::Unknown, |k| k.relay.health)
+    }
+
+    /// The last round of `relay` that was judged: what its 30166 rests on (docs/spec/nip66.md#rules, G1). `None`: this
+    /// census has judged none since it started, or since another writer changed the relay.
+    pub fn last(&self, relay: RelayId) -> Option<Round> {
+        self.known.get(&relay)?.last
     }
 }
 
@@ -545,6 +457,7 @@ fn known(r: &CensusRelay, h: Option<&LogHead>, floor: i64) -> Known {
         state_at: r.state_at,
         since_ms,
         logged: h.and_then(|h| h.newest.as_ref()).map(|c| c.at),
+        last: None,
     }
 }
 
@@ -603,52 +516,25 @@ async fn replay(
     let Some(since) = since.filter(|s| *s < until_ms) else {
         return Ok(());
     };
-    let mut spans: Vec<Span> = store
-        .rounds(system_time(since), system_time(until_ms))
-        .await
-        .map_err(Error::Store)?
-        .into_iter()
-        .map(|r| Span {
-            round: r.round,
-            from_ms: r.started_ms,
-            to_ms: r.finished_ms,
-            unknown: r.unknown,
-        })
-        .collect();
-    spans.sort_by_key(|s| s.from_ms);
-    let rounds_a_read = match only {
-        None => ROUNDS_A_READ,
-        Some(_) => spans.len().max(1),
-    };
-    for part in spans.chunks(rounds_a_read) {
-        let from = system_time(part[0].from_ms);
-        let to = system_time(part[part.len() - 1].to_ms);
-        let rows = match only {
-            None => store.census_rows(from, to).await,
-            Some(only) => store.census_rows_of(only, from, to).await,
-        }
-        .map_err(Error::Store)?;
-        for (span, found) in part.iter().zip(evidence(part, &rows)) {
-            for (id, k) in active.iter_mut() {
-                let e = found.get(id);
-                if (e.is_some() || span.unknown)
-                    && let Some(slice) = k.slice(span, e)
-                {
-                    k.relay = relay_state::judge(&k.relay, &slice).0;
-                }
+    let judge = |span: &Span, found: &HashMap<RelayId, Evidence>| {
+        for (id, k) in active.iter_mut() {
+            let e = found.get(id);
+            if (e.is_some() || span.unknown)
+                && let Some(slice) = span.slice(k.since_ms, e)
+            {
+                k.relay = relay_state::judge(&k.relay, &slice).0;
             }
         }
-    }
-    Ok(())
+    };
+    store
+        .each_slice(system_time(since), system_time(until_ms), only, judge)
+        .await
+        .map_err(Error::Store)
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-
-    use std::time::UNIX_EPOCH;
-
-    use bigbrotr_core::url::canonical;
 
     use super::*;
 
@@ -662,26 +548,6 @@ mod tests {
             retry_after: false,
             cf_mitigated: false,
             host_sockets: 0,
-        }
-    }
-
-    fn row(at_ms: i64, writer: Writer, check: Check) -> CensusRow {
-        CensusRow {
-            relay: RelayId(1),
-            host: 1,
-            at_ms,
-            round: 0,
-            writer,
-            check,
-        }
-    }
-
-    fn span(round: u32, from_ms: i64, to_ms: i64) -> Span {
-        Span {
-            round,
-            from_ms,
-            to_ms,
-            unknown: false,
         }
     }
 
@@ -709,7 +575,7 @@ mod tests {
         let slice = Slice {
             round: 7,
             from_ms: T,
-            to_ms: T + SLICE_MS,
+            to_ms: T + 300_000,
             unknown: false,
             live: Vec::new(),
             attempts: vec![failed(Writer::Census), answered],
@@ -728,83 +594,5 @@ mod tests {
                 (T + 2, Health::Flaky, Health::Up)
             ]
         );
-    }
-
-    // Property: a connection is evidence of the slice that holds its `at`, the end not included, with the `read` of the
-    // same writer and time; a `live` row of each slice that `[at, last_at]` overlaps; and a row in a time with no round
-    // of none. Source of truth: docs/spec/census.md#health-evidence ("Rows are judged by time"), #canary ("Gaps").
-    #[test]
-    fn rows_by_time() {
-        let (a, b, gap) = (T, T + SLICE_MS, T + 2 * SLICE_MS);
-        let spans = [
-            span(1, a, b),
-            span(2, b, gap),
-            span(3, gap + SLICE_MS, gap + 2 * SLICE_MS),
-        ];
-        let ok = Check::Open(open(CheckStatus::Ok, None));
-        let read = |auth_challenge| {
-            Check::Read(Read {
-                status: CheckStatus::Ok,
-                reason: None,
-                auth_challenge,
-            })
-        };
-        let live = |last_at_ms| Check::Live { last_at_ms };
-        let rows = [
-            row(a, Writer::Census, ok),
-            row(a, Writer::Collect, ok),
-            row(a, Writer::Census, read(true)),
-            row(b, Writer::Collect, ok),
-            row(b - 1, Writer::Collect, live(b)),
-            row(gap, Writer::Collect, ok),
-            row(gap, Writer::Collect, live(gap + SLICE_MS - 1)),
-        ];
-        let found = evidence(&spans, &rows);
-        let of = |i: usize| found[i].get(&RelayId(1)).cloned().unwrap_or_default();
-        let attempts = |i: usize| -> Vec<(i64, Writer, bool)> {
-            let of = of(i).attempts;
-            of.iter()
-                .map(|a| (a.at_ms, a.writer, a.read.is_some()))
-                .collect()
-        };
-        assert_eq!(
-            attempts(0),
-            [(a, Writer::Census, true), (a, Writer::Collect, false)]
-        );
-        assert_eq!(attempts(1), [(b, Writer::Collect, false)]);
-        assert_eq!((of(0).live.len(), of(1).live.len()), (1, 1));
-        assert_eq!(of(2), Evidence::default());
-    }
-
-    // Property: evidence from before the state of a relay began is none of it: in the slice in which a user unblocked it,
-    // only the rows after that time count, and a slice that ended before it judges nothing. Source of truth:
-    // docs/spec/census.md#life-cycle ("Every change is logged": the log holds each state from its time on).
-    #[test]
-    fn evidence_starts_with_the_state() {
-        let known = Known {
-            url: canonical("wss://r.example").unwrap(),
-            host: 1,
-            refused_since: None,
-            relay: Relay::validated(T),
-            state_at: UNIX_EPOCH,
-            since_ms: T + 100,
-            logged: None,
-        };
-        let attempt = |at_ms| Attempt {
-            at_ms,
-            writer: Writer::Census,
-            open: open(CheckStatus::Ok, None),
-            read: None,
-        };
-        let e = Evidence {
-            attempts: vec![attempt(T + 99), attempt(T + 100)],
-            live: Vec::new(),
-        };
-        let slice = known.slice(&span(1, T, T + SLICE_MS), Some(&e));
-        assert_eq!(
-            slice.map(|s| (s.from_ms, s.attempts.len(), s.attempts[0].at_ms)),
-            Some((T + 100, 1, T + 100))
-        );
-        assert_eq!(known.slice(&span(1, T - SLICE_MS, T + 100), Some(&e)), None);
     }
 }

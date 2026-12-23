@@ -1,0 +1,734 @@
+//! Discovery by the census on the engines of compose.yaml, replay relays and raw HTTP servers on loopback
+//! (docs/spec/census.md#sources, #validation, #scope): one database per test, the census user, names of a fixed
+//! resolver, the time of the census on a clock that the test moves. The checks are SQL on `candidate`, `job` and
+//! `events`, replay counters and the paths that a server got.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+#[path = "common/clock.rs"]
+mod clock;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_census::canary::Canary;
+use bigbrotr_census::checks::Net;
+use bigbrotr_census::discover::{Directory, JsonPath, Options, Rejection, Report, pass};
+use bigbrotr_census::metrics::CensusMetrics;
+use bigbrotr_census::places::Places;
+use bigbrotr_census::{Error, cycle};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
+use bigbrotr_core::{EventId, Kind};
+use bigbrotr_net::addr::{Clock, Table};
+use bigbrotr_net::dial::{Dns, Guard, Resolve};
+use bigbrotr_net::fetch::HttpUrl;
+use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_replay::{Config, Handle, Rate, Server, fixtures};
+use bigbrotr_store::Store;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::discover::{Entered, candidate};
+use bigbrotr_store::testkit::{Manual, TempDb};
+use clock::{STILL, Virtual};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+/// 2026-12-09 22:00:00 UTC: two hours before the next UTC day.
+const T0: i64 = 1_796_853_600_000;
+const MIN: i64 = 60_000;
+const DAY: i64 = 1_440 * MIN;
+/// The insert day of `T0`.
+const TODAY: i64 = T0 / DAY;
+/// A wait on an event that never comes fails the test here: a hang guard, never a measure.
+const DEADLINE: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Default)]
+struct Fixed(HashMap<String, Vec<IpAddr>>);
+
+impl Resolve for Fixed {
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        self.0.get(host).cloned().ok_or(Dns::NoName)
+    }
+}
+
+/// A census run on `clock`, whose governor ticks are the ones that the test sends.
+struct Run {
+    store: Store,
+    clock: Manual,
+    metrics: CensusMetrics,
+    ticks: mpsc::Sender<SystemTime>,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<Result<(), Error>>,
+}
+
+impl Run {
+    async fn start(db: &TempDb, hosts: Fixed, options: Options, listed: Vec<RelayUrl>) -> Run {
+        let clock = Manual::new(T0);
+        let table_clock: Arc<dyn Clock> = Arc::new(Virtual::new(&clock));
+        let net = Net::new(
+            Guard::default(),
+            hosts,
+            Table::new(Arc::clone(&table_clock), &NetMetrics::default()),
+            table_clock,
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Duration::from_millis(200),
+        );
+        let store = db.store_as("census").await;
+        let held = cycle::start(&store, &clock, STILL).await.unwrap();
+        let metrics = CensusMetrics::default();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (ticks, ticked) = mpsc::channel(1);
+        let (of_run, counted) = (clock.clone(), metrics.clone());
+        let task = tokio::spawn(async move {
+            cycle::run(
+                &store,
+                held,
+                &net,
+                Some(&listed),
+                Places::default(),
+                options,
+                Canary::new(&[], &[], Box::new(|| Ok(Fixed::default()))),
+                &of_run,
+                &counted,
+                ticked,
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await
+        });
+        Run {
+            store: db.store_as("census").await,
+            clock,
+            metrics,
+            ticks,
+            stop,
+            task,
+        }
+    }
+
+    /// Moves the clock to `ms` and sends a tick: the next pass is due from 10 minutes after the last one.
+    async fn tick_at(&self, ms: i64) {
+        self.clock.set(ms);
+        self.ticks.send(SystemTime::now()).await.unwrap();
+    }
+
+    /// Returns once the pass of `ms` has written its position in `job` and has freed the lock of discovery.
+    async fn passed(&self, db: &TempDb, job: &str, ms: i64) {
+        until("the pass has ended", async || {
+            let at = position(db, job).await.map(|(_, at)| at);
+            at == Some(ms) && self.store.discovery().await.unwrap().is_some()
+        })
+        .await;
+    }
+
+    fn capped(&self) -> (u64, u64) {
+        let m = &self.metrics;
+        (m.discover_capped.get(), m.discover_host_capped.get())
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        tokio::time::timeout(DEADLINE, self.task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}
+
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let first = Instant::now();
+    while !done().await {
+        assert!(first.elapsed() < DEADLINE, "{what}: not in {DEADLINE:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn at(ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
+}
+
+/// A stored event with the id 32 × `byte`, of 2020, that arrived in the insert day `ins`; `tags` is a SQL expression.
+async fn event(db: &TempDb, byte: u8, kind: u16, ins: i64, tags: &str, content: &str) {
+    db.clickhouse()
+        .query(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT {kind}, unhex(repeat('ee', 32)), 1600000000, unhex(repeat('{byte:02x}', 32)), \
+               unhex(repeat('00', 64)), {tags}, ?, length(?), 'full', {ins}"
+        ))
+        .bind(content)
+        .bind(content)
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// Collect has acknowledged an epoch of the insert day `ins`: the days before it are closed.
+async fn collected(db: &TempDb, ins: i64) {
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'collect', now(), {ins}, 0, 0)"
+        ))
+        .await
+        .unwrap();
+}
+
+/// The checkpoint of the job `name`: its insert day and its time.
+async fn position(db: &TempDb, name: &str) -> Option<(i64, i64)> {
+    db.postgres()
+        .query_opt(
+            "SELECT (checkpoint->>'ins')::bigint, (checkpoint->>'at_ms')::bigint FROM job WHERE name = $1",
+            &[&name],
+        )
+        .await
+        .unwrap()
+        .map(|r| (r.get(0), r.get(1)))
+}
+
+/// The candidates whose URL is LIKE `like`.
+async fn candidates(db: &TempDb, like: &str) -> BTreeSet<String> {
+    db.postgres()
+        .query("SELECT url FROM candidate WHERE url LIKE $1", &[&like])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// The row of `url` in `candidate` as JSON without `last_mentioned_at`, and `last_mentioned_at` in Unix ms.
+async fn row(db: &TempDb, url: &str) -> Option<(String, i64)> {
+    db.postgres()
+        .query_opt(
+            "SELECT (to_jsonb(c) - 'last_mentioned_at')::text, \
+               (extract(epoch FROM last_mentioned_at) * 1000)::bigint FROM candidate c WHERE url = $1",
+            &[&url],
+        )
+        .await
+        .unwrap()
+        .map(|r| (r.get(0), r.get(1)))
+}
+
+fn urls(names: impl IntoIterator<Item = impl ToString>) -> BTreeSet<String> {
+    names.into_iter().map(|n| n.to_string()).collect()
+}
+
+/// A pass that writes, as `relay discover` makes it.
+async fn written(store: &Store, ms: i64) -> Report {
+    let mut queue = store.discovery().await.unwrap().unwrap();
+    let report = pass(store, Some(&mut queue), None, ms).await.unwrap();
+    queue.close().await.unwrap();
+    report
+}
+
+// Property: of an event with 10,000 `r` tags the first 100 URLs become candidates, and `discover_capped` is 1, also
+// after a second pass over the same open day; 1,140 random paths of one host give 50 candidates in a UTC day and 1,090
+// in `discover_host_capped`; the next UTC day takes 50 more and counts the 1,040 that are left. Source of truth: the two
+// caps of docs/spec/census.md#sources and the arithmetic of this comment.
+#[tokio::test]
+async fn caps() {
+    let db = TempDb::new().await;
+    let many = "arrayMap(i -> ['r', concat('wss://h', toString(i), '.example.com')], range(10000))";
+    event(&db, 0xa1, 10_002, TODAY, many, "").await;
+    for k in 1..=12 {
+        let paths = format!(
+            "arrayMap(i -> ['r', concat('wss://one.example.net/', lower(hex(sipHash64({k}, i))))], range(95))"
+        );
+        event(&db, k, 10_002, TODAY, &paths, "").await;
+    }
+    let run = Run::start(&db, Fixed::default(), Options::default(), Vec::new()).await;
+    run.passed(&db, "discover:event", T0).await;
+    let first = urls((0..100).map(|i| format!("wss://h{i}.example.com")));
+    assert_eq!(candidates(&db, "%.example.com").await, first);
+    let paths = "wss://one.example.net/%";
+    let kept = candidates(&db, paths).await;
+    assert_eq!((kept.len(), run.capped()), (50, (1, 1_090)));
+
+    run.tick_at(T0 + 10 * MIN).await;
+    run.passed(&db, "discover:event", T0 + 10 * MIN).await;
+    assert_eq!(candidates(&db, paths).await, kept);
+    assert_eq!(run.capped(), (1, 1_090));
+
+    run.tick_at(T0 + 120 * MIN).await;
+    run.passed(&db, "discover:event", T0 + 120 * MIN).await;
+    assert_eq!(candidates(&db, paths).await.len(), 100);
+    assert_eq!(run.capped(), (2, 2_130));
+    assert_eq!(candidates(&db, "%.example.com").await, first);
+    run.stop().await;
+}
+
+// Property: an event of 2020 that arrived today is read today, and its URL is a candidate with the source `event` and
+// the id of the event; a second pass over the same day enters nothing and moves `last_mentioned_at` alone; a link in a
+// tag of another kind is read once its insert day has closed; the position of a source is the last closed day. An
+// expired candidate mentioned before the time that its last attempt set stays `expired`, and at that time, 30 days after
+// it expired, it is `waiting` and due, its attempts kept. The URL of an import placeholder is refused, and its relay row
+// stays as it was. Source of truth: docs/spec/census.md#sources and #validation; the rows read here with SQL.
+#[tokio::test]
+async fn insert_day_position() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let pg = db.postgres();
+    pg.batch_execute(
+        "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+         VALUES ('import:old', 1, 'import', 'dormant', now(), now(), 'import:1')",
+    )
+    .await
+    .unwrap();
+    collected(&db, TODAY).await;
+    let (old, link) = ("wss://old.example.com", "wss://link.example.com");
+    let tags = format!("[['r', '{old}'], ['r', 'import:old']]");
+    event(&db, 0xa1, 10_002, TODAY, &tags, "").await;
+    event(&db, 0xa2, 1, TODAY, &format!("[['r', '{link}']]"), "").await;
+
+    let report = written(&store, T0).await;
+    assert_eq!(report.new, BTreeMap::from([(Network::Clearnet, 1)]));
+    assert_eq!(report.rejected, BTreeMap::from([(Rejection::BadScheme, 1)]));
+    let (first, mentioned) = row(&db, old).await.unwrap();
+    let json: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(
+        (&json["discovered_source"], &json["discovered_from"]),
+        (&"event".into(), &format!("\\x{}", "a1".repeat(32)).into())
+    );
+    assert_eq!((mentioned, row(&db, link).await), (T0, None));
+    assert_eq!(position(&db, "discover:event").await, Some((TODAY - 1, T0)));
+
+    let again = T0 + 10 * MIN;
+    let report = written(&store, again).await;
+    assert_eq!((report.known, report.new), (1, BTreeMap::new()));
+    assert_eq!(row(&db, old).await, Some((first, again)));
+    assert_eq!(candidates(&db, "%").await, urls([old]));
+
+    // The day closes.
+    collected(&db, TODAY + 1).await;
+    let next = T0 + DAY;
+    written(&store, next).await;
+    assert_eq!(candidates(&db, "%").await, urls([old, link]));
+    for job in ["discover:event", "discover:links"] {
+        assert_eq!(position(&db, job).await, Some((TODAY, next)), "{job}");
+    }
+
+    // As the last attempt of the ladder leaves it (`attempt_ladder` of validate.rs).
+    let due = next + 30 * DAY;
+    pg.execute(
+        "UPDATE candidate SET status = 'expired', attempts = 5, next_attempt_at = $2 WHERE url = $1",
+        &[&old, &at(due)],
+    )
+    .await
+    .unwrap();
+    let status = async || {
+        let row = pg
+            .query_one(
+                "SELECT status, attempts, (extract(epoch FROM next_attempt_at) * 1000)::bigint, \
+                   (extract(epoch FROM last_mentioned_at) * 1000)::bigint FROM candidate WHERE url = $1",
+                &[&old],
+            )
+            .await
+            .unwrap();
+        let of: (String, i16, i64, i64) = (row.get(0), row.get(1), row.get(2), row.get(3));
+        of
+    };
+    let tags = format!("[['r', '{old}']]");
+    event(&db, 0xa3, 10_002, TODAY + 31, &tags, "").await;
+    written(&store, due - 1).await;
+    assert_eq!(status().await, ("expired".into(), 5, due, due - 1));
+    written(&store, due).await;
+    assert_eq!(status().await, ("waiting".into(), 5, due, due));
+
+    let placeholder = pg
+        .query_one(
+            "SELECT state, last_mentioned_at IS NULL FROM relay WHERE url = 'import:old'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!((placeholder.get(0), placeholder.get(1)), ("dormant", true));
+}
+
+// Property: each source is read from its own place in an event: the `r` tags of kind 10002, the keys of the relay map of
+// kind 3, the `d` tags of kind 30166 (source `nip66`), any tag value of another kind; content that is no JSON names
+// nothing. A hostile URL text is refused by the rule that it breaks, and none becomes a candidate, a relay on
+// a private address least of all. A URL that several sources name is one candidate. Source of truth: the table of
+// docs/spec/census.md#sources and #url-rules; the texts and the counts written here.
+#[tokio::test]
+async fn sources_and_hostile_texts() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let lists = "[['r', 'wss://list.example.com'], ['r', 'wss://user:pw@userinfo.example.com'], ['r'], \
+        ['r', 'wss://port.example.com:70000'], ['r', 'ws://127.0.0.1:7777'], ['r', 'ws://[fd00::1]/'], \
+        ['r', 'http://scheme.example.com'], ['r', 'wss://short.onion'], ['r', 'wss://'], ['r', ''], \
+        ['r', concat('wss://long.example.com/', repeat('a', 100000))], ['p', 'wss://other.example.com']]";
+    event(&db, 1, 10_002, TODAY, lists, "").await;
+    let map = r#"{"wss://contact.example.com":{"read":true},"WSS://List.Example.com/":{}}"#;
+    event(&db, 2, 3, TODAY, "[]", map).await;
+    event(
+        &db,
+        3,
+        3,
+        TODAY,
+        "[]",
+        "{\"wss://broken.example.com\": wss://broken",
+    )
+    .await;
+    let seen = "[['d', 'wss://monitored.example.com/'], ['d', '02ab']]";
+    event(&db, 4, 30_166, TODAY, seen, "").await;
+    let tags = "[['e', 'aa', 'wss://hint.example.com'], ['q', ' WS://space.example.com']]";
+    event(&db, 5, 1, TODAY, tags, "wss://content.example.com").await;
+    let since = Some(i32::try_from(TODAY).unwrap());
+
+    let mut queue = store.discovery().await.unwrap().unwrap();
+    let report = pass(&store, Some(&mut queue), since, T0).await.unwrap();
+    queue.close().await.unwrap();
+
+    let source = async |url: &str| -> String {
+        db.postgres()
+            .query_one(
+                "SELECT discovered_source FROM candidate WHERE url = $1",
+                &[&url],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(
+        candidates(&db, "%").await,
+        urls([
+            "wss://list.example.com",
+            "wss://contact.example.com",
+            "wss://monitored.example.com",
+            "wss://hint.example.com",
+            "ws://space.example.com",
+        ])
+    );
+    assert_eq!(source("wss://monitored.example.com").await, "nip66");
+    assert_eq!(source("wss://hint.example.com").await, "event");
+    assert_eq!(
+        report.rejected,
+        BTreeMap::from([
+            (Rejection::TooLong, 1),
+            // `http://…`, the empty text and the `d` of a relay key.
+            (Rejection::BadScheme, 3),
+            (Rejection::BadHost, 1),
+            (Rejection::Userinfo, 1),
+            (Rejection::BadPort, 1),
+            (Rejection::InvalidOverlayName, 1),
+            (Rejection::PrivateOrReservedAddress, 2),
+        ])
+    );
+    // `--since` moves no position.
+    assert_eq!(position(&db, "discover:event").await, None);
+}
+
+// Property: one pass writes at a time: while one holds the queue a second gets none, and a pass without the queue still
+// reads and writes nothing; a URL that `relay add` entered between the read and the write of a pass keeps its row, and
+// counts as no new candidate. Source of truth: docs/spec/census.md#sources (one pass at a time); the rows read here.
+#[tokio::test]
+async fn one_pass_writes_at_a_time() {
+    let db = TempDb::new().await;
+    let (store, other) = (db.store_as("census").await, db.store_as("census").await);
+    event(
+        &db,
+        1,
+        10_002,
+        TODAY,
+        "[['r', 'wss://raced.example.com']]",
+        "",
+    )
+    .await;
+    let mut queue = store.discovery().await.unwrap().unwrap();
+    assert!(other.discovery().await.unwrap().is_none());
+    let dry = pass(&other, None, None, T0).await.unwrap();
+    assert_eq!(dry.new, BTreeMap::from([(Network::Clearnet, 1)]));
+    assert_eq!(candidates(&db, "%").await, BTreeSet::new());
+    assert_eq!(position(&db, "discover:event").await, None);
+
+    let url = canonical("wss://raced.example.com").unwrap();
+    Coordination::connect(&db.postgres_url())
+        .await
+        .unwrap()
+        .relay_add(&url, &Manual::new(T0 - 1))
+        .await
+        .unwrap();
+    let before = row(&db, url.as_str()).await.unwrap();
+    let new = [candidate(
+        url.clone(),
+        "event",
+        Some(EventId([1; 32])),
+        at(T0),
+    )];
+    assert_eq!(
+        queue.enter(&[], &new, at(T0)).await.unwrap(),
+        Entered { new: 0, again: 0 }
+    );
+    assert_eq!(row(&db, url.as_str()).await, Some(before));
+    queue.close().await.unwrap();
+    assert!(other.discovery().await.unwrap().is_some());
+}
+
+/// Enters relay `i` of `net` as an `active` relay by the name `s<i>.test`.
+async fn register(db: &TempDb, net: &Handle, i: usize, hosts: &mut Fixed) -> RelayUrl {
+    let name = format!("s{i}.test");
+    hosts.0.insert(name.clone(), vec![net.addr(i).ip()]);
+    let url = canonical(&format!("ws://{name}:{}", net.addr(i).port())).unwrap();
+    db.postgres()
+        .query_one(
+            "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id) \
+             INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+             SELECT $2, 1, id, 'clearnet', 'active', now(), now(), 'operator' FROM h RETURNING id",
+            &[&name, &url.as_str()],
+        )
+        .await
+        .unwrap();
+    url
+}
+
+/// The subscriptions of discovery that relay `i` got: a `REQ` of kinds 10002 and 30166.
+fn asked(net: &Handle, i: usize) -> usize {
+    let kinds = [Kind(10_002), Kind(30_166)];
+    net.counters(i)
+        .reqs
+        .iter()
+        .filter(|r| {
+            r.filters
+                .iter()
+                .any(|f| f.kinds.as_deref() == Some(kinds.as_slice()))
+        })
+        .count()
+}
+
+// Property: with no kind stored that names relays the census subscribes to kinds 10002 and 30166 on 20 relays: those of
+// the list with the most answered `read` checks, not a relay outside the list with more of them, and not the relays with
+// none. The URLs of a stored event, a live event and a kind 30166 become candidates, that of an event with a wrong
+// signature does not, and `events` stays empty. When a relay closes its subscription, the next relay of the order takes
+// its place, and the closed one gets no second `REQ` within the hour. Source of truth: docs/spec/census.md#sources (own
+// small subscription) and #scope; the `REQ`s that the replay relays counted and SQL.
+#[tokio::test]
+async fn own_subscription() {
+    let db = TempDb::new().await;
+    let key = &fixtures::keys()[0];
+    let list = |url: &str, n: u64| {
+        let tags = vec![vec!["r".to_owned(), url.to_owned()]];
+        fixtures::signed(key, 1_700_000_000 + n, Kind(10_002), tags, String::new())
+    };
+    let seen = vec![vec!["d".to_owned(), "wss://seen.example.com/".to_owned()]];
+    let net = Server::spawn(Config {
+        corpus: vec![
+            list("wss://stored.example.com", 0),
+            fixtures::signed(key, 1_700_000_000, Kind(30_166), seen, String::new()),
+        ],
+        relays: 25,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let mut hosts = Fixed::default();
+    let mut every = Vec::new();
+    for i in 0..25 {
+        every.push(register(&db, &net, i, &mut hosts).await);
+    }
+    // Relays 0 to 3 have no answered check; relay 24, with the most, is not in the list.
+    db.clickhouse()
+        .query(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+             SELECT 'read', 1, number + 1, fromUnixTimestamp64Milli(?), arrayJoin(range(1, 2 + number)), 1, 1, 'ok' \
+             FROM numbers(4, 21)",
+        )
+        .bind(T0 - DAY)
+        .execute()
+        .await
+        .unwrap();
+    let options = Options {
+        directories: Vec::new(),
+        subscribe: true,
+    };
+    let run = Run::start(&db, hosts, options, every[..24].to_vec()).await;
+    let opened = |of: std::ops::Range<usize>| of.map(|i| asked(&net, i)).sum::<usize>();
+    until("20 subscriptions are open", async || opened(4..24) == 20).await;
+
+    let mut forged = list("wss://forged.example.com", 1);
+    forged.sig[0] ^= 1;
+    net.publish(9, forged);
+    net.publish(9, list("wss://live.example.com", 2));
+    let mut ms = T0;
+    let names = ["stored", "seen", "live"].map(|n| format!("wss://{n}.example.com"));
+    until("the three URLs are candidates", async || {
+        ms += 10 * MIN;
+        run.tick_at(ms).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        candidates(&db, "%").await.is_superset(&urls(&names))
+    })
+    .await;
+    assert_eq!(candidates(&db, "%").await, urls(&names));
+    assert_eq!(opened(0..25), 20);
+
+    net.closed(9, "error: the subscription is over");
+    until("relay 0 has the free place", async || {
+        ms += 10 * MIN;
+        run.tick_at(ms).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        asked(&net, 0) == 1
+    })
+    .await;
+    let each: Vec<usize> = (0..25).map(|i| asked(&net, i)).collect();
+    let mut expected = vec![0; 25];
+    expected[0] = 1;
+    expected[4..24].fill(1);
+    assert_eq!(each, expected);
+    run.stop().await;
+    let events: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+}
+
+/// The raw answer to a `GET`.
+fn answer(head: &str, body: &str) -> Vec<u8> {
+    let len = body.len();
+    format!("HTTP/1.1 {head}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n{body}")
+        .into_bytes()
+}
+
+/// An HTTP server that answers each path with `reply`, and the paths that it got.
+async fn site(
+    reply: impl Fn(&str) -> Vec<u8> + Send + 'static,
+) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&got);
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read_u8().await {
+                    Ok(b) => head.push(b),
+                    Err(_) => break,
+                }
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+            let bytes = reply(&path);
+            seen.lock().unwrap().push(path);
+            // The client closes at its limit: the write after it fails.
+            let _ = stream.write_all(&bytes).await;
+        }
+    });
+    (addr, got)
+}
+
+// Property: each directory gets one `GET` a day; the URLs at its path become candidates with the source
+// `directory:<name>` and no event, also after a redirect; a redirect to a name with a private address is refused before
+// a connection, and an answer over 4 MiB, one that is no JSON and one with status 500 give no candidate and wait for the
+// next day too. Source of truth: docs/spec/census.md#sources (configured directories) and #dial-guard; the paths that
+// the server got and SQL.
+#[tokio::test]
+async fn directories() {
+    let db = TempDb::new().await;
+    let (addr, got) = site(|path| match path {
+        "/list" => answer(
+            "200 OK",
+            r#"{"relays":[{"url":"wss://a.example.com"},{"url":"ws://10.0.0.1"},{"url":5},{}]}"#,
+        ),
+        "/moved" => answer("302 Found\r\nlocation: /plain", ""),
+        "/plain" => answer("200 OK", r#"{"relays":["wss://b.example.com"]}"#),
+        "/inside" => answer("302 Found\r\nlocation: http://inside.test/plain", ""),
+        "/large" => {
+            let pad = " ".repeat(4 << 20);
+            answer(
+                "200 OK",
+                &format!(r#"{{"relays":["wss://large.example.com"]}}{pad}"#),
+            )
+        }
+        "/text" => answer("200 OK", "wss://text.example.com"),
+        _ => answer(
+            "500 Internal Server Error",
+            r#"["wss://error.example.com"]"#,
+        ),
+    })
+    .await;
+    let mut hosts = Fixed::default();
+    hosts.0.insert("lists.test".into(), vec![addr.ip()]);
+    let private = IpAddr::from([10, 0, 0, 7]);
+    hosts.0.insert("inside.test".into(), vec![private]);
+    let directory = |name: &str, path: &str| Directory {
+        name: name.to_owned(),
+        url: HttpUrl::parse(&format!("http://lists.test:{}/{name}", addr.port())).unwrap(),
+        path: JsonPath::parse(path).unwrap(),
+    };
+    let options = Options {
+        directories: vec![
+            directory("list", "$.relays[*].url"),
+            directory("moved", "$.relays"),
+            directory("inside", "$.relays"),
+            directory("large", "$.relays"),
+            directory("text", "$"),
+            directory("error", "$"),
+        ],
+        subscribe: false,
+    };
+    let run = Run::start(&db, hosts, options, Vec::new()).await;
+    let last = "discover:directory:error";
+    run.passed(&db, last, T0).await;
+    let sources: BTreeSet<(String, String, bool)> = db
+        .postgres()
+        .query(
+            "SELECT url, discovered_source, discovered_from IS NULL FROM candidate",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    let entered = |url: &str, name: &str| (url.to_owned(), format!("directory:{name}"), true);
+    assert_eq!(
+        sources,
+        BTreeSet::from([
+            entered("wss://a.example.com", "list"),
+            entered("wss://b.example.com", "moved"),
+        ])
+    );
+    let day = [
+        "/list", "/moved", "/plain", "/inside", "/large", "/text", "/error",
+    ];
+    assert_eq!(*got.lock().unwrap(), day);
+
+    // A pass before the day is over asks none; `discover:event` has no event, so the lock tells its end.
+    run.tick_at(T0 + 10 * MIN).await;
+    run.tick_at(T0 + DAY).await;
+    run.passed(&db, last, T0 + DAY).await;
+    assert_eq!(*got.lock().unwrap(), [day, day].concat());
+    run.stop().await;
+}
+
+// Property: a path has the form `$`, `.name`, `['name']`, `[*]`; the value there is a URL or a list of URLs, and a value
+// of another type names nothing. Source of truth: docs/spec/config.md#census (the example `$.relays[*].url`) and
+// docs/spec/census.md#sources (the path form).
+#[test]
+fn json_path() {
+    let urls = |path: &str, answer: &str| {
+        let answer = serde_json::from_str(answer).unwrap();
+        JsonPath::parse(path).map(|p| p.urls(&answer))
+    };
+    let nested = r#"{"relays":[{"url":"a"},{"url":["b","c"]},{"url":7},"d"],"x.y":"e"}"#;
+    let some = |list: &[&str]| Some(list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+    assert_eq!(urls("$.relays[*].url", nested), some(&["a", "b", "c"]));
+    assert_eq!(urls("$.relays", nested), some(&["d"]));
+    assert_eq!(urls("$['x.y']", nested), some(&["e"]));
+    assert_eq!(urls("$", r#"["a","b"]"#), some(&["a", "b"]));
+    assert_eq!(urls("$.none[*]", nested), some(&[]));
+    for bad in [
+        "", "relays", "$relays", "$.", "$..a", "$[0]", "$['a", "$.a[*",
+    ] {
+        assert_eq!(JsonPath::parse(bad), None, "{bad}");
+    }
+}

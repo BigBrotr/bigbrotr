@@ -106,6 +106,7 @@ pub(in crate::render) fn stages() -> CollectDoc {
     stages["sockets"]["history_bytes_60s"] = json!(3_588_000_000_u64);
     stages["permits"]["history_bytes"] = json!(612_000_000);
     stages["dedupe"]["entries"] = json!(6_120_334);
+    stages["dedupe"]["unproven_share"] = json!(0.004);
     stages["wanted"]["fetch_per_s"] = json!(2_400.0);
     let mut g = governor(NOW - 3_000, Some(p));
     g.stages["store"]["delayed_inserts"] = json!(0);
@@ -176,7 +177,7 @@ pub(in crate::render) fn one_relay() -> RelayDoc {
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relay/1", "ok": true, "url": "wss://relay.example.org", "relay": 912,
         "at_ms": NOW - 5_000, "socket": "connected", "class": "paged", "attempts": 0, "next_attempt_ms": null,
-        "last_error": null, "live_rate": 412.0, "bucket": 1840.0, "read_pause_ms": 41_000,
+        "last_error": null, "live_rate": 412.0, "live_filter": "known", "bucket": 1840.0, "read_pause_ms": 41_000,
         "credit_bytes": 2_100_000, "served_today_bytes": 3_400_000_000_u64, "cold_bytes": 6_200_000,
         "cold_per_relay_bytes": 32_000_000, "pinned_ms": NOW - 241_000, "wanted": 0, "invalid": {},
         "silence_closes": 0, "seen_on_no_other": 0.004,
@@ -312,8 +313,8 @@ fn status_collect_of_flow_md() {
     assert_screen(&collect(&stages(), &TTY), &want);
 }
 
-// render::dedupe_map_line (#2126). Property: the dedupe line ends with the ids of the dedupe map: with its separators
-// on a terminal, as the last cell of its record and as a bare number in a pipe. Source of truth:
+// render::dedupe_map_line (#2126). Property: the dedupe stage shows the ids of the dedupe map: with its separators at
+// the end of a line on a terminal, as a cell of its record and as a bare number in a pipe. Source of truth:
 // docs/spec/flow.md#status (the example, "In a pipe a stage is one record"), docs/spec/cli.md#output.
 #[test]
 fn dedupe_map_line() {
@@ -323,9 +324,15 @@ fn dedupe_map_line() {
         rest.split_once("\nwriter").unwrap().0.to_owned()
     };
     let tty = of(&TTY);
-    assert!(tty.ends_with(" map 6,120,334 ids"), "{tty}");
+    assert!(
+        tty.lines().any(|l| l.ends_with(" map 6,120,334 ids")),
+        "{tty}"
+    );
     let pipe = of(&PIPE);
-    assert!(pipe.ends_with("\tmap 6120334 ids"), "{pipe}");
+    assert!(
+        pipe.split('\t').any(|cell| cell == "map 6120334 ids"),
+        "{pipe}"
+    );
     assert!(!pipe.contains('\n'), "{pipe}");
 }
 

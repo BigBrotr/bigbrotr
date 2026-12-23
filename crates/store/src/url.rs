@@ -3,6 +3,8 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use tokio_postgres::config::Host;
+
 /// The parts of a ClickHouse URL. `Debug` is not derived: the password must never reach a log.
 #[derive(Clone)]
 pub(crate) struct ClickHouseUrl {
@@ -127,6 +129,31 @@ fn checked_name(name: &str) -> Result<String, &'static str> {
         return Err("a punycode label in the host");
     }
     Ok(name)
+}
+
+/// What the URL of an engine says of its installation, decoded as the client reads it, so as an engine or a client
+/// repeats it in an error: the user, each host and the database, and apart the password. Nothing of a text that is no
+/// such URL.
+pub fn engine_names(url: &str) -> (Vec<String>, Option<String>) {
+    if let Ok(url) = ClickHouseUrl::parse(url) {
+        let names = [url.user, url.host].into_iter().chain(url.database);
+        return (names.collect(), Some(url.password));
+    }
+    let Ok(config) = url.parse::<tokio_postgres::Config>() else {
+        return (Vec::new(), None);
+    };
+    let hosts = config.get_hosts().iter().map(|host| match host {
+        Host::Tcp(name) => name.clone(),
+        Host::Unix(folder) => folder.display().to_string(),
+    });
+    let addresses = config.get_hostaddrs().iter().map(ToString::to_string);
+    let login = [config.get_user(), config.get_dbname()];
+    let login = login.into_iter().flatten().map(str::to_owned);
+    let password = config.get_password();
+    (
+        hosts.chain(addresses).chain(login).collect(),
+        password.map(|p| String::from_utf8_lossy(p).into_owned()),
+    )
 }
 
 /// Percent-decoding of the user and the password (RFC 3986, 2.1).

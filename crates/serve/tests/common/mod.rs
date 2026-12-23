@@ -126,6 +126,7 @@ fn about() -> About {
         web: true,
         geo: false,
         nip66: false,
+        has_seeds: false,
     }
 }
 
@@ -141,6 +142,7 @@ fn loaded() -> Loaded {
             memory_bytes: 11_000_000_000,
             fixed_bytes: 2_147_483_648,
             tor_bytes: 0,
+            rank_bytes: 0,
             clickhouse_bytes: 5_000_000_000,
             collect_bytes: 2_000_000_000,
             serve_bytes: 600_000_000,
@@ -182,6 +184,7 @@ fn loaded() -> Loaded {
         },
         filters: FilterPlan {
             live_kinds: None,
+            live_known: false,
             history_kinds: None,
             live_only: Vec::new(),
             live: "all kinds".to_owned(),

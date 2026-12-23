@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{Failure, Global, Out, StatusArgs, StatusPart, Style};
 use crate::config::{Config, Derived, Relays};
 use crate::date::unix_ms;
+use crate::login::User;
 use crate::render::status as text;
 use parts::Parts;
 
@@ -62,6 +63,9 @@ pub(crate) struct RelayDoc {
     /// The text of the last error; it can hold bytes of the relay.
     pub(crate) last_error: Option<String>,
     pub(crate) live_rate: Option<f32>,
+    /// The kinds of the last live subscription that the relay took: `kept`, `known`, `public` or `all`
+    /// (docs/spec/collect.md#live-filter); null before the first.
+    pub(crate) live_filter: Option<String>,
     pub(crate) bucket: Option<f32>,
     pub(crate) read_pause_ms: Option<i64>,
     pub(crate) credit_bytes: Option<i64>,
@@ -157,6 +161,7 @@ impl RelayDoc {
             next_attempt_ms: t.next_attempt.map(unix_ms),
             last_error: t.last_error.clone(),
             live_rate: t.live_rate,
+            live_filter: t.live_filter.map(|f| f.as_str().to_owned()),
             bucket: t.bucket,
             read_pause_ms: t.read_pause_ms,
             credit_bytes: t.credit_bytes,
@@ -321,7 +326,7 @@ impl Source {
             Some(StatusPart::Census) => {
                 let (config, _) =
                     crate::checked_file(global, out, "status census has no canary pool to show")?;
-                let (clickhouse, _) = crate::engines(out)?;
+                let (clickhouse, _) = crate::engines(User::Reader, out)?;
                 Ok(Source::Census {
                     clickhouse,
                     pools: crate::census::pools(&config),

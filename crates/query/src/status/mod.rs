@@ -117,6 +117,8 @@ pub const SETUP: &str = "setup";
 pub const BACKUP_TARGET: &str = "backup_target";
 /// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
 pub const MIGRATION: &str = "migration";
+/// The key of the removal that `keep` has announced, in the same `fields`.
+pub const KEEP: &str = "keep";
 /// The `alert_state` row of the last heartbeat request.
 pub const HEARTBEAT: &str = "heartbeat";
 
@@ -208,7 +210,7 @@ fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
         since_ms: unix_ms(row.since),
         heartbeat_age_s,
         next: field(row, "next").unwrap_or_default(),
-        keep: None,
+        keep: field(row, KEEP),
         text_index: None,
         rank: None,
         migration: field(row, MIGRATION),

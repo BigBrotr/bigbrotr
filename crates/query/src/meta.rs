@@ -39,6 +39,8 @@ pub struct About {
     pub geo: bool,
     /// The census signs its measures.
     pub nip66: bool,
+    /// `[rank] seeds` holds a key.
+    pub has_seeds: bool,
 }
 
 /// The limits of one request with `budget`; `per_minute` and `requests_at_once` are those of its caller.
@@ -136,7 +138,11 @@ impl Query {
                 search: SearchSurface::Disabled,
                 nip66: about.nip66,
                 nip85: Nip85Surface::Off,
-                rank: RankSurface::NoSeeds,
+                rank: if about.has_seeds {
+                    RankSurface::NoConvergedRun
+                } else {
+                    RankSurface::NoSeeds
+                },
             },
             collection,
             statistics: complete_to,

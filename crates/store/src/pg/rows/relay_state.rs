@@ -143,23 +143,81 @@ pub async fn recheck(c: &impl GenericClient, relay: i32, at: SystemTime) -> Resu
     Ok(changed == 1)
 }
 
-/// Inserts the log row of a user transition or of an entry (`validated`, `relay-block`, `relay-unblock`): no round
-/// wrote it, and the health after it is `unknown` (docs/spec/data.md#relays).
+/// Inserts the log row of a user transition or of an entry (`validated`, `alias-test`, `relay-block`,
+/// `relay-unblock`): no round wrote it, and the health after it is `unknown` (docs/spec/data.md#relays). `alias_of`:
+/// the target of a relay that enters as an alias.
 pub async fn log(
     c: &impl GenericClient,
     relay: i32,
     at: SystemTime,
     from: Option<RelayState>,
     to: RelayState,
+    alias_of: Option<i32>,
     reason: &str,
 ) -> Result<(), Error> {
     c.execute(
-        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
-         VALUES ($1, $2, $3, $4, 'unknown', $5)",
-        &[&relay, &at, &from.map(state_word), &state_word(to), &reason],
+        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, alias_of, reason) \
+         VALUES ($1, $2, $3, $4, 'unknown', $5, $6)",
+        &[
+            &relay,
+            &at,
+            &from.map(state_word),
+            &state_word(to),
+            &alias_of,
+            &reason,
+        ],
     )
     .await
     .map_err(pg_error("insert a relay state log row"))?;
+    Ok(())
+}
+
+/// An alias decision on the row of a relay, of the census or of the user.
+#[derive(Clone, Copy, Debug)]
+pub struct Decided<'a> {
+    pub relay: i32,
+    /// `Some`: the relay is an alias of it; `None`: it is `active`.
+    pub alias_of: Option<i32>,
+    /// `live-v1` or `operator`.
+    pub method: &'a str,
+    pub at: SystemTime,
+    /// The next alias test, or with an undo of the user the first round; `None` keeps the column.
+    pub recheck_at: Option<SystemTime>,
+    /// The reason of its log row, when it changes the relay.
+    pub reason: &'a str,
+}
+
+/// Writes `d` into its locked `relay` row: `alias_method`, `alias_at` and `recheck_at`. A decision that changes the
+/// state or the target of the relay writes them too, with the health `unknown` and `state_at`, the time from which the
+/// change waits for the relay map, and one log row; one that finds the relay as it was writes no log row. One
+/// statement.
+pub async fn decide(c: &impl GenericClient, d: &Decided<'_>) -> Result<(), Error> {
+    let state = match d.alias_of {
+        Some(_) => RelayState::Alias,
+        None => RelayState::Active,
+    };
+    c.execute(
+        "WITH decided AS ( \
+           UPDATE relay SET alias_method = $4, alias_at = $5, recheck_at = coalesce($6, recheck_at), state = $2, \
+             alias_of = $3, \
+             health = CASE WHEN state = $2 AND alias_of IS NOT DISTINCT FROM $3 THEN health ELSE 'unknown' END, \
+             state_at = CASE WHEN state = $2 AND alias_of IS NOT DISTINCT FROM $3 THEN state_at ELSE $5 END \
+           WHERE id = $1 RETURNING old.state AS from_state, old.alias_of AS from_target) \
+         INSERT INTO relay_state_log (relay, at, from_state, to_state, health, alias_of, reason) \
+         SELECT $1, $5, from_state, $2, 'unknown', $3, $7 FROM decided \
+         WHERE from_state <> $2 OR from_target IS DISTINCT FROM $3",
+        &[
+            &d.relay,
+            &state_word(state),
+            &d.alias_of,
+            &d.method,
+            &d.at,
+            &d.recheck_at,
+            &d.reason,
+        ],
+    )
+    .await
+    .map_err(pg_error("write an alias decision"))?;
     Ok(())
 }
 

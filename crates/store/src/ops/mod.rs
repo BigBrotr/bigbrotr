@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod page;
 pub mod progress;
 pub mod prune;
+mod publication;
 pub mod rebuild;
 pub mod reconcile;
 pub mod repair;
@@ -190,6 +191,11 @@ pub enum OpsCmd {
         /// Exit 3 when a warning is found, as on a problem
         #[arg(long)]
         strict: bool,
+        /// Print one JSON document for a bug report: doctor, status, status census and config check, with no secret and
+        /// no relay URL
+        // The binary makes it: the documents of the other commands are not of this crate.
+        #[arg(long)]
+        report: bool,
         #[arg(skip)]
         facts: Facts,
     },
@@ -315,6 +321,7 @@ impl OpsCmd {
             OpsCmd::Doctor {
                 full,
                 strict,
+                report: _,
                 facts,
             } => {
                 let stop = full.then(Stop::read_only);

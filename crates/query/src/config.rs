@@ -76,10 +76,12 @@ pub struct RoleHashes {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct MemorySplit {
     pub memory_bytes: u64,
-    /// census and maintain, 1 GiB each, and the Tor proxy.
+    /// census and maintain, 1 GiB each, the bound of the ranking and the Tor proxy.
     pub fixed_bytes: u64,
     /// The part of the Tor proxy in it: 256 MiB with `"tor"` in `networks`, else 0.
     pub tor_bytes: u64,
+    /// The bound of the ranking job in the part of maintain: 1/16 of `memory` with `[rank] seeds`, else 0.
+    pub rank_bytes: u64,
     pub clickhouse_bytes: u64,
     pub collect_bytes: u64,
     pub serve_bytes: u64,
@@ -159,8 +161,11 @@ pub struct TrafficPlan {
 /// The filters of docs/spec/config.md#filters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct FilterPlan {
-    /// The kinds that live asks for; `null`: all kinds, the skipped ones dropped at admission.
+    /// The kinds that live asks for; `null`: the known kinds with `live_known`, else all kinds, the skipped ones
+    /// dropped at admission.
     pub live_kinds: Option<Vec<u16>>,
+    /// Live asks for the known kinds: those that a NIP names and those of the record.
+    pub live_known: bool,
     /// The kinds that history asks for; `null`: all kinds; `[]`: history sends no request.
     pub history_kinds: Option<Vec<u16>>,
     /// Ephemeral kinds stored from live only: history never asks for them.
