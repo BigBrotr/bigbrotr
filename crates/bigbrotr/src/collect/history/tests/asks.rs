@@ -1165,7 +1165,7 @@ pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u6
 }
 
 /// The next report of an actor of `runner_alone`, with a guard against a hang.
-async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report {
+pub(super) async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report {
     tokio::time::timeout(DEADLINE, reports.recv())
         .await
         .expect("a report of the actor")

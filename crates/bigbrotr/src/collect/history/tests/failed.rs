@@ -1,6 +1,7 @@
 //! A window whose session failed its check, through the role (docs/spec/collect.md#history-wait).
 
-use super::asks::{rows, runner_alone, write_class};
+use super::super::Revisit;
+use super::asks::{next_report, rows, runner_alone, write_class};
 use super::*;
 
 const SEP_1: u64 = OCT_1 - 30 * 86_400;
@@ -250,6 +251,67 @@ async fn no_cursor_after_a_restart() {
         t_to: START_S,
     };
     assert_eq!(runs, [(failed, newest)]);
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// Property: the runner gives the wait an `ok` revisit as a revisit, so the wait that a failed month gave before it goes on.
+// The two sessions are of the actor, and the test gives the first one the end of a failed check. Oracles:
+// docs/spec/collect.md#history-wait; the first wait of `core::retry::violation`, 15 min ± 20%.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ok_revisit_ends_no_wait() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (mut runner, mut reports, relays) = runner_alone(&db, &net, Some(OCT_1)).await;
+    let r = relays[0];
+    runner.now = UNIX_EPOCH + Duration::from_secs(START_S);
+    runner.parts.credit.set(64 << 20);
+    let november = Window {
+        t_from: NOV_1,
+        t_to: DEC_1,
+    };
+    let recent = Window {
+        t_from: START_S - 48 * 3_600,
+        t_to: START_S,
+    };
+    let revisit = Revisit {
+        window: recent,
+        at: START_S,
+        walks: None,
+        pages: 0,
+    };
+    for (window, revisit) in [(november, None), (recent, Some(revisit))] {
+        let failed = revisit.is_none();
+        let class = (Class::Nip77, Class::Nip77);
+        let local = Some(Vec::new());
+        assert!(runner.launch(r, window, class, local, revisit).await);
+        let mut end = loop {
+            if let Report::SessionEnd(e) = next_report(&mut reports).await
+                && e.method == Method::Neg
+            {
+                break e;
+            }
+        };
+        assert_eq!((end.status, end.window), (Status::Ok, window));
+        if failed {
+            end.status = Status::Violation;
+            end.window.t_from = end.window.t_to;
+        }
+        runner.finish(end.session, end).await;
+        let minutes = |m: u64| START_S * 1_000 + m * 60_000;
+        assert!(runner.ladder.waits(r, minutes(12) - 1), "failed: {failed}");
+        assert!(!runner.ladder.waits(r, minutes(18)));
+    }
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);
     }
