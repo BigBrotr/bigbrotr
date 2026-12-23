@@ -370,7 +370,7 @@
           "format": "int64"
         },
         "uncovered": {
-          "description": "Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune` and\nno `keep` dropped since the snapshot: a part lost in a move or a restore.",
+          "description": "Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune` and\nno `keep` dropped since the snapshot: a part lost in a move.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

@@ -1,12 +1,14 @@
 //! The role `maintain` (docs/spec/cli.md#maintain). At its start, before its first tick, it finishes each prune or
-//! keep action that stopped in the middle (docs/spec/data.md#prune-restart); then it runs its 10 s tick (`tick`).
+//! keep action that stopped in the middle (docs/spec/data.md#prune-restart); then it runs its 10 s tick (`tick`), which
+//! starts its jobs (`jobs`).
 
+mod jobs;
 mod tick;
 
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::ops::{prune, repair};
+use bigbrotr_store::ops::{Checked, Facts, prune, repair};
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::Previous;
@@ -14,6 +16,7 @@ use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Failure, Global, Out};
 use crate::collect::{Signals, Stopped};
 use crate::config;
+use jobs::Jobs;
 use tick::Maintain;
 
 /// The tick of maintain, as the tick of every role (docs/spec/code.md#roles).
@@ -70,9 +73,9 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         let store = Store::connect(&ch, &pg).await?;
         let coordination = Coordination::connect(&pg).await?;
         start(&store).await?;
-        Ok::<_, Error>((store, coordination))
+        Ok::<_, Error>((store, coordination, Store::connect(&ch, &pg).await?))
     });
-    let (store, coordination) = match started {
+    let (store, coordination, own) = match started {
         Ok(s) => s,
         Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
     };
@@ -87,12 +90,19 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             None
         }
     };
+    let mut facts = Facts::default();
+    facts.backup_url = facts.backup_url.filter(|v| !v.trim().is_empty());
+    let checked = Checked {
+        path: global.config.clone(),
+        disk_free_min: config.disk_free_min.of_store(),
+        clickhouse_share: derived.split.clickhouse,
+    };
     let mut m = Maintain {
         store: &store,
         coordination,
         derived,
         listed,
-        target: env("BIGBROTR_BACKUP_URL").is_some_and(|v| !v.trim().is_empty()),
+        target: facts.backup_url.is_some(),
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
         since: SystemTime::now(),
@@ -104,6 +114,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         lock: None,
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
+        jobs: Jobs::new(&jobs::TABLE, own, pg.clone(), checked, facts),
     };
     runtime.block_on(async {
         let mut signals = match Signals::new() {

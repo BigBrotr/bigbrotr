@@ -1,10 +1,10 @@
-//! A JSON Schema check, independent of schemars: the keywords of JSON Schema 2020-12 that a generated schema uses.
+//! A JSON Schema check, independent of schemars, for the tests of the documents of `core`, `query` and `bigbrotr`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use serde_json::Value;
 
-/// The errors of `value` under `schema`: the JSON Schema 2020-12 keywords that a generated schema uses, read here
-/// independent of schemars. A keyword outside that set is an error, so no schema passes by a keyword not read.
+/// The errors of `value` under `schema` (JSON Schema 2020-12, the keywords that a generated schema uses). A keyword
+/// outside that set is an error too, so no schema passes by a keyword this check does not read.
 pub(crate) fn validate(
     root: &Value,
     schema: &Value,
@@ -84,6 +84,25 @@ pub(crate) fn validate(
                     }
                 }
             }
+            "prefixItems" | "minItems" | "maxItems" => {
+                let Some(items) = value.as_array() else {
+                    continue;
+                };
+                match word.as_str() {
+                    "prefixItems" => {
+                        for (i, (sub, v)) in arg.as_array().unwrap().iter().zip(items).enumerate() {
+                            validate(root, sub, v, &format!("{at}[{i}]"), errors);
+                        }
+                    }
+                    "minItems" if items.len() < usize::try_from(arg.as_u64().unwrap()).unwrap() => {
+                        errors.push(format!("{at}: fewer than {arg} items"));
+                    }
+                    "maxItems" if items.len() > usize::try_from(arg.as_u64().unwrap()).unwrap() => {
+                        errors.push(format!("{at}: more than {arg} items"));
+                    }
+                    _ => {}
+                }
+            }
             "anyOf" | "oneOf" => {
                 let passing = arg
                     .as_array()
@@ -95,22 +114,53 @@ pub(crate) fn validate(
                         e.is_empty()
                     })
                     .count();
-                if (word == "anyOf" && passing == 0) || (word == "oneOf" && passing != 1) {
+                let fits = if word == "anyOf" {
+                    passing >= 1
+                } else {
+                    passing == 1
+                };
+                if !fits {
                     errors.push(format!("{at}: {passing} branches of {word} fit {value}"));
                 }
             }
-            "minimum" => {
-                if let (Some(v), Some(bound)) = (value.as_f64(), arg.as_f64())
-                    && v < bound
-                {
-                    errors.push(format!("{at}: {value} is below {arg}"));
+            "allOf" => {
+                for sub in arg.as_array().unwrap() {
+                    validate(root, sub, value, at, errors);
                 }
             }
-            "maximum" => {
-                if let (Some(v), Some(bound)) = (value.as_f64(), arg.as_f64())
-                    && v > bound
-                {
-                    errors.push(format!("{at}: {value} is above {arg}"));
+            "not" => {
+                let mut e = Vec::new();
+                validate(root, arg, value, at, &mut e);
+                if e.is_empty() {
+                    errors.push(format!("{at}: {value} fits the schema under not"));
+                }
+            }
+            "minimum" | "maximum" => {
+                if let (Some(v), Some(bound)) = (value.as_f64(), arg.as_f64()) {
+                    let fits = if word == "minimum" {
+                        v >= bound
+                    } else {
+                        v <= bound
+                    };
+                    if !fits {
+                        errors.push(format!("{at}: {value} is past the {word} {arg}"));
+                    }
+                }
+            }
+            // The patterns of the ids: lower-case hex of one length.
+            "pattern" => {
+                let digits: usize = arg
+                    .as_str()
+                    .and_then(|p| p.strip_prefix("^[0-9a-f]{"))
+                    .and_then(|p| p.strip_suffix("}$"))
+                    .unwrap_or_else(|| panic!("{at}: the pattern {arg} is not read by this check"))
+                    .parse()
+                    .unwrap();
+                if let Some(text) = value.as_str() {
+                    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+                    if text.len() != digits || !text.bytes().all(hex) {
+                        errors.push(format!("{at}: {value} is not {digits} hex digits"));
+                    }
                 }
             }
             "format" => {

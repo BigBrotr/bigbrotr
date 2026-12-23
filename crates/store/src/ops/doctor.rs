@@ -473,7 +473,7 @@ impl DoctorDoc {
                     key: "parts.uncovered".to_owned(),
                     severity: Severity::Problem,
                     detail: format!(
-                        "{} block ranges of the part snapshot of {} lie in no active part: a part was lost in a move or a restore",
+                        "{} block ranges of the part snapshot of {} lie in no active part: a part was lost in a move",
                         p.uncovered, calendar::utc(p.snapshot_ms)
                     ),
                     fix: vec![
