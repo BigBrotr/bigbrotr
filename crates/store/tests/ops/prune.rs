@@ -2677,11 +2677,116 @@ async fn import_keeps_what_collect_can_have_seen() {
     assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 3));
     assert_eq!(ids_in(&db, "sightings", "src = 2").await, BTreeSet::new());
     doctor_clean(&db).await;
+    assert_eq!(kept_by_prune(&db).await, Some(3));
 
     let doc = confirmed(db.store(), Action::Import(THREE)).await;
     assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(3), 0));
     let left = &left - &ids(&three);
     assert_eq!(ids_in(&db, "events", "1").await, left);
+    doctor_clean(&db).await;
+    assert_eq!(kept_by_prune(&db).await, Some(3));
+}
+
+/// `events_kept_by_prune` of `doctor`.
+async fn kept_by_prune(db: &TempDb) -> Option<u64> {
+    doctor(db).await.1.events_kept_by_prune
+}
+
+// Property (restricted): `doctor` finds a lost sighting of collect after a `prune --import` as before it. Provenance was
+// `off` on the day after D alone. Import 2 brought three events on D, which stay with no sighting, or on the third day
+// after D, and then none stays. `doctor` gives the number that stayed and exits 0. Then an event of collect of D loses its
+// sightings: `doctor` counts 1 and exits 3, on the open days, with `--full` and from the stored check of D. A later prune
+// that takes an event which stayed takes it from the number too. Source of truth: docs/spec/data.md#prune-kept,
+// the sightings deleted here.
+#[tokio::test]
+async fn a_lost_sighting_after_an_import_went() {
+    use super::doctor::{check_closed, doctor_on};
+    for (came, kept) in [(0, Some(3)), (3, None)] {
+        let (db, events, relays) = setup().await;
+        let day = SEAL_MS / DAY_MS;
+        for (at, provenance) in [(0, "all"), (day + 1, "off"), (day + 2, "all")] {
+            super::doctor::config_start(&db, at * DAY_MS, provenance).await;
+        }
+        let own = synthetic_at(3, month("2024-12").start_s() + 70_000);
+        let clock = testkit::Manual::new((day + came) * DAY_MS + 1_000);
+        let writer = import(&db, db.store(), TWO).await;
+        let writer = writer.with_clock(std::sync::Arc::new(clock));
+        let block = import_block(&own, relays[0]);
+        writer.block(block, |_| Checkpoint::new()).await.unwrap();
+        writer.finish().await.unwrap();
+        let doc = confirmed(db.store(), Action::Import(TWO)).await;
+        assert_eq!(doc.import.unwrap().events_kept, kept.unwrap_or(0));
+        doctor_clean(&db).await;
+        assert_eq!(kept_by_prune(&db).await, kept);
+
+        let lost = format!(
+            "DELETE FROM sightings WHERE id = unhex('{}')",
+            hex::encode(events[0].id.0)
+        );
+        db.clickhouse().query(&lost).execute().await.unwrap();
+        let day = i32::try_from(day).unwrap();
+        for stored in [false, true] {
+            if stored {
+                assert!(check_closed(&db, day + 1).await.contains(&day));
+            }
+            for full in [false, true] {
+                let (code, doc) = doctor_on(&db, day + 1, full).await;
+                let faults = doc.invariants.unwrap().events_without_sighting;
+                let found = (code, faults, doc.events_kept_by_prune);
+                assert_eq!(found, (3, 1, kept), "stored {stored}, --full {full}");
+            }
+        }
+        if kept.is_some() {
+            confirmed(db.store(), Action::Id(own[0].id)).await;
+            assert_eq!(kept_by_prune(&db).await, Some(2));
+            prune_m(db.store()).await.unwrap();
+            assert_eq!(kept_by_prune(&db).await, None);
+        }
+    }
+}
+
+// Property (restricted): the events of a month whose sightings `prune --provenance` removed stay when import 2, which
+// brought each of them again, goes, though provenance was `all` all the time: the plan counts them, and `doctor` exits 0
+// and names none, as no event of such a month needs a sighting. Source of truth: the row of `prune --provenance` in the
+// table of docs/spec/data.md#prune-import-events, the events before the import.
+#[tokio::test]
+async fn import_keeps_the_events_of_a_month_with_no_provenance() {
+    let db = TempDb::new().await;
+    let own = synthetic_at(3, month("2024-11").start_s() + 1_000);
+    let (relays, _) = record(&db, &own).await;
+    super::doctor::config_start(&db, 0, "all").await;
+    let provenance = Action::Provenance {
+        month: month("2024-12"),
+        since: History::LiveOnly,
+        sightings: Some(false),
+    };
+    confirmed(db.store(), provenance).await;
+    assert_eq!(ids_in(&db, "sightings", "1").await, BTreeSet::new());
+    imported(&db, TWO, import_block(&own, relays[0])).await;
+    assert_eq!(ids_in(&db, "sightings", "src = 2").await, ids(&own));
+
+    let doc = confirmed(db.store(), Action::Import(TWO)).await;
+    assert_eq!(ids_in(&db, "events", "1").await, ids(&own));
+    assert_eq!(ids_in(&db, "sightings", "1").await, BTreeSet::new());
+    assert!(doc.render(Marks::PIPE).contains(&stay(3)));
+    assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 3));
+    doctor_clean(&db).await;
+    assert_eq!(kept_by_prune(&db).await, None);
+}
+
+// Property (an empty input): an import with no event goes with its `imports` row and its job row, and nothing else of the
+// record changes. Source of truth: docs/spec/data.md#prune-import ("What else goes"), the rows before the import.
+#[tokio::test]
+async fn import_with_no_event() {
+    let (db, _, _) = setup().await;
+    let before = checksums(&db).await;
+    imported(&db, TWO, Block::default()).await;
+    assert_eq!(imports(&db).await, [2]);
+    let doc = confirmed(db.store(), Action::Import(TWO)).await;
+    assert_eq!((doc.events, doc.rows), (Some(0), 0));
+    assert_eq!(checksums(&db).await, before);
+    assert_eq!(imports(&db).await, Vec::<u16>::new());
+    assert_eq!(import_jobs(&db).await, Vec::<String>::new());
     doctor_clean(&db).await;
 }
 
@@ -2736,9 +2841,10 @@ fn now_ms() -> i64 {
 }
 
 // Property (race): provenance goes `off` between the stop of a `prune --import 2` after step 0, 1 or 2 and the next start,
-// which finishes it. Collect can have received a copy of each event of import 2 in between and written nothing, so each
-// one stays, also one whose key step 1 wrote; the sightings of import 2 go. Its transitions stay but where step 2 had
-// taken them. `doctor` exits 0. Source of truth: docs/spec/data.md#prune-import-events ("asks again"), the rows before.
+// which finishes it, on the day after the insert day of the import. Collect can have received a copy of each event of
+// import 2 in between and written nothing, so each one stays, also one whose key step 1 wrote; the sightings of import 2
+// go. Its transitions stay but where step 2 had taken them. `prune_kept` names each one, so `doctor` exits 0. Source of
+// truth: docs/spec/data.md#prune-import-events ("asks again"), the rows before.
 #[tokio::test]
 async fn import_goes_on_after_provenance_went_off() {
     for stop in [0u8, 1, 2] {
@@ -2747,7 +2853,7 @@ async fn import_goes_on_after_provenance_went_off() {
         prune::apply_with(db.store(), Action::Import(TWO), Hooks::killed(stop))
             .await
             .unwrap();
-        super::doctor::config_start(&db, now_ms(), "off").await;
+        super::doctor::config_start(&db, now_ms() + DAY_MS, "off").await;
         assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
         let mut want = without_two(&before, &[]);
         if stop == 2 {
@@ -2760,6 +2866,8 @@ async fn import_goes_on_after_provenance_went_off() {
         assert_eq!(checksums(&db).await, want, "step {stop}");
         assert_eq!((imports(&db).await, keys_left(&db).await), (vec![1], 0));
         doctor_clean(&db).await;
+        let kept = ids_in(&db, "prune_kept", "1").await;
+        assert_eq!(kept, ids(&two), "step {stop}");
     }
 }
 

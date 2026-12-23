@@ -698,7 +698,12 @@ async fn json_matches_schema() {
             .all(|n| n == 0)
     );
     assert_eq!(value["detached_parts"], 0);
-    for absent in ["invariants_checked_to", "parts", "prune"] {
+    for absent in [
+        "events_kept_by_prune",
+        "invariants_checked_to",
+        "parts",
+        "prune",
+    ] {
         assert!(value.get(absent).is_none(), "{absent}");
     }
     assert_eq!(
@@ -750,7 +755,7 @@ const D: Day = 20_796;
 pub(super) const DAY_MS: i64 = 86_400_000;
 
 /// `doctor` on the insert day `today` with no bound on the wait, as `--full` when `full`; its exit code and document.
-async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, DoctorDoc) {
+pub(super) async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, DoctorDoc) {
     let doc = run_with(
         db.store(),
         Args {
@@ -808,7 +813,7 @@ async fn stored_rows(db: &TempDb) -> Vec<(Day, String, i64)> {
 }
 
 /// Checks every day that `closed_days` gives at `today`, as maintain does at the smallest memory; returns those days.
-async fn check_closed(db: &TempDb, today: Day) -> Vec<Day> {
+pub(super) async fn check_closed(db: &TempDb, today: Day) -> Vec<Day> {
     let days = closed_days(db.store(), today).await.unwrap();
     for d in &days {
         let checks = check_day(db.store(), *d, SystemTime::now(), SHARE_6GB)
@@ -1446,9 +1451,8 @@ pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
 // `all`. One body with no sighting on each of D to D + 3: doctor counts the two of D and D + 2 on the open days and
 // with `--full`; the stored checks of the closed days hold 1, 0 and 1; doctor then counts 2 from them and the open
 // day D + 3. Before the fix every path counted 4. Source of truth: the periods and the bodies written here with SQL,
-// and the rule of the spec (provenance `all` on day d). A prune of an import keeps events of every day up to the last
-// `off` day before it with no sighting: with one on D doctor counts the same two bodies, with one on D + 2 no longer
-// that of D.
+// and the rule of the spec (provenance `all` on day d). A row of `prune_kept` (docs/spec/data.md#prune-kept)
+// takes its own body out of the count and names it: the body of D with the insert day D, and nothing with another day.
 #[tokio::test]
 async fn provenance_off_days_left_out() {
     let db = TempDb::new().await;
@@ -1482,16 +1486,13 @@ async fn provenance_off_days_left_out() {
     assert_eq!((exit, record_checks(&doc)), (3, (0, 2)));
     assert_eq!(doc.invariants_checked_to.as_deref(), Some("2026-12-11"));
 
-    for (id, day, faults) in [(1, D, 2), (2, D + 2, 1)] {
-        let at = i64::from(day) * DAY_MS + hour;
-        let row = format!(
-            "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
-             SELECT {id}, fromUnixTimestamp64Milli({at}), 'import', '{{\"import\":{id}}}', [], 'done', 3, 0, \
-               fromUnixTimestamp64Milli({at})"
-        );
+    for (day, faults, kept) in [(D + 2, 2, 1), (D, 1, 2)] {
+        let row =
+            format!("INSERT INTO prune_kept SELECT {day}, 1700000000, unhex(repeat('c0', 32))");
         db.clickhouse().query(&row).execute().await.unwrap();
         let (exit, doc) = doctor_on(&db, today, true).await;
         assert_eq!((exit, record_checks(&doc)), (3, (0, faults)), "{day}");
+        assert_eq!(doc.events_kept_by_prune, Some(kept));
     }
 }
 

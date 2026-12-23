@@ -1,0 +1,80 @@
+//! `prune_kept`: the events that `prune --import` kept with no sighting, though their insert day and their month say that
+//! they have one (docs/spec/data.md#prune-kept). `events_without_sighting` of `doctor` leaves out these bodies and no
+//! other, `doctor` gives their number, and `restore` removes none of them.
+
+use super::import::IN_ORDER;
+use super::{Lock, window};
+use crate::ops::{PER_PARTITION, sighted};
+use crate::pg::rows::part_snapshot;
+use crate::{Error, Store, ch_error};
+
+/// The bodies of `events` that no row names, as a filter; `rows`: a filter of the same bodies on the columns that both
+/// tables have (`ins`, `created_at`, `id` and the partition), so that the read holds their keys only.
+pub(in crate::ops) fn unnamed(rows: &str) -> String {
+    format!(
+        "(ins, created_at, id) NOT IN (SELECT ins, created_at, id FROM prune_kept WHERE {rows})"
+    )
+}
+
+/// The number of events that the prunes kept.
+pub(in crate::ops) async fn count(store: &Store) -> Result<u64, Error> {
+    store
+        .clickhouse()
+        .query(&format!(
+            "SELECT count() FROM prune_kept FINAL {PER_PARTITION}"
+        ))
+        .fetch_one()
+        .await
+        .map_err(ch_error("count the events that a prune kept"))
+}
+
+/// Names the events of the partition `p` whose key the query `keys` finds. An event of a day or a month with no sighting
+/// by design needs no row, and one that has a row gets no second one.
+pub(super) async fn write(store: &Store, lock: &Lock, p: u32, keys: &str) -> Result<(), Error> {
+    let window = window(p);
+    lock.prove().await?;
+    store
+        .clickhouse()
+        .query(&format!(
+            "INSERT INTO prune_kept (ins, created_at, id) SELECT DISTINCT ins, created_at, id FROM events \
+             WHERE {window} AND {sighted} AND {unnamed} AND (created_at, id) IN ({keys}) {IN_ORDER}",
+            sighted = sighted(),
+            unnamed = unnamed(&window),
+        ))
+        .execute()
+        .await
+        .map_err(ch_error("name the events that stay"))
+}
+
+/// The end of each form: the rows of `months` whose event is gone go too.
+pub(super) async fn tidy(store: &Store, lock: &Lock, months: &[u32]) -> Result<(), Error> {
+    let at = "delete the rows of the events that a prune kept";
+    let ch = store.clickhouse();
+    let held: Vec<u32> = ch
+        .query("SELECT DISTINCT toUInt32(_partition_id) FROM prune_kept")
+        .fetch_all()
+        .await
+        .map_err(ch_error(at))?;
+    for p in held.into_iter().filter(|p| months.contains(p)) {
+        let window = window(p);
+        let gone = format!(
+            "{window} AND (ins, created_at, id) NOT IN (SELECT ins, created_at, id FROM events \
+             WHERE {window} AND (created_at, id) IN (SELECT created_at, id FROM prune_kept WHERE {window}))"
+        );
+        let rows: u64 = ch
+            .query(&format!("SELECT count() FROM prune_kept WHERE {gone}"))
+            .fetch_one()
+            .await
+            .map_err(ch_error(at))?;
+        if rows == 0 {
+            continue;
+        }
+        lock.prove().await?;
+        ch.query(&format!("DELETE FROM prune_kept WHERE {gone}"))
+            .execute()
+            .await
+            .map_err(ch_error(at))?;
+        part_snapshot::forget(store.postgres(), "prune_kept", &[p.to_string().as_str()]).await?;
+    }
+    Ok(())
+}

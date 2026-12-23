@@ -13,6 +13,7 @@
 //! new token of the collect fence, and a collect and imports that have stopped.
 
 mod import;
+pub(super) mod kept;
 mod keys;
 mod kinds;
 mod level;
@@ -1783,6 +1784,7 @@ async fn steps(
             return stopped.map(|_| None);
         }
     };
+    kept::tidy(store, lock, &months).await?;
     if let Some(pause) = pause {
         pause.prove().await?;
     }
@@ -1888,6 +1890,7 @@ async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop
         }
         Form::Import(undo) => {
             run.rows += import::pointers(store, lock, run.id, undo.import).await?;
+            import::left(store, lock, run.id).await?;
             keys::months(store, run.id).await?
         }
         Form::Provenance(months) => months.clone(),

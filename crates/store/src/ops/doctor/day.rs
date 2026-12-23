@@ -7,9 +7,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use clickhouse::query::Query;
 
 use crate::calendar;
-use crate::ops::OFF_DAYS;
 use crate::ops::bulk::Ids;
-use crate::ops::prune::Run;
+use crate::ops::prune::{Run, kept};
+use crate::ops::sighted;
 use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
 use crate::pg::rows::open_epoch::BodyWriter;
@@ -21,8 +21,9 @@ const DAY_MEMORY: u64 = 8_000_000_000;
 
 /// The memory of one key in a read of a check: the most measured and 20 % above it, rounded up
 /// (docs/spec/data.md#write-chain). Measured on the engines of `compose.yaml` from 1.05 M to 6.3 M keys: at most 808
-/// B per key of `sightings_without_event` (1.59 GiB at 2.11 M keys) and 528 B of `events_without_sighting`. It moves
-/// with the hash tables of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
+/// B per key of `sightings_without_event` (1.59 GiB at 2.11 M keys) and 819 B of `events_without_sighting`, where
+/// `prune_kept` names each key and each one has a sighting too; 528 B where it names none. It moves with the hash tables
+/// of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
 const KEY_BYTES: u64 = 1_000;
 
 /// The memory limit of each read of a check of insert days, of `maintain` and of `doctor`
@@ -199,29 +200,13 @@ pub(super) async fn parts(
     Ok(parts)
 }
 
-/// The insert days up to the last one with provenance `off` before the last prune of an import, as a subquery of `ins`
-/// values: such a prune takes the sightings of the import and keeps each event that was here on a day with provenance
-/// `off`, whatever the provenance of its insert day (docs/spec/data.md#prune-import-events).
-fn kept_days() -> String {
-    format!(
-        "SELECT toUInt16(arrayJoin(range(if(count() = 0, 0, max(off) + 1)))) FROM ({OFF_DAYS}) \
-         WHERE off <= (SELECT max(intDiv(toUnixTimestamp64Milli(updated), 86400000)) FROM prune_log FINAL \
-           WHERE what = 'import')"
-    )
-}
-
 /// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_sighting` leaves out the
-/// insert days with provenance `off` (`OFF_DAYS`) and the `kept_days`: their bodies can have no sighting by design. Each
-/// read of the check reads `config_log` again, so a period that collect starts while doctor reads is left out of the
-/// second read too.
+/// insert days and the months whose bodies have no sighting by design (`sighted`). Each read of the check reads
+/// `config_log` again, so a period that collect starts while doctor reads is left out of the second read too.
 fn read_rows(check: Invariant, days: Days) -> String {
     match check {
         Invariant::SightingsWithoutEvent => days.rows(),
-        Invariant::EventsWithoutSighting => format!(
-            "{} AND ins NOT IN ({OFF_DAYS}) AND ins NOT IN ({})",
-            days.rows(),
-            kept_days()
-        ),
+        Invariant::EventsWithoutSighting => format!("{} AND {}", days.rows(), sighted()),
     }
 }
 
@@ -233,7 +218,7 @@ fn read_rows(check: Invariant, days: Days) -> String {
 ///   can have a later day: an epoch whose `events` step landed and whose transaction did not is sent again by the next
 ///   writer, with the insert day of its new seal (`chain::many_months_stopped_between_partitions`). A body of a month
 ///   whose sightings `prune --provenance` removed is no fault: it counts "outside removed months"
-///   (docs/spec/data.md#write-chain).
+///   (docs/spec/data.md#write-chain). Nor is one that `prune --import` kept: `prune_kept` names each one.
 ///
 /// The other side is read by the keys of the range: the `(created_at, id)` primary key limits it to their granules.
 pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
@@ -248,11 +233,10 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
             first = days.on("min(ins)"),
         ),
         Invariant::EventsWithoutSighting => format!(
-            "SELECT DISTINCT created_at, id FROM events WHERE {rows} \
-             AND _partition_id NOT IN (SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) \
-               FROM prune_log FINAL WHERE what = 'provenance') \
+            "SELECT DISTINCT created_at, id FROM events WHERE {rows} AND {unnamed} \
              AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings \
-               WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})"
+               WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})",
+            unnamed = kept::unnamed(&days.rows()),
         ),
     }
 }

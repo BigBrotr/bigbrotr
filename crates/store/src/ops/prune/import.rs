@@ -5,8 +5,9 @@
 //!
 //! Which events go: the table of docs/spec/data.md#prune-import-events. Every step after the first names the keys that
 //! have no sighting left and are not `local` now. So an event that collect or another import saw again, after an action
-//! that stopped in the middle, stays. An import of a folder that did not end counts on events with no sighting of its
-//! own yet, so each other one reads its source again from the start (`cut_off`).
+//! that stopped in the middle, stays. `prune_kept` names each one that stays with no sighting (`kept`): step 1 those that
+//! are `local` then, the end those that became it since. An import of a folder that did not end counts on events with no
+//! sighting of its own yet, so each other one reads its source again from the start (`cut_off`).
 
 use std::num::NonZeroU16;
 
@@ -14,6 +15,7 @@ use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::kept;
 use super::keys::{self, PARTITION, Rows};
 use super::{Form, Lock, POINTERS, Plan, Stop, freed, parts, room, window};
 use crate::calendar::{date, day};
@@ -118,16 +120,18 @@ fn unseen(since: u16, p: u32) -> String {
     )
 }
 
-/// The keys of the events of the partition `p` that go with the run of `undo`.
-fn keys_sql(undo: Undo, p: u32) -> String {
+/// The keys of the events of the partition `p` that no other source has, by whether collect can have received them too:
+/// those that are not `local` go with the run of `undo`, and the others stay.
+fn keys_sql(undo: Undo, p: u32, local: bool) -> String {
+    let not = if local { "" } else { "NOT " };
     let seen = format!(
-        "SELECT created_at, id FROM ({}) WHERE only AND NOT local",
+        "SELECT created_at, id FROM ({}) WHERE only AND {not}local",
         by_event(undo.import, p)
     );
     match undo.since {
         None => seen,
         Some(since) => format!(
-            "{seen} UNION ALL SELECT created_at, id FROM ({}) WHERE NOT local",
+            "{seen} UNION ALL SELECT created_at, id FROM ({}) WHERE {not}local",
             unseen(since, p)
         ),
     }
@@ -135,7 +139,7 @@ fn keys_sql(undo: Undo, p: u32) -> String {
 
 /// The key of `sightings` is the order of its rows, so a partition of any size is grouped as it is read
 /// (docs/spec/statistics.md#rebuild).
-const IN_ORDER: &str = "SETTINGS optimize_aggregation_in_order = 1";
+pub(super) const IN_ORDER: &str = "SETTINGS optimize_aggregation_in_order = 1";
 
 /// The partitions with a sighting of the run `run`.
 async fn sighted(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
@@ -254,7 +258,7 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
                     "SELECT uniqExact({key}) FROM {} WHERE {} AND (created_at, id) IN ({}) {IN_ORDER}",
                     table.as_str(),
                     window(p),
-                    keys_sql(undo, p)
+                    keys_sql(undo, p, false)
                 ))
                 .fetch_one()
                 .await
@@ -302,7 +306,8 @@ pub(super) async fn cut_off(store: &Store, lock: &Lock, run: NonZeroU16) -> Resu
     job::start_over(store.postgres()).await
 }
 
-/// Step 1: the keys of the events that go, into `prune_keys` with `run` = `id`, one partition at a time.
+/// Step 1: the keys of the events that go, into `prune_keys` with `run` = `id`, and those of the events that stay with no
+/// sighting, into `prune_kept`; one partition at a time.
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: Undo) -> Result<(), Error> {
     for p in partitions(store, undo).await? {
         lock.prove().await?;
@@ -310,11 +315,12 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: Undo) -> Re
             .clickhouse()
             .query(&format!(
                 "INSERT INTO prune_keys (run, created_at, id) SELECT {id}, created_at, id FROM ({}) {IN_ORDER}",
-                keys_sql(undo, p)
+                keys_sql(undo, p, false)
             ))
             .execute()
             .await
             .map_err(ch_error("write the keys of the import"))?;
+        kept::write(store, lock, p, &keys_sql(undo, p, true)).await?;
     }
     Ok(())
 }
@@ -369,6 +375,20 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
     gone(id, &months, Table::Events, "id")
         .delete(store, lock)
         .await
+}
+
+/// The end: each event of the keys that is still here with no sighting became `local` since step 1, and `prune_kept` names
+/// it too.
+pub(super) async fn left(store: &Store, lock: &Lock, id: u64) -> Result<(), Error> {
+    for p in keys::months(store, id).await? {
+        let (window, keys) = (window(p), keys::keys(id, p));
+        let left = format!(
+            "SELECT created_at, id FROM events WHERE {window} AND {keys} AND (created_at, id) NOT IN \
+             (SELECT created_at, id FROM sightings WHERE {window} AND {keys})"
+        );
+        kept::write(store, lock, p, &left).await?;
+    }
+    Ok(())
 }
 
 /// The next partition that the steps after `step` delete from, with its table. Before step 1 it is the smallest

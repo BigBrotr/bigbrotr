@@ -41,7 +41,7 @@ use super::{clean_stop, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 7] = [
+const RANDOM: [&str; 8] = [
     "checks",
     "rounds",
     "relay_state_log",
@@ -49,6 +49,7 @@ const RANDOM: [&str; 7] = [
     "hosts",
     "retention",
     "headline_log",
+    "prune_kept",
 ];
 
 /// A folder of the test under the target folder of cargo, removed when the test ends.
@@ -429,6 +430,7 @@ async fn backup_verify_restores_counts() {
         "relay_state_log",
         "relay_canon",
         "config_log",
+        "prune_kept",
         "prune_log",
         "retention",
         "imports",
@@ -664,10 +666,11 @@ async fn refuses_non_empty() {
 
 // Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no sighting, as one written
 // after `sightings` was copied and before `events`: restore removes it with its transition, counts it in
-// `orphans_removed`, and marks its insert day for each of the four locators; an event without a sighting on a later
-// insert day whose provenance was `off` stays with its transition, and `doctor` leaves that day out: it counts 0
-// `events_without_sighting` and exits 0. Source of truth: the two events planted here in the pause of the backup, the
-// `off` row planted with them, and the cut (`epoch.insert_day` of the manifest).
+// `orphans_removed`, and marks its insert day for each of the four locators. The events that have no sighting by design
+// stay with their transitions, and `doctor` counts 0 `events_without_sighting` and exits 0: one on a later insert day
+// whose provenance was `off`, and on the day of the first one an event that `prune_kept` names and one of a month whose
+// sightings `prune --provenance` removed. Source of truth: the four events planted here in the pause of the backup, the
+// `off` row planted with them, the rows of the two prunes, and the cut (`epoch.insert_day` of the manifest).
 //
 // Property: the PostgreSQL files are older than the ClickHouse pieces: a relay, a session and an import written into
 // ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the
@@ -687,24 +690,38 @@ async fn rows_written_during_the_backup() {
         .await
         .unwrap()
         .get(0);
-    let (orphan, later) = (
-        synthetic_at(1, DEC + 50_000).remove(0),
-        synthetic_at(1, DEC + 60_000).remove(0),
-    );
+    let [orphan, later, kept, pruned] = [DEC + 50_000, DEC + 60_000, DEC + 70_000, NOV + 50_000]
+        .map(|at| synthetic_at(1, at).remove(0));
     let off_from_ms = (i64::from(cut) + 1) * 86_400_000;
-    // The backup lists the partitions when it starts: the partition of `transitions` is there by this one.
+    // The backup lists the partitions when it starts: those of `transitions` are there by these rows.
     a.clickhouse()
         .query(
             "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             SELECT created_at, id, 1, now64(3), 'gone', 1 FROM events WHERE created_at >= ? \
-             ORDER BY created_at, id LIMIT 1",
+             SELECT created_at, id, 1, now64(3), 'gone', 1 FROM events \
+             ORDER BY created_at, id LIMIT 1 BY _partition_id",
         )
-        .bind(DEC)
         .execute()
         .await
         .unwrap();
+    for sql in [
+        format!(
+            "INSERT INTO prune_kept SELECT {cut}, {}, unhex('{}')",
+            kept.created_at,
+            hex::encode(kept.id.0)
+        ),
+        "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
+         VALUES (2, now64(3), 'provenance', '[202411]', [], 'done', 3, 0, now64(3))"
+            .to_owned(),
+    ] {
+        a.clickhouse().query(&sql).execute().await.unwrap();
+    }
     let plant = async {
-        for (e, ins) in [(&orphan, cut), (&later, cut + 1)] {
+        for (e, ins) in [
+            (&orphan, cut),
+            (&later, cut + 1),
+            (&kept, cut),
+            (&pruned, cut),
+        ] {
             a.clickhouse()
                 .query(
                     "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
@@ -788,18 +805,19 @@ async fn rows_written_during_the_backup() {
 
     t.case("an event without sighting");
     t.eq(doc.orphans_removed, 1);
+    let planted = [&orphan, &later, &kept, &pruned].map(|e| hex::encode(e.id.0));
     for table in ["events", "transitions"] {
         let left: Vec<String> = b
             .clickhouse()
             .query(&format!(
-                "SELECT lower(hex(id)) FROM {table} WHERE id IN (unhex(?), unhex(?))"
+                "SELECT lower(hex(id)) FROM {table} WHERE has(?, lower(hex(id))) ORDER BY indexOf(?, lower(hex(id)))"
             ))
-            .bind(hex::encode(orphan.id.0))
-            .bind(hex::encode(later.id.0))
+            .bind(&planted[..])
+            .bind(&planted[..])
             .fetch_all()
             .await
             .unwrap();
-        t.eq(left, [hex::encode(later.id.0)]);
+        t.eq(&left[..], &planted[1..]);
     }
     let marks: Vec<(String, i32)> = b
         .postgres()
@@ -817,8 +835,8 @@ async fn rows_written_during_the_backup() {
         );
     }
 
-    // `doctor` leaves out the day of provenance `off`: the event kept there is no fault, and the restore left no other,
-    // so it exits 0 on this record (docs/spec/deploy.md#restore, step 9).
+    // The three events that stay are no fault, and the restore left no other, so `doctor` exits 0 on this record
+    // (docs/spec/deploy.md#restore, step 9).
     let doctor = async || {
         doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
             .await

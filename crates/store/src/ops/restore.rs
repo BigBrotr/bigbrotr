@@ -21,11 +21,14 @@ use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::target::{Target, failed, safe_segment};
 use super::backup::verify::{PgFile, copy_files};
 use super::backup::{LOCK_WAIT, Lock, manifests, named};
+use super::prune::kept;
 use super::rebuild::{self, Statistics};
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
-use super::{Begin, Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, Plan, REBUILT, doctor, thousands};
+use super::{
+    Begin, Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, Plan, REBUILT, doctor, sighted, thousands,
+};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
@@ -786,8 +789,9 @@ async fn restore_clickhouse(
 }
 
 /// docs/spec/data.md#write-chain, "After a restore": for each insert day at and after the cut whose provenance was
-/// `all` (`config_log`, `OFF_DAYS`), the events with no restored sighting at or after the cut are removed; each such
-/// day that holds events is marked for the locators. Returns the rows removed and the days marked.
+/// `all` (`config_log`, `OFF_DAYS`), the events with no restored sighting at or after the cut are removed, but for those
+/// that a prune left with none (`sighted`, `prune::kept`); each such day that holds events is marked for the locators.
+/// Returns the rows removed and the days marked.
 async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
     let ch = store.clickhouse();
     let at = || ch_error("remove the events without a restored sighting");
@@ -803,8 +807,11 @@ async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
     let mut marked = 0;
     let now = SystemTime::now();
     for day in days {
+        let of_day = format!("ins = {day}");
         let filter = format!(
-            "ins = {day} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE ins >= {cut})"
+            "{of_day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE ins >= {cut})",
+            sighted(),
+            kept::unnamed(&of_day)
         );
         let n: u64 = ch
             // The events, not their copies: an unmerged repeat row is one event (docs/spec/data.md#exact-counts).

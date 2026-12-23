@@ -18,7 +18,7 @@ pub use day::{Day, check_day, closed_days};
 pub use parts::{Parts, broken_parts};
 
 use super::progress::{self, Bar};
-use super::prune::Run;
+use super::prune::{Run, kept};
 use super::stop::Stop;
 use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
 use crate::calendar;
@@ -46,6 +46,11 @@ pub struct DoctorDoc {
     pub data: Option<Data>,
     /// `null` while a migration is pending.
     pub invariants: Option<Invariants>,
+    /// The events with no sighting that `prune --import` kept, as collect can have received them with no trace
+    /// (docs/spec/data.md#prune-kept): `events_without_sighting` counts none of them. Absent when there is none, and
+    /// while a migration is pending (v0.4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events_kept_by_prune: Option<u64>,
     /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were
     /// read on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day
     /// on the record (v0.3).
@@ -128,7 +133,8 @@ pub struct Invariants {
     /// Event keys `(created_at, id)` of `sightings` with no row in `events`.
     pub sightings_without_event: u64,
     /// Event keys of `events` with no row in `sightings`. The insert days that had provenance `off` for any part of
-    /// the day (`config_log`) are left out: collect writes no sighting then. From v0.2 a key that an `epoch_journal`
+    /// the day (`config_log`) are left out: collect writes no sighting then. So are the months that
+    /// `prune --provenance` removed, and the events of `events_kept_by_prune`. From v0.2 a key that an `epoch_journal`
     /// row holds after the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).
     pub events_without_sighting: u64,
     /// Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of
@@ -297,6 +303,8 @@ pub async fn run_with(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
 struct Record {
     data: Data,
     invariants: Invariants,
+    /// The events that a prune kept with no sighting (`prune::kept`).
+    kept: u64,
     checked_to: Option<Day>,
     /// Per check of `CHECKS`, the stored days with a count above 0.
     stored_days: [Vec<Day>; 2],
@@ -331,6 +339,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         let data = data(store).await?;
         let (invariants, checked_to, stored_days, cuts) =
             invariants(store, wait, today, full, day::memory(clickhouse_share)).await?;
+        let kept = kept::count(store).await?;
         let detached = broken_parts(store).await?;
         let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();
@@ -339,6 +348,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         Some(Record {
             data,
             invariants,
+            kept,
             checked_to,
             stored_days,
             cuts,
@@ -515,15 +525,16 @@ impl DoctorDoc {
                 .unwrap_or(u32::MAX)
         };
         let (warn, fail) = (of(Severity::Warning), of(Severity::Problem));
-        let (data, invariants, invariants_checked_to, detached_parts, parts) = match record {
+        let (data, invariants, kept, invariants_checked_to, detached_parts, parts) = match record {
             Some(r) => (
                 Some(r.data),
                 Some(r.invariants),
+                (r.kept > 0).then_some(r.kept),
                 r.checked_to.map(day::date),
                 Some(r.detached),
                 r.parts,
             ),
-            None => (None, None, None, None, None),
+            None => (None, None, None, None, None, None),
         };
         DoctorDoc {
             format: DoctorFormat::V1,
@@ -533,6 +544,7 @@ impl DoctorDoc {
             schema,
             data,
             invariants,
+            events_kept_by_prune: kept,
             invariants_checked_to,
             detached_parts,
             parts,
