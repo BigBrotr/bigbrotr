@@ -9,7 +9,7 @@
 #                       shorter span, to see how it moves with the span
 #   --relays K          copy only the sightings of K relays of the record (the K lowest cityHash64 of the relay
 #                       number): the cost at fewer relays per event
-#   --keep              keep the scratch database (its name is printed)
+#   --keep              keep the scratch database (its name is printed); a test removes it 30 minutes after its last write
 #
 # Steps: the DDL of bigbrotr.sightings is read from the source, so the copies follow the live schema. Four tables
 # in a new database t_<unix>_<hex> of the development ClickHouse ($BB_TEST_CLICKHOUSE, the value of tools/gate) differ

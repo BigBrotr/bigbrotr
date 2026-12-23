@@ -282,9 +282,11 @@ fn connect_after_up_wait() -> Result<(), String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn installation_value() {
     let db = TempDb::new().await;
+    // The data on the volume that the image declares, not in the memory of compose.yaml, which a restart empties.
     let project = Project::new(
         "services:
   postgres:
+    tmpfs: !override []
     ports: !override ['127.0.0.1::5432']
     environment: {POSTGRES_INITDB_ARGS: --no-sync}
     healthcheck: {interval: 100ms, retries: 1200}",
