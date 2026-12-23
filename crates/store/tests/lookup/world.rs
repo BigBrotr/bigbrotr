@@ -561,3 +561,93 @@ pub(crate) async fn sessions(db: &TempDb, all: &[Ses]) {
 pub(crate) fn n(len: usize) -> u64 {
     u64::try_from(len).unwrap()
 }
+
+/// Nine relays over the states, the health words and two networks, whose newest `open` ran at `at`: 1, 2 and 3 on
+/// addresses in Germany, 4 and 5 in the United States, 6 and 7 on one address in the CDN ranges, 8 on Tor, and 9
+/// reached no address. The address of 1 was in France until the edition of the database changed; the newest lookup is
+/// 40 days old, older than every check that the list shows. An address in the CDN ranges has the country of its edge.
+pub(crate) async fn placed(db: &TempDb, at: i64) {
+    let relays = [
+        R::active(1, "wss://p1.example", 1, "up"),
+        R::active(2, "wss://p2.example", 2, "up"),
+        R::active(3, "wss://p3.example", 3, "unknown"),
+        R::active(4, "wss://p4.example", 4, "down"),
+        R::active(5, "wss://p5.example", 5, "up").state("dormant"),
+        R::active(6, "wss://p6.example", 6, "up"),
+        R::active(7, "wss://p7.example", 7, "up"),
+        R::active(
+            8,
+            "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion",
+            8,
+            "up",
+        ),
+        R::active(9, "wss://p9.example", 9, "up").state("blocked"),
+    ];
+    registry(db, &relays).await;
+    let ips = [
+        "::ffff:192.0.2.1",
+        "::ffff:192.0.2.2",
+        "::ffff:192.0.2.3",
+        "::ffff:198.51.100.4",
+        "::ffff:198.51.100.5",
+        "::ffff:203.0.113.9",
+        "::ffff:203.0.113.9",
+    ];
+    let mut rows: Vec<Chk> = (1u32..)
+        .zip(ips)
+        .map(|(n, ip)| Chk {
+            ip: Some(ip),
+            cdn: if n > 5 { "cloudflare" } else { "" },
+            family: Some("v4"),
+            ..Chk::census("open", n, n, at, "ok").ms(100)
+        })
+        .collect();
+    rows.push(Chk::census("open", 8, 8, at, "ok").ms(900));
+    rows.push(Chk::census("open", 9, 9, at, "fail").reason("dns"));
+    checks(db, &rows).await;
+    let lookups = [
+        ("192.0.2.1", 90, "2026-10", "FR", ""),
+        ("192.0.2.1", 40, "2026-11", "DE", ""),
+        ("192.0.2.2", 40, "2026-11", "DE", ""),
+        ("192.0.2.3", 40, "2026-11", "DE", ""),
+        ("198.51.100.4", 40, "2026-11", "US", ""),
+        ("198.51.100.5", 40, "2026-11", "US", ""),
+        ("203.0.113.9", 40, "2026-11", "US", "cloudflare"),
+    ];
+    for (ip, days, edition, country, cdn) in lookups {
+        let place = format!(
+            "INSERT INTO ip_info (ip, edition, country, cdn) VALUES (toIPv6('{ip}'), '{edition}', '{country}', '{cdn}')"
+        );
+        ch(db, &place).await;
+        let check = format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ip, ip_edition) \
+             VALUES ('geo', 1, 0, {}, 1, 1, 1, 'ok', toIPv6('{ip}'), '{edition}')",
+            ch_ms(at - days * DAY)
+        );
+        ch(db, &check).await;
+    }
+}
+
+/// The body `body` of `docs`, and the `nip11` checks of `relay` that fetched it at `at`; gives its SHA-256.
+pub(crate) async fn fetched(db: &TempDb, relay: u32, body: &[u8], at: &[i64]) -> String {
+    // a body of 1 MiB is a statement of 2 MiB
+    let engine = db.clickhouse().clone();
+    let engine = engine.with_setting("max_query_size", "8388608");
+    let hex = hex::encode(body);
+    let sha256 = format!("SELECT lower(hex(SHA256(unhex('{hex}'))))");
+    let sha256: String = engine.query_raw(&sha256).fetch_one().await.unwrap();
+    let doc = format!(
+        "INSERT INTO docs (sha256, body, first_at) VALUES (unhex('{sha256}'), unhex('{hex}'), {})",
+        ch_ms(at[0])
+    );
+    engine.query_raw(&doc).execute().await.unwrap();
+    for at in at {
+        let check = format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc) \
+             SELECT 'nip11', host, id, {}, 1, 1, 1, 'ok', unhex('{sha256}') FROM relays WHERE id = {relay}",
+            ch_ms(*at)
+        );
+        ch(db, &check).await;
+    }
+    sha256
+}

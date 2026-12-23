@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
     RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
 };
 use bigbrotr_core::relay_state::Words;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use serde::{Deserialize, Serialize};
 
 use super::addresses::{self, Newest};
@@ -67,6 +67,8 @@ pub struct RelayFilter {
     pub requires: Option<Requires>,
     /// ISO 3166 codes, in capitals.
     pub country: Vec<String>,
+    /// The one relay of this URL.
+    pub url: Option<RelayUrl>,
     /// A substring of the URL, in any case.
     pub q: Option<String>,
     pub sort: Sort,
@@ -112,6 +114,9 @@ impl RelayFilter {
         if let Some(r) = self.requires {
             f.insert("requires", word(&r));
         }
+        if let Some(url) = &self.url {
+            f.insert("url", url.as_str().into());
+        }
         if let Some(q) = &self.q {
             f.insert("q", q.as_str().into());
         }
@@ -144,6 +149,10 @@ impl RelayFilter {
                     .as_ref()
                     .is_some_and(|x| x.eq_ignore_ascii_case(s))
             })
+            && self
+                .url
+                .as_ref()
+                .is_none_or(|url| url.as_str() == i.url && !(hides_paths && url.secret_path()))
             && self.q.as_ref().is_none_or(|q| {
                 let hidden = || canonical(&i.url).map(|url| url.shown()).ok();
                 let url = hides_paths.then(hidden).flatten();

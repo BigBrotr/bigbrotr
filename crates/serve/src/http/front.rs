@@ -80,6 +80,7 @@ pub(super) async fn front(
     next: Next,
 ) -> Response {
     let started = Instant::now();
+    app.count();
     let peer = request
         .extensions_mut()
         .remove::<ConnectInfo<Peer>>()

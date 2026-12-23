@@ -3,6 +3,7 @@
 //! gives a secret relay path to an `ops` token alone.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::extract::{FromRequestParts, Request};
 use axum::http::HeaderMap;
@@ -29,6 +30,7 @@ pub struct App {
     anonymous: Option<Arc<Query>>,
     /// What this serve is and runs with, for the resources about the installation.
     pub installation: Installation,
+    requests: AtomicU64,
 }
 
 impl App {
@@ -37,6 +39,7 @@ impl App {
         App {
             access,
             installation,
+            requests: AtomicU64::new(0),
             read: Arc::new(operator.hiding_paths()),
             ops: Arc::new(operator),
             anonymous: None,
@@ -54,6 +57,15 @@ impl App {
             anonymous: Some(Arc::new(anonymous.anonymous())),
             ..App::private(access, operator, installation)
         }
+    }
+
+    /// The requests since the start, also the refused ones.
+    pub fn requests(&self) -> u64 {
+        self.requests.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn count(&self) {
+        self.requests.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The caller of a request for the raw `path`, at `now_s`. `None`: a request without a token in `private` mode, for

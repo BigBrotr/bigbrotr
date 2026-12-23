@@ -157,6 +157,7 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
             Requires::Payment => lookup::Requires::Payment,
         }),
         country: args.country.clone(),
+        url: None,
         q: None,
         sort: match args.sort {
             // `list` refused `UnexplainedShare`.

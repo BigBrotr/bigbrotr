@@ -10,6 +10,7 @@ mod date;
 mod deploy;
 mod doc;
 mod event;
+mod heartbeat;
 mod host;
 mod https;
 mod init;

@@ -14,6 +14,8 @@ use common::role::{Collect as Role, clickhouse_url, get, listening, postgres_url
 use serde_json::Value;
 
 mod common;
+#[path = "common/record.rs"]
+mod record;
 
 /// A folder of its own under the target folder, removed at the end of the test.
 struct Folder(PathBuf);
@@ -336,11 +338,21 @@ fn status_of(addr: SocketAddr, path: &str, secret: &str) -> u16 {
     page(addr, path, &[&format!("Authorization: Bearer {secret}")]).0
 }
 
+/// The status row of serve: its state, its address, its access mode and the requests that it counts.
+async fn status_row(db: &TempDb) -> Option<(String, String, String, i64)> {
+    let sql = "SELECT state, fields->>'listen', fields->>'access_mode', (fields->>'requests')::bigint \
+               FROM role_status WHERE role = 'serve'";
+    let row = db.postgres().query_opt(sql, &[]).await.unwrap()?;
+    Some((row.get(0), row.get(1), row.get(2), row.get(3)))
+}
+
 /// Property: `serve` starts from the file, the tokens and the cookie key of an installation; its start line names the
 /// access mode and the tokens; it answers the API document on its address to a token and to nobody else, and `/readyz`
-/// and `health serve` say that it is ready. A surface that `[serve] surfaces` leaves out answers nothing. SIGTERM ends it with exit 0 and SIGINT with
-/// 130, and no line of its log holds a secret. Source of truth: docs/spec/api.md#access (the session),
-/// docs/spec/deploy.md#monitoring (`/readyz`), docs/spec/config.md#serve (`surfaces`).
+/// and `health serve` say that it is ready. A surface that `[serve] surfaces` leaves out answers nothing. SIGTERM ends it
+/// with exit 0 and SIGINT with 130, and no line of its log and no part of `/v1/config` holds a secret. Its status row says
+/// `running` with the address, the access mode and the requests while it runs, and `stopped` after both signals. Source
+/// of truth: docs/spec/api.md#access (the session), docs/spec/deploy.md#monitoring (`/readyz`), docs/spec/config.md#serve
+/// (`surfaces`), docs/spec/data.md#postgresql (`role_status`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_starts_and_stops() {
     let db = TempDb::new().await;
@@ -363,6 +375,27 @@ async fn serve_starts_and_stops() {
         }
         assert_eq!(status_of(addr, "/v1/nothing", &ops()), 404);
         assert_eq!(status_of(addr, "/v1/meta", &ops()), document);
+        if document == 200 {
+            wait_until("the status row of serve", &role, || async {
+                status_row(&db).await.is_some_and(|row| row.3 > 0)
+            })
+            .await;
+            let (state, listen, access, _) = status_row(&db).await.unwrap();
+            let shown = [state, listen, access].map(Value::from);
+            assert_eq!(
+                shown,
+                ["running".into(), line["addr"].clone(), "private".into()]
+            );
+            let (status, _, config) = page(addr, "/v1/config", &[&bearer]);
+            assert_eq!(status, 200, "{config}");
+            clean(&config);
+            for file in fs::read_dir(folder.0.join("secrets")).unwrap() {
+                let text = fs::read_to_string(file.unwrap().path()).unwrap();
+                for word in text.split_whitespace().filter(|w| w.len() > 10) {
+                    assert!(!config.contains(word));
+                }
+            }
+        }
         assert_eq!(get(listening(&role).await, "/readyz").await.unwrap().0, 200);
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         assert_eq!(
@@ -371,9 +404,97 @@ async fn serve_starts_and_stops() {
         );
         let (status, log) = role.signal(signal).await;
         assert_eq!(status.code(), Some(exit), "{log}");
+        assert_eq!(status_row(&db).await.unwrap().0, "stopped");
         clean(&log);
         assert!(!log.contains("\"level\":\"warn\""), "{log}");
     }
+}
+
+/// Property: `meta`, `relay list --count-by` and `relay show --nip11` with `--json` print the document that their route
+/// gives to a token, of a relay with two versions of its NIP-11 document and of one with none; a relay outside the
+/// registry, and a version that the relay never gave, exit 4 and are `404`. Source of truth: the two surfaces, each
+/// against the other, and the rows written here (docs/spec/cli.md#short-commands, docs/spec/cli.md#relay).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_equal_routes() {
+    let db = record::database().await;
+    let now = record::now_ms();
+    let relays = [
+        record::R::active(1, "wss://relay.example.com", 1, "up"),
+        record::R::active(2, "wss://quiet.example.com", 2, "down"),
+    ];
+    record::registry(&db, &relays, now).await;
+    let versions = [("aa", 9, r#"{"name":"a"}"#), ("bb", 3, "<html>")];
+    for (byte, hours, body) in versions {
+        let at = (now - hours * record::HOUR) / 1000;
+        let doc = format!(
+            "INSERT INTO docs (sha256, body, first_at) VALUES (unhex(repeat('{byte}', 32)), {}, {at})",
+            record::quote(body)
+        );
+        record::ch(&db, &doc).await;
+        let check = format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc) \
+             VALUES ('nip11', 1, 1, {at}, 1, 1, 1, 'ok', unhex(repeat('{byte}', 32)))"
+        );
+        record::ch(&db, &check).await;
+    }
+    let (folder, env) = installed(&db, "").await;
+    let (role, addr, _) = serving(&env).await;
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let bearer = format!("Authorization: Bearer {}", ops());
+    let read = |args: &[&str], path: &str| {
+        let (exit, shown, _) = folder.run(&[args, &["--json"]].concat(), &env);
+        let (status, _, body) = page(addr, path, &[&bearer]);
+        let of = |text: &str| {
+            let mut doc: Value = serde_json::from_str(text).unwrap_or_default();
+            if let Some(doc) = doc.as_object_mut() {
+                doc.remove("as_of_ms");
+            }
+            doc
+        };
+        ((exit, of(&shown)), (status, of(&body)))
+    };
+    let nip11 = "/v1/relays/wss/relay.example.com/-/nip11";
+    let [a, b] = versions.map(|(byte, ..)| byte.repeat(32));
+    for (args, path, key, want) in [
+        (
+            &["meta"][..],
+            "/v1/meta".to_owned(),
+            "/access_mode",
+            "private".into(),
+        ),
+        (
+            &["relay", "list", "--scope", "known", "--count-by", "health"],
+            "/v1/relays/counts?by=health&scope=known".to_owned(),
+            "/total",
+            2.into(),
+        ),
+        (
+            &["relay", "show", "relay.example.com", "--nip11"],
+            nip11.to_owned(),
+            "/items/0/sha256",
+            b.as_str().into(),
+        ),
+        (
+            &["relay", "show", "quiet.example.com", "--nip11"],
+            "/v1/relays/wss/quiet.example.com/-/nip11".to_owned(),
+            "/items",
+            Value::Array(Vec::new()),
+        ),
+    ] {
+        let ((exit, shown), (status, body)) = read(args, &path);
+        assert_eq!((exit, status), (Some(0), 200), "{args:?} {shown} {body}");
+        assert_eq!(shown, body, "{args:?}");
+        assert_eq!(shown.pointer(key), Some(&want), "{args:?} {shown}");
+    }
+    let (status, _, body) = page(addr, &format!("{nip11}/{a}"), &[&bearer]);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, &body["document"]["name"]), (200, &"a".into()));
+    let unknown = &["relay", "show", "nowhere.example.com", "--nip11"];
+    let ((exit, _), (status, _)) = read(unknown, "/v1/relays/wss/nowhere.example.com/-/nip11");
+    assert_eq!((exit, status), (Some(4), 404));
+    let never = format!("/v1/relays/wss/quiet.example.com/-/nip11/{a}");
+    assert_eq!(status_of(addr, &never, &ops()), 404);
+    drop(role);
 }
 
 /// Property: serve refuses, before it listens: with exit 2 a missing or empty tokens file, one with a line that does

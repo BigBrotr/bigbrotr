@@ -482,7 +482,7 @@ async fn etag_304() {
 
 /// Every log line of the process as JSON text, at every level: one subscriber for the binary, because tracing asks
 /// each callsite once which subscriber wants it.
-fn log() -> Arc<Mutex<Vec<u8>>> {
+pub(crate) fn log() -> Arc<Mutex<Vec<u8>>> {
     #[derive(Clone)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
     impl Write for Lines {
@@ -810,7 +810,7 @@ async fn errors_of_the_router() {
         Document(json!({ "n": n }))
     }
     #[utoipa::path(get, path = "/v1/probe/conflict")]
-    async fn conflict() -> StatusCode {
+    async fn conflict() -> impl axum::response::IntoResponse {
         StatusCode::CONFLICT
     }
     let log = log();

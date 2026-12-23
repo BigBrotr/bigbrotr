@@ -1159,7 +1159,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
                "vantage": { "families": ["v4", "v6"], "geohash": "u0", "asn": 24940 } },
   "open_success": { "last": "7d", "attempted": 336, "ok": 329, "limited": 2, "refused": 2, "unknown": 3 },
   "links": { "checks": "/v1/relays/wss/relay.example.com/-/checks",
-             "docs": "/v1/relays/wss/relay.example.com/-/docs",
+             "nip11": "/v1/relays/wss/relay.example.com/-/nip11",
              "sessions": "/v1/relays/wss/relay.example.com/-/sessions" },
   "as_of_ms": 1796825200000
 }

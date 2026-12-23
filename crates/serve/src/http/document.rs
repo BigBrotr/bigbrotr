@@ -6,8 +6,12 @@ use std::collections::BTreeMap;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use bigbrotr_core::doc::Named;
 use serde::Serialize;
 use serde_json::value::RawValue;
+use utoipa::IntoResponses;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::response::{Response as Described, ResponseBuilder};
 
 use super::front::{AS_OF, OfACut};
 use super::problem::Problem;
@@ -47,6 +51,14 @@ impl<T: Serialize> IntoResponse for Document<T> {
             response.extensions_mut().insert(OfACut);
         }
         response
+    }
+}
+
+/// What `/openapi.json` and the index of the routes say of a handler that returns this document.
+impl<T: Named> IntoResponses for Document<T> {
+    fn responses() -> BTreeMap<String, RefOr<Described>> {
+        let answer = ResponseBuilder::new().description(T::format()).build();
+        BTreeMap::from([("200".to_owned(), answer.into())])
     }
 }
 

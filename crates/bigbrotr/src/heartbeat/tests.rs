@@ -15,7 +15,7 @@ use bigbrotr_net::addr::TokioClock;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::testkit::{Manual, TempDb};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::*;
@@ -49,7 +49,9 @@ struct Beat {
 
 impl Beat {
     async fn start(url: &str, fields: watch::Receiver<Map<String, Value>>, wait: Duration) -> Beat {
-        let heartbeat = Heartbeat::connect(url, at(0), fields, wait).await.unwrap();
+        let fields = move || fields.borrow().clone();
+        let heartbeat = Heartbeat::connect(url, Role::Census, at(0), fields, wait);
+        let heartbeat = heartbeat.await.unwrap();
         let (ticks, ticked) = mpsc::channel(1);
         let (clean, stop) = oneshot::channel();
         Beat {

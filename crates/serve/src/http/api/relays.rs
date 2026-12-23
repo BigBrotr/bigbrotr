@@ -6,7 +6,7 @@ use bigbrotr_core::doc::{
     SessionsDoc,
 };
 use bigbrotr_core::nip19::{Input, decode};
-use bigbrotr_query::{CheckFilter, RelayFilter, SessionFilter, country_code};
+use bigbrotr_query::{CheckFilter, RelayFilter, Scope, SessionFilter, country_code};
 
 use super::{Answer, clock};
 use crate::http::params::{self, Params};
@@ -26,8 +26,8 @@ pub(super) fn routes(routes: Routes) -> Routes {
 /// The parameters that say which relays, in every resource that lists or counts them.
 fn matching(p: &mut Params) -> RelayFilter {
     let text = |text: &str| Ok(text.to_owned());
-    RelayFilter {
-        scope: p.one("scope", params::word).unwrap_or_default(),
+    let scope = p.one("scope", params::word);
+    let mut filter = RelayFilter {
         state: p.list("state", params::word),
         health: p.list("health", params::word),
         network: p.list("network", params::word),
@@ -35,18 +35,21 @@ fn matching(p: &mut Params) -> RelayFilter {
         software: p.one("software", text),
         requires: p.one("requires", params::word),
         country: p.list("country", country_code),
+        url: p.one("url", params::relay),
         q: p.one("q", text),
         ..RelayFilter::default()
-    }
+    };
+    // the relay of a URL is looked for in the whole registry
+    let whole = filter.url.as_ref().map(|_| Scope::Known);
+    filter.scope = scope.or(whole).unwrap_or_default();
+    filter
 }
 
 /// The relays of the registry, with the counts of all of them
 #[utoipa::path(get, path = "/v1/relays")]
 async fn relays(caller: Caller, mut p: Params) -> Answer<RelaysDoc> {
-    let filter = RelayFilter {
-        sort: p.one("sort", params::word).unwrap_or_default(),
-        ..matching(&mut p)
-    };
+    let mut filter = matching(&mut p);
+    filter.sort = p.one("sort", params::word).unwrap_or_default();
     let page = p.page();
     p.done()?;
     let core = caller.query();

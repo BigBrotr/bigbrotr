@@ -1,12 +1,16 @@
 //! An error on its way to the reader (docs/spec/api.md#errors). A handler or an extractor gives a `Problem`; the front
 //! layer (`front`) writes it, because only it knows the id of the request.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_query::ReadError;
+use utoipa::IntoResponses;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::response::{Response as Described, ResponseBuilder};
 
 /// How long a client waits before it asks again for what an index of a marked day misses (start value): maintain
 /// starts the rebuild of a marked day at its next tick.
@@ -177,6 +181,14 @@ impl From<ReadError> for Problem {
             retry_after_s: matches!(e, ReadError::IndexIncomplete { .. }).then_some(INDEX_RETRY_S),
             doc: Box::new(e.problem()),
         }
+    }
+}
+
+/// Every operation can end in a problem.
+impl IntoResponses for Problem {
+    fn responses() -> BTreeMap<String, RefOr<Described>> {
+        let problem = ResponseBuilder::new().description("bigbrotr.problem/1");
+        BTreeMap::from([("default".to_owned(), problem.build().into())])
     }
 }
 

@@ -8,10 +8,11 @@ pub mod stages;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
-    Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus, CollectRelays,
-    CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag, MaintainStatus,
-    Memory, MemoryUse, RoleState, Roles, SchemaVersions, Seen, SetupGap, SetupId, SetupState,
-    StatusDoc, StatusFormat, Traffic, Verdict, VerdictState, VerifyCycle,
+    AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
+    CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag,
+    MaintainStatus, Memory, MemoryUse, RoleState, Roles, SchemaVersions, Seen, ServeStatus,
+    SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState,
+    VerifyCycle,
 };
 use bigbrotr_core::num::{float, whole};
 use bigbrotr_core::time::Date;
@@ -29,6 +30,7 @@ use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 use crate::{Query, ReadError};
 use stages::{Collect, Inputs};
@@ -179,6 +181,26 @@ fn census(row: &RoleStatus, now_ms: i64) -> CensusStatus {
     }
 }
 
+/// `None` for a row without the fields that every tick of serve writes.
+fn serve(row: &RoleStatus, now_ms: i64) -> Option<ServeStatus> {
+    let (state, heartbeat_age_s) = role_state(row, now_ms);
+    Some(ServeStatus {
+        state,
+        since_ms: unix_ms(row.since),
+        heartbeat_age_s,
+        listen: field(row, "listen")?,
+        access_mode: field(row, "access_mode")?,
+        requests: field(row, "requests")?,
+    })
+}
+
+/// The `fields` that a tick of serve writes: the address and the access mode of its listener, and the requests since
+/// its start.
+pub fn serve_fields(listen: &str, access: AccessMode, requests: u64) -> Map<String, Value> {
+    let fields = json!({"listen": listen, "access_mode": access, "requests": requests});
+    fields.as_object().cloned().unwrap_or_default()
+}
+
 fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
     let (state, heartbeat_age_s) = role_state(row, now_ms);
     MaintainStatus {
@@ -268,6 +290,7 @@ fn judged(
     let states = [
         ("collect", roles.collect.as_ref().map(|r| r.state)),
         ("census", roles.census.as_ref().map(|r| r.state)),
+        ("serve", roles.serve.as_ref().map(|r| r.state)),
         ("maintain", roles.maintain.as_ref().map(|r| r.state)),
     ];
     let stale = states.iter().find(|(_, s)| *s == Some(RoleState::Stale));
@@ -671,8 +694,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     let roles = Roles {
         collect: role,
         census: own(Role::Census).map(|r| census(r, now_ms)),
-        // Its line comes with v0.6 (docs/spec/cli.md#status).
-        serve: None,
+        serve: own(Role::Serve).and_then(|r| serve(r, now_ms)),
         maintain: maintain_row.map(|r| maintain(r, now_ms)),
     };
     // maintain writes the row of every rule at its first evaluation, so no row means that no rule was evaluated.

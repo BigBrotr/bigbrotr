@@ -5,13 +5,14 @@
 
 use std::sync::Arc;
 
-use axum::Router;
 use axum::handler::Handler;
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
 use axum::routing::{MethodFilter, MethodRouter, get, on};
+use axum::{Extension, Router};
+use bigbrotr_core::doc::{IndexRoute, RouteAccess};
 use utoipa::openapi::path::{HttpMethod, Paths};
-use utoipa::openapi::{InfoBuilder, OpenApi};
+use utoipa::openapi::{InfoBuilder, OpenApi, RefOr};
 
 use super::caller::{App, ops_only};
 use super::document::Document;
@@ -59,7 +60,12 @@ impl Pages {
 pub struct Routes {
     mounted: Pages,
     paths: Paths,
+    listed: Vec<IndexRoute>,
 }
+
+/// The routes of `/v1` as its index lists them.
+#[derive(Clone)]
+pub(super) struct Listed(pub(super) Arc<[IndexRoute]>);
 
 impl Routes {
     /// Serves `handler` to every caller, at the path and the method of its annotation: `public(__path_event, event)`
@@ -71,7 +77,7 @@ impl Routes {
         H: Handler<T, Arc<App>>,
         T: 'static,
     {
-        self.mount(path, handler, Pages::public)
+        self.mount(path, handler, RouteAccess::Public)
     }
 
     /// Serves `handler`, an operator resource, to a token with the scope `ops`.
@@ -82,15 +88,10 @@ impl Routes {
         H: Handler<T, Arc<App>>,
         T: 'static,
     {
-        self.mount(path, handler, Pages::ops)
+        self.mount(path, handler, RouteAccess::Ops)
     }
 
-    fn mount<P, H, T>(
-        mut self,
-        _: P,
-        handler: H,
-        marked: fn(Pages, &str, MethodRouter<Arc<App>>) -> Pages,
-    ) -> Routes
+    fn mount<P, H, T>(mut self, _: P, handler: H, access: RouteAccess) -> Routes
     where
         P: utoipa::Path,
         H: Handler<T, Arc<App>>,
@@ -101,14 +102,30 @@ impl Routes {
             .fold(MethodRouter::new(), |route, method| {
                 route.merge(on(filter(method), handler.clone()))
             });
-        self.mounted = marked(self.mounted, &P::path(), route);
+        self.mounted = match access {
+            RouteAccess::Public => self.mounted.public(&P::path(), route),
+            RouteAccess::Ops => self.mounted.ops(&P::path(), route),
+        };
+        let operation = P::operation();
+        // the description of the answer is the name of its document, from the type that the handler returns
+        let document = match operation.responses.responses.get("200") {
+            Some(RefOr::T(answer)) => answer.description.clone(),
+            _ => String::new(),
+        };
+        self.listed.extend(P::methods().iter().map(|m| IndexRoute {
+            method: name(m).to_owned(),
+            path: P::path(),
+            document: document.clone(),
+            access,
+        }));
         self.paths
-            .add_path_operation(P::path(), P::methods(), P::operation());
+            .add_path_operation(P::path(), P::methods(), operation);
         self
     }
 
     /// The router of the routes, and `/openapi.json` with what they say of themselves.
-    pub(super) fn into_router(self) -> Router<Arc<App>> {
+    pub(super) fn into_router(mut self) -> Router<Arc<App>> {
+        self.listed.sort_by(|a, b| a.path.cmp(&b.path));
         let info = InfoBuilder::new()
             .title("BigBrotr")
             .version(env!("CARGO_PKG_VERSION"))
@@ -117,6 +134,21 @@ impl Routes {
         self.mounted
             .public("/openapi.json", get(|| async move { Document(document) }))
             .into_router()
+            .layer(Extension(Listed(self.listed.into())))
+    }
+}
+
+/// The name of `method` on the wire.
+fn name(method: &HttpMethod) -> &'static str {
+    match method {
+        HttpMethod::Get => "GET",
+        HttpMethod::Put => "PUT",
+        HttpMethod::Post => "POST",
+        HttpMethod::Delete => "DELETE",
+        HttpMethod::Options => "OPTIONS",
+        HttpMethod::Head => "HEAD",
+        HttpMethod::Patch => "PATCH",
+        HttpMethod::Trace => "TRACE",
     }
 }
 
