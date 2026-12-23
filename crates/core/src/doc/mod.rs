@@ -119,11 +119,11 @@ pub use stats::{
     params_slot,
 };
 pub use status::{
-    AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,
-    Delivery, Disk, Governor, Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory,
-    MemoryUse, NextJob, RankRun, RoleState, Roles, SchemaVersions, ServeStatus, SetupGap, SetupId,
-    SetupState, StatusDoc, StatusFormat, TextIndex, TextIndexStop, Verdict, VerdictState,
-    VerifyCycle,
+    AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
+    CollectStatus, Delivery, Disk, EndedAlert, Governor, HistoryLeft, Ingest, KeepNext, Lag,
+    LargestPart, MaintainStatus, Memory, MemoryUse, NextJob, RankRun, RoleState, Roles,
+    SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat,
+    TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 
 /// One document type of core.
