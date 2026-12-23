@@ -173,14 +173,19 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
 /// The NIP-66 publication of the file: `None` without `[census.publish] enabled = true`, also with a key in place. Its
 /// key is that of `key_file`, or else the identity key; `config::start` refuses a file whose key it cannot read.
 fn monitor(config: &Config, keys: &mut Keys) -> Option<Monitor> {
-    let publish = config.publish.enabled.then_some(&config.publish)?;
-    let file = match publish.key_file {
+    let on = config.publish.enabled.then_some(&config.publish)?;
+    let file = match on.key_file {
         Some(_) => KeyFile::Publish,
         None => KeyFile::Identity,
     };
-    let (identity, census) = (&config.identity, &config.census);
-    let publish = Publish {
-        // The limits of each relay come with the rounds.
+    keys.take(file)
+        .map(|signer| Monitor::new(signer, publish(config)))
+}
+
+/// What the file gives the events. The limits of each relay, the editions and the vantage come with the rounds.
+pub(crate) fn publish(config: &Config) -> Publish {
+    let (publish, identity, census) = (&config.publish, &config.identity, &config.census);
+    Publish {
         relays: publish
             .relays
             .iter()
@@ -193,8 +198,7 @@ fn monitor(config: &Config, keys: &mut Keys) -> Option<Monitor> {
         nip05: identity.nip05.clone(),
         contact: identity.contact.clone(),
         ..Publish::default()
-    };
-    keys.take(file).map(|signer| Monitor::new(signer, publish))
+    }
 }
 
 /// The address databases of the file and the place that the rounds are measured from.

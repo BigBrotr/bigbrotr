@@ -99,19 +99,23 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]   # where 30166, 10166, 10002
 
 ```
 $ bigbrotr config check
-  changed  [census.publish] enabled = false → true
-  effect   census publishes NIP-66: yes
-  served   the relay interface answers REQ by npub16277…af3ram (from v0.9, with "relay" in [serve] surfaces)
-  key      identity_key (BIGBROTR_IDENTITY_KEY_FILE) · npub16277…af3ram
-  relays   wss://relay.damus.io, wss://nos.lol (2) · strictest max_event_tags 2000
-  30166    every hour per relay · about 43,200 events/day at 1,800 relays
-  10166    on change · checks open read nip11 http dns ssl geo
-  extended off (the facts stay in SQL and the API; extended = true publishes them)
-  kind 0   no name ([identity] name is not set): it says what the key is
-  g tag    most precise 4 (from geo_database and its accuracy radius); none for CDN addresses
-  vantage  u0 in the 10166 (auto: egress address in geo_database) · set [census.publish] vantage to change or drop it
-  ok       key file mode 0600, owner bigbrotr
+publication
+  effect    census publishes NIP-66: yes
+  key       identity_key (BIGBROTR_IDENTITY_KEY_FILE) · mode 0600
+            npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+  relays    2 relays: wss://relay.damus.io, wss://nos.lol
+            strictest max_event_tags 2000
+  30166     every hour per relay · about 43,200 events/day at 1,800 relays
+  10166     on change · checks open read nip11 http ssl dns geo
+  extended  off (the facts stay in SQL and the API; extended = true publishes
+            them)
+  kind 0    no name ([identity] name is not set): it says what the key is
+  g tag     most precise 4 (from geo_database and its accuracy radius); none for
+            CDN addresses
+  vantage   u0 in the 10166 (auto: egress address in geo_database)
 ```
+
+This is the file above with a `[census] geo_database`. The relays of the line `30166` are the active ones with health `up`. The limits are those of the stored NIP-11 of each publish relay; one that no census has read counts as having none. A publish relay below the smallest event of a relay that answered every check has a line of its own: `left out of the 30166 delivery: wss://relay.example.org (max_event_tags 13, the smallest event has 14 tags)` ([size](#size)). The place is the one of the newest round. Without the engines these are not known, and a note says why. With the publication off the block is the one line `effect    census publishes NIP-66: no`, also with a key in place. A key file that breaks a file rule is an error (exit 2), and what the edit changes against the running roles is said with every other change ([config.md#config-check](config.md#config-check)). From v0.9 a line `served` says that the relay interface answers a `REQ` by the signing key.
 
 Release: v0.5.
 

@@ -350,6 +350,13 @@ impl Store {
         })
     }
 
+    /// The place that the newest round was measured from (`rounds.vantage`), empty when it was not known; `None` before
+    /// the first round.
+    pub async fn newest_vantage(&self) -> Result<Option<String>, Error> {
+        let newest = Store::newest_round(&self.ch).await?;
+        Ok(newest.map(|round| round.row.vantage))
+    }
+
     /// The `rounds` row with the highest number; `None` before the first.
     pub(crate) async fn newest_round(
         ch: &clickhouse::Client,

@@ -126,7 +126,8 @@ impl Limits {
         }
     }
 
-    fn hold(self, event: &Template) -> bool {
+    /// Whether a relay with these limits takes `event`.
+    pub fn hold(self, event: &Template) -> bool {
         let within = |size: usize, max: Option<u64>| {
             max.is_none_or(|max| u64::try_from(size).is_ok_and(|size| size <= max))
         };
@@ -137,7 +138,7 @@ impl Limits {
 }
 
 /// The bytes of `["EVENT",<event>]` of the signed `event`.
-fn message_length(event: &Template) -> usize {
+pub fn message_length(event: &Template) -> usize {
     let signed = Event {
         id: EventId([0; 32]),
         pubkey: PubKey([0; 32]),
@@ -801,6 +802,35 @@ impl Publish {
         out.extend(self.asn.as_ref().map(|_| ("net", None)));
         out.extend(self.geo.as_ref().map(|_| ("geo", None)));
         out
+    }
+
+    /// The 30166 of a relay that answered every check, with only what no limit takes out: by it `config check` says which
+    /// publish relays get none (docs/spec/nip66.md#size). The one of a relay that answered fewer is smaller.
+    pub fn smallest(&self) -> Template {
+        /// Of ten digits, as each time of an event.
+        const TIME: u64 = 2_000_000_000;
+        let mut base = vec![
+            tag(["d", "wss://relay.example.com/"]),
+            tag(["n", "clearnet"]),
+        ];
+        base.extend(["rtt-open", "rtt-read"].map(|name| tag([name, "100"])));
+        if self.write_probe {
+            base.push(tag(["rtt-write", "100"]));
+        }
+        let time = TIME.to_string();
+        let checks = self.checks();
+        let parts = Parts {
+            base,
+            requirements: ["!auth", "!payment", "!writes", "!pow"]
+                .map(|value| tag(["R", value]))
+                .into(),
+            outcomes: checks
+                .iter()
+                .map(|(name, _)| tag(["c", name, "ok", &time]))
+                .collect(),
+            ..Parts::default()
+        };
+        parts.template(TIME)
     }
 
     /// The 10166 (docs/spec/nip66.md#announcement).

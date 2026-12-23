@@ -1270,6 +1270,26 @@ mod nip66 {
         let full = count(&whole.event);
         assert_eq!(full, [15, 4, 40, body.len(), 2, 2, 1]);
 
+        // The event that `config check` holds the limits against has the tags of the smallest one.
+        let names = |t: &Template| {
+            let name = |t: &Vec<String>| match &*t[0] {
+                "c" | "R" => format!("{} {}", t[0], t[1].trim_start_matches('!')),
+                name => name.to_owned(),
+            };
+            let mut names: Vec<String> = t.tags.iter().map(name).collect();
+            names.sort_unstable();
+            names
+        };
+        let least = to(vec![(url("a"), limits(Some(20), None))]);
+        let least = w.build(&least).unwrap().event;
+        let every_check = Publish {
+            write_probe: true,
+            asn: Some("asn".to_owned()),
+            geo: Some("geo".to_owned()),
+            ..free.clone()
+        };
+        assert_eq!(names(&every_check.smallest()), names(&least));
+
         // Each limit from the whole event down to the smallest one, 20 tags: the parts that are left.
         let mut steps = Vec::new();
         for max in (20..=whole.event.tags.len()).rev() {

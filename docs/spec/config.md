@@ -893,6 +893,8 @@ traffic     live about 2.2 TB a month (estimate)
 estimate    about 481 B per event · history about 673 GB once
             then about 44 GB a month · history guard in about 5 years
             (estimate; seeds.txt 2027-01-20)
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 exposed
