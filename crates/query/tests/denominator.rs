@@ -113,7 +113,12 @@ async fn built(db: &TempDb) {
         covered(db, relay, 202_509, 30, relay != 10, D).await;
         covered(db, relay, 202_510, 31, true, D).await;
     }
-    for table in ["coverage_month", "relay_kind_month", "replication"] {
+    for table in [
+        "coverage_month",
+        "relay_day",
+        "relay_kind_month",
+        "replication",
+    ] {
         done(db, table, D, "ok").await;
     }
 }
@@ -207,7 +212,7 @@ async fn low_coverage_month_wide() {
 
 // Property: while the job of `coverage_month` is a day behind the cut of an answer, because it did not run or failed, the
 // denominators are those of its last day, and the answer names that day: never the relays of the one day over the
-// coverage of the other. Once it has the day, they are those of the cut. Before its first day they are computed from the
+// coverage of the other. Once the jobs have the day, they are those of the cut. Before its first day they come from the
 // sessions, and count what those of the cut covered: no month reads as covered by no relay because a table is empty.
 // Source of truth: the sessions as written here, counted by hand.
 #[tokio::test]
@@ -224,6 +229,7 @@ async fn job_behind_the_cut() {
         ),
     )
     .await;
+    done(&db, "relay_day", D + 1, "ok").await;
     let q = query(&db).await;
     let of = async |cut: u16| kindless(&q, &[202_509], cut).await;
     let first = at(D, [Denominator::Of(of_month((9, 10), 0.7, true))]);
@@ -241,7 +247,53 @@ async fn job_behind_the_cut() {
     done(&db, "coverage_month", D, "failed").await;
     assert_eq!(of(D + 1).await, first);
     covered(&db, 11, 202_509, 30, true, D + 1).await;
+    for table in ["coverage_month", "relay_day"] {
+        done(&db, table, D + 1, "ok").await;
+    }
+    assert_eq!((of(D).await, of(D + 1).await), (first, second));
+}
+
+// Property: the steps of `relay_day` and `coverage_month` do not wait for each other, so while `relay_day` is a day behind
+// the answer is of the last day of `relay_day`: a low coverage that the events of the next day bring is never hidden
+// under the name of that day, and an answer asked again at its own day is the same one. Before the first day of
+// `relay_day` nothing is known, in place of 0 covered relays. Source of truth: the sessions and the events as written
+// here, counted by hand.
+#[tokio::test]
+async fn relay_day_behind() {
+    let db = record().await;
+    // Of the events of 2025-08 the relay 1 has 200 more, so the covered relays have 270 of 300. On the next day the
+    // relay 10, which did not cover 2025-09, gets 3,075, and an eleventh relay, which did, its first ones.
+    let august = SEPTEMBER / DAY - 9;
+    session(&db, 11, D + 1, SEPTEMBER, "ok").await;
+    for (relay, day, ins, events) in [
+        (1, august, D, 200),
+        (10, august, D + 1, 3_075),
+        (11, august + 9, D + 1, 5),
+    ] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO relay_day (relay, day, ins, n) VALUES ({relay}, {day}, {ins}, {events})"
+            ),
+        )
+        .await;
+    }
+    let q = query(&db).await;
+    let of = async |cut: u16| kindless(&q, &[202_509], cut).await;
+    covered(&db, 11, 202_509, 30, true, D + 1).await;
     done(&db, "coverage_month", D + 1, "ok").await;
+    assert_eq!(of(D + 1).await, at(0, [Denominator::NotYet]));
+
+    built(&db).await;
+    done(&db, "coverage_month", D + 1, "ok").await;
+    done(&db, "relay_day", D, "failed").await;
+    let first = at(D, [Denominator::Of(of_month((9, 10), 0.9, false))]);
+    assert_eq!(
+        (of(D).await, of(D + 1).await),
+        (first.clone(), first.clone())
+    );
+    done(&db, "relay_day", D + 1, "ok").await;
+    let second = at(D + 1, [Denominator::Of(of_month((10, 11), 0.08, true))]);
     assert_eq!((of(D).await, of(D + 1).await), (first, second));
 }
 
@@ -308,6 +360,7 @@ async fn turn_of_a_month() {
         "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)",
     )
     .await;
+    done(&db, "relay_day", LAST + 2, "ok").await;
     let q = query(&db).await;
     let empty = MonthCoverage {
         month: "2026-11".to_owned(),

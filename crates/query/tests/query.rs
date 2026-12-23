@@ -26,7 +26,9 @@ use bigbrotr_store::lookup;
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
 
-use common::{A1, ANSWER, T0, bodies, budget, database, filter, query, query_of, run, too_broad};
+use common::{
+    A1, ANSWER, T0, bodies, budget, database, done, filter, query, query_of, run, too_broad,
+};
 use world::{Chk, DAY, HOUR, MIN, R, Ses, url};
 
 /// An URL that no registry of these tests holds.
@@ -561,6 +563,7 @@ async fn doors_have_the_budget() {
     )
     .await;
     let (month, cut) = (202_611, 20_787);
+    done(&db, "relay_day", cut, "ok").await;
     let event = event_id(&id);
     let id = Input::Hex(event);
     let u = &urls[0];
