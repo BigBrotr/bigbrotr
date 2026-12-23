@@ -33,8 +33,10 @@ use bigbrotr_store::writer::{Ack, ColdBytes};
 use bigbrotr_store::{Error, Store};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::MissedTickBehavior;
 
 use super::admit::SharedMap;
+use super::memory::{self, Account, Guard};
 use super::rows::{Rows, Seen};
 use super::stages::{self, Reading, Tally};
 use crate::config::{self, Derived};
@@ -283,6 +285,8 @@ pub(super) struct Steer {
     held: HashSet<RelayId>,
     closed: HashSet<RelayId>,
     live: Live,
+    /// History gives its memory up (docs/spec/flow.md#history-memory).
+    memory: bool,
 }
 
 impl Steer {
@@ -302,17 +306,20 @@ impl Steer {
             held: HashSet::new(),
             closed: HashSet::new(),
             live: Live::Reading,
+            memory: false,
         }
     }
 
-    /// The history pool takes the governor's credit, or 0 while the cold total holds; then the runner gets `neg`, when
-    /// a tick gives one. The runner is woken once both are set, and only when it may start what it could not before:
-    /// the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
+    /// The history pool takes the governor's credit, or 0 while the cold total or the memory of history holds; then the
+    /// runner gets `neg`, when a tick gives one. The runner is woken once both are set, and only when it may start what
+    /// it could not before: the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
     pub(super) fn credit(&self, cold: &ColdBytes, neg: Option<Neg>) {
         let before = self.credit.get();
-        let credit = self
-            .credit
-            .set(if cold.hold { 0 } else { self.wanted.get() });
+        let credit = self.credit.set(if cold.hold || self.memory {
+            0
+        } else {
+            self.wanted.get()
+        });
         self.neg.send_if_modified(|now| {
             let held = *now == Neg::Hold;
             *now = neg.unwrap_or(*now);
@@ -385,6 +392,8 @@ pub(super) struct Summary {
     pub(super) pool: Pool,
     pub(super) net: NetMetrics,
     pub(super) map: SharedMap,
+    /// The memory of history, which the stage and the runner fill.
+    pub(super) account: Account,
     pub(super) gauges: BigbrotrMetrics,
 }
 
@@ -454,6 +463,8 @@ pub(super) struct Flow {
     pub(super) map_entries: Option<u64>,
     /// The `collect` part of the governor row: the governor writes the last value at its tick.
     pub(super) collect: watch::Sender<serde_json::Value>,
+    /// Says when history gives its memory up (docs/spec/flow.md#history-memory).
+    pub(super) memory: Guard,
 }
 
 /// The name of the role on the connection of its schema lock: `migrate` names the holders (docs/spec/deploy.md#upgrade).
@@ -579,7 +590,6 @@ impl Schema {
         tracing::warn!(error = %e, "the schema lock is not read; it is taken again on a new connection");
         let held = self.retake(store).await;
         if let Err(why) = &held {
-            tracing::error!(why = %why, "collect ends with no clean stop");
             self.lost = Some(why.clone());
         }
         held
@@ -638,9 +648,12 @@ impl Flow {
         let mut cold_open = true;
         let mut acks_open = true;
         let mut refused_open = true;
+        let mut look = tokio::time::interval(memory::EVERY);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.on_cold();
         loop {
             tokio::select! {
+                _ = look.tick() => self.on_memory(),
                 at = clock.tick() => {
                     let Some(at) = at else {
                         let held = self.schema.held(&store).await;
@@ -686,6 +699,17 @@ impl Flow {
         let cold = self.cold.borrow_and_update().clone();
         self.steer.cold(&cold);
         self.steer.credit(&cold, None);
+    }
+
+    /// The hold of the memory of history (docs/spec/flow.md#history-memory). The governor reads no memory, so its own
+    /// line stays `calm` meanwhile: this one names the memory.
+    fn on_memory(&mut self) {
+        let Some(reason) = self.memory.judge() else {
+            return;
+        };
+        self.steer.memory = self.memory.held();
+        self.steer.credit(&self.cold.borrow(), None);
+        tracing::info!(credit = self.steer.credit.get(), %reason, "governor");
     }
 
     /// One tick at `at`: the relay status rows, the stage summary of the same instant, then the governor row with it

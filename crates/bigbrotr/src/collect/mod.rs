@@ -18,6 +18,7 @@ mod evidence;
 mod flow;
 mod health;
 mod history;
+mod memory;
 pub(crate) mod metrics;
 mod rows;
 mod scheduler;
@@ -26,6 +27,7 @@ mod stages;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -93,6 +95,16 @@ pub(crate) enum Stopped {
     Interrupt,
 }
 
+impl Stopped {
+    /// The signal, for the last line of the role.
+    fn signal(&self) -> &'static str {
+        match self {
+            Stopped::Term => "SIGTERM",
+            Stopped::Interrupt => "SIGINT",
+        }
+    }
+}
+
 /// How one start of the role ended: stopped by a signal, or paused for a migration announcement or a prune with its
 /// last epoch acknowledged, the schema lock released and the writer closed (docs/spec/collect.md#start-stop-crash, "An
 /// upgrade"; #prune-pause, step 2).
@@ -111,6 +123,17 @@ enum Ended {
     /// The schema lock was lost with its connection and its hold cannot be proven again (`flow::Asked::Lost`): collect
     /// ends with no clean stop (docs/spec/collect.md#start-stop-crash, "An upgrade").
     SchemaLost(Cow<'static, str>),
+}
+
+impl fmt::Display for Ended {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Ended::Store(e) => write!(f, "{e}"),
+            Ended::Host(what, e) => write!(f, "{what} does not start: {e}"),
+            Ended::Engine(host) => write!(f, "the engine host {host} has no address"),
+            Ended::SchemaLost(why) => write!(f, "{why}"),
+        }
+    }
 }
 
 impl From<Error> for Ended {
@@ -177,7 +200,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         &config.since.to_string(),
         derived.split.collect,
     );
-    match runtime.block_on(run(
+    let ended = runtime.block_on(run(
         &ch,
         &pg,
         urls,
@@ -185,7 +208,12 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         pools,
         (setup, tally, logged(&config, list, since)),
         &handles,
-    )) {
+    ));
+    // The last line of a role that ends with an error, for the reader of the log: the problem below is for a terminal.
+    if let Err(why) = &ended {
+        tracing::error!(reason = %why, "collect ends with no clean stop");
+    }
+    match ended {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
         Err(Ended::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
@@ -273,7 +301,10 @@ async fn run(
                 handles.bigbrotr.relays_without_live.set(0);
                 tokio::select! {
                     () = gone_after_free(|| connect(ch, pg)) => {}
-                    how = signals.next() => return Ok(how),
+                    how = signals.next() => {
+                        tracing::info!(reason = how.signal(), "collect stopped in its pause");
+                        return Ok(how);
+                    }
                 }
             }
         }
@@ -300,7 +331,10 @@ impl Inputs<'_> {
         };
         let (started, (of_governor, of_rows), of_stage, engines) = tokio::select! {
             begun = begun => begun?,
-            how = signals.next() => return Ok(Outcome::Stopped(how)),
+            how = signals.next() => {
+                tracing::info!(reason = how.signal(), "collect stopped before its start ended");
+                return Ok(Outcome::Stopped(how));
+            }
         };
         let Started {
             store,
@@ -354,7 +388,9 @@ impl Inputs<'_> {
         let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
+        let account = memory::Account::new(self.setup.room);
         let (hub, toward, checks) = admit::Hub::new();
+        let hub = hub.with_account(account.clone());
         let board = rows::Board::default();
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
@@ -418,6 +454,7 @@ impl Inputs<'_> {
             pool: pool.clone(),
             net: handles.net.clone(),
             map: map_of_flow,
+            account,
             gauges: handles.bigbrotr.clone(),
         };
         let flow = tokio::spawn(
@@ -576,7 +613,10 @@ async fn stop_end(
     chain_ended(ended)?;
     let why = match how {
         Ok(how) => {
-            tracing::info!("collect stopped: the last epoch is acknowledged");
+            tracing::info!(
+                reason = how.signal(),
+                "collect stopped: the last epoch is acknowledged"
+            );
             return Ok(Outcome::Stopped(how));
         }
         Err(why) => why,
@@ -760,6 +800,7 @@ fn governed_flow(
         metrics.clone(),
     )
     .with_wanted_max(wanted_max);
+    let (account, map) = (summary.account.clone(), Arc::clone(&summary.map));
     flow::Flow {
         governor,
         steer: flow::Steer::new(summary.pool.credit(), wanted, neg, actors, shares),
@@ -775,6 +816,7 @@ fn governed_flow(
         dedupe_entries: metrics.dedupe_entries.clone(),
         map_entries: None,
         collect,
+        memory: memory::Guard::new(account, map, stages::cgroup()),
     }
 }
 
@@ -807,14 +849,20 @@ async fn start(
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
     migrated(&store).await?;
+    // Before the lock: its take clears the mark.
+    let clean = store.collect_clean().await?;
     let lock = collect_lock(&store, || connect(ch, pg)).await?;
     let schema = schema(&store).await?;
     let mut writer = store
         .collect_writer(lock)
         .await?
         .with_metrics(metrics.clone());
-    repair(&store, &mut writer).await?;
     let now_ms = crate::date::now_ms();
+    // A kill (the memory limit, a crash of the host) lets no process write why it ends, so the next start says it.
+    if !clean {
+        tracing::warn!("the last run ended without a stop line");
+    }
+    repair(&store, &mut writer).await?;
     store
         .log_config(&ConfigStart {
             at_ms: now_ms,

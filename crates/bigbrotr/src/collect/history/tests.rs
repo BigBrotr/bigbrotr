@@ -38,6 +38,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use super::super::StoreIds;
 use super::super::admit::{self, Admission, Hub};
 use super::super::flow::{self, Actors, Shares, Steer};
+use super::super::memory::Account;
 use super::super::metrics;
 use super::*;
 
@@ -205,6 +206,7 @@ struct Wiring {
 const ROOM: Room = Room {
     arrival: 1 << 30,
     windows: 1 << 30,
+    sessions: 1 << 30,
 };
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
@@ -510,6 +512,7 @@ impl Role {
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
         let (hub, toward, checks) = Hub::new();
+        let hub = hub.with_account(Account::new(wiring.room));
         let (neg_tx, neg) = watch::channel(if wiring.wanted_max.is_some() {
             governor::State::START.neg
         } else {

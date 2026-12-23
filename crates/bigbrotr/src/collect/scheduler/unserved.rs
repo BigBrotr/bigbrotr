@@ -15,6 +15,14 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, RelayId, SessionId, Window};
 use prometheus_client::metrics::counter::Counter;
 
+use crate::collect::memory::Charge;
+
+/// What a wanted id of a running session takes in RAM (docs/spec/flow.md#history-memory): while it is open or failed, its
+/// slot here and its places in the body fetch (`fetch::Fetch`: the entry with its three sets, the set of its session,
+/// the queue); from the first to the end of the session, its places in the lists of the runner (`history::Run`).
+const OPEN_BYTES: u64 = 500;
+const NAMED_BYTES: u64 = 130;
+pub(crate) const WANTED_BYTES: u64 = OPEN_BYTES + NAMED_BYTES;
 /// The failed ids that a session keeps. A failed id frees its wanted row, so the wanted cap does not bound them; a
 /// failure above this counts with no id kept (docs/spec/collect.md#nip77).
 pub(crate) const FAILED_KEPT: usize = 1_000_000;
@@ -40,6 +48,9 @@ pub(crate) struct Tally {
     order: u64,
     /// `wanted` had no room for one of its need ids, so nobody asks its body.
     cut: bool,
+    /// The ids that it ever held, and what they take in RAM.
+    named: u64,
+    charge: Charge,
 }
 
 /// The final row of the session, as far as its unserved ids decide it.
@@ -63,7 +74,17 @@ impl Tally {
     /// A need id without a body, which the session gives to `Store::want`, also when an earlier session left its row.
     /// An id it holds already keeps its state.
     pub(crate) fn wanted(&mut self, id: EventId) {
-        self.ids.entry(id).or_insert(None);
+        self.ids.entry(id).or_insert_with(|| {
+            self.named += 1;
+            None
+        });
+    }
+
+    /// Its charge follows its ids.
+    fn weigh(&mut self) {
+        let open = u64::try_from(self.ids.len()).unwrap_or(u64::MAX);
+        self.charge
+            .set(open * OPEN_BYTES + self.named * NAMED_BYTES);
     }
 
     /// `id` is wanted and has neither failed nor been sighted.
@@ -156,9 +177,13 @@ pub(crate) struct Tallies {
 }
 
 impl Tallies {
-    /// The NEG session `session` of `relay` starts with an empty Tally.
-    pub(crate) fn start(&mut self, session: SessionId, relay: RelayId) {
-        if self.of.insert(session, (relay, Tally::default())).is_none() {
+    /// The NEG session `session` of `relay` starts with an empty Tally, whose ids `charge` counts.
+    pub(crate) fn start(&mut self, session: SessionId, relay: RelayId, charge: Charge) {
+        let tally = Tally {
+            charge,
+            ..Tally::default()
+        };
+        if self.of.insert(session, (relay, tally)).is_none() {
             self.by_relay.entry(relay).or_default().push(session);
         }
     }
@@ -181,6 +206,7 @@ impl Tallies {
             for id in ids {
                 t.wanted(*id);
             }
+            t.weigh();
         }
     }
 
@@ -197,6 +223,7 @@ impl Tallies {
             for id in ids {
                 t.failed(*id);
             }
+            t.weigh();
         }
     }
 
@@ -208,6 +235,7 @@ impl Tallies {
         for s in sessions {
             if let Some((_, t)) = self.of.get_mut(s) {
                 t.sighted(*id);
+                t.weigh();
             }
         }
     }
@@ -266,6 +294,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{End, FAILED_KEPT, Tallies, Tally};
+    use crate::collect::memory::Charge;
     use crate::collect::scheduler::fetch::{self, Fetch, Wanted};
 
     const WINDOW: Window = Window {
@@ -436,7 +465,7 @@ mod tests {
             let mut all = Tallies::default();
             let mut own: BTreeMap<SessionId, Tally> = BTreeMap::new();
             for s in 0..6 {
-                all.start(SessionId(s), relay_of(s));
+                all.start(SessionId(s), relay_of(s), Charge::default());
                 own.insert(SessionId(s), Tally::default());
             }
             let counter = Counter::default();

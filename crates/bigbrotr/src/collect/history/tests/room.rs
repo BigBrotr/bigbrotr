@@ -160,6 +160,17 @@ async fn covered_november(
     (log, sessions)
 }
 
+/// `runner` with `arrival` bytes for the 48 h part of the map and `windows` for the open windows.
+fn bound(runner: &mut Runner, arrival: u64, windows: u64) {
+    let room = Room {
+        arrival,
+        windows,
+        ..ROOM
+    };
+    runner.setup.room = room;
+    runner.parts.hub = runner.parts.hub.clone().with_account(Account::new(room));
+}
+
 /// The role on `relays` from 2023-11-01 with `windows` bytes for the open windows. The map holds no other id: a copy of
 /// a history session holds its id only by the window. The session of the paged relay over 2023-11-30 does not end, and
 /// its window stays open, until the test releases the relay.
@@ -175,6 +186,7 @@ async fn held_in_november(
         room: Room {
             arrival: 0,
             windows,
+            ..ROOM
         },
         ..Wiring::default()
     };
@@ -280,48 +292,54 @@ async fn cut_waits_for_the_floor() {
     role.stop().await;
 }
 
+/// One step of the plan at `clock` for paged relays, each an id with its cursor. The sessions of `running` run in each
+/// open window; with none, its last one ended at `clock`.
+async fn step_at(runner: &mut Runner, clock: u64, relays: &[(u32, u64)], running: &[RelayId]) {
+    let relays = relays.iter().map(|&(id, cursor)| plan::Relay {
+        id: RelayId(id),
+        class: Class::Paged,
+        cursor: Some(cursor),
+        served: u64::from(id),
+        wanted: 0,
+        depth_limit: None,
+        covered: Vec::new(),
+        broad_filters: false,
+        probed_at: None,
+        refused: Vec::new(),
+        recovered: Vec::new(),
+        walks_history: true,
+    });
+    let open = runner.windows.iter().map(|w| plan::Open {
+        window: w.window,
+        relays: running.to_vec(),
+        idle_since: clock,
+    });
+    let mut inputs = Inputs {
+        clock,
+        since: OCT_1,
+        relays: relays.collect(),
+        open: open.collect(),
+        credit: CREDIT,
+        slots: 100,
+        nip77: true,
+        wanted_start: 1_000_000,
+        memory: runner.memory_left(),
+        floor: plan::floor(runner.setup.room.windows, runner.cut, clock),
+        density: Vec::new(),
+    };
+    runner.windows_of(&mut inputs).await.unwrap();
+}
+
 // scheduler::whole_range_is_no_cut. Property: a range that opens whole is not a cut. With less than 1/16 of the memory
 // left, three relays wait for a cut; 20 min after the last one a fourth relay's month fits and opens whole at once, and
 // the three still get their cut 30 min after the last one, not 30 min after that month. One cut, then they wait again.
 // Source of truth: docs/spec/collect.md#dedupe-map ("The least size of a cut": 1/16, 30 min), the times by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn whole_range_is_no_cut() {
-    /// One step of the plan at `clock`, each open window with a running session: the windows that it opens.
+    /// The windows that a step at `clock` opens, each open one with a running session.
     async fn opens(runner: &mut Runner, clock: u64, relays: &[(u32, u64)]) -> Vec<(u64, u64)> {
         let before = runner.windows.len();
-        let relays = relays.iter().map(|&(id, cursor)| plan::Relay {
-            id: RelayId(id),
-            class: Class::Paged,
-            cursor: Some(cursor),
-            served: u64::from(id),
-            wanted: 0,
-            depth_limit: None,
-            covered: Vec::new(),
-            broad_filters: false,
-            probed_at: None,
-            refused: Vec::new(),
-            recovered: Vec::new(),
-            walks_history: true,
-        });
-        let open = runner.windows.iter().map(|w| plan::Open {
-            window: w.window,
-            relays: vec![RelayId(999)],
-            idle_since: 0,
-        });
-        let mut inputs = Inputs {
-            clock,
-            since: OCT_1,
-            relays: relays.collect(),
-            open: open.collect(),
-            credit: CREDIT,
-            slots: 100,
-            nip77: true,
-            wanted_start: 1_000_000,
-            memory: runner.memory_left(),
-            floor: plan::floor(runner.setup.room.windows, runner.cut, clock),
-            density: Vec::new(),
-        };
-        runner.windows_of(&mut inputs).await.unwrap();
+        step_at(runner, clock, relays, &[RelayId(999)]).await;
         let new = runner.windows[before..].iter();
         new.map(|w| (w.window.t_from, w.window.t_to)).collect()
     }
@@ -331,10 +349,7 @@ async fn whole_range_is_no_cut() {
     stored_elsewhere(&db, &events).await;
     let (net, _) = two_relays(&db, &[]).await;
     let (mut runner, _reports, _) = runner_alone(&db, &net, None).await;
-    runner.setup.room = Room {
-        arrival: 0,
-        windows: HALF + 1_500,
-    };
+    bound(&mut runner, 0, HALF + 1_500);
     let cut = opens(&mut runner, START_S, &[(1, DEC_1)]).await;
     assert_eq!(cut, [(NOV_16, DEC_1)]);
     let waiting = [(2, NOV_16), (3, NOV_16 - 5 * DAY), (4, NOV_16 - 9 * DAY)];
@@ -347,6 +362,38 @@ async fn whole_range_is_no_cut() {
         later.push(opens(&mut runner, START_S + after, &waiting).await.len());
     }
     assert_eq!(later, [0, 1, 0]);
+}
+
+// room::idle_window_gives_way. Property: while a range that a relay needs waits for memory, an idle window that no relay
+// of the step needs closes in that step, not 10 min after its last session, and the range opens in the same step. One
+// that a ready relay still needs stays, also when it is idle (else the two would load each other away), and so does one
+// whose session waits for its final row. Race: the session that ran in the window ends between two steps, while the range
+// waits already. Source of truth: docs/spec/collect.md#scheduler (rule 2); the halves of 2023-11 by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_window_gives_way() {
+    let db = TempDb::new().await;
+    stored_elsewhere(&db, &november()).await;
+    let (net, _) = two_relays(&db, &[]).await;
+    let (mut runner, _reports, _) = runner_alone(&db, &net, None).await;
+    bound(&mut runner, 0, HALF + 1_500);
+    let (upper, lower) = ((NOV_16, DEC_1), (NOV_1, NOV_16));
+    let busy = [RelayId(999)];
+    let still = (1, DEC_1 - 5 * DAY);
+    for (case, after, running, ending, relays, want) in [
+        ("the first", 0, &[][..], false, &[(1, DEC_1)][..], upper),
+        ("it runs", 30, &busy[..], false, &[(2, NOV_16)], upper),
+        ("its final row waits", 60, &[], true, &[(2, NOV_16)], upper),
+        ("needed", 90, &[], false, &[(2, NOV_16), still], upper),
+        ("idle", 120, &[], false, &[(2, NOV_16)], lower),
+    ] {
+        for w in &mut runner.windows {
+            w.ending = ending.then_some(SessionId(1)).into_iter().collect();
+        }
+        step_at(&mut runner, START_S + after, relays, running).await;
+        let open = runner.windows.iter();
+        let open: Vec<_> = open.map(|w| (w.window.t_from, w.window.t_to)).collect();
+        assert_eq!(open, [want], "{case}");
+    }
 }
 
 // scheduler::whole_month_when_it_fits. Property: with memory left for the load of a month and the two reads of a day
@@ -367,6 +414,7 @@ async fn whole_month_when_it_fits() {
             room: Room {
                 arrival: 0,
                 windows,
+                ..ROOM
             },
             ..Wiring::default()
         };
@@ -478,6 +526,7 @@ async fn full_second_stops_no_other_relay() {
         room: Room {
             arrival: 0,
             windows: left,
+            ..ROOM
         },
         ..Wiring::default()
     };
@@ -542,10 +591,7 @@ async fn other_entries_lower_the_memory_left() {
     let db = TempDb::new().await;
     let (net, _) = two_relays(&db, &[]).await;
     let (mut runner, _reports, _) = runner_alone(&db, &net, None).await;
-    runner.setup.room = Room {
-        arrival: 10 * 64,
-        windows: 1_000,
-    };
+    bound(&mut runner, 10 * 64, 1_000);
     let mut entries = 0;
     for (up_to, left) in [(0, 1_000), (10, 1_000), (11, 936), (14, 744), (40, 0)] {
         while entries < up_to {
@@ -557,9 +603,48 @@ async fn other_entries_lower_the_memory_left() {
     }
 }
 
-// Property: what the role gives the runner is two rows of the collector share: the 48 h map, and what the pools leave of
-// the rest. Source of truth: the column "Load test machine" of docs/spec/flow.md#permits, in MB: 1,280 of map; a rest of
-// 2,150 less 34, 269 and 269 gives the 1.58 GB "left for open windows".
+// room::little_memory_for_the_sessions. Property: with memory for the lists of 250 wanted ids, less than one walk takes,
+// history still covers the month: the walk runs alone, the NIP-77 session waits for it, and each NIP-77 session adds at
+// most the rows that fit, ends `no_credit` with nothing covered, and leaves its bodies, so a later one needs fewer. 600
+// events of 2023-11 that nobody stored, on a paged and on a NIP-77 relay; hostile to the account: no copy of them is in
+// the map, so each id is wanted. Race: both relays are ready at the first step. Sources of truth:
+// docs/spec/flow.md#history-memory (630 B a wanted id); `sessions FINAL` and `sightings`, read with the SQL of this file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn little_memory_for_the_sessions() {
+    let db = TempDb::new().await;
+    let events = november();
+    let (_net, relays) = two_relays(&db, &events).await;
+    // 250 ids and not fewer: a host takes 18 requests a minute, and each session asks some.
+    let wiring = || Wiring {
+        room: Room {
+            sessions: 250 * 630,
+            ..ROOM
+        },
+        ..Wiring::default()
+    };
+    // Only the NIP-77 relay first: the bodies of the walk would leave it nothing to want.
+    let role = Role::start_with(&db, &relays[1..], NOV_1, wiring()).await;
+    covered_november(&db, role, &relays[1..], &events).await;
+    let cut = "SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'neg' AND status = 'no_credit'";
+    let cut: u64 = db
+        .clickhouse()
+        .query(cut)
+        .bind(relays[1].0.0)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(
+        cut >= 2,
+        "600 ids, at most 250 at a time: {cut} cut sessions"
+    );
+    let role = Role::start_with(&db, &relays, NOV_1, wiring()).await;
+    covered_november(&db, role, &relays, &events).await;
+}
+
+// Property: what the role gives history is the rows of the collector share: the 48 h map, and what the pools leave of the
+// rest, half of it for the open windows and half for the running sessions. Source of truth: the column "Load test
+// machine" of docs/spec/flow.md#permits, in MB: 1,280 of map; a rest of 2,150 less 34, 269 and 269 gives the 1.58 GB
+// "left for open windows ... and the lists of the history sessions".
 #[test]
 fn room_of_the_collector_share() {
     let share = config::Collect {
@@ -576,7 +661,8 @@ fn room_of_the_collector_share() {
     };
     let room = Room {
         arrival: 1_280,
-        windows: 1_578,
+        windows: 789,
+        sessions: 789,
     };
     assert_eq!(Room::of(&share), room);
 }
@@ -627,6 +713,7 @@ async fn four_months_share_little_memory() {
         room: Room {
             arrival: 0,
             windows: room,
+            ..ROOM
         },
         ..Wiring::default()
     };

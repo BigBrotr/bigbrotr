@@ -1057,6 +1057,7 @@ impl Role {
                 pool: pool.clone(),
                 net: net.clone(),
                 map: Arc::clone(&map),
+                account: Account::default(),
                 gauges: gauges.clone(),
             },
         );

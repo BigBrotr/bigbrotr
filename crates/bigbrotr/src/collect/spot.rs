@@ -7,6 +7,7 @@
 //! that the store does not give yet (#1879): until then that sample is empty, which tests nothing.
 
 use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
 
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, Kind, Window};
@@ -68,6 +69,11 @@ impl Claims {
 
     pub(super) fn need(&mut self, known: KnownId) {
         self.announced.push(known);
+    }
+
+    /// The ids that it holds, but for the sample.
+    pub(super) fn len(&self) -> usize {
+        self.announced.len() + self.arrived.len()
     }
 
     /// The actor has not reported the end.
@@ -145,8 +151,10 @@ pub(super) struct Stretch {
     pub(super) saturated: Vec<u64>,
     /// The kinds that the walk asked; `None` for every kind.
     pub(super) kinds: Option<Vec<u16>>,
-    /// The ids that the walk returned in the stretch.
-    pub(super) returned: HashSet<EventId>,
+    /// The ids that the walk returned in the stretch, as `hash` gives them. The key of the hash is of this process, so
+    /// no relay can choose an id that hides another one.
+    pub(super) returned: HashSet<u64>,
+    pub(super) hash: RandomState,
 }
 
 /// The sample of the missing known ids of a stretch (docs/spec/collect.md#spot-checks): the ids of `known`, the
@@ -163,7 +171,7 @@ pub(super) fn missing_known(
         .filter(|(at, id)| {
             stretch.window.contains(*at)
                 && !stretch.saturated.contains(at)
-                && !stretch.returned.contains(id)
+                && !stretch.returned.contains(&stretch.hash.hash_one(id))
         })
         .filter_map(|(_, id)| {
             let kind = kind_of(id)?;
@@ -177,6 +185,7 @@ pub(super) fn missing_known(
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
+    use std::hash::{BuildHasher, RandomState};
 
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::session::Status;
@@ -220,6 +229,7 @@ mod tests {
             .collect();
         let known: Vec<(u64, EventId)> = (90..210).map(|n| (u64::from(n), id(n))).collect();
         let kind_of = |i: &EventId| kinds.get(i).copied();
+        let hash = RandomState::new();
         let stretch = Stretch {
             window: Window {
                 t_from: 140,
@@ -227,7 +237,8 @@ mod tests {
             },
             saturated: vec![141, 159],
             kinds: None,
-            returned: [142, 143, 199].map(id).into_iter().collect(),
+            returned: [142, 143, 199].map(|n| hash.hash_one(id(n))).into(),
+            hash,
         };
         let mut got = missing_known(&known, &stretch, kind_of, 3);
         got.sort();
@@ -243,6 +254,7 @@ mod tests {
             saturated: Vec::new(),
             kinds,
             returned: HashSet::new(),
+            hash: RandomState::new(),
         };
         assert!(missing_known(&known, &whole(Some(vec![7])), kind_of, 3).is_empty());
         let mut got = missing_known(&known, &whole(Some(vec![1, 4])), kind_of, 3);

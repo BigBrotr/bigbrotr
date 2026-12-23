@@ -17,6 +17,7 @@
 //! two dedupe shares are since the start.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bigbrotr_core::doc::{CollectRelays, Ingest};
@@ -641,20 +642,19 @@ fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
 /// (cgroup v2); with no limit (`max`) the collect `share`. Where the cgroup has no reading (a host with cgroup v1), the
 /// resident memory of the process.
 pub(super) fn memory(share: u64) -> (u64, u64) {
-    let dir = cgroup_dir(std::fs::read_to_string("/proc/self/cgroup").ok().as_deref());
-    let read = |name: &str| {
-        number(
-            std::fs::read_to_string(format!("{dir}/{name}"))
-                .ok()
-                .as_deref(),
-        )
-    };
+    let dir = cgroup();
+    let read = |name: &str| number(std::fs::read_to_string(dir.join(name)).ok().as_deref());
     let used = read("memory.current").or_else(|| {
         std::fs::read_to_string("/proc/self/status")
             .ok()
             .and_then(|s| resident(&s))
     });
     (used.unwrap_or(0), read("memory.max").unwrap_or(share))
+}
+
+/// The folder of the cgroup of this process.
+pub(super) fn cgroup() -> PathBuf {
+    cgroup_dir(std::fs::read_to_string("/proc/self/cgroup").ok().as_deref()).into()
 }
 
 /// A cgroup file of one number; `max`, no limit, is none.

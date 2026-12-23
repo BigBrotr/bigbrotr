@@ -42,10 +42,11 @@ use tokio::time::MissedTickBehavior;
 
 use super::evidence::Evidence;
 use super::flow::Shares;
+use super::memory::{self, Account, Charge};
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
 use super::scheduler::fetch;
-use super::scheduler::unserved::{Tallies, Tally};
+use super::scheduler::unserved::{self, Tallies, Tally};
 use super::spot::{Claims, Stretch, Verdict};
 use super::stages::{self, Decided};
 
@@ -174,6 +175,8 @@ pub(super) struct Hub {
     tx: mpsc::UnboundedSender<Toward>,
     checks: mpsc::UnboundedSender<SpotCheck>,
     state: Arc<Mutex<HubState>>,
+    /// The memory of the sessions, of the stage and of the runner (docs/spec/flow.md#history-memory).
+    account: Account,
 }
 
 #[derive(Default)]
@@ -234,8 +237,18 @@ impl Hub {
             tx,
             checks: checks_tx,
             state: Arc::default(),
+            account: Account::default(),
         };
         (hub, toward, checks)
+    }
+
+    /// The hub whose sessions `account` counts, set before any of them starts.
+    pub(super) fn with_account(self, account: Account) -> Hub {
+        Hub { account, ..self }
+    }
+
+    pub(super) fn account(&self) -> &Account {
+        &self.account
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, HubState> {
@@ -248,7 +261,7 @@ impl Hub {
         let mut s = self.state();
         s.sessions.insert(session);
         if neg {
-            s.tallies.start(session, relay);
+            s.tallies.start(session, relay, self.account.charge());
         }
     }
 
@@ -782,9 +795,13 @@ struct Open {
     fetched: BTreeMap<String, u32>,
     /// The claims of a NIP-77 session: its held `neg` sightings and its have sample. `None` for any other session.
     claims: Option<Claims>,
-    /// A walk of the runner: the `created_at` and id of each copy it returned since its last spot check, about 40 B
-    /// each, at most the pages between two checks (`net::walk::CHECK_EVERY`). `None` for any other session.
-    walked: Option<Vec<(u64, EventId)>>,
+    /// A walk of the runner: the `created_at` and the hash (`Stage::seeds`) of the id of each copy it returned since
+    /// its last spot check, at most the pages between two checks (`net::walk::CHECK_EVERY`). `None` for any other
+    /// session.
+    walked: Option<Vec<(u64, u64)>>,
+    /// What `claims` and `walked` take in RAM, but for the part of `walked` that the runner charged at the start
+    /// (`memory::WALK`).
+    charge: Charge,
     /// A NIP-77 session: the `wanted` rows of its relay, as the runner counted them before its start, with those that
     /// it added.
     rows: u64,
@@ -803,6 +820,7 @@ impl Open {
             fetched: BTreeMap::new(),
             claims: None,
             walked: None,
+            charge: Charge::default(),
             rows: 0,
             lined: 0,
         }
@@ -817,6 +835,18 @@ impl Open {
             Method::Req if !self.runner => Hold::Arrival,
             Method::Req | Method::Neg | Method::Import => Hold::Window,
         }
+    }
+
+    /// Its charge follows its lists.
+    fn weigh(&mut self) {
+        let walked = self.walked.as_ref().map_or(0, Vec::capacity);
+        let claims = self.claims.as_ref().map_or(0, Claims::len);
+        let bytes = |n: usize, each: u64| u64::try_from(n).unwrap_or(u64::MAX).saturating_mul(each);
+        self.charge.set(
+            bytes(walked, memory::WALKED)
+                .saturating_sub(memory::WALK)
+                .saturating_add(bytes(claims, memory::ANNOUNCED)),
+        );
     }
 }
 
@@ -1021,6 +1051,9 @@ impl Stage {
                     .entry(o.session)
                     .or_insert_with(|| Open::new(o.relay, runner));
                 open.asked = Asked::parse(&o.filter);
+                if let Some(hub) = &self.hub {
+                    open.charge = hub.account().charge();
+                }
                 if o.method == Method::Req && runner {
                     open.walked = Some(Vec::new());
                 }
@@ -1092,7 +1125,14 @@ impl Stage {
             return Ok(());
         }
         if let Some(walked) = open.walked.as_mut() {
-            walked.push((copy.event().created_at, copy.event().id));
+            let grows = walked.len() == walked.capacity();
+            walked.push((
+                copy.event().created_at,
+                self.seeds.hash_one(copy.event().id),
+            ));
+            if grows {
+                open.weigh();
+            }
         }
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
@@ -1162,11 +1202,17 @@ impl Stage {
                 }
             }
         }
+        open.weigh();
         let max = self.bounds.per_relay;
         let room = if held {
             0
         } else {
             max.saturating_sub((open.rows + open.lined).max(self.lined))
+        };
+        // Nor more than the memory of history holds (docs/spec/flow.md#history-memory).
+        let room = match &self.hub {
+            Some(hub) => room.min(hub.account().for_lists() / unserved::WANTED_BYTES),
+            None => room,
         };
         let room = usize::try_from(room).unwrap_or(usize::MAX);
         let cut = wanted.len() > room;
@@ -1316,6 +1362,7 @@ impl Stage {
             .into_iter()
             .partition(|(at, _)| *at >= window.t_from);
         open.walked = Some(below);
+        open.weigh();
         Some(SpotCheck {
             session,
             relay: open.relay,
@@ -1324,6 +1371,7 @@ impl Stage {
                 saturated,
                 kinds: open.asked.kinds.clone(),
                 returned: returned.into_iter().map(|(_, id)| id).collect(),
+                hash: self.seeds.clone(),
             },
         })
     }
