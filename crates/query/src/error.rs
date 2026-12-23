@@ -26,6 +26,8 @@ const ECHO_CHARS: usize = 256;
 pub enum TooBroad {
     /// No path of this build answers the filter.
     NoPath,
+    /// More events hold the words of a search than `max`, the most that one request ranks.
+    Candidates { candidates: u64, max: u64 },
     /// The next read alone takes more rows than the budget; the estimate is that of the read.
     OverBudget(Estimate),
     /// The next read is under the budget and over what the request has left for it: earlier reads took a part, and a
@@ -45,6 +47,11 @@ impl TooBroad {
     fn estimate(&self) -> Option<Estimate> {
         match *self {
             TooBroad::NoPath => None,
+            // each candidate is a row to read
+            TooBroad::Candidates { candidates, .. } => Some(Estimate {
+                rows: candidates,
+                plan: Plan::Search,
+            }),
             TooBroad::OverBudget(e) | TooBroad::OverRest(e) => Some(e),
             TooBroad::RowLimit(e) | TooBroad::Time(e) | TooBroad::Memory(e) => e,
         }
@@ -57,6 +64,10 @@ impl fmt::Display for TooBroad {
             TooBroad::NoPath => {
                 f.write_str("no read path of this build answers the filter inside the budget")
             }
+            TooBroad::Candidates { candidates, max } => write!(
+                f,
+                "about {candidates} events hold the words of the search, and one request ranks at most {max}"
+            ),
             TooBroad::OverBudget(e) => write!(
                 f,
                 "the plan {} would read about {} rows",
@@ -87,6 +98,18 @@ impl fmt::Display for TooBroad {
     }
 }
 
+/// Why no search can answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoSearch {
+    /// Search is off on this installation.
+    Off,
+    /// The query has no word.
+    NoToken,
+}
+
+/// How long a client waits while the text index is built: a build takes minutes to hours (docs/spec/api.md#search).
+const RETRY_BUILDING_S: u32 = 60;
+
 #[derive(Debug)]
 pub enum ReadError {
     /// `400 invalid-filter`: a malformed request, one entry per refused field.
@@ -99,8 +122,10 @@ pub enum ReadError {
         available: Option<AvailableDays>,
         instead: Instead,
     },
-    /// `422 search-unavailable`: search is off on this installation.
-    SearchUnavailable,
+    /// `422 search-unavailable`.
+    SearchUnavailable(NoSearch),
+    /// `503 search-building`: maintain has built `progress` % of the text index.
+    SearchBuilding { progress: u8 },
     /// `400 cursor-filter-mismatch`: a cursor of another filter.
     CursorFilterMismatch,
     /// `422 query-too-broad`. `fix` names what to change: fields to add, fewer values of a field, a lower `limit`; or
@@ -157,12 +182,39 @@ impl ReadError {
                 };
                 ProblemDoc::cut_not_kept(as_of.clone(), available.clone(), ask, *instead)
             }
-            ReadError::SearchUnavailable => ProblemDoc::new(
-                ProblemType::SearchUnavailable,
-                "Search is off on this installation".to_owned(),
-                "the text index comes with v0.9".to_owned(),
-                vec!["leave out search".to_owned()],
-            ),
+            ReadError::SearchUnavailable(why) => {
+                let (title, detail, fix) = match why {
+                    NoSearch::Off => (
+                        "Search is off on this installation",
+                        "search is off on this installation",
+                        "leave out search",
+                    ),
+                    NoSearch::NoToken => (
+                        "The search has no word",
+                        "the query gives no token: a token is a word of letters and digits, one Chinese or Japanese \
+                         character, or one emoji",
+                        "add a word to search",
+                    ),
+                };
+                ProblemDoc::new(
+                    ProblemType::SearchUnavailable,
+                    title.to_owned(),
+                    detail.to_owned(),
+                    vec![fix.to_owned()],
+                )
+            }
+            ReadError::SearchBuilding { progress } => ProblemDoc {
+                progress: Some(*progress),
+                retry_after_s: Some(RETRY_BUILDING_S),
+                ..ProblemDoc::new(
+                    ProblemType::SearchBuilding,
+                    "The text index is not built yet".to_owned(),
+                    format!(
+                        "{progress} % of the text index is built, and a search needs all of it"
+                    ),
+                    vec!["ask again when bigbrotr status shows no text index build".to_owned()],
+                )
+            },
             ReadError::CursorFilterMismatch => ProblemDoc::new(
                 ProblemType::CursorFilterMismatch,
                 "The cursor belongs to another filter".to_owned(),
@@ -183,14 +235,20 @@ impl ReadError {
                         )
                     },
                 );
+                let candidates = match cause {
+                    TooBroad::Candidates { candidates, .. } => Some(*candidates),
+                    _ => None,
+                };
                 ProblemDoc {
                     budget: budget.map(|b| doc::Budget {
                         max_rows_to_read: b.max_rows_to_read,
                         max_time_ms: u64::try_from(b.max_time.as_millis()).unwrap_or(u64::MAX),
+                        max_candidates: candidates.map(|_| b.max_candidates),
                     }),
                     estimate: cause.estimate().map(|e| doc::Estimate {
                         rows: e.rows,
                         plan: e.plan.as_str().to_owned(),
+                        candidates,
                     }),
                     ..ProblemDoc::new(
                         ProblemType::QueryTooBroad,
@@ -263,11 +321,12 @@ impl ReadError {
         match self {
             ReadError::InvalidFilter { .. }
             | ReadError::CutNotKept { .. }
-            | ReadError::SearchUnavailable
+            | ReadError::SearchUnavailable(_)
             | ReadError::CursorFilterMismatch
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. } | ReadError::NoRelay { .. } => 4,
             ReadError::IndexIncomplete { .. }
+            | ReadError::SearchBuilding { .. }
             | ReadError::NoStatistics { .. }
             | ReadError::Row { .. } => 1,
             ReadError::Store(e) => e.exit_code(),
@@ -393,6 +452,7 @@ mod tests {
         let page = Cursor::after(
             &Filter::default(),
             crate::cursor::Key {
+                place: 0,
                 at: 1,
                 id: bigbrotr_core::EventId([1; 32]),
             },

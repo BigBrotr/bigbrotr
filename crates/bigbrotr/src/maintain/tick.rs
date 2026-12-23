@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::migrations::{self, SchemaLock};
@@ -23,7 +24,7 @@ use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
-use crate::status::{self, BACKUP_TARGET, MIGRATION, SETUP, STALE_MS, TEXT_INDEX, setup_gaps};
+use crate::status::{self, BACKUP_TARGET, MIGRATION, SETUP, STALE_MS, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";

@@ -14,6 +14,7 @@
 
 mod arrival;
 mod marks;
+mod ranked;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -30,6 +31,7 @@ use serde::Deserialize;
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::{Filter, coordinate_text, invalid};
+use crate::search::Question;
 use crate::slice::{Slice, Slicer};
 use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad};
 
@@ -88,6 +90,7 @@ impl Body {
     /// The position of this body on its page.
     pub(crate) fn key(&self) -> Result<Key, ReadError> {
         Ok(Key {
+            place: 0,
             at: self.created_at,
             id: event_id(&self.id)?,
         })
@@ -124,6 +127,7 @@ impl Body {
             level,
             marks,
             arrived_ms,
+            matched: None,
         })
     }
 }
@@ -283,6 +287,8 @@ pub(crate) struct Read {
     pub(crate) not_found: Option<Vec<String>>,
     /// The position that `next` holds.
     pub(crate) next: Option<Key>,
+    /// The number of the events that a search matches.
+    pub(crate) matching: Option<u64>,
 }
 
 /// One request on a path that reads newest first.
@@ -393,15 +399,14 @@ pub(crate) struct Reads<'q> {
     relay: Vec<u32>,
     /// What `current_versions` found, read once.
     current: Option<Vec<Current>>,
+    /// The search of the filter.
+    question: Option<Question>,
     /// The end of the time of the budget.
     deadline: Instant,
 }
 
-/// The refusal of a path that this build does not read, or of a field it cannot answer; `None` for a path it reads.
-pub(crate) fn refused(plan: Plan, f: &Filter, budget: Budget) -> Option<ReadError> {
-    if f.search.is_some() {
-        return Some(ReadError::SearchUnavailable);
-    }
+/// The refusal of tag values that no statement takes.
+pub(crate) fn refused(f: &Filter) -> Option<ReadError> {
     let long: Vec<ProblemField> = f
         .tags
         .iter()
@@ -413,17 +418,7 @@ pub(crate) fn refused(plan: Plan, f: &Filter, budget: Budget) -> Option<ReadErro
             )
         })
         .collect();
-    if !long.is_empty() {
-        return Some(invalid(long));
-    }
-    match plan {
-        Plan::Search => Some(ReadError::QueryTooBroad {
-            budget: Some(budget),
-            cause: TooBroad::NoPath,
-            fix: fix(f),
-        }),
-        _ => None,
-    }
+    (!long.is_empty()).then(|| invalid(long))
 }
 
 /// The bytes of a list of one or more `values` as a parameter of the engine, `['a','b']`: a quote on each side of each
@@ -445,6 +440,9 @@ fn param_bytes(values: &[String]) -> usize {
 /// another field drops a row, so only fewer of them cost less.
 fn fix(f: &Filter) -> Vec<String> {
     let mut fix = Vec::new();
+    if f.search.is_some() {
+        fix.push("add a word to search");
+    }
     if f.ids.is_empty() && f.coordinates.is_empty() {
         if f.authors.is_empty() {
             fix.push("add authors");
@@ -487,7 +485,12 @@ fn fewer(plan: Plan, f: &Filter) -> Vec<String> {
 }
 
 impl<'q> Reads<'q> {
-    pub(crate) fn new(q: &'q Query, plan: Plan, budget: Budget) -> Reads<'q> {
+    pub(crate) fn new(
+        q: &'q Query,
+        plan: Plan,
+        budget: Budget,
+        question: Option<Question>,
+    ) -> Reads<'q> {
         Reads {
             q,
             plan,
@@ -496,6 +499,7 @@ impl<'q> Reads<'q> {
             kept: 0,
             relay: Vec::new(),
             current: None,
+            question,
             deadline: Instant::now() + budget.max_time,
         }
     }
@@ -539,6 +543,7 @@ impl<'q> Reads<'q> {
             not_found: self.not_found(absent, &items).await?,
             items,
             next,
+            matching: None,
         })
     }
 
@@ -609,6 +614,9 @@ impl<'q> Reads<'q> {
 
     /// The number of the distinct events of `f`.
     pub(crate) async fn count(&mut self, f: &Filter) -> Result<u64, ReadError> {
+        if self.plan == Plan::Search {
+            return self.matching(f).await;
+        }
         let mut count = 0u64;
         self.walk(f, None, None, |rows: Vec<Id>| {
             count += u64::try_from(rows.len()).unwrap_or(u64::MAX);
@@ -637,7 +645,7 @@ impl<'q> Reads<'q> {
             | Plan::ByTime
             | Plan::Window
             | Plan::RelaySightings => self.newest_first(f, page, want, take).await?,
-            // `by_arrival` reads the one, `refused` answered for the other
+            // `by_arrival` and `by_rank` read them
             Plan::Arrival | Plan::Search => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
         }
         Ok(())
@@ -1296,6 +1304,7 @@ impl<'q> Reads<'q> {
         if let (Some(relay), true) = (&f.relay, uses("relay")) {
             query = query.param("relay", relay.as_str());
         }
+        query = self.question_params(query, uses);
         match query.fetch_all().await {
             Ok(rows) => Ok(rows),
             // the hard limits of the budget
@@ -1625,9 +1634,9 @@ mod tests {
         );
 
         let fits = tagged((0..1_000).map(|i| format!("{i:064x}")).collect());
-        assert!(refused(Plan::Tags, &fits, Budget::OPERATOR).is_none());
+        assert!(refused(&fits).is_none());
         let long = tagged((0..1_000).map(|i| format!("{i:0200}")).collect());
-        match refused(Plan::Tags, &long, Budget::OPERATOR) {
+        match refused(&long) {
             Some(ReadError::InvalidFilter { errors }) => {
                 assert_eq!(errors.len(), 1);
                 assert_eq!(errors[0].field, "#t");
@@ -1636,8 +1645,8 @@ mod tests {
         }
         // at the limit and one byte over
         let one = |n: usize| tagged(vec!["x".repeat(n)]);
-        assert!(refused(Plan::Tags, &one(FIELD_BYTES - 4), Budget::OPERATOR).is_none());
-        assert!(refused(Plan::Tags, &one(FIELD_BYTES - 3), Budget::OPERATOR).is_some());
+        assert!(refused(&one(FIELD_BYTES - 4)).is_none());
+        assert!(refused(&one(FIELD_BYTES - 3)).is_some());
     }
 
     // Property: a refused slice names fewer values of each field of the key of its path that has several, in place of

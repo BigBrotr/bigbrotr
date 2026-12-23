@@ -655,19 +655,11 @@ async fn pages_and_refusals() {
         ),
         (404, "/docs/problems#not-found".to_owned())
     );
-    for (json, status, kind) in [
-        (r#"{"search": "nostr"}"#, 422, "search-unavailable"),
-        (
-            r#"{"kinds": [1], "search": "nostr"}"#,
-            422,
-            "search-unavailable",
-        ),
-        (
-            r#"{"kinds": [1], "sort": "arrived_ms", "limit": 0}"#,
-            400,
-            "invalid-filter",
-        ),
-    ] {
+    for (json, status, kind) in [(
+        r#"{"kinds": [1], "sort": "arrived_ms", "limit": 0}"#,
+        400,
+        "invalid-filter",
+    )] {
         assert_eq!(
             refused(q.events(&filter(json), None, ANSWER).await),
             (status, format!("/docs/problems#{kind}")),

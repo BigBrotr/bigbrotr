@@ -11,6 +11,7 @@ fn filter(json: serde_json::Value) -> Filter {
 
 fn key() -> Key {
     Key {
+        place: 0,
         at: 1_796_812_937,
         id: EventId([0xab; 32]),
     }
@@ -85,6 +86,7 @@ fn forged_and_replayed() {
     assert_eq!(
         cursor.key(&a).ok(),
         Some(Key {
+            place: 0,
             at: 7,
             id: EventId([0xcd; 32])
         })

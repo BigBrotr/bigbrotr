@@ -25,7 +25,7 @@ pub enum Plan {
     /// `relay` with no field that an earlier row reads: `sightings` by `created_at`, then `id_index` and the key of
     /// `events`.
     RelaySightings,
-    /// `search` (NIP-50, v0.9).
+    /// `search`: the text index, whatever else the filter has: the ranking needs every match.
     Search,
 }
 
@@ -45,11 +45,13 @@ impl Plan {
     }
 }
 
-/// The first path of docs/spec/api.md#read-paths that `f` allows. A path by `created_at` gives no arrival order, so
-/// `sort = arrived_ms` allows only its own row; `relay` and `search` are rows of their own only when no earlier row
-/// reads the filter, and are a condition on the rows of that row otherwise.
+/// The first path of docs/spec/api.md#read-paths that `f` allows. A search ranks every match, so it allows only its own
+/// row, and a path by `created_at` gives no arrival order, so neither does `sort = arrived_ms`; `relay` is a row of its
+/// own only when no earlier row reads the filter, and is a condition on the rows of that row otherwise.
 pub fn choose(f: &Filter) -> Plan {
-    if f.sort == EventSort::ArrivedMs {
+    if f.search.is_some() {
+        Plan::Search
+    } else if f.sort == EventSort::ArrivedMs {
         Plan::Arrival
     } else if !f.ids.is_empty() {
         Plan::IdIndex
@@ -63,12 +65,10 @@ pub fn choose(f: &Filter) -> Plan {
         Plan::Tags
     } else if !f.kinds.is_empty() {
         Plan::ByTime
-    } else if f.relay.is_none() && f.search.is_none() {
-        Plan::Window
     } else if f.relay.is_some() {
         Plan::RelaySightings
     } else {
-        Plan::Search
+        Plan::Window
     }
 }
 
@@ -213,7 +213,15 @@ mod tests {
                     f.relay = Some(relay.clone());
                     f.search = Some("x".to_owned());
                 }),
-                Plan::RelaySightings,
+                Plan::Search,
+            ),
+            (
+                "ids + search",
+                filter(|f| {
+                    f.ids = vec![id];
+                    f.search = Some("x".to_owned());
+                }),
+                Plan::Search,
             ),
             (
                 "ids + arrival",

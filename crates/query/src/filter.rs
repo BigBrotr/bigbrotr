@@ -386,6 +386,10 @@ impl Filter {
                 "a page by arrival has at least 1 event".to_owned(),
             ));
         }
+        if self.search.is_some() && self.sort == EventSort::ArrivedMs {
+            let reason = "a search has its own order: leave out sort=arrived_ms".to_owned();
+            errors.push(ProblemField::new("search", reason));
+        }
         errors.extend(self.reversed(|_| true));
         if self.sort != EventSort::ArrivedMs {
             let is_given = |b: &Bound| self.instant(*b).is_some() || self.written.contains_key(b);

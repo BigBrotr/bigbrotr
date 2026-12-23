@@ -163,6 +163,14 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "String")]
     pub methods: Option<String>,
+    /// `search-building`: the share of the text index that is built, 0 to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u8")]
+    pub progress: Option<u8>,
+    /// `search-building`: the seconds after which the same request can be answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32")]
+    pub retry_after_s: Option<u32>,
     /// Commands to go on, the most likely first.
     pub fix: Vec<String>,
     /// The `x-request-id` of the HTTP request; absent on the CLI.
@@ -188,6 +196,8 @@ impl ProblemDoc {
             available: None,
             recipe: None,
             methods: None,
+            progress: None,
+            retry_after_s: None,
             fix,
             request_id: None,
         }
@@ -335,6 +345,10 @@ impl ProblemField {
 pub struct Budget {
     pub max_rows_to_read: u64,
     pub max_time_ms: u64,
+    /// The most events that a search ranks; absent when the request is refused for another limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub max_candidates: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -342,4 +356,8 @@ pub struct Estimate {
     pub rows: u64,
     /// The read path the plan chose.
     pub plan: String,
+    /// The events that hold the words of a search, over `max_candidates`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub candidates: Option<u64>,
 }

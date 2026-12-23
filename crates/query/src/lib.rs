@@ -42,11 +42,12 @@ pub use bigbrotr_store::lookup::{
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::Rest;
-pub use error::{Estimate, ReadError, TooBroad};
+pub use error::{Estimate, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
 pub use plan::Plan;
 
 use filter::invalid;
+use search::Question;
 
 /// The limits of one request (docs/spec/api.md#budget). ClickHouse holds the same values as hard limits on each
 /// statement. Memory is the `max_memory_usage` of the user's profile, which a query cannot lower (`CONST`).
@@ -54,6 +55,8 @@ use filter::invalid;
 pub struct Budget {
     pub max_rows_to_read: u64,
     pub max_time: Duration,
+    /// The most events with the words of a search that one request ranks (docs/spec/api.md#search).
+    pub max_candidates: u64,
 }
 
 impl Budget {
@@ -61,6 +64,7 @@ impl Budget {
     pub const OPERATOR: Budget = Budget {
         max_rows_to_read: 200_000_000,
         max_time: Duration::from_secs(10),
+        max_candidates: 25_000,
     };
 }
 
@@ -111,10 +115,12 @@ impl Query {
         after: Option<&Cursor>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
-        let (plan, page, f) = &self.admit(f, after, budget)?;
+        let (plan, page, f) = &self.admit(f, after)?;
+        let question = self.question(f).await?;
         let mut doc = EventsDoc {
             format: EventsFormat::V1,
             items: None,
+            matching: None,
             skipped_kinds: self.skipped(f),
             not_found: None,
             missing: Missing::default(),
@@ -128,11 +134,13 @@ impl Query {
             doc.missing = not_collected("items");
             return Ok(doc);
         }
-        let reads = walk::Reads::new(self, *plan, budget);
+        let reads = walk::Reads::new(self, *plan, budget, question);
         let page = match plan {
             Plan::Arrival => reads.by_arrival(f, *page).await?,
+            Plan::Search => reads.by_rank(f, *page).await?,
             _ => reads.by_created_at(f, *page).await?,
         };
+        doc.matching = page.matching;
         doc.not_found = page.not_found;
         doc.missing = self.unknown_marks(&page.items);
         doc.items = Some(page.items);
@@ -148,7 +156,8 @@ impl Query {
             sort: EventSort::CreatedAt,
             ..f.clone()
         };
-        let (plan, _, _) = self.admit(f, None, budget)?;
+        let (plan, _, _) = self.admit(f, None)?;
+        let question = self.question(f).await?;
         let mut doc = CountDoc {
             format: CountFormat::V1,
             count: None,
@@ -163,7 +172,8 @@ impl Query {
         if is_never_stored(f, &doc.skipped_kinds) {
             doc.missing = not_collected("count");
         } else {
-            doc.count = Some(walk::Reads::new(self, plan, budget).count(f).await?);
+            let mut reads = walk::Reads::new(self, plan, budget, question);
+            doc.count = Some(reads.count(f).await?);
         }
         Ok(doc)
     }
@@ -174,16 +184,24 @@ impl Query {
         &self,
         f: &Filter,
         after: Option<&Cursor>,
-        budget: Budget,
     ) -> Result<(Plan, Option<cursor::Key>, Filter), ReadError> {
         let page = after.map(|c| c.key(f)).transpose()?;
         let f = after.map_or_else(|| f.clone(), |c| c.window(f));
         f.check()?;
-        let plan = plan::choose(&f);
-        match walk::refused(plan, &f, budget) {
+        match walk::refused(&f) {
             Some(e) => Err(e),
-            None => Ok((plan, page, f)),
+            None => Ok((plan::choose(&f), page, f)),
         }
+    }
+
+    /// The search of `f`, when the installation can answer one now.
+    async fn question(&self, f: &Filter) -> Result<Option<Question>, ReadError> {
+        let Some(text) = &f.search else {
+            return Ok(None);
+        };
+        let question = Question::parse(text)?;
+        self.can_search().await?;
+        Ok(Some(question))
     }
 
     /// The kinds of `f` that the installation stores at `skip`.

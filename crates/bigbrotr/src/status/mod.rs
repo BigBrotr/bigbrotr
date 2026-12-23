@@ -34,6 +34,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::pace::HOST_PER_HOUR;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
+use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::{self, Guards, Volume};
@@ -141,8 +142,6 @@ pub(crate) const SETUP: &str = "setup";
 pub(crate) const BACKUP_TARGET: &str = "backup_target";
 /// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
 pub(crate) const MIGRATION: &str = "migration";
-/// The key of the text index, in the same `fields`; null while search is off.
-pub(crate) const TEXT_INDEX: &str = "text_index";
 /// The `alert_state` row of the last heartbeat request.
 pub(crate) const HEARTBEAT: &str = "heartbeat";
 

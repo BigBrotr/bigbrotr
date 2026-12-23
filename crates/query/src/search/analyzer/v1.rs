@@ -70,6 +70,8 @@ struct Patterns {
     alone: Regex,
     /// What separates words, with the marks after it: a word starts with a letter or a digit.
     between: Regex,
+    /// Characters with no space between words.
+    run: Regex,
 }
 
 static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| {
@@ -84,17 +86,29 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| {
         between: regex(&format!(
             r"[^[[{WORD}]&&{KNOWN}]{EMOJI}]+[\p{{M}}&&{KNOWN}]*"
         )),
+        run: regex(&format!("[[{CJK}]&&{KNOWN}]+")),
     }
 });
 
-/// The tokens of `text`, in order, a repeated one each time.
-pub fn tokens(text: &str) -> Vec<String> {
+/// The normal form of `text`, as [`NORMAL_SQL`].
+fn normal(text: &str) -> String {
     let known = PATTERNS.too_new.replace_all(text, " ");
-    let normal = ComposingNormalizerBorrowed::new_nfkc()
+    ComposingNormalizerBorrowed::new_nfkc()
         .normalize(&known)
         .to_lowercase()
-        .replace('ς', "σ");
-    let spaced = format!(" {normal}");
+        .replace('ς', "σ")
+}
+
+/// The runs of Han, Hiragana and Katakana characters in the normal form of `text`.
+pub fn runs(text: &str) -> Vec<String> {
+    let normal = normal(text);
+    let runs = PATTERNS.run.find_iter(&normal);
+    runs.map(|r| r.as_str().to_owned()).collect()
+}
+
+/// The tokens of `text`, in order, a repeated one each time.
+pub fn tokens(text: &str) -> Vec<String> {
+    let spaced = format!(" {}", normal(text));
     let spaced = PATTERNS.alone.replace_all(&spaced, " $0 ");
     PATTERNS
         .between

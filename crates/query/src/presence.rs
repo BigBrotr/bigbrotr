@@ -384,6 +384,7 @@ mod tests {
             Rest::of(Budget {
                 max_rows_to_read,
                 max_time: Duration::from_secs(seconds),
+                max_candidates: 0,
             })
         };
         let whole = References {

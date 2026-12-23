@@ -14,6 +14,10 @@ format_word!(EventsFormat, "bigbrotr.events/1");
 pub struct EventsDoc {
     pub format: EventsFormat,
     pub items: Option<Vec<EventItem>>,
+    /// The events that match a search, on every page; absent without `search` (docs/spec/api.md#search).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub matching: Option<u64>,
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
     /// `kinds`.
     pub skipped_kinds: Vec<u16>,
@@ -40,4 +44,17 @@ pub struct EventItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "i64")]
     pub arrived_ms: Option<i64>,
+    /// Why the event is at its place in a search; absent without `search`.
+    #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Match")]
+    pub matched: Option<Match>,
+}
+
+/// How an event matches a search (docs/spec/api.md#search).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Match {
+    /// The whole query is in the event as one phrase.
+    pub phrase: bool,
+    /// The distinct terms of the query that the event holds, all of them.
+    pub terms: u32,
 }

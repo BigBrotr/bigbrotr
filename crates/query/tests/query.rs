@@ -628,6 +628,7 @@ async fn doors_have_the_budget() {
     let fits = Budget {
         max_rows_to_read: 12_345_678,
         max_time: Duration::from_secs(1_800),
+        ..ANSWER
     };
     assert!(doors(fits).await.iter().all(Option::is_none));
     let sent = statements(&db, &reader, before + 10).await;
