@@ -320,10 +320,12 @@ impl Strip {
         out + &self.no_name(rest)
     }
 
-    /// The text between two URLs.
+    /// The text between two URLs. A secret goes before a name of one word, which can be a part of it, and after a path,
+    /// of which it can be a part.
     fn no_name(&self, text: &str) -> String {
-        let names = self.names.iter();
-        self.no_secret(&names.fold(text.to_owned(), |text, name| without(text, name)))
+        let (paths, words): (Vec<_>, Vec<_>) = self.names.iter().partition(|n| n.contains('/'));
+        let strip = |text, names: Vec<&String>| names.into_iter().fold(text, |t, n| without(t, n));
+        strip(self.no_secret(&strip(text.to_owned(), paths)), words)
     }
 
     fn url(&self, url: &str) -> String {
@@ -413,6 +415,9 @@ fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<Stri
         "127.0.0.1",
         "[::1]",
         "/etc/bigbrotr/bigbrotr.toml",
+        "bigbrotr.toml",
+        "data",
+        "secrets",
     ];
     let mut found = vec![file.display().to_string()];
     for (key, value) in settings {
@@ -420,7 +425,20 @@ fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<Stri
             "HOME" | "USER" | "LOGNAME" | "HOSTNAME" | "BIGBROTR_DOMAIN" | "BIGBROTR_INSTANCE" => {
                 found.push(value.clone());
             }
-            _ if key.starts_with("BIGBROTR_") => named(value, &mut found),
+            "BIGBROTR_CLICKHOUSE_URL" | "BIGBROTR_POSTGRES_URL" => {
+                named(value, &mut found);
+                found.extend(bigbrotr_store::engine_names(value).0);
+            }
+            _ if key.starts_with("BIGBROTR_") => {
+                named(value, &mut found);
+                // Its value is a path, also with no `/` in it.
+                if ["_CONFIG", "_DATA", "_DIR", "_FILE", "_SEEDS"]
+                    .iter()
+                    .any(|of_a_path| key.ends_with(of_a_path))
+                {
+                    found.push(value.clone());
+                }
+            }
             _ => {}
         }
     }
@@ -456,8 +474,12 @@ fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<Stri
             names.extend([word.trim_matches('\'').to_owned(), form]);
         }
     }
+    // A word of the program is no name: the documents hold it (`tor`, the host of the Tor service, is a network).
     names.retain(|name| {
-        name.len() > 1 && name.contains(char::is_alphanumeric) && !OURS.contains(&name.as_str())
+        name.len() > 1
+            && name.contains(char::is_alphanumeric)
+            && !OURS.contains(&name.as_str())
+            && !is_word(name)
     });
     let mut names: Vec<String> = names.into_iter().collect();
     names.sort_by_key(|name| std::cmp::Reverse(name.len()));
@@ -506,6 +528,9 @@ fn secrets(settings: &[(String, String)]) -> HashSet<String> {
     let mut files: Vec<PathBuf> = folder.flatten().map(|file| file.path()).collect();
     let mut texts = Vec::new();
     for (name, value) in settings {
+        if ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"].contains(&name.as_str()) {
+            texts.extend(bigbrotr_store::engine_names(value).1);
+        }
         if name.starts_with("BIGBROTR_") && name.ends_with("_FILE") {
             files.push(PathBuf::from(value));
         } else if let Some((_, rest)) = value.split_once("://")
@@ -556,7 +581,7 @@ mod tests {
             ]
             .map(str::to_owned)
             .into(),
-            secrets: HashSet::from(["bigbrotr1".to_owned()]),
+            secrets: ["bigbrotr1", "bob-Secret-2026"].map(str::to_owned).into(),
         };
         for (text, expected) in [
             ("calm: credit up", "calm: credit up"),
@@ -587,6 +612,10 @@ mod tests {
             (
                 "user \"bob\" of db.example.net:5432, bobby, bob_x, bob-laptop",
                 "user \"(name)\" of (name):5432, bobby, bob_x, (name)-laptop",
+            ),
+            (
+                "password=bob-Secret-2026, /srv/bob it's/bob-Secret-2026",
+                "password=(secret), (path)/(secret)",
             ),
             ("http://a", "(URL)"),
             (bigbrotr_net::USER_AGENT, bigbrotr_net::USER_AGENT),
@@ -664,6 +693,65 @@ mod tests {
             "{names:#?}"
         );
         assert!(names.is_sorted_by_key(|n| std::cmp::Reverse(n.len())));
+    }
+
+    // Property: the user, the host and the database of an engine are names in each form that the client takes, as the
+    // engine repeats them in an error, and the password is a secret in each; so is a file whose name holds no `/` a
+    // name; the host of the Tor service of the release is none, as `tor` is a network of the documents. Source of
+    // truth: the forms of docs/spec/deploy.md#compose-yaml and of a PostgreSQL connection string, the values written
+    // here.
+    #[test]
+    fn names_in_each_form_of_a_url() {
+        let of = |key: &str, value: &str| [(key.to_owned(), value.to_owned())];
+        for (key, value, expected) in [
+            (
+                "BIGBROTR_POSTGRES_URL",
+                "postgres://%61MARK:Secret-2026@db.example.net:5432/base-MARK",
+                &["aMARK", "db.example.net", "base-MARK"][..],
+            ),
+            (
+                "BIGBROTR_POSTGRES_URL",
+                "postgres://aMARK%40corp:Secret-2026@db.example.net",
+                &["aMARK@corp"],
+            ),
+            (
+                "BIGBROTR_POSTGRES_URL",
+                "postgres://db.example.net:5432/x?user=aMARK&password=Secret-2026",
+                &["aMARK", "db.example.net"],
+            ),
+            (
+                "BIGBROTR_POSTGRES_URL",
+                "host=db.example.net,/run/MARK user='a MARK' password=Secret-2026 dbname=base",
+                &["a MARK", "db.example.net", "/run/MARK"],
+            ),
+            (
+                "BIGBROTR_CLICKHOUSE_URL",
+                "http://%61MARK:Secret%2D2026@ch.example.net:8123/base-MARK",
+                &["aMARK", "ch.example.net", "base-MARK"],
+            ),
+            ("BIGBROTR_SEEDS", "seeds-MARK.txt", &["seeds-MARK.txt"]),
+            ("BIGBROTR_NOTIFY_URL_FILE", "MARK", &["MARK"]),
+            ("BIGBROTR_DATA", "data-MARK", &["data-MARK"]),
+        ] {
+            let settings = of(key, value);
+            let names = names(
+                &settings,
+                Path::new("/etc/bigbrotr/bigbrotr.toml"),
+                &json!({}),
+            );
+            for name in expected {
+                assert!(
+                    names.iter().any(|n| n == name),
+                    "{value}: {name}: {names:#?}"
+                );
+            }
+            if value.contains("2026") {
+                assert!(secrets(&settings).contains("Secret-2026"), "{value}");
+            }
+        }
+        let tor = of("BIGBROTR_TOR_PROXY", "socks5h://tor:9050");
+        let names = names(&tor, Path::new("/etc/bigbrotr/bigbrotr.toml"), &json!({}));
+        assert!(!names.iter().any(|n| n == "tor"), "{names:#?}");
     }
 
     // Property: of the values of the file only a number, a truth value, a word of the program, a kind, a size and a day

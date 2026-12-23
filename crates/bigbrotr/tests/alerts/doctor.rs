@@ -106,8 +106,10 @@ fn installed(db: &TempDb, urls: &[String], files: &[(&str, &str)]) -> Env {
 
 // doctor::report_holds_four_documents. Property: `doctor --report` prints one document that is valid under
 // `schema json report`; each of its four parts equals the document of its command, but the relays of the file, which
-// are a count, and the path of the file, which is `(path)`; the versions are those of the binary, of the engines and of their schemas; the exit code is that of
-// `doctor`. Source of truth: docs/spec/cli.md#doctor, the four commands run before and after, `bigbrotr --version`,
+// are a count, the path of the file, which is `(path)`, and the name of the database, which is `(name)`; the versions
+// are those of the binary, of the engines and of their schemas; the exit code is that of `doctor`. The run has Tor on,
+// with the variable of the release `compose.yaml`, whose host is also the name of a network in the documents. Source of
+// truth: docs/spec/cli.md#doctor, the four commands run before and after, `bigbrotr --version`,
 // `version()` of ClickHouse.
 #[tokio::test]
 async fn report_holds_four_documents() {
@@ -116,7 +118,17 @@ async fn report_holds_four_documents() {
         "wss://relay.example.org".to_owned(),
         "wss://relay.example.com/x".to_owned(),
     ];
-    let env = installed(&db, &urls, &[]);
+    let mut env = installed(&db, &urls, &[]);
+    env.push(("BIGBROTR_TOR_PROXY", "socks5h://tor:9050".into()));
+    let config = &env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap().1;
+    let text = std::fs::read_to_string(config).unwrap();
+    let both = text.replacen(
+        "relays = [",
+        "networks = [\"clearnet\", \"tor\"]\nrelays = [",
+        1,
+    );
+    assert_ne!(both, text);
+    std::fs::write(config, both).unwrap();
     collect_ticks(&db).await;
     let documents = || {
         PARTS.map(|(part, args)| {
@@ -124,6 +136,7 @@ async fn report_holds_four_documents() {
             assert_eq!(code, Some(0), "{part}: {stdout}{stderr}");
             let config = &env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap().1;
             let stdout = stdout.replace(config.as_str(), "(path)");
+            let stdout = stdout.replace(db.name(), "(name)");
             let mut doc: Value = serde_json::from_str(&stdout).unwrap();
             let values = doc.get_mut("values").and_then(Value::as_array_mut);
             for setting in values.into_iter().flatten() {
