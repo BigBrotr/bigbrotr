@@ -17,10 +17,13 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
 mod common;
+#[path = "alerts/notify.rs"]
+mod notify;
 
 use common::role::{Collect, clickhouse_admin_url, env, wait_until};
 
-/// A local HTTP/1 server that answers each request with `code`; its port and the request lines that it read.
+/// A local HTTP/1 server that answers each request with `code`; its port and what it read: the request line of each
+/// request, then its body.
 fn receiver(code: u16) -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -42,7 +45,9 @@ fn receiver(code: u16) -> (u16, Arc<Mutex<Vec<String>>>) {
                     break;
                 }
             }
-            reader.read_exact(&mut vec![0; length]).unwrap();
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            first.push_str(&String::from_utf8(body).unwrap());
             sink.lock().unwrap().push(first);
             let answer =
                 format!("HTTP/1.1 {code} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
@@ -229,8 +234,8 @@ async fn alert_urls_never_printed() {
     })
     .await;
     assert_eq!(
-        posts.lock().unwrap()[0].trim(),
-        "POST /path-5d2b81e0?token=query-5d2b81e0 HTTP/1.1"
+        posts.lock().unwrap()[0].lines().next(),
+        Some("POST /path-5d2b81e0?token=query-5d2b81e0 HTTP/1.1")
     );
     assert_eq!(
         beats.lock().unwrap()[0].trim(),
