@@ -303,6 +303,7 @@ async fn every_column_names_a_codec() {
             "hosts",
             "imports",
             "ip_info",
+            "prune_kept",
             "prune_log",
             "rank",
             "rank_runs",

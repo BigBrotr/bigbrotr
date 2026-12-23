@@ -445,6 +445,64 @@ async fn command_at_the_top_level() {
     assert_eq!(schema.status.code(), Some(0));
 }
 
+// Property (#2011): while another session holds the job lock `rebuild:by_arrival`, `rebuild by_arrival` exits 1 and
+// changes no row of the table and no state. Once the lock is free it prints one line per month, oldest first, and the
+// last line; the table then has one row per event, with the last epoch of its insert day, and the row that no event has
+// is gone. Source of truth: docs/spec/cli.md#rebuild, docs/spec/data.md#locators (`by_arrival`: the last epoch of the
+// insert day), the rows of `events` and `batch` written here.
+#[tokio::test]
+async fn by_arrival_at_the_top_level() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let months = record(&db).await;
+    // The record arrived on day 20797: its last epoch is 7.
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO batch SELECT epoch, 'collect', now(), ins, 0, 0 \
+             FROM (VALUES (3, 20796), (5, 20797), (7, 20797), (9, 20798)) AS b (epoch, ins); \
+             SELECT pg_advisory_lock(hashtext('rebuild:by_arrival'))",
+        )
+        .await
+        .unwrap();
+    db.clickhouse()
+        .query("INSERT INTO by_arrival SELECT 4, unhex(repeat('77', 8)), 1, 1, unhex('77777777')")
+        .execute()
+        .await
+        .unwrap();
+    let arrivals = async || {
+        let row = "toString(epoch), '/', hex(id8), '/', toString(created_at), '/', toString(kind), '/', hex(pk4)";
+        rows(&db, &format!("SELECT concat({row}) FROM by_arrival FINAL")).await
+    };
+    let before = (arrivals().await, state(&db).await);
+    assert_eq!(before.0.len(), 1);
+    let out = with_go_ahead(&db, &collect, &["rebuild", "by_arrival"]).await;
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let runs = "a rebuild of by_arrival runs in another process";
+    assert!(stderr(&out).contains(runs), "{}", stderr(&out));
+    assert_eq!((arrivals().await, state(&db).await), before);
+
+    db.postgres()
+        .batch_execute("SELECT pg_advisory_unlock(hashtext('rebuild:by_arrival'))")
+        .await
+        .unwrap();
+    let out = with_go_ahead(&db, &collect, &["rebuild", "by_arrival"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = String::from_utf8(out.stdout).unwrap();
+    let cells: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(cells.len(), months.len() + 3, "{text}");
+    for (line, month) in cells[2..].iter().zip(&months) {
+        assert_eq!(line[..2], [*month, "ok"], "{text}");
+    }
+    assert_eq!(cells[months.len() + 2][..3], ["by_arrival", "rebuilt", "5"]);
+    let want: BTreeSet<String> = expected(&db)
+        .await
+        .iter()
+        .map(|r| format!("7/{r}"))
+        .collect();
+    assert_eq!(arrivals().await, want);
+    assert_eq!(state(&db).await.2, ["by_arrival/ok"]);
+}
+
 // Property: SIGINT after the first month of `rebuild id_index` ends it with exit 130 and the text of what it wrote.
 // While it runs and after the stop, the state of the table is `rebuilding`, `event` finds the event of that month, and
 // for an event of a month not read yet, as for an id that no event has, it exits 1 with `index-incomplete`, never 4. The

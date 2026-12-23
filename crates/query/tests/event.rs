@@ -160,6 +160,9 @@ async fn marks_and_references() {
                 format!("[['q', '{0}'], ['E', '{0}']]", id(6)),
             ),
             (33, 7, A2, AT + 1, cites(1)),
+            // the requests of the two marked events
+            (40, 5, A1, AT, cites(1)),
+            (41, 62, A2, AT, "[['relay', 'ALL_RELAYS']]".to_owned()),
         ],
     )
     .await;
@@ -229,6 +232,7 @@ async fn marks_and_references() {
     .await;
     assert_eq!(get(&q, 6).await.references, of(2, 50_003, 3, 1));
     let cut = q.event(&input(6), None, budget(20_000)).await.unwrap();
+    assert_eq!(missing(&cut), [("references", MissingWord::OverBudget)]);
     let whole = get(&q, 6).await;
     assert_eq!((cut.references, cut.marks), (None, whole.marks));
     assert_eq!(
@@ -275,9 +279,10 @@ async fn not_known_is_null() {
     let new = get(&q, 1).await;
     assert_eq!((new.marks, new.references), (unmarked(None, None), one));
     let not_measured = MissingWord::NotMeasured;
+    let (by_deletion, by_vanish) = ("deletion_request", "vanish_request");
     assert_eq!(
         missing(&new),
-        [(deletion, not_measured), (vanish, not_measured)]
+        [deletion, vanish, by_deletion, by_vanish].map(|field| (field, not_measured))
     );
 
     run(
@@ -295,6 +300,9 @@ async fn not_known_is_null() {
     let gap = get(&q, 1).await;
     let marked = unmarked(Some(true), Some(false));
     assert_eq!((gap.marks, gap.references), (marked, None));
+    // the record has no request of that mark
+    let no_request = (by_deletion, not_measured);
+    assert_eq!(missing(&gap), [no_request, ("references", not_measured)]);
     rebuild(&db, &[Locator::Tags]).await;
     assert_eq!(get(&q, 1).await.references, one);
 
@@ -305,20 +313,26 @@ async fn not_known_is_null() {
     let not_collected = MissingWord::NotCollected;
     let q = storing(5, Level::Skip).await;
     let doc = get(&q, 1).await;
-    assert_eq!((doc.marks, missing(&doc)), (marked, vec![]));
+    assert_eq!((doc.marks, missing(&doc)), (marked, vec![no_request]));
     let doc = get(&q, 2).await;
     assert_eq!(doc.marks, unmarked(None, Some(false)));
-    assert_eq!(missing(&doc), [(deletion, not_collected)]);
+    assert_eq!(
+        missing(&doc),
+        [(deletion, not_collected), (by_deletion, not_collected)]
+    );
     let doc = get(&storing(62, Level::Meta).await, 2).await;
     assert_eq!(doc.marks, unmarked(Some(false), None));
-    assert_eq!(missing(&doc), [(vanish, not_measured)]);
+    assert_eq!(
+        missing(&doc),
+        [(vanish, not_measured), (by_vanish, not_measured)]
+    );
     for (kind, level, word) in [
         (7, Level::Skip, not_collected),
         (9735, Level::Meta, not_measured),
     ] {
         let doc = get(&storing(kind, level).await, 1).await;
         assert_eq!((doc.references, doc.marks), (None, marked));
-        assert_eq!(missing(&doc), [("references", word)]);
+        assert_eq!(missing(&doc), [no_request, ("references", word)]);
     }
 
     let period = async |levels: &str| {
@@ -340,20 +354,170 @@ async fn not_known_is_null() {
     period(r#"{"7":"meta","default":"full"}"#).await;
     let doc = get(&q, 1).await;
     assert_eq!((doc.references, doc.marks), (None, marked));
-    assert_eq!(missing(&doc), [("references", not_measured)]);
+    let no_references = ("references", not_measured);
+    assert_eq!(missing(&doc), [no_request, no_references]);
     period(r#"{"default":"meta"}"#).await;
     period(r#"{"default":"full"}"#).await;
     let doc = get(&q, 1).await;
     assert_eq!(doc.marks, unmarked(Some(true), None));
-    let unknown = [
-        (deletion, not_measured),
-        (vanish, not_measured),
-        ("references", not_measured),
-    ];
+    let unknown =
+        [deletion, vanish, by_deletion, by_vanish, "references"].map(|field| (field, not_measured));
     assert_eq!(missing(&doc), unknown[1..]);
     let scan = q.event_scan(&EventId(bytes(&id(2))), AT).await.unwrap();
     for doc in [get(&q, 2).await, scan] {
         assert_eq!((doc.references, doc.marks), (None, unmarked(None, None)));
         assert_eq!(missing(&doc), unknown);
+    }
+}
+
+mod lookup {
+    use bigbrotr_core::doc::EventRequest;
+
+    use super::*;
+
+    /// The kind 5 of the stored events as the job reads them: its own statement, as this crate may not depend on the
+    /// crate of the jobs. The vanish requests with `ALL_RELAYS` beside them.
+    async fn requests(db: &TempDb) {
+        let sql = include_str!("../../jobs/sql/deletion.sql")
+            .replace("INSERT INTO deletion_next", "INSERT INTO deletion")
+            .replace("FROM day_new", "FROM (SELECT *, 0 AS readded FROM events)");
+        run(db, &sql).await;
+        let vanish = "INSERT INTO deletion SELECT 'v', toString(pubkey), pubkey, '', max(created_at) FROM events \
+                      WHERE kind = 62 AND has(tags, ['relay', 'ALL_RELAYS']) GROUP BY pubkey";
+        run(db, vanish).await;
+        let scoped = "INSERT INTO deletion SELECT 'v', toString(pubkey), pubkey, 'wss://r1.example', max(created_at) \
+                      FROM events WHERE kind = 62 AND NOT has(tags, ['relay', 'ALL_RELAYS']) GROUP BY pubkey";
+        run(db, scoped).await;
+        done(db, "deletion", INS, "ok").await;
+    }
+
+    fn request(n: u8, created_at: u64) -> Option<EventRequest> {
+        let id = id(n);
+        Some(EventRequest { id, created_at })
+    }
+
+    // Property: a marked event names the request that marks it, a kind 5 of its author by its id or by its coordinate
+    // and a kind 62 with `ALL_RELAYS`: the newest of two valid ones, the lowest id of two in one second. An event that
+    // only another author asked to delete has no mark and no request; one with a request older than itself by its
+    // coordinate, or a vanish of some relays, has none either. A coordinate whose `d` is hostile text of 200,000 bytes,
+    // more than a parameter of a statement can hold, finds its request too, and the scan says the same. A request that
+    // the record holds no more leaves its mark and a `null` with `not_measured`. Source of truth: the events written
+    // here and the rules of docs/spec/data.md#current-state.
+    #[tokio::test]
+    async fn marked_event_names_its_request() {
+        let db = database().await;
+        let e = |n: u8| format!("['e', '{}']", id(n));
+        let list = |tags: &[String]| format!("[{}]", tags.join(", "));
+        let none = "[]".to_owned();
+        let long = "\\'%{}\\\\ ".repeat(40_000);
+        let long_d = format!("['d', '{long}']");
+        let all_relays = "[['relay', 'wss://r1.example'], ['relay', 'ALL_RELAYS']]".to_owned();
+        const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+        events(
+            &db,
+            &[
+                (1, 1, A1, AT, none.clone()),
+                (2, 1, A1, AT, none.clone()),
+                (3, 30_023, A1, AT, "[['d', 'a']]".to_owned()),
+                (4, 30_023, A1, AT, list(&[long_d])),
+                (5, 0, A1, AT, none.clone()),
+                (6, 1, A3, AT, none.clone()),
+                (7, 1, A2, AT, none.clone()),
+                (8, 30_023, A1, AT, "[['d', 'old']]".to_owned()),
+                // event 1: an old request, two in one second, one of another author, one that names another event
+                (20, 5, A1, AT - 9, list(&[e(1)])),
+                (23, 5, A1, AT + 5, list(&[e(9), e(1)])),
+                (22, 5, A1, AT + 5, list(&[e(1)])),
+                (21, 5, A2, AT + 7, list(&[e(1), e(2)])),
+                (24, 5, A1, AT + 5, list(&[e(9)])),
+                // by the id at one time and by the coordinate at a later one
+                (25, 5, A1, AT + 1, list(&[e(3)])),
+                (26, 5, A1, AT + 2, format!("[['a', '30023:{A1}:a']]")),
+                (27, 5, A1, AT + 3, format!("[['a', '30023:{A1}:{long}']]")),
+                (28, 5, A1, AT, format!("[['a', '0:{A1}:']]")),
+                (29, 5, A1, AT - 1, format!("[['a', '30023:{A1}:old']]")),
+                // a vanish of every relay, twice, and one of a relay alone
+                (30, 62, A3, AT, all_relays.clone()),
+                (31, 62, A3, AT + 4, all_relays),
+                (
+                    32,
+                    62,
+                    A3,
+                    AT + 6,
+                    "[['relay', 'wss://r1.example']]".to_owned(),
+                ),
+            ],
+        )
+        .await;
+        requests(&db).await;
+        let q = query(&db).await;
+        let check = async |n: u8, deletion: Option<EventRequest>, vanish: Option<EventRequest>| {
+            let scan = q.event_scan(&EventId(bytes(&id(n))), AT).await.unwrap();
+            for doc in [get(&q, n).await, scan] {
+                let marks = (doc.marks.deletion_requested, doc.marks.vanish_requested);
+                assert_eq!(
+                    marks,
+                    (Some(deletion.is_some()), Some(vanish.is_some())),
+                    "event {n}"
+                );
+                assert_eq!(
+                    (&doc.deletion_request, &doc.vanish_request),
+                    (&deletion, &vanish),
+                    "event {n}"
+                );
+                assert_eq!(missing(&doc), [], "event {n}");
+            }
+        };
+        check(1, request(22, AT + 5), None).await;
+        check(2, None, None).await;
+        check(3, request(26, AT + 2), None).await;
+        check(4, request(27, AT + 3), None).await;
+        check(5, request(28, AT), None).await;
+        check(6, None, request(31, AT + 4)).await;
+        check(7, None, None).await;
+        check(8, None, None).await;
+
+        run(
+            &db,
+            &format!("DELETE FROM events WHERE id = unhex('{}')", id(31)),
+        )
+        .await;
+        let gone = get(&q, 6).await;
+        assert_eq!(
+            (gone.marks.vanish_requested, gone.vanish_request.clone()),
+            (Some(true), None)
+        );
+        assert_eq!(
+            missing(&gone),
+            [("vanish_request", MissingWord::NotMeasured)]
+        );
+    }
+
+    // Property: a budget that holds the document and not the count of the events that cite it leaves `references` null,
+    // named `over_budget`; the budget of an answer gives the count, and `missing` has no such key. A budget of one row
+    // holds no event, so the whole document is refused. Source of truth: a count over `tags` made here.
+    #[tokio::test]
+    async fn over_budget_names_the_part() {
+        let db = database().await;
+        events(&db, &[(1, 1, A1, AT, "[]".to_owned())]).await;
+        let cites = format!(
+            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb', {INS} FROM numbers(50000)",
+            id(1)
+        );
+        run(&db, &cites).await;
+        done(&db, "deletion", INS, "ok").await;
+        let q = query(&db).await;
+        let cut = q.event(&input(1), None, budget(20_000)).await.unwrap();
+        assert_eq!(cut.references, None);
+        assert_eq!(missing(&cut), [("references", MissingWord::OverBudget)]);
+        let whole = get(&q, 1).await;
+        let count = "SELECT count() FROM (SELECT DISTINCT created_at, pk4, id4 FROM tags WHERE name = 'e' AND kind = 7)";
+        let reactions: u64 = db.clickhouse().query(count).fetch_one().await.unwrap();
+        assert_eq!(
+            (whole.references.unwrap().reactions, reactions),
+            (50_000, 50_000)
+        );
+        assert_eq!(missing(&whole), []);
+        common::too_broad(&q.event(&input(1), None, budget(1)).await.unwrap_err());
     }
 }

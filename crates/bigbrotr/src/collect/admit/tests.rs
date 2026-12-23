@@ -10,7 +10,7 @@ use bigbrotr_core::verify::{Check, admit};
 use bigbrotr_core::{Kind, KindPolicy, Level, Received, Window};
 use bigbrotr_net::actor::{self, IdOutcome, Ids, Limits, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
-use bigbrotr_net::dial::{Guard, HostResolver};
+use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
@@ -1443,15 +1443,15 @@ async fn fallback_full_live_never_waits() {
 // stages::tally_by_path. Property: each copy that the stage sends to the chain counts once in the tally of the stage
 // summary, by how its verdict came: by the map with no read, by a fallback read that found the body, as a new body
 // after a read, or unchecked, a live copy written at once while the fallback queue is full; while copies wait, the
-// summary shows the ids in the queue, the bytes of every waiting copy, and the age of the first. The bodies that no
-// read checked bound the repeated bodies from above. Source of truth: docs/spec/collect.md#dedupe-map ("When the
-// queue is full, history waits. A live copy never waits"; the only source of repeated bodies),
-// docs/spec/api.md#res-status (`dedupe_hit_share`), the verdict counter of the stage, the copies this test sends, and
-// `events` read by SQL with its merges stopped. Hostile: a live copy of a stored id while the queue is full. Race: that
-// live copy and the history copy of the same id that waits for its answer. Restricted: the fallback read is held. The
-// stage runs on a clock that the test holds at one instant, and the test reads the summary at that instant: the shares
-// of the last minute hold every copy, whatever time the engines take (#2069: on the wall clock, a wait of over 60 s
-// between the two live copies and the end left them out of `new_share`).
+// summary shows the ids in the queue, the bytes of every waiting copy, and the age of the first. The share of repeated
+// bodies is exact: over the bodies written it is the rows of `events` above its ids. Source of truth:
+// docs/spec/collect.md#dedupe-map ("When the queue is full, history waits. A live copy never waits"; the only source of
+// repeated bodies), docs/spec/api.md#res-status (`dedupe_hit_share`), the verdict counter of the stage, the copies this
+// test sends, and `events` read by SQL with its merges stopped. Hostile: a live copy of a stored id while the queue is
+// full. Race: that live copy and the history copy of the same id that waits for its answer. Restricted: the fallback
+// read is held. The stage runs on a clock that the test holds at one instant, and the test reads the summary at that
+// instant: the shares of the last minute hold every copy, whatever time the engines take (#2069: on the wall clock, a
+// wait of over 60 s between the two live copies and the end left them out of `new_share`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tally_by_path() {
     let db = TempDb::new().await;
@@ -1541,11 +1541,12 @@ async fn tally_by_path() {
         BTreeMap::new(),
     ))
     .await;
-    let tally = run.tally.clone();
+    let (tally, acks) = (run.tally.clone(), run.acks.clone());
     let (stage, chain, metrics) = run.stop();
     stage.await.unwrap();
     chain.await.unwrap().unwrap();
 
+    tally.ack(now, &acks.borrow().unwrap());
     let c = tally.collect(now, &stages::Reading::default());
     let (known, new) = (verdicts(&metrics, "known"), verdicts(&metrics, "new"));
     assert_eq!((known, new), (2, 4));
@@ -1558,10 +1559,9 @@ async fn tally_by_path() {
         (0, 0)
     );
     // Two of the four bodies went unchecked; one of them repeats a stored body.
-    assert_eq!(c.ingest.repeated_bodies_share, 0.5);
     let repeated = count(&db, "SELECT toUInt64(count() - uniqExact(id)) FROM events").await;
     assert_eq!(repeated, 1);
-    assert!(c.ingest.repeated_bodies_share * 4.0 >= f64::from(u32::try_from(repeated).unwrap()));
+    assert_eq!(c.ingest.repeated_bodies_share * 4.0, 1.0);
 }
 
 // Property: W never passes the receive time of a live copy that waits for its fallback answer, so no epoch
@@ -2141,10 +2141,7 @@ impl Actors {
         let names: Vec<String> = (0..net.urls().len())
             .map(|i| format!("r{i}.replay.test=127.0.0.1"))
             .collect();
-        let resolver = Resolver {
-            host: HostResolver::from_host().unwrap(),
-            fixed: super::super::fixed(true, Some(&names.join(","))),
-        };
+        let resolver = Resolver::of_test(&names.join(",")).unwrap();
         let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
         let shared = Shared {
             guard: Guard::default(),
@@ -2697,9 +2694,10 @@ async fn need_split() {
             (fresh.id, fresh.created_at, fresh.kind, a, now + 1)
         ]
     );
+    // No read checked the body of the live copy: the chain does.
     assert!(
         sent.iter()
-            .any(|i| matches!(i, Item::Copy(c, Seen::New, _) if c.event().id == fresh.id))
+            .any(|i| matches!(i, Item::Copy(c, Seen::Unsure, _) if c.event().id == fresh.id))
     );
 }
 

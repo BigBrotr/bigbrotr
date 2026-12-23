@@ -32,7 +32,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -40,13 +40,12 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
-use bigbrotr_core::policy::{PolicyError, Selector};
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_core::{Kind, KindPolicy, RelayId, SessionId};
+use bigbrotr_core::{KindPolicy, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::bandwidth::Bandwidth;
-use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
+use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::config_log::ConfigStart;
@@ -61,17 +60,20 @@ use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Hot, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use sha2::{Digest, Sha256};
-use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
 use crate::cli::{Failure, Out};
-use crate::config::kinds::{self, Kinds, Left};
+use crate::config::kinds;
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
+use crate::host::{
+    ENGINES_RETRY, Resolver, Signals, Stopped, engine_addresses, no_address, test_build,
+};
 use crate::metrics::Handles;
 
-pub(crate) use health::{cause, readiness};
+pub(crate) use health::readiness;
+pub(crate) use scheduler::samples;
 
 /// The reports of the actors and the rows of the chain wait in channels of this many messages; a full channel stops
 /// the reads of the actors. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
@@ -79,7 +81,6 @@ const QUEUE: usize = 512;
 /// An engine that does not answer at start: collect tries again for this long, then exits 1
 /// (docs/spec/cli.md#short-commands).
 const ENGINES_WAIT: Duration = Duration::from_secs(60);
-const ENGINES_RETRY: Duration = Duration::from_secs(2);
 /// A database older than this binary, or a migration announced at start: collect reads again after this wait, until
 /// `migrate` ran.
 const SCHEMA_WAIT: Duration = Duration::from_secs(5);
@@ -91,23 +92,6 @@ const MAP_HOLD_MS: i64 = 48 * 3_600_000;
 /// After an unclean stop, the start marks the insert days of this span for a rebuild of the locators
 /// (docs/spec/collect.md#start-stop-crash, step 3.2).
 const DAY_MS: i64 = 86_400_000;
-
-/// How the role ended after a signal: SIGTERM is the clean stop of Compose (exit 0), SIGINT a Ctrl-C (exit 130,
-/// docs/spec/cli.md#exit-codes). Both stop the same way. The census role stops on the same signals.
-pub(crate) enum Stopped {
-    Term,
-    Interrupt,
-}
-
-impl Stopped {
-    /// The signal, for the last line of the role.
-    fn signal(&self) -> &'static str {
-        match self {
-            Stopped::Term => "SIGTERM",
-            Stopped::Interrupt => "SIGINT",
-        }
-    }
-}
 
 /// How one start of the role ended: stopped by a signal, or paused for a migration announcement or a prune with its
 /// last epoch acknowledged, the schema lock released and the writer closed (docs/spec/collect.md#start-stop-crash, "An
@@ -164,14 +148,10 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     }
     // The guard of this build has no Tor proxy (#756): a Tor relay would only fail at each dial.
     config.networks.retain(|n| *n == Network::Clearnet);
-    // The start refuses every rule set that core's resolver refuses, and collect reads `relays` and `memory`, so the
-    // `else` never runs.
-    let (Ok(policy), Some(derived)) = (policy(&config.kinds), derived) else {
-        return Failure::internal(
-            "a valid file gives no kind policy or shares".into(),
-            String::new(),
-        )
-        .print(out);
+    let policy = config.kinds.policy().clone();
+    // collect reads `relays` and `memory`, so the `else` never runs.
+    let Some(derived) = derived else {
+        return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
     };
     let urls: Vec<RelayUrl> = match &config.relays {
         Relays::Discovered => Vec::new(),
@@ -233,7 +213,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     match ended {
         Ok(Stopped::Term) => 0,
         Ok(Stopped::Interrupt) => 130,
-        Err(Ended::Store(e)) => out.problem(&crate::store_problem(&e), e.exit_code()),
+        Err(Ended::Store(e)) => Failure::store(&e).print(out),
         Err(Ended::Host(what, e)) => {
             Failure::internal(format!("{what} does not start"), e.to_string()).print(out)
         }
@@ -407,6 +387,7 @@ impl Inputs<'_> {
             (bandwidth, gap, provenance, lists),
             (Arc::new(TokioClock::default()), &handles.net),
         );
+        let verify = shared.verify.clone();
 
         let (reports, reports_rx) = mpsc::channel(QUEUE);
         let (items, items_rx) = mpsc::channel(QUEUE);
@@ -502,6 +483,7 @@ impl Inputs<'_> {
             map: map_of_flow,
             account,
             gauges: handles.bigbrotr.clone(),
+            verify,
         };
         let flow = tokio::spawn(
             governed_flow(
@@ -778,13 +760,6 @@ fn tick_of(test_build: bool, seconds: Option<&str>) -> Duration {
         .and_then(|s| s.parse().ok())
         .filter(|s| *s > 0)
         .map_or(governor::TICK, Duration::from_secs)
-}
-
-/// A build of `net` with the feature `test-dial`: its guard dials loopback (docs/spec/code.md#replay).
-fn test_build() -> bool {
-    Guard::default()
-        .check(SocketAddr::from((Ipv4Addr::LOCALHOST, 1)))
-        .is_ok()
 }
 
 /// What the actors of the role share (`net::actor::Shared`), on `clock`. History: the bandwidth budget of `bandwidth`,
@@ -1064,46 +1039,6 @@ async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>,
         .map_err(Ended::Engine)
 }
 
-/// Step 8 of the dial guard: every address of every engine host (docs/spec/collect.md#dial-guard). A host with no
-/// address is tried again until `wait` has passed since the first lookup, then is the `Err`: the guard never runs
-/// without an engine address that a client can reach.
-pub(crate) async fn engine_addresses(
-    hosts: &[String],
-    resolver: &Resolver,
-    wait: Duration,
-) -> Result<Vec<IpAddr>, String> {
-    let first = Instant::now();
-    let mut addresses = Vec::new();
-    for host in hosts {
-        loop {
-            match resolver.engine(host).await {
-                Some(ips) => {
-                    addresses.extend(ips);
-                    break;
-                }
-                None if first.elapsed() >= wait => return Err(host.clone()),
-                None => {
-                    tracing::warn!(host, "an engine host has no address; collect tries again");
-                    tokio::time::sleep(ENGINES_RETRY).await;
-                }
-            }
-        }
-    }
-    Ok(addresses)
-}
-
-/// The problem of an engine host with no address, for `who`, the command that dials no relay without it.
-pub(crate) fn no_address(host: &str, who: &str) -> Failure {
-    Failure::unavailable(
-        ProblemType::StoreUnavailable,
-        format!("the engine host {host} has no address"),
-        format!(
-            "{who} dials no relay before it knows every address of the engines (docs/spec/collect.md#dial-guard)"
-        ),
-        vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
-    )
-}
-
 /// The engines, tried again for `ENGINES_WAIT` while they do not answer; a URL that cannot be read fails at once.
 async fn connect(ch: &str, pg: &str) -> Result<Store, Error> {
     let first = Instant::now();
@@ -1168,27 +1103,6 @@ async fn schema(store: &Store) -> Result<SchemaLock, Error> {
         }
         tokio::time::sleep(SCHEMA_WAIT).await;
     }
-}
-
-/// The kind policy of `default` and `[collect.kinds]` (docs/spec/config.md#kinds): core's resolver, with the `encrypted`
-/// group as its own step between the ranges and the classes.
-fn policy(kinds: &Kinds) -> Result<KindPolicy, PolicyError> {
-    let rules: Vec<(Selector, bigbrotr_core::Level)> = kinds
-        .rules
-        .iter()
-        .chain([&kinds.encrypted])
-        .filter_map(|r| {
-            let selector = match r.left {
-                Left::Kind(k) => Selector::Kind(Kind(k)),
-                Left::Range(a, b) => Selector::Range(Kind(a), Kind(b)),
-                Left::Encrypted => Selector::Encrypted,
-                Left::Class(c) => Selector::Class(c),
-                Left::Default => return None,
-            };
-            Some((selector, r.level))
-        })
-        .collect();
-    KindPolicy::new(&rules, kinds.default.level)
 }
 
 /// The oldest `created_at` that history asks for with this `since`; `None`: history asks nothing.
@@ -1307,87 +1221,6 @@ impl Ids for StoreIds {
     }
 }
 
-/// The resolver of the role: the host's. A test build (`test_build`) also answers the names of `BB_TEST_HOSTS`,
-/// `name=ip,…` (a name given twice has both answers), for the relays and for the engine hosts: the process tests reach
-/// their replay relays by names that the URL rules accept, while the URL rules refuse a loopback address in every
-/// build.
-pub(crate) struct Resolver {
-    host: HostResolver,
-    fixed: HashMap<String, Vec<IpAddr>>,
-}
-
-impl Resolver {
-    pub(crate) fn new() -> std::io::Result<Resolver> {
-        Ok(Resolver {
-            host: HostResolver::from_host()?,
-            fixed: fixed(test_build(), std::env::var("BB_TEST_HOSTS").ok().as_deref()),
-        })
-    }
-
-    /// The addresses of an engine host as its client reaches them: `tokio::net::lookup_host`, the lookup of
-    /// tokio-postgres and, through `std`, of the HTTP client of ClickHouse. An IP literal is its own answer; any other
-    /// text goes to the system resolver (`getaddrinfo`), never to `hickory`: a legacy number form (`2130706433`), a
-    /// scope id (`fe80::1%eth0`) or a name of the search domains (a Compose service) has an address only by its rules.
-    /// `None`: no address.
-    async fn engine(&self, host: &str) -> Option<Vec<IpAddr>> {
-        if let Some(ips) = self.fixed.get(host) {
-            return Some(ips.clone());
-        }
-        let ips: Vec<IpAddr> = tokio::net::lookup_host((host, 0))
-            .await
-            .ok()?
-            .map(|a| a.ip())
-            .collect();
-        (!ips.is_empty()).then_some(ips)
-    }
-}
-
-/// The table of `BB_TEST_HOSTS`; empty but in a test build.
-fn fixed(test_build: bool, list: Option<&str>) -> HashMap<String, Vec<IpAddr>> {
-    let mut table: HashMap<String, Vec<IpAddr>> = HashMap::new();
-    let pairs = list
-        .filter(|_| test_build)
-        .into_iter()
-        .flat_map(|l| l.split(','))
-        .filter_map(|pair| pair.split_once('='))
-        .filter_map(|(name, ip)| Some((name, ip.parse::<IpAddr>().ok()?)));
-    for (name, ip) in pairs {
-        table.entry(name.to_owned()).or_default().push(ip);
-    }
-    table
-}
-
-impl Resolve for Resolver {
-    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
-        match self.fixed.get(host) {
-            Some(ips) => Ok(ips.clone()),
-            None => self.host.lookup(host).await,
-        }
-    }
-}
-
-/// SIGTERM and SIGINT of a role, from the start of its runtime on.
-pub(crate) struct Signals {
-    term: Signal,
-    interrupt: Signal,
-}
-
-impl Signals {
-    pub(crate) fn new() -> std::io::Result<Signals> {
-        Ok(Signals {
-            term: signal(SignalKind::terminate())?,
-            interrupt: signal(SignalKind::interrupt())?,
-        })
-    }
-
-    pub(crate) async fn next(&mut self) -> Stopped {
-        tokio::select! {
-            _ = self.term.recv() => Stopped::Term,
-            _ = self.interrupt.recv() => Stopped::Interrupt,
-        }
-    }
-}
-
 // Test code only: the NIP-77 harness that the tests of `history` and `scheduler` share.
 #[cfg(test)]
 mod neg_tests;
@@ -1410,84 +1243,8 @@ mod tests {
 
     use super::*;
 
-    fn resolver(fixed: &str) -> Resolver {
-        Resolver {
-            host: HostResolver::from_host().unwrap(),
-            fixed: super::fixed(true, Some(fixed)),
-        }
-    }
-
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
-    }
-
-    // Property: collect admits with the level that `config check` names for each kind, on rule sets that use every left
-    // side and four pairs of `default` and `encrypted`: the file, its explanation and the stored rows agree. Source of
-    // truth: the resolver of `config::kinds` (`Kinds::level`), which reaches the group by number rules of its own, and
-    // the precedence of docs/spec/config.md#kinds (a range beats `encrypted`, `encrypted` beats a class).
-    #[test]
-    fn policy_is_the_config_check_level() {
-        use bigbrotr_core::Level::{Full, Lean, Meta, Skip};
-        use bigbrotr_core::policy::KindClass;
-
-        use crate::config::kinds::Rule;
-
-        let rule = |left, level| Rule {
-            left,
-            level,
-            line: Some(1),
-        };
-        let sets = [
-            vec![],
-            vec![
-                rule(Left::Kind(4), Full),
-                rule(Left::Range(30000, 30099), Lean),
-                rule(Left::Range(30020, 30030), Full),
-                rule(Left::Class(KindClass::Regular), Meta),
-                rule(Left::Class(KindClass::Replaceable), Skip),
-                rule(Left::Kind(24133), Full),
-            ],
-            vec![
-                rule(Left::Range(1000, 2000), Skip),
-                rule(Left::Class(KindClass::Addressable), Full),
-                rule(Left::Range(20000, 20010), Meta),
-            ],
-        ];
-        for (i, rules) in sets.into_iter().enumerate() {
-            for (default, encrypted) in [(Full, Lean), (Skip, Meta), (Meta, Full), (Lean, Skip)] {
-                let kinds = Kinds::new(
-                    rule(Left::Default, default),
-                    rule(Left::Encrypted, encrypted),
-                    rules.clone(),
-                )
-                .unwrap();
-                let p = policy(&kinds).unwrap();
-                for k in 0..=u16::MAX {
-                    assert_eq!(p.level(Kind(k)), kinds.level(k), "set {i}, kind {k}");
-                }
-            }
-        }
-    }
-
-    // Property: an engine host has the addresses that its client reaches, also in the forms that only getaddrinfo
-    // reads. Source of truth, by hand: inet_aton(3) (one number is the whole 32-bit address, 2130706433 = 0x7f000001;
-    // `127.1` is 127.0.0.1), RFC 4007 11.2 (the zone of `fe80::1%lo` is no part of the address), and an IP literal is
-    // its own answer. No lookup leaves the host: each form is read by the C library itself.
-    #[tokio::test]
-    async fn engine_host_as_its_client_reads_it() {
-        let r = resolver("");
-        for (host, want) in [
-            ("2130706433", "127.0.0.1"),
-            ("127.1", "127.0.0.1"),
-            ("fe80::1%lo", "fe80::1"),
-            ("::ffff:127.0.0.1", "::ffff:127.0.0.1"),
-            ("93.184.215.14", "93.184.215.14"),
-            ("2a01:4f8::1", "2a01:4f8::1"),
-        ] {
-            assert_eq!(r.engine(host).await, Some(vec![ip(want)]), "{host}");
-        }
-        // An interface that does not exist: no address, and no name lookup of the text.
-        assert_eq!(r.engine("fe80::1%bb-no-such-if").await, None);
     }
 
     // Property: the guard of the binary refuses every address of every engine host, on every port and in its mapped
@@ -1497,7 +1254,7 @@ mod tests {
     // steps 2 and 8; the hosts written in the two URLs.
     #[tokio::test]
     async fn engine_addresses_refused_on_every_port() {
-        let r = resolver("");
+        let r = Resolver::of_test("").unwrap();
         let engines = engines(
             "http://default:secret@93.184.215.14:8123/bigbrotr",
             "postgresql://bigbrotr:secret@[2a01:4f8::1]:5432/bigbrotr",
@@ -1532,7 +1289,7 @@ mod tests {
     // docs/spec/cli.md#short-commands (an engine that stays unreachable: exit 1); the paused tokio clock.
     #[tokio::test(start_paused = true)]
     async fn engine_host_without_address_fails_closed() {
-        let r = resolver("");
+        let r = Resolver::of_test("").unwrap();
         let first = Instant::now();
         let got = engines(
             "http://default:secret@127.0.0.1:8123",
@@ -1632,7 +1389,7 @@ mod tests {
             session: SessionId(1),
             id: EventId([7; 32]),
             created_at: 1_796_860_000,
-            kind: Kind(1),
+            kind: bigbrotr_core::Kind(1),
             claim: Claim::Known,
             outcome: SampleOutcome::Served,
             asked_at_ms: 1_796_860_000_000,
@@ -1734,7 +1491,7 @@ mod tests {
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
         let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
         let pg = db.postgres_url();
-        let kinds = Arc::new(policy(&config.kinds).unwrap());
+        let kinds = Arc::new(config.kinds.policy().clone());
         let inputs = Inputs {
             ch: &ch,
             pg: &pg,
@@ -1847,19 +1604,6 @@ mod tests {
         assert_eq!(since("from-all", "all"), 0);
         assert_eq!(since("from-day", "1970-01-02"), 86_400);
         assert_eq!(since("from-none", "none"), u64::MAX);
-    }
-
-    // Property: `BB_TEST_HOSTS` names hosts only in a test build, a name given twice has both answers, and a pair that
-    // cannot be read is skipped. Source of truth: docs/spec/code.md#replay (the release binary has no switch); the
-    // text of the variable.
-    #[test]
-    fn test_hosts_only_in_a_test_build() {
-        let list = "engine.test=127.0.0.3,engine.test=::1,bad.test=1.2.3,nothing";
-        assert!(fixed(false, Some(list)).is_empty());
-        assert!(fixed(true, None).is_empty());
-        let table = fixed(true, Some(list));
-        assert_eq!(table.len(), 1);
-        assert_eq!(table["engine.test"], [ip("127.0.0.3"), ip("::1")]);
     }
 
     // Property: `BB_TEST_TICK` sets the tick only in a test build, and a text that is no whole number of seconds above

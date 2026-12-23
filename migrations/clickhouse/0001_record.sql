@@ -259,6 +259,17 @@ CREATE TABLE IF NOT EXISTS prune_keys (
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
 SETTINGS storage_policy = 'derived';
 
+-- One row per event that prune --import kept with no sighting, where the insert day and the month say it has one
+CREATE TABLE IF NOT EXISTS prune_kept (
+  ins        UInt16           CODEC(ZSTD(3)),        -- the insert day of its body
+  created_at UInt64           CODEC(Delta, ZSTD(3)),
+  id         FixedString(32)  CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree
+PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
+                     toYYYYMM(toDateTime(least(created_at, 4294967295))))
+ORDER BY (ins, created_at, id)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
 -- One row per import run
 CREATE TABLE IF NOT EXISTS imports (
   id        UInt16 COMMENT 'The src value of its sightings: the PostgreSQL sequence import_id, never reused.' CODEC(LZ4),
@@ -579,8 +590,8 @@ CREATE TABLE IF NOT EXISTS relay_day (
   n       UInt64 COMMENT 'New (event, relay) pairs.',
   readded UInt64 COMMENT 'Pairs of a removed month that arrived again; never in n.'
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, day, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+         default_compression_codec = 'ZSTD(3)', storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS relay_kind_month (
   relay UInt32 COMMENT 'Canonical relay.',
@@ -589,8 +600,8 @@ CREATE TABLE IF NOT EXISTS relay_kind_month (
   ins   UInt16 COMMENT 'Insert day.',
   n     UInt64 COMMENT 'New (event, relay) pairs.'
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, kind, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+         default_compression_codec = 'ZSTD(3)', storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS relay_span (
   relay      UInt32 COMMENT 'Canonical relay.',
@@ -1746,7 +1757,8 @@ WITH
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS r, max(at) AS last
      FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions WHERE started < cut GROUP BY relay
            UNION ALL
-           SELECT relay, max(at) FROM bigbrotr.checks WHERE method = 128 AND relay != 0 AND at < cut GROUP BY relay)
+           SELECT relay, max(at) FROM bigbrotr.checks
+           WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at < cut GROUP BY relay)
      GROUP BY r)) AS collected,
   -- the months that have an event on a relay, with the part of each that history asks for up to the cut
   months AS (SELECT month, toUInt64(toUInt16(month)) * 86400 AS m_from,

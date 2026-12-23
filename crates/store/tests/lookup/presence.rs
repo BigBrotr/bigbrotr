@@ -3,11 +3,10 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{Proof, Sighting, UnknownReason};
+use bigbrotr_core::doc::{EventRelay, PresenceWord, Proof, UnknownReason};
 use bigbrotr_core::nip19::Input;
-use bigbrotr_core::url;
 use bigbrotr_store::Store;
-use bigbrotr_store::lookup::{self, Word};
+use bigbrotr_store::lookup::{self, EventRelayFilter};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 
@@ -282,47 +281,38 @@ fn reason_text(r: UnknownReason) -> &'static str {
     }
 }
 
-/// The relay and answer of one item of a sightings page.
-fn of_item(item: &Sighting) -> (String, Answer) {
-    match item {
-        Sighting::Seen {
-            relay, presence, ..
-        } => {
-            let word = serde_json::to_value(presence).unwrap();
-            (relay.clone(), answer(word.as_str().unwrap(), "", None))
-        }
-        Sighting::Absent {
-            relay,
-            absent_as_of_ms,
-            ..
-        } => (relay.clone(), answer("absent", "", Some(*absent_as_of_ms))),
-        Sighting::Unknown { relay, reason, .. } => {
-            (relay.clone(), answer("unknown", reason_text(*reason), None))
-        }
-    }
+/// The relay and answer of one item of a page.
+fn of_item(item: &EventRelay) -> (String, Answer) {
+    let reason = item.reason.map_or("", reason_text);
+    let a = answer(item.presence.as_str(), reason, item.absent_as_of_ms);
+    (item.relay.clone(), a)
 }
 
 fn event_id(hex: &str) -> EventId {
     EventId(hex::decode(hex).unwrap().try_into().unwrap())
 }
 
-/// The answers of the three pages of `id` at `t`, by relay; every page is read through its cursor, `limit` items at
-/// a time.
+/// The answers of `id` at `t`, by relay, from a walk for each filter; every page is read through its cursor, `limit`
+/// items at a time, and each relay is one item.
 async fn pages(store: &Store, id: &EventId, t: i64, limit: usize) -> BTreeMap<String, Answer> {
     let mut out = BTreeMap::new();
-    for word in [Word::Seen, Word::Absent, Word::Unknown] {
+    for words in [
+        &[PresenceWord::Served, PresenceWord::Announced][..],
+        &[PresenceWord::Absent],
+        &[PresenceWord::Unknown],
+    ] {
+        let filter = fixture::words(words);
         let mut after: Option<String> = None;
         loop {
-            let page = lookup::sightings(store, id, Some(t), NOW_MS, word, limit, after.as_deref())
-                .await
-                .unwrap();
+            let of = (Some(t), NOW_MS);
+            let page =
+                lookup::event_relays(store, id, of.0, of.1, &filter, limit, after.as_deref())
+                    .await
+                    .unwrap();
             for item in &page.items {
+                assert!(words.contains(&item.presence), "{item:?}");
                 let (relay, a) = of_item(item);
-                if let Some(old) = out.insert(relay.clone(), a.clone()) {
-                    // a relay has one word; the default page lists it once per method
-                    assert_eq!(old, a, "{relay}");
-                    assert_eq!(word, Word::Seen);
-                }
+                assert_eq!(out.insert(relay, a), None, "{item:?}");
             }
             match page.next {
                 Some(next) => after = Some(next),
@@ -339,7 +329,7 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         .filter_map(|r| case_table(rec, e, r, t).map(|a| (relay_url(r), a)))
         .collect();
     let id = event_id(&e.id);
-    // the sightings pages; one case in four reads them 5 items at a time through the cursors
+    // the pages; one case in four reads them 5 items at a time through the cursors
     let limit = if n.is_multiple_of(4) { 5 } else { 1_000 };
     assert_eq!(
         pages(store, &id, t, limit).await,
@@ -430,15 +420,11 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         )
     );
     assert_eq!((c.gone, c.gone_by_cause.clone()), (None, None));
-    // lookup::presence, the one answer of a relay, on every sixth relay, others than those above
+    // the one item of a relay, on every sixth relay, others than those above
     for (i, (relay, a)) in want.iter().enumerate() {
         if (i + n + 3).is_multiple_of(6) {
-            let r = url::canonical(relay).unwrap();
-            let item = fixture::recorded(
-                lookup::presence(store, &id, &r, Some(t), NOW_MS)
-                    .await
-                    .unwrap(),
-            );
+            let item = fixture::on_relay(store, &id, relay, Some(t), NOW_MS).await;
+            let item = item.unwrap();
             assert_eq!(
                 of_item(&item),
                 (relay.clone(), a.clone()),
@@ -452,9 +438,9 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
 
 // Property: for 1,000 (event, relay, instant) triples and more over a random record (sightings of every method,
 // closed sessions of every status, restricted kinds, saturated seconds, skipped and kept kinds, unserved ids, a removed
-// month), the document's summary, the three sightings pages (one case in four read through their cursors) and the
+// month), the document's summary, the pages of its relays (one case in four read through their cursors) and the
 // view bb.presence over every relay give one word, reason and absent_as_of per relay, each equal to the case table
-// written from docs/spec/data.md#presence; bb.presence on one relay and lookup::presence agree on a sixth of the
+// written from docs/spec/data.md#presence; bb.presence on one relay and the page of that relay agree on a sixth of the
 // triples each. Source of truth: `case_table`, applied to the definition of the record.
 #[tokio::test]
 async fn presence_words_match_bb_presence() {
@@ -527,14 +513,9 @@ async fn restricted_is_unknown() {
             answer("unknown", "restricted_kind", None)
         };
         for relay in [1, 2] {
-            let r = url::canonical(&relay_url(relay)).unwrap();
-            let item = fixture::recorded(
-                lookup::presence(&store, &id, &r, Some(at), NOW_MS)
-                    .await
-                    .unwrap(),
-            );
+            let item = fixture::on_relay(&store, &id, &relay_url(relay), Some(at), NOW_MS).await;
             assert_eq!(
-                of_item(&item),
+                of_item(&item.unwrap()),
                 (relay_url(relay), want.clone()),
                 "kind {}",
                 e.kind
@@ -563,20 +544,19 @@ async fn restricted_is_unknown() {
         .await
         .unwrap();
     let note = rec.events.iter().find(|e| e.kind == 1).unwrap();
-    let r = url::canonical(&relay_url(1)).unwrap();
-    let item = lookup::presence(&store, &event_id(&note.id), &r, Some(at), NOW_MS)
-        .await
-        .unwrap();
+    let id = event_id(&note.id);
+    let item = fixture::on_relay(&store, &id, &relay_url(1), Some(at), NOW_MS).await;
     assert_eq!(
-        of_item(&fixture::recorded(item)).1,
+        of_item(&item.unwrap()).1,
         answer("unknown", "restricted_kind", None)
     );
 }
 
-// Property: an event that an audit found gone is `absent` with the `gone` row as its proof, its cause and the sighting
-// before it, and one below the horizon of a relay with the `retention` row, also on a relay that never gave the event;
-// the page of the absent relays and the item of one relay agree, and before the audit the relay is `served`. The words
-// of the summary add up. Source of truth: the rows written here and docs/spec/api.md#res-sightings (the three proofs).
+// Property: an event that an audit found gone is `absent` with the `gone` row as its proof and its cause, and one below
+// the horizon of a relay with the `retention` row, also on a relay that never gave the event; the sighting before the
+// removal is among those of the relay. The page of the relays without the event and the page of one relay agree, and
+// before the audit the relay is `served`. The words of the summary add up. Source of truth: the rows written here and
+// docs/spec/api.md#res-event-relays (the three proofs).
 #[tokio::test]
 async fn removal_is_its_proof() {
     let db = fixture::database().await;
@@ -613,61 +593,53 @@ async fn removal_is_its_proof() {
     }
     let store = db.store_as(&db.reader().await).await;
     let id = event_id(&event.id);
-    let before = serde_json::json!({"method": "req", "first_seen_ms": S0});
     let retention = |session: u64| {
-        serde_json::json!({
+        serde_json::json!({"retention": {
             "at_ms": S0 + 6 * HOUR, "session": session, "access": "auth", "t_from": C0, "t_min": C0 + 1,
             "cause": "retention"
-        })
+        }})
     };
+    let gone = serde_json::json!({"transition": {
+        "change": "gone", "at_ms": S0 + 5 * HOUR, "session": 77, "cause": "unexplained"
+    }});
     let want = [
-        (
-            S0 + 5 * HOUR,
-            serde_json::json!({
-                "transition": {"state": "gone", "at_ms": S0 + 5 * HOUR, "session": 77, "cause": "unexplained"},
-                "served_before": before
-            }),
-        ),
-        (
-            S0 + 6 * HOUR,
-            serde_json::json!({"retention": retention(82), "served_before": before}),
-        ),
-        (
-            S0 + 6 * HOUR,
-            serde_json::json!({"retention": retention(83), "served_before": null}),
-        ),
+        (S0 + 5 * HOUR, gone, Some(S0)),
+        (S0 + 6 * HOUR, retention(82), Some(S0)),
+        (S0 + 6 * HOUR, retention(83), None),
     ];
-    let proven = |item: &Sighting| match item {
-        Sighting::Absent {
-            absent_as_of_ms,
-            proof,
-            ..
-        } => {
-            // the document holds no proof that its own type does not read back
-            let text = serde_json::to_value(proof).unwrap();
-            assert_eq!(
-                serde_json::from_value::<Proof>(text.clone()).unwrap(),
-                *proof
-            );
-            (*absent_as_of_ms, text)
-        }
-        other => panic!("{other:?}"),
+    let proven = |item: &EventRelay| {
+        assert_eq!(item.presence, PresenceWord::Absent, "{item:?}");
+        // the document holds no proof that its own type does not read back
+        let text = serde_json::to_value(&item.proof).unwrap();
+        let read: Option<Proof> = serde_json::from_value(text.clone()).unwrap();
+        assert_eq!(read, item.proof);
+        assert_eq!(
+            item.sightings.len(),
+            usize::from(item.first_seen_ms.is_some())
+        );
+        (item.absent_as_of_ms.unwrap(), text, item.first_seen_ms)
     };
     let at = Some(S0 + DAY);
-    let page = lookup::sightings(&store, &id, at, NOW_MS, Word::Absent, 10, None)
-        .await
-        .unwrap();
+    let page = lookup::event_relays(
+        &store,
+        &id,
+        at,
+        NOW_MS,
+        &EventRelayFilter::Words(vec![PresenceWord::Absent]),
+        10,
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(page.items.iter().map(proven).collect::<Vec<_>>(), want);
     let counts = page.presence.unwrap();
     assert_eq!((counts.relays, counts.served, counts.absent), (3, 0, 3));
     for (relay, want) in (1..).zip(&want) {
-        let r = url::canonical(&relay_url(relay)).unwrap();
-        let item = lookup::presence(&store, &id, &r, at, NOW_MS).await.unwrap();
-        assert_eq!(proven(&fixture::recorded(item)), *want, "relay {relay}");
-        let item = lookup::presence(&store, &id, &r, Some(S0 + 4 * HOUR), NOW_MS)
-            .await
-            .unwrap();
+        let url = relay_url(relay);
+        let item = fixture::on_relay(&store, &id, &url, at, NOW_MS).await;
+        assert_eq!(proven(&item.unwrap()), *want, "relay {relay}");
+        let item = fixture::on_relay(&store, &id, &url, Some(S0 + 4 * HOUR), NOW_MS).await;
         let word = if relay == 3 { "unknown" } else { "served" };
-        assert_eq!(of_item(&fixture::recorded(item)).1.0, word, "relay {relay}");
+        assert_eq!(of_item(&item.unwrap()).1.0, word, "relay {relay}");
     }
 }

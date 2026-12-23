@@ -432,7 +432,7 @@ Release: v0.6 ("not returned when asked again" needs `presence.gone`, v0.5).
 <a id="coverage"></a>
 ### Coverage
 
-For the collected relays: what part of the history each relay was asked for, by method, and with which result. One row per relay with a small coverage band on the `created_at` axis, the share covered by an `ok` session, and the interrupted and refused windows. Filters: network, state, method, status. It answers "how much of the past do I really have, and where are the holes". It reads `GET /v1/coverage` with `by=relay` ([api.md#res-coverage](api.md#res-coverage)); a month table at the top reads `by=month`, the same data as `bigbrotr coverage`, with the columns of that resource: collected, covered, partly, refused, paused, not asked; the five parts add up to collected, and a month with `low_coverage` says "low coverage". Each month row starts with the meter of five parts that the home draws for one month, so that the months read as one picture. These months are the denominators that the statistics pages print ([api.md#denominators](api.md#denominators)).
+For the collected relays: what part of the history each relay was asked for, by method, and with which result. One row per relay with a small coverage band on the `created_at` axis, the share that its sessions covered, and the interrupted and refused windows. Filters: network, state, method, status. It answers "how much of the past do I really have, and where are the holes". It reads `GET /v1/coverage` with `by=relay` ([api.md#res-coverage](api.md#res-coverage)); a month table at the top reads `by=month`, the same data as `bigbrotr coverage`, with the columns of that resource: collected, covered, partly, refused, paused, not asked; the five parts add up to collected, and a month with `low_coverage` says "low coverage". Each month row starts with the meter of five parts that the home draws for one month, so that the months read as one picture. These months are the denominators that the statistics pages print ([api.md#denominators](api.md#denominators)).
 
 Release: v0.6.
 
@@ -466,7 +466,7 @@ Line 1 is `relay_list`. Line 2 is `found_on` and the field of q-142. Line 3 is `
 | Block | Content | Reads | Data from |
 |---|---|---|---|
 | Title and facts | the npub in full; the generated avatar, the name, the NIP-05 name "as written, not checked", the events seen, the first and last `created_at` | `profile` (`current`), `events` | v0.4 |
-| Declared relays (outbox check, 90 days) | each relay of the current kind 10002 with its marker, the day since which the author declares it, and `seen` of `expected` as a meter: the author's events of the last 90 days that the relay was expected to hold (declared at their `created_at`, arrived while provenance was on, removed by no prune, proved by a session of the relay, above its retention horizon) and was seen holding; when nothing was expected, the reason in words (not collected, not recorded, removed, not covered, below retention, no events, a read relay) | `relay_list` (`relay_list`, `write_relay_span`, `prune_log`, `sessions`, `retention`) | v0.4 |
+| Declared relays (outbox check, 90 days) | each relay of the current kind 10002 with its marker, the day since which the author declares it, and `seen` of `expected` as a meter: the author's events of the last 90 days that the relay was expected to hold (the current version, neither deleted nor expired, [api.md#outbox-counted](api.md#outbox-counted); declared at their `created_at`, arrived while provenance was on, removed by no prune, proved by a session of the relay, above its retention horizon) and was seen holding; when nothing was expected, the reason in words (not collected, not recorded, removed, not covered, below retention, no event of the 90 days that this relay has to hold, a read relay), never "0 of 0" | `relay_list` (`relay_list`, `current`, `deletion`, `write_relay_span`, `prune_log`, `sessions`, `retention`) | v0.4 |
 | Where the events are | the ten relays with the most events of this author: relay, events, declared or not, the first insert day of an event of this author from it (`first_insert_day`); then the relays not declared that hold 90% or more of the author's events, only when most of their events come from authors who declare them (`declared_share` at least 0.5): an aggregator or an inbox relay is not listed | `found_on` (`author_relay`, `relay_declared`) | v0.4 |
 | Relays per event, 90 days | the author's events of 90 days by the number of relays seen holding them, as a distribution; two numbers: on one relay only, on no declared relay | the field of q-142 | v0.4 |
 | Deletion requests and what followed | the latest requests of the author: the request, its targets, and per target the relays that did not return it when asked after the request, those that still served it, and the unknown ones; each target links to its event page | `deletions` (q-143) | v0.8 |
@@ -729,11 +729,9 @@ A reader scans a page of numbers. Words that repeat beside every number are skip
 
 | Name in this file | In an example of `api.md` today |
 |---|---|
-| `/v1/events/{id}/relays` | `/v1/events/{id}/sightings` |
 | `/v1/events/count` | `/v1/count` |
 | `…/-/nip11` | `…/-/docs` |
 | `coordinates` (the filter) | `addresses` |
-| `transitions[].change` | `transitions[].state` |
 
 | Label on the page | Field |
 |---|---|

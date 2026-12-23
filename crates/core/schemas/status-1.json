@@ -696,7 +696,7 @@
       ]
     },
     "Ingest": {
-      "description": "1-minute averages and the dedupe shares since collect started.",
+      "description": "1-minute averages, the share that the dedupe map answered since collect started, and the share of repeated bodies\nsince its chain started: a pause starts a new chain.",
       "type": "object",
       "properties": {
         "dedupe_hit_share": {
@@ -1081,7 +1081,7 @@
       "type": "object",
       "properties": {
         "events": {
-          "description": "The new events: a repeated body counts until a merge removes it.",
+          "description": "The new events: an event that the record held already is not one.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

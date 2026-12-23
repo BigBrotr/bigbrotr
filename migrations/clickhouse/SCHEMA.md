@@ -446,7 +446,7 @@ SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM b
 | month | Date | Month of created_at of the target, UTC, as its first day; 1970-01-01: every month before 2020. |
 | relay | String | The canonical relay, by the relay map of the run. |
 | kind | UInt16 | Kind of the target. |
-| told | UInt64 | Targets that the relay held before the deletion request reached it: the denominator of the four below, which add up to it. |
+| told | UInt64 | Targets that the relay held when the deletion request reached it: the denominator of the four below, which add up to it. |
 | still_served | UInt64 | Targets that it served to a spot check after the request. |
 | still_announced | UInt64 | Targets that an audit after the request found in its NIP-77 set. |
 | removed | UInt64 | Targets that it no longer has. |

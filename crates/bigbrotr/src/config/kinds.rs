@@ -1,6 +1,6 @@
 //! `default` and `[collect.kinds]` (docs/spec/config.md#kinds, #encrypted): the rules as written, the level of every
 //! kind, and which rule decides it. The levels come from the one resolver of core, `KindPolicy`; this module adds the
-//! rank of the `encrypted` group, above a class and below a number or a range, and the explanation of `--kinds`.
+//! explanation of `--kinds`.
 
 use std::fmt::Write;
 
@@ -96,25 +96,20 @@ impl Kinds {
     /// `rules` holds numbers, ranges and classes; `Err` when core's resolver refuses them, which the checks of the
     /// file have already refused with a line.
     pub(crate) fn new(default: Rule, encrypted: Rule, rules: Vec<Rule>) -> Result<Kinds, String> {
-        let mut selectors: Vec<(Selector, Level)> = rules
+        let selectors: Vec<(Selector, Level)> = rules
             .iter()
+            .chain([&encrypted])
             .filter_map(|r| {
                 let selector = match r.left {
                     Left::Kind(k) => Selector::Kind(Kind(k)),
                     Left::Range(a, b) => Selector::Range(Kind(a), Kind(b)),
+                    Left::Encrypted => Selector::Encrypted,
                     Left::Class(c) => Selector::Class(c),
-                    Left::Encrypted | Left::Default => return None,
+                    Left::Default => return None,
                 };
                 Some((selector, r.level))
             })
             .collect();
-        // The group ranks above a class and below a number or a range: each of its kinds that no number or range
-        // names is a number rule of the group's level.
-        for k in ENCRYPTED {
-            if !rules.iter().any(|r| covers(r.left, k.0)) {
-                selectors.push((Selector::Kind(k), encrypted.level));
-            }
-        }
         let policy = KindPolicy::new(&selectors, default.level).map_err(|e| format!("{e:?}"))?;
         Ok(Kinds {
             default,

@@ -2,12 +2,13 @@
 //! docs/spec/api.md#query-core): one event, its sightings and its presence words, read from the `bb.*` lookup views
 //! and the keys of the record as the ClickHouse user of the store, `reader` for the CLI; one relay, the relay list,
 //! and the checks and sessions of a relay, from the registry and the census rows. From v0.4 `query` calls the same
-//! functions, with the limits of its request (`Door`). The views give the words and their proofs (`bb.presence`,
-//! `bb.presence_of`, `bb.sightings_of`); this module counts them and fills the documents of `core::doc`, and adds no
+//! functions, with the limits of its request (`Door`). The views give the words and their proofs (`bb.presence_of`)
+//! and the sightings (`bb.sightings_of`); this module counts them and fills the documents of `core::doc`, and adds no
 //! rule of presence of its own. Beside them, the addresses of the relay counts (`address_counts`).
 
 mod addresses;
 mod candidates;
+mod collection;
 pub(crate) mod cursor;
 mod door;
 mod event;
@@ -21,9 +22,7 @@ mod relays;
 use std::fmt;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{
-    ChecksDoc, Provenance, RelayDoc, RelaysDoc, SessionsDoc, Sighting, SightingsDoc,
-};
+use bigbrotr_core::doc::{ChecksDoc, EventRelaysDoc, Provenance, RelayDoc, RelaysDoc, SessionsDoc};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
@@ -36,12 +35,14 @@ use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
 pub use candidates::{Candidate, Candidates};
+pub use collection::Collections;
 pub use door::{Door, Limit, Limits};
 pub use event::{Found, Plan};
 pub use evidence::{LimitedCount, limited_rounds};
-pub use page::Word;
+pub use page::EventRelayFilter;
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays};
+pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 pub use relays::{RelayFilter, Requires, Scope, Sort};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.
@@ -56,8 +57,10 @@ pub enum LookupError {
     NotAnEvent,
     /// The relay of a presence question or of a relay document is not in the registry.
     NoRelay,
-    /// A cursor that no page of this list and filter gave (`400 cursor-filter-mismatch`), or no cursor.
+    /// The cursor of another list or filter (`400 cursor-filter-mismatch`).
     Cursor,
+    /// A text that is no cursor of a page (`400 invalid-filter`).
+    NoCursor,
     /// A view gave a row outside its documented words: a bug of the view, never an answer.
     Row {
         view: &'static str,
@@ -71,7 +74,7 @@ impl LookupError {
         match self {
             LookupError::NotFound | LookupError::NoRelay => 4,
             LookupError::IndexIncomplete(_) | LookupError::Row { .. } => 1,
-            LookupError::NotAnEvent | LookupError::Cursor => 2,
+            LookupError::NotAnEvent | LookupError::Cursor | LookupError::NoCursor => 2,
             LookupError::Store(e) => e.exit_code(),
         }
     }
@@ -98,7 +101,9 @@ impl fmt::Display for LookupError {
             ),
             LookupError::NotAnEvent => f.write_str("an author reference names no event"),
             LookupError::NoRelay => f.write_str("not found: no relay with this URL in the registry"),
-            LookupError::Cursor => f.write_str("the cursor is not one of this list"),
+            LookupError::Cursor | LookupError::NoCursor => {
+                f.write_str("the cursor is not one of this list")
+            }
             LookupError::Row { view, detail } => write!(f, "{view} gave a row outside its words: {detail}"),
             LookupError::Store(e) => e.fmt(f),
         }
@@ -191,24 +196,30 @@ pub async fn event_scan(
     })
 }
 
-/// The page of the collected relays of the event `id` whose word at `at_ms` is `word` (docs/spec/api.md#res-sightings),
-/// at most `limit` items after the cursor `after`, a `next` of an earlier page.
-pub async fn sightings(
+/// The page of the collected relays of the event `id` at `at_ms` that `filter` names
+/// (docs/spec/api.md#res-event-relays), at most `limit` items after the cursor `after`, a `next` of an earlier page.
+/// `NoRelay` for the URL of a relay that collect did not read up to then.
+pub async fn event_relays(
     door: impl Into<Door<'_>>,
     id: &EventId,
     at_ms: Option<i64>,
     now_ms: i64,
-    word: Word,
+    filter: &EventRelayFilter,
     limit: usize,
     after: Option<&str>,
-) -> Result<SightingsDoc, LookupError> {
+) -> Result<EventRelaysDoc, LookupError> {
     let door = door.into();
+    let asked = page::Asked {
+        filter,
+        at_ms,
+        limit,
+        after,
+    };
     door.within(async {
         let reads = Reads::of(door).await?;
-        let filter = page::Filter::of(id, word, at_ms);
         let (at_ms, before) = reads.start(at_ms, now_ms).await?;
         let body = reads.by_id(&hex::encode(id.0), &before).await?;
-        page::sightings(&reads, &body, at_ms, &filter, limit, after).await
+        page::relays(&reads, &body, at_ms, &asked).await
     })
     .await
 }
@@ -223,7 +234,33 @@ pub async fn relay(
     now_ms: i64,
 ) -> Result<RelayDoc, LookupError> {
     let door = door.into();
-    door.within(relay::relay(door, url, collect, now_ms)).await
+    door.within(relay::relay(door, url, collect, now_ms, None))
+        .await
+}
+
+/// `relay` with the `collection` of the relay in `collections`.
+pub async fn relay_with(
+    door: impl Into<Door<'_>>,
+    url: &RelayUrl,
+    collect: &Collect,
+    now_ms: i64,
+    collections: &Collections,
+) -> Result<RelayDoc, LookupError> {
+    let door = door.into();
+    door.within(relay::relay(door, url, collect, now_ms, Some(collections)))
+        .await
+}
+
+/// The registry number of the relay of `url`; `None` when `collect` does not read it now, as an alias.
+pub async fn collected_id(
+    door: impl Into<Door<'_>>,
+    url: &RelayUrl,
+    collect: &Collect,
+) -> Result<Option<u32>, LookupError> {
+    let door = door.into();
+    let one = async { Ok(registry::one(door.store, url.as_str()).await?) };
+    let relay = door.within(one).await?.ok_or(LookupError::NoRelay)?;
+    Ok(relay.is_collected(collect).then_some(relay.id))
 }
 
 /// The page of the relays of `filter` at `now_ms` (docs/spec/api.md#res-relays), at most `limit` items after the
@@ -237,8 +274,24 @@ pub async fn relays(
     now_ms: i64,
 ) -> Result<RelaysDoc, LookupError> {
     let door = door.into();
-    door.within(relays::relays(door, collect, filter, limit, after, now_ms))
-        .await
+    let page = relays::relays(door, collect, filter, limit, after, now_ms, None);
+    door.within(page).await
+}
+
+/// `relays` with the fields of the record of each collected relay from `collections`, so the page can sort by them.
+pub async fn relays_with(
+    door: impl Into<Door<'_>>,
+    collect: &Collect,
+    filter: &RelayFilter,
+    limit: usize,
+    after: Option<&str>,
+    now_ms: i64,
+    collections: &Collections,
+) -> Result<RelaysDoc, LookupError> {
+    let door = door.into();
+    let all = Some(collections);
+    let page = relays::relays(door, collect, filter, limit, after, now_ms, all);
+    door.within(page).await
 }
 
 /// The page of the candidate queue (`relay list --candidates`), in byte order of the URL: at most `limit` rows after
@@ -275,36 +328,6 @@ pub async fn sessions(
     let door = door.into();
     door.within(pages::sessions(door, url, filter, limit, after))
         .await
-}
-
-/// The answer of `presence` on one relay.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OnRelay {
-    /// The item that the page of its word gives the relay.
-    Item(Sighting),
-    /// Provenance was `off` for the insert period of the event: its sightings were not recorded, so no word holds,
-    /// neither `served` nor an `absent` from a session (`not recorded`, docs/spec/api.md#res-event).
-    NotRecorded,
-}
-
-/// The presence of the event `id` on the relay `relay` (any address of it: the relay map gives its canonical relay)
-/// at `at_ms`: the item that the page of its word gives that relay, from `bb.presence`.
-pub async fn presence(
-    store: &Store,
-    id: &EventId,
-    relay: &RelayUrl,
-    at_ms: Option<i64>,
-    now_ms: i64,
-) -> Result<OnRelay, LookupError> {
-    let reads = Reads::of(store.into()).await?;
-    let (at_ms, before) = reads.start(at_ms, now_ms).await?;
-    let body = reads.by_id(&hex::encode(id.0), &before).await?;
-    if reads.provenance(&body).await? == Provenance::Off {
-        return Ok(OnRelay::NotRecorded);
-    }
-    page::one(&reads, &body, relay, at_ms)
-        .await
-        .map(OnRelay::Item)
 }
 
 /// A body as `bb.event_by_id` gives it.

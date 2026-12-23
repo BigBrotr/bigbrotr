@@ -110,6 +110,7 @@ pub(crate) fn rows(g: Governor) -> Rows {
         postgres_schema: Some(5),
         roles: Vec::new(),
         alerts: Vec::new(),
+        seen: None,
     }
 }
 
@@ -766,6 +767,64 @@ async fn renders_from_document() {
     ));
 }
 
+// Property (`status::seen_days`): `events_today` and `events_yesterday` are the new events of the two UTC days of the
+// reader: an epoch before 00:00 and one after it count in their own day; after a midnight with no epoch the new day has
+// none, and a second midnight moves the counts again. Source of truth: the epochs written here at times of the test,
+// docs/spec/api.md#res-status (`seen`).
+#[tokio::test]
+async fn seen_days() {
+    use bigbrotr_core::permit::{Pool, PoolKind};
+    use bigbrotr_core::verify::admit;
+    use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId};
+    use bigbrotr_replay::fixtures::synthetic;
+    use bigbrotr_store::dedupe::Seen as Known;
+    use bigbrotr_store::testkit;
+
+    let db = TempDb::new().await;
+    let d = derived();
+    let url = db.postgres_url();
+    row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let relay = canonical("wss://days.example.org").unwrap();
+    let relay: RelayId = db.store().relay_id(&relay, "operator").await.unwrap();
+    let mut events = synthetic(9).into_iter();
+    let mut w = db.writer().await;
+    let mut commit = async |number: u64, at_ms: i64, new: usize| {
+        let mut e = testkit::epoch(number);
+        for event in events.by_ref().take(new) {
+            let raw = event.to_json();
+            let len = u64::try_from(raw.len()).unwrap();
+            let copy = Received {
+                relay,
+                session: SessionId(1),
+                method: Method::Req,
+                raw: raw.into(),
+                recv_ms: at_ms - 1_000,
+                permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+            };
+            let copy = admit(&copy, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap();
+            e.push(copy, Known::New);
+        }
+        testkit::seal(&mut e, at_ms, at_ms);
+        w.commit(&e).await.unwrap();
+    };
+    let days = async |now_ms: i64| {
+        let seen = view(&url, &d, now_ms).await.ok().unwrap().doc.seen.unwrap();
+        (seen.events_today, seen.events_yesterday, seen.events)
+    };
+    let midnight = NOW.div_euclid(DAY_MS) * DAY_MS + DAY_MS;
+    commit(1, midnight - 10_000, 3).await;
+    assert_eq!(days(midnight - 1).await, (3, 0, 3));
+    assert_eq!(days(midnight).await, (0, 3, 3));
+    commit(2, midnight + 5_000, 2).await;
+    assert_eq!(days(midnight + 5_001).await, (2, 3, 5));
+    assert_eq!(days(midnight + DAY_MS).await, (0, 2, 5));
+    commit(3, midnight + DAY_MS, 4).await;
+    assert_eq!(days(midnight + DAY_MS).await, (4, 2, 9));
+    assert_eq!(days(midnight + 4 * DAY_MS).await, (0, 0, 9));
+}
+
 // Property: a read while collect commits tick after tick sees one tick whole: every number of the view comes from the
 // same commit, the governor row, the newest epoch, the chain times of the newest 30 epochs and the marked days alike.
 // Source of truth: the version written into each row of one transaction here, and the nearest-rank p95 of the chain
@@ -1020,6 +1079,35 @@ fn not_read_lines() {
         ("chain", "chain · 0.31 s of the 2 s epoch (16 %)"),
     ] {
         assert_eq!(line(&stages, label), want, "{stages}");
+    }
+}
+
+// status::collect_part_without_entries (#2126). Property: a part with no count of the dedupe map, or with a null one,
+// is read, and its dedupe line says `map —`; a count of 0 is a count. Hostile: a count as a string, below 0 or with a
+// fraction refuses the whole part, never read as 0. Source of truth: docs/spec/flow.md#status (`map —`),
+// docs/spec/api.md#res-status ("Not read is null").
+#[test]
+fn collect_part_without_entries() {
+    let d = derived();
+    let view = |entries: Option<Value>| {
+        let mut p = part(NOW);
+        let dedupe = p["stages"]["dedupe"].as_object_mut().unwrap();
+        dedupe.remove("entries");
+        dedupe.extend(entries.map(|n| ("entries".to_owned(), n)));
+        build(&rows(governor(NOW, Some(p))), &d, NOW)
+    };
+    for (entries, want) in [
+        (None, "map —"),
+        (Some(Value::Null), "map —"),
+        (Some(json!(0)), "map 0 ids"),
+    ] {
+        let out = text::collect(&view(entries).unwrap().collect_part(), &PIPE);
+        let line = out.lines().find(|l| l.starts_with("dedupe")).unwrap();
+        assert!(line.ends_with(&format!("\t{want}")), "{line}");
+    }
+    for entries in [json!("24"), json!(-1), json!(24.0)] {
+        let refused = view(Some(entries.clone()));
+        assert!(matches!(refused, Err(Unread::Collect(_))), "{entries}");
     }
 }
 

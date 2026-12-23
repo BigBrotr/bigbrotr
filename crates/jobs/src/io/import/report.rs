@@ -75,7 +75,8 @@ pub struct Sightings {
     pub written: u64,
     /// The sightings of a folder that name no stored event, or no address that can enter the registry.
     pub left_out: u64,
-    /// The events of a folder that no stored sighting names: one sighting each on the placeholder relay of the source.
+    /// The events of a folder with no sighting of this import or of collect: one each on the placeholder relay of the
+    /// source.
     pub placeholder: u64,
 }
 

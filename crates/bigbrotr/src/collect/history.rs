@@ -96,8 +96,8 @@ use bigbrotr_store::coverage::{Held, HistoryEnd, Revisited};
 use bigbrotr_store::dedupe::{self, WindowId};
 use bigbrotr_store::disk::{self, PartitionSize};
 use bigbrotr_store::governor::Neg;
+use bigbrotr_store::pg;
 use bigbrotr_store::pg::rows::wanted;
-use bigbrotr_store::pg::{self, Probe};
 use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream, WantedKeys};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
@@ -122,6 +122,7 @@ use super::stages;
 use crate::config::{self, WantedRows};
 use crate::date::{now_ms, unix_ms, unix_s};
 use crate::metrics::{SpotKind, SpotResult};
+use crate::probe;
 
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
 /// (docs/spec/collect.md#relays, start value).
@@ -160,11 +161,6 @@ pub(super) const REQUEST_SLOW: Duration = Duration::from_secs(60);
 /// NIP-77 sessions in a row that end `interrupted` by the relay: the relay is probed again
 /// (docs/spec/collect.md#class).
 const NEG_ERRORS: u32 = 3;
-/// A relay is probed again this long after its last probe (docs/spec/collect.md#class).
-const PROBE_AGAIN: Duration = Duration::from_secs(7 * 86_400);
-/// Step 4 of the probe asks the newest known id with `created_at` at most this far before now: step 3 asked nothing
-/// newer (docs/spec/collect.md#class).
-const PROBE_BEFORE_S: u64 = 3_600;
 /// The probes that read the ids of their step 4 at once. The read of a relay with no sighting goes through all of
 /// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
 const PROBE_READS: usize = 4;
@@ -1248,7 +1244,7 @@ impl Runner {
             let p = probes.get(&relay);
             let old = p
                 .and_then(|p| p.probe.probed_at)
-                .is_none_or(|at| now.duration_since(at).is_ok_and(|d| d >= PROBE_AGAIN));
+                .is_none_or(|at| now.duration_since(at).is_ok_and(|d| d >= probe::AGAIN));
             let due = p.and_then(|p| p.probe.class).is_none()
                 || old
                 || self.neg_errors.get(&relay).copied().unwrap_or(0) >= NEG_ERRORS;
@@ -1345,30 +1341,22 @@ impl Runner {
             && (status.socket == Socket::Backoff || self.unreached.waits(relay, at_ms)))
     }
 
-    /// Probes `relay`. Step 4 asks the newest id that the relay gave here with `created_at` at or below `now` − 1 h
-    /// (`Store::newest_id`); of a relay that gave none, ids of the last 24 h that other relays gave
-    /// (`samples::probe_window`). A read that fails probes nothing: the next read of the probes tries again.
+    /// Probes `relay`, with the ids of `probe::step_ids` for step 4. A read of them that fails probes nothing: the
+    /// next read of the probes tries again.
     fn probe(&mut self, relay: RelayId, now: SystemTime) {
         self.probing.insert(relay);
-        let until = unix_s(now).saturating_sub(PROBE_BEFORE_S);
         let (store, actors) = (
             Arc::clone(&self.parts.store),
             Arc::clone(&self.parts.actors),
         );
         let (reads, tx) = (Arc::clone(&self.probe_reads), self.probed_tx.clone());
-        let (window, seed) = (samples::probe_window(until), self.spread.hash_one(relay.0));
+        let seed = self.spread.hash_one(relay.0);
         tokio::spawn(async move {
-            let ids = async {
+            let ids = {
                 let _read = reads.acquire().await;
-                if let Some(id) = store.newest_id(relay, until).await? {
-                    return Ok(vec![id]);
-                }
-                let limit = u32::try_from(samples::SAMPLE).unwrap_or(u32::MAX);
-                let held = store.held_elsewhere(relay, window, limit, seed).await?;
-                let ids = samples::elsewhere(&held, window, seed);
-                Ok::<_, bigbrotr_store::Error>(ids.iter().map(|k| k.id).collect())
+                probe::step_ids(&store, Some(relay), now, seed).await
             };
-            let probed = match ids.await {
+            let probed = match ids {
                 Ok(ids) => {
                     // The actor of now: a registry change can have stopped the one of the step.
                     let result = read_actors(&actors).get(&relay).map(|h| h.probe(ids));
@@ -1415,13 +1403,7 @@ impl Runner {
             return;
         };
         let now = self.now;
-        let probe = Probe {
-            class: Some(p.probe.class),
-            probed_at: Some(now),
-            page: Some(i32::try_from(p.probe.page).unwrap_or(i32::MAX)),
-            auth_required: Some(p.probe.auth_required),
-            broad_filters_refused: broad_filters(&p),
-        };
+        let probe = probe::row(&p, now);
         if let Some(result) = broad_result(&p) {
             self.parts
                 .board
@@ -1631,7 +1613,7 @@ impl Runner {
         self.parts.tally.history(
             inputs.relays.iter().map(|r| r.id).collect(),
             left.keys().copied().collect(),
-            &holding,
+            holding,
         );
         self.revisit(&mut inputs, &live, &left, &mut asked);
         let mut relays = std::mem::take(&mut inputs.relays);
@@ -3463,7 +3445,7 @@ async fn newest_set(
         t_from: window.t_to,
         t_to: window.t_to,
     };
-    let (mut set, mut length) = (Vec::new(), PROBE_BEFORE_S);
+    let (mut set, mut length) = (Vec::new(), 3_600);
     while part.t_from > window.t_from {
         let from = window.t_from.max(part.t_from.saturating_sub(length));
         let mut ids = if provenance {
@@ -3552,23 +3534,6 @@ async fn session_wanted(
             })
         })
         .collect())
-}
-
-/// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;
-/// `false` when step 3 did not end with an empty `EOSE`, so the relay made no claim that step 4 tests; `None` when
-/// step 3 was empty and step 4 had no id to ask, or step 3 did not go out.
-fn broad_filters(p: &Probed) -> Option<bool> {
-    let mut flag = None;
-    for step in &p.steps {
-        match *step {
-            Step::History { end, events, .. } => {
-                flag = (end != StepEnd::Eose || events > 0).then_some(false);
-            }
-            Step::Ids { .. } => flag = Some(p.probe.broad_filters_refused),
-            Step::Live { .. } | Step::Nip77 { .. } => {}
-        }
-    }
-    flag
 }
 
 /// How step 4 of a probe went, when it asked an id: a relay that serves one after an empty broad answer fails it.
