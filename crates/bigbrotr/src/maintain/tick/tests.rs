@@ -5,6 +5,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::{Checked, Facts};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status;
@@ -19,8 +20,21 @@ use crate::status::tests::{NOW, at, derived, governor, part};
 
 const HOUR: i64 = 3_600_000;
 
-/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url`.
-async fn maintain<'a>(db: &'a TempDb, url: &str, courier: Courier) -> Maintain<'a> {
+/// The checked `config/example.toml` for the jobs of a test, with a guard that the disk of the test engine never meets.
+pub(in crate::maintain) fn checked() -> Checked {
+    Checked {
+        path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml").into(),
+        disk_free_min: DiskFreeMin::Bytes(1),
+        clickhouse_share: derived().split.clickhouse,
+    }
+}
+
+/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job.
+pub(in crate::maintain) async fn maintain<'a>(
+    db: &'a TempDb,
+    url: &str,
+    courier: Courier,
+) -> Maintain<'a> {
     Maintain {
         store: db.store(),
         coordination: Coordination::connect(url).await.unwrap(),
@@ -39,11 +53,19 @@ async fn maintain<'a>(db: &'a TempDb, url: &str, courier: Courier) -> Maintain<'
         locked_ms: 0,
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
+        // With no job, no statement goes through this store.
+        jobs: Jobs::new(
+            &[],
+            db.store_as("census").await,
+            db.postgres_url(),
+            checked(),
+            Facts::default(),
+        ),
     }
 }
 
 /// The end of a maintain whose test goes on: its schema lock is free again.
-async fn unlock(m: Maintain<'_>) {
+pub(in crate::maintain) async fn unlock(m: Maintain<'_>) {
     if let Some(lock) = m.lock {
         lock.release().await.unwrap();
     }
@@ -72,7 +94,7 @@ async fn stored(db: &TempDb) -> Vec<Alert> {
 }
 
 /// The stored row of `alert`.
-async fn stored_row(db: &TempDb, alert: &str) -> Alert {
+pub(in crate::maintain) async fn stored_row(db: &TempDb, alert: &str) -> Alert {
     let rows = stored(db).await;
     rows.into_iter().find(|r| r.alert == alert).unwrap()
 }
@@ -101,7 +123,7 @@ fn doc(got: &Got) -> NotifyDoc {
 }
 
 // maintain::tick_writes_its_row (part of #625). Property: on the engines of compose.yaml, each tick of injected time
-// takes the shared schema lock, writes the status row of maintain (`running`, its heartbeat at the tick, its start
+// takes the shared schema lock, writes the status row of maintain (`idle`, its heartbeat at the tick, its start
 // `since`, the setup gaps of an installation with no target), evaluates the rules on the rows and writes the result: a
 // collect whose part is 31 s old fires `RoleDown`, and a fresh part resolves it, in `alert_state` as another process
 // reads it, with one row for each rule that exists. A clean stop writes `stopped`. Source of truth:
@@ -134,7 +156,7 @@ async fn tick_writes_its_row() {
         assert_eq!(roles.len(), 1);
         assert_eq!(
             (roles[0].role, roles[0].state, roles[0].at, roles[0].since),
-            (Role::Maintain, State::Running, at(now), at(NOW - 60_000))
+            (Role::Maintain, State::Idle, at(now), at(NOW - 60_000))
         );
         let gaps: Vec<&str> = roles[0].fields["setup"]
             .as_array()
@@ -883,7 +905,7 @@ async fn migrate_under(replaced: bool) {
         assert_eq!(m.courier.heartbeat_row(), beaten, "a heartbeat at {now}");
         let mut reader = Coordination::connect(&url).await.unwrap();
         let own = reader.snapshot(0).await.unwrap().roles.remove(0);
-        assert_eq!((own.at, own.state), (at(now), State::Running));
+        assert_eq!((own.at, own.state), (at(now), State::Idle));
     }
     if replaced {
         m.stop(at(next + 45_000)).await;

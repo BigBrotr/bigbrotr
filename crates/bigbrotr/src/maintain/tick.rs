@@ -1,9 +1,9 @@
 //! The 10 s tick of maintain (docs/spec/code.md#roles): the schema lock and a `migrate` that announces itself, the
 //! repair check after an unclean stop (docs/spec/data.md#unclean-stop, steps 1 and 2), the release of the epoch numbers
 //! of the writers that have stopped (docs/spec/flow.md#epoch-number, rule 3), the alert rules and where they go
-//! (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), and the status row of
-//! maintain. Each step that fails is logged and tried again at the next tick: one failed read never stops the
-//! others. The clock is the caller's, so a test drives the tick over any span of time.
+//! (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), the start of a due job
+//! (`jobs`), and the status row of maintain. Each step that fails is logged and tried again at the next tick: one failed
+//! read never stops the others. The clock is the caller's, so a test drives the tick over any span of time.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
@@ -21,6 +21,7 @@ use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{self, Backup, Beside, Change, Evaluation, Previous};
 use crate::config::Derived;
 use crate::date::unix_ms;
+use crate::maintain::jobs::Jobs;
 use crate::status::{SETUP, STALE_MS, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
@@ -56,8 +57,9 @@ pub(crate) struct Maintain<'a> {
     pub(crate) lock: Option<SchemaLock>,
     /// The tick that took `lock`, Unix ms.
     pub(crate) locked_ms: i64,
-    /// The longest wait for the lock in one tick (`LOCK_WAIT`).
+    /// The longest wait for the lock in one tick (`LOCK_WAIT`), and for the cancel of a job before the lock goes.
     pub(crate) lock_wait: Duration,
+    pub(crate) jobs: Jobs,
 }
 
 impl Maintain<'_> {
@@ -67,7 +69,13 @@ impl Maintain<'_> {
     /// is unknown to the maintain that Compose starts next, which would post no end of it, or its start again.
     pub(crate) async fn tick(&mut self, now: SystemTime) {
         let now_ms = unix_ms(now);
-        self.status(now, State::Running).await;
+        self.jobs.reap(now_ms).await;
+        let state = if self.jobs.running() {
+            State::Running
+        } else {
+            State::Idle
+        };
+        self.status(now, state).await;
         self.schema(now_ms).await;
         self.answers();
         if self.lock.is_none() {
@@ -147,28 +155,31 @@ impl Maintain<'_> {
                 tracing::warn!(error = %e, "the engine refusal was not written; the next tick writes it")
             }
         }
+        self.jobs.start(self.store, now).await;
     }
 
-    /// Holds the shared schema lock while no `migrate` is announced: on an announcement it lets go at once, and
-    /// takes the lock again only once the row is gone (docs/spec/deploy.md#upgrade).
+    /// Holds the shared schema lock while no `migrate` is announced: on an announcement the jobs stop, and it lets go
+    /// once no bulk statement of maintain runs. It takes the lock again only once the row is gone
+    /// (docs/spec/deploy.md#upgrade).
     async fn schema(&mut self, now_ms: i64) {
+        if self.jobs.gives_way() {
+            return;
+        }
         if let Some(lock) = &self.lock {
             match lock.announced().await {
                 Ok(None) => return,
                 Ok(Some(_)) => {
                     tracing::info!(
-                        "a migrate is announced: maintain lets go of the schema lock, and evaluates no alert rule and \
-                         sends no post and no heartbeat until it is done"
+                        "a migrate is announced: maintain stops its jobs and lets go of the schema lock, and evaluates \
+                         no alert rule and sends no post and no heartbeat until it is done"
                     )
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "the schema lock may be lost; the next tick takes it")
                 }
             }
-            if let Some(lock) = self.lock.take()
-                && let Err(e) = lock.release().await
-            {
-                tracing::warn!(error = %e, "the schema lock ended with its connection");
+            if let Some(lock) = self.lock.take() {
+                self.jobs.give_way(lock, now_ms, self.lock_wait).await;
             }
             return;
         }
@@ -192,15 +203,18 @@ impl Maintain<'_> {
         }
     }
 
-    /// The clean stop at `now`: the answers of the targets that came back go into the alert state, but not while a
-    /// `migrate` waits or applies, and the status row says `stopped`. A post whose answer is not stored goes again after
-    /// the next start.
+    /// The clean stop at `now`: the jobs stop, the answers of the targets that came back go into the alert state, but
+    /// not while a `migrate` waits or applies, and the status row says `stopped`. A post whose answer is not stored goes
+    /// again after the next start, and so does a job that stopped. The engine can take minutes to end a statement, so
+    /// the wait for it is last.
     pub(crate) async fn stop(&mut self, now: SystemTime) {
+        self.jobs.stop(unix_ms(now)).await;
         self.answers();
         if self.lock.is_some() {
             self.write_alerts().await;
         }
         self.status(now, State::Stopped).await;
+        self.jobs.cancelled().await;
     }
 
     /// Keeps the answer of each post that came back in the row of its rule.
@@ -244,7 +258,7 @@ impl Maintain<'_> {
     }
 
     /// The facts of the backup rules at `now`; `None` without a target.
-    async fn backup(&self, now: SystemTime) -> Result<Option<Backup>, Error> {
+    async fn backup(&mut self, now: SystemTime) -> Result<Option<Backup>, Error> {
         if !self.target {
             return Ok(None);
         }
@@ -252,6 +266,7 @@ impl Maintain<'_> {
             tracing::warn!(error = %e, "the first sight of the backup target was not written; the next tick writes it");
         }
         let facts = self.coordination.backup_facts().await?;
+        self.jobs.backed_up(facts.done_at);
         Ok(Some(Backup {
             age_ms: facts
                 .done_at
@@ -327,8 +342,7 @@ impl Maintain<'_> {
                     None
                 }
             },
-            // The daily scrub sample comes with its job (#625).
-            scrub_failed: None,
+            scrub_failed: self.jobs.scrub_failed(),
             growth_per_day: self.growth(now).await.map_err(|e| e.to_string())?,
         };
         let inputs = alerts::inputs(&rows, &relays, &self.derived, &beside, now_ms)
@@ -340,10 +354,12 @@ impl Maintain<'_> {
         Ok(Some(alerts::evaluate(&inputs, &self.previous, now_ms)))
     }
 
-    /// The status row of maintain at `now`: its heartbeat. A write that fails is written at the next tick.
+    /// The status row of maintain at `now`: its heartbeat and its next jobs. A write that fails is written at the next
+    /// tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
         let mut fields = serde_json::Map::new();
-        fields.insert("next".into(), serde_json::Value::Array(Vec::new()));
+        let next = self.jobs.next(unix_ms(now));
+        fields.insert("next".into(), serde_json::json!(next));
         let (notify, heartbeat) = self.courier.on();
         let gaps = setup_gaps(self.target, notify, heartbeat);
         fields.insert(SETUP.into(), serde_json::json!(gaps));
@@ -361,4 +377,4 @@ impl Maintain<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

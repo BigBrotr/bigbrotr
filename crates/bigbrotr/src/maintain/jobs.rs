@@ -1,0 +1,638 @@
+//! The jobs of maintain (docs/spec/code.md#maintain-jobs): a fixed table, each row with its name, the rule that says
+//! when it is due, and whether it needs the go-ahead of the governor. A tick starts at most one due job, in a task of
+//! its own, so it never waits for one; one heavy job runs at a time (docs/spec/flow.md#give-up-order, step 3). A job
+//! that fails is tried again an hour later, and the others run meanwhile. The last run of each job is in its `job` row
+//! `maintain:<name>`, so a restart repeats no job of the day.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_core::doc::NextJob;
+use bigbrotr_jobs::stats::run::{self as block, Session};
+use bigbrotr_store::canon::{self, Daily};
+use bigbrotr_store::governor::{self, Bulk};
+use bigbrotr_store::migrations::SchemaLock;
+use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
+use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
+use bigbrotr_store::ops::{Checked, Facts, OpsCmd, bulk, compact, doctor, scrub};
+use bigbrotr_store::{Error, Store};
+use serde_json::{Value, json};
+use tokio::task::JoinHandle;
+
+use crate::date::unix_ms;
+
+const DAY_MS: i64 = 86_400_000;
+const MINUTE_MS: i64 = 60_000;
+/// The hour for heavy jobs, 03:00 UTC (start value).
+const HEAVY_FROM_MS: i64 = 180 * MINUTE_MS;
+/// The checks of the closed insert days: from 00:15 UTC, then every 5 min (docs/spec/statistics.md#day-job).
+const CHECKS_FROM_MS: i64 = 15 * MINUTE_MS;
+const CHECKS_EVERY_MS: i64 = 5 * MINUTE_MS;
+/// The wait after a run that failed, or that the disk or the governor cut short (start value).
+const AGAIN_MS: i64 = 60 * MINUTE_MS;
+/// The rows of the daily scrub (start value, docs/spec/code.md#roles).
+const SAMPLE: NonZeroU64 = match NonZeroU64::new(100_000) {
+    Some(n) => n,
+    None => NonZeroU64::MIN,
+};
+/// The wait after a run that found its lock taken: a job of another maintain runs.
+const TAKEN_MS: i64 = MINUTE_MS;
+/// The wait before the cancel of the bulk statements is sent again after an error.
+const CANCEL_AGAIN: Duration = Duration::from_secs(1);
+
+/// One row of the table.
+#[derive(Debug)]
+pub(crate) struct Job {
+    /// The name in `next` of the status row and in the log.
+    name: &'static str,
+    work: Work,
+    every: Every,
+    /// One heavy job runs at a time. A light one runs beside it: it never waits behind a heavy job that the history
+    /// guard or a pause holds.
+    heavy: bool,
+    /// The job starts only with `bulk = may_start`. Compaction asks by itself before each rewrite, because it writes
+    /// the daily part snapshot also in a pause.
+    go_ahead: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    RelayMap,
+    DayChecks,
+    Backup,
+    BackupVerify,
+    Compaction,
+    Scrub,
+}
+
+/// When a job is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Every {
+    /// Once a day at the hour for heavy jobs; a day that maintain missed is due at once.
+    Day,
+    /// From 00:15 UTC, then every 5 min.
+    Checks,
+}
+
+const fn daily(name: &'static str, work: Work) -> Job {
+    Job {
+        name,
+        work,
+        every: Every::Day,
+        heavy: true,
+        go_ahead: true,
+    }
+}
+
+impl Job {
+    /// The name of its `job` row. The commands that a job runs have rows of their own (`backup`, `compact`).
+    fn row(&self) -> String {
+        format!("maintain:{}", self.name)
+    }
+
+    /// The job lock of a run: one for all heavy jobs, so a second maintain starts none beside the one of the first.
+    fn slot(&self) -> &'static str {
+        if self.heavy {
+            "maintain:heavy"
+        } else {
+            "maintain:light"
+        }
+    }
+}
+
+/// The jobs, the first one first when several are due. The backup is before the jobs that can run for hours, and its
+/// verify after it.
+pub(crate) const TABLE: [Job; 6] = [
+    Job {
+        heavy: false,
+        go_ahead: false,
+        ..daily("relay_map", Work::RelayMap)
+    },
+    Job {
+        every: Every::Checks,
+        ..daily("day_checks", Work::DayChecks)
+    },
+    daily("backup", Work::Backup),
+    daily("backup_verify", Work::BackupVerify),
+    Job {
+        go_ahead: false,
+        ..daily("compaction", Work::Compaction)
+    },
+    daily("scrub", Work::Scrub),
+];
+
+/// The last run of a job, by the clock of the ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Last {
+    started_ms: i64,
+    /// The run is not done: the job is due again from this time.
+    again_at_ms: Option<i64>,
+    /// The wrong rows that a scrub found.
+    bad: Option<u64>,
+}
+
+impl Last {
+    /// The run of a `job` row (`Ran::row`). One that is not done says nothing: a restart tries the job again at once.
+    fn of_row(row: &Value) -> Option<Last> {
+        (row["done"] == true).then_some(Last {
+            started_ms: row["started_ms"].as_i64()?,
+            again_at_ms: None,
+            bad: row["bad"].as_u64(),
+        })
+    }
+}
+
+/// The time from which a job is due, Unix ms.
+fn due(every: Every, last: Option<Last>, now_ms: i64) -> i64 {
+    if let Some(at_ms) = last.and_then(|l| l.again_at_ms) {
+        return at_ms;
+    }
+    let midnight = now_ms - now_ms.rem_euclid(DAY_MS);
+    match every {
+        Every::Day => {
+            let today = midnight + HEAVY_FROM_MS;
+            let newest = if now_ms < today {
+                today - DAY_MS
+            } else {
+                today
+            };
+            match last {
+                Some(l) if l.started_ms >= newest => newest + DAY_MS,
+                _ => newest,
+            }
+        }
+        Every::Checks => {
+            let first = midnight + CHECKS_FROM_MS;
+            last.map_or(first, |l| first.max(l.started_ms + CHECKS_EVERY_MS))
+        }
+    }
+}
+
+/// How a run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ran {
+    started_ms: i64,
+    end: End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Done,
+    /// The scrub, with the number of its wrong rows.
+    Scrubbed(u64),
+    /// Work is left: the job is due again after this many ms.
+    Again(i64),
+}
+
+impl Ran {
+    /// The checkpoint of the `job` row.
+    fn row(self) -> Value {
+        let bad = match self.end {
+            End::Scrubbed(bad) => Some(bad),
+            End::Done | End::Again(_) => None,
+        };
+        json!({
+            "started_ms": self.started_ms,
+            "done": !matches!(self.end, End::Again(_)),
+            "bad": bad,
+        })
+    }
+}
+
+/// What the jobs work with: a store of their own, so no statement of a tick waits behind one of a job.
+struct With {
+    store: Store,
+    postgres_url: String,
+    config: Checked,
+    /// For the backup, with `config` in it.
+    facts: Facts,
+}
+
+impl With {
+    async fn session(&self) -> Result<Session, bigbrotr_jobs::Error> {
+        Session::open(block::Job {
+            store: &self.store,
+            postgres_url: &self.postgres_url,
+            disk_free_min: self.config.disk_free_min,
+        })
+        .await
+    }
+}
+
+struct Running {
+    job: &'static Job,
+    task: JoinHandle<Ran>,
+}
+
+pub(crate) struct Jobs {
+    table: &'static [Job],
+    with: Arc<With>,
+    /// `last` holds the runs of the `job` rows. Before it does, no job starts.
+    loaded: bool,
+    last: BTreeMap<&'static str, Last>,
+    running: Vec<Running>,
+    /// A backup is done, so there is one to verify.
+    backed_up: bool,
+    /// The cancel that `give_way` or `stop` started: until it ends the engine can work for a stopped job.
+    cancel: Option<JoinHandle<()>>,
+}
+
+impl Jobs {
+    /// `store` is not the one of the ticks; `postgres_url` is its URL. The backup target is that of `facts`.
+    pub(crate) fn new(
+        table: &'static [Job],
+        store: Store,
+        postgres_url: String,
+        config: Checked,
+        facts: Facts,
+    ) -> Jobs {
+        let facts = Facts {
+            config: Some(config.clone()),
+            ..facts
+        };
+        Jobs {
+            table,
+            with: Arc::new(With {
+                store,
+                postgres_url,
+                config,
+                facts,
+            }),
+            loaded: false,
+            last: BTreeMap::new(),
+            running: Vec::new(),
+            backed_up: false,
+            cancel: None,
+        }
+    }
+
+    /// Whether a job runs now.
+    pub(crate) fn running(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    /// The wrong rows of the last scrub; `None` before the first, and after one that failed.
+    pub(crate) fn scrub_failed(&self) -> Option<u64> {
+        self.table
+            .iter()
+            .filter(|j| j.work == Work::Scrub)
+            .find_map(|j| self.last.get(j.name)?.bad)
+    }
+
+    /// The end of the last backup that is done, of any process: a `bigbrotr backup run` after the hour for heavy jobs
+    /// is the backup of the day.
+    pub(crate) fn backed_up(&mut self, at: Option<SystemTime>) {
+        self.backed_up = at.is_some();
+        let Some(started_ms) = at.map(unix_ms) else {
+            return;
+        };
+        for job in self.table.iter().filter(|j| j.work == Work::Backup) {
+            let last = self.last.get(job.name);
+            if last.is_none_or(|l| l.started_ms < started_ms) {
+                let done = Last {
+                    started_ms,
+                    again_at_ms: None,
+                    bad: None,
+                };
+                self.last.insert(job.name, done);
+            }
+        }
+    }
+
+    /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup.
+    fn exists(&self, job: &Job) -> bool {
+        let target = self.with.facts.backup_url.is_some();
+        match job.work {
+            Work::Backup => target,
+            Work::BackupVerify => target && self.backed_up,
+            _ => true,
+        }
+    }
+
+    fn due(&self, job: &Job, now_ms: i64) -> i64 {
+        due(job.every, self.last.get(job.name).copied(), now_ms)
+    }
+
+    /// The jobs that do not run now, with the time from which each is due, the first one first.
+    pub(crate) fn next(&self, now_ms: i64) -> Vec<NextJob> {
+        let mut next: Vec<NextJob> = self
+            .table
+            .iter()
+            .filter(|j| self.loaded && self.exists(j))
+            .filter(|j| self.running.iter().all(|r| r.job.name != j.name))
+            .map(|j| NextJob {
+                job: j.name.to_owned(),
+                at_ms: self.due(j, now_ms),
+            })
+            .collect();
+        next.sort_by_key(|n| n.at_ms);
+        next
+    }
+
+    /// The first step of a tick: takes the result of each job that has ended, and at the first one the runs of an
+    /// earlier process.
+    pub(crate) async fn reap(&mut self, now_ms: i64) {
+        if !self.loaded {
+            match self.load().await {
+                Ok(()) => self.loaded = true,
+                Err(e) => {
+                    tracing::warn!(error = %e, "the last runs of the jobs were not read; the next tick reads them");
+                }
+            }
+        }
+        let (ended, running) = std::mem::take(&mut self.running)
+            .into_iter()
+            .partition(|r: &Running| r.task.is_finished());
+        self.running = running;
+        for r in ended {
+            self.take(r, now_ms).await;
+        }
+    }
+
+    async fn load(&mut self) -> Result<(), bigbrotr_jobs::Error> {
+        let session = self.with.session().await?;
+        for job in self.table {
+            let row = session.position(&job.row()).await?;
+            if let Some(last) = row.as_ref().and_then(Last::of_row) {
+                self.last.insert(job.name, last);
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits for the task of `r` and keeps how it ended. A stopped one leaves its job due.
+    async fn take(&mut self, r: Running, now_ms: i64) {
+        let job = r.job.name;
+        let ran = match r.task.await {
+            Ok(ran) => ran,
+            Err(stopped) if stopped.is_cancelled() => {
+                tracing::info!(job, "a job of maintain stopped; it runs again");
+                return;
+            }
+            Err(e) => {
+                tracing::error!(job, error = %e, "a job of maintain died; it runs again in an hour");
+                Ran {
+                    started_ms: now_ms,
+                    end: End::Again(AGAIN_MS),
+                }
+            }
+        };
+        let last = Last {
+            started_ms: ran.started_ms,
+            again_at_ms: match ran.end {
+                End::Again(wait) => Some(now_ms.saturating_add(wait)),
+                End::Done | End::Scrubbed(_) => None,
+            },
+            bad: match ran.end {
+                End::Scrubbed(bad) => Some(bad),
+                End::Done | End::Again(_) => None,
+            },
+        };
+        self.last.insert(job, last);
+    }
+
+    /// Starts the first due job that may run at `now`. The go-ahead is read on `store`, the one of the tick.
+    pub(crate) async fn start(&mut self, store: &Store, now: SystemTime) {
+        let now_ms = unix_ms(now);
+        let mut bulk = None;
+        for job in self.table {
+            let busy = self.running.iter().any(|r| r.job.heavy == job.heavy);
+            if !self.loaded || busy || !self.exists(job) || self.due(job, now_ms) > now_ms {
+                continue;
+            }
+            if job.go_ahead {
+                let may = match bulk {
+                    Some(b) => b,
+                    None => governor::go_ahead(store, self.with.config.disk_free_min).await,
+                };
+                bulk = Some(may);
+                if may != Bulk::MayStart {
+                    continue;
+                }
+            }
+            let with = Arc::clone(&self.with);
+            let task = tokio::spawn(async move { once(job, &with, now).await });
+            self.running.push(Running { job, task });
+            return;
+        }
+    }
+
+    /// Stops the jobs that run; each is due again. Returns whether one was heavy: the engine goes on with the
+    /// statement of a task that stopped, until a cancel.
+    async fn halt(&mut self, now_ms: i64) -> bool {
+        let running = std::mem::take(&mut self.running);
+        let heavy = running.iter().any(|r| r.job.heavy);
+        for r in running {
+            r.task.abort();
+            self.take(r, now_ms).await;
+        }
+        heavy
+    }
+
+    /// A `migrate` waits for `lock` (docs/spec/deploy.md#upgrade, step 2), or its session may be lost: the jobs stop,
+    /// and a task cancels the bulk statements of maintain, those of a killed run too, and then lets go of the lock. A
+    /// cancel can take minutes, so this waits for it at most `wait`: the tick goes on writing the status row.
+    pub(crate) async fn give_way(&mut self, lock: SchemaLock, now_ms: i64, wait: Duration) {
+        self.halt(now_ms).await;
+        let with = Arc::clone(&self.with);
+        let mut cancel = tokio::spawn(async move {
+            while let Err(e) = bulk::cancel(&with.store).await {
+                tracing::warn!(error = %e, "the bulk statements were not cancelled; trying again");
+                tokio::time::sleep(CANCEL_AGAIN).await;
+            }
+            if let Err(e) = lock.release().await {
+                tracing::warn!(error = %e, "the schema lock ended with its connection");
+            }
+        });
+        if tokio::time::timeout(wait, &mut cancel).await.is_err() {
+            self.cancel = Some(cancel);
+        }
+    }
+
+    /// Whether the cancel of `give_way` still runs, with the schema lock.
+    pub(crate) fn gives_way(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| !c.is_finished())
+    }
+
+    /// The clean stop, before the last status row: no job runs after it.
+    pub(crate) async fn stop(&mut self, now_ms: i64) {
+        if self.halt(now_ms).await {
+            let with = Arc::clone(&self.with);
+            self.cancel = Some(tokio::spawn(async move {
+                if let Err(e) = bulk::cancel(&with.store).await {
+                    tracing::warn!(error = %e, "the bulk statements were not cancelled");
+                }
+            }));
+        }
+    }
+
+    /// Waits until the engine has ended the statements of the jobs that `stop` or `give_way` stopped.
+    pub(crate) async fn cancelled(&mut self) {
+        if let Some(cancel) = self.cancel.take()
+            && let Err(e) = cancel.await
+        {
+            tracing::warn!(error = %e, "the cancel of the bulk statements ended early");
+        }
+    }
+}
+
+/// One run of `job` at `now`. A failure is logged here: it ends no tick and no other job.
+async fn once(job: &'static Job, with: &With, now: SystemTime) -> Ran {
+    locked(job, with, now)
+        .await
+        .unwrap_or_else(|e| failed(job, now, &e))
+}
+
+fn failed(job: &Job, now: SystemTime, e: &dyn std::fmt::Display) -> Ran {
+    tracing::warn!(job = job.name, error = %e, "a job of maintain failed; it runs again in an hour");
+    Ran {
+        started_ms: unix_ms(now),
+        end: End::Again(AGAIN_MS),
+    }
+}
+
+/// `once` under the lock of its slot, with its end in the `job` row. The lock ends with its session, so a maintain that
+/// was killed leaves none.
+async fn locked(
+    job: &'static Job,
+    with: &With,
+    now: SystemTime,
+) -> Result<Ran, bigbrotr_jobs::Error> {
+    let started_ms = unix_ms(now);
+    let session = with.session().await?;
+    if !session.try_lock(job.slot()).await? {
+        return Ok(Ran {
+            started_ms,
+            end: End::Again(TAKEN_MS),
+        });
+    }
+    let row = job.row();
+    let last = session.position(&row).await?;
+    let ran = match last.as_ref().and_then(Last::of_row) {
+        Some(last) if due(job.every, Some(last), started_ms) > started_ms => {
+            tracing::debug!(job = job.name, "another maintain ran the job");
+            Ran {
+                started_ms: last.started_ms,
+                end: last.bad.map_or(End::Done, End::Scrubbed),
+            }
+        }
+        _ => {
+            let ran = match run(job.work, with, now).await {
+                Ok(end) => Ran { started_ms, end },
+                Err(e) => failed(job, now, &e),
+            };
+            if let Err(e) = session.set_position(&row, &ran.row()).await {
+                tracing::warn!(job = job.name, error = %e, "the run of a job was not written: a restart runs it again");
+            }
+            ran
+        }
+    };
+    // The end of the session frees the lock too, but some moments after the return.
+    if let Err(e) = session.unlock(job.slot()).await {
+        tracing::warn!(job = job.name, error = %e, "the lock of a job ended with its session");
+    }
+    Ok(ran)
+}
+
+/// One run of `work` at `now`.
+async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
+    let (store, config) = (&with.store, &with.config);
+    match work {
+        Work::RelayMap => {
+            match canon::daily(store, now).await? {
+                Daily::Equal => {}
+                Daily::Pending { changes, .. } => {
+                    tracing::info!(changes, "the relay map is not reloaded yet");
+                }
+                Daily::Reloaded { version, changes } => {
+                    tracing::info!(version, changes, "the relay map is reloaded");
+                }
+            }
+            Ok(End::Done)
+        }
+        Work::DayChecks => day_checks(store, now, config.clickhouse_share).await,
+        Work::Backup => {
+            let cmd = OpsCmd::Backup(BackupCmd::Run {
+                tag: Some("daily".to_owned()),
+                facts: with.facts.clone(),
+            });
+            Box::pin(cmd.run(store)).await?;
+            tracing::info!("the daily backup is done");
+            Ok(End::Done)
+        }
+        Work::BackupVerify => {
+            let v = Verify {
+                disk_free_min: config.disk_free_min,
+                lock_wait: LOCK_WAIT,
+                sample: verify::SAMPLE,
+            };
+            let target = with.facts.target()?;
+            match Box::pin(verify::run(store, &target, None, Scope::Next, &v)).await? {
+                Ended::Done(doc) if doc.ok => {
+                    tracing::info!(backup = doc.backup, "the verify step passed");
+                    Ok(End::Done)
+                }
+                // The proof has its row: `BackupVerifyFailed` fires on it.
+                Ended::Done(doc) => {
+                    tracing::error!(backup = doc.backup, "the verify step failed");
+                    Ok(End::Done)
+                }
+                Ended::Waits { wait, .. } => {
+                    tracing::info!("verify waits: {wait}");
+                    Ok(End::Again(AGAIN_MS))
+                }
+            }
+        }
+        Work::Compaction => {
+            let r = compact::run(store, config.disk_free_min).await?;
+            tracing::info!(
+                busy = r.busy,
+                rewritten = r.done.len(),
+                waiting = r.waiting.len(),
+                no_room = r.no_room.len(),
+                held = r.held.len(),
+                "compaction ended"
+            );
+            Ok(if r.busy || !r.waiting.is_empty() {
+                End::Again(AGAIN_MS)
+            } else {
+                End::Done
+            })
+        }
+        Work::Scrub => {
+            let doc = scrub::sample(store, SAMPLE).await?;
+            if doc.bad > 0 {
+                tracing::error!(
+                    bad = doc.bad,
+                    checked = doc.checked,
+                    "the scrub found wrong rows"
+                );
+            }
+            Ok(End::Scrubbed(doc.bad))
+        }
+    }
+}
+
+/// Checks the oldest closed insert day with no stored check (docs/spec/statistics.md#day-job). One day a run, so the
+/// go-ahead is asked before each.
+async fn day_checks(store: &Store, now: SystemTime, share: u64) -> Result<End, Error> {
+    let today = doctor::Day::try_from(unix_ms(now).div_euclid(DAY_MS)).unwrap_or(doctor::Day::MAX);
+    let days = doctor::closed_days(store, today).await?;
+    let Some(&day) = days.first() else {
+        return Ok(End::Done);
+    };
+    if doctor::check_day(store, day, now, share).await?.is_none() {
+        tracing::info!(day, "the checks of an insert day wait for a prune");
+        return Ok(End::Done);
+    }
+    Ok(if days.len() > 1 {
+        End::Again(0)
+    } else {
+        End::Done
+    })
+}
+
+#[cfg(test)]
+mod tests;
