@@ -72,6 +72,7 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
             ..Page::default()
         },
         refresh,
+        summary: first_block(&first, doc),
         first,
         firing,
         collect: r
@@ -280,6 +281,49 @@ fn word<T: Serialize>(value: &T) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
+/// `heartbeat off · how: https://…`: a fact of the first screen, an address of the documentation as a link.
+fn fact(fact: &str) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r#"{{ before }}<a href="{{ address }}">{{ address }}</a>"#,
+        ext = "html"
+    )]
+    struct Linked<'a> {
+        before: &'a str,
+        address: &'a str,
+    }
+    match fact.find("https://bigbrotr.com/docs/") {
+        Some(at) if !fact.get(at..).unwrap_or_default().contains(' ') => {
+            let (before, address) = fact.split_at(at);
+            Html::of(&Linked { before, address })
+        }
+        _ => marked(fact),
+    }
+}
+
+/// The first screen of `doc` as one block: `lines` are its words.
+pub(super) fn first_screen(lines: &[ScreenLine], doc: &StatusDoc) -> Html {
+    first_block(
+        &Summary::of(lines, doc.verdict.state == VerdictState::Ok),
+        doc,
+    )
+}
+
+fn first_block(first: &Summary<'_>, doc: &StatusDoc) -> Html {
+    #[derive(Template)]
+    #[template(path = "status-first.html")]
+    struct First<'a> {
+        first: &'a Summary<'a>,
+        nothing_stored: bool,
+        source: Html,
+    }
+    Html::of(&First {
+        first,
+        nothing_stored: doc.seen.is_none(),
+        source: source(doc.as_of_ms),
+    })
+}
+
 #[derive(Template)]
 #[template(path = "status.html")]
 struct StatusPage<'a> {
@@ -287,6 +331,8 @@ struct StatusPage<'a> {
     /// The page loads the script, which fetches it again every 10 s.
     refresh: bool,
     first: Summary<'a>,
+    /// The lines of the first screen.
+    summary: Html,
     /// The firing alerts, then the firing warnings.
     firing: Vec<&'a Alert>,
     collect: Option<(Tick, &'a CollectStatus)>,
@@ -301,26 +347,6 @@ impl StatusPage<'_> {
         state::verdict(self.doc.verdict.state)
     }
 
-    /// `heartbeat off · how: https://…`: a fact of the first screen, an address of the documentation as a link.
-    fn fact(&self, fact: &str) -> Html {
-        #[derive(Template)]
-        #[template(
-            source = r#"{{ before }}<a href="{{ address }}">{{ address }}</a>"#,
-            ext = "html"
-        )]
-        struct Linked<'a> {
-            before: &'a str,
-            address: &'a str,
-        }
-        match fact.find("https://bigbrotr.com/docs/") {
-            Some(at) if !fact.get(at..).unwrap_or_default().contains(' ') => {
-                let (before, address) = fact.split_at(at);
-                Html::of(&Linked { before, address })
-            }
-            _ => marked(fact),
-        }
-    }
-
     /// A number that is not known yet.
     fn dash(&self) -> Html {
         Html::text("—")
@@ -332,10 +358,6 @@ impl StatusPage<'_> {
 
     fn source(&self) -> Html {
         source(self.doc.as_of_ms)
-    }
-
-    fn shown_state(&self, shown: &str) -> Html {
-        shown_state(shown)
     }
 
     fn share(&self, ratio: &f64) -> Html {

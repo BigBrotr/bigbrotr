@@ -134,7 +134,7 @@ The tiles. Each value is a field of one document; the page computes nothing.
 
 | Tile | Label | Value | First line under it | Second line under it | Small series | Reads | Data from |
 |---|---|---|---|---|---|---|---|
-| 1 | Events seen, 2027-05 | the events of the month (`/v1/stats/events`, `by=all`, `period=month`) | the change on the month before, with its value (q-108) | the events of the last complete day (`period=day`) | 13 months (q-108) | `/v1/stats/events`, `/v1/stats/summary` | v0.4 |
+| 1 | Events seen, 2027-05 | the events of the month (its `events` in `/v1/coverage?by=month`) | the change on the month before, with its value (q-108) | the events of the last complete day (`period=day`) | 13 months (q-108) | `/v1/coverage`, `/v1/stats/events`, `/v1/stats/summary` | v0.4 |
 | 2 | Keys that signed an event, 2027-05 | the authors of the month (`/v1/stats/authors`, `period=month`) | the change on the month before, with its value (q-108) | the keys that wrote a note (q-110) and the new keys (q-111) | 13 months (q-108) | `/v1/stats/authors`, `/v1/stats/summary` | v0.4 |
 | 3 | Relays up, now | the collected relays with health `up` | "of N collected on A addresses and C CDN addresses" | `flaky` and `down` with their lens | none; 30 days with q-120 | `/v1/relays/counts?by=health` | v0.3; series v0.5 |
 | 4 | Relays seen holding a note, 2027-05 | the median of kind 1 | the share of notes on one relay only | the relays that were seen holding half and 90 % of the events (q-112) | none | `/v1/stats/summary` (`relays_p50`, `one_relay_share`, `relays_half`, `relays_90`) | v0.4 |

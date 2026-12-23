@@ -1119,7 +1119,7 @@ pub(super) fn level(level: Stored) -> &'static str {
 fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
     #[derive(Template)]
     #[template(
-        source = r#"The coordinate <span class="d">{{ shown }}</span> has {% if is_replaced %}a newer version: <a href="/events/{{ path }}">the current version</a>. This page shows the version that was asked for by its id, as it was stored.{% else %}<a href="{{ versions }}"><span class="d">{{ count }}</span> stored {% if is_one %}version{% else %}versions{% endif %}</a>. The current one has the highest <code>created_at</code> of them; at the same <code>created_at</code>, the lowest id.{% endif %}"#,
+        source = r#"The coordinate <span class="id">{{ shown }}</span> has {% if is_replaced %}a newer version: <a href="/events/{{ path }}">the current version</a>. This page shows the version that was asked for by its id, as it was stored.{% else %}<a href="{{ versions }}"><span class="d">{{ count }}</span> stored {% if is_one %}version{% else %}versions{% endif %}</a>. The current one has the highest <code>created_at</code> of them; at the same <code>created_at</code>, the lowest id.{% endif %}"#,
         ext = "html"
     )]
     struct Versions {

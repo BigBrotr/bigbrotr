@@ -19,7 +19,9 @@ mod event;
 mod event_relays;
 mod events;
 pub mod fmt;
+mod go;
 mod head;
+mod home;
 mod html;
 mod login;
 mod page;
@@ -46,6 +48,8 @@ pub fn pages() -> Pages {
         .public("/static/{build}/{*file}", get(assets::file))
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
+        .public(home::PATH, get(home::home))
+        .public(go::PATH, get(go::go))
         .public(about::PATH, get(about::about))
         .public(coverage::PATH, get(coverage::coverage))
         .public(events::PATH, get(events::events))

@@ -11,6 +11,7 @@ mod coverage;
 mod event;
 mod events;
 mod frame;
+mod home;
 mod installation;
 mod markup;
 #[allow(dead_code)]

@@ -28,7 +28,7 @@
 {%- if self.is_refreshing() %}<li>refreshes every <span class="q">10<span class="unit">&nbsp;s</span></span>&nbsp;· <a href="/status?refresh=off">pause</a></li>{% else %}<li>refresh paused&nbsp;· <a href="/status">resume</a></li>{% endif -%}
 <li>the same document as <code class="nowrap">bigbrotr status</code></li></ul>
 <section class="verdict-s" id="verdict" aria-label="The verdict"><p class="verdict-big">{{ self.verdict() }}{% if let Some(reason) = doc.verdict.reason %} <code class="reason">{{ fmt::visible(reason) }}</code>{% endif %}</p>
-{%- for fact in first.why() %}<p class="verdict-why">{{ self.fact(fact) }}</p>{% endfor -%}
+{%- for fact in first.why() %}<p class="verdict-why">{{ crate::web::status::fact(fact) }}</p>{% endfor -%}
 {%- if !first.fix().is_empty() %}<p class="verdict-fix">fix: {% for fix in first.fix() %}{% if !loop.first %}&nbsp;· {% endif %}<code class="sel">{{ fix }}</code>{% endfor %}</p>{% endif -%}
 </section>
 {%- if !firing.is_empty() %}
@@ -37,24 +37,7 @@
   {% call firing_rows(firing) %}{% endcall %}
 </section>
 {%- endif %}
-<section class="block" id="summary" aria-labelledby="h-summary">
-  <div class="head"><h2 id="h-summary">{% if !first.tries.is_empty() %}Welcome. Collection has started.{% else %}Summary{% endif %}</h2><span class="aside">the first screen of <code class="nowrap">bigbrotr status</code></span></div>
-  {%- if !first.tries.is_empty() && doc.seen.is_none() %}
-  <p class="lede">No event is stored yet. The first events usually arrive within seconds of the first live subscription, and are queryable about <span class="q">2</span> to <span class="q">4<span class="unit">&nbsp;s</span></span> after they arrive.</p>
-  {%- endif %}
-  <dl class="facts screen">
-  {%- for line in first.lines -%}
-  <dt>{% if line.state.is_some() %}<code>{{ line.label }}</code>{% else %}{{ self.fact(line.label) }}{% endif %}</dt><dd class="w{% if line.state.is_some() %} role{% endif %}">
-  {%- if let Some(state) = line.state %}<span class="st">{{ self.shown_state(state) }}</span>{% endif -%}
-  <ul>{% for group in line.groups %}<li>{% for fact in group %}{% if !loop.first %}&nbsp;· {% endif %}{{ self.fact(fact) }}{% endfor %}</li>{% endfor -%}
-  {%- for fix in line.fix %}<li>fix: <code class="sel">{{ fix }}</code></li>{% endfor -%}</ul></dd>
-  {%- endfor -%}
-  {%- if !first.tries.is_empty() -%}
-  <dt>try</dt><dd class="w"><ul>{% for command in first.tries %}<li><code class="sel">{{ command }}</code></li>{% endfor %}</ul></dd>
-  {%- endif -%}
-  </dl>
-  {{ self.source() }}
-</section>
+{{ summary }}
 <nav class="partnav" aria-label="The parts of this page"><span class="lab">more</span>
 {%- for part in ["collect", "history", "relays", "census", "disk", "backup"] %}<a href="#{{ part }}">{{ part }}</a>{% endfor -%}
 <span class="lab">and</span><a href="#maintain">maintain</a><a href="#roles">roles</a><a href="#alerts">alerts</a></nav>

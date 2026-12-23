@@ -105,7 +105,8 @@ struct Month {
     events: Html,
 }
 
-fn month(m: &MonthRelays, address: &Address) -> Month {
+/// The five parts of the collected relays of a month, and their meter.
+pub(super) fn parts(m: &MonthRelays) -> (Html, Vec<Part>) {
     let part = |share, name, count| Part { share, name, count };
     let parts = vec![
         part(Of::Yes, "covered", m.relays_covered),
@@ -116,6 +117,11 @@ fn month(m: &MonthRelays, address: &Address) -> Month {
     ];
     let names: Vec<&str> = parts.iter().map(|part| part.name).collect();
     let what = format!("Coverage of {}: {}", m.month, names.join(", "));
+    (chart::meter_bar(&what, &parts), parts)
+}
+
+fn month(m: &MonthRelays, address: &Address) -> Month {
+    let (meter, parts) = parts(m);
     Month {
         href: address.to(
             PATH,
@@ -123,7 +129,7 @@ fn month(m: &MonthRelays, address: &Address) -> Month {
             &[("month", &m.month)],
         ),
         is_low: m.low_coverage,
-        meter: chart::meter_bar(&what, &parts),
+        meter,
         collected: m.relays_collected,
         parts,
         weighted: m.weighted_share.map(fmt::share),

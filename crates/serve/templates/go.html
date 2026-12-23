@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% import "blocks.html" as b %}
+{% block main %}
+{{ title }}
+{{ field }}
+{%- if let Some(notice) = notice %}
+{{ notice }}
+{%- endif %}
+{%- match answer %}
+{%- when Answer::Both(both) %}
+<p class="lede">These <span class="d">64</span> hex characters are two things here: the id of a stored event, and the public key of an author with stored events. Choose one.</p>
+<div class="grid">
+<section class="block c-6" id="as-event" aria-labelledby="h-as-event">
+  <div class="head"><h2 id="h-as-event">An event with this id</h2></div>
+  <dl class="facts"><dt>kind</dt><dd><span class="d">{{ both.event.event.kind }}</span> <span class="unit">{{ self.kind_name(both.event.event.kind) }}</span></dd><dt><span class="d">created_at</span></dt><dd>{{ self.at(both.event.event.created_at) }}</dd><dt>author</dt><dd class="w"><a href="{{ both.by.path() }}"><span class="d" title="{{ both.by.npub }}">{{ both.by.short() }}</span></a>{% if let Some(name) = both.by.name %} <span lang="">{{ name }}</span>{% else %} <span class="muted">no name stored</span>{% endif %}</dd></dl>
+  <p class="more"><a href="/events/{{ both.id }}">Open the event</a></p>
+</section>
+<section class="block c-6" id="as-author" aria-labelledby="h-as-author">
+  <div class="head"><h2 id="h-as-author">An author with this public key</h2></div>
+  <dl class="facts">{% if let Some(events) = both.author.events %}<dt>events stored</dt><dd>{{ fmt::number(events.total) }}</dd><dt>last event</dt><dd>{{ self.at(events.last_created_at) }}</dd>{% endif %}<dt>name</dt><dd class="w">{% if let Some(name) = both.person.name %}<span lang="">{{ name }}</span>{% else %}none stored{% endif %}</dd></dl>
+  <p class="more"><a href="{{ both.person.path() }}">Open the author</a></p>
+</section>
+</div>
+{%- when Answer::NoId %}
+<div class="grid">
+<section class="block c-6" id="why" aria-labelledby="h-why">
+  <div class="head"><h2 id="h-why">Why it can be missing</h2></div>
+  <ul class="marks">
+  {% call b::line() %}No collected relay served it: an event that none of them gave is not here.{% endcall %}
+  {% call b::line() %}Its kind is not kept here: <a href="/about#levels">About</a> has the level of each kind.{% endcall %}
+  {% call b::line() %}It is a hash of something else: then it never was an event or an author.{% endcall %}
+  </ul>
+</section>
+</div>
+{%- when Answer::NoRelay with { url, rules } %}
+{%- if !rules.is_empty() %}
+<section class="block" id="rules" aria-labelledby="h-rules">
+  <div class="head"><h2 id="h-rules">The URL rules that applied</h2></div>
+  <table class="tbl own rows mid dense"><thead><tr><th>Rule</th><th>What it does</th><th>Here</th></tr></thead><tbody>{% for rule in rules %}<tr><td class="lead">{% if rule.name.is_empty() %}–{% else %}{{ rule.name }}{% endif %}</td><td class="w" data-k="what it does"><span class="say">{{ rule.what }}</span></td><td class="w" data-k="here"><span class="say"><code>{{ fmt::visible(rule.from) }}</code>{% if !rule.to.is_empty() %} → <code>{{ fmt::visible(rule.to) }}</code>{% endif %}</span></td></tr>{% endfor %}</tbody></table>
+</section>
+{%- endif %}
+<section class="block" id="next" aria-labelledby="h-next">
+  <div class="head"><h2 id="h-next">Ways forward</h2></div>
+  <ul class="marks">
+  {% call b::line() %}<a href="{{ self.known(url) }}">The known relays with this host</a>: a relay can stand here with another path or port.{% endcall %}
+  {% call b::line() %}To collect this relay, the operator of this installation adds it on the host. This page changes nothing.{% endcall %}
+  </ul>
+  <p class="ways">On the host:<code>{{ self.add(url) }}</code></p>
+</section>
+{%- when Answer::Secret %}
+<section class="block" id="instead" aria-labelledby="h-instead">
+  <div class="head"><h2 id="h-instead">What the box takes instead</h2></div>
+  <ul class="marks">
+  {% call b::line() %}<code>npub1…</code> or <code>nprofile1…</code>: the public form of a key, for its author page.{% endcall %}
+  {% call b::line() %}An event id: <span class="d">64</span> hex characters, <code>note1…</code> or <code>nevent1…</code>.{% endcall %}
+  {% call b::line() %}A relay, a kind or a hashtag: <code>relay.example.org</code>, <code class="nowrap">kind 1</code>, <code>#nostr</code>.{% endcall %}
+  </ul>
+</section>
+{%- when _ %}
+{%- if self.is_unknown() %}
+<p class="lede"><b>Not a form this box knows.</b> It opens one thing by its identifier. Text search arrives in a later version.</p>
+{%- endif %}
+<section class="block" id="forms" aria-labelledby="h-forms">
+  <div class="head"><h2 id="h-forms">The forms it takes</h2><span class="aside"><code>nsec1…</code> is refused, never stored</span></div>
+  <table class="tbl own rows mid"><thead><tr><th>Form</th><th>What it is</th><th>Opens</th></tr></thead><tbody>
+  {%- for (forms, what, opens) in [
+    ("64 hex characters", "an event id or a public key", "the event, the author, or a choice of both"),
+    ("note1…, nevent1…", "an event", "the event page; the relay hints are not used"),
+    ("naddr1…, kind:pubkey:d", "a coordinate", "the current version of the coordinate"),
+    ("npub1…, nprofile1…", "a public key", "the author page; the relay hints are not used"),
+    ("wss://…, ws://…, a host name", "a relay", "the relay page; wss:// for a bare host"),
+    ("kind 1, kind:1, a whole number from 0 to 65535", "a kind", "the kind page"),
+    ("#nostr", "a hashtag", "the event list with the tag filter"),
+    ("name@example.org", "a NIP-05 name", "nothing: a NIP-05 name is not resolved. Paste the npub"),
+  ] -%}
+  <tr><td class="w lead"><code>{{ forms }}</code></td><td class="w" data-k="what it is"><span class="say">{{ what }}</span></td><td class="w br" data-k="opens"><span class="say">{{ opens }}</span></td></tr>
+  {%- endfor -%}
+  </tbody></table>
+</section>
+{%- endmatch %}
+<p class="cap">The request log holds the route, never what was typed into the box.</p>
+{% endblock %}
