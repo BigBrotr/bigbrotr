@@ -462,7 +462,7 @@ pub(crate) struct TrafficPlan {
 
 impl ConfigCheckDoc {
     /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`);
-    /// `files`: `deploy::check`; `exposed`: `ExposedDoc::of`.
+    /// `files`: `deploy::check`. The caller adds `exposed`.
     pub(crate) fn new(
         file: String,
         checked: Checked,
@@ -471,7 +471,6 @@ impl ConfigCheckDoc {
         asked: &[u16],
         setup: Vec<String>,
         files: Option<FilesPlan>,
-        exposed: Option<ExposedDoc>,
     ) -> ConfigCheckDoc {
         let name = std::path::Path::new(&file)
             .file_name()
@@ -573,7 +572,7 @@ impl ConfigCheckDoc {
             filters,
             kinds,
             relays_see,
-            exposed,
+            exposed: None,
             setup,
             files,
             errors: checked.errors,

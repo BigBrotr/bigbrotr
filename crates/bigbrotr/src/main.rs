@@ -248,7 +248,10 @@ fn config_check(
         ExposedDoc::of(config, proxied, name.is_some())
     });
     let path = path.display().to_string();
-    ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files, exposed)
+    ConfigCheckDoc {
+        exposed,
+        ..ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files)
+    }
 }
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
