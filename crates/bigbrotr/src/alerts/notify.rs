@@ -18,9 +18,6 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Method, Request, StatusCode, Uri};
-use hyper_rustls::HttpsConnector;
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -29,6 +26,7 @@ use super::eval::{Change, at};
 use super::metrics::AlertMetrics;
 use super::{PAGE, Severity, anchor};
 use crate::date::unix_ms;
+use crate::https::{self, HttpsClient};
 use crate::render::inert::inert_cut;
 use crate::status::HEARTBEAT;
 
@@ -286,25 +284,14 @@ struct Beat {
 }
 
 /// The client of both targets.
-type Web = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
-
-fn web() -> Result<Web, String> {
-    // ring, never aws-lc-rs (docs/spec/code.md#admission), as the backup target of the store.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let https = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_provider_and_webpki_roots(provider)
-        .map_err(|e| format!("TLS of the alert targets: {e}"))?
-        .https_or_http()
-        .enable_http1()
-        .build();
-    Ok(Client::builder(hyper_util::rt::TokioExecutor::new()).build(https))
+fn web() -> Result<HttpsClient, String> {
+    https::client().map_err(|e| format!("TLS of the alert targets: {e}"))
 }
 
 /// Posts `doc` to `target`, or with no document sends the GET of a heartbeat: the status of the answer, or why there is
 /// none. The error of the client is never shown: its text can hold the host of the target.
 async fn ask(
-    client: &Web,
+    client: &HttpsClient,
     target: &Target,
     doc: Option<&NotifyDoc>,
     answer_within: Duration,
@@ -335,7 +322,7 @@ async fn ask(
 pub(crate) struct Courier {
     targets: Arc<Targets>,
     instance: String,
-    client: Web,
+    client: HttpsClient,
     /// A request with no answer in this time failed (`ANSWER_WITHIN`).
     answer_within: Duration,
     /// The posts that wait: (due, what); at most one per alert.

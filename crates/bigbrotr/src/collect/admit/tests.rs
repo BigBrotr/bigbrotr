@@ -15,7 +15,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
 use bigbrotr_store::chain;
-use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::testkit::{self, Manual, TempDb};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
@@ -164,13 +164,13 @@ impl Run {
         let role_read = read_of(Arc::clone(&store));
         let (role_want, announcers) = wanted_of(db.store_as("collect").await);
         let read_gate = gate.clone();
-        let read: Read = Arc::new(move |keys| {
+        let read: Read = Arc::new(move |keys, refetched| {
             let (role, gate) = (Arc::clone(&role_read), read_gate.clone());
             Box::pin(async move {
                 if let Some(g) = gate {
                     drop(g.acquire().await.unwrap());
                 }
-                role(keys).await
+                role(keys, refetched).await
             })
         });
         let want: Want = Arc::new(move |relay, ids| {
@@ -382,14 +382,14 @@ async fn runner_rows_with(provenance: bool) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let announcers: Announcers = {
         let asked = Arc::clone(&asked);
-        Arc::new(move |ids: Vec<EventId>| {
+        Arc::new(move |ids: Vec<EventId>, _| {
             asked.lock().unwrap().push(ids.clone());
             let pairs = rows
                 .iter()
                 .filter(|(id, _)| ids.contains(id))
                 .flat_map(|(id, relays)| relays.iter().map(|r| (*id, *r)))
                 .collect();
-            Box::pin(async move { pairs })
+            Box::pin(async move { (pairs, Vec::new()) })
         })
     };
     let stage = tokio::spawn(stage(
@@ -398,7 +398,7 @@ async fn runner_rows_with(provenance: bool) {
         items,
         acks_rx,
         Admission {
-            read: Arc::new(|_| Box::pin(async { Vec::new() })),
+            read: Arc::new(|_, _| Box::pin(async { Default::default() })),
             want: Arc::new(|_, _| Box::pin(async { 0 })),
             announcers,
             bounds: Bounds::default(),
@@ -491,7 +491,7 @@ async fn runner_rows_with(provenance: bool) {
                     .map(|id| hex::encode(id.0))
                     .collect::<Vec<_>>()
             )),
-            Item::Copy(c, ..) => Some(format!(
+            Item::Copy(c, ..) | Item::Raised(c, ..) => Some(format!(
                 "copy {} {}",
                 c.relay().0,
                 hex::encode(c.event().id.0)
@@ -551,19 +551,19 @@ fn hub_stage_read(
 ) {
     let (hub, toward, _) = Hub::new();
     let of_runner = hub.clone();
-    let announcers: Announcers = Arc::new(move |ids: Vec<EventId>| {
+    let announcers: Announcers = Arc::new(move |ids: Vec<EventId>, _| {
         let pairs = ids
             .iter()
             .flat_map(|id| relays.iter().map(|r| (*id, *r)))
             .collect();
         at_read(&of_runner);
-        Box::pin(async move { pairs })
+        Box::pin(async move { (pairs, Vec::new()) })
     });
     let (items, chain) = mpsc::channel(64);
     let s = Stage::new(
         items,
         Admission {
-            read: Arc::new(|_| Box::pin(async { Vec::new() })),
+            read: Arc::new(|_, _| Box::pin(async { Default::default() })),
             want: Arc::new(|_, _| Box::pin(async { 0 })),
             announcers,
             bounds: Bounds::default(),
@@ -658,6 +658,7 @@ fn body_of(e: &Event, server: RelayId) -> Body {
         id: e.id,
         server: Some(server),
         at_ms: now_ms(),
+        refetch: false,
     }
 }
 
@@ -1077,9 +1078,9 @@ async fn final_rows_wait_for_w() {
 /// The admission of a stage with no engine: every fallback read finds nothing, and no `wanted` row is written.
 fn bare() -> Admission {
     Admission {
-        read: Arc::new(|_| Box::pin(async { Vec::new() })),
+        read: Arc::new(|_, _| Box::pin(async { Default::default() })),
         want: Arc::new(|_, _| Box::pin(async { 0 })),
-        announcers: Arc::new(|_| Box::pin(async { Vec::new() })),
+        announcers: Arc::new(|_, _| Box::pin(async { Rows::default() })),
         bounds: Bounds::default(),
         metrics: AdmitMetrics::default(),
         queue_max: 8,
@@ -1281,7 +1282,7 @@ async fn final_rows_keep_order() {
     assert_eq!(sent(&mut chain, &mut w), [(6, Change::Clear)]);
     let read = s.next_read();
     assert!(read.is_some());
-    s.answered(Vec::new()).await.ok().unwrap();
+    s.answered(Default::default()).await.ok().unwrap();
     assert_eq!(
         sent(&mut chain, &mut w),
         [(4, Change::Set(6_000)), (5, Change::Clear)]
@@ -1671,7 +1672,7 @@ async fn later_copies_need_no_read() {
     assert_eq!(ids_of(&s.queue), [stored.id, new.id, new.id]);
 
     let found = answer(&s, &[stored]);
-    assert!(s.answered(found).await.is_ok());
+    assert!(s.answered((found, Vec::new())).await.is_ok());
     assert_eq!(
         ids_of(&s.queue),
         [new.id, new.id],
@@ -1680,7 +1681,7 @@ async fn later_copies_need_no_read() {
     assert!(s.next_read().is_some());
     assert_eq!(ids_of(&s.asked), [new.id, new.id]);
     let found = answer(&s, &[stored]);
-    assert!(s.answered(found).await.is_ok());
+    assert!(s.answered((found, Vec::new())).await.is_ok());
 
     let c = tally.collect(now_ms(), &stages::Reading::default());
     assert_eq!(c.ingest.dedupe_hit_share, 2.0 / 3.0);
@@ -1719,11 +1720,10 @@ async fn no_other_counts_dropped_and_needed_copies() {
     hub.run(SessionId(3), c, true);
     let admission = Admission {
         shares: shares.clone(),
-        announcers: Arc::new(move |ids: Vec<EventId>| {
+        announcers: Arc::new(move |ids: Vec<EventId>, _| {
             Box::pin(async move {
-                rows.into_iter()
-                    .filter(|(id, _)| ids.contains(id))
-                    .collect()
+                let announced = rows.into_iter().filter(|(id, _)| ids.contains(id));
+                (announced.collect(), Vec::new())
             })
         }),
         hub: Some(hub),
@@ -1748,7 +1748,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
         assert!(s.report(copy(e, a, 1, Method::Live, now)).await.is_ok());
     }
     assert!(s.next_read().is_some());
-    assert!(s.answered(Vec::new()).await.is_ok());
+    assert!(s.answered(Default::default()).await.is_ok());
     // The rows of the bodies that came.
     assert!(s.line_out().await.is_ok());
     // The share of A in the 24 h and in the 7 days.
@@ -1775,9 +1775,10 @@ async fn no_other_counts_dropped_and_needed_copies() {
             id: e.id,
             server: Some(a),
             at_ms: now,
+            refetch: false,
         };
         let delivery = s.delivery(vec![body], Vec::new()).unwrap();
-        let items = s.bodies(delivery, rows.to_vec());
+        let items = s.bodies(delivery, (rows.to_vec(), Vec::new()));
         assert_eq!(of_a(), [share; 2], "the body that another relay announced");
         let sightings = items.iter().filter(|i| matches!(i, Item::Announced { .. }));
         assert_eq!(sightings.count(), sighted);
@@ -1832,7 +1833,7 @@ async fn permit_goes_whole_to_the_chain() {
     assert_eq!(pool.in_use(PoolKind::Live), bytes(new));
 
     assert!(s.next_read().is_some());
-    assert!(s.answered(Vec::new()).await.is_ok());
+    assert!(s.answered(Default::default()).await.is_ok());
     assert_eq!(pool.in_use(PoolKind::Live), bytes(new), "its item waits");
     let (id, permit) = next_copy(&mut chain);
     assert_eq!((id, permit.bytes()), (new.id, bytes(new)));
@@ -2056,7 +2057,7 @@ async fn late_body_leaves_no_session() {
     assert!(s.report(body(0, 5)).await.is_ok());
     assert!(s.report(fetched(5)).await.is_ok());
     assert!(s.sessions.contains_key(&SessionId(5)), "its row is open");
-    assert!(s.next_read().is_some() && s.answered(Vec::new()).await.is_ok());
+    assert!(s.next_read().is_some() && s.answered(Default::default()).await.is_ok());
     hub.end(SessionId(5), Vec::new());
     let end = neg_end(5, a, Status::NoCredit);
     let Report::SessionEnd(e) = &end else {
@@ -2702,6 +2703,125 @@ async fn need_split() {
     );
 }
 
+// Property: a live copy that no read checked (`Unsure`) and the body that a refetch brings of the same id, whose stored
+// row is `lean`, are one row of their epoch, in either order: `full`, with the first insert day, so no new event. The
+// chain still counts it as a body that repeats a stored one, and it counts as one late richer row of its kind. An
+// `Unsure` copy that comes alone raises the level too (its insert day: #2632). Race: the live copy of the first event
+// comes between the fallback read of the refetch and its answer, that of the second after it. Source of truth:
+// docs/spec/collect.md#dedupe-map ("A live copy treated as new"), docs/spec/collect.md#refetch, docs/spec/data.md
+// ("`ins` of a stored id"), and the rows by SQL.
+#[tokio::test]
+async fn an_unsure_copy_beside_a_raise() {
+    let db = TempDb::new().await;
+    let a = relay(&db, "wss://a.example").await;
+    let (now, events) = (now_ms(), synthetic(3));
+    let first = now - 5 * 86_400_000;
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(1);
+    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+    for e in &events {
+        let r = Received {
+            relay: a,
+            session: SessionId(1),
+            method: Method::Req,
+            raw: e.to_json().into(),
+            recv_ms: first,
+            permit: pool.try_take(PoolKind::Live, 1).unwrap(),
+        };
+        let lean = KindPolicy::all(Level::Lean);
+        epoch.push(
+            admit(&r, &lean, MAX_EVENT_SIZE, |_| None).unwrap(),
+            Seen::New,
+        );
+    }
+    testkit::seal(&mut epoch, first, first);
+    writer.commit(&epoch).await.unwrap();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO level_raise (tbl, kind, raised, state, rebuilt_at) \
+             SELECT 'facet_month', k, now(), 'done', now() FROM generate_series(0, 65535) AS k",
+        )
+        .await
+        .unwrap();
+
+    let (items, mut rows) = mpsc::channel(64);
+    let (hub, _toward, _) = Hub::new();
+    let store = Arc::new(db.store_as("collect").await);
+    let (want, announcers) = wanted_of(db.store_as("collect").await);
+    let mut s = Stage::new(
+        items,
+        Admission {
+            read: read_of(store),
+            want,
+            announcers,
+            bounds: Bounds::default(),
+            metrics: AdmitMetrics::default(),
+            queue_max: 2,
+            map: Arc::default(),
+            hub: Some(hub.clone()),
+            refused: None,
+            board: Board::default(),
+            shares: Shares::default(),
+            tally: stages::Tally::default(),
+            evidence: None,
+            provenance: true,
+            clock: Arc::new(chain::Wall),
+            cold: watch::channel(ColdBytes::default()).1,
+        },
+    );
+    hub.refetch(SessionId(3));
+    for r in [
+        open(2, a, Method::Live, "{}", now),
+        open(3, a, Method::Req, "{}", now),
+        copy(&events[0], a, 3, Method::Req, now),
+        copy(&events[1], a, 3, Method::Req, now),
+    ] {
+        assert!(s.report(r).await.is_ok());
+    }
+    let answer = s.next_read().unwrap().await;
+    // No room in the queue: a live copy is treated as new.
+    s.queue_max = 0;
+    let live = |e| copy(e, a, 2, Method::Live, now);
+    assert!(s.report(live(&events[0])).await.is_ok());
+    assert!(s.answered(answer).await.is_ok());
+    assert!(s.report(live(&events[1])).await.is_ok());
+    assert!(s.report(live(&events[2])).await.is_ok());
+    drop(s);
+
+    let mut epoch = testkit::epoch(2);
+    let mut sent = Vec::new();
+    while let Some(item) = rows.recv().await {
+        match item {
+            Item::Copy(c, seen, _) => {
+                sent.push((c.event().id, seen == Seen::Unsure));
+                epoch.push(c, seen);
+            }
+            Item::Raised(c, ins, _) => {
+                sent.push((c.event().id, false));
+                epoch.push_stored(c, ins);
+            }
+            _ => {}
+        }
+    }
+    let [x, y, z] = [events[0].id, events[1].id, events[2].id];
+    assert_eq!(
+        sent,
+        [(x, true), (x, false), (y, false), (y, true), (z, true)]
+    );
+    testkit::seal(&mut epoch, now, now);
+    assert_eq!(writer.commit(&epoch).await.unwrap().repeated, 3);
+    let full = "SELECT count() FROM events FINAL WHERE level = 'full' AND content != ''";
+    assert_eq!(count(&db, full).await, 3);
+    assert_eq!(count(&db, "SELECT count() FROM events FINAL").await, 3);
+    let [x, y] = [x, y].map(|id| hex::encode(id.0));
+    let day = first / 86_400_000;
+    let kept = format!("{full} AND ins = {day} AND id IN (unhex('{x}'), unhex('{y}'))");
+    assert_eq!(count(&db, &kept).await, 2);
+    let late = "SELECT sum(late)::bigint FROM level_raise";
+    let late: i64 = db.postgres().query_one(late, &[]).await.unwrap().get(0);
+    assert_eq!(late, 2);
+}
+
 // Property: a stop that comes while the `wanted` write of a need list waits for PostgreSQL loses no announcement:
 // the stage writes the rows, then the final row of the session, and ends.
 // Source of truth: docs/spec/collect.md#nip77 (the wanted row is the pending sighting, on disk, so a crash does
@@ -3050,7 +3170,7 @@ mod dedupe {
                 .ok()
                 .unwrap();
             assert!(s.next_read().is_some());
-            s.answered(Vec::new()).await.ok().unwrap();
+            s.answered(Default::default()).await.ok().unwrap();
         }
         let again = copy(&recent[0], relay, 3, Method::Req, came + HOUR_MS);
         s.report(again).await.ok().unwrap();
@@ -3102,7 +3222,7 @@ mod dedupe {
             .ok()
             .unwrap();
         assert!(s.next_read().is_some());
-        s.answered(Vec::new()).await.ok().unwrap();
+        s.answered(Default::default()).await.ok().unwrap();
         assert!(held(&s, 10_000));
         // The epoch in flight when the copy came, and a later one sealed before the next W.
         s.confirm(1_000);

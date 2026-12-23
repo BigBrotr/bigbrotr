@@ -1,13 +1,13 @@
 //! `bigbrotr status relay <relay>` (docs/spec/flow.md#status): what the sockets of one relay do now, one group of facts
 //! on a line.
 
-use super::super::form::{DASH, bytes, count, counted, instant_s, or_dash, percent, whole};
+use super::super::form::{DASH, bytes, count, counted, instant_s, or_dash, percent, second, whole};
 use super::super::inert::inert;
 use super::super::mark::Mark;
 use super::super::screen::Screen;
 use super::collect::duration;
 use crate::cli::Style;
-use crate::status::RelayDoc;
+use crate::status::{HostDoc, RelayDoc};
 
 /// The column of the text, after an indent of two spaces.
 const TEXT: usize = 12;
@@ -97,6 +97,8 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
             format!("{} served today", b(doc.served_today_bytes)),
         ]],
     );
+    row(&mut s, style, "host", &host(&doc.host, style));
+    row(&mut s, style, "checks", &checks(doc, style));
     row(
         &mut s,
         style,
@@ -182,6 +184,65 @@ fn asks(filter: &str) -> String {
         "all" => "all kinds".to_owned(),
         other => inert(other),
     }
+}
+
+/// The host line: the requests of all roles and the CLI, the new connections of this hour against the budget of the
+/// relay and of its host, the refusals and the pause.
+fn host(h: &HostDoc, style: &Style) -> [Vec<String>; 2] {
+    let n = |v: i64| count(style, u64::try_from(v).unwrap_or(0));
+    [
+        vec![
+            format!(
+                "requests today {} (at most {} a minute)",
+                n(h.requests_today),
+                h.requests_per_minute_max
+            ),
+            format!("refusals today {}", n(h.refusals_today)),
+            h.paused_until_ms.map_or_else(
+                || "no pause".to_owned(),
+                |until| format!("paused until {}", instant_s(until)),
+            ),
+        ],
+        vec![format!(
+            "new connections this hour {} of {} (host {} of {})",
+            n(h.relay_connections_hour),
+            h.relay_connections_hour_max,
+            n(h.host_connections_hour),
+            h.host_connections_hour_max
+        )],
+    ]
+}
+
+/// The checks line: the spot checks of the day by result, then what the relay refuses.
+fn checks(doc: &RelayDoc, style: &Style) -> [Vec<String>; 2] {
+    let of = |result: &str| {
+        let checks = doc.spot_checks_today.as_ref();
+        checks.and_then(|c| c.get(result)).copied().unwrap_or(0)
+    };
+    let mut spot = vec![
+        format!("spot checks today {} passed", count(style, of("passed"))),
+        format!("{} failed", count(style, of("failed"))),
+    ];
+    let open = of("not_checkable");
+    if open > 0 {
+        spot.push(format!("{} not checkable", count(style, open)));
+    }
+    let broad = match doc.broad_filters_refused {
+        None => "broad filters not probed",
+        Some(false) => "broad filters served",
+        Some(true) => "broad filters refused",
+    };
+    let depth = doc.depth_limit.map_or_else(
+        || "no depth limit".to_owned(),
+        // `created_at` is in seconds.
+        |limit| {
+            format!(
+                "no history before {} UTC",
+                second(limit.saturating_mul(1000))
+            )
+        },
+    );
+    [spot, vec![broad.to_owned(), depth]]
 }
 
 fn row(s: &mut Screen<'_>, style: &Style, label: &str, groups: &[Vec<String>]) {

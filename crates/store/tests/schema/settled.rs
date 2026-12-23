@@ -33,7 +33,7 @@ const SETTLED_ENUMS: [(&str, usize); 8] = [
 
 /// SHA-256 of the logical text of the migrated engine, pinned at the v0.2 close. Only the plan pull request that
 /// decides a change of a settled item pins it again (docs/spec/data.md#freeze).
-const LOGICAL_SHA256: &str = "ef395252a47e18dfb808c2ce1de85160d3633038036c5fba1a5eff358fa32c4a";
+const LOGICAL_SHA256: &str = "b010fe7fa0aaec4366ce6f11c72f446b01a22dbee5948c31171d526dab4bc96b";
 
 /// The tables whose partition granularity is settled at the v0.3 close (docs/spec/data.md#partitions).
 const PARTITION_TABLES: [&str; 2] = ["events", "sightings"];

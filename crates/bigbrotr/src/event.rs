@@ -6,11 +6,12 @@
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{self, EventDoc, EventRelaysDoc, Sought, Stored};
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
 use serde::Serialize;
 
-use crate::cli::{EventArgs, Failure, Out, PresenceWord, Time, json_line, relay_reference};
+use crate::cli::{EventArgs, Failure, Out, PresenceWord, json_line, relay_reference};
 use crate::render;
 
 /// The relays of the text: the default page of the API (docs/spec/api.md#conventions).
@@ -82,8 +83,8 @@ pub(crate) fn words(args: &EventArgs) -> EventRelayFilter {
     EventRelayFilter::Words(args.presence.iter().map(word).collect())
 }
 
-/// The page of the relays of `id` that `filter` names, after the `cursor` of an earlier page. With no `--at` each page
-/// is at the newest `as_of`, as its cursor says (docs/spec/api.md#pagination), so a cursor holds in the next command.
+/// The page of the relays of `id` that `filter` names, after the `cursor` of an earlier page, at the instant of that
+/// page: `--at` as page 1 read it. With no `--at` each page is at the newest `as_of`.
 pub(crate) async fn relays(
     store: &Store,
     id: &EventId,
@@ -92,9 +93,8 @@ pub(crate) async fn relays(
     now_ms: i64,
     cursor: Option<&str>,
 ) -> Result<EventRelaysDoc, Failure> {
-    let at_ms = args.at.map(instant);
     let limit = args.page.rows();
-    lookup::event_relays(store, id, at_ms, now_ms, filter, limit, cursor)
+    lookup::event_relays(store, id, args.at, now_ms, filter, limit, cursor)
         .await
         .map_err(|e| refused(&e, &Input::Event(*id)))
 }
@@ -106,13 +106,13 @@ pub(crate) async fn read(
     args: &EventArgs,
     now_ms: i64,
 ) -> Result<Read, Failure> {
-    let at_ms = args.at.map(instant);
+    let at_ms = args.at.map(|t| instant(t, now_ms));
     if let (true, Input::Event(id) | Input::Hex(id)) = (args.relays, input) {
         return Ok(Read::Relays(*id));
     }
     let found = match (args.scan, input) {
         (true, Input::Event(id) | Input::Hex(id)) => {
-            let since = args.since.map_or(0, |t| since_s(t, now_ms));
+            let since = args.since.map_or(0, |t| t.resolve(Axis::CreatedAt, now_ms));
             lookup::event_scan(store, id, since, at_ms, now_ms).await
         }
         (true, _) => {
@@ -141,11 +141,12 @@ pub(crate) async fn read(
         return Ok(Read::Relays(id));
     }
     // The page reads the instant of the document, so both documents say one instant.
-    let at = doc.presence.as_ref().map(|p| p.at_ms).or(at_ms);
+    let at_ms = doc.presence.as_ref().map(|p| p.at_ms).or(at_ms);
     let page = if args.scan {
         // The scan reads no locator, and the relays read through the id index (`lookup::event_scan`).
         empty_page(&doc)
     } else {
+        let at = at_ms.map(|ms| Time::At(u64::try_from(ms).unwrap_or(0)));
         let filter = EventRelayFilter::default();
         lookup::event_relays(store, &id, at, now_ms, &filter, PAGE, None)
             .await
@@ -198,24 +199,9 @@ fn empty_page(doc: &EventDoc) -> EventRelaysDoc {
     }
 }
 
-/// An instant of `--at` in ms: a day or a month from its first millisecond.
-fn instant(t: Time) -> i64 {
-    match t {
-        Time::Day(d) | Time::Month(d) => d.days() * 86_400_000,
-        Time::Instant { ms } => ms,
-        Time::Back { hours } => crate::date::now_ms() - i64::from(hours) * 3_600_000,
-    }
-}
-
-/// The oldest `created_at` of `--since`, in seconds: a day or a month from its first second, a duration back from
-/// `now_ms`; never before 1970.
-fn since_s(t: Time, now_ms: i64) -> u64 {
-    let ms = match t {
-        Time::Day(d) | Time::Month(d) => d.days() * 86_400_000,
-        Time::Instant { ms } => ms,
-        Time::Back { hours } => now_ms - i64::from(hours) * 3_600_000,
-    };
-    u64::try_from(ms.div_euclid(1000)).unwrap_or(0)
+/// The instant of `--at` in the form of the lookups.
+fn instant(t: Time, now_ms: i64) -> i64 {
+    i64::try_from(t.resolve(Axis::Clock, now_ms)).unwrap_or(i64::MAX)
 }
 
 /// The 32 bytes of a lower-case hex id of a document.

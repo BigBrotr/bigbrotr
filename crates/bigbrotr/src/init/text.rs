@@ -22,6 +22,7 @@ const TERMINAL: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    width: WIDTH,
 };
 
 /// The first lines: the facts of the machine, and in a session how it goes. They go to stderr with the questions.

@@ -266,20 +266,33 @@ This wait is beside the ladder of the live loop, with its own counts: the two sh
 Why a refusal never changes health: a rate limit is the relay operator's polite "slow down", not "down". Read as a failure, it makes a live relay `flaky`, `down` and `dormant`, and a retry every few seconds spends a new token each time and keeps the limit on. How common: the crawler of the test corpus, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 in three months (measured, test corpus 2026-03-15 to 2026-06-15).
 
 ```
-$ bigbrotr relay list --health down --sort since
-URL                       STATE   HEALTH  DOWN FOR  SOCKET   ATTEMPTS  NEXT  LAST ERROR
-wss://relay.example.net   active  down    6 d 23 h  backoff  58        4 h   tls: certificate expired
-wss://nostr.example.com   active  down    2 h 05 m  backoff  14        55 m  dns: NXDOMAIN
-wss://r.example.io        active  down    0 h 21 m  backoff  10        11 m  http 502 on upgrade
-… 64 more · active 1,812 (up 1,702 · flaky 42 · down 68) · dormant 412 · blocked 3
+$ bigbrotr relay list --health down
+URL                      STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
+wss://relay.example.net  ○ active  down    backoff        58  12-09 14:42
+  down since 2026-12-02 11:42 UTC · tls
+wss://nostr.example.com  ○ active  down    backoff        14  12-09 11:37
+  down since 2026-12-09 08:37 UTC · dns
+wss://r.example.io       ○ active  down    backoff        10  12-09 10:53
+  down since 2026-12-09 10:21 UTC · http
+… 65 more
+68 matching
+collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604
+paused (rate limit) 5 · refuse this installation 3
+candidates 1,184 (--candidates) · aliases 27 (--aliases)
 $ bigbrotr relay list --socket refused
-URL                       STATE   HEALTH  SOCKET   REFUSED FOR  NEXT  LAST REFUSAL
-wss://paid.example.org    active  up      refused  0 h 16 m     8 m   http 429 on upgrade · Retry-After 600
-wss://busy.example.com    active  up      refused  2 h 40 m     52 m  CLOSED rate-limited
-… 3 more · hosts paused 5 of 1,240
+URL                     STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
+wss://paid.example.org  ● active  up      refused         1  12-09 10:50
+  refused since 2026-12-09 10:26 UTC · http
+wss://busy.example.com  ● active  up      refused         5  12-09 11:34
+  refused since 2026-12-09 08:02 UTC · rate-limited
+… 3 more
+5 matching
+collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604
+paused (rate limit) 5 · refuse this installation 3
+candidates 1,184 (--candidates) · aliases 27 (--aliases)
 ```
 
-STATE and HEALTH come from the registry; SOCKET, ATTEMPTS, NEXT and the last error come from the per-relay status row that collect writes ([flow.md#status](flow.md#status)).
+STATE, HEALTH and the time of `down` come from the registry; SOCKET, ATTEMPTS, NEXT UTC, the time of the refusals and the last error come from the per-relay status row that collect writes ([flow.md#status](flow.md#status)). NEXT UTC is the end of the backoff, or of the pause of a refused host. The last error is its reason word; `relay show <relay> --checks` has the whole answer. In a pipe the fields of the second line are columns, and the times are whole instants.
 
 Tests: `retry::ladder` (case table: wait after n failures and t since the first), `retry::refused_never_changes_health`, `retry::retry_after_honoured` (a replay relay answers 429 with `Retry-After: 120`: no connection and no request from either role to that host for 120 s), `retry::pause_shared_by_roles`, `retry::notice_words`, `retry::violation_ladder`, `ladder::down_relays_free_months` and `ladder::violating_relays_free_months` (4 relays that fail, or end `violation`, at each history session, each with its gap in its own month of history: the 4 windows close, a fifth relay gets a fifth month, and each of the 4 gets the sessions of its wait, not one at each step of the plan), `retry::blocked_403_drops_actor` (a replay relay that answers 403 for 7 simulated days: the host pause is 86,400 s and collect drops the actor; one census check a day; an answer that is not a 403 gives it back; a relay of the same host whose live socket delivers keeps it), `evidence::collect_rows_are_checks` (every new connection of collect writes one `open` row, every new live connection one `read` row, every 5-min bucket with a delivery one `live` row; the census recomputes health from `checks` and `rounds` alone).
 
@@ -506,6 +519,17 @@ When a body arrives: the relay that served it gets a `req` sighting, every other
 Unserved ids do not block the window. A NIP-77 session whose pieces all completed and whose samples all passed ends `violation` when its unserved ids are more than 1% of its need ids (the ids of the `need` lists of all its pieces) and at least 10 (`missing` × 100 > need and `missing` ≥ 10), the shape of the 1% rule for invalid ids and signatures ([#verification](#verification)); else it ends `ok` and covers its window. Any other end is `interrupted`, `refused`, `no_credit`, `violation` or `inconsistent` by its own rule, with `missing` and `unserved` counted the same way. Why: the scheduler asks the newest gap of a relay first, so a window kept open by one id that its relay never serves stopped the history of that relay at that window for ever; the smallest count keeps a window with few need ids from `violation` for a few such ids (the owner, 2026-12-15). A covered window proves no absence of its unserved ids ([data.md#presence](data.md#presence)).
 
 A NIP-77 session is all or nothing for coverage: it covers its window only when it ends `ok` ([#sessions](#sessions)).
+
+<a id="refetch"></a>**The ids of a refetch.** A refetch ([cli.md#refetch](cli.md#refetch)) asks the relays again for events that are stored below the level of their kind. `maintain` writes the ids into `wanted`, with the job in the column `job`, and collect asks them through the body fetch.
+
+- *The rows.* One step of the job at each tick of maintain ([code.md#maintain-jobs](code.md#maintain-jobs)) reads the next events of the kind below the level that no mark lowered, 2,000 a page, one partition of `created_at` after the other, and writes each with the relays that have a sighting of it, are `active` and are no import pseudo relay: at most 8, those that saw it last. A page and its position are one transaction, so a stop at any moment loses no event and repeats none. A job writes no page while it has more than 16,000 rows, so it has at most 32,000, and one step reads at most 50 pages, so the other light jobs of maintain start between two (start values). An event with no such relay has no row and counts in `no_holder`.
+- *No room of the others.* The rows of a refetch are in no count of `wanted` ([data.md#wanted-count](data.md#wanted-count)): not in the part of a relay, and not in the signal of the governor. At each plan step with credit, collect asks a relay for at most one request of them, only a relay with no other work, and only on the turns that the sweep leaves. The body fetch asks every other id first. An id that a relay announces in a NIP-77 session takes the place of its row of a refetch.
+- *The body.* The stage reads the stored level of each body that a refetch asked, also when the map knows the id. A body richer than the stored row is written with the insert day of that row, so no statistic counts it as a new event; it counts in `late` of the marks of its kind ([statistics.md#level-raise](statistics.md#level-raise), rule 4). Any other body writes its `req` sighting only: collect runs the kind at a lower level, or a mark lowered the event meanwhile. An id with no stored body any more, as after a prune, writes nothing. With the body go all rows of the id, with no `neg` sighting: no relay announced the id. Another body under the id fails the id check ([#verification](#verification)) and changes nothing.
+- *The end of a row.* The third failed attempt of an id deletes its rows, and it is in no `missing` of a session. An id none of whose relays could be asked for one hour loses its rows too (start value), so a relay that does not come back holds no job. At credit 0 nothing is asked, and that hour stands still until the credit is back.
+- *The end of the job.* When every page is written and no row is left, the job counts the events of its list that are still below the level: those with a relay were not served, and the others that it asked are richer. Its `job` row `refetch:<kind>` ends `done`. A cancel ends it `failed` and deletes its rows in one transaction, and a page on its way at that moment is not written.
+- *What says that a raise is served.* The `checkpoint.end.left` of the newest `done` row `refetch:<kind>` with a `started` after the raise: the events of the whole kind that are still below the level, by their stored level, the lowered ones and those before `--since` too. With no `meta` in it, every stored event of the kind had its tags when the job ended.
+
+Tests: `refetch::raise_then_refetch`, `refetch::cancel_stops`, `refetch::a_restart_goes_on`, `refetch::another_body_for_the_id_changes_nothing`, `refetch::a_prune_beside_it_brings_nothing_back`, `refetch::credit_and_level_of_collect_hold`, `refetch::a_relay_that_left_ends_the_wait`, `refetch::credit_0_stops_the_hour_of_an_id`, `refetch::pages_go_out_in_the_room_of_the_job`, `refetch::events_with_no_holder_are_read_in_steps`.
 
 ```
 $ bigbrotr relay sync wss://nos.lol --month 2026-11 --dry-run

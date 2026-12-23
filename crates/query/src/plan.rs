@@ -1,14 +1,14 @@
 //! The read path of a filter (docs/spec/api.md#read-paths): one path per filter shape, the first row of the table that
 //! the filter allows. Pure: the table test of `choose` is the whole rule.
 
-use crate::filter::{Filter, Order};
+use crate::filter::{EventSort, Filter};
 
 /// A read path. `as_str` is the informative `plan` of every page: a client must not branch on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plan {
     /// `ids`: `id_index` (8-byte id prefix), then the key of `events`.
     IdIndex,
-    /// `addresses`: the key of `events` with the current-state rules (docs/spec/data.md#current-state).
+    /// `coordinates`: the key of `events` with the current-state rules (docs/spec/data.md#current-state).
     Address,
     /// `authors` + `kinds`: the key of `events`.
     EventsKey,
@@ -20,7 +20,7 @@ pub enum Plan {
     ByTime,
     /// Only `since` / `until`, or no field: `by_time` on the window, with no condition on the kind.
     Window,
-    /// `order = arrival`: the walk of `by_arrival` (docs/spec/api.md#arrival).
+    /// `sort = arrived_ms`: the walk of `by_arrival` (docs/spec/api.md#arrival).
     Arrival,
     /// `relay` with no field that an earlier row reads: `sightings` by `created_at`, then `id_index` and the key of
     /// `events`.
@@ -46,14 +46,14 @@ impl Plan {
 }
 
 /// The first path of docs/spec/api.md#read-paths that `f` allows. A path by `created_at` gives no arrival order, so
-/// `order = arrival` allows only its own row; `relay` and `search` are rows of their own only when no earlier row
+/// `sort = arrived_ms` allows only its own row; `relay` and `search` are rows of their own only when no earlier row
 /// reads the filter, and are a condition on the rows of that row otherwise.
 pub fn choose(f: &Filter) -> Plan {
-    if f.order == Order::Arrival {
+    if f.sort == EventSort::ArrivedMs {
         Plan::Arrival
     } else if !f.ids.is_empty() {
         Plan::IdIndex
-    } else if !f.addresses.is_empty() {
+    } else if !f.coordinates.is_empty() {
         Plan::Address
     } else if !f.authors.is_empty() && !f.kinds.is_empty() {
         Plan::EventsKey
@@ -81,7 +81,7 @@ mod tests {
     use bigbrotr_core::{EventId, Kind, PubKey};
 
     use super::{Plan, choose};
-    use crate::filter::{Filter, Order};
+    use crate::filter::{EventSort, Filter};
 
     fn filter(edit: impl FnOnce(&mut Filter)) -> Filter {
         let mut f = Filter {
@@ -108,8 +108,8 @@ mod tests {
         let rows: Vec<(&str, Filter, Plan)> = vec![
             ("ids", filter(|f| f.ids = vec![id]), Plan::IdIndex),
             (
-                "addresses",
-                filter(|f| f.addresses = vec![address.clone()]),
+                "coordinates",
+                filter(|f| f.coordinates = vec![address.clone()]),
                 Plan::Address,
             ),
             (
@@ -136,7 +136,7 @@ mod tests {
             ("nothing", filter(|_| ()), Plan::Window),
             (
                 "arrival",
-                filter(|f| f.order = Order::Arrival),
+                filter(|f| f.sort = EventSort::ArrivedMs),
                 Plan::Arrival,
             ),
             (
@@ -159,10 +159,10 @@ mod tests {
             ),
             // two rows: the earlier one
             (
-                "ids + addresses",
+                "ids + coordinates",
                 filter(|f| {
                     f.ids = vec![id];
-                    f.addresses = vec![address.clone()];
+                    f.coordinates = vec![address.clone()];
                 }),
                 Plan::IdIndex,
             ),
@@ -176,9 +176,9 @@ mod tests {
                 Plan::IdIndex,
             ),
             (
-                "addresses + tag",
+                "coordinates + tag",
                 filter(|f| {
-                    f.addresses = vec![address.clone()];
+                    f.coordinates = vec![address.clone()];
                     f.tags = tag.clone();
                 }),
                 Plan::Address,
@@ -219,7 +219,7 @@ mod tests {
                 "ids + arrival",
                 filter(|f| {
                     f.ids = vec![id];
-                    f.order = Order::Arrival;
+                    f.sort = EventSort::ArrivedMs;
                 }),
                 Plan::Arrival,
             ),
