@@ -897,6 +897,7 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `url_canonical` | core | `canonical(canonical(u)) == canonical(u)`; no userinfo accepted; no special address accepted | v0.1 |
 | `neg_msg` | net | a malformed NIP-77 message closes the session with an error, never a loop | v0.2 |
 | `nip19` | core | no panic; decode then encode gives the input; a coordinate with any `d` value round-trips | v0.3 |
+| `time_value` | core | no panic at any request time; the first instant of a value is never after its last one; a span, a day and a month keep their text | v0.3 |
 | `filter_json` | query | no panic; every accepted JSON filter becomes a `Filter` inside the limits | v0.4 |
 | `cursor` | query | no panic; a forged cursor never changes the filter | v0.4 |
 | `nip11_doc` | census | a huge or strange NIP-11 document does not grow memory over the limit | v0.5 |

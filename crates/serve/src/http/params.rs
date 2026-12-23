@@ -176,7 +176,8 @@ mod tests {
                 "since=2026-11-01&until=2026-11-30",
                 r#"{"since":1793491200,"until":1796083199}"#.to_owned(),
             ),
-            ("since=24h", r#"{"since":1796032800}"#.to_owned()),
+            // a span stays as written: the walk counts it back from its first page
+            ("since=24h", r#"{"since":"24h"}"#.to_owned()),
         ] {
             let expected =
                 Filter::parse(json.as_bytes(), NOW_MS).unwrap_or_else(|e| panic!("{json}: {e}"));
