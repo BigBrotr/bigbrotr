@@ -14,6 +14,7 @@ mod host;
 mod https;
 mod init;
 mod key;
+mod login;
 mod logs;
 mod machine;
 mod maintain;
@@ -56,6 +57,7 @@ use cli::{
 };
 use config::Service;
 use doc::ConfigCheckDoc;
+use login::User;
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -147,7 +149,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         }) => {
             let path = file.unwrap_or_else(|| global.config.clone());
             let seeds = config::seeds::Seeds::load();
-            let env = |name: &str| std::env::var(name).ok();
             let root = std::path::Path::new("/");
             let doc = config_check(&path, seeds, env, root, strict, &kinds);
             match out.document(&doc, |style| render::config_check(&doc, style)) {
@@ -377,7 +378,11 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let machine = machine(&cmd, global);
-    let ((ch, pg), runtime) = match engines_and_runtime(out) {
+    let user = match &cmd {
+        StoreCmd::Sql(_) => User::Reader,
+        StoreCmd::Migrate(_) | StoreCmd::Ops(_) => User::Admin,
+    };
+    let ((ch, pg), runtime) = match engines_and_runtime(user, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -439,7 +444,7 @@ fn backup_list(from: Option<&str>, page: &Page, facts: &Facts, out: &Out) -> u8 
             _ => None,
         }
     }
-    with_store(out, async |store| {
+    with_store(User::Admin, out, async |store| {
         out.pages(
             page,
             async |cursor| {
@@ -467,7 +472,7 @@ fn backup_list(from: Option<&str>, page: &Page, facts: &Facts, out: &Out) -> u8 
 /// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`, whose user needs only the
 /// grants of `reader`; `BIGBROTR_POSTGRES_URL` gives the schema lock and the ledger (docs/spec/cli.md#short-commands).
 fn schema_docs(out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -513,36 +518,40 @@ fn file_error(global: &Global, errors: &[config::Finding], without: &str) -> Fai
     )
 }
 
-/// The engine URLs from the environment; `Err` is the exit code after the problem is printed.
-fn engines(out: &Out) -> Result<(String, String), u8> {
-    let urls = ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"]
-        .map(|name| (name, std::env::var(name)));
-    match urls {
-        [(_, Ok(ch)), (_, Ok(pg))] => Ok((ch, pg)),
-        _ => {
-            let missing: Vec<&str> = urls
-                .iter()
-                .filter(|(_, v)| v.is_err())
-                .map(|(n, _)| *n)
-                .collect();
-            Err(Failure::new(
-                Class::Usage,
-                ProblemType::EngineUrl,
-                format!("{} not set", missing.join(" and ")),
-                "the engine addresses come from the environment, never from bigbrotr.toml".into(),
-                vec![
-                    "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
-                        .into(),
-                ],
-            )
-            .print(out))
-        }
-    }
+/// A variable of the environment; one that is not UTF-8 counts as not set.
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
-/// `BIGBROTR_POSTGRES_URL`, for a command that reads PostgreSQL alone; `why` says what it reads there.
+/// The engine URLs from the environment, with the login of the ClickHouse user `user`; `Err` is the exit code after
+/// the problem is printed.
+fn engines(user: User, out: &Out) -> Result<(String, String), u8> {
+    let read = || -> Result<_, login::Refused> {
+        Ok((login::clickhouse(user, &env)?, login::postgres(&env)?))
+    };
+    let missing = match read() {
+        Ok((Some(ch), Some(pg))) => return Ok((ch, pg)),
+        Ok((None, Some(_))) => "BIGBROTR_CLICKHOUSE_URL",
+        Ok((Some(_), None)) => "BIGBROTR_POSTGRES_URL",
+        Ok((None, None)) => "BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
+        Err(refused) => return Err(Failure::from(refused).print(out)),
+    };
+    Err(Failure::new(
+        Class::Usage,
+        ProblemType::EngineUrl,
+        format!("{missing} not set"),
+        "the engine addresses come from the environment, never from bigbrotr.toml".into(),
+        vec![
+            "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
+                .into(),
+        ],
+    )
+    .print(out))
+}
+
+/// `BIGBROTR_POSTGRES_URL` with its login, for a command that reads PostgreSQL alone; `why` says what it reads there.
 fn postgres_url(why: &str) -> Result<String, Failure> {
-    std::env::var("BIGBROTR_POSTGRES_URL").map_err(|_| {
+    login::postgres(&env)?.ok_or_else(|| {
         Failure::new(
             Class::Usage,
             ProblemType::EngineUrl,
@@ -565,14 +574,22 @@ fn runtime(out: &Out) -> Result<tokio::runtime::Runtime, u8> {
 
 /// The engine URLs and the runtime of a command that talks to the engines: the preamble of every such command. `Err`
 /// is the exit code after the problem is printed.
-fn engines_and_runtime(out: &Out) -> Result<((String, String), tokio::runtime::Runtime), u8> {
-    let urls = engines(out)?;
+fn engines_and_runtime(
+    user: User,
+    out: &Out,
+) -> Result<((String, String), tokio::runtime::Runtime), u8> {
+    let urls = engines(user, out)?;
     Ok((urls, runtime(out)?))
 }
 
-/// Runs `work` on a store of the engines of the environment; `Err` is the exit code after the problem.
-fn with_store<T>(out: &Out, work: impl AsyncFnOnce(Store) -> Result<T, Failure>) -> Result<T, u8> {
-    let ((ch, pg), runtime) = engines_and_runtime(out)?;
+/// Runs `work` on a store of the engines of the environment, as the ClickHouse user `user`; `Err` is the exit code after
+/// the problem.
+fn with_store<T>(
+    user: User,
+    out: &Out,
+    work: impl AsyncFnOnce(Store) -> Result<T, Failure>,
+) -> Result<T, u8> {
+    let ((ch, pg), runtime) = engines_and_runtime(user, out)?;
     runtime
         .block_on(async {
             let store = Store::connect(&ch, &pg)
@@ -600,11 +617,11 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "an engine URL cannot be read".into(),
             "check BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
         ),
-        // A refused login is not an engine that does not answer: the fix is the URL, not the engine.
+        // A refused login is not an engine that does not answer: the fix is the URL or the secret file, not the engine.
         Error::ClickHouse { source, .. } if clickhouse_refused(&source.to_string()) => (
             ProblemType::StoreUnavailable,
             "ClickHouse refused the login".into(),
-            "check the user and password in BIGBROTR_CLICKHOUSE_URL",
+            "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user, the password in secrets/ch_<user>",
         ),
         // The user logs in but lacks a grant that a migration gives (found in #1180).
         Error::ClickHouse { source, .. } if clickhouse_denied(&source.to_string()) => (
@@ -618,7 +635,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::Postgres { .. } if postgres_refused(e) => (
             ProblemType::StoreUnavailable,
             "PostgreSQL refused the login".into(),
-            "check the user and password in BIGBROTR_POSTGRES_URL",
+            "check the user and password in BIGBROTR_POSTGRES_URL; when it has no password, the one in secrets/pg_bigbrotr",
         ),
         // The engine answered, so no way forward looks at its container (docs/spec/cli.md#errors).
         Error::ClickHouse { source, .. } if clickhouse_answered(&source.to_string()) => {

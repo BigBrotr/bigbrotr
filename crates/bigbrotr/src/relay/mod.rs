@@ -35,6 +35,7 @@ use crate::cli::{
     RelaySyncArgs, Style, relay_reference,
 };
 use crate::config::{self, Relays};
+use crate::login::User;
 use crate::render;
 use crate::render::form::Listing;
 use crate::render::inert::inert_line;
@@ -80,7 +81,7 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     } else {
         render::relay::relays
     };
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         let (collect, now_ms) = (collect(&config.relays), crate::date::now_ms());
         out.pages(
             &args.page,
@@ -99,7 +100,7 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
 
 /// `relay list --candidates`: the queue of the URLs that wait for validation.
 fn candidates(page: &Page, out: &Out) -> u8 {
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         out.pages(
             page,
             async |cursor| {
@@ -211,7 +212,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
             Err(code) => return code,
         }
     };
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         let now_ms = crate::date::now_ms();
         // The relay document is a list of one page: clap takes the page flags with `--sessions` and `--checks` only.
         out.pages(
@@ -312,7 +313,9 @@ where
     F: FnOnce(Coordination) -> Fut,
     Fut: std::future::Future<Output = Result<T, Error>>,
 {
-    let ((_, pg), runtime) = crate::engines_and_runtime(out)?;
+    let pg = crate::postgres_url("the registry of the relays is in PostgreSQL")
+        .map_err(|failure| failure.print(out))?;
+    let runtime = crate::runtime(out)?;
     runtime
         .block_on(async { work(Coordination::connect(&pg).await?).await })
         .map_err(|e| Failure::store(&e).print(out))
@@ -453,7 +456,7 @@ const UNKNOWN: &str = "unknown";
 /// What `relay block` would end for `url`: nothing is written. The sockets and the copies are those that `relay show`
 /// prints.
 fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         // Which relays collect reads says nothing of a socket that is open now, so the file is not needed.
         let collect = collect(&Relays::Discovered);
         let read = lookup::relay(&store, url, &collect, crate::date::now_ms()).await;

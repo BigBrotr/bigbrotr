@@ -16,6 +16,7 @@ use serde::Serialize;
 use super::{collect, refused, relay_line};
 use crate::cli::{Action, Confirm, Failure, Out, RelayAliasArgs, Style, relay_url};
 use crate::config::Relays;
+use crate::login::User;
 use crate::render::form::{thousands, word};
 use crate::render::inert::inert_line;
 
@@ -80,11 +81,11 @@ fn run(args: &RelayAliasArgs, out: &Out) -> Result<AliasDoc, u8> {
         asks: "the address",
     };
     if action.confirm(args.confirm.as_deref()).map_err(stop)? == Confirm::Ask {
-        let question = crate::with_store(out, async |store| wanted.question(&store).await)?;
+        let question = crate::with_store(User::Reader, out, async |store| wanted.question(&store).await)?;
         action.ask(out, |_| question).map_err(stop)?;
     }
-    let (_, pg) = crate::engines(out)?;
-    crate::with_store(out, async |store| wanted.decide(&store, &pg).await)
+    let (_, pg) = crate::engines(User::Reader, out)?;
+    crate::with_store(User::Reader, out, async |store| wanted.decide(&store, &pg).await)
 }
 
 impl Wanted {

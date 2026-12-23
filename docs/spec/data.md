@@ -2185,7 +2185,7 @@ An edit cannot take an object, a grant on a `system` table or a whole profile li
 |---|---|
 | A test database `t_<unix>_<random>` | new for each test ([code.md#isolation](code.md#isolation)) |
 | Hosted CI | new engines in every job |
-| Staging | `deploy/staging/install` removes the volumes of the stack when `migrations/` differs from the running build ([deploy.md#staging](deploy.md#staging)) |
+| Staging | `deploy/staging/install` deletes the data folder of the stack when `migrate` says that another build made the database ([deploy.md#staging](deploy.md#staging)) |
 | The stacks of the load test, the crash drill, the deploy tests and the jobs of `tools/longrun` | a Compose project of their own, whose volumes go at each run |
 | The databases `bigbrotr` and `bb` of the shared development pair (the tracer of `compose.yaml`) | by hand, the two commands below: the databases go, never the volumes, which hold every test database |
 | An installation of a build before `0.1.0` | the data folder is deleted, as the message says |

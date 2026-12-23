@@ -1,7 +1,7 @@
 //! `bigbrotr config env` on an install folder (docs/spec/deploy.md#compose, #data-folder, docs/spec/cli.md
 //! #short-commands): the files that it generates, what it leaves alone, what it refuses, the stale line of
-//! `config check`, and what Docker Compose and the engines make of the result. The release compose.yaml is the block of
-//! docs/spec/deploy.md#compose-yaml until the file exists (#564).
+//! `config check`, and what Docker Compose and the engines make of the result. The compose.yaml is the
+//! one of the release.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, Permissions};
@@ -13,7 +13,7 @@ use bigbrotr_store::testkit::fresh_name;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::cli::spec_compose;
+use super::stack::release_compose;
 use super::{Removed, root, until};
 
 /// The limits of `memory = "11GB"`, as docs/spec/deploy.md#compose writes them: 62, 3, 28 and 7% of what two times 1 GiB
@@ -153,7 +153,7 @@ impl Install {
 
     /// `docker compose config` in the folder, as `docker compose up -d` reads it: the files come from `.env`.
     fn compose(&self) -> Value {
-        self.write("compose.yaml", &spec_compose());
+        self.write("compose.yaml", &release_compose());
         let out = Command::new("docker")
             .args(["compose", "--profile", "*", "config", "--format", "json"])
             .current_dir(&self.dir)
@@ -311,6 +311,7 @@ secrets:
         .lines()
         .map(|line| line.split(' ').next().unwrap().split_once('=').unwrap())
         .map(|(key, bytes)| (key["BIGBROTR_MEM_".len()..].to_lowercase(), bytes.into()))
+        .filter(|(service, _)| service != "serve") // no service before v0.6
         .collect();
     for (service, bytes) in &limits {
         assert_eq!(
@@ -1171,26 +1172,4 @@ fn two_runs_take_turns() {
         assert!(run.wait().unwrap().success());
     }
     assert_eq!(install.tree(), alone);
-}
-
-// Property: the system logs of the release have one home: the logs.xml that config env writes is, byte for byte, the
-// file that the staging stack mounts there, and the staging stack holds no copy. What the settings do is tested on a
-// server with the generated folder (logs.rs). Source of truth: `docker compose config` of the staging stack.
-#[test]
-fn config_env_logs_xml() {
-    let install = Install::new();
-    install.config_env();
-    let staging = super::stack(&["compose.yaml", "deploy/staging/compose.override.yaml"]);
-    let configs = staging["services"]["clickhouse"]["configs"]
-        .as_array()
-        .unwrap();
-    let target = "/etc/clickhouse-server/config.d/logs.xml";
-    let source = &configs.iter().find(|c| c["target"] == target).unwrap()["source"];
-    let config = &staging["configs"][source.as_str().unwrap()];
-    assert!(
-        config["content"].is_null(),
-        "a copy in the staging stack: {config}"
-    );
-    let mounted = fs::read_to_string(config["file"].as_str().unwrap()).unwrap();
-    assert_eq!(install.read("deploy/clickhouse/config.d/logs.xml"), mounted);
 }

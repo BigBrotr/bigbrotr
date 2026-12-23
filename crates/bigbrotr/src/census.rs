@@ -33,6 +33,7 @@ use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Directory, Relays, Service};
 use crate::date::now_ms;
 use crate::host::{Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts};
+use crate::login::User;
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
@@ -63,7 +64,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             .iter()
             .all(|k| matches!(config.kinds.level(*k), Level::Meta | Level::Skip)),
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Census, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

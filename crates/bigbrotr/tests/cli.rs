@@ -1526,10 +1526,10 @@ fn plain_terminal_is_ascii() {
     }
 }
 
-/// Property: an engine that refuses the login is named as such, with the URL variable to fix, never "does not
-/// answer", exits 2, and the wrong password is never printed. Source of truth: the engines of compose.yaml, asked with
-/// a password that they refuse; docs/spec/cli.md#rules (what, why, ways forward) and #exit-codes (2: a retry without a
-/// change fails again).
+/// Property: an engine that refuses the login is named as such, with the URL variable and the secret file to fix, never
+/// "does not answer", exits 2, and the wrong password is never printed. Source of truth: the engines of compose.yaml,
+/// asked with a password that they refuse; docs/spec/cli.md#rules (what, why, ways forward) and #exit-codes (2: a retry
+/// without a change fails again).
 #[test]
 fn refused_login_names_the_url() {
     let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
@@ -1539,18 +1539,20 @@ fn refused_login_names_the_url() {
         let (user, _) = head.rsplit_once(':').unwrap();
         format!("{user}:refused-pw@{host}")
     };
-    for (engine, ch, pg, var) in [
+    for (engine, ch, pg, var, file) in [
         (
             "ClickHouse",
             wrong(&ch),
             pg.clone(),
             "BIGBROTR_CLICKHOUSE_URL",
+            "secrets/ch_",
         ),
         (
             "PostgreSQL",
             ch.clone(),
             wrong(&pg),
             "BIGBROTR_POSTGRES_URL",
+            "secrets/pg_bigbrotr",
         ),
     ] {
         let out = bigbrotr(
@@ -1564,7 +1566,8 @@ fn refused_login_names_the_url() {
         assert_eq!(out.status.code(), Some(2), "{engine}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["title"], format!("{engine} refused the login"), "{doc}");
-        assert!(doc["fix"][0].as_str().unwrap().contains(var), "{doc}");
+        let fix = doc["fix"][0].as_str().unwrap();
+        assert!(fix.contains(var) && fix.contains(file), "{doc}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(!stderr.contains("refused-pw") && !doc.to_string().contains("refused-pw"));
     }
@@ -1700,7 +1703,7 @@ async fn reconcile_and_the_engines_that_answer() {
         (code, &doc["format"], &doc["ok"]),
         (Some(0), &"bigbrotr.reconcile/1".into(), &true.into())
     );
-    let (code, doc) = run(&["reconcile", "--json"], "http://127.0.0.1:1/bb");
+    let (code, doc) = run(&["reconcile", "--json"], "http://admin:none@127.0.0.1:1/bb");
     let doc: Value = serde_json::from_str(&doc).unwrap();
     assert_eq!(code, Some(1), "{doc}");
     assert_eq!(doc["type"], "/docs/problems#store-unavailable", "{doc}");
@@ -2733,7 +2736,10 @@ async fn a_start_that_fails_grows_old() {
         let mut env = vec![
             ("BIGBROTR_CONFIG", config),
             ("BIGBROTR_SEEDS", seeds.as_str()),
-            ("BIGBROTR_CLICKHOUSE_URL", "http://127.0.0.1:9/none"),
+            (
+                "BIGBROTR_CLICKHOUSE_URL",
+                "http://admin:none@127.0.0.1:9/none",
+            ),
         ];
         env.extend(pg.map(|pg| ("BIGBROTR_POSTGRES_URL", pg)));
         let out = bigbrotr(&[role, "--json"], &env);

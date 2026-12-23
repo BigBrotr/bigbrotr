@@ -18,6 +18,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::cli::{Class, Failure, Out, Role};
+use crate::login::{self, User};
 
 use super::Handles;
 
@@ -117,7 +118,7 @@ fn beside(
 /// `bigbrotr health <role>`: exit 0 when ready; 1 with one line on stderr when not ready or an engine does not answer.
 /// One try: Compose runs the check again.
 pub(crate) fn health(role: Role, out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(user(role), out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -127,6 +128,15 @@ pub(crate) fn health(role: Role, out: &Out) -> u8 {
             out.line(&line);
             1
         }
+    }
+}
+
+/// The ClickHouse user of `role`.
+const fn user(role: Role) -> User {
+    match role {
+        Role::Collect => User::Collect,
+        Role::Census => User::Census,
+        Role::Maintain => User::Admin,
     }
 }
 
@@ -329,7 +339,7 @@ impl Answer {
 /// The readiness of a role, by the check of `bigbrotr health <role>` with its text (`readiness`).
 struct Readiness {
     role: Role,
-    /// The engine URLs, or the line that says which is not set.
+    /// The engine URLs, or the line that says which is not set or has no password.
     urls: Result<(String, String), String>,
     /// One check at a time: a flood of requests opens no more than one pair of engine connections.
     one: Mutex<()>,
@@ -337,11 +347,20 @@ struct Readiness {
 
 impl Readiness {
     fn from_env(role: Role) -> Readiness {
-        let get = |name: &str| std::env::var(name).map_err(|_| format!("{name} not set"));
-        Readiness::new(
-            role,
-            get("BIGBROTR_CLICKHOUSE_URL").and_then(|ch| Ok((ch, get("BIGBROTR_POSTGRES_URL")?))),
-        )
+        let set = |name: &str, url: Result<Option<String>, login::Refused>| {
+            url.map_err(|refused| refused.to_string())?
+                .ok_or_else(|| format!("{name} not set"))
+        };
+        let urls = || {
+            Ok((
+                set(
+                    "BIGBROTR_CLICKHOUSE_URL",
+                    login::clickhouse(user(role), &crate::env),
+                )?,
+                set("BIGBROTR_POSTGRES_URL", login::postgres(&crate::env))?,
+            ))
+        };
+        Readiness::new(role, urls())
     }
 
     fn new(role: Role, urls: Result<(String, String), String>) -> Readiness {
