@@ -184,7 +184,7 @@ fn only_a_whole_name_has_a_pair() {
     }
 }
 
-// Property: what a killed test left goes once its name is older than a day: the pair, its companions, its users, and the
+// Property: what a killed test left goes once its name is older than `LEFT_AFTER_S`: the pair, its companions, its users, and the
 // grants of a shared user on each; also where only a user and a grant are left of a database that is gone. All that
 // has another name stays: a pair one second younger, and a name that only starts as an old pair. An old pair with a client on its
 // PostgreSQL database stays until that client ends. Race: two processes at once, each on its own connection, both end
@@ -359,7 +359,7 @@ async fn own_postgres_goes_first() {
 }
 
 // Property: an old database with no PostgreSQL side, as a harness of `gates/` makes it, stays while it is in use: while it
-// has a part of the last 24 h, and while a query runs in it; then it goes. Source of truth: the system tables of
+// has a part of the last `LEFT_AFTER_S`, and while a query runs in it; then it goes. Source of truth: the system tables of
 // ClickHouse. The name is old for every process, so the test holds the lock of the step from the start to the end, and
 // the time moves by the clock of the step.
 #[tokio::test]

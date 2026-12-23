@@ -8,13 +8,12 @@
 # ClickHouse recreated without the storage policies (DDL fails with code 478, or the server exits 222), after git fetch:
 #   git show origin/dev:compose.yaml | docker compose -f - up -d --wait clickhouse
 # The tracer: migrate both engines, then collect from the 20 relays of config/tracer-relays.txt into the databases
-# bigbrotr. CLICKHOUSE_DB creates the ClickHouse one in a new volume only; a volume made before it needs once:
-#   docker compose exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr -q "CREATE DATABASE IF NOT EXISTS bigbrotr"
+# bigbrotr:
 #   chmod 600 config/dev-secrets/ch_*      # the file rules of the secret files of migrate (below)
 #   docker compose up -d --wait migrate collect
 #   docker compose exec -T collect bigbrotr doctor --json
-# migrate refuses a tracer database that an earlier content of the schema files made (exit 2). Then drop the databases,
-# never the volumes, which hold every test database: the two commands of docs/spec/data.md#earlier-database.
+# migrate refuses a tracer database that an earlier content of the schema files made (exit 2). Then drop the databases:
+# the two commands of docs/spec/data.md#earlier-database.
 name: bigbrotr-dev
 
 # What every role shares: the image, built here, and the container settings.
@@ -47,8 +46,8 @@ services:
     # 10 GB: under nextest many tests migrate at once, and on 2026-12-19 the server hit its limit of 6.3 GB
     # (MEMORY_LIMIT_EXCEEDED in the migrations of TempDb) twice, which made dev red. 10 GB is what the memory check of tools/profile allows beside the largest long run.
     mem_limit: 10g
-    # Healthy when the server answers on the address of the container, as migrate and collect reach it. On a new
-    # volume the entrypoint first runs a server on 127.0.0.1 only (CLICKHOUSE_DB), stops it, then starts the real
+    # Healthy when the server answers on the address of the container, as migrate and collect reach it. On an
+    # empty data folder the entrypoint first runs a server on 127.0.0.1 only (CLICKHOUSE_DB), stops it, then starts the real
     # one; a check on localhost passes on that first server and up --wait returns before the real one listens.
     healthcheck:
       test: ["CMD-SHELL", "clickhouse-client --host \"$$HOSTNAME\" --user bigbrotr --password bigbrotr -q 'SELECT 1'"]
@@ -189,14 +188,10 @@ configs:
         <!-- No test proves here that a table definition survives a power cut: the crash drill does, on the release settings. -->
         <profiles><default><fsync_metadata>0</fsync_metadata></default></profiles>
       </clickhouse>
-  # The system logs of this shared test server. On 2026-12-18 they held 78 GiB (text_log 63 GiB, query_log 8 GiB,
-  # processors_profile_log 4 GiB), and their writes and merges kept the one disk busy beside every gate. The tests
-  # read query_log, part_log and text_log (every level, for leaked secrets): they stay, with their level, and keep 24
-  # hours (text_log 3 hours: at trace level it wrote 23 GiB in 5 hours, and the dev server hit its 7 GiB memory
-  # limit at 22:55Z on 2026-12-18, failing 34 tests of a gate; each test reads the text_log of its own minutes) by event_time (event_date + 1 day kept 0 to 24 hours: a row of the day before went at
-  # midnight UTC). The logs no test reads are off. Staging and installations use the release settings (deploy/),
-  # never this file; the measurement stacks of gates/ set their own.
-  # After a recreate the old tables stay as <name>_0, ...: drop them once (DROP TABLE system.text_log_0 ...).
+  # The logs of this test server. The tests read query_log, part_log and text_log (every level, for leaked secrets), each
+  # the rows of its own minutes: they stay 3 hours by event_time. A read of a day of query_log cost the tests 21 GB of
+  # disk reads an hour (2026-12-23). The logs no test reads are off, and the server log has warnings only. Staging and
+  # installations use the release settings (deploy/), never this file; the measurement stacks of gates/ set their own.
   clickhouse-logs:
     content: |
       <clickhouse>
