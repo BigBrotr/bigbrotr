@@ -199,6 +199,13 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
                 .to_owned(),
         );
     }
+    if manifest.access_mode == super::access_mode(true) {
+        limits.push(
+            "This is a public folder: a check has no `reason_text`, `retry_after`, `cf_mitigated`, `via` or `server` \
+             where that text of the relay can name the secret path of a relay URL."
+                .to_owned(),
+        );
+    }
     if manifest.left_out.secret_paths > 0 {
         limits.push(format!(
             "The path of a relay URL can be a secret. Here {} with such a path {} in `{HIDDEN_PATH}`, and two of one host \

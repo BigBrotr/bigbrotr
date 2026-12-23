@@ -2651,7 +2651,8 @@ const HIDDEN: &str = "wss://b.example/…";
 
 /// The record of the fixture with a second secret path on the host of `SECRET`, of which `SECRET` is a prefix and which
 /// holds as much of each day, and with a third one, an alias of the first relay; and one more event of the first relay
-/// and of the second secret path, whose level is lean.
+/// and of the second secret path, whose level is lean. Relays name the secret in the texts of their checks: as a path
+/// with no scheme, alone, in capitals, cut at the end, and from a host with no secret, which also wrote texts without it.
 pub(crate) async fn with_secret_paths() -> TempDb {
     let db = fixture::record().await;
     let event = Stored {
@@ -2659,6 +2660,7 @@ pub(crate) async fn with_secret_paths() -> TempDb {
         ..stored(1, NOV + 60, 4, &[&["p", &"aa".repeat(32)]], "?iv=", CUT)
     };
     put_events(&db, std::slice::from_ref(&event)).await;
+    let token = secret_of_the_path();
     let first = &fixture::events()[0];
     let seen = |relay, at| Seen {
         relay,
@@ -2695,10 +2697,30 @@ pub(crate) async fn with_secret_paths() -> TempDb {
         "INSERT INTO sessions SELECT id + 10, 6, * EXCEPT (id, relay) FROM sessions FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO samples SELECT 6, * EXCEPT relay FROM samples FINAL WHERE relay = 2".to_owned(),
         "INSERT INTO checks SELECT * REPLACE (6 AS relay) FROM checks WHERE relay = 3".to_owned(),
+        "INSERT INTO hosts VALUES (3, 'c.example', 'clearnet')".to_owned(),
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, reason_text, server, \
+             via, retry_after, cf_mitigated) VALUES \
+             ('open', 2, 3, {at}, 4, 1, 1, 'fail', 'http', 'use b.example/{token}', '{token}', '1.1 {token}', \
+              '{token}', '{token}'), \
+             ('open', 2, 6, {at}, 4, 1, 1, 'fail', 'http', '{}', 'nginx {}', 'proxy', '60', 'challenge'), \
+             ('open', 3, 0, {at}, 4, 1, 1, 'fail', 'http', 'b.example/{token} is full', 'x-{token}', NULL, \
+              '{token}', NULL), \
+             ('open', 3, 0, {at}, 5, 1, 1, 'fail', 'http', 'too many connections from here', 'nginx/1.24.0 (Ubuntu)', \
+              '1.1 varnish (Varnish/6.0)', 'Wed, 21 Oct 2026 07:28:00 GMT', 'challenge')",
+            token.to_uppercase(),
+            &token[..18],
+            at = format_args!("fromUnixTimestamp64Milli({})", i64::from(CUT) * 86_400_000 + 9),
+        ),
     ] {
         exec(&db, &sql).await;
     }
     db
+}
+
+/// The path of `SECRET`.
+fn secret_of_the_path() -> &'static str {
+    SECRET.rsplit_once('/').unwrap().1
 }
 
 /// Every file of a folder as text, by its path: a Parquet file as one JSON line per row.
@@ -2730,7 +2752,7 @@ fn texts(folder: &Path) -> Vec<(String, String)> {
 async fn public_leaves_out() {
     let db = with_secret_paths().await;
     let dir = Dir::new(&db);
-    let token = SECRET.rsplit_once('/').unwrap().1;
+    let token = secret_of_the_path();
     let of = |out: &str, relay: Option<&str>, format: Form| ExportCmd {
         relay: relay.map(str::to_owned),
         format,
@@ -2772,14 +2794,18 @@ async fn public_leaves_out() {
             )),
             "{readme}"
         );
+        // as much of it as the shortest text that names it
+        let part = &token[..18];
         for path in files(&folder) {
-            let bytes = std::fs::read(folder.join(&path)).unwrap();
-            let raw = bytes.windows(token.len()).any(|w| w == token.as_bytes());
-            assert!(!raw && !path.contains(token), "{path}");
+            let bytes = std::fs::read(folder.join(&path))
+                .unwrap()
+                .to_ascii_lowercase();
+            let raw = bytes.windows(part.len()).any(|w| w == part.as_bytes());
+            assert!(!raw && !path.contains(part), "{path}");
         }
         if has_duckdb() {
             for (path, text) in texts(&folder) {
-                assert!(!text.contains(token), "{path}: {text}");
+                assert!(!text.to_lowercase().contains(part), "{path}: {text}");
             }
         }
     }
@@ -2821,6 +2847,18 @@ async fn public_leaves_out() {
             .map(|l| l.replace('"', ""))
             .collect()
     };
+    // of the texts of relays those stay that can name no secret path
+    let told = "SELECT reason_text, server, via, retry_after, cf_mitigated FROM 'checks/*.parquet' \
+                WHERE coalesce(reason_text, server, via, retry_after, cf_mitigated) IS NOT NULL";
+    assert_eq!(
+        rows(&all, told),
+        [
+            "too many connections from here,nginx/1.24.0 (Ubuntu),1.1 varnish (Varnish/6.0),Wed, 21 Oct 2026 07:28:00 \
+          GMT,challenge"
+        ]
+    );
+    assert_eq!(rows(&whole, told).len(), 4);
+
     let first = fixture::events()[0].id();
     // the first secret path served it with and with no AUTH, the second with none
     let served = format!(
@@ -2867,8 +2905,8 @@ async fn public_leaves_out() {
 
 // Property: but for the secret paths a public folder is the complete one of its cut: the files that name no relay have
 // the same bytes, so a deleted event keeps its content and its mark, a kind 4 event its level and an event that names a
-// secret path its text; every other row is the row of the complete folder with that path as `/…`. Two public exports
-// of one cut are byte-identical. Source of truth: the complete folder, with the paths replaced by this test.
+// secret path its text; every other row is the row of the complete folder with that path as `/…`, a check less the texts
+// of relays (`public_leaves_out`). Two public exports of one cut are byte-identical. Source of truth: the complete folder, with the paths replaced by this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_keeps_the_record() {
     let db = with_secret_paths().await;
@@ -2949,6 +2987,24 @@ async fn public_keeps_the_record() {
                     .collect()
             };
             assert_eq!(others(&got), others(&hidden(text)), "{path}");
+        } else if path.starts_with("checks/") {
+            let less = |text: &str| -> Vec<String> {
+                let of = |line: &str| {
+                    let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+                    for name in [
+                        "reason_text",
+                        "server",
+                        "via",
+                        "retry_after",
+                        "cf_mitigated",
+                    ] {
+                        assert!(row.as_object_mut().unwrap().remove(name).is_some());
+                    }
+                    row.to_string()
+                };
+                sorted(text.lines().map(of).collect())
+            };
+            assert_eq!(less(&got), less(&hidden(text)), "{path}");
         } else {
             assert_eq!(lines(&got), lines(&hidden(text)), "{path}");
         }
@@ -2958,7 +3014,7 @@ async fn public_keeps_the_record() {
 // Property: the plan of a complete export says how many relay URLs with a secret path the folder will name, and the flag
 // that leaves the paths out; its manifest counts none as replaced. The screen shows no such path, the documents do. A
 // path that was replaced is no `--relay`. A delta of the other form of folder is said. With no secret path a public
-// folder differs from the complete one in its manifest alone. Source of truth: the registry written here.
+// folder differs from the complete one in its manifest and its README alone, also where a relay wrote a long word. Source of truth: the registry written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn private_plan_names_public() {
     let db = with_secret_paths().await;
@@ -3029,7 +3085,13 @@ async fn private_plan_names_public() {
         );
         assert!(!said.contains("replaces their paths"), "{said}");
     }
-    let [one, other] = ["no-secret", "no-secret-public"]
-        .map(|out| std::fs::read(dir.join(out).join("SHA256SUMS")).unwrap());
+    let [one, other] = ["no-secret", "no-secret-public"].map(|out| {
+        let sums = std::fs::read_to_string(dir.join(out).join("SHA256SUMS")).unwrap();
+        let but_readme = |l: &&str| !l.ends_with("  README.md");
+        sums.lines()
+            .filter(but_readme)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    });
     assert_eq!(one, other);
 }
