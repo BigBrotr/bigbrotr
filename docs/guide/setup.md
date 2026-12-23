@@ -123,7 +123,7 @@ until the database has the new one:
 ```sh
 rm secrets/pg_bigbrotr
 ./bigbrotr init --secrets
-docker compose up -d --force-recreate postgres
+docker compose up -d --wait --force-recreate postgres
 docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -v ON_ERROR_STOP=1 <<'EOF'
 \set pw `cat /run/secrets/pg_bigbrotr`
 ALTER ROLE bigbrotr PASSWORD :'pw';

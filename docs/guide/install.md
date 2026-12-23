@@ -47,8 +47,9 @@ docker compose up -d
 ./bigbrotr status
 ```
 
-The first line is the verdict. `ok · first start` is right for the first day. Any other verdict has its reason, and under
-it the command that repairs it. When a step before this one ends with an error: [When something goes wrong](problems.md).
+In the first seconds it can end with `collect has written no status row yet`: type it again. The first line is the verdict.
+`ok · first start` is right for the first hour. Any other verdict has its reason, and under it the command that repairs it.
+When a step before this one ends with an error: [When something goes wrong](problems.md).
 
 The commands of this guide start with `./bigbrotr`, in this folder. To type `bigbrotr` in any folder, make a link:
 `sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr`.

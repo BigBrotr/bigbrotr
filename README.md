@@ -64,7 +64,8 @@ docker compose up -d
 ./bigbrotr status
 ```
 
-To try it small, answer the first question with the best 20 relays and the third with `7d`.
+In the first seconds `status` can say that collect has written no status row yet: type it again. To try it small, answer the
+first question with the best 20 relays and the third with `7d`.
 
 **Remove it:** in the folder, `docker compose down --rmi all`, then delete the folder. The image that ran `init` is the last
 thing on the host: `docker rmi ghcr.io/bigbrotr/bigbrotr:0.1.0`.
