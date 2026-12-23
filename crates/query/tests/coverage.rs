@@ -465,7 +465,8 @@ async fn windows_by_relay() {
         ]
     );
     // 49 days less a second, of 100
-    assert_eq!(req.covered_share, Some(0.49));
+    let days = |n: u32| f64::from(n) * 86_400.0;
+    assert_eq!(req.covered_share, Some((days(49) - 1.0) / days(100)));
     assert_eq!(
         (neg.relay.as_str(), neg.method, neg.refused),
         ("wss://r1.example", Method::Neg, 0)
@@ -558,7 +559,7 @@ async fn windows_by_relay() {
         windows(req).last(),
         Some(&(start(59), start(50), "interrupted"))
     );
-    assert_eq!(req.covered_share, Some(0.82));
+    assert_eq!(req.covered_share, Some((days(41) - 1.0) / days(50)));
 
     // pages of one item, which a filter by status may leave out between two others
     let ok = CoverageFilter {

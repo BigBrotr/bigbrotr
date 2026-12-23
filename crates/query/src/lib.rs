@@ -11,6 +11,7 @@ mod error;
 pub mod filter;
 pub mod plan;
 mod presence;
+mod provenance;
 pub mod resolve;
 mod slice;
 pub mod stats;

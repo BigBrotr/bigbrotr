@@ -8,7 +8,7 @@ use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
-use crate::doors::{Rest, USE_SQL, refused, text};
+use crate::doors::{Rest, USE_SQL, refused};
 use crate::filter::invalid;
 use crate::{Budget, Query, ReadError};
 
@@ -190,15 +190,12 @@ impl Known for Record<'_> {
     }
 
     async fn relay(&self, url: &RelayUrl) -> Result<bool, ReadError> {
-        let sql = format!(
-            "SELECT relay_id FROM bb.relay WHERE url = {}",
-            text(url.as_str())
-        );
-        let found = self.q.read::<u32>(&sql, "relay of the input", self.rest);
-        let found = self.rest.within(found).await;
-        Ok(!found
-            .map_err(|e| self.refused(e, Sought::Relay))?
-            .is_empty())
+        let found = self.q.canonical(url, self.rest);
+        match self.rest.within(found).await {
+            Ok(_) => Ok(true),
+            Err(LookupError::NoRelay) => Ok(false),
+            Err(e) => Err(self.refused(e, Sought::Relay)),
+        }
     }
 }
 

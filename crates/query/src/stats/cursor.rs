@@ -4,14 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use bigbrotr_core::doc::{ProblemField, Question};
+use bigbrotr_core::doc::Question;
 use serde::{Deserialize, Serialize};
 
 use super::ask::first_day;
 use crate::ReadError;
-use crate::cursor::{decode, encode};
+use crate::cursor::{self, decode, encode, not_one};
 use crate::error::date;
-use crate::filter::invalid;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,21 +61,12 @@ impl Cursor {
     }
 }
 
-/// The refusal of a text that no page gave.
-pub(super) fn not_one() -> ReadError {
-    let reason = "not a cursor of a page".to_owned();
-    invalid(vec![ProblemField::new("cursor", reason)])
-}
-
 fn hash(question: Question, args: &str, runs: &BTreeMap<u32, u16>) -> String {
-    let filter = if runs.is_empty() {
-        serde_json::json!([question.word(), args])
-    } else {
-        let runs: Vec<(&u32, &u16)> = runs.iter().collect();
-        serde_json::json!([question.word(), args, runs])
-    };
-    let hash = blake3::hash(filter.to_string().as_bytes());
-    hash.to_hex().chars().take(16).collect()
+    if runs.is_empty() {
+        return cursor::hash(&(question.word(), args));
+    }
+    let runs: Vec<(&u32, &u16)> = runs.iter().collect();
+    cursor::hash(&(question.word(), args, runs))
 }
 
 /// The day number of `YYYY-MM-DD`; `None` for any other text.

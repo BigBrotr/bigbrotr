@@ -55,8 +55,8 @@ impl Cursor {
     /// `cursor`; its filter is checked by `key`.
     pub fn parse(text: &str) -> Result<Cursor, ReadError> {
         let wire: Wire = decode(text)?;
-        let id = hex32(&wire.k.1).ok_or_else(|| bad("not a cursor of a page"))?;
-        let hash = hex8(&wire.f).ok_or_else(|| bad("not a cursor of a page"))?;
+        let id = hex32(&wire.k.1).ok_or_else(not_one)?;
+        let hash = hex8(&wire.f).ok_or_else(not_one)?;
         Ok(Cursor {
             key: Key {
                 at: wire.k.0,
@@ -92,12 +92,17 @@ pub(crate) fn decode<T: DeserializeOwned>(text: &str) -> Result<T, ReadError> {
         return Err(bad("longer than 512 bytes"));
     }
     let bytes = from_b64url(text).ok_or_else(|| bad("not base64url without padding"))?;
-    serde_json::from_slice(&bytes).map_err(|_| bad("not a cursor of a page"))
+    serde_json::from_slice(&bytes).map_err(|_| not_one())
 }
 
 /// The text of the cursor `wire`, a struct of numbers and strings: `serde_json` has no error to give for one.
 pub(crate) fn encode(wire: &impl Serialize) -> String {
     b64url(&serde_json::to_vec(wire).unwrap_or_default())
+}
+
+/// The refusal of a text that no page gave.
+pub(crate) fn not_one() -> ReadError {
+    bad("not a cursor of a page")
 }
 
 fn bad(reason: &str) -> ReadError {
@@ -128,13 +133,20 @@ pub(crate) fn read<K: DeserializeOwned>(text: &str, filter: &Fields) -> Result<K
     if cursor.f != hash(filter) {
         return Err(ReadError::CursorFilterMismatch);
     }
-    serde_json::from_value(cursor.k).map_err(|_| bad("not a cursor of a page"))
+    serde_json::from_value(cursor.k).map_err(|_| not_one())
 }
 
-/// The hash of `filter`, as `Filter::hash` makes its own.
-fn hash(filter: &Fields) -> String {
-    let json = serde_json::to_vec(filter).unwrap_or_default();
-    hex::encode(blake3::hash(&json).as_bytes().get(..8).unwrap_or_default())
+/// The filter hash of a cursor as its JSON holds it: `filter` is an object or an array of numbers and strings, whose
+/// JSON has one text.
+pub(crate) fn hash(filter: &impl Serialize) -> String {
+    hex::encode(digest(&serde_json::to_vec(filter).unwrap_or_default()))
+}
+
+/// The filter hash of the canonical JSON `json`: the first 8 bytes of its BLAKE3.
+pub(crate) fn digest(json: &[u8]) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&blake3::hash(json).as_bytes()[..8]);
+    out
 }
 
 /// 64 lower-case hex characters.

@@ -140,19 +140,42 @@ impl Query {
             .map_err(|source| unread(what, source))
     }
 
-    /// The last insert day that the statistics job has ended for each of `tables`; `None` before the first one.
+    /// The last insert day that the statistics job has ended for each of `tables`, or the first of them that has none.
     pub(crate) async fn last_day(
         &self,
-        tables: &[&str],
+        tables: &[&'static str],
         rest: Rest,
-    ) -> Result<Option<u16>, LookupError> {
+    ) -> Result<Result<u16, &'static str>, LookupError> {
         let sql = format!(
-            "SELECT if(uniqExact(tbl) = {}, min(done_ins), 0) FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
-            tables.len(),
+            "SELECT toString(tbl), done_ins FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
             tables.join("', '")
         );
-        let day: Vec<u16> = self.read(&sql, "last day of the tables", rest).await?;
-        Ok(day.into_iter().find(|day| *day > 0))
+        let done: Vec<(String, u16)> = self.read(&sql, "last day of the tables", rest).await?;
+        let day = |table: &&'static str| {
+            let of = done.iter().find(|(name, day)| name == table && *day > 0);
+            of.map(|(_, day)| *day).ok_or(*table)
+        };
+        Ok(tables
+            .iter()
+            .map(day)
+            .try_fold(u16::MAX, |last, day| Ok(last.min(day?))))
+    }
+
+    /// The registry number and the URL of the canonical relay of `url`, any address of it; `NoRelay` for one that the
+    /// registry does not hold.
+    pub(crate) async fn canonical(
+        &self,
+        url: &RelayUrl,
+        rest: Rest,
+    ) -> Result<(u32, String), LookupError> {
+        let sql = "SELECT id, argMax(url, discovered_at) FROM bigbrotr.relays WHERE id IN (\
+                   SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays \
+                   WHERE url = {relay:String}) GROUP BY id";
+        let params = [("relay", url.as_str())];
+        let found = self
+            .read_with(sql, &params, "canonical relay", rest)
+            .await?;
+        found.into_iter().next().ok_or(LookupError::NoRelay)
     }
 
     /// The store of a lookup inside `rest`.
@@ -207,20 +230,6 @@ impl Rest {
             .await
             .unwrap_or_else(|_| Err(late("the time of the request")))
     }
-}
-
-/// `part / whole`, a share of at most 1, to 4 decimals; `None` for a part of nothing.
-pub(crate) fn share(part: u64, whole: u64) -> Option<f64> {
-    let (part, whole) = (u128::from(part.min(whole)), u128::from(whole));
-    let ten_thousandths = (part * 10_000 + whole / 2).checked_div(whole)?;
-    u32::try_from(ten_thousandths)
-        .ok()
-        .map(|n| f64::from(n) / 1e4)
-}
-
-/// `value` as a string of SQL: hex, so that no byte of a URL ends it.
-pub(crate) fn text(value: &str) -> String {
-    format!("unhex('{}')", hex::encode(value))
 }
 
 /// The error of a read that the time of its request ended.

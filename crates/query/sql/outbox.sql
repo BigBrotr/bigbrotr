@@ -1,18 +1,15 @@
 -- The outbox check of the author {P} at the end of the insert day {T} (docs/spec/api.md#res-author): one row for each
 -- relay of the current relay_list, with the events of the last 90 days that pass each test and the ones before it. An
 -- event that is expected and not seen is one that bb.presence calls absent: the prunes and the sessions are read by its
--- rules. The events, the lists, the sessions and the checks are those up to {T}; the prunes, the starts of collect, the
--- horizons and the sightings are read as they are now, as each can only take away a miss.
+-- rules. The events, the lists, the sessions and the checks are those up to {T}; the prunes, the horizons and the
+-- sightings are read as they are now, as each can only take away a miss. So is {OFF_TO}, the last insert day without
+-- provenance: 0 when it was never off, 65535 while it is.
 WITH
   (toUInt64({T}) + 1) * 86400 AS w_to,
   w_to - 7776000 AS w_from,               -- 90 days (start value)
   fromUnixTimestamp64Milli(toInt64(w_from * 1000), 'UTC') AS open_from,
   fromUnixTimestamp64Milli(toInt64(w_to * 1000), 'UTC') AS cut,
   dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical,
-  -- the insert day on which provenance was last off: 0 when it never was, 65535 while it is
-  (SELECT max(at) FROM bigbrotr.config_log WHERE provenance = 'off') AS off,
-  (SELECT if(off = 0, 0, ifNull(toUInt16(toDate(minOrNull(at), 'UTC')), 65535))
-   FROM bigbrotr.config_log WHERE at > off) AS off_to,
   known AS (SELECT url, canonical AS relay FROM bigbrotr.relays FINAL),
   -- each url with its canonical relay, 0 when the registry has no such url, and the name that joins two addresses of one
   -- relay
@@ -54,7 +51,7 @@ WITH
    FROM prunes WHERE what = 'kind') AS kinds_removed,
   -- the events by the full key, so none of a key with the same first 8 bytes
   ev AS (
-    SELECT created_at, id, kind, ins > off_to AS is_recorded,
+    SELECT created_at, id, kind, ins > {OFF_TO} AS is_recorded,
            toYYYYMM(toDateTime(created_at, 'UTC')) AS month,
            month NOT IN (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) FROM prunes
                          WHERE what IN ('months', 'provenance', 'keep'))

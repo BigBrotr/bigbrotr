@@ -4,7 +4,7 @@
 use bigbrotr_core::doc::ProblemField;
 
 use crate::ReadError;
-use crate::denominator::month_of;
+use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::filter::{MAX_VALUES, invalid};
 
@@ -198,11 +198,6 @@ impl Filter {
     pub(super) fn args(&self) -> String {
         self.args.join(" ")
     }
-}
-
-/// `YYYY-MM` of YYYYMM.
-pub(super) fn month_name(month: u32) -> String {
-    format!("{:04}-{:02}", month / 100, month % 100)
 }
 
 pub(super) fn next_month(month: u32) -> u32 {

@@ -8,18 +8,21 @@ use bigbrotr_core::doc::{
     AvailableDays, Citation, Cited, Complete, Cut, Denominator, Instead, KeptMonth, Missing,
     MissingWord, MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding, Sought,
 };
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Engine;
+use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations;
 use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range, first_day, month_name, next_month};
+use super::ask::{Filter, Paging, Range, first_day, next_month};
 use super::cursor::Cursor;
-use crate::denominator::{self, month, month_kindless, month_of};
-use crate::doors::{USE_SQL, refused, rows};
+use crate::denominator::{self, month, month_kindless, month_name, month_of};
+use crate::doors::{USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
+use crate::provenance::{Days, is_in};
 use crate::{Budget, Query, ReadError, Rest};
 
 /// The tables that count no relay: the version of the relay map says nothing of them.
@@ -35,9 +38,6 @@ const NO_RELAY: [&str; 6] = [
 /// The tables that say which insert days wrote an event of a month: `kind_day` has every month, and `seen_day`, which
 /// has one row for all months before 2020 and one for all from 2040 on, the exact insert day after a roll-up too.
 const WRITTEN: [&str; 2] = ["kind_day", "seen_day"];
-
-/// Insert days, the first and the last one.
-type Days = (u16, u16);
 
 /// The reads of one request.
 #[derive(Clone, Copy)]
@@ -59,7 +59,15 @@ impl<'q> Reads<'q> {
         sql: &str,
         params: &[(&str, &str)],
     ) -> Result<Vec<T>, ReadError> {
-        let read = self.q.read_with(sql, params, what, self.rest);
+        self.within(self.q.read_with(sql, params, what, self.rest))
+            .await
+    }
+
+    /// What `read` gives, inside the budget of the request.
+    async fn within<T>(
+        &self,
+        read: impl Future<Output = Result<T, LookupError>>,
+    ) -> Result<T, ReadError> {
         self.rest.within(read).await.map_err(|e| {
             let fix = vec!["a shorter since/until".to_owned(), USE_SQL.to_owned()];
             refused(e, Sought::Relay, Some(self.rest.budget), fix)
@@ -151,7 +159,7 @@ impl<const N: usize> Frame<N> {
             return Err(not_kept(question, day, None));
         }
         let off = if tables.sightings {
-            unrecorded_days(r).await?
+            r.within(r.q.unrecorded_days(r.rest)).await?
         } else {
             Vec::new()
         };
@@ -378,16 +386,10 @@ pub(super) async fn newest(
     table: &'static str,
     days: u16,
 ) -> Result<(u16, bool), ReadError> {
-    let off = unrecorded_days(r).await?;
+    let off = r.within(r.q.unrecorded_days(r.rest)).await?;
     let tables = [&[table][..], written(&off)].concat();
-    let states = states(r, &[&tables]).await?;
-    let mut day = u16::MAX;
-    for table in tables {
-        match states.get(table).map_or(0, |s| s.done_ins) {
-            0 => return Err(ReadError::NoStatistics { table }),
-            done => day = day.min(done),
-        }
-    }
+    let day = r.within(r.q.last_day(&tables, r.rest)).await?;
+    let day = day.map_err(|table| ReadError::NoStatistics { table })?;
     let months = (month_of(day.saturating_sub(days - 1)), month_of(day));
     let is_recorded = first_off(r, &off, months, day).await?.is_empty();
     Ok((day, is_recorded))
@@ -408,34 +410,6 @@ pub(super) async fn runs(
     Ok(runs.into_iter().collect())
 }
 
-/// The insert days on which collect ran without provenance at some instant (docs/spec/api.md#res-event).
-async fn unrecorded_days(r: Reads<'_>) -> Result<Vec<Days>, ReadError> {
-    let sql = "SELECT toUnixTimestamp64Milli(at) AS ms, toBool(provenance = 'off') AS is_off \
-               FROM bigbrotr.config_log ORDER BY ms";
-    let starts: Vec<(i64, bool)> = r.rows("periods of provenance", sql, &[]).await?;
-    Ok(days_off(&starts))
-}
-
-/// The days that hold some instant of a period with provenance `off`; `starts`: when each period begins, and whether
-/// it is one. The last period has no end.
-fn days_off(starts: &[(i64, bool)]) -> Vec<Days> {
-    let day = |ms: i64| u16::try_from(ms.max(0) / 86_400_000).unwrap_or(u16::MAX);
-    let ends = starts.iter().skip(1).map(|(next, _)| day(next - 1));
-    let mut days: Vec<Days> = Vec::new();
-    for ((start, is_off), end) in starts.iter().zip(ends.chain([u16::MAX])) {
-        if !is_off {
-            continue;
-        }
-        // a period of no length still has its instant
-        let (first, last) = (day(*start), end.max(day(*start)));
-        match days.last_mut() {
-            Some((_, before)) if first <= before.saturating_add(1) => *before = last.max(*before),
-            _ => days.push((first, last)),
-        }
-    }
-    days
-}
-
 /// The tables that a question over sightings needs too when collect ran without provenance on the days `off`.
 fn written(off: &[Days]) -> &'static [&'static str] {
     if off.is_empty() { &[] } else { &WRITTEN }
@@ -453,17 +427,14 @@ async fn first_off(
     if off.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let off = off
-        .iter()
-        .map(|(first, last)| format!("ins BETWEEN {first} AND {last}"));
     let sql = format!(
         "SELECT k.month, toUInt16(o.first) FROM (\
            SELECT DISTINCT toYYYYMM(day) AS month, \
                   multiIf(month < 202001, toDate(0), month >= 204001, toDate('2040-01-01'), toStartOfMonth(day)) AS seen \
            FROM bigbrotr.kind_day WHERE n > 0 AND ins <= {day} AND toYYYYMM(day) BETWEEN {from} AND {to}) AS k \
          INNER JOIN (SELECT month, min(ins) AS first FROM bigbrotr.seen_day \
-                     WHERE events > 0 AND ins <= {day} AND ({off}) GROUP BY month) AS o ON o.month = k.seen",
-        off = off.collect::<Vec<_>>().join(" OR ")
+                     WHERE events > 0 AND ins <= {day} AND {off} GROUP BY month) AS o ON o.month = k.seen",
+        off = is_in("ins", off)
     );
     let months: Vec<(u32, u16)> = r.rows("months not recorded", &sql, &[]).await?;
     Ok(months.into_iter().collect())
@@ -578,58 +549,13 @@ fn split<K: Copy + Ord, T>(
     (coverage, slot)
 }
 
-/// The registry number and the URL of the canonical relay of `url`, any address of it; `404` for one that the registry
-/// does not hold.
-pub(super) async fn canonical(
-    r: Reads<'_>,
-    url: &bigbrotr_core::url::RelayUrl,
-) -> Result<(u32, String), ReadError> {
-    let sql = "SELECT id, argMax(url, discovered_at) FROM bigbrotr.relays WHERE id IN (\
-               SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays \
-               WHERE url = {relay:String}) GROUP BY id";
-    let found: Vec<(u32, String)> = r
-        .rows("canonical relay", sql, &[("relay", url.as_str())])
-        .await?;
-    let found = found.into_iter().next();
-    found.ok_or_else(|| ReadError::NoRelay { url: url.clone() })
+/// `Query::canonical`, inside the budget of the request.
+pub(super) async fn canonical(r: Reads<'_>, url: &RelayUrl) -> Result<(u32, String), ReadError> {
+    let found = r.rest.within(r.q.canonical(url, r.rest)).await;
+    found.map_err(|e| of_relay(e, url, r.rest.budget, vec![USE_SQL.to_owned()]))
 }
 
 /// The refusal of one parameter of a question.
 pub(super) fn bad(field: &str, reason: &str) -> ReadError {
     invalid(vec![ProblemField::new(field, reason.to_owned())])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Property: a day is without provenance when a period with `off` holds some instant of it, the day of each switch
-    // included; a restart with the same value cuts no period, the last period goes on, and a period that starts at
-    // midnight has nothing of the day before. Source of truth: docs/spec/api.md#res-event, "Provenance `off`".
-    #[test]
-    fn days_without_provenance() {
-        const DAY: i64 = 86_400_000;
-        let at = |day: i64, ms: i64| day * DAY + ms;
-        let days = |starts: &[(i64, bool)]| days_off(starts);
-        assert_eq!(days(&[]), []);
-        assert_eq!(days(&[(at(10, 5), false), (at(12, 0), false)]), []);
-        assert_eq!(days(&[(at(10, 5), true)]), [(10, u16::MAX)]);
-        assert_eq!(
-            days(&[(at(10, 5), true), (at(12, 0), false), (at(20, 1), false)]),
-            [(10, 11)]
-        );
-        assert_eq!(days(&[(at(10, 5), true), (at(12, 1), false)]), [(10, 12)]);
-        assert_eq!(
-            days(&[
-                (at(10, 5), true),
-                (at(12, 1), true),
-                (at(14, 1), false),
-                (at(20, 1), true),
-                (at(20, 9), false)
-            ]),
-            [(10, 14), (20, 20)]
-        );
-        assert_eq!(days(&[(at(10, 0), true), (at(10, 0), false)]), [(10, 10)]);
-        assert_eq!(days(&[(-5, true), (at(70_000, 0), false)]), [(0, u16::MAX)]);
-    }
 }

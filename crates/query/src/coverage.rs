@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, Network, Page,
-    ProblemField, RelayCoverage, RelayState, Sought, Window,
+    ProblemField, RelayCoverage, RelayState, Sought, Window, share,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::cursor::{self, Fields};
 use crate::denominator::{Denominator, month_kindless, month_of};
-use crate::doors::{Rest, USE_SQL, of_relay, refused, rows, share, text};
+use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
 use crate::{Budget, Query, ReadError};
@@ -180,7 +180,8 @@ impl Query {
         let day = rest
             .within(self.last_day(&TABLES, rest))
             .await
-            .map_err(broad)?;
+            .map_err(broad)?
+            .ok();
         let (items, next) = match (by, day) {
             (By::Relay, day) => {
                 let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
@@ -229,30 +230,30 @@ impl Query {
     ) -> Result<(Vec<RelayCoverage>, Option<(String, String)>), LookupError> {
         let mut cond = vec!["true".to_owned()];
         if let Some(url) = &f.relay {
-            let sql = format!(
-                "SELECT relay FROM bb.relay WHERE url = {}",
-                text(url.as_str())
-            );
-            let relay: Vec<String> = self.read(&sql, "relay of the coverage", rest).await?;
-            let relay = relay.first().ok_or(LookupError::NoRelay)?;
-            cond.push(format!("r.url = {}", text(relay)));
+            let (relay, _) = self.canonical(url, rest).await?;
+            cond.push(format!("c.relay = {relay}"));
         }
         let Some(day) = day else {
             return Ok((Vec::new(), None));
         };
         for (column, words) in [("r.network", set(&f.network)), ("r.state", set(&f.state))] {
             let words = words.as_array().into_iter().flatten();
-            let words: Vec<String> = words.filter_map(Value::as_str).map(text).collect();
+            let words: Vec<&str> = words.filter_map(Value::as_str).collect();
             if !words.is_empty() {
-                cond.push(format!("toString({column}) IN ({})", words.join(", ")));
+                cond.push(format!("toString({column}) IN ('{}')", words.join("', '")));
             }
         }
         if let Some(method) = f.method {
             cond.push(format!("c.method = '{}'", method.as_str()));
         }
+        let mut params = Vec::new();
         if let Some((url, method)) = &after {
-            let key = format!("({}, {})", text(url), text(method));
+            let key = "({after_url:String}, {after_method:String})";
             cond.push(format!("(r.url, toString(c.method)) > {key}"));
+            params = vec![
+                ("after_url", url.as_str()),
+                ("after_method", method.as_str()),
+            ];
         }
         // Every relay after the cursor, not a page of them: a `status` is known only once the windows are made. The
         // table has a row for each relay, access and method, so about two for each relay.
@@ -264,7 +265,9 @@ impl Query {
              WHERE {} ORDER BY url, method, c.access",
             cond.join(" AND ")
         );
-        let found: Vec<Spans> = self.read(&sql, "coverage of the relays", rest).await?;
+        let found: Vec<Spans> = self
+            .read_with(&sql, &params, "coverage of the relays", rest)
+            .await?;
         let asked = self.store.asked_at(day).await?;
         let since = asked.map_or(u64::MAX, |asked| asked.since);
         // The end of the last closed day: nothing after it is asked for yet.

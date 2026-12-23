@@ -11,9 +11,10 @@ use bigbrotr_core::doc::{
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range, kinds, month_name};
+use super::ask::{Filter, Paging, Range, kinds};
 use super::events::{Which, of_kinds};
 use super::frame::{Frame, Reads, Start, Tables, bad, kept_months, of_months_and_kinds};
+use crate::denominator::month_name;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 

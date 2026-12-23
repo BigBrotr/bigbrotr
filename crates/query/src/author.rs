@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     AuthorDoc, AuthorEvents, AuthorFormat, DeclaredRelay, DeclaredRelayFields, FoundOn, KindEvents,
-    Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile, Sought, Stored,
+    Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile, Sought, Stored, share,
 };
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
@@ -18,8 +18,10 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use clickhouse::Row;
 use serde::Deserialize;
 
-use crate::doors::{Rest, USE_SQL, refused, share};
+use crate::denominator::month_name;
+use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
+use crate::provenance::{Days, is_in};
 use crate::{Budget, Query, ReadError};
 
 const PROFILE: u16 = 0;
@@ -86,7 +88,10 @@ impl Query {
         let doc = rest.within(author.document(hex::encode(pubkey.0), as_of_ms));
         let mut doc = doc.await.map_err(refused)?;
         // Last, so that a count that takes the time of the request takes it from no other part.
-        doc.months = author.months(doc.gift_wrap_key).await.map_err(refused)?;
+        match author.months(doc.gift_wrap_key).await.map_err(refused)? {
+            Ok(months) => doc.months = Some(months),
+            Err(word) => doc.missing.0.push(("months".to_owned(), word)),
+        }
         Ok(doc)
     }
 
@@ -121,7 +126,8 @@ impl<'a> Author<'a> {
     async fn document(&self, pubkey: String, as_of_ms: i64) -> Result<AuthorDoc, LookupError> {
         let stored = self.stored().await?;
         let gift_wrap_key = stored.iter().eq([&GIFT_WRAP]);
-        let day = self.last_day().await?;
+        let day = self.q.last_day(&TABLES, self.rest).await?.ok();
+        let off = self.q.unrecorded_days(self.rest).await?;
         let mut missing = Vec::new();
 
         let kinds = self.kinds(gift_wrap_key).await?;
@@ -162,7 +168,7 @@ impl<'a> Author<'a> {
         let follows = with_tags("follows", FOLLOWS).map(|w| w.follows);
         let relay_list = match (with_tags("relay_list", RELAY_LIST), day) {
             (Some(list), Some(day)) => {
-                let relays = self.outbox(day).await?;
+                let relays = self.outbox(day, &off).await?;
                 // The table is made after `current`: until then it can lack the first list of an author.
                 let behind =
                     relays.is_empty() && list.urls.iter().any(|u| url::canonical(u).is_ok());
@@ -176,10 +182,11 @@ impl<'a> Author<'a> {
         }
 
         let found_on = match day {
-            _ if self.provenance_is_off().await? => Err(MissingWord::NotRecorded),
-            // The pairs of a gift wrap are in no statistic, so no row would read as "found nowhere".
-            Some(day) if !gift_wrap_key => Ok(self.found_on(day).await?),
-            _ => Err(MissingWord::NotMeasured),
+            // The job has no pair yet, or has none by its rule for a gift wrap: `[]` would read as "found nowhere".
+            _ if events.is_none() || gift_wrap_key => Err(MissingWord::NotMeasured),
+            Some(day) if !self.has_unrecorded(day, &off).await? => Ok(self.found_on(day).await?),
+            Some(_) => Err(MissingWord::NotRecorded),
+            None => Err(MissingWord::NotMeasured),
         };
         let found_on = found_on
             .map_err(|word| missing.push(("found_on", word)))
@@ -275,11 +282,6 @@ impl<'a> Author<'a> {
         Ok(kinds.into_iter().collect())
     }
 
-    /// The last insert day that is whole in every one of `TABLES`.
-    async fn last_day(&self) -> Result<Option<u16>, LookupError> {
-        self.q.last_day(&TABLES, self.rest).await
-    }
-
     /// The events per kind, the most first, with the first and the last `created_at` of each. A key that has other
     /// kinds is counted without its gift wraps (docs/spec/README.md#vocabulary).
     async fn kinds(&self, gift_wrap_key: bool) -> Result<Vec<(KindEvents, u64, u64)>, LookupError> {
@@ -340,12 +342,15 @@ impl<'a> Author<'a> {
         Ok(rows.into_iter().map(|w| (w.kind, w)).collect())
     }
 
-    /// The relays of the current list, each with its outbox check at the end of the insert day `day`.
-    async fn outbox(&self, day: u16) -> Result<Vec<DeclaredRelay>, LookupError> {
+    /// The relays of the current list, each with its outbox check at the end of the insert day `day`; `off`: the days
+    /// without provenance.
+    async fn outbox(&self, day: u16, off: &[Days]) -> Result<Vec<DeclaredRelay>, LookupError> {
+        let off_to = off.last().map_or(0, |(_, last)| *last);
         let restricted: Vec<String> = RESTRICTED.iter().map(|k| k.0.to_string()).collect();
         let sql = include_str!("../sql/outbox.sql")
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
+            .replace("{OFF_TO}", &off_to.to_string())
             .replace("{RESTRICTED}", &format!("({})", restricted.join(", ")));
         let rows: Vec<Checked> = self
             .q
@@ -361,7 +366,7 @@ impl<'a> Author<'a> {
                SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays FINAL \
                WHERE url IN (SELECT url FROM bigbrotr.relay_list WHERE pubkey = {})) \
              SELECT r.url, a.events, a.relay IN (SELECT * FROM listed), \
-                    if(d.events > 0, round(d.declared / d.events, 4), NULL), a.first \
+                    if(d.events > 0, d.declared / d.events, NULL), a.first \
              FROM (SELECT relay, sum(n) AS events, min(ins) AS first FROM bigbrotr.author_relay FINAL \
                    WHERE pk8 = {} AND ins <= {day} GROUP BY relay HAVING events > 0) AS a \
              INNER JOIN (SELECT id, url FROM bigbrotr.relays FINAL) AS r ON r.id = a.relay \
@@ -382,16 +387,35 @@ impl<'a> Author<'a> {
         Ok(rows.collect())
     }
 
-    /// Whether collect writes no sighting now.
-    async fn provenance_is_off(&self) -> Result<bool, LookupError> {
-        let sql = "SELECT provenance = 'off' FROM bigbrotr.config_log ORDER BY at DESC LIMIT 1";
-        let rows: Vec<bool> = self.q.read(sql, "provenance of now", self.rest).await?;
-        Ok(rows.first().copied().unwrap_or(false))
+    /// Whether an event that `found_on` counts up to the insert day `day` was first written on a day of `off`: then no
+    /// row says which relays held it, and the counts would be too low. An event that is stored again keeps its first day.
+    async fn has_unrecorded(&self, day: u16, off: &[Days]) -> Result<bool, LookupError> {
+        if off.is_empty() {
+            return Ok(false);
+        }
+        let sql = format!(
+            "SELECT kind FROM bigbrotr.events WHERE (kind, pubkey, created_at, id) IN ( \
+               SELECT kind, pubkey, created_at, id FROM bigbrotr.events \
+               WHERE kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key} AND kind != {GIFT_WRAP}) \
+                 AND pubkey = {key} AND ins <= {day} AND {}) \
+             GROUP BY kind, created_at, id HAVING {} LIMIT 1",
+            is_in("ins", off),
+            is_in("min(ins)", off),
+            key = self.key
+        );
+        let found: Vec<u16> = self
+            .q
+            .read(&sql, "events of the author not recorded", self.rest)
+            .await?;
+        Ok(!found.is_empty())
     }
 
-    /// The events per month of `created_at`. `None` where the count would not be exact: it does not fit the request, or
+    /// The events per month of `created_at`, or why no count would be exact: it does not fit the request, or
     /// `by_author` can lack rows (docs/spec/api.md#read-paths).
-    async fn months(&self, gift_wrap_key: bool) -> Result<Option<Vec<MonthEvents>>, LookupError> {
+    async fn months(
+        &self,
+        gift_wrap_key: bool,
+    ) -> Result<Result<Vec<MonthEvents>, MissingWord>, LookupError> {
         let sql = format!(
             "SELECT toYYYYMM(toDateTime(least(created_at, 4294967295), 'UTC')) AS month, uniqExact(created_at, kind, id8) \
              FROM bigbrotr.by_author WHERE pk8 = {} AND (kind != {GIFT_WRAP} OR {gift_wrap_key}) \
@@ -399,7 +423,7 @@ impl<'a> Author<'a> {
             self.pk8
         );
         let month = |(month, events): (u32, u64)| MonthEvents {
-            month: format!("{:04}-{:02}", month / 100, month % 100),
+            month: month_name(month),
             events,
         };
         let count = async {
@@ -407,12 +431,12 @@ impl<'a> Author<'a> {
             let rows: Vec<(u32, u64)> =
                 self.q.read(&sql, "months of the author", self.rest).await?;
             if before.proves_miss(&self.look().await?).is_err() {
-                return Ok(None);
+                return Ok(Err(MissingWord::NotMeasured));
             }
-            Ok(Some(rows.into_iter().map(month).collect()))
+            Ok(Ok(rows.into_iter().map(month).collect()))
         };
         match self.rest.within(count).await {
-            Err(e) if e.limit().is_some() => Ok(None),
+            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
             count => count,
         }
     }
@@ -488,6 +512,7 @@ mod tests {
 
     use std::time::Duration;
 
+    use bigbrotr_core::doc::Source;
     use bigbrotr_core::policy::KindPolicy;
     use bigbrotr_store::coordination::Coordination;
     use bigbrotr_store::testkit::TempDb;
@@ -495,7 +520,7 @@ mod tests {
     use super::*;
     use crate::{Collect, Relays};
 
-    // Property: `months` is `null` where its count has no time left, and the count where it has. The reads before it
+    // Property: `months` is `over_budget` where its count has no time left, and the count where it has. The reads before it
     // take part of the same time, so the test calls the count itself; the rows are in `months_over_the_budget`. Source
     // of truth: the rows of `by_author` written here.
     #[tokio::test]
@@ -513,6 +538,10 @@ mod tests {
                 relays: Relays::Discovered,
             },
             KindPolicy::all(Level::Full),
+            Source {
+                name: None,
+                npub: None,
+            },
         )
         .await
         .unwrap();
@@ -520,7 +549,7 @@ mod tests {
             month: "2026-12".to_owned(),
             events: 12,
         };
-        for (seconds, want) in [(0, None), (3_600, Some(vec![whole]))] {
+        for (seconds, want) in [(0, Err(MissingWord::OverBudget)), (3_600, Ok(vec![whole]))] {
             let rest = Rest::of(Budget {
                 max_time: Duration::from_secs(seconds),
                 ..Budget::OPERATOR

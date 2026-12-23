@@ -208,11 +208,11 @@ fn outbox(doc: &AuthorDoc) -> Vec<String> {
             .trim_end_matches(".example");
         match (r.reason, r.share) {
             (None, Some(share)) => {
-                format!(
-                    "{relay} {}/{} {share}",
-                    r.seen.unwrap(),
-                    r.expected.unwrap()
-                )
+                let (seen, expected) = (r.seen.unwrap(), r.expected.unwrap());
+                let of = f64::from(u32::try_from(seen).unwrap())
+                    / f64::from(u32::try_from(expected).unwrap());
+                assert_eq!(share, of, "{relay}");
+                format!("{relay} {seen}/{expected}")
             }
             (Some(reason), None) => format!("{relay} {reason:?}"),
             other => panic!("{relay}: {other:?}"),
@@ -377,10 +377,10 @@ async fn outbox_share_direct() {
 
     let doc = author(&q, A).await;
     let whole = [
-        "r1 5/6 0.8333",
+        "r1 5/6",
         "r10 BelowRetention",
-        "r3 1/6 0.1667",
-        "r4 1/4 0.25",
+        "r3 1/6",
+        "r4 1/4",
         "r5 NotCollected",
         "r6 NotCovered",
         "r9 NotDeclaredForWrites",
@@ -421,7 +421,7 @@ async fn outbox_share_direct() {
         lists(&db, key, &[(ago(120), n + 1, &[1])], &[]).await;
     }
     close(&db, D).await;
-    assert_eq!(outbox(&author(&q, b).await), ["r1 0/1 0"]);
+    assert_eq!(outbox(&author(&q, b).await), ["r1 0/1"]);
     assert_eq!(outbox(&author(&q, c).await), ["r1 NoEvents"]);
 
     // `prune --provenance --month 2026-10`, first still running
@@ -436,10 +436,10 @@ async fn outbox_share_direct() {
         )
         .await;
         let removed = [
-            "r1 3/4 0.75",
+            "r1 3/4",
             "r10 BelowRetention",
-            "r3 1/6 0.1667",
-            "r4 1/4 0.25",
+            "r3 1/6",
+            "r4 1/4",
             "r5 NotCollected",
             "r6 NotCovered",
             "r9 NotDeclaredForWrites",
@@ -458,7 +458,7 @@ async fn outbox_share_direct() {
     // The next day closes, with the event 12, which r1 gave.
     close(&db, D + 1).await;
     assert_eq!(outbox(&author(&q, b).await), ["r1 Removed"]);
-    assert_eq!(outbox(&author(&q, A).await)[0], "r1 4/5 0.8");
+    assert_eq!(outbox(&author(&q, A).await)[0], "r1 4/5");
 }
 
 /// What the outbox check says of the one event of an author on each relay: `seen`, `missed`, or the reason.
@@ -751,20 +751,21 @@ async fn day_closes_beside_the_check() {
     seen(&db, 1, 1, D).await;
     close(&db, D).await;
     let q = query(&db).await;
-    assert_eq!(outbox(&author(&q, A).await), ["r1 1/2 0.5"]);
+    assert_eq!(outbox(&author(&q, A).await), ["r1 1/2"]);
 
     // a session of the next day covers all, and has given the event 2 only so far
     sessions(&db, vec![walk(2, 1, (0, start(0)), D + 1)]).await;
     seen(&db, 2, 1, D + 1).await;
     let doc = author(&q, A).await;
-    assert_eq!(outbox(&doc), ["r1 2/2 1"]);
+    assert_eq!(outbox(&doc), ["r1 2/2"]);
     assert_eq!(doc.complete_to.as_deref(), Some("2026-12-09"));
 }
 
 // Property (the restricted cases): an event whose copies were not written, because provenance was off on or after its
-// insert day, is never a miss: the reason says "not recorded", and `found_on` is `null` with the same word while it is
-// off. Turned on again, the events that came after that day count. Source of truth: the periods of `config_log` written
-// here, and docs/spec/config.md#provenance ("not recorded", never "zero relays").
+// insert day, is never a miss: the reason says "not recorded", and the events that came after that day count. `found_on`
+// is `null` with the same word for the author of an event that was first written on such a day, also when provenance is on
+// again, and for no other author. Source of truth: the periods of `config_log` written here, and
+// docs/spec/config.md#provenance ("not recorded", never "zero relays").
 #[tokio::test]
 async fn provenance_off_is_no_miss() {
     let db = database().await;
@@ -787,7 +788,7 @@ async fn provenance_off_is_no_miss() {
     let doc = author(&q, A).await;
     assert_eq!(
         (outbox(&doc), missing(&doc)),
-        (vec!["r1 0/1 0".to_owned()], vec![])
+        (vec!["r1 0/1".to_owned()], vec![])
     );
     assert_eq!(doc.found_on, Some(vec![]));
 
@@ -802,12 +803,34 @@ async fn provenance_off_is_no_miss() {
     config(ago(0) + DAY, "all").await;
     insert(&db, 2, A, 1, ago(5), TAGS, "full", D + 1).await;
     insert(&db, 3, A, 1, ago(4), TAGS, "full", D + 2).await;
+    // Two authors with no event of these two days: `b` has one that was stored again on the first, and a gift wrap; of
+    // `c`, one came on such a day after the last closed one.
+    let [b, c] = [[0xbb; 32], [0xcc; 32]];
+    for (n, key, kind, ins) in [
+        (4, b, 1, D - 1),
+        (4, b, 1, D),
+        (5, b, 1059, D),
+        (6, c, 1, D + 2),
+        (7, c, 1, D + 4),
+    ] {
+        insert(&db, n, key, kind, ago(3), TAGS, "full", ins).await;
+    }
     close(&db, D + 2).await;
     let doc = author(&q, A).await;
-    assert_eq!(
-        (outbox(&doc), missing(&doc)),
-        (vec!["r1 0/1 0".to_owned()], vec![])
-    );
+    assert_eq!(outbox(&doc), ["r1 0/1"]);
+    assert_eq!(doc.found_on, None);
+    assert_eq!(missing(&doc), [("found_on", MissingWord::NotRecorded)]);
+    config(ago(0) + 4 * DAY, "off").await;
+    config(ago(0) + 4 * DAY + 1, "all").await;
+    for key in [b, c] {
+        let doc = author(&q, key).await;
+        assert_eq!((&doc.found_on, missing(&doc)), (&Some(vec![]), vec![]));
+    }
+
+    // `c` when that day is closed
+    close(&db, D + 4).await;
+    let doc = author(&q, c).await;
+    assert_eq!(missing(&doc), [("found_on", MissingWord::NotRecorded)]);
 }
 
 // Property: a key with only kind 1059 events is a gift-wrap key and still shows its kinds; any other key is counted
@@ -927,7 +950,9 @@ async fn gift_wrap_key() {
     .unwrap();
     let e = q.author(&PubKey([0xee; 32]), ANSWER).await.unwrap_err();
     assert!(matches!(e, ReadError::IndexIncomplete { .. }), "{e:?}");
-    assert_eq!(author(&q, A).await.months, None);
+    let doc = author(&q, A).await;
+    assert_eq!(doc.months, None);
+    assert_eq!(missing(&doc), [("months", MissingWord::NotMeasured)]);
 }
 
 // Property: the profile, the follows and the relay list are those of the newest version by the rule of the current
@@ -1020,7 +1045,12 @@ async fn parts_and_their_words() {
     assert_eq!((&doc.profile, doc.follows), (&None, None));
     assert_eq!(missing(&doc), [("relay_list", MissingWord::NotMeasured)]);
     let doc = author(&q, d).await;
-    assert_eq!((doc.events, doc.found_on.clone()), (None, Some(vec![])));
+    assert_eq!((doc.events, doc.found_on.clone()), (None, None));
+    let not_measured = ["events", "kinds", "found_on"];
+    assert_eq!(
+        missing(&doc),
+        not_measured.map(|field| (field, MissingWord::NotMeasured))
+    );
 
     let skipped = KindPolicy::new(&[(Selector::Kind(Kind(3)), Level::Skip)], Level::Full).unwrap();
     let doc = author(&query_storing(&db, skipped).await, c).await;
@@ -1037,7 +1067,7 @@ async fn parts_and_their_words() {
 }
 
 // Property: an author with more events than the budget reads has every part of the document but `months`, which is
-// `null`; the time is in `months_with_no_time`. Source of truth: the same document with a budget for all of its rows,
+// `null` with `over_budget`; the time is in `months_with_no_time`. Source of truth: the same document with a budget for all of its rows,
 // and the number of rows written here.
 #[tokio::test]
 async fn months_over_the_budget() {
@@ -1065,8 +1095,10 @@ async fn months_over_the_budget() {
     assert_eq!(events, 200_002);
     let mut cut = q.author(&PubKey(A), budget(100_000)).await.unwrap();
     assert_eq!(cut.months, None);
-    assert_eq!(outbox(&cut), ["r1 1/2 0.5"]);
+    assert_eq!(missing(&cut), [("months", MissingWord::OverBudget)]);
+    assert_eq!(outbox(&cut), ["r1 1/2"]);
     whole.months = None;
+    whole.missing = cut.missing.clone();
     cut.as_of_ms = whole.as_of_ms;
     assert_eq!(cut, whole);
 }

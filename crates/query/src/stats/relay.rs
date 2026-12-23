@@ -8,13 +8,12 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_store::lookup::Relays;
 
-use super::ask::{Filter, Range, month_name};
+use super::ask::{Filter, Range};
 use super::deletions::within_budget;
 use super::frame::{Frame, Reads, Start, Tables, canonical, kept_months, newest, of_months, runs};
 use super::overlap::{End, of_not_stored, pairs};
-use crate::denominator::month_of;
+use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError, Rest};
 
@@ -241,15 +240,10 @@ async fn known_relays(r: Reads<'_>, relay: Option<u32>) -> Result<Vec<(u32, bool
          WHERE url = relay AND network != 'import'{one}"
     );
     let known: Vec<(u32, String, bool)> = r.rows("relays of the registry", &sql, &[]).await?;
-    let collect = &r.q.collect;
-    let is_collected = |url: &str, is_active: bool| {
-        let is_listed = match &collect.relays {
-            Relays::Discovered => true,
-            Relays::List(list) => list.iter().any(|u| u.as_str() == url),
-        };
-        collect.runs && is_active && is_listed
+    let relay = |(id, url, is_active): (u32, String, bool)| {
+        let is_collected = r.q.collect.collects(&url, is_active);
+        (id, is_collected)
     };
-    let relay = |(id, url, is_active): (u32, String, bool)| (id, is_collected(&url, is_active));
     Ok(known.into_iter().map(relay).collect())
 }
 

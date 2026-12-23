@@ -35,11 +35,11 @@ pub struct AuthorDoc {
     /// The relays of the current kind 10002, each with the outbox check; null when no kind 10002 is stored at `full`
     /// or `lean`.
     pub relay_list: Option<Vec<DeclaredRelay>>,
-    /// The relays where the author's events are found (`author_relay`), the most events first; null without provenance
-    /// `all`, for a gift-wrap key and before the first closed insert day.
+    /// The relays where the author's events are found (`author_relay`), the most events first; null when one of the
+    /// events was first written on a day without provenance, for a gift-wrap key, and with `events`.
     pub found_on: Option<Vec<FoundOn>>,
     /// The author's events per `created_at` month (`by_author`); null, and it alone, when they do not fit the budget of
-    /// the request; null too while the locator is incomplete.
+    /// the request (`over_budget`) and while the locator is incomplete (`not_measured`).
     pub months: Option<Vec<MonthEvents>>,
     /// The rank in the newest converged run; null with a `rank_state`, and before v0.10.
     pub rank: Option<AuthorRank>,
