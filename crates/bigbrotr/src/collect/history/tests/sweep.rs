@@ -45,7 +45,7 @@ impl Own {
             relays: usize::from(!at_start),
             rate: Rate::off(),
             hostile: hostile.clone().filter(|_| at_start).into_iter().collect(),
-            classes: vec![class.clone()],
+            classes: vec![class],
             served_log: None,
         };
         let net = bigbrotr_replay::Server::spawn_on(own_address(i), config)
