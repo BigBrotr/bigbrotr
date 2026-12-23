@@ -297,6 +297,18 @@ pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing)
 pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     head(&mut s, doc);
+    if let (RelayState::Alias, Some(target)) = (doc.state, &doc.alias_of) {
+        if style.tty {
+            s.text(
+                "",
+                &format!(
+                    "no measurements: while its target is not an alias itself, its sightings count under {}",
+                    inert(target)
+                ),
+            );
+        }
+        return s.end();
+    }
     s.row(
         "discovered",
         &[vec![
@@ -336,12 +348,16 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     s.row(
         "received",
         &[
-            vec![format!(
-                "{} in the sessions of the last 24 h",
-                count(style, c.last_24h)
-            )],
+            vec![
+                format!(
+                    "{} in the sessions of the last 24 h",
+                    count(style, c.last_24h)
+                ),
+                format!("{} announced", count(style, c.announced.last_24h)),
+            ],
             vec![
                 format!("{} in all sessions", count(style, c.total)),
+                format!("{} announced", count(style, c.announced.total)),
                 format!("{} rejected", count(style, c.rejected)),
             ],
         ],
@@ -433,7 +449,11 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
             facts.push("re-checked daily".to_owned());
             facts
         }
-        _ => Vec::new(),
+        RelayState::Alias => {
+            let of = |target: &String| format!("of {}", inert(target));
+            doc.alias_of.iter().map(of).collect()
+        }
+        RelayState::Blocked => Vec::new(),
     };
     let mark = mark(doc.state, doc.health, refusing);
     s.state("state", mark, &word(&doc.state), &[beside]);

@@ -295,24 +295,23 @@ fn marks(line: &str) -> Vec<usize> {
     found.map(|(at, _)| at).collect()
 }
 
-// Property: a mark stands first, on its line, after the label or in its column, or last on its line. Source of truth:
-// docs/spec/cli.md#first-screen, rule 2: a label and a column end with two spaces.
+// Property: a mark stands first on its line, after the label or in its column, or last on its line. Source of truth:
+// docs/spec/cli.md#first-screen, rule 2; a label is one word, and a column ends with two spaces.
 #[test]
 fn a_mark_is_first_or_last() {
+    let mut wrong = Vec::new();
     for screen in all() {
-        let text = screen.text(&TTY);
-        for line in text.lines() {
+        for line in screen.text(&TTY).lines() {
             for at in marks(line) {
                 let (before, mark) = line.split_at(at);
-                let first = before.trim().is_empty() || before.ends_with("  ");
-                assert!(
-                    first || mark.chars().count() == 1,
-                    "{}: {line}",
-                    screen.name
-                );
+                let first = before.ends_with("  ") || before.split_whitespace().count() < 2;
+                if !first && mark.chars().count() > 1 {
+                    wrong.push(format!("{}: {line}", screen.name));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 // Property: a colour is only on a mark, so the text without the codes is the reference screen; a pipe gets no code and
@@ -360,8 +359,9 @@ fn colour_is_on_the_mark_of_a_terminal() {
     assert!(coloured > 100, "{coloured} marks have a colour");
 }
 
-/// What no text shows, by the `format` of the document, with the reason.
-const SILENT: &[(&str, &[&str])] = &[];
+/// What no text shows: the `format` of the document (`""` for each one), why, and the keys, each with all below it.
+type Silent = (&'static str, &'static str, &'static [&'static str]);
+const SILENT: &[Silent] = &[];
 
 /// The scalar values of `doc`, and each empty list and object, as a JSON pointer and as the path without the numbers.
 fn leaves(value: &Value, at: &str, path: &str, out: &mut Vec<(String, String)>) {
@@ -432,75 +432,113 @@ fn words(e: &str) -> Vec<Value> {
     quoted.map(|word| json!(word)).collect()
 }
 
+/// `value` as a person or a script reads it: as it is, or a count with its separators.
+fn stands_in(value: &Value, text: &str) -> bool {
+    let word = match value {
+        Value::Number(n) => n.as_u64().map_or(n.to_string(), super::form::thousands),
+        Value::String(s) => s.clone(),
+        _ => return false,
+    };
+    text.split(|c: char| c.is_whitespace() || c == ':')
+        .any(|w| w == word)
+}
+
 // Property: another value of any key of a document gives another text, on a terminal of 80 or 120 columns or in a pipe,
-// in at least one screen of its document; a key that no screen shows is in `SILENT`, and `SILENT` names no key that one
-// shows. Source of truth: docs/spec/cli.md#rules (the text is a rendering of the whole document), and the reasons of
-// the list.
+// in at least one screen of its document; a value that the parser takes only as it is (a count of a sum) stands in the
+// text itself. A key that no screen shows is in `SILENT`, and `SILENT` names no key that one shows. Source of truth:
+// docs/spec/cli.md#rules (the text is a rendering of the whole document), and the reasons of the list.
 #[test]
 fn no_value_is_lost() {
     let styles = [TTY, WIDE, PIPE];
-    let (mut seen, mut shown) = (BTreeSet::new(), BTreeSet::new());
+    let (mut keys, mut empty, mut shown) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for screen in all().iter().filter(|s| s.reads()) {
         let mut found = Vec::new();
         leaves(&screen.doc, "", "", &mut found);
         let own = styles.map(|style| screen.text(&style));
         for (at, path) in found {
             // A screen of two documents has both in a list.
-            let of = match (&screen.doc, at.split('/').nth(1)) {
-                (Value::Array(all), Some(n)) => &all[n.parse::<usize>().unwrap()],
-                _ => &screen.doc,
+            let (of, path) = match (&screen.doc, at.split('/').nth(1)) {
+                (Value::Array(all), Some(n)) => (&all[n.parse::<usize>().unwrap()], &path[2..]),
+                _ => (&screen.doc, &*path),
             };
-            let format = of["format"].as_str().unwrap_or(screen.name).to_owned();
-            let path = path
-                .strip_prefix("/*")
-                .filter(|_| screen.doc.is_array())
-                .unwrap_or(&path);
-            let key = (format, path.to_owned());
-            seen.insert(key.clone());
+            let key = (of["format"].as_str().unwrap(), path.to_owned());
+            let key = (key.0.to_owned(), key.1);
+            let value = screen.doc.pointer(&at).unwrap();
+            if value.is_null() || value.is_array() || value.is_object() {
+                empty.insert(key);
+                continue;
+            }
+            keys.insert(key.clone());
             if shown.contains(&key) {
                 continue;
             }
-            let mut tried = others(screen.doc.pointer(&at).unwrap());
-            while let Some(value) = tried.pop() {
+            let mut read = false;
+            let mut other = |value: Value| {
                 let mut doc = screen.doc.clone();
                 *doc.pointer_mut(&at).unwrap() = value;
-                match screen.of(&doc, &TTY) {
-                    Err(e) if e.contains("unknown variant") && !words(&e).is_empty() => {
-                        let more = words(&e);
-                        *doc.pointer_mut(&at).unwrap() = Value::Null;
-                        tried.retain(|v| !v.is_string());
-                        for word in more {
-                            let mut doc = doc.clone();
-                            *doc.pointer_mut(&at).unwrap() = word;
-                            if (0..3)
-                                .any(|n| screen.of(&doc, &styles[n]).is_ok_and(|t| t != own[n]))
-                            {
-                                shown.insert(key.clone());
-                            }
-                        }
-                    }
-                    Err(_) => {}
-                    Ok(_) => {
-                        if (0..3).any(|n| screen.of(&doc, &styles[n]).is_ok_and(|t| t != own[n])) {
-                            shown.insert(key.clone());
-                            break;
-                        }
-                    }
+                let texts = styles.iter().map(|style| screen.of(&doc, style));
+                let texts: Result<Vec<String>, String> = texts.collect();
+                texts.map(|texts| {
+                    read = true;
+                    texts != own
+                })
+            };
+            let mut seen = false;
+            for value in others(value) {
+                match other(value) {
+                    Ok(changed) => seen |= changed,
+                    Err(e) => seen |= words(&e).into_iter().any(|w| other(w) == Ok(true)),
                 }
+            }
+            if seen || !read && own.iter().any(|text| stands_in(value, text)) {
+                shown.insert(key);
             }
         }
     }
-    let lost: BTreeSet<_> = seen.difference(&shown).cloned().collect();
-    let silent: BTreeSet<_> = SILENT
+    // A key that is null or empty in one screen has its value in another one.
+    let filled = |(format, path): &(String, String)| {
+        let below = format!("{path}/");
+        keys.iter()
+            .any(|(f, p)| f == format && (p == path || p.starts_with(&below)))
+    };
+    empty.retain(|key| !filled(key));
+    let lost: Vec<_> = keys.difference(&shown).chain(&empty).collect();
+
+    let silent = SILENT
         .iter()
-        .flat_map(|(format, paths)| {
-            paths
-                .iter()
-                .map(|p| ((*format).to_owned(), (*p).to_owned()))
-        })
+        .flat_map(|(format, _, paths)| paths.iter().map(move |p| (*format, *p)));
+    let covers = |(format, prefix): &(&str, &str), (f, path): &(String, String)| {
+        (format.is_empty() || format == f)
+            && path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let new: Vec<_> = lost
+        .iter()
+        .filter(|key| !silent.clone().any(|s| covers(&s, key)))
         .collect();
-    let new: Vec<_> = lost.difference(&silent).collect();
-    assert!(new.is_empty(), "no text shows {new:#?}");
-    let old: Vec<_> = silent.difference(&lost).collect();
-    assert!(old.is_empty(), "a text shows {old:#?}");
+    assert!(new.is_empty(), "no text shows {}", listed(&new));
+    for entry in silent {
+        let found: Vec<_> = shown.iter().filter(|key| covers(&entry, key)).collect();
+        assert!(
+            found.is_empty(),
+            "{entry:?} is silent, and a text shows {found:?}"
+        );
+        assert!(
+            lost.iter().any(|key| covers(&entry, key)),
+            "{entry:?} is in no document"
+        );
+    }
+}
+
+/// One line for each document with its keys.
+fn listed(keys: &[&&(String, String)]) -> String {
+    let mut of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (format, path) in keys {
+        of.entry(format).or_default().push(path);
+    }
+    let lines = of
+        .iter()
+        .map(|(format, paths)| format!("\n{format}\n  {}", paths.join("\n  ")));
+    lines.collect()
 }

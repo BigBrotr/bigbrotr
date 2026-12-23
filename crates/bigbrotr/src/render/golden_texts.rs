@@ -117,6 +117,13 @@ fn relay_references() -> Vec<Reference> {
             relay,
         ),
         Reference::new(
+            "relay/show-alias",
+            "bigbrotr relay show wss://relay.example.com/inbox",
+            &alias(),
+            relay,
+        ),
+        Reference::new("relay/show-limited", show, &limited_relay(), relay),
+        Reference::new(
             "relay/show-dormant",
             "bigbrotr relay show wss://gone.example.com",
             &dormant_relay(),
@@ -175,6 +182,32 @@ fn refused_relay(words: &str) -> RelayDoc {
         "since_ms": READ_AT - 160 * MINUTE, "words": words,
         "answer": { "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
                     "via": "1.1 proxy" }
+    });
+    serde_json::from_value(relay).unwrap()
+}
+
+/// Another address of a relay.
+fn alias() -> RelayDoc {
+    let mut doc: RelayDoc = golden("relay");
+    doc.url = "wss://relay.example.com/inbox".to_owned();
+    (doc.state, doc.alias_of) = (
+        RelayState::Alias,
+        Some("wss://relay.example.com".to_owned()),
+    );
+    (doc.class, doc.live, doc.pace) = (None, None, None);
+    doc.aliases.clear();
+    doc
+}
+
+/// A relay on a host with many, some of whose rounds the host answered with a limit.
+fn limited_relay() -> RelayDoc {
+    let mut relay: Value = golden("relay");
+    relay["limited"] = json!({
+        "last": "24h", "count": 12, "answer": { "reason": "http", "http_status": 503, "retry_after": "120" }
+    });
+    relay["pace"] = json!({
+        "interval_s": 3600, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
+        "host_active_relays": 40, "host_ceiling_per_h": 60
     });
     serde_json::from_value(relay).unwrap()
 }

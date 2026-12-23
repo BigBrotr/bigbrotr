@@ -16,7 +16,7 @@ use super::super::screens::{PIPE, Reference, TTY};
 use super::*;
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
-use crate::status::backup::{BackupDoc, FailedProof};
+use crate::status::backup::{BackupDoc, FailedProof, Running};
 use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
 use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, derived, governor, part, rows};
@@ -488,6 +488,7 @@ fn largest_disk() -> DiskDoc {
     let mut doc = full_disk();
     doc.months.as_mut().unwrap().count = LARGEST;
     doc.governor_tick_ms = 0;
+    doc.days_to_history_guard = Some(u32::MAX);
     let c = doc.collect.as_mut().unwrap();
     (c.state, c.heartbeat_age_s) = (RoleState::Stale, LARGEST);
     doc
@@ -505,6 +506,7 @@ fn largest_relay() -> RelayDoc {
     (h.requests_today, h.relay_connections_hour) = (i64::MAX, i64::MAX);
     (h.host_connections_hour, h.refusals_today) = (i64::MAX, i64::MAX);
     h.paused_until_ms = Some(NOW);
+    far.next_attempt_ms = Some(NOW + 86_400_000);
     far.depth_limit = Some(NOW / 1_000);
     far
 }
@@ -523,6 +525,12 @@ fn largest_relays() -> RelaysDoc {
 
 fn largest_backup() -> BackupDoc {
     let mut doc = failed_backup();
+    doc.running = Some(Running {
+        command: "bigbrotr backup verify --all".to_owned(),
+        backup: Some("2027-05-12T0140Z".to_owned()),
+        started_ms: NOW - 86_400_000,
+    });
+    doc.verify_run = doc.run.clone();
     doc.failures = LARGEST;
     doc.last_failure_ms = Some(NOW);
     doc.failed = vec![FailedProof {
