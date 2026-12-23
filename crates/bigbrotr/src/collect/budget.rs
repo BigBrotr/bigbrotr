@@ -23,9 +23,13 @@ use crate::date::unix_ms;
 const HOUR_MS: i64 = 3_600_000;
 /// The counts of the others are read this often.
 const READ_EVERY: Duration = Duration::from_secs(10);
-/// The connections of the census to one relay in an hour (docs/spec/collect.md#limits): collect leaves them free, also
-/// before the census opens them.
-const CENSUS_PER_RELAY: usize = 2;
+/// The connections of the census to one relay in an hour, two checks and one NIP-11 `GET`
+/// (docs/spec/collect.md#limits): collect leaves them free, also before the census opens them.
+const CENSUS_PER_RELAY: usize = 3;
+/// What the census opens to one relay between two reads, at most: a `GET`, or a redirect to the relay, comes 20 s after
+/// the connection before it, and an open 1 s after that (docs/spec/census.md#pace, rule 2). A canary relay can get the
+/// two opens of a probe there (docs/spec/collect.md#limits).
+const CENSUS_PER_RELAY_READ: usize = 2;
 /// What the census opens to one host between two reads, at most: it starts one connection a second to a host
 /// (docs/spec/census.md#pace, rule 2). Only a host with more than 4 relays has a host ceiling below those of its
 /// relays.
@@ -62,7 +66,7 @@ impl Others {
     fn told(&self, url: &str, host: &str) -> (usize, usize) {
         let of = |m: &HashMap<String, usize>, name| m.get(name).copied().unwrap_or(0);
         (
-            of(&self.relays, url).max(CENSUS_PER_RELAY),
+            (of(&self.relays, url) + CENSUS_PER_RELAY_READ).max(CENSUS_PER_RELAY),
             of(&self.hosts, host) + CENSUS_PER_READ,
         )
     }

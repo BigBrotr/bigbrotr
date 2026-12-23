@@ -1,6 +1,6 @@
-//! The `open` and `read` checks of a relay (docs/spec/census.md#checks) and their `checks` rows
-//! (docs/spec/census.md#check-result). `Check::row` maps what a dial and a read gave to a row, pure; `Reader` reads
-//! the frames of the answer to the `REQ` of the check, pure. The I/O that feeds them is `checks`.
+//! The `open`, `read` and `nip11` checks of a relay (docs/spec/census.md#checks) and their `checks` rows
+//! (docs/spec/census.md#check-result). `Check::row` maps what a dial, a read or a `GET` gave to a row, pure; `Reader`
+//! reads the frames of the answer to the `REQ` of the check, pure. The I/O that feeds them is `checks`.
 //!
 //! Every text of a relay is read for its type, its subscription and its prefix. Only the message of a `CLOSED` is
 //! stored, in `reason_text`, with its URLs and addresses replaced; no text of a relay is logged.
@@ -12,9 +12,12 @@ use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::dial::{DialError, Kept, Outcomes, Phases, Tcp};
+use bigbrotr_net::fetch::Fail;
 use bigbrotr_net::msg::RelayMsg;
 use bigbrotr_net::refused::{self, Answer};
 use bigbrotr_store::writer::{CheckKind, CheckRow, Family, Tcp as RowTcp};
+
+use crate::nip11::{self, Bad};
 
 /// The `method` of the census checks of this version (`census-v1`, docs/spec/census.md#check-result).
 pub const METHOD: u8 = 1;
@@ -104,12 +107,41 @@ pub enum ReadEnd {
     Paused,
 }
 
+/// The answer to a `GET` of a NIP-11 document that is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Document {
+    /// The time of the fetch, its redirects included.
+    pub ms: u32,
+    pub doc_norm: [u8; 32],
+    /// The codes of the rules that the answer breaks (`nip11::conformance`).
+    pub conformance: Vec<String>,
+}
+
+/// Why a NIP-11 `GET` gave no document. No part of it holds a byte of the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoDocument {
+    Fetch(Fail),
+    /// Status 200, with a body that is no document.
+    Body(Bad),
+}
+
+impl std::fmt::Display for NoDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoDocument::Fetch(e) => e.fmt(f),
+            NoDocument::Body(e) => e.fmt(f),
+        }
+    }
+}
+
 /// One check of a relay, as its row stores it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
     Open(Open),
     /// The `read` on the socket of the `open`; `None` after a failed `open`.
     Read(Option<Read>),
+    /// The `GET` of the NIP-11 document. The `doc` of its row is the version that `documents` chooses.
+    Nip11(Result<Document, NoDocument>),
     /// The host of the relay is paused after a refused answer: the check of this type did not run
     /// (docs/spec/census.md#cadence).
     Paused(CheckKind),
@@ -131,6 +163,7 @@ impl Check {
                 r
             }
             Check::Read(Some(read)) => read_row(read, row(CheckKind::Read, CheckStatus::Ok)),
+            Check::Nip11(got) => nip11_row(got, row(CheckKind::Nip11, CheckStatus::Ok)),
             Check::Paused(kind) => {
                 let mut r = row(*kind, CheckStatus::Skip);
                 r.reason = Some(CheckReason::Monitor);
@@ -159,17 +192,7 @@ fn open_row(o: &Open, mut r: CheckRow) -> CheckRow {
     let Some(e) = o.failure else {
         return r;
     };
-    let (status, reason) = match e {
-        // No connection was made: a pace decision of this installation, no relay evidence.
-        DialError::Paused(_) | DialError::Revisit => (CheckStatus::Skip, CheckReason::Monitor),
-        DialError::NotApplicable => (CheckStatus::Skip, CheckReason::NotApplicable),
-        // No route for any family on this host, or no proxy: a local fault (docs/spec/census.md#refused, "Local
-        // faults").
-        DialError::Monitor | DialError::ProxyUnreachable => {
-            (CheckStatus::Unknown, CheckReason::Monitor)
-        }
-        other => (CheckStatus::Fail, other.reason()),
-    };
+    let (status, reason) = undialed(e);
     (r.status, r.reason) = (status, Some(reason));
     if let DialError::Http(status) = e {
         r.http_status = Some(status);
@@ -181,6 +204,48 @@ fn open_row(o: &Open, mut r: CheckRow) -> CheckRow {
     if r.status != CheckStatus::Skip {
         // Our own words: `DialError` names no URL and no address.
         r.reason_text = e.to_string();
+    }
+    r
+}
+
+/// The status and the reason of a check whose connection ended with `e`.
+fn undialed(e: DialError) -> (CheckStatus, CheckReason) {
+    match e {
+        // No connection was made: a pace decision of this installation, no relay evidence.
+        DialError::Paused(_) | DialError::Revisit => (CheckStatus::Skip, CheckReason::Monitor),
+        DialError::NotApplicable => (CheckStatus::Skip, CheckReason::NotApplicable),
+        // No route for any family on this host, or no proxy: a local fault (docs/spec/census.md#refused, "Local
+        // faults").
+        DialError::Monitor | DialError::ProxyUnreachable => {
+            (CheckStatus::Unknown, CheckReason::Monitor)
+        }
+        other => (CheckStatus::Fail, other.reason()),
+    }
+}
+
+fn nip11_row(got: &Result<Document, NoDocument>, mut r: CheckRow) -> CheckRow {
+    let why = match got {
+        Ok(answer) => {
+            r.ms = Some(answer.ms);
+            r.doc_norm = Some(answer.doc_norm);
+            r.conformance.clone_from(&answer.conformance);
+            r.rule_version = nip11::RULE_VERSION;
+            return r;
+        }
+        Err(why) => why,
+    };
+    let (status, reason) = match why {
+        NoDocument::Fetch(Fail::Dial(e)) => undialed(*e),
+        NoDocument::Fetch(e) => {
+            r.http_status = e.http_status();
+            (CheckStatus::Fail, e.reason())
+        }
+        NoDocument::Body(_) => (CheckStatus::Fail, CheckReason::Protocol),
+    };
+    (r.status, r.reason) = (status, Some(reason));
+    if status != CheckStatus::Skip {
+        // Our own words: neither error names a URL, an address or a byte of the answer.
+        r.reason_text = why.to_string();
     }
     r
 }

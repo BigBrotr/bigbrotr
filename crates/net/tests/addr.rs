@@ -152,7 +152,7 @@ mod addr {
                 Part::CENSUS.other_sockets,
             ),
             (
-                "| new connections per relay | the rest | 2 an hour | 12 an hour |",
+                "| new connections per relay | the rest | 3 an hour | 12 an hour |",
                 12,
                 CONNECTIONS_PER_RELAY,
             ),

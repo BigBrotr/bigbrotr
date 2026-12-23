@@ -13,22 +13,23 @@ use bigbrotr_core::{Access, RelayId, SessionId};
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
-    CensusEpoch, CheckKind, CheckRow, Checked, Families, Family, HostCopy, ProbeSlot, Refused,
-    RelayCopy, Round, RoundRow, SessionMethod, SessionRow, StateLogRow, Tcp, Verify,
+    CensusEpoch, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy, ProbeSlot,
+    Refused, RelayCopy, Round, RoundRow, SessionMethod, SessionRow, StateLogRow, Tcp, Verify,
 };
 
 /// 2026-12-09 22:13:20 UTC: the time of the measured rows.
 const T0: i64 = 1_796_854_400_000;
 
 /// The census tables, with the step of the chain that writes each (docs/spec/census.md#storage, the issue order):
-/// copies of hosts, then relays; checks and the state log at once; rounds; relay_latest.
-const STEPS: [(&str, u8); 6] = [
+/// copies of hosts, then relays; documents; checks and the state log at once; rounds; relay_latest.
+const STEPS: [(&str, u8); 7] = [
     ("hosts", 0),
     ("relays", 1),
-    ("checks", 2),
-    ("relay_state_log", 2),
-    ("rounds", 3),
-    ("relay_latest", 4),
+    ("docs", 2),
+    ("checks", 3),
+    ("relay_state_log", 3),
+    ("rounds", 4),
+    ("relay_latest", 5),
 ];
 
 fn host(id: u32) -> HostCopy {
@@ -60,6 +61,23 @@ fn check(kind: CheckKind, host: u32, relay: u32, at_ms: i64) -> CheckRow {
     c
 }
 
+/// The document `n`, whose name of 32 digits stands for its SHA-256, and the `nip11` check that found it.
+fn doc(n: u32, host: u32, relay: u32, at_ms: i64) -> (DocRow, CheckRow) {
+    let sha256 = <[u8; 32]>::try_from(format!("{n:032}").as_bytes()).unwrap();
+    let mut c = check(CheckKind::Nip11, host, relay, at_ms);
+    (c.doc, c.doc_norm) = (Some(sha256), Some(sha256));
+    c.conformance = vec!["cors".to_owned(), "type:name".to_owned()];
+    c.rule_version = 1;
+    let row = DocRow {
+        sha256,
+        body: format!("{{\"version\":\"{n}\"}}"),
+        first_at_ms: at_ms,
+        facts: format!("{{\"version\":\"{n}\"}}"),
+        rule_version: 1,
+    };
+    (row, c)
+}
+
 fn round(subjects: u32) -> RoundRow {
     RoundRow {
         started_ms: T0,
@@ -88,7 +106,8 @@ fn change(relay: u32, at_ms: i64, round: u32) -> StateLogRow {
 }
 
 /// One round of three relays on two hosts: an `open` and a `read` row per relay, a failed `open` with its reason, a
-/// round row, a state change, a validation (round 0), and the `relay_latest` row of each check.
+/// `nip11` row with its document, a round row, a state change, a validation (round 0), and the `relay_latest` row of
+/// each check.
 fn fixture() -> CensusEpoch {
     let mut e = CensusEpoch::new();
     e.push_host_copy(host(1)).unwrap();
@@ -106,6 +125,9 @@ fn fixture() -> CensusEpoch {
     checks[4].status = CheckStatus::Fail;
     checks[4].reason = Some(CheckReason::Timeout);
     checks[4].reason_text = "connect timed out".to_owned();
+    let (row, nip11) = doc(1, 1, 10, T0 + 20_000);
+    e.push_doc(row);
+    checks.push(nip11);
     let checked: Vec<_> = checks
         .into_iter()
         .map(|c| e.push_check(&one, c).unwrap())
@@ -134,8 +156,8 @@ async fn count(db: &TempDb, sql: &str) -> u64 {
     db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
 
-/// Every row of the census tables, with no merge (`FINAL` would hide a row written twice), as TSV. The fixture has no
-/// binary column, so the text is UTF-8.
+/// Every row of the census tables, with no merge (`FINAL` would hide a row written twice), as TSV. The binary columns
+/// of the fixture hold digits, so the text is UTF-8.
 async fn dump(db: &TempDb) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     for (table, _) in STEPS {
@@ -152,16 +174,17 @@ async fn dump(db: &TempDb) -> Vec<(&'static str, String)> {
     out
 }
 
-/// The rows that break the order of docs/spec/census.md#storage: a check or a state change whose relay or host has
-/// no copy, a relay copy whose host has none, a `relay_latest` row with no `checks` row of the same
-/// `(type, host, relay, at, port)`, and a round with fewer stored checks than its subjects (the tests push every
-/// check of a round in the epoch of its round row or before).
+/// The rows that break the order of docs/spec/census.md#storage: a check or a state change whose relay or host has no
+/// copy, a relay copy whose host has none, a check whose document has no row, a `relay_latest` row with no `checks` row
+/// of the same `(type, host, relay, at, port)`, and a round with fewer stored checks than its subjects (the tests push
+/// every check of a round in the epoch of its round row or before).
 async fn orphans(db: &TempDb) -> Vec<(&'static str, u64)> {
-    const NAMES: [&str; 6] = [
+    const NAMES: [&str; 7] = [
         "check without relay copy",
         "check without host copy",
         "state change without relay copy",
         "relay copy without host copy",
+        "check without its document",
         "latest without check",
         "round with fewer checks than subjects",
     ];
@@ -174,6 +197,7 @@ async fn orphans(db: &TempDb) -> Vec<(&'static str, u64)> {
              (SELECT count() FROM checks WHERE host NOT IN (SELECT id FROM hosts)), \
              (SELECT count() FROM relay_state_log WHERE relay NOT IN (SELECT id FROM relays)), \
              (SELECT count() FROM relays WHERE host NOT IN (SELECT id FROM hosts)), \
+             (SELECT count() FROM checks WHERE doc IS NOT NULL AND doc NOT IN (SELECT sha256 FROM docs)), \
              (SELECT count() FROM relay_latest AS l LEFT ANTI JOIN \
               (SELECT toString(type) AS t, host, relay, at, port FROM checks) AS c \
               ON toString(l.type) = c.t AND l.host = c.host AND l.relay = c.relay AND l.at = c.at \
@@ -225,7 +249,7 @@ async fn failure_at_each_step_acknowledges_nothing() {
         assert_eq!(orphans(&db).await, [], "{table}");
         db.grant_insert_to("census", table).await;
         let ack = w.commit_census(&mut epoch).await.unwrap();
-        assert_eq!(ack.rows, 2 + 3 + 6 + 2 + 1 + 6, "{table}");
+        assert_eq!(ack.rows, 2 + 3 + 1 + 7 + 2 + 1 + 7, "{table}");
         assert_eq!(dump(&db).await, want, "{table}");
     }
 }
@@ -325,6 +349,12 @@ async fn random_epochs(seed: u64, epochs: u32) -> u32 {
                     changes += 1;
                 }
             }
+            if let Some(&(r, h)) = cited.first() {
+                let (row, nip11) = doc(n, h, r, T0 + i64::from(n) * 60_000 + 20);
+                e.push_doc(row);
+                e.push_check(&this, nip11).unwrap();
+                round_checks += 1;
+            }
             let dns_at = T0 + i64::from(n) * 60_000 + 50;
             rows.push((
                 check(CheckKind::Dns, host_only, 0, dns_at),
@@ -349,7 +379,7 @@ async fn random_epochs(seed: u64, epochs: u32) -> u32 {
                 carried_round = Some((this, round(round_checks)));
             }
         }
-        let fault = rng.below(7);
+        let fault = rng.below(8);
         if let Some(&(table, _)) = STEPS.get(usize::try_from(fault).unwrap()) {
             db.revoke_insert_from("census", table).await;
             if w.commit_census(&mut e).await.is_err() {
@@ -393,7 +423,7 @@ async fn round_after_its_checks() {
     w.commit_census(&mut epoch).await.unwrap_err();
     assert_eq!(
         count(&db, "SELECT count() FROM checks WHERE round = 1").await,
-        6
+        7
     );
     assert_eq!(count(&db, "SELECT count() FROM rounds").await, 0);
     assert_eq!(count(&db, "SELECT count() FROM relay_latest").await, 0);
@@ -405,8 +435,8 @@ async fn round_after_its_checks() {
     assert_eq!(orphans(&db).await, []);
     db.grant_insert_to("census", "relay_latest").await;
     w.commit_census(&mut epoch).await.unwrap();
-    assert_eq!(count(&db, "SELECT count() FROM relay_latest").await, 6);
-    assert_eq!(count(&db, "SELECT count() FROM checks").await, 6);
+    assert_eq!(count(&db, "SELECT count() FROM relay_latest").await, 7);
+    assert_eq!(count(&db, "SELECT count() FROM checks").await, 7);
     assert_eq!(orphans(&db).await, []);
 }
 
@@ -498,10 +528,11 @@ async fn inserts_carry_the_census_id() {
     for (table, rows) in [
         ("hosts", 2),
         ("relays", 3),
-        ("checks", 6),
+        ("docs", 1),
+        ("checks", 7),
         ("relay_state_log", 2),
         ("rounds", 1),
-        ("relay_latest", 6),
+        ("relay_latest", 7),
     ] {
         assert_eq!(
             count(&db, &format!("SELECT count() FROM {table}")).await,
@@ -544,7 +575,7 @@ async fn refused_inserts(db: &TempDb, table: &str) -> u64 {
         .unwrap()
 }
 
-// Property: the inserts of one census commit run in the order of docs/spec/census.md#storage: hosts, relays, then
+// Property: the inserts of one census commit run in the order of docs/spec/census.md#storage: hosts, relays, docs, then
 // checks and relay_state_log, then rounds, then relay_latest; each starts after the one before it finished, and each
 // table gets one insert. Source of truth: the query log of ClickHouse.
 #[tokio::test]
@@ -555,7 +586,7 @@ async fn steps_in_order() {
         .commit_census(&mut fixture())
         .await
         .unwrap();
-    let log = census_inserts(&db, 6).await;
+    let log = census_inserts(&db, STEPS.len()).await;
     let span = |at: u8| -> (i64, i64) {
         let of: Vec<&(String, i64, i64, u64)> = log
             .iter()
@@ -567,8 +598,8 @@ async fn steps_in_order() {
             of.iter().map(|x| x.2).max().unwrap(),
         )
     };
-    assert_eq!(log.len(), 6, "one insert per table: {log:?}");
-    for at in 1..=4 {
+    assert_eq!(log.len(), STEPS.len(), "one insert per table: {log:?}");
+    for at in 1..=5 {
         assert!(span(at - 1).1 <= span(at).0, "step {at}: {log:?}");
     }
 }
@@ -633,8 +664,8 @@ async fn full_chain_waits() {
     drop(tx);
     chain.await.unwrap();
 
-    // Epoch 1: hosts, relays, checks, relay_state_log, rounds, relay_latest; epoch 2: its checks (its copies exist).
-    let log = census_inserts(&db, 7).await;
+    // Epoch 1: each table; epoch 2: its checks (its copies exist).
+    let log = census_inserts(&db, STEPS.len() + 1).await;
     let rounds: Vec<_> = log.iter().filter(|(t, ..)| t == "rounds").collect();
     let checks: Vec<_> = log.iter().filter(|(t, ..)| t == "checks").collect();
     assert_eq!((rounds.len(), checks.len()), (1, 2), "{log:?}");
@@ -945,7 +976,7 @@ async fn stop_mid_epoch_leaves_no_orphan() {
     let mut next = db.census_writer().await;
     let mut again = fixture();
     let ack = next.commit_census(&mut again).await.unwrap();
-    assert_eq!(ack.rows, 2 + 3 + 6 + 2 + 1 + 6);
+    assert_eq!(ack.rows, 2 + 3 + 1 + 7 + 2 + 1 + 7);
     assert_eq!(count(&db, "SELECT count() FROM hosts").await, 2);
     assert_eq!(count(&db, "SELECT count() FROM relays").await, 3);
     assert_eq!(count(&db, "SELECT count() FROM rounds").await, 1);
@@ -1133,6 +1164,8 @@ async fn check_columns_read_back() {
     c.probe_event = Some([0x01; 32]);
     c.probe_slot = Some(ProbeSlot::D);
     c.probe_age_s = Some(3_600);
+    c.conformance = vec!["cors".to_owned(), "legacy:tags".to_owned()];
+    c.rule_version = 1;
     let checked = e.push_check(&Round::open(7, 3), c).unwrap();
     e.push_latest(checked, Some(Health::Flaky));
     let eight = Round::open(8, 1);
@@ -1196,8 +1229,8 @@ async fn check_columns_read_back() {
              toString(events), toString(toUnixTimestamp64Milli(last_at)), hex(assumeNotNull(doc)), \
              hex(assumeNotNull(doc_norm)), toString(a), toString(aaaa), toString(cname), toString(ns), \
              toString(ptr), hex(assumeNotNull(cert)), toString(verify), toString(tls_version), \
-             toString(ip_edition), hex(assumeNotNull(probe_event)), toString(probe_slot), toString(probe_age_s)]) \
-             FROM checks WHERE type = 'ssl'",
+             toString(ip_edition), hex(assumeNotNull(probe_event)), toString(probe_slot), toString(probe_age_s), \
+             toString(conformance), toString(rule_version)]) FROM checks WHERE type = 'ssl'",
         )
         .fetch_one()
         .await
@@ -1244,6 +1277,8 @@ async fn check_columns_read_back() {
         &"01".repeat(32),
         "d",
         "3600",
+        "['cors','legacy:tags']",
+        "1",
     ];
     assert_eq!(row, want);
     let latest: (String, String, u16, String, String, Option<u32>, String, String, String) = db

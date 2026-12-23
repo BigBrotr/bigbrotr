@@ -7,6 +7,7 @@
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{CensusRelays, Health, RelayState, Vantage};
+use bigbrotr_core::pace::OPEN_READ_S;
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
@@ -22,10 +23,6 @@ use serde_json::{Map, Value, json};
 use crate::canary::{Pool, Pools};
 use crate::cycle::SLICE_MS;
 use crate::installation::Installation;
-
-/// The interval of the `open` + `read` check of an `active` relay that answers (start value,
-/// docs/spec/census.md#cadence).
-pub const OPEN_READ_S: u64 = 1_800;
 
 /// The distinct addresses of the newest census `open` of the `active` and of the `dormant` relays, the CDN addresses
 /// apart (`lookup::address_counts`).
@@ -173,7 +170,7 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
             },
         }),
         round_s: SLICE_MS.unsigned_abs() / 1_000,
-        open_read_s: OPEN_READ_S,
+        open_read_s: u64::from(OPEN_READ_S),
         last_check_ms: s.last_check_ms,
         registry: Registry {
             relays: sum(false),

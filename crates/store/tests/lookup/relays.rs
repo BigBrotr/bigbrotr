@@ -754,18 +754,18 @@ fn evidence_cases() -> Vec<Shown> {
             Unknown,
         )
         .on(40),
-        // 1,100 relays: 1,800 s x 37 = 66,600 s, above the 6 h of a `down` relay
+        // 1,100 relays: 1,800 s x 55 = 99,000 s, above the 6 h of a `down` relay
         shown(
-            "down, 1,100 on the host, 3 x 18.5 h",
+            "down, 1,100 on the host, 3 x 27.5 h",
             "down",
-            |r, h| answered(r, h, NOW - 3 * 66_600_000).into(),
+            |r, h| answered(r, h, NOW - 3 * 99_000_000).into(),
             Down,
         )
         .on(1_100),
         shown(
             "down, 1,100 on the host, 1 ms later",
             "down",
-            |r, h| answered(r, h, NOW - 3 * 66_600_000 - 1).into(),
+            |r, h| answered(r, h, NOW - 3 * 99_000_000 - 1).into(),
             Unknown,
         )
         .on(1_100),
