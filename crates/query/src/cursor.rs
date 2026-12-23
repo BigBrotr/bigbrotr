@@ -6,6 +6,7 @@ use std::fmt;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::ProblemField;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::ReadError;
@@ -51,13 +52,7 @@ impl Cursor {
     /// The text of a `next` value. A text that is not one, or over `MAX_BYTES`, is `400 invalid-filter` on the field
     /// `cursor`; its filter is checked by `key`.
     pub fn parse(text: &str) -> Result<Cursor, ReadError> {
-        let bad = |reason: &str| invalid(vec![ProblemField::new("cursor", reason.to_owned())]);
-        if text.len() > MAX_CHARS {
-            return Err(bad("longer than 512 bytes"));
-        }
-        let bytes = from_b64url(text).ok_or_else(|| bad("not base64url without padding"))?;
-        let wire: Wire =
-            serde_json::from_slice(&bytes).map_err(|_| bad("not a cursor of a page"))?;
+        let wire: Wire = decode(text)?;
         let id = hex32(&wire.k.1).ok_or_else(|| bad("not a cursor of a page"))?;
         let hash = hex8(&wire.f).ok_or_else(|| bad("not a cursor of a page"))?;
         Ok(Cursor {
@@ -85,10 +80,26 @@ impl fmt::Display for Cursor {
             k: (self.key.at, hex::encode(self.key.id.0)),
             f: hex::encode(self.hash),
         };
-        // a number and two strings of hex: serde_json has no error to give for them
-        let json = serde_json::to_vec(&wire).unwrap_or_default();
-        f.write_str(&b64url(&json))
+        f.write_str(&encode(&wire))
     }
+}
+
+/// The JSON `T` of a cursor from its text; `400 invalid-filter` for a text that is none, or over `MAX_BYTES`.
+pub(crate) fn decode<T: DeserializeOwned>(text: &str) -> Result<T, ReadError> {
+    if text.len() > MAX_CHARS {
+        return Err(bad("longer than 512 bytes"));
+    }
+    let bytes = from_b64url(text).ok_or_else(|| bad("not base64url without padding"))?;
+    serde_json::from_slice(&bytes).map_err(|_| bad("not a cursor of a page"))
+}
+
+/// The text of the cursor `wire`, a struct of numbers and strings: `serde_json` has no error to give for one.
+pub(crate) fn encode(wire: &impl Serialize) -> String {
+    b64url(&serde_json::to_vec(wire).unwrap_or_default())
+}
+
+fn bad(reason: &str) -> ReadError {
+    invalid(vec![ProblemField::new("cursor", reason.to_owned())])
 }
 
 /// 64 lower-case hex characters.
@@ -110,7 +121,7 @@ fn lower_hex(text: &str, chars: usize) -> Option<Vec<u8>> {
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// base64url with no padding (RFC 4648, section 5).
-fn b64url(bytes: &[u8]) -> String {
+pub(crate) fn b64url(bytes: &[u8]) -> String {
     let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
     for chunk in bytes.chunks(3) {
         let n = chunk

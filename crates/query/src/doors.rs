@@ -115,12 +115,26 @@ impl Query {
         what: &str,
         rest: Rest,
     ) -> Result<Vec<T>, LookupError> {
+        self.read_with(sql, &[], what, rest).await
+    }
+
+    /// `read` of a statement with parameters, each its name and its value as text.
+    pub(crate) async fn read_with<T: clickhouse::RowOwned + clickhouse::RowRead>(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+        what: &str,
+        rest: Rest,
+    ) -> Result<Vec<T>, LookupError> {
         let left = rest.ends.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(late(what));
         }
         let log = format!("query {what}");
-        self.statement(sql, left, Some(rest.budget.max_rows_to_read), log)
+        let query = self.statement(sql, left, Some(rest.budget.max_rows_to_read), log);
+        params
+            .iter()
+            .fold(query, |query, (name, value)| query.param(name, value))
             .fetch_all()
             .await
             .map_err(|source| unread(what, source))

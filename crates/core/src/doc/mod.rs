@@ -117,7 +117,7 @@ pub use stats::{
     SpotChecksFormat, SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket, StatedLimit,
     StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
     StatsRelayDoc, StatsRelayFormat, Targets, Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc,
-    ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot,
+    ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot, share,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,

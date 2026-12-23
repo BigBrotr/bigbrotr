@@ -329,7 +329,7 @@ impl std::error::Error for AnalyticsError {}
 /// `part / whole`, `None` when `whole` is 0. Every integer of a document is below 2^53 (docs/spec/api.md#conventions),
 /// so both counts are exact in f64 and the share is the one rounding of the division.
 #[allow(clippy::as_conversions)]
-fn share(part: u64, whole: u64) -> Option<f64> {
+pub fn share(part: u64, whole: u64) -> Option<f64> {
     (whole > 0).then(|| part as f64 / whole as f64)
 }
 
