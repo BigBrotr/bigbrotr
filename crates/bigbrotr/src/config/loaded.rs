@@ -6,21 +6,30 @@ use bigbrotr_query::config::{
 };
 use bigbrotr_store::disk;
 
+use super::census;
 use super::keys::{self, KEYS};
 use super::{
     Config, Derived, DiskFreeMin, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, TOR,
     WORKING_MEMORY,
 };
 
-/// `config` and `derived` as `bigbrotr.config/1` holds them. A key that names a secret file gives its path.
+/// `config` and `derived` as `bigbrotr.config/1` holds them. A key that names a secret file gives its path, and
+/// `[census] directories` the name and the host of each entry, because a query can hold a token.
 pub(crate) fn loaded(config: &Config, derived: &Derived) -> Loaded {
     let k = &derived.collect;
     Loaded {
         values: KEYS
             .iter()
-            .map(|key| KeyValue {
-                key: key.path(),
-                value: keys::json(key, config),
+            .map(|key| {
+                let key_path = key.path();
+                let value = match key_path.as_str() {
+                    "census.directories" => census::shown(&config.census.directories),
+                    _ => keys::json(key, config),
+                };
+                KeyValue {
+                    key: key_path,
+                    value,
+                }
             })
             .collect(),
         memory: MemorySplit {

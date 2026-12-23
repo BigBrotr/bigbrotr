@@ -680,6 +680,8 @@ fn config_document() {
         let want = match path {
             "resources.memory" => serde_json::json!("12.5GB"),
             "serve.allowed_origins" => serde_json::json!(["https://app.example.org"]),
+            // docs/spec/config.md#census: the query of the URL can hold a token
+            "census.directories" => serde_json::json!(["watch (https://api.example.org)"]),
             _ => value(written),
         };
         assert_eq!(got.value, want, "{path}");

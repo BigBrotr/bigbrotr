@@ -79,7 +79,7 @@ sets! {
         query("requires", "Requires", "What the relay asks for before it serves.", one_of(words::<Requires>())),
         query("country", "Country", "The countries of the addresses: two letters of ISO 3166.", list(text())),
         query("url", "URL", "The one relay of this URL.", text()),
-        query("q", "Text", "A part of the URL, in any case.", text()),
+        query("q", "Host", "A part of the host, in any case.", text()),
     ];
     RelayOrder = [query("sort", "Sort", "The field that orders the list, with its one direction. Without it: \
         `events_30d`.", one_of(words::<Sort>()))];

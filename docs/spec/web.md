@@ -248,7 +248,7 @@ Relays   List · By country and network · Compare
 1,184 candidates · 27 aliases · 9 paused (rate limit) · 3 refuse this installation
 Tor · NIP-77 tested · Search (NIP-50) · Paid · Largest
 view directory|collection · scope collected|known · network clearnet|tor|i2p|loki · health up|flaky|down|unknown
-requires auth|payment · NIP 77 tested|42 tested|50 declared|45 declared · [ a host or a name ]   411 match · Export CSV
+requires auth|payment · NIP 77 tested|42 tested|50 declared|45 declared · [ a part of a host ]   411 match · Export CSV
 [ ] relay                      health  reachable, 30 d   open, median 24 h  access         writes          keeps                    declared by      software, NIPs
 [ ] wss://relay.damus.io       up      99.2 % of 696 h   88 ms              open           accepted, kept  90 d measured            41,200 authors   strfry 1.0.4 · 11 42 45 50 77
 [ ] wss://nostr.wine           up      98.8 % of 690 h   142 ms             auth, payment  not tested      not audited              9,120 authors    nostr-rs-relay 0.9.0 · 11 42

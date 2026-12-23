@@ -516,7 +516,7 @@ async fn read(
     Ok(Document(doc))
 }
 
-/// The number of relays whose URL holds a text.
+/// The number of relays whose host holds a text.
 #[utoipa::path(get, path = "/v1/find/{q}")]
 async fn find(caller: Caller, Path(q): Path<String>) -> Result<Document<Value>, Problem> {
     let filter = RelayFilter {
@@ -791,7 +791,7 @@ async fn public_hides_secret_paths() {
         }
     }
     for (q, ops, others) in [
-        (&KEYS[0][..12], 1, 0),
+        (&KEYS[0][..12], 0, 0),
         ("paid.example", 3, 3),
         ("example", 6, 6),
     ] {
