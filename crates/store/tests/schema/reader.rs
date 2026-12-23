@@ -248,6 +248,8 @@ async fn reader_cannot_raise_limits() {
         ("read_overflow_mode", "'break'"),
         ("use_skip_indexes", "0"),
         ("use_concurrency_control", "0"),
+        ("http_wait_end_of_query", "0"),
+        ("cancel_http_readonly_queries_on_client_close", "0"),
         ("workload", "'reads_operator'"),
         ("readonly", "2"),
     ] {
@@ -452,11 +454,11 @@ async fn reader_logs_in_while_the_file_runs() {
     );
 }
 
-// Property: the reads take at most half the cores of the host, and the operator's reads come first among them: the
-// workload reads has max_concurrent_threads = half the CPUs, and in it are reads_operator and, after it, reads_public
-// with half of them. No writer user has a workload,
-// so ClickHouse does not schedule its statements. Source of truth: docs/spec/api.md#sql-limits (the workload tree) and the processors of /proc/cpuinfo of this
-// host, where the engine of compose.yaml runs with no CPU limit: not the max_threads default that migrate reads.
+// Property: the reads take at most half the cores of the host, and the anonymous ones at most half of those, with half
+// of the operator's weight: the workload reads has max_concurrent_threads = half the CPUs, and in it are
+// reads_operator and reads_public. No writer user has a workload, so ClickHouse does not schedule its statements.
+// Source of truth: docs/spec/api.md#sql-limits (the workload tree) and the processors of /proc/cpuinfo of this host,
+// where the engine of compose.yaml runs with no CPU limit: not the max_threads default that migrate reads.
 #[tokio::test]
 async fn workloads_split_the_cores() {
     let db = TempDb::new().await;
@@ -497,7 +499,7 @@ async fn workloads_split_the_cores() {
                 "reads_public".to_owned(),
                 "reads".to_owned(),
                 format!(
-                    "CREATE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = {}",
+                    "CREATE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {}",
                     (half / 2).max(1)
                 )
             ),
@@ -566,7 +568,7 @@ fn want(reader: (u64, u64, u64), public: (u64, u64), threads: (u64, u64)) -> Hel
                 threads.0
             ),
             format!(
-                "CREATE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = {}",
+                "CREATE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {}",
                 threads.1
             ),
         ],

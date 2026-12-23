@@ -18,6 +18,21 @@ async fn read(db: &TempDb, user: &str, sql: &str) -> Result<Vec<String>, String>
         .map_err(|e| e.to_string())
 }
 
+/// A read of about 30 ms of CPU, which answers 500000. A thread asks for a CPU slot again after 10 ms of CPU, so a
+/// shorter read answers also when none is free.
+const WORK: &str =
+    "SELECT toString(count()) FROM numbers(500000) WHERE length(MD5(toString(number))) = 16";
+
+/// The queries of `user` that run now.
+async fn running(db: &TempDb, user: &str) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM system.processes WHERE user = ?")
+        .bind(user)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
 /// The rows that `EXPLAIN ESTIMATE` of `sql` counts as `user`, or the error. No setting goes with the statement.
 async fn estimate(db: &TempDb, user: &str, sql: &str) -> Result<u64, String> {
     let sql = format!("EXPLAIN ESTIMATE {}", fixture::views(db, sql));
@@ -92,9 +107,9 @@ async fn public_budget_is_of_the_engine() {
             "SELECT toString(length(range(materialize(toUInt64(150000000)))))",
             "MEMORY_LIMIT_EXCEEDED",
         ),
-        // 2.6 s for each block of 65,409 rows: over 5 s after the second.
+        // Over 20 s of CPU. Not a sleep: its thread would keep a CPU slot of the other tests for the whole 5 s.
         (
-            "SELECT toString(count()) FROM numbers(1000000) WHERE sleepEachRow(0.00004) = 0",
+            "SELECT toString(count()) FROM numbers(20000000) WHERE length(SHA512(repeat(toString(number), 200))) = 64",
             "TIMEOUT_EXCEEDED",
         ),
     ] {
@@ -111,24 +126,36 @@ async fn public_budget_is_of_the_engine() {
     );
 }
 
-// Property: the anonymous reads have 8 slots, and none of the operator's. While 8 queries of `reader_public` run (each
-// is held by a client that reads one row of a long answer), its ninth fails with TOO_MANY_SIMULTANEOUS_QUERIES, and
-// `reader` answers; with a slot free again, `reader_public` answers. Source of truth: the 8 of
-// docs/spec/api.md#budget, and system.processes read as the admin user.
+// Property: a client that does not read its answer stops no other read. While 7 of them each hold an answer of 20 MB
+// (7 is every CPU slot of `reads_public` on up to 31 cores), an eighth anonymous read answers. Each held one keeps a
+// query slot; those are 8, and none of the operator's: with the eighth held, the ninth fails with
+// TOO_MANY_SIMULTANEOUS_QUERIES, and `reader` answers; with a slot free again, `reader_public` answers. Source of
+// truth: the 8 of docs/spec/api.md#budget, docs/spec/api.md#public-slots, and system.processes read as the admin user.
 #[tokio::test]
 async fn public_fills_only_its_slots() {
     let db = TempDb::new().await;
     let (reader, public) = (db.reader().await, db.reader_public().await);
-    let mut held = Vec::new();
-    for _ in 0..8 {
+    let hold = async || {
         let mut rows = db
             .clickhouse_as(&public)
-            .query("SELECT repeat('x', 1000) FROM numbers(90000)")
+            .query("SELECT repeat('x', 1000000) FROM numbers(20)")
             .fetch::<String>()
             .unwrap();
         assert!(rows.next().await.unwrap().is_some());
-        held.push(rows);
+        rows
+    };
+    let mut held = Vec::new();
+    for _ in 0..7 {
+        held.push(hold().await);
     }
+    assert_eq!(
+        read(&db, &public, WORK).await,
+        Ok(vec!["500000".to_owned()]),
+        "the eighth, beside 7 clients that do not read"
+    );
+    // An answered query stays in the list of the server for a moment.
+    while running(&db, &public).await > 7 {}
+    held.push(hold().await);
     let ninth = read(&db, &public, "SELECT '1'").await;
     assert!(
         ninth
@@ -141,22 +168,46 @@ async fn public_fills_only_its_slots() {
         Ok(vec!["1".to_owned()])
     );
     drop(held);
-    loop {
-        let running: u64 = db
-            .clickhouse()
-            .query("SELECT count() FROM system.processes WHERE user = ?")
-            .bind(&public)
-            .fetch_one()
-            .await
-            .unwrap();
-        if running < 8 {
-            break;
-        }
-    }
+    while running(&db, &public).await == 8 {}
     assert_eq!(
         read(&db, &public, "SELECT '1'").await,
         Ok(vec!["1".to_owned()])
     );
+}
+
+// Property: long statements of the operator stop no anonymous read: beside 4 scans of `reader`, which together want 16
+// CPU slots of the workload `reads` (all of them on up to 32 cores), an anonymous read answers. Source of truth:
+// docs/spec/api.md#public-slots.
+#[tokio::test]
+async fn operator_scans_stop_no_public_read() {
+    let db = TempDb::new().await;
+    let (reader, public) = (db.reader().await, db.reader_public().await);
+    let scans: Vec<_> = (0..4)
+        .map(|_| {
+            let ch = db.clickhouse_as(&reader);
+            tokio::spawn(async move {
+                ch.query(
+                    "SELECT count() FROM numbers_mt(1000000000000) WHERE cityHash64(number) = 1",
+                )
+                .execute()
+                .await
+            })
+        })
+        .collect();
+    while running(&db, &reader).await < 4 {
+        assert!(scans.iter().all(|s| !s.is_finished()), "a scan ended");
+    }
+    let answer = read(&db, &public, WORK).await;
+    db.clickhouse()
+        .query("KILL QUERY WHERE user = ? SYNC")
+        .bind(&reader)
+        .execute()
+        .await
+        .unwrap();
+    for scan in scans {
+        assert!(scan.await.unwrap().is_err(), "killed");
+    }
+    assert_eq!(answer, Ok(vec!["500000".to_owned()]));
 }
 
 // Property: the schema file gives `reader_public` the profile, the workload, the login and the grants of the

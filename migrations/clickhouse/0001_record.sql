@@ -874,7 +874,9 @@ GRANT INSERT ON alias_tests TO census;
 
 CREATE DATABASE IF NOT EXISTS bb;
 
--- The CPU share of every read: reads take at most half the cores; inside the reads the operator comes first.
+-- The CPU share of every read: reads take at most half the cores, and the anonymous ones at most half of those. While
+-- both wait for a slot, the operator takes two turns and the anonymous reads one. Never a lower priority for them: a
+-- priority is strict, and one long scan of the operator would end each anonymous read by its time.
 -- The writers have no workload: a query with none is not scheduled, so a writer never waits for a CPU slot.
 -- Replaced at each run, so a server with other values takes these: the engine has no ALTER WORKLOAD, a replaced
 -- workload keeps its children, and no read sees the replace (docs/spec/data.md#global-objects).
@@ -882,7 +884,7 @@ CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
 CREATE OR REPLACE WORKLOAD all;
 CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};
 CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
-CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = {public_threads:UInt64};
+CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {public_threads:UInt64};
 
 -- readonly = 2 lets a query set every setting that has no constraint: each setting that would pass a limit is CONST
 -- (docs/spec/api.md#sql-limits). A profile is created empty when it is missing and then set whole, so a server with
@@ -957,6 +959,8 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows
     use_skip_indexes_if_final = 1 CONST,
     use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
+    http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
+    cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
     workload = 'reads_public' CONST;
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {password:String};
 ALTER USER reader_public SETTINGS PROFILE 'bb_public';

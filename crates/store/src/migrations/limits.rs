@@ -106,7 +106,7 @@ impl ReaderLimits {
     /// The statement of the schema file that makes the workload `reads_public`, with half of this CPU share.
     fn public_workload(&self) -> String {
         format!(
-            "CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = {}",
+            "CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {}",
             public_threads(self.threads)
         )
     }
