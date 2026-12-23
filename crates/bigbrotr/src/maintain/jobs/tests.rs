@@ -463,8 +463,8 @@ async fn no_heavy_step_without_go_ahead() {
             "day_checks",
             "backup",
             "backup_verify",
-            "locators",
             "marked_days",
+            "locators",
             "compaction",
             "scrub"
         ]
@@ -877,7 +877,7 @@ async fn a_failing_locator_stops_no_other() {
 }
 
 // maintain::marked_days_close. Property: the mark of an insert day stays while bulk work has no go-ahead; then one run
-// gives the locator the rows of the day and removes the mark, after a locator that is due for its whole rebuild. When
+// gives the locator the rows of the day and removes the mark, before the whole rebuild of another locator starts. When
 // the chain marks the day again and again, the compaction and the scrub of the day still run. Source of truth:
 // docs/spec/code.md#maintain-jobs, docs/spec/data.md#locators, the rows of `marked_day`, and a count of `events` against
 // `id_index`.
@@ -901,7 +901,7 @@ async fn marked_days_close() {
     assert_eq!(marked(&db).await, both);
     queue(&db, Locator::ByTime).await;
     let (started, _) = with_go_ahead(&db, until_idle(&mut m, now)).await;
-    assert_eq!(started, ["locators", "marked_days"]);
+    assert_eq!(started, ["marked_days", "locators"]);
     assert_eq!(marked(&db).await, []);
     assert_eq!(unfound(&db).await, 0);
 
