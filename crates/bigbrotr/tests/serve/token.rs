@@ -97,9 +97,10 @@ fn new_list_remove() {
 }
 
 /// Property: what cannot be done changes no byte of the file and says why: a name that exists or is not 1 to 32
-/// characters of the set, a quota of another form, the last `ops` token, a removal without its name, a line that does
-/// not parse, a file that would be over the size of a secret file exit 2, and a name that is not there exits 4. Source of
-/// truth: the row of `token` in docs/spec/cli.md#short-commands, and docs/spec/security.md#secrets (4 KiB).
+/// characters of the set, a quota of another form, the last `ops` token, the last of all, a removal without its name, a
+/// line that does not parse, a file that would be over the size of a secret file exit 2, and a name that is not there
+/// exits 4. Source of truth: the row of `token` in docs/spec/cli.md#short-commands, and docs/spec/security.md#secrets
+/// (4 KiB).
 #[test]
 fn refusals() {
     let folder = Folder::new("token_refused");
@@ -138,6 +139,8 @@ fn refusals() {
         "0M",
         "-1M",
         "1M ops\nx",
+        "1M read\nmore bbt_1 1M",
+        "1M read\n#",
         "1M read",
         "unlimited ops",
         "",
@@ -161,6 +164,10 @@ fn refusals() {
         4,
         "no token of that name",
     );
+
+    folder.write(FILE, "lab bbt_1ab5ec4e7 1M read\n");
+    let args = ["token", "remove", "lab", "--confirm=lab"];
+    refused(&args, 2, "lab is the last token");
 
     folder.write(FILE, &format!("{good}bad bbt_5ec4e7 read\n"));
     for args in [

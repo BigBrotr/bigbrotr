@@ -131,7 +131,9 @@ fn new(path: &Path, name: &str, scope: Scope, quota: &str) -> Result<NewDoc, Fai
         )
     })?;
     let line = tokens::line(name, &random, quota, scope);
+    // A quota that holds a line end parses too, as a token or a comment that nobody asked for.
     let made = tokens::parse(&line).ok().and_then(|mut one| one.pop());
+    let made = made.filter(|_| !quota.contains(char::is_whitespace));
     let Some(token) = made else {
         return Err(Failure::usage(
             "the quota is refused".into(),
@@ -182,8 +184,9 @@ fn remove(path: &Path, name: &str) -> Result<ListDoc, Failure> {
     Ok(list(&left))
 }
 
-/// Refuses the removal of a token that is not there, and of the last one that opens the operator resources: after it
-/// nobody could read the status of the installation in a browser.
+/// Refuses the removal of a token that is not there, of the last one that opens the operator resources: after it nobody
+/// could read the status of the installation in a browser; and of the last one of all: serve refuses a file with none
+/// and goes on with the list it has, so the token would open on.
 fn removable(known: &[Token], name: &str) -> Result<(), Failure> {
     let Some(token) = known.iter().find(|t| t.name == name) else {
         return Err(Failure::not_found(
@@ -204,6 +207,16 @@ fn removable(known: &[Token], name: &str) -> Result<(), Failure> {
             ],
         ));
     }
+    if known.len() == 1 {
+        return Err(Failure::usage(
+            format!("{name} is the last token"),
+            "serve needs one, and with none in the file it goes on with those it has; nothing was changed".into(),
+            vec![
+                "bigbrotr token new <another name> --ops".into(),
+                format!("bigbrotr token remove {}", shell_word(name)),
+            ],
+        ));
+    }
     Ok(())
 }
 
@@ -216,7 +229,7 @@ fn change(
     let failed = |step: &str, e: &std::io::Error| {
         open::unusable("the tokens file", path, format!("{step}: {e}"), Vec::new())
     };
-    // The rules of a secret file first: they refuse a link and a file of another user.
+    // The rules of a secret file first: they refuse a device and a file of another user.
     open::text_of(path)?;
     let mut file = OpenOptions::new()
         .read(true)

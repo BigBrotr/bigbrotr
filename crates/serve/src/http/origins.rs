@@ -36,7 +36,10 @@ impl Crossing {
         let is_anonymous = app.is_public() && !has_credential(headers);
         match listed {
             Some(origin) if is_preflight || !is_anonymous => Crossing::Listed(origin),
-            listed if is_anonymous && !asks_for_token(headers) => Crossing::Everyone(listed),
+            // Of a preflight alone: a shared cache does not tell a request with this header from one without it.
+            listed if is_anonymous && !(is_preflight && asks_for_token(headers)) => {
+                Crossing::Everyone(listed)
+            }
             _ => Crossing::Nobody,
         }
     }
