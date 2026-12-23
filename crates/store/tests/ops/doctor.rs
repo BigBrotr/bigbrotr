@@ -172,7 +172,7 @@ async fn finds_seeded_faults() {
         relay: RelayId(u32::try_from(placeholder.get::<_, i32>(0)).unwrap()),
         method: Method::Import,
         access: Access::Anon,
-        first_seen_ms: W_MS,
+        first_seen_ms: W_MS - 1_000,
     });
     import.block(block, |_| Checkpoint::new()).await.unwrap();
     import.finish().await.unwrap();
