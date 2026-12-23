@@ -21,9 +21,10 @@ session (SIGTERM) and starts a fresh one. A session that ended by itself starts 
 ended within FAST seconds of their start, in a row: it starts the session once more with the fallback model
 (models.coordinator_fallback of tools/profile, default opus/high) and logs a "fallback:" line; when that one ends
 within FAST seconds too, the run stops. A session that lasts goes back to the model of .claude/settings.json.
-The beat: each tools/status run touches .git/loop.beat. A session with no beat for BEAT seconds (since its start or
-the last beat) is alive but idle or stuck: the supervisor ends it (SIGTERM, "session end: no beat") and starts a
-fresh one. BEAT is above the longest self-paced wait of /loop (60 minutes); docs/LOOP.md asks for a turn every 20.
+The beat: each tool call of the session or of one of its subagents touches .git/loop.beat (a hook in
+.claude/settings.json), and so does each tools/status run. A session with no beat for BEAT seconds (since its start or
+the last beat) is idle or stuck, and so are its subagents: the supervisor ends it (SIGTERM, "session end: no beat")
+and starts a fresh one. BEAT is above the longest self-paced wait of /loop (60 minutes); docs/LOOP.md asks for a turn every 20.
 A tick is one coordinator turn; this script does no turn itself. Log: .git/loop.log, one line per session start and end.
 Tested: --self-test, with a stub agent; and by hand, a real session with the flags of PERMISSION in the repository:
 a command that the hook forbids was blocked by the hook, and nothing waited for a person. What did wait: the trust
@@ -40,7 +41,7 @@ AGENT = "claude %s %s" % (PERMISSION, shlex.quote(PROMPT))
 TMP = os.environ.get("BB_TMPDIR", "/work/scratch/tmp")
 FALLBACK = "opus/high"        # models.coordinator_fallback when tools/profile cannot say
 POLL, PAUSE, FAST = 5, 60, 300   # seconds: choices
-BEAT = 75 * 60                   # seconds with no tools/status run before a restart: a choice
+BEAT = 75 * 60                   # seconds with no tool call before a restart: a choice
 CLAIMS = 200                     # lines kept in .git/loop.bundles: far more than the workers; a choice
 
 ME = os.path.abspath(__file__)
@@ -96,7 +97,7 @@ def environment():
         pass
     return env
 
-def quiet(start):  # seconds since the session started or tools/status last touched the beat, whichever is later
+def quiet(start):  # seconds since the session started or last touched the beat, whichever is later
     beat = os.path.getmtime(at("loop.beat")) if os.path.exists(at("loop.beat")) else 0
     return time.time() - max(start, beat)
 
