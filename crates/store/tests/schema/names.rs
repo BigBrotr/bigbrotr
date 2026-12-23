@@ -130,6 +130,8 @@ const TYPES: &[(&str, &str)] = &[
     ("keys_max", "Nullable(UInt64)"),
     ("keys_min", "Nullable(UInt64)"),
     ("kind", "UInt16"),
+    ("kind_list", "String"),
+    ("kinds", "Array(UInt16)"),
     ("kinds_skipped", "Array(Tuple(UInt16, UInt16))"),
     ("l1", "Float64"),
     ("last_created_at", "UInt64"),

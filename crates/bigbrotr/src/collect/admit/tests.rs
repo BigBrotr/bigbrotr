@@ -2153,6 +2153,7 @@ impl Actors {
             limits: Limits::start(MAX_EVENT_SIZE),
             lists: bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
             policy: Arc::new(policy),
+            live_lists: None,
             fingerprints: fingerprints(&run.map),
             verify: bigbrotr_net::verify::Verify::per_core(),
             bandwidth: None,

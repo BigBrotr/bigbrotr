@@ -1,0 +1,164 @@
+//! The checks of a 6 h cadence (docs/spec/census.md#cadence): `http` of a relay, which costs no connection, `dns` of a
+//! host, and `ssl` of a port of a host. Each subject has intervals of 6 h at an offset of its own
+//! (`Installation::interval`), and the first check of a relay of it in an interval makes its check. So the start of a
+//! census checks each subject once, and from then on the checks spread over the 6 h. A `skip` takes the turn of the
+//! interval too; an `unknown` one does not (`Periodic::of`), so it comes again with the next check of a relay.
+//!
+//! An `ssl` check is one connection to the relay: in the turn of the host, `GET_GAP` after the open before, with the
+//! shared budget of the relay that it is made for. A `dns` check is no connection to the relay.
+
+use bigbrotr_core::RelayId;
+use bigbrotr_core::url::Network;
+use bigbrotr_net::dial::Resolve;
+use bigbrotr_net::ssl;
+use bigbrotr_store::census_reads::{CensusRelay, Periodic};
+use bigbrotr_store::chain;
+use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow};
+use tokio::sync::Semaphore;
+use tokio::time::Instant;
+
+use super::{Checks, GET_GAP, Held, REDIRECT_MS};
+use crate::certificates;
+use crate::monitor::{Check, Subject};
+
+/// The interval of the `http`, `dns` and `ssl` checks (start value, docs/spec/census.md#cadence).
+pub(super) const PERIOD_MS: i64 = 21_600_000;
+
+/// The checks of a host that a relay of it made in a round.
+#[derive(Default)]
+pub(super) struct OfHost {
+    pub(super) rows: Vec<CheckRow>,
+    /// The certificate that the `ssl` check got.
+    pub(super) cert: Option<CertRow>,
+}
+
+impl<R: Resolve + Sync> Checks<'_, R> {
+    /// Whether no stored check of `what` took its turn in the interval that holds `at_ms`.
+    pub(super) fn turn(&self, what: Periodic, at_ms: i64) -> bool {
+        let id = match what {
+            Periodic::Http(relay) => relay,
+            Periodic::Dns(host) | Periodic::Ssl(host, _) => host,
+        };
+        let interval = |at| self.of.interval(id, PERIOD_MS, at);
+        let last = self.periodic.get(&what);
+        last.is_none_or(|last| interval(*last) < interval(at_ms))
+    }
+
+    /// Whether a check of the host of `r` is due at `at_ms`.
+    pub(super) fn host_due(&self, r: &CensusRelay, at_ms: i64) -> bool {
+        self.turn(Periodic::Dns(r.host), at_ms)
+            || self.turn(Periodic::Ssl(r.host, tls_port(r)), at_ms)
+    }
+
+    /// The `dns` check of the host of `r` when it is due and not in `made`. An overlay name has no records, and no
+    /// address to look up; a host that is an address has no records either.
+    pub(super) async fn dns(
+        &self,
+        r: &CensusRelay,
+        clock: &dyn chain::Clock,
+        places: &[Semaphore; 2],
+        made: &mut Vec<Periodic>,
+    ) -> OfHost {
+        let what = Periodic::Dns(r.host);
+        if made.contains(&what) || !self.turn(what, clock.now_ms()) {
+            return OfHost::default();
+        }
+        made.push(what);
+        // The round never closes the places.
+        let _place = places[0].acquire().await;
+        let s = of_host(r, clock.now_ms());
+        let not_applicable = |kind| Check::NotApplicable(kind).row(s);
+        let rows = if r.network != Network::Clearnet {
+            [CheckKind::Dns, CheckKind::Net, CheckKind::Geo]
+                .map(not_applicable)
+                .to_vec()
+        } else if r.url.ip().is_some() {
+            vec![not_applicable(CheckKind::Dns)]
+        } else {
+            let asked = Instant::now();
+            let records = self
+                .net
+                .resolver
+                .records(&self.net.guard, r.url.host())
+                .await;
+            let ms = u32::try_from(asked.elapsed().as_millis()).unwrap_or(u32::MAX);
+            vec![Check::Dns(records, ms).row(s)]
+        };
+        OfHost { rows, cert: None }
+    }
+
+    /// Adds to `host` the `ssl` check of the port of `r`, in the round that ends at `finished`, when it is due and not
+    /// in `made`. A check that the budget holds back, or whose turn comes too late, gives no row: the next check of a
+    /// relay of the host makes it.
+    pub(super) async fn ssl(
+        &self,
+        r: &CensusRelay,
+        clock: &dyn chain::Clock,
+        finished: i64,
+        places: &[Semaphore; 2],
+        made: &mut Vec<Periodic>,
+        host: &mut OfHost,
+    ) {
+        let port = tls_port(r);
+        let what = Periodic::Ssl(r.host, port);
+        let now = clock.now_ms();
+        if made.contains(&what) || !self.turn(what, now) {
+            return;
+        }
+        made.push(what);
+        if port == 0 {
+            let row = Check::NotApplicable(CheckKind::Ssl).row(of_host(r, now));
+            host.rows.push(row);
+            return;
+        }
+        let none = |why: &'static str| {
+            tracing::debug!(host = r.host, why, "a host has no ssl row in this check");
+        };
+        let turn = self.net.host_turn(&r.url, GET_GAP).await;
+        let _place = places[0].acquire().await;
+        let s = of_host(r, clock.now_ms());
+        if s.at_ms >= finished.saturating_add(REDIRECT_MS) {
+            return none("its turn came too long after the round");
+        }
+        let kept = self.kept(r.url.as_str(), s.at_ms);
+        let mut row = match self.budget(r, s.at_ms, kept).await {
+            Ok(_) => {
+                let net = self.net;
+                let shaken = ssl::handshake(&r.url, &net.guard, &net.resolver, &net.table);
+                let Some(shaken) = turn.open(Box::pin(shaken)).await else {
+                    return none("its connection would wait for the next hour");
+                };
+                let shaken = shaken.map_err(|failed| failed.reason);
+                let presented = shaken.as_ref().ok().and_then(|s| s.presented.as_ref());
+                let read = presented.map(certificates::read);
+                let cert = read
+                    .as_ref()
+                    .map(|(row, verify)| (row.fingerprint, *verify));
+                host.cert = read.map(|(row, _)| row);
+                Check::Ssl(shaken, cert).row(s)
+            }
+            Err(Held::Paused) => Check::Paused(CheckKind::Ssl).row(s),
+            Err(Held::Late) => return none("the shared budget let no connection of it go"),
+            Err(Held::Left) => return none("its relay is an alias or blocked now"),
+        };
+        row.port = port;
+        host.rows.push(row);
+    }
+}
+
+/// A check of the host of `r`: it cites no relay.
+fn of_host(r: &CensusRelay, at_ms: i64) -> Subject {
+    Subject {
+        relay: RelayId(0),
+        host: r.host,
+        at_ms,
+    }
+}
+
+/// The port whose certificate the `ssl` check of `r` reads; 0, no port, for a relay with no public certificate.
+fn tls_port(r: &CensusRelay) -> u16 {
+    match r.network == Network::Clearnet && r.url.tls() {
+        true => r.url.port(),
+        false => 0,
+    }
+}

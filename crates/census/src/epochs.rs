@@ -40,7 +40,8 @@ use bigbrotr_core::doc::{CheckStatus, Health};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::writer::{
-    CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, DocRow, Round, RoundRow,
+    CensusAck, CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, IpInfoRow, Round,
+    RoundRow,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -94,6 +95,14 @@ impl Epochs {
     }
 }
 
+/// What the checks of a round name by their hash or their address, and is not stored yet.
+#[derive(Debug, Default)]
+pub struct Contents {
+    pub docs: Vec<DocRow>,
+    pub certs: Vec<CertRow>,
+    pub ip_info: Vec<IpInfoRow>,
+}
+
 /// An open round: the epoch that it fills and the checks that the epoch took. Dropped, it stores nothing.
 #[must_use = "a round that is not sent stores nothing"]
 pub struct OpenRound<'e> {
@@ -110,17 +119,7 @@ impl OpenRound<'_> {
     /// fault of the census: it is not stored, and the log names its relay.
     pub async fn checks(&mut self, lock: &CensusLock, rows: Vec<CheckRow>) -> Result<(), Error> {
         let relays: Vec<RelayId> = rows.iter().map(|r| RelayId(r.relay)).collect();
-        let copies = lock.copies(&relays).await.map_err(Error::Store)?;
-        for (relay, host) in copies {
-            let id = relay.id.0;
-            if let Err(e) = self
-                .epoch
-                .push_host_copy(host)
-                .and_then(|()| self.epoch.push_relay_copy(relay))
-            {
-                tracing::warn!(relay = id, error = %e, "a copy is refused: the checks of its relay are not stored");
-            }
-        }
+        self.copies(lock, &relays).await?;
         for row in rows {
             let relay = RelayId(row.relay);
             // A `skip` is a check that did not run (docs/spec/census.md#check-result).
@@ -140,11 +139,33 @@ impl OpenRound<'_> {
         Ok(())
     }
 
-    /// Puts `docs`, the documents that the `nip11` checks of the round name, into its epoch.
-    pub fn docs(&mut self, docs: Vec<DocRow>) {
-        for doc in docs {
-            self.epoch.push_doc(doc);
+    /// Puts the copies of `relays` and of their hosts into the epoch. A check of a host cites no relay, so a round that
+    /// checked a host and none of its relays gives the relay that it did it for here, before `checks`.
+    pub async fn copies(&mut self, lock: &CensusLock, relays: &[RelayId]) -> Result<(), Error> {
+        let copies = lock.copies(relays).await.map_err(Error::Store)?;
+        for (relay, host) in copies {
+            let id = relay.id.0;
+            if let Err(e) = self
+                .epoch
+                .push_host_copy(host)
+                .and_then(|()| self.epoch.push_relay_copy(relay))
+            {
+                tracing::warn!(relay = id, error = %e, "a copy is refused: the checks of its relay are not stored");
+            }
         }
+        Ok(())
+    }
+
+    /// Puts the contents that the checks of the round name into its epoch.
+    pub fn contents(&mut self, contents: Contents) {
+        let Contents {
+            docs,
+            certs,
+            ip_info,
+        } = contents;
+        docs.into_iter().for_each(|d| self.epoch.push_doc(d));
+        certs.into_iter().for_each(|c| self.epoch.push_cert(c));
+        ip_info.into_iter().for_each(|i| self.epoch.push_ip_info(i));
     }
 
     /// The relays whose `open` check the epoch took, each once (docs/spec/data.md#census-tables, `subjects`).
@@ -176,7 +197,8 @@ impl OpenRound<'_> {
             subjects: _,
         } = self;
         for (relay, check) in checks {
-            epoch.push_latest(check, Some(health(relay)));
+            // A check of a host or of an address has no relay, and so no health.
+            epoch.push_latest(check, (relay.0 != 0).then(|| health(relay)));
         }
         epoch.push_round(round, row);
         // Nothing is in flight, so each acknowledgement from here on is the one of this epoch.

@@ -379,13 +379,14 @@ fn spec_md() -> String {
 /// The tables, the dictionary and the column that the v0.3 migrations add. Source of truth: the release lines of
 /// docs/spec/data.md (#locators, #canonical, #samples, #small-record, #sessions, #relays, #census-tables,
 /// #census-derived) and of docs/spec/statistics.md#checkpoint.
-const V03: [&str; 14] = [
+const V03: [&str; 15] = [
     "by_author",
     "by_time",
     "canon",
     "checks",
     "derived_state",
     "hosts",
+    "kind_lists",
     "prune_keys",
     "prune_log",
     "relay_canon",

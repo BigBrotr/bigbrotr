@@ -193,10 +193,11 @@ fn conditions(columns: &str, mut terms: Vec<Term>) -> Vec<String> {
 }
 
 /// The reads of the marks of `rows`: those of `deletion`, each with a row `day` that has the last closed insert day of
-/// the table and the rows `levels` of `Periods`, then those of `current`.
+/// the table and the rows of `Periods`, then those of `current`.
 fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
     let requests = rows.iter().flat_map(|b| of(b).requests()).collect();
     let winners = rows.iter().filter_map(|b| of(b).winner()).collect();
+    let periods = Periods::sql();
     let requests = conditions("tk, target, author", requests)
         .into_iter()
         .map(|c| {
@@ -205,7 +206,7 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
                  FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target \
                  UNION ALL SELECT 'day', '', toUInt64(max(done_ins)) \
                  FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion' \
-                 UNION ALL SELECT DISTINCT 'levels', levels, toUInt64(0) FROM bigbrotr.config_log"
+                 UNION ALL {periods}"
             )
         });
     let winners = conditions("kind, pubkey, d", winners).into_iter().map(|c| {
@@ -246,20 +247,20 @@ impl Reads<'_> {
         let rows = &rows[..n?];
         let (of_requests, of_winners) = reads(rows);
         let mut requests = Requests::new();
-        let (mut is_known, mut levels) = (false, Vec::new());
+        let (mut is_known, mut periods) = (false, Vec::new());
         for sql in of_requests {
             for (tk, target, at) in self.fetch::<(String, String, u64)>(&sql, f).await? {
                 match tk.as_str() {
                     "day" => is_known = at > 0,
-                    "levels" => levels.push(target),
-                    _ => {
+                    "e" | "a" | "v" => {
                         requests.insert((tk, target), at);
                     }
+                    _ => periods.push((tk, target, at)),
                 }
             }
         }
         let requests = is_known.then_some(&requests);
-        let periods = Periods::of(&levels);
+        let periods = self.q.periods_of(periods).await?;
         let mut winners = Winners::new();
         for sql in of_winners {
             let rows = self.fetch::<(u16, String, String, u64, String)>(&sql, f);

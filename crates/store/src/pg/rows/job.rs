@@ -6,9 +6,11 @@
 //! (docs/spec/flow.md#alerts), and `crates/bigbrotr` holds no PostgreSQL client (docs/spec/code.md#dependency-rules,
 //! rule 7).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
+use bigbrotr_core::unix_ms;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
 
@@ -585,6 +587,91 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
     })
 }
 
+/// How far the raises and the imports have come, by the newest `done` row of each job, times in Unix milliseconds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Raises {
+    /// The start of the refetch of a kind, where it left no event of the kind at `meta`
+    /// (docs/spec/collect.md#refetch).
+    pub served: BTreeMap<u16, i64>,
+    /// The kinds of `served` whose tags `deletion` can have: its last rebuild started after the end of the refetch.
+    pub in_deletion: BTreeSet<u16>,
+    /// The end of an import run; one that runs or has stopped is not here.
+    pub ended: BTreeMap<u16, i64>,
+    /// No rebuild of `deletion` waits or runs, and the last one did not fail.
+    pub is_rebuilt: bool,
+}
+
+const REBUILD_OF_DELETION: &str = "rebuild:deletion";
+
+/// Whether a refetch of a kind that `deletion` reads the tags of has ended since the last rebuild of that table began:
+/// the table can lack tags that it brought, so its kind is not in `Raises::in_deletion`
+/// (docs/spec/statistics.md#level-raise, rule 5).
+pub async fn lacks_refetched(c: &impl GenericClient) -> Result<bool, Error> {
+    let at = "read the refetches that deletion lacks";
+    let row = c
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM job AS r WHERE name IN ('refetch:5', 'refetch:62') AND state = 'done' \
+               AND NOT EXISTS (SELECT 1 FROM job WHERE name = $1 AND state = 'done' AND started > r.ended))",
+            &[&REBUILD_OF_DELETION],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
+async fn raises(c: &impl GenericClient, kinds: &[u16], imports: &[u16]) -> Result<Raises, Error> {
+    let at = "read the ends of the raises and of the imports";
+    let names: Vec<String> = kinds
+        .iter()
+        .map(|kind| format!("refetch:{kind}"))
+        .chain(imports.iter().map(|run| format!("import:{run}")))
+        .chain([REBUILD_OF_DELETION.to_owned()])
+        .collect();
+    let rows = c
+        .query(
+            "WITH ends AS (SELECT DISTINCT ON (name) name, started, ended, checkpoint -> 'end' -> 'left' AS left_at \
+               FROM job WHERE name = ANY($1) AND state = 'done' ORDER BY name, id DESC) \
+             SELECT name, started, ended, coalesce(NOT left_at ? 'meta', false), \
+               coalesce(ended < (SELECT started FROM ends WHERE name = $2), false) \
+             FROM ends WHERE started IS NOT NULL AND ended IS NOT NULL AND name <> $2",
+            &[&names, &REBUILD_OF_DELETION],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let last = c
+        .query_one(
+            "SELECT coalesce((SELECT state FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1) = 'done', true)",
+            &[&REBUILD_OF_DELETION],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let mut raises = Raises {
+        is_rebuilt: get(&last, 0, at)?,
+        ..Raises::default()
+    };
+    for row in rows {
+        let name: String = get(&row, 0, at)?;
+        let (started, ended): (SystemTime, SystemTime) = (get(&row, 1, at)?, get(&row, 2, at)?);
+        let (is_served, is_rebuilt): (bool, bool) = (get(&row, 3, at)?, get(&row, 4, at)?);
+        match name
+            .split_once(':')
+            .and_then(|(job, n)| Some((job, n.parse().ok()?)))
+        {
+            Some(("import", run)) => {
+                raises.ended.insert(run, unix_ms(ended));
+            }
+            Some(("refetch", kind)) if is_served => {
+                raises.served.insert(kind, unix_ms(started));
+                if is_rebuilt {
+                    raises.in_deletion.insert(kind);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(raises)
+}
+
 /// One run of a command that holds the job lock `backup`, from its row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupRun {
@@ -731,6 +818,15 @@ impl Coordination {
             .await?;
         let day = runs.as_ref().and_then(|runs| runs.get(month.to_string()));
         Ok(day.and_then(|day| u16::try_from(day.as_u64()?).ok()))
+    }
+
+    /// What the job rows say of the kinds `kinds` and of the import runs `imports`.
+    pub async fn raises(&self, kinds: &[u16], imports: &[u16]) -> Result<Raises, Error> {
+        self.run(Again::Always, |c| async move {
+            let raises = raises(&c, kinds, imports).await;
+            (c, raises)
+        })
+        .await
     }
 
     /// The facts of the backup rules at `now`. Without a backup target the rules do not exist and maintain does not ask.

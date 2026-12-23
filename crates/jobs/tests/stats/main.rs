@@ -17,6 +17,7 @@ mod delays;
 mod deletions;
 mod facets;
 mod graph;
+mod health;
 mod holder_month;
 mod holders;
 mod id_checks;

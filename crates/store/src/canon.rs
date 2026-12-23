@@ -19,6 +19,7 @@ use crate::coordination::Coordination;
 use crate::pg::Again;
 use crate::pg::rows::job;
 use crate::pg::rows::registry as rows;
+use crate::pg::rows::relay_state::{self, Decided};
 use crate::registry::{relay_id, time};
 use crate::{Error, Store, ch_error, count, pg_error};
 
@@ -573,7 +574,7 @@ async fn alias_tx(
         (Some(a), Some(t)) => match scope(url, target).or_else(|| state(a.state, Some(t.state))) {
             Some(r) => Decision::Refused(r),
             None => {
-                write(&tx, a.id, "alias", Some(t.id), time(clock), None).await?;
+                write(&tx, a.id, Some(t.id), time(clock), None).await?;
                 Decision::Written {
                     relay: relay_id(a.id),
                     was: a.state,
@@ -594,7 +595,7 @@ async fn unalias_tx(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result
             Some(r) => Decision::Refused(r),
             None => {
                 let now = time(clock);
-                write(&tx, a.id, "active", None, now, Some(now)).await?;
+                write(&tx, a.id, None, now, Some(now)).await?;
                 Decision::Written {
                     relay: relay_id(a.id),
                     was: a.state,
@@ -606,27 +607,22 @@ async fn unalias_tx(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result
     Ok(decided)
 }
 
-/// Writes the decision of the user into the locked row `relay` and its log row with the reason `operator`, in one
-/// statement: `state`, health `unknown`, `alias_of`, `alias_method = operator`, `alias_at` and `state_at` = `at`, and
-/// `recheck_at` when given.
+/// Writes the decision of the user into the locked row `relay`, with the reason `operator` in its log row
+/// (`relay_state::decide`).
 async fn write(
     c: &impl GenericClient,
     relay: i32,
-    state: &str,
     alias_of: Option<i32>,
     at: SystemTime,
     recheck_at: Option<SystemTime>,
 ) -> Result<(), Error> {
-    c.execute(
-        "WITH changed AS ( \
-           UPDATE relay SET state = $2, health = 'unknown', alias_of = $3, alias_method = 'operator', \
-             alias_at = $4, state_at = $4, recheck_at = coalesce($5, recheck_at) \
-           WHERE id = $1 RETURNING old.state AS from_state) \
-         INSERT INTO relay_state_log (relay, at, from_state, to_state, health, alias_of, reason) \
-         SELECT $1, $4, from_state, $2, 'unknown', $3, 'operator' FROM changed",
-        &[&relay, &state, &alias_of, &at, &recheck_at],
-    )
-    .await
-    .map_err(pg_error(DECIDE))?;
-    Ok(())
+    let decided = Decided {
+        relay,
+        alias_of,
+        method: "operator",
+        at,
+        recheck_at,
+        reason: "operator",
+    };
+    relay_state::decide(c, &decided).await
 }

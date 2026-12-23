@@ -148,6 +148,13 @@ CREATE TABLE IF NOT EXISTS config_log (
 ) ENGINE = MergeTree ORDER BY at
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
+-- The kinds that a live subscription names, once per list: sessions.filter names the row (collect.md#sessions)
+CREATE TABLE IF NOT EXISTS kind_lists (
+  name  String CODEC(LZ4),                 -- the first 16 hex of the sha256 of the kinds, in decimal, ascending, joined by commas
+  kinds Array(UInt16) CODEC(ZSTD(3))       -- ascending
+) ENGINE = ReplacingMergeTree ORDER BY name
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
 CREATE TABLE IF NOT EXISTS id_index (
   id8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(ZSTD(3)),
@@ -285,7 +292,9 @@ CREATE TABLE IF NOT EXISTS imports (
   events    UInt64 COMMENT 'Events written.' CODEC(LZ4),
   sightings UInt64 COMMENT 'Sightings written.' CODEC(LZ4),
   not_verifiable UInt64 COMMENT 'lean and meta rows imported as the source states them: no id or signature check.' CODEC(LZ4),
-  rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4)
+  rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4),
+  meta_kinds Array(Nullable(UInt16)) DEFAULT [NULL]
+    COMMENT 'Kinds of which the run stored an event at the level meta, written before the first one; NULL in it: not known.' CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
@@ -1582,7 +1591,7 @@ CREATE OR REPLACE VIEW bb.session (
   relay_id      UInt32                          COMMENT 'Registry number of the address.',
   access        Enum8('anon' = 1, 'auth' = 2)   COMMENT 'anon, or auth after NIP-42 AUTH.',
   method        Enum8('live' = 1, 'req' = 2, 'neg' = 3) COMMENT 'live (arrival window), req (REQ walk) or neg (NIP-77).',
-  filter        String                          COMMENT 'The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds.',
+  filter        String                          COMMENT 'The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds; listed: the list of kinds asked, a name of bb.kind_list.',
   t_from        UInt64                          COMMENT 'req, neg: start of the created_at window covered, included.',
   t_to          UInt64                          COMMENT 'req, neg: end of the created_at window covered, excluded; t_from = t_to covers nothing.',
   started       DateTime64(3)                   COMMENT 'When the session started; live: start of the arrival window covered.',
@@ -1613,6 +1622,14 @@ FROM bigbrotr.sessions AS s FINAL
 LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
 SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0
 COMMENT 'One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Slow: give a relay_id. Exact: rows merged with FINAL.';
+
+CREATE OR REPLACE VIEW bb.kind_list (
+  kind_list String        COMMENT 'The name of the list: the listed of bb.session.filter.',
+  kinds     Array(UInt16) COMMENT 'The kinds, ascending.'
+) AS
+SELECT k.name AS kind_list, k.kinds AS kinds
+FROM bigbrotr.kind_lists AS k FINAL
+COMMENT 'One row per list of kinds that a live subscription named. A live session with a list says nothing of a kind outside it.';
 
 CREATE OR REPLACE VIEW bb.spot_check (
   id         String        COMMENT 'The event id asked, lower-case hex.',
@@ -1653,8 +1670,14 @@ FROM (SELECT relay, type, at, status, reason, ms FROM bigbrotr.relay_latest FINA
       UNION ALL
       SELECT x.id AS relay, l.type, l.at, l.status, l.reason, l.ms
       FROM bigbrotr.relay_latest AS l FINAL
-      INNER JOIN (SELECT id, any(host) AS host FROM bigbrotr.relays GROUP BY id) AS x ON x.host = l.host
-      WHERE l.relay = 0) AS l
+      -- an ssl row is of the wss relays of its port; the one of port 0 of the relays with no public certificate. The
+      -- port is the digits before the path or the end: the last group of an IPv6 host has a bracket after it
+      INNER JOIN (SELECT id, any(host) AS host, argMax(url, discovered_at) AS address,
+                         if(any(network) = 'clearnet' AND startsWith(address, 'wss://'),
+                            toUInt16OrDefault(extract(address, '^wss://[^/]*:([0-9]+)(?:/|$)'), toUInt16(443)),
+                            toUInt16(0)) AS tls_port
+                  FROM bigbrotr.relays GROUP BY id) AS x ON x.host = l.host
+      WHERE l.relay = 0 AND (l.type != 'ssl' OR l.port = x.tls_port)) AS l
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(l.relay), l.relay)
 LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
@@ -4064,6 +4087,10 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'What did collect ask of a relay, over which window, and how did it end?',
    'slow: always with a relay_id',
    'SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GROUP BY method, status ORDER BY sessions DESC'),
+  ('bb.kind_list', 'scan', NULL,
+   'Which kinds did a live session ask for?',
+   'ms: one row per list',
+   'SELECT kind_list, length(kinds) AS kinds_n, has(kinds, 1) AS notes FROM bb.kind_list ORDER BY kind_list'),
   ('bb.derived_state', 'scan', NULL,
    'Up to which insert day is each derived table built?',
    'ms: one row per derived table',

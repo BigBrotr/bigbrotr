@@ -3447,7 +3447,8 @@ impl Checker {
             let missing: Vec<_> = check.stretch.missing(&of_relay).copied().collect();
             drop(of_relay);
             // From the record, not from the map: a hold can have closed the window of the walk, and a revisit has none.
-            let missing = self.store.kinds(check.relay, &missing).await?;
+            let by_ms = check.stretch.given_by();
+            let missing = self.store.given_by(check.relay, &missing, by_ms).await?;
             let missing = missing.into_iter().map(|(created_at, id, kind)| Known {
                 id,
                 kind,
@@ -3735,4 +3736,4 @@ fn e_is_neg(class: Class) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

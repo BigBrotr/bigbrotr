@@ -5,6 +5,7 @@
 
 mod add;
 mod alias;
+mod discover;
 mod normalize;
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,7 @@ use serde::Serialize;
 
 pub(crate) use add::{AddDoc, command as add};
 pub(crate) use alias::{AliasDoc, command as alias};
+pub(crate) use discover::{DiscoverDoc, command as discover};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
 use crate::cli::args::{CheckType, Health, Network, Requires, Scope, Socket, Sort, State};

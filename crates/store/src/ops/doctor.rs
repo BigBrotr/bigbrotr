@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days};
-pub use day::{Day, check_day, closed_days};
+pub use day::{Day, check_day, closed_days, last_closed};
 pub use parts::{Parts, broken_parts};
 
 use super::progress::{self, Bar};

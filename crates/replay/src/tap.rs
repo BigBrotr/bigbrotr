@@ -179,10 +179,10 @@ impl Tap {
         Self::play(relay, play).await
     }
 
-    /// A tap in front of the relay at `relay` with the hooks of `play`.
+    /// A tap in front of the relay at `relay` with the hooks of `play`, on a port of its own of the same address.
     pub async fn play(relay: SocketAddr, play: Play) -> Self {
         let play = Arc::new(play);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind((relay.ip(), 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let log = Arc::new(Mutex::new(Vec::new()));
         let shared = log.clone();
