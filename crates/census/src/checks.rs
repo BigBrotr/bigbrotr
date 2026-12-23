@@ -200,7 +200,7 @@ impl<R> Net<R> {
         }
     }
 
-    /// Writes what the checks asked since the last write, and how the relays refused, into the day counters of their
+    /// Writes what the role asked since the last write, and how the relays refused, into the day counters of their
     /// rows. The run calls it at each tick and at its clean stop. Not written: the next call writes it.
     pub async fn write_asks(&self) {
         let asked = self.asks.take();
