@@ -184,14 +184,19 @@ pub fn written(attempts: i16, outcome: &Outcome, at_ms: i64) -> Option<Validatio
 
 /// The `last_reason` of a failure: the reason word of docs/spec/census.md#check-result, with the HTTP status after it.
 pub fn reason(failure: &Failure) -> String {
-    let word = serde_json::to_value(failure.reason)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default();
+    let word = word(failure.reason);
     match failure.http_status {
         Some(status) => format!("{word} {status}"),
         None => word,
     }
+}
+
+/// `reason` as the `reason` column names it.
+pub(crate) fn word(reason: CheckReason) -> String {
+    serde_json::to_value(reason)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// The candidates of `urls` that a seed of the shipped list enters at `at_ms`: source `seed`, due at once

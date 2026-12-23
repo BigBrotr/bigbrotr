@@ -76,7 +76,7 @@ pub struct Handshake {
     pub ms: u32,
     /// `None`: the handshake ended before the server sent one.
     pub presented: Option<Presented>,
-    /// `TLSv1_2` or `TLSv1_3`; the reason when the handshake did not end, which is no fault of the certificate.
+    /// `TLSv1.2` or `TLSv1.3`; the reason when the handshake did not end, which is no fault of the certificate.
     pub version: Result<&'static str, DialError>,
 }
 
@@ -102,8 +102,8 @@ pub async fn handshake(
     };
     let version = match tokio::time::timeout_at(wire.deadline, shaken).await {
         Ok(Ok(stream)) => match stream.get_ref().1.protocol_version() {
-            Some(rustls::ProtocolVersion::TLSv1_2) => Ok("TLSv1_2"),
-            Some(rustls::ProtocolVersion::TLSv1_3) => Ok("TLSv1_3"),
+            Some(rustls::ProtocolVersion::TLSv1_2) => Ok("TLSv1.2"),
+            Some(rustls::ProtocolVersion::TLSv1_3) => Ok("TLSv1.3"),
             // The client offers no other version.
             _ => Err(DialError::Protocol),
         },

@@ -341,10 +341,10 @@ mod monitor {
         w.round(&mut checks, 1, T0).await;
         let (leaf, expired, own) = (sha256(LEAF), sha256(EXPIRED), sha256(SELF_SIGNED));
         let want = [
-            format!("ok  ok TLSv1_3 {leaf}"),
-            format!("fail tls expired TLSv1_3 {expired}"),
-            format!("fail tls self-signed TLSv1_3 {own}"),
-            format!("fail tls hostname TLSv1_3 {leaf}"),
+            format!("ok  ok TLSv1.3 {leaf}"),
+            format!("fail tls expired TLSv1.3 {expired}"),
+            format!("fail tls self-signed TLSv1.3 {own}"),
+            format!("fail tls hostname TLSv1.3 {leaf}"),
             "skip monitor  - -".to_owned(),
             "fail port-closed  - -".to_owned(),
         ];

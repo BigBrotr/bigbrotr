@@ -117,7 +117,11 @@ fn step(relay: &Relay, a: Attempt) -> (Relay, Vec<Change>) {
 }
 
 fn round(at_ms: i64, outcome: Outcome) -> Round {
-    Round { at_ms, outcome }
+    Round {
+        at_ms,
+        outcome,
+        evidence_ms: at_ms,
+    }
 }
 
 /// Folds the attempts one slice each; the relay after them and every change.
@@ -683,12 +687,13 @@ fn rounds_that_meet() {
     let mut second = slice(t + SLICE, Vec::new());
     second.live = vec![across];
     let (r, rounds, _) = judge(&flaky, &first);
-    assert_eq!(rounds, [round(t, Outcome::Answered)]);
+    let by_live = |at_ms| Round {
+        evidence_ms: t + SLICE + MIN,
+        ..round(at_ms, Outcome::Answered)
+    };
+    assert_eq!(rounds, [by_live(t)]);
     let (_, rounds, c) = judge(&r, &second);
-    assert_eq!(
-        (rounds, c.len()),
-        (vec![round(t + SLICE, Outcome::Answered)], 0)
-    );
+    assert_eq!((rounds, c.len()), (vec![by_live(t + SLICE)], 0));
 
     let (_, rounds, c) = judge(
         &flaky,

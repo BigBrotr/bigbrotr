@@ -221,7 +221,7 @@ async fn one_handshake_for_each_certificate() {
         let presented = got.presented.unwrap();
         assert_eq!((presented.chain, presented.others), (chain, 0), "{host}");
         assert_eq!(presented.leaf, cert);
-        assert_eq!(got.version, Ok("TLSv1_3"));
+        assert_eq!(got.version, Ok("TLSv1.3"));
         assert_eq!(got.peer, Some(front.addr));
         assert_eq!(table.host_sockets(&url), 0, "the connection has ended");
         // The front forwards the bytes inside TLS: there are none before the end.
