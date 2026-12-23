@@ -69,7 +69,8 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    $BB_CACHE_DIR, default /work/cache: no train runs beside this one) and their branches train/* on origin. Once a
    day (.git/cleanup-day): remove the
    worktrees under .claude/worktrees of the main checkout, with their target directories and local branches, whose
-   branch is the head of a merged or closed PR, or whose HEAD is in one (an ancestor of its head commit).
+   branch is the head of a merged or closed PR, or whose HEAD is in one (an ancestor of its head commit). One with
+   work in no commit stays.
 1. Fetch. Build the train in a temporary worktree under $BB_CACHE_DIR (else the temporary directory of the system):
    origin/dev, then the squash of each ready PR. A PR that does not apply is dropped: status failure, "conflict in
    the train", and a PR comment.
@@ -175,7 +176,7 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    status success on the head of each PR that is left; merge them in order with
    gh pr merge --squash. Then the tree of origin/dev must equal the tree of the train: exit 1 if not.
    The linked worktree and the local branch of each merged PR are removed, but never the worktree this
-   script runs in. A checkout on dev then follows origin/dev, fast-forward only: exit 4 when it cannot.
+   script runs in, nor one with work in no commit (the line "kept the worktree"). A checkout on dev then follows origin/dev, fast-forward only: exit 4 when it cannot.
 5. A train that merged or dropped a PR starts the next train at once, in a new process (this tool as it is on disk
    after the merge; the lock is free in between, so a waiting --owner run goes first): a PR that got ready
    meanwhile, or that a round left out, waits for no coordinator turn. A PR that GitHub still lists as open after
@@ -1000,14 +1001,22 @@ def build(repo, cars, drop, base, far=False):
         finally:
             run("git", "worktree", "remove", "--force", wt, cwd=repo, check=False)
 
+def take_away(repo, path, branch):
+    """Remove a linked worktree and its local branch. One with work in no commit (a change, or a file neither tracked nor
+    ignored) stays, with its branch: git refuses it without --force, and a line of the log names it. True when it went."""
+    p = run("git", "worktree", "remove", path, cwd=repo, check=False)
+    if p.returncode != 0:
+        log(repo, "kept the worktree %s: %s" % (path, (p.stderr.strip().splitlines() or ["git refused"])[0]))
+        return False
+    branch and run("git", "branch", "-D", branch, cwd=repo, check=False)
+    return True
+
 def cleanup(repo, heads):
     """Remove the linked worktree and the local branch that stand on the head of a merged PR. Not the one this script runs in."""
     for block in git("worktree", "list", "--porcelain", cwd=repo).split("\n\n")[1:]:
         f = dict(l.split(" ", 1) for l in block.splitlines() if " " in l)
         if f.get("HEAD") in heads and os.path.realpath(f["worktree"]) != os.path.realpath(repo):
-            run("git", "worktree", "remove", "--force", f["worktree"], cwd=repo, check=False)
-            if f.get("branch"):
-                run("git", "branch", "-D", f["branch"].replace("refs/heads/", ""), cwd=repo, check=False)
+            take_away(repo, f["worktree"], f.get("branch", "").replace("refs/heads/", ""))
 
 def status(car, state, text):
     run("gh", "api", "repos/{owner}/{repo}/statuses/" + car["head"], "-f", "state=" + state, "-f", "context=gate/full", "-f", "description=" + text)
@@ -1048,9 +1057,7 @@ def sweep(repo, closed, day, mark=None):
         if not os.path.realpath(path).startswith(home) or os.path.realpath(path) == os.path.realpath(repo):
             continue
         if branch in names or f.get("HEAD") and inside(f["HEAD"]):
-            run("git", "worktree", "remove", "--force", path, cwd=repo, check=False)
-            branch and run("git", "branch", "-D", branch, cwd=repo, check=False)
-            gone.append(path)
+            take_away(repo, path, branch) and gone.append(path)
     run("git", "worktree", "prune", cwd=repo, check=False)
     with open(mark, "w") as out:
         out.write(day + "\n")
@@ -1273,6 +1280,17 @@ def self_test():
         files, text = git("ls-tree", "--name-only", "origin/dev", cwd=work).split(), git("show", "origin/dev:f.txt", cwd=work)
         assert code == 0 and files == ["f.txt", "g.txt"] and text == "left", (code, files, text)
         assert git("worktree", "list", cwd=work).count("\n") == 0 and "good" not in git("branch", cwd=work), "worktrees or the branch of a merged PR are left"
+        busy = os.path.join(tmp, "wt-busy")  # the next issue, begun on the head of the merged PR: its work is in no commit
+        for name, text in (("new.txt", "a new file\n"), ("g.txt", "a change\n")):
+            git("worktree", "add", "--quiet", "-b", "next", busy, "origin/good", cwd=work)
+            with open(os.path.join(busy, name), "w") as f:
+                f.write(text)
+            cleanup(work, {git("rev-parse", "origin/good", cwd=work)})
+            assert open(os.path.join(busy, name)).read() == text and "next" in git("branch", cwd=work), "work in no commit is lost"
+            assert "kept the worktree %s: " % busy in open(os.path.join(work, ".git", "loop.log")).read(), "the log does not name it"
+            git("checkout", "--quiet", ".", cwd=busy); git("clean", "--quiet", "-fd", cwd=busy)
+            cleanup(work, {git("rev-parse", "origin/good", cwd=work)})
+            assert not os.path.exists(busy) and "next" not in git("branch", cwd=work), "a clean one is left"
         print("--- 2. PRs through a fake gh: #1 merges, #2 fails the gate, #3 waits for its review, #4 conflicts with #1")
         heads = [commit("p%d" % n, name, "%d\n" % n, pull=n) for n, name in ((1, "h.txt"), (2, "BAD"), (3, "i.txt"), (4, "h.txt"))]
         git("switch", "--quiet", "dev", cwd=work)
@@ -1603,7 +1621,12 @@ def self_test():
         assert sorted(os.path.basename(g) for g in gone) == ["a", "b"] and os.path.isdir(os.path.join(home, "c")) and os.path.isdir(outside), gone
         assert "s1" not in git("branch", cwd=work).split() and "q-open" in git("branch", cwd=work), git("branch", cwd=work)
         assert sweep(work, closed + [{"headRefName": "q-open", "headRefOid": heads[0]}], "2026-02-10", mark) == [], "once a day"
-        assert [os.path.basename(g) for g in sweep(work, closed + [{"headRefName": "q-open", "headRefOid": heads[0]}], "2026-02-11", mark)] == ["c"]
+        with open(os.path.join(home, "c", "new.txt"), "w") as f:
+            f.write("in no commit\n")
+        more = closed + [{"headRefName": "q-open", "headRefOid": heads[0]}]
+        assert sweep(work, more, "2026-02-11", mark) == [] and os.path.exists(os.path.join(home, "c", "new.txt")), "work in no commit is lost"
+        os.remove(os.path.join(home, "c", "new.txt"))
+        assert [os.path.basename(g) for g in sweep(work, more, "2026-02-12", mark)] == ["c"]
         print("--- 10. hosted CI: the gate of a train is a run of ci.yml on a branch train/*; a green train merges, the branch goes")
         POLL = 0
         gate_sh, loop = "sh %s" % os.path.join(tmp, "gate.sh"), os.path.join(work, ".git", "loop.log")
