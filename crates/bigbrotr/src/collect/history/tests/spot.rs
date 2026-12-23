@@ -8,7 +8,6 @@ use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use super::super::super::spot::{Named, Stretch};
 use super::super::Checker;
 use super::asks::{steps_on, write_class};
-use super::front::{Up, by_id, closed, front};
 use super::relays::live_sessions;
 use super::samples::{fronted, one_each, samples_of};
 use super::*;

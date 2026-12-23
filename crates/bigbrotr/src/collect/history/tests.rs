@@ -22,6 +22,7 @@ use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
+use bigbrotr_replay::tap::{Play, Tap, Up};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
 use bigbrotr_store::chain::{self, Item};
 use bigbrotr_store::coordination::Coordination;
@@ -116,6 +117,29 @@ impl chain::Clock for OneStatement {
 /// `Loopback` gives `r<i>.own.test` the address `own_address(i)`, so the socket caps of one address hold no relay back when
 /// a test has many.
 const OWN_ADDRESS: &str = ".own.test";
+
+/// The port of a tap before `relay`: each text frame of the role goes through `up`.
+async fn front(
+    relay: std::net::SocketAddr,
+    up: impl Fn(&str) -> Up + Send + Sync + 'static,
+) -> u16 {
+    let play = Play {
+        up: Box::new(up),
+        ..Play::pass()
+    };
+    Tap::play(relay, play).await.addr.port()
+}
+
+/// `text` is a request by id. Not every text with the hex of an id is one: a small `NEG-MSG` lists its ids.
+fn by_id(text: &str) -> bool {
+    text.starts_with(r#"["REQ""#) && text.contains(r#""ids":["#)
+}
+
+/// The `CLOSED` with `why` to the request `text`.
+fn closed(text: &str, why: &str) -> Up {
+    let sub = text.split('"').nth(3).unwrap();
+    Up::Answer(format!(r#"["CLOSED","{sub}","{why}"]"#))
+}
 
 fn own_address(i: usize) -> Ipv4Addr {
     Ipv4Addr::new(127, 0, 2, u8::try_from(i + 1).unwrap())
@@ -2605,8 +2629,6 @@ mod asks;
 mod credit;
 mod endpoints;
 mod failed;
-#[path = "../../../tests/collect/front.rs"]
-mod front;
 mod line;
 mod months;
 mod neg;

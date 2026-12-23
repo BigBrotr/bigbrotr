@@ -6,7 +6,6 @@ use bigbrotr_core::refusal::Refusal;
 use bigbrotr_replay::fixtures::SYNTHETIC_BASE;
 
 use super::asks::write_class;
-use super::front::{Up, by_id, closed, front};
 use super::spot::{elsewhere, hidden_at, of_kinds, shown_at};
 use super::*;
 

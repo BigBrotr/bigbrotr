@@ -5,7 +5,6 @@ use bigbrotr_replay::fixtures::synthetic_at;
 
 use super::super::newest_set;
 use super::asks::{live_gap, recoveries, rows, steps_on, walk_reqs, write_class};
-use super::front::{Up, front};
 use super::*;
 
 const HOUR_S: u64 = 3_600;

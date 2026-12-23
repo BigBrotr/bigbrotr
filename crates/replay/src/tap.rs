@@ -1,17 +1,17 @@
-//! A WebSocket tap between an actor and a replay relay, on real loopback sockets. It logs every text frame in both
+//! A WebSocket tap between a client and a relay, on real loopback sockets. It logs every text frame in both
 //! directions, in the order it forwards them, and it can play a relay that cuts its pages: it lowers the `limit` of
-//! each `REQ` to its cut, as a relay with a maximum page answers (docs/spec/collect.md#req-walk, rule 4). The tap
-//! reads the wire with no code of the actor, so its log is an independent count of the requests and subscriptions
-//! that were open at once. The replay server has a page cut of its own (`Hostile::PageCap`), but that is a hostile
-//! mode, and a replay relay plays one mode at a time. The cut of the tap goes with any mode of the relay
-//! (`Hostile::SameSecond` in `walk::against_replay`, `Hostile::Refuse` in `walk::host_ceiling`) and with the hooks of
-//! `Play`, so the tests of `net` cut their pages here only.
+//! each `REQ` to its cut, as a relay with a maximum page answers (docs/spec/collect.md#req-walk, rule 4). It reads the
+//! wire with no code of `net`, so its log is an independent count of the requests and subscriptions that were open at
+//! once. The server has a page cut of its own (`Hostile::PageCap`), but that is a hostile mode, and a relay plays one
+//! mode at a time. The cut of the tap goes with any mode of the relay (`Hostile::SameSecond` in `walk::against_replay`,
+//! `Hostile::Refuse` in `walk::host_ceiling`) and with the hooks of `Play`, so the tests of `net` cut their pages here
+//! only.
 //!
-//! `Tap::play` gives the other answers of real relays that the replay server does not play (findings on the
-//! Hardening issue of lane `measure`): each frame of the actor goes through `Play::up`, which can pass it, answer it
-//! in place of the relay, or close the connection; each frame of the relay goes through `Play::down`, which can change
-//! or drop it. `Tap.reset` ends the open connections with a TCP reset, as a host that drops a connection: the next
-//! write of the actor on it fails.
+//! `Tap::play` gives the other answers of real relays that the server does not play (findings on the Hardening issue of
+//! lane `measure`): each text frame of the client goes through `Play::up`, which can pass it, answer it in place of the
+//! relay, or close the connection; each one of the relay goes through `Play::down`, which can change or drop it.
+//! `Tap.reset` ends the open connections with a TCP reset, as a host that drops a connection: the next write of the
+//! client on it fails. The upgrade, the control frames and a text split into several frames pass as they are.
 
 // Test code: clippy.toml allows these in #[test] functions only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -21,37 +21,38 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
-use tokio_tungstenite::tungstenite::Message;
 
-/// What the tap does with a text frame of the actor.
-pub(crate) enum Up {
+use crate::wire;
+
+/// What the tap does with a text frame of the client.
+pub enum Up {
     /// To the relay, as this text.
     Pass(String),
-    /// Not to the relay: this text goes back to the actor in its place.
+    /// Not to the relay: this text goes back to the client in its place.
     Answer(String),
-    /// Not to the relay: these texts go back to the actor, each after its wait from now on the tokio clock.
+    /// Not to the relay: these texts go back to the client, each after its wait from now on the tokio clock.
     Later(Vec<(Duration, String)>),
     /// Not to the relay: the tap closes both sides.
     Close,
 }
 
-/// What the tap makes of a text frame of the actor.
-pub(crate) type UpHook = Box<dyn Fn(&str) -> Up + Send + Sync>;
+/// What the tap makes of a text frame of the client.
+pub type UpHook = Box<dyn Fn(&str) -> Up + Send + Sync>;
 /// What the tap makes of a text frame of the relay: `None` drops it.
-pub(crate) type DownHook = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub type DownHook = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// The hooks of a tap. `up` sees each text frame of the actor, `down` each one of the relay.
-pub(crate) struct Play {
-    pub(crate) up: UpHook,
-    pub(crate) down: DownHook,
+/// The hooks of a tap. `up` sees each text frame of the client, `down` each one of the relay.
+pub struct Play {
+    pub up: UpHook,
+    pub down: DownHook,
 }
 
 impl Play {
     /// Every frame as it is.
-    pub(crate) fn pass() -> Self {
+    pub fn pass() -> Self {
         Self {
             up: Box::new(|text| Up::Pass(text.to_owned())),
             down: Box::new(|text| Some(text.to_owned())),
@@ -60,7 +61,7 @@ impl Play {
 
     /// A relay that states `default_limit` and `max_limit` (NIP-11): a `REQ` with no `limit` gets the first, and the
     /// second lowers every `limit`.
-    pub(crate) fn stated(default_limit: u64, max_limit: u64) -> Self {
+    pub fn stated(default_limit: u64, max_limit: u64) -> Self {
         Self {
             up: Box::new(move |text| {
                 let text = match text.strip_suffix("}]") {
@@ -79,14 +80,14 @@ impl Play {
 }
 
 /// The time the tap got the history request that `Play::unanswered` keeps from the relay.
-pub(crate) type Asked = Arc<Mutex<Option<tokio::time::Instant>>>;
+pub type Asked = Arc<Mutex<Option<tokio::time::Instant>>>;
 
 impl Play {
     /// A relay that never answers its first history request and sends other frames instead, every `every` for
     /// `span`: a `NOTICE` that refuses nothing, an `OK`, and an `EVENT` (with `event`, an event's JSON) and an `EOSE`
     /// of a subscription that is not ours. No frame answers the request (docs/spec/collect.md#req-walk, rule 8). Every
     /// other frame passes. The time the tap got the request goes to the `Asked`.
-    pub(crate) fn unanswered(event: &str, every: Duration, span: Duration) -> (Self, Asked) {
+    pub fn unanswered(event: &str, every: Duration, span: Duration) -> (Self, Asked) {
         let asked: Asked = Arc::default();
         let at = asked.clone();
         let other = [
@@ -125,15 +126,15 @@ const KEPT: usize = 1_024;
 
 /// One text frame on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Frame {
+pub struct Frame {
     /// The connection, numbered from 0 in the order they were accepted.
-    pub(crate) conn: usize,
-    /// From the actor to the relay.
-    pub(crate) out: bool,
+    pub conn: usize,
+    /// From the client to the relay.
+    pub out: bool,
     /// Its first `KEPT` bytes, cut at a character.
-    pub(crate) text: String,
+    pub text: String,
     /// Its length in bytes.
-    pub(crate) len: usize,
+    pub len: usize,
 }
 
 impl Frame {
@@ -151,7 +152,7 @@ impl Frame {
     }
 
     /// The message type and the subscription id: the first two strings of the array.
-    pub(crate) fn head(&self) -> (&str, &str) {
+    pub fn head(&self) -> (&str, &str) {
         let mut parts = self.text.split('"');
         let kind = parts.nth(1).unwrap_or_default();
         let sub = parts.nth(1).unwrap_or_default();
@@ -159,18 +160,18 @@ impl Frame {
     }
 }
 
-pub(crate) struct Tap {
-    pub(crate) addr: SocketAddr,
+pub struct Tap {
+    pub addr: SocketAddr,
     log: Arc<Mutex<Vec<Frame>>>,
-    /// `notify_waiters` ends each connection of the tap that is open with a reset (RST) to the actor, after the
+    /// `notify_waiters` ends each connection of the tap that is open with a reset (RST) to the client, after the
     /// frames that the tap sent it; a connection accepted after the call stays. A hook of `Play` that holds a clone
     /// ends its connection right after the frame that it passes.
-    pub(crate) reset: Arc<Notify>,
+    pub reset: Arc<Notify>,
 }
 
 impl Tap {
     /// A tap in front of the relay at `relay`; `cut` lowers the `limit` of each `REQ` to at most that value.
-    pub(crate) async fn spawn(relay: SocketAddr, cut: Option<u64>) -> Self {
+    pub async fn spawn(relay: SocketAddr, cut: Option<u64>) -> Self {
         let mut play = Play::pass();
         if let Some(cut) = cut {
             play.up = Box::new(move |text| Up::Pass(lower_limit(text, cut)));
@@ -179,7 +180,7 @@ impl Tap {
     }
 
     /// A tap in front of the relay at `relay` with the hooks of `play`.
-    pub(crate) async fn play(relay: SocketAddr, play: Play) -> Self {
+    pub async fn play(relay: SocketAddr, play: Play) -> Self {
         let play = Arc::new(play);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -199,12 +200,12 @@ impl Tap {
         Self { addr, log, reset }
     }
 
-    pub(crate) fn log(&self) -> Vec<Frame> {
+    pub fn log(&self) -> Vec<Frame> {
         self.log.lock().unwrap().clone()
     }
 
     /// The frames of the history connections: every connection with no subscription `live`.
-    pub(crate) fn history(&self) -> Vec<Frame> {
+    pub fn history(&self) -> Vec<Frame> {
         let log = self.log();
         let live: HashSet<usize> = log
             .iter()
@@ -219,7 +220,7 @@ impl Tap {
     /// The most history requests in flight at once (a `REQ` out with no `EOSE` or `CLOSED` back yet), and the most
     /// history subscriptions open at once (a `REQ` out with no `CLOSE` out and no `CLOSED` back yet), over every
     /// history connection of the relay. A `REQ` on an open subscription id replaces it: still one subscription.
-    pub(crate) fn most_open(&self) -> (usize, usize) {
+    pub fn most_open(&self) -> (usize, usize) {
         let (mut in_flight, mut subs) = (HashSet::new(), HashSet::new());
         let (mut most_in_flight, mut most_subs) = (0, 0);
         for f in self.history() {
@@ -254,18 +255,18 @@ impl Tap {
 
 /// Forwards one connection both ways until either side ends, `play` closes it, or `reset` ends it.
 async fn forward(
-    tcp: TcpStream,
+    client: TcpStream,
     relay: SocketAddr,
     conn: usize,
     (play, log, reset): (Arc<Play>, Arc<Mutex<Vec<Frame>>>, Arc<Notify>),
 ) {
-    // No Nagle delay, as the replay relay: a delayed segment waits on a kernel timer of the wall clock, which the
-    // paused clock does not see, so a silence limit would fire with the bytes still held.
-    tcp.set_nodelay(true).unwrap();
-    // A second handle on the socket, for its linger at a reset: the WebSocket below owns the first.
-    let tcp = tcp.into_std().unwrap();
-    let linger = tcp.try_clone().unwrap();
-    let tcp = TcpStream::from_std(tcp).unwrap();
+    // No Nagle delay, as the server: a delayed segment waits on a kernel timer of the wall clock, which the paused
+    // clock does not see, so a silence limit would fire with the bytes still held.
+    client.set_nodelay(true).unwrap();
+    // A second handle on the socket, for its linger at a reset: the halves below own the first.
+    let client = client.into_std().unwrap();
+    let linger = client.try_clone().unwrap();
+    let client = TcpStream::from_std(client).unwrap();
     let reset = async move {
         reset.notified().await;
         // With a linger of 0 the last close of the socket, when `forward` returns, is a reset.
@@ -274,76 +275,84 @@ async fn forward(
             .set_zero_linger()
             .unwrap();
     };
-    let Ok(actor) = tokio_tungstenite::accept_async(tcp).await else {
+    // A relay that is down: the client sees its connection end.
+    let Ok(relay) = TcpStream::connect(relay).await else {
         return;
     };
-    let upstream = TcpStream::connect(relay).await.unwrap();
-    upstream.set_nodelay(true).unwrap();
-    let (relay_ws, _) = tokio_tungstenite::client_async(format!("ws://{relay}/"), upstream)
-        .await
-        .unwrap();
-    let (mut to_actor, mut from_actor) = actor.split();
-    let (mut to_relay, mut from_relay) = relay_ws.split();
+    relay.set_nodelay(true).unwrap();
+    let (from_client, mut to_client) = client.into_split();
+    let (from_relay, mut to_relay) = relay.into_split();
+    let (mut from_client, mut from_relay) = (Frames::of(from_client), Frames::of(from_relay));
     let (answers, mut answered) = mpsc::unbounded_channel::<String>();
     let out_log = log.clone();
     let up_play = play.clone();
     let up = async move {
-        while let Some(Ok(msg)) = from_actor.next().await {
-            let msg = match msg {
-                Message::Text(text) => {
-                    // The log has the text that the actor sent; the relay gets what `up` makes of it.
-                    out_log.lock().unwrap().push(Frame::of(conn, true, &text));
-                    match (up_play.up)(&text) {
-                        Up::Pass(text) => Message::text(text),
-                        Up::Answer(text) => {
-                            let _ = answers.send(text);
-                            continue;
-                        }
-                        Up::Later(texts) => {
-                            for (wait, text) in texts {
-                                let answers = answers.clone();
-                                tokio::spawn(async move {
-                                    tokio::time::sleep(wait).await;
-                                    let _ = answers.send(text);
-                                });
-                            }
-                            continue;
-                        }
-                        Up::Close => break,
+        let Some(head) = from_client.head().await else {
+            return;
+        };
+        if to_relay.write_all(&head).await.is_err() {
+            return;
+        }
+        while let Some((first, mut bytes)) = from_client.next().await {
+            if let Some(text) = text_of(first, &bytes) {
+                // The log has the text that the client sent; the relay gets what `up` makes of it.
+                out_log.lock().unwrap().push(Frame::of(conn, true, text));
+                bytes = match (up_play.up)(text) {
+                    Up::Pass(text) => text.into_bytes(),
+                    Up::Answer(text) => {
+                        let _ = answers.send(text);
+                        continue;
                     }
-                }
-                other => other,
-            };
-            if to_relay.send(msg).await.is_err() {
-                break;
+                    Up::Later(texts) => {
+                        for (wait, text) in texts {
+                            let answers = answers.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(wait).await;
+                                let _ = answers.send(text);
+                            });
+                        }
+                        continue;
+                    }
+                    Up::Close => return,
+                };
+            }
+            // A key of zeros: a client masks each frame, and this one changes no byte.
+            let frame = wire::frame(first, Some([0; 4]), &bytes);
+            if to_relay.write_all(&frame).await.is_err() {
+                return;
             }
         }
-        let _ = to_relay.close().await;
     };
     let down = async move {
+        let Some(head) = from_relay.head().await else {
+            return;
+        };
+        if to_client.write_all(&head).await.is_err() {
+            return;
+        }
         loop {
-            let msg = tokio::select! {
-                Some(text) = answered.recv() => Message::text(text),
-                msg = from_relay.next() => match msg {
-                    Some(Ok(Message::Text(text))) => match (play.down)(&text) {
-                        Some(text) => Message::text(text),
-                        None => continue,
+            let (first, bytes) = tokio::select! {
+                Some(text) = answered.recv() => (wire::TEXT, text.into_bytes()),
+                frame = from_relay.next() => match frame {
+                    Some((first, bytes)) => match text_of(first, &bytes).map(|t| (play.down)(t)) {
+                        Some(Some(text)) => (first, text.into_bytes()),
+                        Some(None) => continue,
+                        None => (first, bytes),
                     },
-                    Some(Ok(other)) => other,
-                    _ => break,
+                    None => return,
                 },
             };
-            if let Message::Text(text) = &msg {
+            if let Some(text) = text_of(first, &bytes) {
                 log.lock().unwrap().push(Frame::of(conn, false, text));
             }
-            if to_actor.send(msg).await.is_err() {
-                break;
+            let frame = wire::frame(first, None, &bytes);
+            if to_client.write_all(&frame).await.is_err() {
+                return;
             }
         }
-        let _ = to_actor.close().await;
     };
     // In this order: a hook of `down` that resets passes its frame first, and the reset follows it in the same turn,
-    // before the actor can answer it.
+    // before the client can answer it.
     tokio::select! {
         biased;
         () = up => {}
@@ -352,9 +361,65 @@ async fn forward(
     }
 }
 
+/// The text of a frame that is a whole text message.
+fn text_of(first: u8, payload: &[u8]) -> Option<&str> {
+    (first == wire::TEXT)
+        .then(|| std::str::from_utf8(payload).ok())
+        .flatten()
+}
+
+/// The bytes of one side of a connection: the head of its upgrade, then its frames. A read that a `select!` drops loses
+/// nothing: what came waits in `held`.
+struct Frames<R> {
+    from: R,
+    held: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> Frames<R> {
+    fn of(from: R) -> Self {
+        Self {
+            from,
+            held: Vec::new(),
+        }
+    }
+
+    /// Up to the first empty line, included. `None`: this side ended, here and below.
+    async fn head(&mut self) -> Option<Vec<u8>> {
+        const END: &[u8] = b"\r\n\r\n";
+        loop {
+            if let Some(at) = self.held.windows(END.len()).position(|w| w == END) {
+                return Some(self.held.drain(..at + END.len()).collect());
+            }
+            self.more().await?;
+        }
+    }
+
+    /// The first byte and the payload of the next frame, unmasked.
+    async fn next(&mut self) -> Option<(u8, Vec<u8>)> {
+        loop {
+            if let Some((payload, mask)) = wire::extent(&self.held)
+                && payload.end <= self.held.len()
+            {
+                let mut frame: Vec<u8> = self.held.drain(..payload.end).collect();
+                let mut bytes = frame.split_off(payload.start);
+                for (b, m) in bytes.iter_mut().zip(mask.iter().cycle()) {
+                    *b ^= m;
+                }
+                return Some((frame[0], bytes));
+            }
+            self.more().await?;
+        }
+    }
+
+    async fn more(&mut self) -> Option<()> {
+        let read = self.from.read_buf(&mut self.held).await;
+        read.is_ok_and(|n| n > 0).then_some(())
+    }
+}
+
 /// The `REQ` with its `"limit":N` lowered to at most `cut`; any other text as it is. The page cut of the tap, also in
 /// a hook of `Play` (see the header for why not `Hostile::PageCap`).
-pub(crate) fn lower_limit(text: &str, cut: u64) -> String {
+pub fn lower_limit(text: &str, cut: u64) -> String {
     const KEY: &str = r#""limit":"#;
     let Some(at) = text.find(KEY).filter(|_| text.starts_with(r#"["REQ""#)) else {
         return text.to_owned();
