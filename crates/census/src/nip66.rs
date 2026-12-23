@@ -514,9 +514,11 @@ impl<'a> Results<'a> {
             .and_then(verified)
             .map_or_else(|| word(reason), str::to_owned);
         let mut t = tag(["c", name, "fail", &time, &why]);
-        if let Some(status) = c.http_status.filter(|_| reason == CheckReason::Http) {
-            t.push(status.to_string());
-        }
+        t.extend(match reason {
+            CheckReason::Http => c.http_status.map(|status| status.to_string()),
+            CheckReason::Pow => bits(&c.reason_text).map(|bits| bits.to_string()),
+            _ => None,
+        });
         out.outcomes.push(t);
         None
     }

@@ -576,6 +576,15 @@ mod nip66 {
         ] {
             let w = of(row.clone(), limitation);
             assert_eq!(required(&w), want, "{row:?} {limitation:?}");
+            // The `c` tag of a refused write has the bits too (layer 2, position 5), and no other reason has a detail.
+            if let Some(reason) = row.as_ref().filter(|c| c.status == CheckStatus::Fail) {
+                let checks = named(&w.event(), "c");
+                let c = checks.iter().find(|t| t[0] == "write").unwrap();
+                let bits = want
+                    .rsplit_once("pow ")
+                    .filter(|_| reason.reason == Some(Pow));
+                assert_eq!(c.get(4).map(String::as_str), bits.map(|b| b.1), "{row:?}");
+            }
         }
 
         // The read: a challenge, or an answer that needs AUTH.
