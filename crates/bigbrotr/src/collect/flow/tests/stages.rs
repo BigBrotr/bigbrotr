@@ -13,7 +13,7 @@ use super::*;
 use crate::status::stages::{Collect, MaintainSeen, NoOther};
 
 /// The `collect` part of the `governor` row, parsed as `status` parses it; no value contradicts another.
-async fn part(db: &TempDb) -> Collect {
+pub(super) async fn part(db: &TempDb) -> Collect {
     let row = rows::governor::read(db.postgres())
         .await
         .unwrap()
