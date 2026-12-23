@@ -41,7 +41,6 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
-use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{KindPolicy, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
@@ -787,10 +786,7 @@ pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
-    ((limits, policy), live_lists): (
-        (Limits, Arc<KindPolicy>),
-        Option<watch::Receiver<Arc<LiveLists>>>,
-    ),
+    ((limits, policy), live_lists): ((Limits, Arc<KindPolicy>), lists::Now),
     fingerprints: Fingerprints,
     (bandwidth, gap, samples, lists): (Option<u64>, Duration, bool, ListRoom),
     (clock, net): (Arc<dyn Clock>, &NetMetrics),

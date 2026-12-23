@@ -3187,7 +3187,7 @@ async fn month_over_the_maximum() {
     let length = |w: &Window| w.t_to - w.t_from;
     let opened: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
     let blocked: Vec<u64> = opened.iter().map(length).filter(|n| *n >= DAY).collect();
-    let halves: Vec<u64> = (0..5).map(|n| 30 * DAY >> n).collect();
+    let halves: Vec<u64> = (0..5).map(|n| (30 * DAY) >> n).collect();
     assert_eq!(blocked, halves);
     let silent = |w: &Window| (6 * HOUR + 1..DAY).contains(&length(w));
     let silences: Vec<usize> = (0..opened.len()).filter(|i| silent(&opened[*i])).collect();

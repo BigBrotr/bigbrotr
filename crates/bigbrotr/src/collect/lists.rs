@@ -12,6 +12,9 @@ use tokio::sync::watch;
 /// The time between two reads of the kinds of the record.
 pub(super) const EVERY: Duration = Duration::from_hours(24);
 
+/// The lists as they are now, for the actors. `None`: live lists no known kinds.
+pub(super) type Now = Option<watch::Receiver<Arc<LiveLists>>>;
+
 /// The lists of `policy` over the kinds that the record holds now, with their rows written. `None`: live lists no
 /// known kinds with this policy.
 pub(super) async fn read(store: &Store, policy: &KindPolicy) -> Result<Option<LiveLists>, Error> {
