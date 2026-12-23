@@ -1465,7 +1465,7 @@ fn refused_and_late_writes() {
         assert_eq!(write(&mut writer, &e), answer);
         assert_eq!(read(relay), []);
         handle.index(relay);
-        assert_eq!(handle.counters(relay).events, [e.clone()]);
+        assert_eq!(handle.counters(relay).events, std::slice::from_ref(&e));
     }
     assert_eq!(read(0), []);
     assert_eq!(read(1), [e.id]);

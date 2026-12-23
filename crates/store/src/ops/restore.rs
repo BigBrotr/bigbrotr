@@ -444,9 +444,10 @@ async fn restore(
 }
 
 /// Writes the `bigbrotr.toml` of the backup to `out`, with each publication off, and returns its path and what it
-/// turned off; no path when the target holds none. It goes before the first write into the engines: a folder that does not take the file stops the restore while they are
-/// empty, so the same command runs again. A file that the target lost stops nothing, since the record is whole without
-/// it and no other run would find it. A restore that fails later leaves the file, and the next one writes it again.
+/// turned off; no path when the target holds none. It goes before the first write into the engines: a folder that does
+/// not take the file stops the restore while they are empty, so the same command runs again. A file that the target
+/// lost stops nothing, since the record is whole without it and no other run would find it. A restore that fails later
+/// leaves the file, and the next one writes it again.
 async fn write_config(
     target: &Target,
     m: &Manifest,
