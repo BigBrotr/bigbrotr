@@ -9,7 +9,7 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
     CheckStatus, CheckType, Health, MissingWord, Network, RelayDoc, RelayState, RelaysDoc,
 };
-use bigbrotr_core::relay_state::{CheckReason, Words};
+use bigbrotr_core::relay_state::{CheckReason, Failing, Words};
 use bigbrotr_core::session::Status as SessionStatus;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::{Access, Method};
@@ -24,8 +24,8 @@ use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture::{self, instant};
 use crate::world::{
-    self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, candidates, discovered, log, registry, role,
-    round_log, rounds, status, url,
+    self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, candidates, ch, discovered, log, pg, registry,
+    role, round_log, rounds, status, url,
 };
 
 async fn reader(db: &TempDb) -> Store {
@@ -2522,4 +2522,157 @@ async fn relay_links_follow_the_relay_path() {
             ["checks", "docs", "sessions"].map(|s| format!("{path}/-/{s}"))
         );
     }
+}
+
+// Property: `failing` counts the checks of an `up` relay from its first failed one of the last 24 h, the same in the list
+// and in the document of the relay: an answered and a failed check count, a refused, a skipped and an `unknown` one do
+// not; it is null with no failed check in 24 h, and for a relay that is not `up`. `down_since_ms` is the first failed
+// round after the last answered one, whatever the health of the rounds between, and null for an `up` relay. Source of
+// truth: docs/spec/census.md#failing, docs/spec/api.md#res-relays (`down_since_ms`), the rows below.
+#[tokio::test]
+async fn failed_checks_and_silence() {
+    let db = fixture::database().await;
+    let up = |id, name: &str| R::active(id, &format!("wss://{name}.example"), id, "up");
+    let relays = [
+        up(1, "some"),
+        up(2, "none"),
+        up(3, "old"),
+        R::active(4, "wss://down.example", 4, "down"),
+    ];
+    registry(&db, &relays).await;
+    rounds(&db, NOW - 2 * DAY, NOW, &[]).await;
+    let failed = |relay: u32, at: i64| {
+        [
+            Chk::census("open", relay, relay, at, "fail").reason("timeout"),
+            Chk::census("read", relay, relay, at, "skip").reason("dependency"),
+        ]
+    };
+    let mut rows = Vec::new();
+    for relay in 1..=4 {
+        rows.extend(answered(relay, relay, NOW - 20 * HOUR));
+        rows.extend(answered(relay, relay, NOW - 2 * HOUR));
+    }
+    rows.extend(failed(1, NOW - 9 * HOUR));
+    rows.extend(refused_round(1, 1, NOW - 8 * HOUR, 429));
+    rows.push(Chk::census("open", 1, 1, NOW - 7 * HOUR, "unknown").reason("monitor"));
+    // The connection opened, and no answer came to the `REQ`.
+    rows.push(Chk::census("open", 1, 1, NOW - 6 * HOUR, "ok").ms(100));
+    rows.push(Chk::census("read", 1, 1, NOW - 6 * HOUR, "fail").reason("timeout"));
+    rows.extend(answered(1, 1, NOW - 20 * MIN));
+    rows.extend(answered(2, 2, NOW - 20 * MIN));
+    rows.extend(failed(3, NOW - DAY - MIN));
+    rows.extend(answered(3, 3, NOW - 20 * MIN));
+    for ago in [90, 60, 30] {
+        rows.extend(failed(4, NOW - ago * MIN));
+    }
+    world::checks(&db, &rows).await;
+    for (relay, ago, health, outcome) in [
+        (1, 9 * HOUR, "up", "failed"),
+        (1, 8 * HOUR, "up", "answered"),
+        (4, 9 * HOUR, "down", "failed"),
+        (4, 2 * HOUR, "up", "answered"),
+        (4, 90 * MIN, "up", "failed"),
+        (4, 60 * MIN, "up", "unknown"),
+        (4, 30 * MIN, "down", "failed"),
+    ] {
+        round_log(&db, relay, NOW - ago, health, outcome).await;
+    }
+    let store = reader(&db).await;
+    let list = lookup::relays(
+        &store,
+        &discovered(),
+        &RelayFilter::default(),
+        100,
+        None,
+        NOW,
+    )
+    .await
+    .unwrap();
+    let some = Failing {
+        failed: 2,
+        checks: 4,
+        since_ms: NOW - 9 * HOUR,
+    };
+    for (r, failing, down_since_ms) in [
+        (&relays[0], Some(some), None),
+        (&relays[1], None, None),
+        (&relays[2], None, None),
+        (&relays[3], None, Some(NOW - 90 * MIN)),
+    ] {
+        let item = list.items.iter().find(|i| i.url == r.url).unwrap();
+        assert_eq!((item.failing, item.down_since_ms), (failing, down_since_ms));
+        let doc = lookup::relay(&store, &url(&r.url), &discovered(), NOW)
+            .await
+            .unwrap();
+        assert_eq!((doc.failing, doc.down_since_ms), (failing, down_since_ms));
+    }
+}
+
+// Property: `seen_up_by` of a `down` relay counts the keys other than those of this installation whose event of kind
+// 30166 with the URL of the relay in its `d` tag, with or without the `/` of an empty path, is of the last 24 h, each
+// key once; an older event, one of a clock that is far ahead, another kind, another tag and another relay do not count;
+// with none it is 0, and null for a relay that is not `down`. Source of truth: docs/spec/census.md#seen-by, the rows below.
+#[tokio::test]
+async fn monitors_that_see_it_up() {
+    let db = fixture::database().await;
+    let down = |id, name: &str| R::active(id, &format!("wss://{name}.example"), id, "down");
+    let relays = [
+        down(1, "seen"),
+        down(2, "unseen"),
+        R::active(3, "wss://up.example", 3, "up"),
+    ];
+    registry(&db, &relays).await;
+    rounds(&db, NOW - DAY, NOW, &[]).await;
+    let mut rows = Vec::new();
+    for relay in 1..=3 {
+        rows.extend(answered(relay, relay, NOW - 20 * MIN));
+    }
+    world::checks(&db, &rows).await;
+    let store = reader(&db).await;
+    let count = async |name: &str| {
+        let u = url(&format!("wss://{name}.example"));
+        let doc = lookup::relay(&store, &u, &discovered(), NOW).await.unwrap();
+        doc.seen_up_by
+    };
+    assert_eq!(count("seen").await, Some(0));
+
+    let now_s = NOW / 1_000;
+    let day_s = DAY / 1_000;
+    let (seen, up) = ("wss://seen.example", "wss://up.example");
+    let tags: Vec<String> = [
+        ("d", seen, now_s - 60, 30_166, "aaaa"),
+        ("d", seen, now_s - 3_700, 30_166, "aaaa"),
+        ("d", "wss://seen.example/", now_s - day_s, 30_166, "bbbb"),
+        ("d", seen, now_s + 900, 30_166, "cccc"),
+        ("d", seen, now_s - 60, 30_166, "OWN1"),
+        ("d", seen, now_s - day_s - 1, 30_166, "dddd"),
+        ("d", seen, now_s + 901, 30_166, "eeee"),
+        ("d", seen, now_s - 60, 30_078, "ffff"),
+        ("r", seen, now_s - 60, 30_166, "gggg"),
+        ("d", "wss://seen.example/path", now_s - 60, 30_166, "hhhh"),
+        ("d", up, now_s - 60, 30_166, "aaaa"),
+    ]
+    .iter()
+    .map(|(tag, value, at, kind, key)| {
+        format!("('{tag}', '{value}', {at}, {kind}, '{key}', 'id04', 1)")
+    })
+    .collect();
+    ch(
+        &db,
+        &format!(
+            "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES {}",
+            tags.join(", ")
+        ),
+    )
+    .await;
+    pg(
+        &db,
+        "INSERT INTO own_events (publication, pubkey, addr, id, kind, created_at, event) \
+         VALUES ('nip66', convert_to('OWN1' || repeat('x', 28), 'UTF8'), '30166:wss://seen.example/', '\\x01', 30166, 1, \
+           '\\x7b7d')",
+    )
+    .await;
+    assert_eq!(count("seen").await, Some(3));
+    assert_eq!(count("unseen").await, Some(0));
+    assert_eq!(count("up").await, None);
 }
