@@ -629,8 +629,9 @@ fn refusals_exit_2() {
 }
 
 /// Property: no message and no row of `config check` shows the secret path of a relay, in the text and in the document: in
-/// a list that is right, a URL written twice, a list that is no list, an entry that is no text, and an entry that the URL
-/// rules refuse, whose path is not shown at all. A path that is no secret stays. Source of truth: rule R11 of
+/// a list that is right, a URL written twice, a list that is no list, an entry that is no text, an entry that the URL
+/// rules refuse, whose path is not shown at all, and a URL in the place of a network or of a table. A token in a query or
+/// a fragment is not shown either. A path that is no secret stays. Source of truth: rules R8 and R11 of
 /// docs/spec/census.md#url-rules and "No message shows a credential" of docs/spec/config.md#errors; the token is
 /// written here.
 #[test]
@@ -671,6 +672,36 @@ fn secret_relay_path_is_not_shown() {
             format!("[\"wss://me:pw@nwc.example.com/{TOKEN}\"]"),
             2,
             "credentials",
+        ),
+        (
+            "query",
+            format!("[\"wss://a.example.com/room\", \"wss://a.example.com/room/?token={TOKEN}\"]"),
+            0,
+            "relays[1] = \"wss://a.example.com/room/…\" is relays[0]",
+        ),
+        (
+            "fragment",
+            format!("[\"wss://a.example.com\", \"wss://a.example.com#{TOKEN}\"]"),
+            0,
+            "relays[1] = \"wss://a.example.com/…\" is relays[0]",
+        ),
+        (
+            "i2p",
+            format!("[\"ws://{}.b32.i2p/?token={TOKEN}\"]", "a".repeat(52)),
+            2,
+            "network i2p comes with a later release",
+        ),
+        (
+            "network",
+            format!("[\"wss://a.example.com\"]\nnetworks = [\"{url}\"]"),
+            2,
+            "unknown network",
+        ),
+        (
+            "kinds",
+            format!("[\"wss://a.example.com\"]\nkinds = [\"{url}\"]"),
+            2,
+            "must be a table",
         ),
     ] {
         let path = file(
@@ -2256,7 +2287,10 @@ fn text_fits_80_columns() {
     );
 
     // A finding is cut nowhere: the pieces of a word that is wider than a line are the word.
-    let refused = format!("wss://10.0.0.1/{}", "a".repeat(180));
+    let refused = format!(
+        "https://{}example.com",
+        format!("{}.", "a".repeat(44)).repeat(4)
+    );
     let wide = named(
         "wide",
         &format!("[collect]\nrelays = [\"{refused}\"]\n[resources]\nmemory = \"6GB\"\n"),

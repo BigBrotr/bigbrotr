@@ -688,8 +688,9 @@ impl File {
         format!("{scheme}{slashes}…@{host}")
     }
 
-    /// An entry of a relay list, or a value in place of the list, as a message shows it: the path of a secret URL is
-    /// `/…`, and so is any path of one that the URL rules refuse, because those rules find the secret.
+    /// A value where a relay URL can stand, also by mistake, as a message shows it. The path of a secret URL is `/…`, and
+    /// so are a query and a fragment, which often hold tokens, and any path of a URL that the URL rules refuse, because
+    /// those rules find the secret.
     fn written_relay(&self, item: &Item<'_>) -> String {
         let text = match item.get_ref() {
             DeValue::String(text) => text,
@@ -697,18 +698,16 @@ impl File {
             DeValue::Table(_) => return "{…}".to_owned(),
             _ => return self.written(item),
         };
+        let hidden: &[char] = match url::canonical(text) {
+            Ok(url) if url.secret_path() => return format!("\"{}\"", shown(&url)),
+            Ok(_) => &['?', '#'],
+            Err(_) => &['/', '?', '#'],
+        };
         let written = self.written(item);
-        match url::canonical(text) {
-            Ok(url) if url.secret_path() => format!("\"{}\"", shown(&url)),
-            Ok(_) => written,
-            Err(_) => {
-                let host = written.find("://").map_or(0, |at| at + 3);
-                let path = written[host..].find(['/', '?', '#']).map(|at| host + at);
-                match path {
-                    Some(at) => format!("{}/…\"", &written[..at]),
-                    None => written,
-                }
-            }
+        let host = written.find("://").map_or(0, |at| at + 3);
+        match written[host..].find(hidden) {
+            Some(at) => format!("{}/…\"", written[..host + at].trim_end_matches('/')),
+            None => written,
         }
     }
 
@@ -780,7 +779,10 @@ impl File {
         match item.get_ref() {
             DeValue::Table(t) => Some(t),
             _ => {
-                let message = format!("{name} = {} must be a table: [{name}]", self.written(item));
+                let message = format!(
+                    "{name} = {} must be a table: [{name}]",
+                    self.written_relay(item)
+                );
                 self.error_at(name, item.span().start, "type", message);
                 None
             }
@@ -984,7 +986,7 @@ impl File {
         let DeValue::Array(list) = item.get_ref() else {
             let message = format!(
                 "networks = {}: wrong type; write networks = [\"clearnet\"]",
-                self.written(item)
+                self.written_relay(item)
             );
             self.error_at("collect.networks", at, "type", message);
             return None;
@@ -1016,7 +1018,7 @@ impl File {
                 _ => {
                     let message = format!(
                         "networks[{i}] = {}: unknown network; the networks are \"clearnet\" and \"tor\"",
-                        self.written(entry)
+                        self.written_relay(entry)
                     );
                     self.error_at(&key, at, "type", message);
                 }
