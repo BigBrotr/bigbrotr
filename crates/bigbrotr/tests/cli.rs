@@ -823,7 +823,7 @@ async fn exit_codes() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains("invalid value 'nosuch'")
-            && stderr.contains("[possible values: collect, census, maintain]"),
+            && stderr.contains("[possible values: collect, census, maintain, serve]"),
         "{stderr}"
     );
     assert_eq!(bigbrotr(&[], &[]).status.code(), Some(2));
