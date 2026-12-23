@@ -13,7 +13,7 @@ None of the three is an error. Each takes a few minutes, and the line goes when 
 A backup holds what no relay gives back: when each event was first seen and where, and the events that relays deleted. It
 goes to a folder on **another disk**, or to an object store.
 
-**A folder on another disk.** Make it once, write it into `.env`, apply it, and make the first backup:
+**A folder on another disk.** Make it once, write it into `.env`, and apply it:
 
 <!-- test: run:install -->
 ```sh
@@ -21,8 +21,10 @@ sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/usb/bigbrotr-backups
 sed -i 's|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file:///mnt/usb/bigbrotr-backups|' .env
 ./bigbrotr config env
 docker compose up -d
-./bigbrotr backup run
+./bigbrotr status backup
 ```
+
+The first backup starts by itself within a minute, and `status backup` says when it has ended.
 
 A folder on the disk of the data is refused: it would be lost with the data.
 
@@ -36,7 +38,7 @@ BIGBROTR_BACKUP_URL=s3://my-bucket/bigbrotr?endpoint=https://s3.example.com&regi
 Then write the key id and the secret, on one line with a space between them, into the file `secrets/backup_credentials`, and
 go on with `config env` as above. Give this key access to the backup bucket only: ClickHouse keeps it in the data folder.
 
-From now on a backup runs every day by itself ([Backup](backup.md)).
+From now on there is a backup every day ([Backup](backup.md)).
 
 ## Messages when something is wrong { #notify }
 

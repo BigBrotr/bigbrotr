@@ -268,3 +268,73 @@ fn docs_urls_of_one_place() {
             && !path.ends_with("census/src/probe.rs")
     });
 }
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(root().join(path)).unwrap()
+}
+
+/// The cells of each row of the first table of `text` whose first cell of a row is `first`.
+fn table(text: &str, first: &str) -> Vec<Vec<String>> {
+    let cells = |line: &str| {
+        let line = line.trim_matches('|');
+        line.split('|').map(|c| c.trim().to_owned()).collect()
+    };
+    let start = text.find(&format!("\n| {first} |")).unwrap() + 1;
+    text[start..]
+        .lines()
+        .take_while(|l| l.starts_with('|'))
+        .map(cells)
+        .collect()
+}
+
+// Property: a person reads one cost: the table of the documentation and the one of the README hold the numbers of the
+// specification, row by row. Source of truth: the table of docs/spec/deploy.md#compose.
+#[test]
+fn cost_table_equals_the_spec() {
+    let spec = table(&read("docs/spec/deploy.md"), "Machine");
+    assert_eq!(spec.len(), 5);
+    for path in ["docs/guide/requirements.md", "README.md"] {
+        assert_eq!(table(&read(path), "Machine"), spec, "{path}");
+    }
+}
+
+// Property: the first screen that the README shows is the one that this version prints. Source of truth: the reference
+// screen, which a test compares with the command.
+#[test]
+fn readme_shows_the_first_screen() {
+    let screen = read("crates/bigbrotr/screens/status/status.txt");
+    assert!(read("README.md").contains(&format!("```text\n{screen}```\n")));
+}
+
+// Property: a relay operator reads the limits that the code keeps. Source of truth: the constants of the code.
+#[test]
+fn operators_page_has_the_limits_of_the_code() {
+    use bigbrotr_core::{pace, refusal, relay_state};
+    use bigbrotr_net::addr;
+
+    let page = read("docs/guide/operators.md");
+    let requests = addr::REQUESTS_PER_MINUTE + addr::Part::CENSUS.requests_per_minute;
+    let day = 86_400_000;
+    for words in [
+        format!(
+            "| New connections in an hour | {} | {} |",
+            addr::CONNECTIONS_PER_RELAY,
+            addr::CONNECTIONS_PER_HOST
+        ),
+        format!("| Requests in a minute | {requests} | {requests} |"),
+        format!("| every {} minutes |", pace::OPEN_READ_MS / 60_000),
+        format!("at least {} seconds", refusal::FIRST_WAIT_S),
+        format!("up to {} hours", refusal::LADDER_MAX_S / 3_600),
+        format!(
+            "After {} days of refusals only",
+            relay_state::REFUSES_MS / day
+        ),
+        format!(
+            "After {} days it leaves",
+            relay_state::REFUSED_DORMANT_MS / day
+        ),
+        "bigbrotr/<version> (+https://bigbrotr.com/operators)".to_owned(),
+    ] {
+        assert!(page.contains(&words), "{words}");
+    }
+}

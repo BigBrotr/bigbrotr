@@ -12,7 +12,6 @@ import os
 import pty
 import re
 import select
-import shutil
 import signal
 import subprocess
 import tempfile
@@ -162,9 +161,9 @@ def play(blocks, folder, env, receiver):
         os.killpg(pid, signal.SIGHUP)  # nothing when the shell has ended by itself
     code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     if os.environ.get("GUIDE_SESSION_LOG"):
-        shutil.copy2(file, os.environ["GUIDE_SESSION_LOG"])
         with open(os.environ["GUIDE_SESSION_LOG"], "a", encoding="utf-8") as log:
-            log.write(said)
+            for part, (where, lines) in zip(said.split(MARK)[2::2], blocks):
+                log.write("== %s\n%s\n--\n%s\n" % (where, "\n".join(lines), part.replace("\r\n", "\n").strip()))
     if code != 0:
         return "%s: the block exited %d: %s" % (blocks[max(block, 0)][0], code, said.split(MARK)[-1].strip()[-2000:])
     return None
