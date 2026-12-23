@@ -67,20 +67,6 @@ pub(crate) const HTML: &str = "text/html; charset=utf-8";
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; \
                       connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
-/// Lets a browser and a proxy keep a page that an anonymous reader got, for a minute (docs/spec/web.md#speed). An
-/// answer to a token stays `no-store`: its limits and its operator view are of that token.
-pub(crate) fn keep(reader: Reader, response: &mut Response) {
-    if reader != Reader::Visitor || response.status() != StatusCode::OK {
-        return;
-    }
-    if let Some(html::Kept(tag)) = response.extensions_mut().remove() {
-        let headers = response.headers_mut();
-        headers.insert(header::ETAG, tag);
-        let minute = HeaderValue::from_static("public, max-age=60");
-        headers.insert(header::CACHE_CONTROL, minute);
-    }
-}
-
 /// The headers of every HTML answer, set by the front layer, so no page can forget them.
 pub(crate) fn secure(headers: &mut HeaderMap) {
     headers.insert(

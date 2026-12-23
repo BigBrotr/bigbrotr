@@ -29,7 +29,7 @@ use bigbrotr_core::doc::{
     ChecksDoc, EventRelaysDoc, Nip11VersionDoc, Nip11VersionsDoc, Provenance, RelayCountsDoc,
     RelayDoc, RelaysBy, RelaysDoc, SessionsDoc,
 };
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
@@ -38,6 +38,7 @@ use crate::locator::{Incomplete, Look};
 use crate::migrations::Target;
 use crate::ops::Hooks;
 use crate::pg::rows::marked_day::Locator;
+use crate::reading::Read;
 use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
@@ -141,6 +142,21 @@ pub async fn event(
     let door = door.into();
     door.within(event_in(door, input, at_ms, now_ms, Hooks::default()))
         .await
+}
+
+/// The id of the current version of `coordinate`, without the document of `event`: `NotFound` when none is stored.
+pub async fn current(
+    door: impl Into<Door<'_>>,
+    coordinate: &Coordinate,
+) -> Result<EventId, LookupError> {
+    let door = door.into();
+    door.within(async {
+        let body = Reads::of(door).await?.current(coordinate).await?;
+        let mut id = EventId([0; 32]);
+        hex::decode_to_slice(&body.id, &mut id.0).map_err(|_| LookupError::NotFound)?;
+        Ok(id)
+    })
+    .await
 }
 
 /// `event` with the hook of a test, awaited once between the look at `id_index` and the first read through it.
@@ -450,7 +466,7 @@ impl<'s> Reads<'s> {
         self.target.statement(text)
     }
 
-    fn query(&self, text: &str) -> clickhouse::query::Query {
+    fn query(&self, text: &str) -> Read {
         self.door.clickhouse().query(&self.sql(text))
     }
 

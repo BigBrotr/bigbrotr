@@ -6,7 +6,7 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 
 use super::head::{Context, Visit};
-use super::html::{Html, kept};
+use super::html::{Html, etag};
 use super::page::Reader;
 use crate::http::{Problem, link};
 
@@ -55,7 +55,8 @@ pub(super) async fn robots(context: Context) -> Response {
         rules.push_str("Disallow: /\n");
     }
     let text = HeaderValue::from_static("text/plain; charset=utf-8");
-    ([(header::CONTENT_TYPE, text)], kept(&rules), rules).into_response()
+    let headers = [(header::CONTENT_TYPE, text), (header::ETAG, etag(&rules))];
+    (headers, rules).into_response()
 }
 
 #[derive(Template)]
@@ -89,5 +90,6 @@ pub(super) async fn sitemap(visit: Visit) -> Result<Response, Problem> {
     })
     .to_string();
     let xml = HeaderValue::from_static("application/xml; charset=utf-8");
-    Ok(([(header::CONTENT_TYPE, xml)], kept(&map), map).into_response())
+    let headers = [(header::CONTENT_TYPE, xml), (header::ETAG, etag(&map))];
+    Ok((headers, map).into_response())
 }

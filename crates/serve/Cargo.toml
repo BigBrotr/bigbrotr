@@ -23,7 +23,10 @@ serde_json = { workspace = true, features = ["raw_value"] }
 # The listener, the deadlines of a connection and its permit.
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
-utoipa.workspace = true
+# The name of the document of a route comes from the type that its handler returns.
+utoipa = { workspace = true, features = ["auto_into_responses"] }
+# The encoding of an answer (docs/spec/api.md#conventions).
+zstd.workspace = true
 
 [dev-dependencies]
 # TempDb and its reader (docs/spec/code.md#integration).

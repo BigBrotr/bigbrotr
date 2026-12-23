@@ -14,7 +14,7 @@ use super::fmt::{self, To};
 use super::html::Html;
 use super::page::{Page, Reader};
 use super::state::{self, Lens};
-use crate::http::{App, Caller, Problem};
+use crate::http::{App, Caller, Client, Problem};
 
 /// Whose page it is, for whom, and under which origin: the same for every page of one request.
 #[derive(Clone, Debug, Default)]
@@ -32,12 +32,12 @@ pub struct Context {
 
 impl Context {
     /// The context of a request, without the verdict, which only a page reads.
-    pub(crate) fn of(app: &App, reader: Reader, headers: &HeaderMap) -> Context {
+    pub(crate) fn of(app: &App, reader: Reader, client: Client, headers: &HeaderMap) -> Context {
         let ops = reader.is_ops();
         Context {
             reader,
             name: app.installation.name().map(str::to_owned),
-            origin: origin(headers),
+            origin: origin(client.is_https, headers),
             config: ops.then(|| app.installation.config_hash().to_owned()),
             verdict: None,
         }
@@ -111,13 +111,15 @@ impl FromRequestParts<Arc<App>> for Context {
     }
 }
 
-/// The scheme and the host of the request. TLS ends at a proxy, whose word for the scheme counts by the trust rule of
-/// docs/spec/security.md#public-mode, which #797 brings. The bytes of a host only: what else a client puts there would
-/// be an address of its own choice in the page.
-fn origin(headers: &HeaderMap) -> Option<String> {
+/// The scheme and the host of the request. The bytes of a host only: what else a client puts there would be an address of
+/// its own choice in the page.
+fn origin(is_https: bool, headers: &HeaderMap) -> Option<String> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
     let of_a_host = |b: u8| b.is_ascii_alphanumeric() || b".-:[]".contains(&b);
-    (!host.is_empty() && host.bytes().all(of_a_host)).then(|| format!("http://{host}"))
+    (!host.is_empty() && host.bytes().all(of_a_host)).then(|| {
+        let scheme = if is_https { "https" } else { "http" };
+        format!("{scheme}://{host}")
+    })
 }
 
 /// The request of a page: who asks, and the frame of the answer. A handler of a page takes it in place of a `Caller`.
@@ -176,18 +178,19 @@ mod tests {
 
     use super::*;
 
-    // Property: the origin of a page is the host that the reader wrote, and a header that is no host gives none, so no
-    // page names an address that a client made up from other bytes. Source of truth: RFC 3986, 3.2.2 (the bytes of a
-    // registered name, of an IPv4 and of an IPv6 address) and docs/spec/web.md#share.
+    // Property: the origin of a page is the host that the reader wrote with the scheme of the client, and a header that is
+    // no host gives none, so no page names an address that a client made up from other bytes. Source of truth: RFC 3986,
+    // 3.2.2 (the bytes of a registered name, of an IPv4 and of an IPv6 address) and docs/spec/web.md#share.
     #[test]
     fn an_origin_is_a_host() {
         let of = |host: &'static [u8]| {
             let mut headers = HeaderMap::new();
             headers.insert(header::HOST, HeaderValue::from_bytes(host).unwrap());
-            origin(&headers)
+            [false, true].map(|is_https| origin(is_https, &headers))
         };
         for host in ["observatory.example.org", "127.0.0.1:7070", "[::1]:7070"] {
-            assert_eq!(of(host.as_bytes()), Some(format!("http://{host}")));
+            let origins = ["http", "https"].map(|scheme| Some(format!("{scheme}://{host}")));
+            assert_eq!(of(host.as_bytes()), origins);
         }
         for host in [
             &b""[..],
@@ -198,8 +201,8 @@ mod tests {
             b"a?b",
             b"\xff",
         ] {
-            assert_eq!(of(host), None, "{host:?}");
+            assert_eq!(of(host), [None, None], "{host:?}");
         }
-        assert_eq!(origin(&HeaderMap::new()), None);
+        assert_eq!(origin(true, &HeaderMap::new()), None);
     }
 }

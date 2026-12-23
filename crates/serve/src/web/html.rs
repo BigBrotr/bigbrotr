@@ -4,7 +4,6 @@ use std::fmt;
 
 use askama::Template;
 use askama::filters::HtmlSafe;
-use axum::Extension;
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 
@@ -51,24 +50,22 @@ impl fmt::Display for Html {
 
 impl HtmlSafe for Html {}
 
-/// A page as an answer. The front layer adds the headers of every HTML answer (`web::secure`, `web::keep`).
+/// A page as an answer. The front layer adds the headers of every HTML answer (`web::secure`) and says how long it is
+/// kept.
 impl IntoResponse for Html {
     fn into_response(self) -> Response {
         let html = HeaderValue::from_static(super::HTML);
-        ([(header::CONTENT_TYPE, html)], kept(&self.0), self.0).into_response()
+        let headers = [(header::CONTENT_TYPE, html), (header::ETAG, etag(&self.0))];
+        (headers, self.0).into_response()
     }
 }
 
 /// The start of the context line (`templates/context.html`).
 const CONTEXT: &str = r#"<section class="ctx""#;
 
-/// On an answer that a browser and a proxy may keep for a while: its `etag`.
-#[derive(Clone)]
-pub(super) struct Kept(pub(super) HeaderValue);
-
-/// The mark of an answer with `body`. The context line, whose time moves with each batch of collect, is no part of the
+/// The `etag` of an answer with `body`. The context line, whose time moves with each batch of collect, is no part of the
 /// tag (docs/spec/web.md#speed). No text of a stranger can open that section: a template escapes it.
-pub(super) fn kept(body: &str) -> Extension<Kept> {
+pub(super) fn etag(body: &str) -> HeaderValue {
     let (before, after) = body
         .split_once(CONTEXT)
         .and_then(|(before, rest)| Some((before, rest.split_once("</section>")?.1)))
@@ -76,6 +73,5 @@ pub(super) fn kept(body: &str) -> Extension<Kept> {
     let mut hash = blake3::Hasher::new();
     hash.update(before.as_bytes()).update(after.as_bytes());
     let tag = format!("W/\"{}\"", hash.finalize().to_hex());
-    let tag = HeaderValue::from_str(&tag).unwrap_or(HeaderValue::from_static("W/\"\""));
-    Extension(Kept(tag))
+    HeaderValue::from_str(&tag).unwrap_or(HeaderValue::from_static("W/\"\""))
 }

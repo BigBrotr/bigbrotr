@@ -14,7 +14,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Time;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{RelayUrl, canonical, escape};
 use bigbrotr_core::{EventId, Kind, Method, PubKey};
 use bigbrotr_query::missing::{self, Part as Origin, Reason};
 use bigbrotr_query::{Budget, EventRelayFilter, Filter, Query, ReadError};
@@ -1139,7 +1139,7 @@ fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
         doc.event.kind, doc.event.pubkey
     );
     if Kind(doc.event.kind).class() == Some(KindClass::Addressable) {
-        versions.push_str(&format!("&%23d={}", fmt::encoded(d)));
+        versions.push_str(&format!("&%23d={}", escape(d)));
     }
     let shown = cut(&coordinate, 200).map_or_else(|| coordinate.clone(), |c| format!("{c}…"));
     let lead = if is_replaced {
@@ -1149,7 +1149,7 @@ fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
     };
     let line = Html::of(&Versions {
         shown: fmt::visible(&shown),
-        path: fmt::encoded(&coordinate),
+        path: escape(&coordinate),
         versions,
         count: doc.versions.map_or(String::new(), |n| fmt::count(n.get())),
         is_one: doc.versions.is_some_and(|n| n.get() == 1),
@@ -1206,9 +1206,8 @@ mod tests {
         assert_eq!(since(&relays.items, audit_ms + 1), [0, 0, 1]);
     }
 
-    // Property: every byte that a path or a text of a tag can hold comes back from its link, and an address in a content
-    // is words. Source of truth: RFC 3986, 2.3 (the bytes that need no escape), and the text itself, which the parts
-    // give again.
+    // Property: the parts of a content are its whole text in its order, with each address apart, and a cut falls between
+    // two characters. Source of truth: the text itself.
     #[test]
     fn a_content_keeps_its_text() {
         let text = "see https://a.example/x, http://b.example\nand httpx://c";
@@ -1222,6 +1221,5 @@ mod tests {
         assert_eq!(links, ["https://a.example/x,", "http://b.example"]);
         assert_eq!(cut("aé", 2), Some("a"));
         assert_eq!(cut("aé", 3), None);
-        assert_eq!(fmt::encoded("a/b, c?é"), "a%2Fb%2C%20c%3F%C3%A9");
     }
 }

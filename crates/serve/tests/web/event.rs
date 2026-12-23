@@ -294,7 +294,7 @@ async fn one_url_per_thing() {
     );
 
     assert_eq!(ARTICLE, "a/b, c");
-    let newer = format!("/events/30023%3A{AUTHOR}%3Aa%2Fb%2C%20c");
+    let newer = format!("/events/30023:{AUTHOR}:a%2Fb,%20c");
     let (_, current) = page(addr, &newer).await;
     let text = words(within(&current, "main"));
     assert!(

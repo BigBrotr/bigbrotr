@@ -435,6 +435,12 @@ async fn text_renders_from_document() {
         );
     }
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    let nip11 = format!(
+        "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc) \
+         VALUES ('nip11', 1, 1, {}, 1, 1, 1, 'ok', unhex(repeat('aa', 32)))",
+        (now - record::HOUR) / 1000
+    );
+    record::ch(&db, &nip11).await;
     for (sessions, checks, nip11) in [
         (false, false, false),
         (true, false, false),
@@ -462,10 +468,13 @@ async fn text_renders_from_document() {
                     super::Shown::Sessions(Box::new(saved(d.as_ref())))
                 }
                 super::Shown::Checks(d) => {
-                    assert_eq!(d.items.len(), 6, "{d:?}");
+                    assert_eq!(d.items.len(), 7, "{d:?}");
                     super::Shown::Checks(Box::new(saved(d.as_ref())))
                 }
-                super::Shown::Nip11(d) => super::Shown::Nip11(Box::new(saved(d.as_ref()))),
+                super::Shown::Nip11(d) => {
+                    assert_eq!(d.items.len(), 1, "{d:?}");
+                    super::Shown::Nip11(Box::new(saved(d.as_ref())))
+                }
             };
             let [a, b] = [&shown, &copy].map(|s| s.text(&style, &mut Listing::default()));
             assert!(!a.is_empty());

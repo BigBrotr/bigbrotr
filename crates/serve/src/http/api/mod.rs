@@ -4,6 +4,7 @@
 mod authors;
 mod coverage;
 pub(crate) mod events;
+mod index;
 mod installation;
 mod relays;
 mod stats;
@@ -20,7 +21,8 @@ type Answer<T> = Result<Document<T>, Problem>;
 
 /// Every route of the API that this build serves.
 pub fn api() -> Routes {
-    let routes = events::routes(Routes::default());
+    let routes = index::routes(Routes::default());
+    let routes = events::routes(routes);
     let routes = relays::routes(routes);
     let routes = authors::routes(routes);
     let routes = coverage::routes(routes);

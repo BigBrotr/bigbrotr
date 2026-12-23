@@ -255,6 +255,13 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             &census_facts(style, doc, c),
         );
     }
+    if let Some(v) = &r.serve {
+        let facts = vec![vec![
+            format!("{} {}", inert_line(&v.listen), word(&v.access_mode)),
+            counted(style, v.requests, "request", "requests"),
+        ]];
+        role(s, "serve", v.state, v.heartbeat_age_s, &facts);
+    }
     if let Some(m) = &r.maintain {
         role(
             s,

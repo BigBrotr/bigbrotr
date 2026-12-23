@@ -1,12 +1,18 @@
 //! An error on its way to the reader (docs/spec/api.md#errors). A handler or an extractor gives a `Problem`; the front
 //! layer (`front`) writes it, because only it knows the id of the request.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
+use bigbrotr_core::doc::{ProblemDoc, ProblemType, Quota, Sought};
 use bigbrotr_query::ReadError;
+use utoipa::IntoResponses;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::response::{Response as Described, ResponseBuilder};
+
+use super::share::{BUSY_RETRY_S, Standing};
 
 /// How long a client waits before it asks again for what an index of a marked day misses (start value): maintain
 /// starts the rebuild of a marked day at its next tick.
@@ -16,8 +22,8 @@ const INDEX_RETRY_S: u32 = 60;
 #[derive(Debug)]
 pub struct Problem {
     doc: Box<ProblemDoc>,
-    /// `retry-after`, in seconds: every type whose advice is to wait.
-    retry_after_s: Option<u32>,
+    /// The quota of a `429`, for its headers.
+    standing: Option<Standing>,
 }
 
 impl Problem {
@@ -29,7 +35,7 @@ impl Problem {
                 detail.to_owned(),
                 fix.iter().map(|f| (*f).to_owned()).collect(),
             )),
-            retry_after_s: None,
+            standing: None,
         }
     }
 
@@ -42,7 +48,7 @@ impl Problem {
                 detail.to_owned(),
                 Vec::new(),
             )),
-            retry_after_s: None,
+            standing: None,
         }
     }
 
@@ -83,30 +89,44 @@ impl Problem {
         )
     }
 
-    /// `429 rate-limited`: the quota of the caller is free again in `retry_after_s`.
-    pub fn rate_limited(retry_after_s: u32) -> Problem {
-        Problem {
-            retry_after_s: Some(retry_after_s),
-            ..Problem::new(
-                ProblemType::RateLimited,
-                "The quota is used",
-                "the quota of rows or of requests of this caller is used",
-                &["wait for Retry-After"],
-            )
-        }
+    /// `429 rate-limited`: `quota` is used, and the request can pass in `retry_after_s`.
+    pub(super) fn rate_limited(quota: Quota, retry_after_s: u32, standing: Standing) -> Problem {
+        let detail = match quota {
+            Quota::Token => "the token of this request has used its rows of this minute",
+            Quota::Address if standing.unit == "logins" => {
+                "this address has tried to log in too often in this minute"
+            }
+            Quota::Address if standing.left > 0 => {
+                "this address has as many requests open as one may have at once"
+            }
+            Quota::Address => "this address has used its rows of this minute",
+            Quota::Global => "all readers without a token have used their rows of this minute",
+        };
+        let fix: &[&str] = match quota {
+            Quota::Token => &["wait for Retry-After"],
+            Quota::Address | Quota::Global => &["wait for Retry-After", "ask with a token"],
+        };
+        let mut problem = Problem::new(ProblemType::RateLimited, "The quota is used", detail, fix)
+            .again_in(retry_after_s);
+        problem.doc.quota = Some(quota);
+        problem.standing = Some(standing);
+        problem
     }
 
-    /// `503 busy`: the query queue of the class of the caller is full.
-    pub fn busy(retry_after_s: u32) -> Problem {
-        Problem {
-            retry_after_s: Some(retry_after_s),
-            ..Problem::new(
-                ProblemType::Busy,
-                "Too many requests at once",
-                "the query queue of this class of caller is full",
-                &["wait for Retry-After"],
-            )
-        }
+    /// `503 busy`: the queue of the class of the caller is full.
+    pub fn busy() -> Problem {
+        Problem::new(
+            ProblemType::Busy,
+            "Too many requests at once",
+            "too many reads of this class of readers run or wait",
+            &["wait for Retry-After"],
+        )
+        .again_in(BUSY_RETRY_S)
+    }
+
+    fn again_in(mut self, s: u32) -> Problem {
+        self.doc.retry_after_s = Some(s);
+        self
     }
 
     /// `500 internal`: a fault of this process.
@@ -150,10 +170,6 @@ impl Problem {
         StatusCode::from_u16(self.doc.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
-    pub(super) fn retry_after_s(&self) -> Option<u32> {
-        self.retry_after_s
-    }
-
     /// The document of this problem as the answer to the request `request_id`.
     pub(super) fn doc(&self, request_id: &str) -> ProblemDoc {
         ProblemDoc {
@@ -167,16 +183,30 @@ impl From<ReadError> for Problem {
     fn from(e: ReadError) -> Problem {
         // The text of an engine can hold bytes of the filter or of the record: the log gets the step only.
         match &e {
+            ReadError::Store(e) if e.is_busy() => {}
             ReadError::Store(_) => tracing::warn!("an engine did not answer a read"),
             ReadError::Row { view, .. } => {
                 tracing::warn!(view = *view, "a view gave a row outside its words");
             }
             _ => {}
         }
-        Problem {
-            retry_after_s: matches!(e, ReadError::IndexIncomplete { .. }).then_some(INDEX_RETRY_S),
+        let problem = Problem {
             doc: Box::new(e.problem()),
+            standing: None,
+        };
+        match &e {
+            ReadError::IndexIncomplete { .. } => problem.again_in(INDEX_RETRY_S),
+            ReadError::Store(e) if e.is_busy() => problem.again_in(BUSY_RETRY_S),
+            _ => problem,
         }
+    }
+}
+
+/// Every operation can end in a problem.
+impl IntoResponses for Problem {
+    fn responses() -> BTreeMap<String, RefOr<Described>> {
+        let problem = ResponseBuilder::new().description("bigbrotr.problem/1");
+        BTreeMap::from([("default".to_owned(), problem.build().into())])
     }
 }
 
@@ -185,8 +215,11 @@ impl IntoResponse for Problem {
     fn into_response(self) -> Response {
         let mut response = self.status().into_response();
         let headers = response.headers_mut();
-        if let Some(s) = self.retry_after_s {
+        if let Some(s) = self.doc.retry_after_s {
             headers.insert(header::RETRY_AFTER, HeaderValue::from(s));
+        }
+        if let Some(standing) = &self.standing {
+            standing.tell(headers);
         }
         if self.doc.status == StatusCode::UNAUTHORIZED.as_u16() {
             headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));

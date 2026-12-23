@@ -282,6 +282,12 @@ impl ReadError {
                     vec![format!("docker compose logs {writer} --tail 50")],
                 )
             }
+            ReadError::Store(e) if e.is_busy() => ProblemDoc::new(
+                ProblemType::Busy,
+                "Too many requests at once".to_owned(),
+                "ClickHouse runs as many queries of this user as it may at once".to_owned(),
+                vec!["ask again in some seconds".to_owned()],
+            ),
             // The engine's text can hold bytes of the filter or of the record: the document names the step only.
             ReadError::Row { .. } | ReadError::Store(_) => ProblemDoc::new(
                 ProblemType::StoreUnavailable,

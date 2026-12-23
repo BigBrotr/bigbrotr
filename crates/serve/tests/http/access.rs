@@ -9,7 +9,7 @@ use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get as page;
-use bigbrotr_core::doc::PresenceWord;
+use bigbrotr_core::doc::{PresenceWord, RelaysDoc};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, PubKey};
@@ -19,14 +19,18 @@ use bigbrotr_query::{
     RelayFilter, Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::access::Access;
-use bigbrotr_serve::http::{self, App, Caller, Document, Pages, Problem, Routes, params};
+use bigbrotr_serve::http::{
+    self, App, Asked, Caller, Document, Limits, Pages, Problem, Routes, Trust, params,
+};
 use bigbrotr_serve::{tokens, web};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::common::{
-    Answer, COOKIE_KEY, OPS, READ, access, asked, get, installation, query, send, start,
+    Answer, COOKIE_KEY, HOUR, OPS, READ, access, asked, get, installation, limited, query, send,
+    send_from, start,
 };
 use crate::record::{ALL, INS, database, done, rebuild, run};
 use crate::world::{self, Chk, NOW, R, Ses};
@@ -902,4 +906,544 @@ async fn by_id(caller: Caller, Path(id): Path<String>) -> Result<Document<Value>
     let id = Input::Hex(EventId(hex::decode(id).unwrap().try_into().unwrap()));
     let doc = caller.query().event(&id, None, budget(&caller)).await?;
     Ok(Document(serde_json::to_value(doc).unwrap()))
+}
+
+/// The network that stands for `edge` in a test, on the loopback addresses, which every process of this computer can
+/// come from. The gateway is `127.9.0.1`.
+const EDGE: &str = "127.9.0.0/28";
+
+/// A serve in `public` mode with one try a minute at the login for each address, and with the proxies of `edge` and
+/// `127.8.0.1`. The second try of a key is refused, so two requests show whether they have one key.
+async fn one_try(db: &TempDb) -> SocketAddr {
+    let limits = Limits { logins: 1, ..HOUR };
+    let trust = Trust {
+        edge: Some(EDGE.parse().unwrap()),
+        proxies: vec!["127.8.0.1".parse().unwrap()],
+    };
+    let app = limited(db, limits, trust).await;
+    start(app, Routes::default(), web::pages()).await
+}
+
+/// Whether the login from `peer` with the header `x-forwarded-for: <said>` still has a try.
+async fn has_a_try(addr: SocketAddr, peer: &str, said: &str) -> bool {
+    let said = format!("x-forwarded-for: {said}");
+    let said: &[&str] = if said.ends_with(' ') { &[] } else { &[&said] };
+    let target = format!("/login?token={OPS}");
+    let answer = send_from(peer.parse().unwrap(), addr, "GET", &target, said, "").await;
+    assert!([303, 429].contains(&answer.status), "{answer:?}");
+    answer.status == 303
+}
+
+// Property: a request from the gateway address of `edge` keeps that address as its key, whatever its header says.
+// Source of truth: docs/spec/security.md#public-mode ("Tests").
+#[tokio::test]
+async fn xff_ignored_from_edge_gateway() {
+    let db = TempDb::unmigrated().await;
+    let addr = one_try(&db).await;
+    assert!(has_a_try(addr, "127.9.0.1", "198.51.100.1").await);
+    assert!(!has_a_try(addr, "127.9.0.1", "198.51.100.2").await);
+    assert!(!has_a_try(addr, "127.9.0.1", "").await);
+    // the key is the gateway and not the address of its header
+    assert!(has_a_try(addr, "127.9.0.2", "198.51.100.1").await);
+}
+
+// Property: a request from the gateway address of `edge` gets what a stranger gets and nothing more: the same routes,
+// and a key of its own. Source of truth: docs/spec/security.md#public-mode ("no more than a remote one").
+#[tokio::test]
+async fn gateway_address_is_not_trusted() {
+    let db = TempDb::unmigrated().await;
+    let (api, pages) = surfaces();
+    let about = installation(&db.postgres_url()).await;
+    let app = App::private(access(), query(&db, "bigbrotr").await, about).trusting(Trust {
+        edge: Some(EDGE.parse().unwrap()),
+        proxies: Vec::new(),
+    });
+    let addr = start(Arc::new(app), api, pages).await;
+    let says = ["x-forwarded-for: 127.0.0.1", "x-forwarded-proto: https"];
+    for peer in ["127.9.0.1", "127.9.0.2", "127.0.0.7"] {
+        let peer = peer.parse().unwrap();
+        for target in ["/v1/probe", "/v1/status", "/events", "/none"] {
+            let answer = send_from(peer, addr, "GET", target, &says, "").await;
+            assert_eq!(answer.status, 401, "{peer} {target}");
+        }
+        let link = format!("/login?token={OPS}");
+        let session = send_from(peer, addr, "GET", &link, &says, "").await;
+        let cookie = session.header("set-cookie").unwrap();
+        let is_proxy = peer.to_string() == "127.9.0.2";
+        assert_eq!(cookie.contains("; Secure"), is_proxy, "{peer}: {cookie}");
+    }
+}
+
+// Property: a peer outside `edge` and `trusted_proxies` keeps its own address as its key, whatever its header says.
+// Source of truth: docs/spec/security.md#public-mode ("Tests").
+#[tokio::test]
+async fn xff_ignored_from_untrusted_peer() {
+    let db = TempDb::unmigrated().await;
+    let addr = one_try(&db).await;
+    for peer in ["127.0.0.7", "127.9.0.16"] {
+        assert!(has_a_try(addr, peer, "198.51.100.1").await, "{peer}");
+        assert!(!has_a_try(addr, peer, "198.51.100.2").await, "{peer}");
+    }
+    assert!(has_a_try(addr, "127.0.0.8", "198.51.100.1").await);
+}
+
+// Property: behind a trusted proxy the key is the rightmost address that is no trusted peer; what a client wrote left
+// of it changes nothing, and two addresses of one IPv6 /64 are one key. Source of truth:
+// docs/spec/security.md#public-mode ("Tests").
+#[tokio::test]
+async fn xff_used_from_trusted_proxy() {
+    let db = TempDb::unmigrated().await;
+    let addr = one_try(&db).await;
+    let (edge, file) = ("127.9.0.2", "127.8.0.1");
+    assert!(has_a_try(addr, edge, "198.51.100.1").await);
+    assert!(has_a_try(addr, edge, "198.51.100.2").await);
+    assert!(!has_a_try(addr, edge, "203.0.113.5, 198.51.100.1").await);
+    assert!(!has_a_try(addr, file, "203.0.113.6, 198.51.100.1").await);
+    assert!(!has_a_try(addr, file, "198.51.100.1, 127.9.0.3").await);
+    assert!(has_a_try(addr, file, "2001:db8:1:2::3").await);
+    assert!(!has_a_try(addr, file, "2001:db8:1:2:ffff::4").await);
+    assert!(has_a_try(addr, file, "2001:db8:1:3::3").await);
+}
+
+/// `rows` checks of the last hour of one relay. The relay list aggregates every check of the last 30 days, in one
+/// statement whose filter drops none of these, so each page reads them all again.
+pub(crate) async fn checked(db: &TempDb, rows: u64) {
+    world::registry(db, &[R::active(1, "wss://a.example.com", 1, "up")]).await;
+    run(
+        db,
+        &format!(
+            "INSERT INTO checks (type, host, relay, at, method, status, ms) \
+             SELECT 'open', 1, 1, now64(3) - toIntervalSecond(number % 3600), 1, 'ok', 20 FROM numbers({rows})"
+        ),
+    )
+    .await;
+}
+
+/// A page of the relay list, with no limit of rows of the core.
+#[utoipa::path(get, path = "/v1/probe/relays")]
+pub(crate) async fn relays(caller: Caller) -> Result<Document<RelaysDoc>, Problem> {
+    let budget = Budget {
+        max_rows_to_read: u64::MAX,
+        ..budget(&caller)
+    };
+    let (query, all) = (caller.query(), RelayFilter::default());
+    Ok(Document(query.relays(&all, 10, None, budget).await?))
+}
+
+/// The number after `name=` in a RateLimit header.
+fn number(header: Option<&str>, name: &str) -> u64 {
+    let header = header.unwrap();
+    let mut parts = header.split(';').filter_map(|p| p.split_once('='));
+    let (_, n) = parts.find(|(n, _)| *n == name).unwrap();
+    n.parse().unwrap()
+}
+
+// Property: the engine holds the budget of an anonymous reader, also when the core lets a read through: a page over
+// more than 20 M rows, with no limit of the core, is `422 query-too-broad` for a request without a token, and an answer
+// for a token. Source of truth: docs/spec/api.md#budget (20 M rows, "the limit holds even when the estimate is wrong"),
+// and `system.query_log`: ClickHouse itself refused the statement with TOO_MANY_ROWS.
+#[tokio::test]
+async fn public_budget_enforced_by_engine() {
+    let db = database().await;
+    checked(&db, 20_100_000).await;
+    let addr = public(&db, Routes::default().public(__path_relays, relays)).await;
+    let answer = get(addr, "/v1/probe/relays").await;
+    assert_eq!(answer.status, 422, "{}", answer.text());
+    assert_eq!(problem(&answer).0, "query-too-broad");
+    let sql = "SELECT count() FROM system.query_log WHERE current_database = ? AND endsWith(user, '_reader_public') \
+               AND exception_code = 158 HAVING count() > 0";
+    let refused: Vec<u64> = db.query_log(sql, 1).await;
+    assert!(refused.first().is_some_and(|n| *n > 0), "{refused:?}");
+    let page = asked(addr, "/v1/probe/relays", OPS).await.ok();
+    assert_eq!(page["items"][0]["url"], "wss://a.example.com", "{page}");
+}
+
+// Property: the quota of a token counts the rows that ClickHouse read for its answers: after each answer the headers
+// give the quota less those rows, and the first request after the quota is used gets `429` with the wait; another token
+// is not touched. And each statement ends with its client. Source of truth: `system.query_log` (`read_rows` of the finished statements of this database), the
+// quota of the tokens file written here, and the header form of docs/spec/api.md#access.
+#[tokio::test]
+async fn quota_counts_rows() {
+    let db = database().await;
+    checked(&db, 400_000).await;
+    let reader = db.reader().await;
+    let file = format!("ops {OPS} unlimited ops\nagent {READ} 1M read\n");
+    let access = Access::new(tokens::parse(&file).unwrap(), COOKIE_KEY);
+    let about = installation(&db.postgres_url()).await;
+    let app = App::private(access, query(&db, &reader).await, about).limited(HOUR);
+    let app = Arc::new(app);
+    let api = Routes::default().public(__path_relays, relays);
+    let addr = start(app, api, Pages::default()).await;
+    let start_us: String = db
+        .clickhouse()
+        .query("SELECT toString(now64(6))")
+        .fetch_one()
+        .await
+        .unwrap();
+    let mut answers = 0;
+    let refused = loop {
+        let answer = asked(addr, "/v1/probe/relays", READ).await;
+        assert_eq!(
+            answer.header("ratelimit-policy"),
+            Some("\"rows\";q=1000000;w=3600")
+        );
+        let left = number(answer.header("ratelimit"), "r");
+        if answer.status == 429 {
+            assert_eq!(left, 0);
+            break answer;
+        }
+        answers += 1;
+        answer.ok();
+        assert!(answers < 10, "no end of the quota");
+        // The log gets a statement some time after its answer, so it is read until it has the rows that serve counted.
+        let counted = 1_000_000 - left;
+        let sql = format!(
+            "SELECT sum(read_rows), min(Settings['cancel_http_readonly_queries_on_client_close']) \
+             FROM system.query_log WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
+             AND query_start_time_microseconds >= '{start_us}' HAVING sum(read_rows) >= {counted}"
+        );
+        let read: Vec<(u64, String)> = db.query_log(&sql, 1).await;
+        let (read, ends_with_client) = &read[0];
+        assert_eq!(counted, (*read).min(1_000_000), "after {answers} answers");
+        assert_eq!(
+            ends_with_client, "1",
+            "a statement that runs on without its client"
+        );
+    };
+    assert_eq!(answers, 3, "3 x 400,000 rows and a few pass 1 M");
+    assert_eq!(problem(&refused).0, "rate-limited");
+    let wait: u64 = refused.header("retry-after").unwrap().parse().unwrap();
+    assert_eq!(wait, number(refused.header("ratelimit"), "t"));
+    assert!((1..=3_600).contains(&wait), "{wait}");
+    let other = asked(addr, "/v1/probe/relays", OPS).await;
+    assert_eq!((other.status, other.header("ratelimit")), (200, None));
+}
+
+/// Requests that hold their slot until the test lets them go.
+static HELD: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+
+// Property: the two classes wait apart. With the anonymous slot taken and its queue full, one more anonymous request
+// gets `503 busy` with `Retry-After`, and a token request answers; the one that waited answers once the slot is free,
+// and a client that goes away gives its place back. A client that sends its body slowly holds no slot. Source of truth:
+// docs/spec/api.md#budget ("separate queues in `serve`").
+#[tokio::test]
+async fn queues_apart() {
+    #[utoipa::path(method(get, post), path = "/v1/probe/hold")]
+    async fn hold(caller: Caller) -> Document<Value> {
+        if !caller.is_ops() {
+            HELD.acquire().await.unwrap().forget();
+        }
+        Document(json!({"ops": caller.is_ops()}))
+    }
+    let db = TempDb::unmigrated().await;
+    let limits = Limits {
+        address_open: 8,
+        anonymous_slots: 1,
+        waiting: 1,
+        ..HOUR
+    };
+    let app = limited(&db, limits, Trust::default()).await;
+    let addr = start(
+        app,
+        Routes::default().public(__path_hold, hold),
+        Pages::default(),
+    )
+    .await;
+
+    // The head of a request whose body does not come.
+    let mut slow = TcpStream::connect(addr).await.unwrap();
+    let head = "POST /v1/probe/hold HTTP/1.1\r\nhost: serve\r\ncontent-length: 5\r\n\r\n";
+    slow.write_all(head.as_bytes()).await.unwrap();
+
+    let anonymous = || tokio::spawn(async move { get(addr, "/v1/probe/hold").await });
+    // Both places are taken once a third request is refused; which one it is does not matter.
+    let mut asked_for: Vec<_> = (0..3).map(|_| anonymous()).collect();
+    let refused = loop {
+        let done = asked_for
+            .iter()
+            .position(tokio::task::JoinHandle::is_finished);
+        if let Some(at) = done {
+            break asked_for.swap_remove(at).await.unwrap();
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(refused.status, 503, "{}", refused.text());
+    assert_eq!(problem(&refused).0, "busy");
+    assert_eq!(refused.header("retry-after"), Some("5"));
+    assert_eq!(asked(addr, "/v1/probe/hold", OPS).await.ok()["ops"], true);
+
+    // One client goes away: its place is free, so the next request waits and is not refused.
+    asked_for.pop().unwrap().abort();
+    let next = loop {
+        let next = anonymous();
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        if !next.is_finished() {
+            break next;
+        }
+    };
+    HELD.add_permits(2);
+    for held in [asked_for.pop().unwrap(), next] {
+        assert_eq!(held.await.unwrap().ok()["ops"], false);
+    }
+}
+
+// Property: all addresses together have one cap: requests from 64 networks of one IPv6 /48 get `429` with the quota
+// `global` once their rows together pass it, each of them still under its own quota, and a token is not touched. Source
+// of truth: docs/spec/api.md#budget (2 G rows for all, 200 M for one; here the 1,000th part of each).
+#[tokio::test]
+async fn global_cap() {
+    let db = database().await;
+    checked(&db, 50_000).await;
+    let reader = db.reader().await;
+    let limits = Limits {
+        address_rows: 200_000,
+        anonymous_rows: 2_000_000,
+        ..HOUR
+    };
+    let trust = Trust {
+        edge: Some(EDGE.parse().unwrap()),
+        proxies: Vec::new(),
+    };
+    let (operator, anonymous) = (query(&db, &reader).await, query(&db, &reader).await);
+    let about = installation(&db.postgres_url()).await;
+    let app = App::public(access(), operator, anonymous, about);
+    let app = Arc::new(app.limited(limits).trusting(trust));
+    let addr = start(
+        app,
+        Routes::default().public(__path_relays, relays),
+        Pages::default(),
+    )
+    .await;
+    let from = async |network: u16| {
+        let said = format!("x-forwarded-for: 2001:db8:7:{network:x}::1");
+        send_from(
+            "127.9.0.2".parse().unwrap(),
+            addr,
+            "GET",
+            "/v1/probe/relays",
+            &[&said],
+            "",
+        )
+        .await
+    };
+    let mut answered = 0;
+    for network in 0..64 {
+        let answer = from(network).await;
+        if answer.status == 200 {
+            assert_eq!(answer.header("ratelimit"), None, "a cache can hand it on");
+            answered += 1;
+            continue;
+        }
+        assert_eq!(answer.status, 429);
+        assert_eq!(answer.json()["quota"], "global", "{}", answer.text());
+    }
+    // 2 M rows of at least 50,000 each: 40 answers at most, and fewer by the few rows of the other reads.
+    assert!((30..=40).contains(&answered), "{answered}");
+    assert_eq!(asked(addr, "/v1/probe/relays", OPS).await.status, 200);
+}
+
+/// A listed origin and one that is not.
+const FRIEND: &str = "https://app.example.org";
+const STRANGER: &str = "https://evil.example.net";
+const EXPOSED: &str =
+    "etag, link, retry-after, ratelimit, ratelimit-policy, x-request-id, x-bigbrotr-as-of-ms";
+
+/// The word of an answer on other origins: allowed origin, credentials, exposed headers.
+type Cross<'a> = [Option<&'a str>; 3];
+const CLOSED: Cross<'static> = [None; 3];
+const OPEN: Cross<'static> = [Some("*"), None, Some(EXPOSED)];
+const NAMED: Cross<'static> = [Some(FRIEND), Some("true"), Some(EXPOSED)];
+
+fn cross(answer: &Answer) -> Cross<'_> {
+    [
+        "access-control-allow-origin",
+        "access-control-allow-credentials",
+        "access-control-expose-headers",
+    ]
+    .map(|name| answer.header(name))
+}
+
+/// The two modes with `FRIEND` in `allowed_origins`: `private`, then `public`.
+async fn both_modes(db: &TempDb) -> [SocketAddr; 2] {
+    #[utoipa::path(get, path = "/v1/events")]
+    async fn events(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
+        let _ = (caller, asked);
+        Ok(Document(json!({})))
+    }
+    #[utoipa::path(post, path = "/v1/events/query")]
+    async fn by_body(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
+        let _ = (caller, asked);
+        Ok(Document(json!({})))
+    }
+    let mut addrs = Vec::new();
+    for is_public in [false, true] {
+        let (api, pages) = surfaces();
+        let api = api
+            .public(__path_events, events)
+            .public(__path_by_body, by_body);
+        let operator = query(db, "bigbrotr").await;
+        let about = installation(&db.postgres_url()).await;
+        let app = if is_public {
+            App::public(access(), operator, query(db, "bigbrotr").await, about)
+        } else {
+            App::private(access(), operator, about)
+        };
+        let app = app.allowing(vec![FRIEND.parse().unwrap()]);
+        addrs.push(start(Arc::new(app), api, pages).await);
+    }
+    addrs.try_into().unwrap()
+}
+
+// Property: in `public` mode any page reads the answer of an anonymous reader, with no credential; an answer to a
+// request that names a token, one of an operator resource, a page of the web interface and everything in `private` mode
+// is for a listed origin only. Source of truth: docs/spec/api.md#access ("Other origins").
+#[tokio::test]
+async fn public_cors_is_anonymous_only() {
+    let db = TempDb::unmigrated().await;
+    let [private, public] = both_modes(&db).await;
+    let login = get(public, &format!("/login?token={OPS}")).await;
+    let cookie = login.header("set-cookie").unwrap();
+    let session = format!("cookie: {}", cookie.split(';').next().unwrap());
+    let ended = "cookie: a=b; bigbrotr_session=ops.1.00".to_owned();
+    let (none, wrong) = (String::from("accept: */*"), bearer("bbt_0"));
+    let query = r#"{"kinds":[1]}"#;
+    for (origin, listed) in [
+        (FRIEND, NAMED),
+        (STRANGER, CLOSED),
+        ("null", CLOSED),
+        ("https://app.example.org.evil.example.net", CLOSED),
+        ("http://app.example.org", CLOSED),
+    ] {
+        let from = format!("origin: {origin}");
+        for (method, target, who, status, open) in [
+            ("GET", "/v1/events?kinds=1", &none, 200, true),
+            ("HEAD", "/v1/events?kinds=1", &none, 200, true),
+            ("POST", "/v1/events/query", &none, 200, true),
+            ("GET", "/openapi.json", &none, 200, true),
+            ("GET", "/v1/events?kinds=1", &bearer(OPS), 200, false),
+            ("GET", "/v1/events?kinds=1", &bearer(READ), 200, false),
+            ("GET", "/v1/events?kinds=1", &session, 200, false),
+            ("GET", "/v1/events?kinds=1", &ended, 200, false),
+            ("GET", "/v1/events?kinds=1", &wrong, 401, false),
+            ("POST", "/v1/events/query", &session, 200, false),
+            ("GET", "/v1/status", &none, 401, false),
+            ("GET", "/v1/status", &bearer(READ), 403, false),
+            ("GET", "/v1/status", &bearer(OPS), 200, false),
+        ] {
+            let body = if method == "POST" { query } else { "" };
+            let answer = send(public, method, target, &[&from, who], body).await;
+            let what = format!("{method} {target} {who} from {origin}");
+            assert_eq!(answer.status, status, "{what}: {}", answer.text());
+            assert_eq!(cross(&answer), if open { OPEN } else { listed }, "{what}");
+
+            let answer = send(private, method, target, &[&from, who], body).await;
+            assert_eq!(cross(&answer), listed, "private, {what}");
+        }
+        for page in ["/events", "/status", "/login", "/none"] {
+            for (addr, who) in [(public, &none), (public, &session), (private, &session)] {
+                let answer = send(addr, "GET", page, &[&from, who], "").await;
+                assert_eq!(cross(&answer), CLOSED, "{page} {who} from {origin}");
+            }
+        }
+    }
+    // A shared cache keeps one answer for every anonymous reader, so it does not hang on the header.
+    assert_eq!(cross(&get(public, "/v1/events?kinds=1").await), OPEN);
+}
+
+// Property: a preflight in `public` mode allows the request of an anonymous reader and never a token; a listed origin
+// may send one, in both modes; every other preflight gets `204` with no allow header, and says nothing of which paths
+// exist in `private` mode. No handler runs. Source of truth: docs/spec/api.md#access ("Other origins").
+#[tokio::test]
+async fn preflight_never_allows_authorization() {
+    let db = TempDb::unmigrated().await;
+    let [private, public] = both_modes(&db).await;
+    let allowed = |answer: &Answer| {
+        assert_eq!((answer.status, answer.body.len()), (204, 0));
+        [
+            "access-control-allow-origin",
+            "access-control-allow-credentials",
+            "access-control-allow-methods",
+            "access-control-allow-headers",
+            "access-control-max-age",
+        ]
+        .map(|name| answer.header(name).map(str::to_owned))
+    };
+    let words = |origin, credentials: Option<&str>, names| {
+        let methods = Some("GET, HEAD, POST");
+        [origin, credentials, methods, names, Some("600")].map(|v| v.map(str::to_owned))
+    };
+    let open = words(Some("*"), None, Some("content-type"));
+    let named = words(
+        Some(FRIEND),
+        Some("true"),
+        Some("authorization, content-type"),
+    );
+    let closed: [Option<String>; 5] = Default::default();
+    let method = "access-control-request-method: POST";
+    for (names, wants_token) in [
+        ("content-type", false),
+        ("authorization", true),
+        ("content-type, Authorization", true),
+        ("content-type,authorization", true),
+    ] {
+        let names = format!("access-control-request-headers: {names}");
+        for (target, is_ops) in [
+            ("/v1/events", false),
+            ("/v1/events/query", false),
+            ("/v1/status", true),
+            ("/v1/none", false),
+        ] {
+            let ask = async |addr, origin: &str| {
+                let origin = format!("origin: {origin}");
+                let headers = [origin.as_str(), method, &names];
+                allowed(&send(addr, "OPTIONS", target, &headers, "").await)
+            };
+            let stranger = if is_ops || wants_token {
+                &closed
+            } else {
+                &open
+            };
+            assert_eq!(&ask(public, STRANGER).await, stranger, "{target} {names}");
+            assert_eq!(ask(public, FRIEND).await, named, "{target} {names}");
+            assert_eq!(ask(private, STRANGER).await, closed, "{target} {names}");
+            assert_eq!(ask(private, FRIEND).await, named, "{target} {names}");
+        }
+    }
+    // An `OPTIONS` that is no preflight is a request like another.
+    let from = format!("origin: {STRANGER}");
+    let plain = send(private, "OPTIONS", "/v1/events", &[&from], "").await;
+    assert_eq!((plain.status, cross(&plain)), (401, CLOSED));
+    let plain = send(public, "OPTIONS", "/v1/events", &[&from], "").await;
+    assert_eq!((plain.status, cross(&plain)), (405, OPEN));
+}
+
+// Property: a problem crosses origins as the answer in its place does, so a page of another origin reads what is wrong
+// and how long to wait. Source of truth: docs/spec/api.md#access ("on a `200` and on a problem alike").
+#[tokio::test]
+async fn problem_crosses_origins() {
+    let db = TempDb::unmigrated().await;
+    let from = format!("origin: {STRANGER}");
+    let [_, public] = both_modes(&db).await;
+    let long = format!("/v1/events?{}", "a".repeat(20_000));
+    for (target, status) in [
+        ("/v1/events?kinds=x", 400),
+        ("/v1/none", 404),
+        (long.as_str(), 414),
+    ] {
+        let answer = send(public, "GET", target, &[&from], "").await;
+        assert_eq!((answer.status, cross(&answer)), (status, OPEN), "{status}");
+        assert_eq!(answer.json()["status"], status);
+    }
+    let limits = Limits {
+        address_open: 0,
+        ..HOUR
+    };
+    let app = limited(&db, limits, Trust::default()).await;
+    let api = Routes::default().public(__path_relays, relays);
+    let addr = start(app, api, Pages::default()).await;
+    let answer = send(addr, "GET", "/v1/probe/relays", &[&from], "").await;
+    assert_eq!((answer.status, cross(&answer)), (429, OPEN));
+    assert!(answer.header("retry-after").is_some());
 }

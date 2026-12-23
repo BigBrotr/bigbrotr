@@ -358,7 +358,6 @@ async fn cache_headers() {
         let answer = asked(addr, target, token).await;
         assert_eq!(answer.status, 200);
         assert_eq!(answer.header("cache-control"), Some("no-store"), "{target}");
-        assert_eq!(answer.header("etag"), None, "{target}");
     }
     for target in ["/probe/status", "/none"] {
         assert_eq!(
@@ -370,5 +369,4 @@ async fn cache_headers() {
     let addr = serve(private(&db, query(&db, "bigbrotr").await).await).await;
     let page = asked(addr, "/probe/coverage", OPS).await;
     assert_eq!(page.header("cache-control"), Some("no-store"));
-    assert_eq!(page.header("etag"), None);
 }

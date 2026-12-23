@@ -4,8 +4,8 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{RoleState, VerdictState};
-use bigbrotr_query::status::{Limits, Unread};
+use bigbrotr_core::doc::{AccessMode, RoleState, VerdictState};
+use bigbrotr_query::status::{Limits, Unread, serve_fields};
 use bigbrotr_query::{Query, ReadError};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
@@ -97,4 +97,27 @@ async fn status_without_clickhouse() {
     assert_eq!((doc.collects, doc.disk.used_bytes), (false, 312_004_118));
     let keys = (doc.config_hash, doc.config_applied, doc.generated_current);
     assert_eq!(keys, (None, None, None));
+
+    // `status::serve_row`: serve has the fields of its last tick, and one that missed 3 ticks is the reason alone
+    role(&c, Role::Maintain, 1).await;
+    for (ago_s, state, verdict) in [
+        (30, RoleState::Running, VerdictState::Ok),
+        (31, RoleState::Stale, VerdictState::Fail),
+    ] {
+        let at = now() - Duration::from_secs(ago_s);
+        c.upsert_role_status(&RoleStatus {
+            role: Role::Serve,
+            at,
+            state: State::Running,
+            since: at,
+            fields: serve_fields("127.0.0.1:7070", AccessMode::Public, 7),
+        })
+        .await
+        .unwrap();
+        let doc = Query::status(&mut c, &LIMITS, now()).await.unwrap();
+        let serve = doc.roles.serve.unwrap();
+        assert_eq!((serve.state, doc.verdict.state), (state, verdict));
+        assert_eq!(serve.listen, "127.0.0.1:7070");
+        assert_eq!((serve.access_mode, serve.requests), (AccessMode::Public, 7));
+    }
 }

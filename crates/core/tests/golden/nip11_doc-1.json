@@ -1,0 +1,24 @@
+{
+  "format": "bigbrotr.nip11_doc/1",
+  "relay": "wss://relay.example.com",
+  "sha256": "1f0c7d5e9a3b48c2d6e1f4a7b0c39d82e5f6a1b4c7d0e3f69285a4b7c0d3e6f1",
+  "fetched_ms": 1796824803000,
+  "document": {
+    "name": "relay.example.com",
+    "software": "git+https://github.com/hoytech/strfry.git",
+    "supported_nips": [
+      1,
+      2,
+      4,
+      9,
+      11,
+      22,
+      28,
+      40,
+      70,
+      77
+    ],
+    "version": "1.0.4"
+  },
+  "raw": null
+}

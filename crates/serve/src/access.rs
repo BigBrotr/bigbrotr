@@ -30,7 +30,7 @@ struct Known {
 pub(crate) struct Holder {
     pub(crate) name: String,
     pub(crate) scope: Scope,
-    /// `None`: unlimited.
+    /// `None`: `unlimited`.
     pub(crate) rows_per_minute: Option<u64>,
 }
 
@@ -97,11 +97,12 @@ impl Access {
         found
     }
 
-    /// The `set-cookie` of a session that `token` opens at `now_s`.
-    pub(crate) fn open_session(&self, token: &Token, now_s: u64) -> HeaderValue {
+    /// The `set-cookie` of a session that `token` opens at `now_s`; `is_https`: the browser sends it over HTTPS alone.
+    pub(crate) fn open_session(&self, token: &Token, now_s: u64, is_https: bool) -> HeaderValue {
         let until = (now_s + SESSION_S).to_string();
         let mac = self.mac(&token.name, &until, token.secret()).to_hex();
-        set_cookie(&format!("{}.{until}.{mac}", token.name), SESSION_S)
+        let value = format!("{}.{until}.{mac}", token.name);
+        set_cookie(&value, SESSION_S, is_https)
     }
 
     /// The token of the session in `cookie`. A name that no token has costs the same MAC as one that has.
@@ -130,13 +131,15 @@ impl Access {
 }
 
 /// The `set-cookie` that ends the session of a browser.
-pub(crate) fn end_session() -> HeaderValue {
-    set_cookie("", 0)
+pub(crate) fn end_session(is_https: bool) -> HeaderValue {
+    set_cookie("", 0, is_https)
 }
 
 /// `value` is a token name, digits and hex, which every header takes.
-fn set_cookie(value: &str, life_s: u64) -> HeaderValue {
-    let cookie = format!("{COOKIE}={value}; Path=/; Max-Age={life_s}; HttpOnly; SameSite=Strict");
+fn set_cookie(value: &str, life_s: u64, is_https: bool) -> HeaderValue {
+    let secure = if is_https { "; Secure" } else { "" };
+    let cookie =
+        format!("{COOKIE}={value}; Path=/; Max-Age={life_s}; HttpOnly; SameSite=Strict{secure}");
     HeaderValue::from_str(&cookie).unwrap_or(HeaderValue::from_static(""))
 }
 
@@ -158,6 +161,11 @@ fn bearer(value: &HeaderValue) -> Option<&[u8]> {
     scheme
         .eq_ignore_ascii_case(b"bearer")
         .then(|| secret.trim_ascii())
+}
+
+/// Whether a request names a token, right or wrong: in its `authorization` header or in a session cookie.
+pub(crate) fn has_credential(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION) || cookies(headers).next().is_some()
 }
 
 /// The values of the session cookie: a browser can send two of one name. Each cookie is read alone: a browser sends
@@ -195,7 +203,9 @@ mod tests {
     /// The `name=value` of the cookie that `token` of `access` gets at `NOW_S`.
     fn cookie(access: &Access, secret: &str) -> String {
         let token = access.token(secret.as_bytes()).unwrap();
-        let set = access.open_session(&token, NOW_S);
+        let https = access.open_session(&token, NOW_S, true);
+        assert!(https.to_str().unwrap().ends_with("; Secure"));
+        let set = access.open_session(&token, NOW_S, false);
         let set = set.to_str().unwrap();
         assert!(
             set.ends_with("; Path=/; Max-Age=43200; HttpOnly; SameSite=Strict"),

@@ -6,14 +6,20 @@ use std::collections::BTreeMap;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use bigbrotr_core::doc::Named;
 use serde::Serialize;
 use serde_json::value::RawValue;
+use utoipa::IntoResponses;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::response::{Response as Described, ResponseBuilder};
 
 use super::front::{AS_OF, OfACut};
 use super::problem::Problem;
 
-/// The keys of a document that change while its facts stay: the `etag` leaves them out.
+/// The keys of a document that change while its facts stay: the `etag` leaves them out. The last two are keys of a
+/// statistic, whose numbers are of its cut.
 const VOLATILE: [&str; 1] = ["as_of_ms"];
+const VOLATILE_OF_A_CUT: [&str; 2] = ["complete_to", "rebuilding"];
 
 /// A document of `core::doc` as `200 application/json`. The front layer turns it into `304` when the reader has it.
 pub struct Document<T>(pub T);
@@ -50,6 +56,14 @@ impl<T: Serialize> IntoResponse for Document<T> {
     }
 }
 
+/// What `/openapi.json` and the index of the routes say of a handler that returns this document.
+impl<T: Named> IntoResponses for Document<T> {
+    fn responses() -> BTreeMap<String, RefOr<Described>> {
+        let answer = ResponseBuilder::new().description(T::format()).build();
+        BTreeMap::from([("200".to_owned(), answer.into())])
+    }
+}
+
 /// What the headers of an answer say of its document.
 struct Facts {
     etag: String,
@@ -63,17 +77,19 @@ struct Facts {
 fn facts(body: &[u8]) -> Result<Facts, serde_json::Error> {
     let object: BTreeMap<String, &RawValue> = serde_json::from_slice(body)?;
     let mut hash = blake3::Hasher::new();
+    let has_cut = object.contains_key("cut");
     for (key, value) in &object {
-        if !VOLATILE.contains(&key.as_str()) {
+        let key = key.as_str();
+        if !(VOLATILE.contains(&key) || has_cut && VOLATILE_OF_A_CUT.contains(&key)) {
             // A key is a Rust field name and a value is JSON, so `:` and `,` cannot move a byte between two pairs.
-            for part in [key.as_str(), ":", value.get(), ","] {
+            for part in [key, ":", value.get(), ","] {
                 hash.update(part.as_bytes());
             }
         }
     }
     let etag = format!("W/\"{}\"", hash.finalize().to_hex());
     let as_of = object.get("as_of_ms").and_then(|v| v.get().parse().ok());
-    let of_a_cut = as_of.is_none() && object.contains_key("cut");
+    let of_a_cut = as_of.is_none() && has_cut;
     Ok(Facts {
         etag,
         as_of,

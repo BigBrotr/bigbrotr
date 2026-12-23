@@ -238,18 +238,17 @@ const MEMBER_CRATES: &[(&str, Option<&str>, &[&str])] = &[
         "bigbrotr",
         NORMAL,
         // serde: toml and --json (#507, #549, #555); prometheus-client: the one registry (#593); sha2: the config_log
-        // hash (#1703).
-        &["prometheus-client", "serde", "serde_json", "sha2"],
+        // hash (#1703); hex: the cookie key of serve (#791), and in tests the log markers (#647).
+        &["hex", "prometheus-client", "serde", "serde_json", "sha2"],
     ),
     (
         "bigbrotr",
         DEV,
-        // test-dial and TempDb: #508, #555, #556, #592, #647; proptest: #575; hex: the log markers (#647).
+        // test-dial and TempDb: #508, #555, #556, #592, #647; proptest: #575.
         &[
             "bigbrotr-net/test-dial",
             "bigbrotr-replay",
             "bigbrotr-store/testkit",
-            "hex",
             "proptest",
         ],
     ),

@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use bigbrotr_core::doc::{CheckType, CountBy, PresenceWord, RelayState};
+use bigbrotr_core::doc::{CheckType, CountBy, PresenceWord, RelayState, RelaysBy};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -13,8 +13,8 @@ use bigbrotr_query::stats::{
     self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
 };
 use bigbrotr_query::{
-    By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter, Scope,
-    SessionFilter, Sort,
+    Budget, By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter,
+    Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::pg::rows::governor;
@@ -48,15 +48,25 @@ fn timeless(text: &str) -> String {
     )
 }
 
-/// The answer to `target` for the token `ops`. While a disk sync stalls, the whole shared server waits, and a request has
-/// 10 s: one that ended by its time says nothing of its answer, so it is asked again.
+/// `answer_to` the token `ops`.
 async fn answer(addr: SocketAddr, target: &str) -> Answer {
-    let mut answer = asked(addr, target, OPS).await;
+    answer_to(addr, target, OPS).await
+}
+
+/// The answer to `target` for the token of `secret`.
+pub(crate) async fn answer_to(addr: SocketAddr, target: &str, secret: &str) -> Answer {
+    in_time(async || asked(addr, target, secret).await).await
+}
+
+/// The answer of `ask`. While a disk sync stalls, the whole shared server waits, and a request has 10 s: one that ended by
+/// its time says nothing of its answer, so it is asked again.
+pub(crate) async fn in_time(ask: impl AsyncFn() -> Answer) -> Answer {
+    let mut answer = ask().await;
     for _ in 0..30 {
         if !(answer.status == 422 && answer.text().contains("the time of the request ended")) {
             break;
         }
-        answer = asked(addr, target, OPS).await;
+        answer = ask().await;
     }
     answer
 }
@@ -142,7 +152,8 @@ async fn data_routes_equal_query() {
     )
     .await;
 
-    let limits = meta::limits(ANSWER, None, None);
+    // the limits are those of the token `ops`
+    let limits = meta::limits(Budget::OPERATOR, None, None);
     let doc = q.meta(&app.installation.about, limits, ANSWER).await;
     same(addr, "/v1/meta", doc, "\"first_insert_day\":\"2026-12-09\"").await;
 
@@ -308,6 +319,57 @@ async fn relay_routes_equal_query() {
     let doc = q.sessions(&relay(2), &f, 1, None, ANSWER).await;
     let target = "/v1/relays/wss/r2.example/-/sessions?method=req&limit=1";
     same(addr, target, doc, "\"method\":\"req\"").await;
+
+    let f = RelayFilter {
+        scope: Scope::Known,
+        state: vec![RelayState::Active],
+        ..RelayFilter::default()
+    };
+    let doc = q.relay_counts(&f, RelaysBy::Network, ANSWER).await;
+    let target = "/v1/relays/counts?by=network&scope=known&state=active";
+    same(addr, target, doc, "\"value\":\"clearnet\"").await;
+    let every = RelayFilter::default();
+    let doc = q.relay_counts(&every, RelaysBy::State, ANSWER).await;
+    same(addr, "/v1/relays/counts", doc, "\"by\":\"state\"").await;
+    let f = RelayFilter {
+        country: vec!["DE".to_owned(), "US".to_owned()],
+        ..RelayFilter::default()
+    };
+    let doc = q.relay_counts(&f, RelaysBy::Country, ANSWER).await;
+    let target = "/v1/relays/counts?by=country&country=de,US";
+    same(addr, target, doc, "\"total\":0").await;
+
+    // r19 is dormant, so the default scope lacks it
+    for (url, found) in [
+        ("wss://r19.example", json!(["/v1/relays/wss/r19.example"])),
+        (
+            "WSS://R19.example:443/",
+            json!(["/v1/relays/wss/r19.example"]),
+        ),
+        ("wss://nowhere.example", json!([])),
+        ("wss://r19.example&scope=collected", json!([])),
+    ] {
+        let page = answer(addr, &format!("/v1/relays?url={url}")).await.ok();
+        let links = page["items"].as_array().unwrap().iter();
+        let links: Vec<_> = links.map(|i| i["links"]["self"].clone()).collect();
+        assert_eq!(json!(links), found, "{url}: {page}");
+    }
+
+    let at = 1_796_774_400_000;
+    let body = br#"{"name":"r1","fees":{}}"#;
+    let sha256 = crate::world::fetched(&db, 1, body, &[at, at + 1_000]).await;
+    let page = "/v1/relays/wss/r1.example/-/nip11";
+    let doc = q.nip11(&relay(1), 1, None, ANSWER).await;
+    same(addr, &format!("{page}?limit=1"), doc, &sha256).await;
+    let hash: [u8; 32] = hex::decode(&sha256).unwrap().try_into().unwrap();
+    let doc = q.nip11_version(&relay(1), hash, ANSWER).await;
+    same(addr, &format!("{page}/{sha256}"), doc, "\"fees\":{}").await;
+    let other = format!("/v1/relays/wss/r2.example/-/nip11/{sha256}");
+    let other = answer(addr, &other).await;
+    assert_eq!(
+        (other.status, &other.json()["what"]),
+        (404, &json!("nip11"))
+    );
 }
 
 // Property: a parameter that a route does not take, one given twice, and each value that its rule refuses is
@@ -342,6 +404,18 @@ async fn refused_by_name() {
         ("/v1/relays?limit=1&limit=2".to_owned(), json!(["limit"])),
         ("/v1/relays?limit=0".to_owned(), json!(["limit"])),
         (format!("{checks}?type=marker"), json!(["type"])),
+        (
+            "/v1/relays/counts?by=marker&country=DEU&sort=url".to_owned(),
+            json!(["by", "country", "sort"]),
+        ),
+        (
+            "/v1/relays/wss/r1.example/-/nip11/marker".to_owned(),
+            json!(["sha256"]),
+        ),
+        (
+            "/v1/relays/wss/r1.example/-/nip11?since=1h".to_owned(),
+            json!(["since"]),
+        ),
         (
             format!("{checks}?month=2026-11&since=2026-11-02"),
             json!(["since"]),

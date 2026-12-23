@@ -1,7 +1,7 @@
 //! A serve on a free port of 127.0.0.1 over a `TempDb`, and an HTTP client that sends the bytes it is given: a client
 //! library would repair the requests these tests are about.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -12,10 +12,10 @@ use bigbrotr_query::config::{
     CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemorySplit, Threshold, TrafficPlan,
 };
 use bigbrotr_query::meta::About;
-use bigbrotr_query::status::{Limits, ScreenLine};
+use bigbrotr_query::status::{self, ScreenLine};
 use bigbrotr_query::{Budget, Collect, Frame, Installation, Query, Relays};
 use bigbrotr_serve::access::Access;
-use bigbrotr_serve::http::{self, App, Budgets, Pages, Routes};
+use bigbrotr_serve::http::{self, App, Limits, Pages, Routes, Trust};
 use bigbrotr_serve::tokens;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
@@ -23,7 +23,7 @@ use bigbrotr_store::pg::rows::governor::{Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::task::JoinSet;
 
 /// The secrets of the two tokens of `access`, one for each scope.
@@ -45,30 +45,44 @@ pub(crate) fn access() -> Access {
 /// `reader`, so the test chooses its budget.
 pub(crate) async fn app(db: &TempDb) -> Arc<App> {
     let reader = db.reader().await;
-    open_to_all(db, &reader).await
+    Arc::new(open_to_all(db, &reader).await)
 }
 
 /// `app` on an empty pair of databases, for a test whose routes read no table.
 pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
-    open_to_all(db, "bigbrotr").await
+    Arc::new(open_to_all(db, "bigbrotr").await)
 }
 
-async fn open_to_all(db: &TempDb, user: &str) -> Arc<App> {
+/// The limits of the specification for an hour in place of a minute, and with the time of `ANSWER` for a request: a stall
+/// of the shared engines ends neither in the middle of a test.
+pub(crate) const HOUR: Limits = Limits {
+    window: Duration::from_secs(3_600),
+    operator_budget: ANSWER,
+    anonymous_budget: Budget {
+        max_time: ANSWER.max_time,
+        ..Budget::ANONYMOUS
+    },
+    ..Limits::START
+};
+
+/// `bare` with these limits, and with the proxies of `trust`.
+pub(crate) async fn limited(db: &TempDb, limits: Limits, trust: Trust) -> Arc<App> {
+    let app = open_to_all(db, "bigbrotr").await;
+    Arc::new(app.limited(limits).trusting(trust))
+}
+
+async fn open_to_all(db: &TempDb, user: &str) -> App {
     // each on the heap: together they are more than a future of a test may hold
     let operator = Box::pin(query(db, user)).await;
     let visitor = Box::pin(query(db, user)).await;
     let installation = Box::pin(installation(&db.postgres_url())).await;
-    let mut app = App::public(access(), operator, visitor, installation);
-    app.budgets = answering();
-    Arc::new(app)
+    App::public(access(), operator, visitor, installation).limited(HOUR)
 }
 
 /// A serve in `private` mode whose `operator` reads.
 pub(crate) async fn private(db: &TempDb, operator: Query) -> Arc<App> {
     let installation = Box::pin(installation(&db.postgres_url())).await;
-    let mut app = App::private(access(), operator, installation);
-    app.budgets = answering();
-    Arc::new(app)
+    Arc::new(App::private(access(), operator, installation).limited(HOUR))
 }
 
 /// The query core as the ClickHouse user `user`, as serve opens it.
@@ -100,7 +114,7 @@ pub(crate) async fn installation(url: &str) -> Installation {
 
 /// `installation` with the `identity.name` `name`.
 pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
-    let limits = Limits {
+    let limits = status::Limits {
         bandwidth: None,
         live_pool: 16_000_000,
         cold_quota: 200_000_000,
@@ -264,17 +278,6 @@ pub(crate) const ANSWER: Budget = Budget {
     ..Budget::OPERATOR
 };
 
-/// The rows of each caller, with the time of `ANSWER`.
-fn answering() -> Budgets {
-    Budgets {
-        token: ANSWER,
-        anonymous: Budget {
-            max_time: ANSWER.max_time,
-            ..Budget::ANONYMOUS
-        },
-    }
-}
-
 /// Serves `api` and `web` until the runtime of the test ends.
 pub(crate) async fn start(app: Arc<App>, api: Routes, web: Pages) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -345,6 +348,19 @@ pub(crate) async fn send(
     headers: &[&str],
     body: &str,
 ) -> Answer {
+    let from = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    send_from(from, addr, method, target, headers, body).await
+}
+
+/// `send` from the address `from` of this computer: every address of 127.0.0.0/8 is one.
+pub(crate) async fn send_from(
+    from: IpAddr,
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    headers: &[&str],
+    body: &str,
+) -> Answer {
     let mut request = format!("{method} {target} HTTP/1.1\r\nhost: serve\r\nconnection: close\r\n");
     for line in headers {
         request.push_str(line);
@@ -355,7 +371,14 @@ pub(crate) async fn send(
     }
     request.push_str("\r\n");
     request.push_str(body);
-    let mut stream = TcpStream::connect(addr).await.unwrap();
+    // A server on an address that is not loopback has a client on the same one.
+    let mut stream = if addr.ip().is_loopback() && addr.is_ipv4() {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::new(from, 0)).unwrap();
+        socket.connect(addr).await.unwrap()
+    } else {
+        tokio::net::TcpStream::connect(addr).await.unwrap()
+    };
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).await.unwrap();

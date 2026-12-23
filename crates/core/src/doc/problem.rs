@@ -171,6 +171,22 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "String")]
     pub needs: Option<String>,
+    /// `rate-limited`: the quota that is used.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Quota")]
+    pub quota: Option<Quota>,
+    /// The seconds after which the same request can pass; the value of `Retry-After` over HTTP.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u32")]
+    pub retry_after_s: Option<u32>,
     /// Commands to go on, the most likely first.
     pub fix: Vec<String>,
     /// The `x-request-id` of the HTTP request; absent on the CLI.
@@ -197,6 +213,8 @@ impl ProblemDoc {
             recipe: None,
             methods: None,
             needs: None,
+            quota: None,
+            retry_after_s: None,
             fix,
             request_id: None,
         }
@@ -271,6 +289,18 @@ pub enum Instead {
     Recipe(u8),
     /// No recipe: the section of the table, `statistics.md#<anchor>`.
     Methods(&'static str),
+}
+
+/// The quota that a refused request used (docs/spec/api.md#errors).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Quota {
+    /// Of the token.
+    Token,
+    /// Of the address of an anonymous reader.
+    Address,
+    /// Of all anonymous readers together.
+    Global,
 }
 
 /// What a request looked for and did not find.

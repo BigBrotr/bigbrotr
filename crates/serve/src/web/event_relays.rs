@@ -5,6 +5,7 @@ use askama::Template;
 use bigbrotr_core::doc::{
     EventDoc, EventRelay, EventRelaysDoc, PresenceWord, Proof, RemovalCause, UnknownReason,
 };
+use bigbrotr_core::url::escape;
 use bigbrotr_query::{EventRelayFilter, Query};
 
 use super::blocks::Source;
@@ -44,7 +45,7 @@ pub(super) async fn page(
     let next = list.next.as_ref();
     let path = format!("/events/{}", doc.event.id);
     let next = next.map(|next| {
-        let cursor = fmt::encoded(next);
+        let cursor = escape(next);
         format!("{path}{}&cursor={cursor}", query(asked.limit))
     });
     Ok(Html::of(&RelaysPage {

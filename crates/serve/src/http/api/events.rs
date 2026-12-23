@@ -1,7 +1,6 @@
 //! The events (docs/spec/api.md#res-event, #res-event-relays, #res-events, #counts).
 
 use axum::extract::Path;
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{CountDoc, EventDoc, EventRelaysDoc, EventsDoc};
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::time::Axis;
@@ -9,7 +8,7 @@ use bigbrotr_query::EventRelayFilter;
 
 use super::{Answer, instant, now_ms};
 use crate::http::params::{self, Asked, Params};
-use crate::http::{Caller, Document, Problem, Routes};
+use crate::http::{Caller, Document, Routes};
 
 pub(super) fn routes(routes: Routes) -> Routes {
     routes
@@ -44,9 +43,10 @@ async fn relays(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer
     };
     let page = p.page();
     p.done()?;
-    let id = stored(&caller, &params::part("id", &id, reference)?).await?;
+    let input = params::part("id", &id, reference)?;
     let (limit, after) = (page.limit, page.after());
     let core = caller.query();
+    let id = core.id_of(&input, caller.budget()).await?;
     let doc = core.event_relays(&id, at, &filter, limit, after, caller.budget());
     Ok(Document(doc.await?))
 }
@@ -82,17 +82,5 @@ pub(crate) fn reference(text: &str) -> Result<Input, String> {
         Ok(Input::Author(_)) => Err("an author, not an event".to_owned()),
         Ok(input) => Ok(input),
         Err(bad) => Err(bad.to_string()),
-    }
-}
-
-/// The id that `input` names: for a coordinate, that of its current version.
-async fn stored(caller: &Caller, input: &Input) -> Result<EventId, Problem> {
-    if let Input::Event(id) | Input::Hex(id) = input {
-        return Ok(*id);
-    }
-    let doc = caller.query().event(input, None, caller.budget()).await?;
-    match decode(&doc.event.id) {
-        Ok(Input::Hex(id)) => Ok(id),
-        _ => Err(Problem::internal()),
     }
 }

@@ -42,6 +42,7 @@ mod cut;
 mod event;
 mod events;
 mod hidden;
+mod index;
 mod meta;
 mod page;
 mod presence;
@@ -74,10 +75,14 @@ pub use event::{
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use hidden::NamesRelays;
+pub use index::{
+    IndexDoc, IndexFormat, IndexLinks, IndexRoute, ResolveDoc, ResolveFormat, Resolved,
+    ResolvedType, RouteAccess,
+};
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
     CollectionScope, IdentityWords, ImportRun, MetaDoc, MetaFormat, Nip85Surface, PageLimits,
-    Quota, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer, SearchSurface, Software,
+    QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer, SearchSurface, Software,
     StatisticsState, Surfaces,
 };
 pub use page::{Page, StatsPage};
@@ -88,7 +93,7 @@ pub use presence::{
 use presence::{add_up, sum};
 pub use problem::{
     AvailableDays, Budget, Estimate, Instead, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
-    Sought,
+    Quota, Sought,
 };
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
@@ -158,6 +163,16 @@ pub const DOCUMENTS: &[Document] = &[
         name: "meta",
         major: 1,
         schema: schema_of::<MetaDoc>,
+    },
+    Document {
+        name: "index",
+        major: 1,
+        schema: schema_of::<IndexDoc>,
+    },
+    Document {
+        name: "resolve",
+        major: 1,
+        schema: schema_of::<ResolveDoc>,
     },
     Document {
         name: "event",
@@ -314,6 +329,20 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
 
 /// The JSON Schema of a document as the binary writes it: `$id` is the name of its format, and every key that is always
 /// written is required, also one that can be null (docs/spec/api.md#conventions, "Unknown is not zero").
+/// The type of a document: it knows the `format` that the document begins with.
+pub trait Named {
+    /// `bigbrotr.<name>/<major>`, or an empty text for a type that is no document.
+    fn format() -> String;
+}
+
+impl<T: JsonSchema> Named for T {
+    fn format() -> String {
+        let schema = schema_of::<T>();
+        let format = schema.get("$id").and_then(Value::as_str);
+        format.unwrap_or_default().to_owned()
+    }
+}
+
 fn schema_of<T: JsonSchema>() -> Schema {
     let mut schema = SchemaSettings::draft2020_12()
         .for_serialize()

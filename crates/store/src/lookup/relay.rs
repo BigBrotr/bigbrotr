@@ -122,25 +122,9 @@ pub(super) async fn relay(
     })
 }
 
-/// The path of the relay of the canonical URL `url` under `/v1/relays` (docs/spec/api.md#relay-path): the URL after
-/// `scheme://`, with every `%` written `%25`, then `[` and `]` of an IPv6 host written `%5B` and `%5D`, then a path
-/// segment that is exactly `-` written `%2D`.
+/// The path of the document of the relay of the canonical URL `url`.
 pub(super) fn relay_path(url: &str) -> String {
-    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let rest = rest.replace('%', "%25");
-    let mut segments = rest.split('/');
-    let host = segments.next().unwrap_or_default();
-    let host = if host.starts_with('[') {
-        host.replace('[', "%5B").replace(']', "%5D")
-    } else {
-        host.to_owned()
-    };
-    let mut out = format!("/v1/relays/{scheme}/{host}");
-    for s in segments {
-        out.push('/');
-        out.push_str(if s == "-" { "%2D" } else { s });
-    }
-    out
+    format!("/v1/relays/{}", bigbrotr_core::url::relay_path(url))
 }
 
 /// The fields of the census evidence of the relay.

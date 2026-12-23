@@ -3,8 +3,6 @@
 //! metrics port of the role and the exit codes. The loop is `bigbrotr_census::cycle`; the status row beside it is
 //! `heartbeat`; the document and the readiness rule are `bigbrotr_census::status`.
 
-mod heartbeat;
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,8 +26,8 @@ use crate::cli::{Failure, Global, Out, Role};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Relays, Service};
 use crate::date::now_ms;
+use crate::heartbeat::{Heartbeat, WRITE_WAIT};
 use crate::host::{Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts};
-use heartbeat::{Heartbeat, WRITE_WAIT};
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
 /// that `config check` refuses, before ClickHouse or a relay is reached; 1 when another census holds the database (one
@@ -62,7 +60,10 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         let of = Installation::read(&store).await?;
         let held = cycle::start(&store, &Wall, of).await?;
         let coordination = Coordination::connect(&pg).await?;
-        let heartbeat = Heartbeat::connect(&pg, since, held.fields(), WRITE_WAIT).await?;
+        let last = held.fields();
+        let fields = move || last.borrow().clone();
+        let role = role_status::Role::Census;
+        let heartbeat = Heartbeat::connect(&pg, role, since, fields, WRITE_WAIT).await?;
         Ok::<_, Error>((store, held, coordination, heartbeat))
     });
     let (store, held, coordination, heartbeat) = match started {

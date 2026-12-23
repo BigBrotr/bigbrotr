@@ -460,19 +460,6 @@ pub fn short_note(note: &str) -> Html {
     }
 }
 
-/// `text` as a part of a path or of a query: every byte but those that RFC 3986 reserves for no use is `%XX`.
-pub fn encoded(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
 /// An id where it is not the subject: `9d2d…f06b`, the full id in the title. A text of up to 12 characters stays whole.
 pub fn short_id(hex: &str) -> Html {
     let cut = (hex.len() > 12)
