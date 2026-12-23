@@ -168,13 +168,12 @@ pub enum DayStep {
 }
 
 /// Rebuilds each marked insert day of each locator from `events`, then deletes its mark (docs/spec/data.md#locators).
-/// Returns the marks it removed, in the order of `marked_day::list`. It asks no governor.
-pub async fn rebuild_marked(store: &Store) -> Result<Vec<Mark>, Error> {
-    rebuild_marked_with(store, None, Hooks::default()).await
-}
-
-/// `rebuild_marked`, with a `disk_free_min` on the go-ahead of the governor (docs/spec/flow.md#give-up-order, step 3): it
-/// asks before each day and ends at the first one that gets none, whose mark stays. `hooks` act at the first mark's
+/// Returns the marks it removed, in the order of `marked_day::list`. A day that fails keeps its mark, the next ones
+/// have their turn, and the first error is the answer. The marks of a locator that needs a whole rebuild stay: that
+/// rebuild closes them at its start, and until then they are the sign that the table lacks rows (`rebuild::whole`).
+///
+/// With a `disk_free_min` it runs on the go-ahead of the governor (docs/spec/flow.md#give-up-order, step 3): it asks
+/// before each day and ends at the first one that gets none, whose mark stays. `hooks` act at the first mark's
 /// `DayStep`s; a `Kill` returns there as a kill of the role would: the transaction rolls back and the mark stays.
 pub async fn rebuild_marked_with(
     store: &Store,
@@ -188,19 +187,28 @@ pub async fn rebuild_marked_with(
     }
     let mut connection = Connection::new(store.pg_config.clone(), false);
     let ids = Ids::of(store.clickhouse()).await?;
-    let mut done = Vec::new();
+    let (mut done, mut failed) = (Vec::new(), None);
     for mark in marks {
+        // Read before each day: the tick of maintain can queue the rebuild of a locator while this run goes on.
+        let waiting = rebuild::whole(connection.client().await?).await?;
+        if waiting.contains(&mark.tbl) {
+            continue;
+        }
         if let Some(min) = disk_free_min
             && governor::go_ahead(store, min).await != Bulk::MayStart
         {
             break;
         }
-        if !rebuild_day(store, &ids, &mut connection, &mark, &mut hooks).await? {
-            break;
+        match rebuild_day(store, &ids, &mut connection, &mark, &mut hooks).await {
+            Ok(true) => done.push(mark),
+            Ok(false) => break,
+            Err(e) => {
+                tracing::warn!(locator = mark.tbl.as_str(), ins = mark.ins, error = %e, "a marked day is not rebuilt");
+                failed = failed.or(Some(e));
+            }
         }
-        done.push(mark);
     }
-    Ok(done)
+    failed.map_or(Ok(done), Err)
 }
 
 /// The day `mark.ins` of `mark.tbl`, in two inserts. The chain marks a skipped day in its epoch transaction, after the

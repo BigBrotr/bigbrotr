@@ -196,10 +196,9 @@ pub(super) fn job_name(tbl: Locator) -> String {
 /// What the locators lack: the work of two jobs of maintain (docs/spec/code.md#maintain-jobs).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lacking {
-    /// The locators that need a whole rebuild (`run`), in the order of `LOCATORS`: the state of each is not `ok`, or its
-    /// rebuild is queued or was left `running`.
+    /// The locators that need a whole rebuild (`run`), in the order of `LOCATORS`.
     pub whole: Vec<Locator>,
-    /// Whether an insert day of a locator is marked (`repair::rebuild_marked`).
+    /// Whether an insert day of another locator is marked (`repair::rebuild_marked_with`).
     pub days: bool,
 }
 
@@ -207,20 +206,29 @@ pub struct Lacking {
 pub async fn lacking(store: &Store) -> Result<Lacking, Error> {
     store
         .postgres_run(Again::Always, |pg| async move {
-            let asked: Vec<String> = job::states(pg, &LOCATORS.map(job_name))
-                .await?
-                .into_iter()
-                .filter(|(_, state)| matches!(state, job::State::Queued | job::State::Running))
-                .map(|(name, _)| name)
-                .collect();
-            let open = due(pg).await?;
-            let needs = |tbl: &Locator| open.contains(tbl) || asked.contains(&job_name(*tbl));
+            let whole = whole(pg).await?;
+            let marks = marked_day::list(pg).await?;
             Ok(Lacking {
-                whole: LOCATORS.into_iter().filter(needs).collect(),
-                days: !marked_day::list(pg).await?.is_empty(),
+                days: marks.iter().any(|m| !whole.contains(&m.tbl)),
+                whole,
             })
         })
         .await
+}
+
+/// The locators that need a whole rebuild, in the order of `LOCATORS`: the state of each is not `ok`, or its rebuild is
+/// queued or was left `running`. The state alone is not enough: a rebuild that ran while the engine set a part of its
+/// table aside writes `ok` at its end, and only the row that the repair queued says that the table lacks rows.
+pub(super) async fn whole(pg: &impl GenericClient) -> Result<Vec<Locator>, Error> {
+    let asked: Vec<String> = job::states(pg, &LOCATORS.map(job_name))
+        .await?
+        .into_iter()
+        .filter(|(_, state)| matches!(state, job::State::Queued | job::State::Running))
+        .map(|(name, _)| name)
+        .collect();
+    let open = due(pg).await?;
+    let needs = |tbl: &Locator| open.contains(tbl) || asked.contains(&job_name(*tbl));
+    Ok(LOCATORS.into_iter().filter(needs).collect())
 }
 
 /// The locators whose last whole rebuild has not ended, or that lost rows of any day (`lost`): `state` is not `ok`, and a

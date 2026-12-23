@@ -822,7 +822,7 @@ async fn served_page_items() {
 
 // Property: a rebuild of the id index that ends between the look of a lookup and its read of the id gives the event,
 // never NotFound (docs/spec/cli.md#exit-codes: with an incomplete id index a command never says "not found"): the
-// lookup looks first. Source of truth: the rows below and `ops::repair::rebuild_marked`, the rebuild of
+// lookup looks first. Source of truth: the rows below and `ops::repair::rebuild_marked_with`, the rebuild of
 // maintain, run in the hook between the two reads.
 #[tokio::test]
 async fn rebuild_between_the_reads() {
@@ -846,7 +846,13 @@ async fn rebuild_between_the_reads() {
     let reader = db.store_as(&db.reader().await).await;
     let input = Input::Event(id(&e.id));
     let repaired = async {
-        assert_eq!(repair::rebuild_marked(db.store()).await.unwrap().len(), 1);
+        assert_eq!(
+            repair::rebuild_marked_with(db.store(), None, Hooks::default())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     };
     let found = lookup::event_with(
         &reader,

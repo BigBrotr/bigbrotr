@@ -332,8 +332,8 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     ]
 }
 
-/// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four jobs that a user plans around. The
-/// others only ask whether there is work, every few minutes, or end in a moment; the document has every job
+/// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.
+/// The others end in a moment or run only when there is work for them; the document has every job
 /// (docs/spec/code.md#maintain-jobs).
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs: Vec<String> = m

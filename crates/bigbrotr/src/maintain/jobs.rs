@@ -113,8 +113,7 @@ impl Job {
 }
 
 /// The jobs, the first one first when several are due. The backup is before the jobs that can run for hours, and its
-/// verify after it. A locator that lacks rows comes before its marked days: only a whole rebuild ends its state, and it
-/// gives the rows of every day.
+/// verify after it.
 pub(crate) const TABLE: [Job; 8] = [
     Job {
         heavy: false,
@@ -328,14 +327,14 @@ impl Jobs {
     }
 
     /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, and
-    /// the two of the locators only while these lack rows, the marked days once no locator needs a whole rebuild.
+    /// the two of the locators only while these lack rows.
     fn exists(&self, job: &Job) -> bool {
         let target = self.with.facts.backup_url.is_some();
         match job.work {
             Work::Backup => target,
             Work::BackupVerify => target && self.backed_up,
             Work::Locators => !self.lacking.whole.is_empty(),
-            Work::MarkedDays => self.lacking.whole.is_empty() && self.lacking.days,
+            Work::MarkedDays => self.lacking.days,
             _ => true,
         }
     }
@@ -654,7 +653,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                     }
                     Ok(Rebuild::Busy) => {
                         tracing::info!(locator, "another process rebuilds the locator");
-                        return Ok(End::Again(TAKEN_MS));
+                        return failed.map_or(Ok(End::Again(TAKEN_MS)), Err);
                     }
                     // The next one has its turn in this run: a locator that fails each time would hold it back for ever.
                     Err(e) => {

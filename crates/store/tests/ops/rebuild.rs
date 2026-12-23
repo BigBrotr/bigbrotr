@@ -373,9 +373,9 @@ async fn whole_rebuild_closes_its_marks() {
 }
 
 // Property: what the locators lack is each locator whose `state` is not `ok` and each one whose newest job row
-// `rebuild:<locator>` is `queued` or `running`, in the order of `LOCATORS`, and whether a day is marked; a row that ended,
-// the state `ok`, and the rows of another table or job count for nothing. Source of truth: docs/spec/code.md#maintain-jobs
-// (the jobs `locators` and `marked_days`), the rows written here.
+// `rebuild:<locator>` is `queued` or `running`, in the order of `LOCATORS`, and whether a day of another locator is
+// marked; a row that ended, the state `ok`, and the rows of another table or job count for nothing. Source of truth:
+// docs/spec/code.md#maintain-jobs (the jobs `locators` and `marked_days`), the rows written here.
 #[tokio::test]
 async fn lacking_names_each_open_locator() {
     let db = TempDb::new().await;
@@ -400,6 +400,9 @@ async fn lacking_names_each_open_locator() {
     .unwrap();
     let whole = Vec::new();
     assert_eq!(lacking().await, Lacking { whole, days: true });
+    write("INSERT INTO job (name, state) VALUES ('rebuild:by_time', 'queued')").await;
+    let whole = vec![Locator::ByTime];
+    assert_eq!(lacking().await, Lacking { whole, days: false });
     write(
         "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'running'), ('rebuild:id_index', 'queued'); \
          INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \

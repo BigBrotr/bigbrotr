@@ -469,8 +469,12 @@ impl DoctorDoc {
                          incomplete\", never \"not found\"",
                         names.join(", ")
                     ),
-                    // It starts a maintain that does not run, and changes nothing for one that does.
-                    fix: vec!["docker compose up -d maintain".to_owned()],
+                    // The first starts a maintain that does not run, and changes nothing for one that does; the second
+                    // has the error of a rebuild that fails each time.
+                    fix: vec![
+                        "docker compose up -d maintain".to_owned(),
+                        "docker compose logs maintain --tail 50".to_owned(),
+                    ],
                 });
             }
             if r.detached > 0 {

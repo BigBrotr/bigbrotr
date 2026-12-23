@@ -821,8 +821,9 @@ async fn queued_locator_is_rebuilt() {
 }
 
 // Property: a locator whose rebuild fails each time (its table is not there) does not hold back the next one, which the
-// same run rebuilds; the failed one keeps its state `rebuilding` and is tried again an hour later, not before. Source of
-// truth: docs/spec/code.md#maintain-jobs, the rows of `job` read here.
+// same run rebuilds, nor the marked day of a third one, which `marked_days` closes; its own mark stays. It is tried
+// again an hour later, not before, also when another process holds the lock of the next one, as `bigbrotr rebuild tags`
+// does. Source of truth: docs/spec/code.md#maintain-jobs, the rows of `job` and `marked_day` read here.
 #[tokio::test]
 async fn a_failing_locator_stops_no_other() {
     let db = TempDb::new().await;
@@ -841,19 +842,42 @@ async fn a_failing_locator_stops_no_other() {
     assert_eq!(started, ["locators"]);
     assert_eq!(rebuilds(&db, Locator::Tags).await, ["done"]);
     assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["running"]);
-    rename("RENAME TABLE id_index_away TO id_index").await;
+
     // The tick that took the result is `after` less one tick.
     let again = after - TICK_MS + HOUR_MS;
     let early = with_go_ahead(&db, step(&mut m, again - TICK_MS)).await;
     assert_ne!(early, Some("locators"));
+    queue(&db, Locator::Tags).await;
+    let person = m.jobs.with.session().await.unwrap();
+    assert!(person.try_lock("rebuild:tags").await.unwrap());
     let started = with_go_ahead(&db, step(&mut m, again)).await;
     assert_eq!(started, Some("locators"));
+    assert_eq!(rebuilds(&db, Locator::Tags).await, ["done", "queued"]);
+    let both = [Locator::ByTime, Locator::IdIndex];
+    for tbl in both {
+        mark(&db, tbl).await;
+    }
+    let (started, _) = with_go_ahead(&db, until_idle(&mut m, again + TICK_MS)).await;
+    assert!(started.contains(&"marked_days"), "{started:?}");
+    // Many times the minute after a lock that is taken, and before the hour after a failure.
+    let (later, _) = with_go_ahead(&db, until_idle(&mut m, again + HOUR_MS / 2)).await;
+    for names in [started, later] {
+        assert!(!names.contains(&"locators"), "{names:?}");
+    }
+    assert_eq!(marked(&db).await, [Locator::IdIndex]);
+
+    person.unlock("rebuild:tags").await.unwrap();
+    rename("RENAME TABLE id_index_away TO id_index").await;
+    let (started, _) = with_go_ahead(&db, until_idle(&mut m, again + 2 * HOUR_MS)).await;
+    let whole = started.iter().filter(|n| **n == "locators").count();
+    assert_eq!(whole, 2, "{started:?}");
     assert_eq!(unfound(&db).await, 0);
+    assert_eq!(marked(&db).await, []);
 }
 
-// maintain::marked_days_close. Property: the mark of an insert day stays while bulk work has no go-ahead, and while a
-// locator waits for its whole rebuild; then one run gives the locator the rows of the day and removes the mark. When the
-// chain marks the day again and again, the compaction and the scrub of the day still run. Source of truth:
+// maintain::marked_days_close. Property: the mark of an insert day stays while bulk work has no go-ahead; then one run
+// gives the locator the rows of the day and removes the mark, after a locator that is due for its whole rebuild. When
+// the chain marks the day again and again, the compaction and the scrub of the day still run. Source of truth:
 // docs/spec/code.md#maintain-jobs, docs/spec/data.md#locators, the rows of `marked_day`, and a count of `events` against
 // `id_index`.
 #[tokio::test]
