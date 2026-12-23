@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS events (
   created_at  UInt64               CODEC(Delta, ZSTD(3)),
   id          FixedString(32)      CODEC(NONE),      -- sha256: does not compress
   sig         FixedString(64)      CODEC(ZSTD(1)),   -- zeros at meta
-  tags        Array(Array(String)) CODEC(ZSTD(6)),   -- [] at meta
+  tags        Array(Array(String)) CODEC(ZSTD(6)),   -- at meta only d (addressable kinds) and expiration
   content     String               CODEC(ZSTD(6)),   -- '' at lean and meta
   content_len UInt32               CODEC(ZSTD(3)),   -- bytes of content as received, at every level
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) CODEC(ZSTD(1)),
@@ -800,6 +800,125 @@ CREATE TABLE IF NOT EXISTS relay_removal_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
+-- The tables of the questions q-108 to q-145 (docs/spec/statistics.md#question-map). Every month is a Date, the first day
+-- of the month (docs/spec/data.md#conventions). collect and census insert into none of them (the REVOKE and the GRANT
+-- lines below).
+
+-- The rows of config/kinds.tsv, one per kind, ranges written out. migrate keeps them equal to the file of its build
+-- (docs/spec/data.md#kind-registry), so a lost part comes back at the next start: no fsync.
+CREATE TABLE IF NOT EXISTS kinds (
+  kind   UInt16                        COMMENT 'Event kind.',
+  name   String                        COMMENT 'Name of the kind in its NIP, in lower case.',
+  nip    LowCardinality(String)        COMMENT 'The NIP that defines the kind, such as 01 or B0; empty: none.',
+  family LowCardinality(String)        COMMENT 'Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine or other.',
+  marks  Array(LowCardinality(String)) COMMENT 'encrypted: the storage group of that name; restricted: relays serve the kind only to a party of the event.'
+) ENGINE = MergeTree ORDER BY kind
+SETTINGS storage_policy = 'derived';
+
+-- What was shown, not a statistic: written once per closed insert day, touched by no rebuild, prune or keep
+-- (docs/spec/data.md#small-record)
+CREATE TABLE IF NOT EXISTS headline_log (
+  insert_day Date                   COMMENT 'The cut: the closed insert day whose job had ended.' CODEC(LZ4),
+  name       LowCardinality(String) COMMENT 'The headline, from the fixed list of docs/spec/statistics.md#headline-log.' CODEC(LZ4),
+  start      Date                   COMMENT 'First day of the period of the value; 1970-01-01: all time.' CODEC(LZ4),
+  value      Float64                COMMENT 'The value as shown.' CODEC(LZ4),
+  relays_covered   UInt32           COMMENT 'Relays with full coverage of the period at the cut, whatever the kind; 0 when the value has no coverage.' CODEC(LZ4),
+  relays_collected UInt32           COMMENT 'Relays collected in the period at the cut; 0 when the value has no coverage.' CODEC(LZ4),
+  low_coverage     UInt8            COMMENT '1: the value was shown with the mark of low coverage.' CODEC(LZ4),
+  at         DateTime64(3)          COMMENT 'When the row was written; the latest replaces the others.' CODEC(LZ4)
+) ENGINE = ReplacingMergeTree(at) ORDER BY (name, start, insert_day)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS seen_day (
+  ins    UInt16           COMMENT 'Insert day.',
+  month  Date             COMMENT 'Month of created_at; 1970-01-01: before 2020; 2040-01-01: from 2040.',
+  events UInt64           COMMENT 'Events first stored on the insert day.',
+  content_bytes UInt64    COMMENT 'Their content bytes: the sum of content_len.',
+  events_on_relays UInt64 COMMENT '(event, relay) pairs first known on the insert day.'
+) ENGINE = ReplacingMergeTree ORDER BY (ins, month)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS facet_month (
+  facet  LowCardinality(String) COMMENT 'What is counted, such as size, hour or level.',
+  month  Date                   COMMENT 'Month of created_at; 1970-01-01: before 2020; 2040-01-01: from 2040.',
+  kind   UInt16                 COMMENT 'Event kind.',
+  value  String                 COMMENT 'The value of the facet; empty: the uses of the values that the bound of the facet left out.',
+  ins    UInt16                 COMMENT 'Insert day.',
+  events UInt64                 COMMENT 'New events of the kind with this value.'
+) ENGINE = ReplacingMergeTree ORDER BY (facet, month, kind, value, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- No kind 1059 event counts for an author
+CREATE TABLE IF NOT EXISTS author_volume_month (
+  month   Date                   COMMENT 'Month of created_at, from 2020 to 2039.',
+  scope   Enum8('all' = 1, 'family' = 2, 'nip' = 3, 'kind' = 4) COMMENT 'What makes the group: every kind, a family or a NIP of the table kinds, or one kind.',
+  kind    UInt16                 COMMENT 'Scope kind: the kind; else 0.',
+  label   LowCardinality(String) COMMENT 'Scope family or nip: its name; else empty.',
+  b       UInt8                  COMMENT '0: every author of the group; i: the authors with 2^(i-1) or more events of the group and fewer than 2^i.',
+  authors UInt64                 COMMENT 'Authors with an event of the group in the month.',
+  events  UInt64                 COMMENT 'Their events of the group.',
+  in_no_other UInt64             COMMENT 'Of the authors, those whose every event of the month is in the group.',
+  top     Array(UInt64)          COMMENT 'b = 0: the events of the 1,000 authors with the most events of the group, largest first; else [].',
+  as_of   UInt16                 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, scope, kind, label, b)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The working table of the step of author_volume_month, made new for each month: no fsync, as for day_pairs
+CREATE TABLE IF NOT EXISTS author_month_work (
+  pubkey FixedString(32) COMMENT 'The author.',
+  kind   UInt16          COMMENT 'Event kind, never 1059.',
+  n      UInt64          COMMENT 'Events of the author and kind in the month.'
+) ENGINE = MergeTree ORDER BY (pubkey, kind)
+SETTINGS storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS author_cohort (
+  class   Enum8('cohort' = 1, 'flow' = 2, 'days' = 3, 'first_month' = 4) COMMENT 'What key says: the first active month, the change since the month before, the active days in the month, or what followed the first month.',
+  month   Date                   COMMENT 'Month of created_at, from 2020; the first active month for the class first_month.',
+  key     LowCardinality(String) COMMENT 'cohort: YYYY-MM. flow: new, stayed, returned or left. days: 1, 2-3, 4-7, 8-15 or 16+. first_month: one_day, one_month or more.',
+  authors UInt64                 COMMENT 'Authors, by the first 8 bytes of the key.',
+  as_of   UInt16                 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree ORDER BY (class, month, key)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS author_dist (
+  metric  LowCardinality(String) COMMENT 'What b measures, such as events, kinds, lifetime or seen_on_relays.',
+  b       UInt32                 COMMENT 'The value of the metric, or its bucket.',
+  authors UInt64                 COMMENT 'Keys with this value: authors, but the keys of gift wraps in the row gift_wrap_keys, and edges in the rows of mutual.',
+  as_of   UInt16                 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree ORDER BY (metric, b)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- Who holds the events of a month; no restricted kind but in the rank rows
+CREATE TABLE IF NOT EXISTS holder_month (
+  month    Date                   COMMENT 'Month of created_at, from 2020 to 2039.',
+  dim      LowCardinality(String) COMMENT 'rank, cover, no_other_host or no_other_network.',
+  key      String                 COMMENT 'rank, cover: the relay id; no_other_host: the host id; no_other_network: the network.',
+  position UInt32                 COMMENT 'rank, cover: place of the relay by its events of the month, 1: the most; else 0.',
+  events   UInt64                 COMMENT 'rank: the events of the relay. cover: the events whose best-placed holder is this relay. no_other: the events whose every holder is in this group.',
+  notes    UInt64                 COMMENT 'Of them, the events of kind 1; 0 in the rank rows.',
+  on_one_relay UInt64             COMMENT 'Of them, the events on exactly one relay; 0 in the rank rows.',
+  as_of    UInt16                 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, dim, key)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS relay_list_stats (
+  class   Enum8('relay' = 1, 'size' = 2, 'age' = 3, 'known' = 4, 'active' = 5) COMMENT 'What key says about the current kind 10002 lists.',
+  key     String               COMMENT 'relay: the relay id. size: URLs of the list; 20: 20 or more. age: its age in whole years. known: not_known, else state or health of the relay. active: listed or not_listed.',
+  authors UInt64               COMMENT 'Authors with such a current list; for not_listed, those with none.',
+  declarations  UInt64         COMMENT 'Classes relay and known: (author, URL) rows of relay_list; else 0.',
+  write_authors UInt64         COMMENT 'Class relay: authors that declare it for writing (no marker, or write); else 0.',
+  read_authors  UInt64         COMMENT 'Class relay: authors that declare it for reading (no marker, or read); else 0.',
+  as_of   UInt16               COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree ORDER BY (class, key)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
 -- The writer users. A grant names the database of the engine URL or one system table, never system.* or *.*.
 
 -- The writer user of collect (docs/spec/code.md#isolation). Users are global and every test database migrates
@@ -813,6 +932,18 @@ GRANT SELECT, INSERT ON * TO collect;
 -- census is the one executor of relay state: collect keeps its database-wide grant, checks
 -- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
 REVOKE INSERT ON relay_state_log FROM collect;
+
+-- collect inserts into no table of the questions either: maintain fills them, and migrate fills kinds.
+REVOKE INSERT ON kinds FROM collect;
+REVOKE INSERT ON headline_log FROM collect;
+REVOKE INSERT ON seen_day FROM collect;
+REVOKE INSERT ON facet_month FROM collect;
+REVOKE INSERT ON author_volume_month FROM collect;
+REVOKE INSERT ON author_month_work FROM collect;
+REVOKE INSERT ON author_cohort FROM collect;
+REVOKE INSERT ON author_dist FROM collect;
+REVOKE INSERT ON holder_month FROM collect;
+REVOKE INSERT ON relay_list_stats FROM collect;
 
 -- The disk volume, which doctor and the governor read (crates/store/src/disk.rs, docs/spec/flow.md#disk). The two
 -- tables hold no row of any database, only the disks and their policies.
@@ -979,10 +1110,10 @@ CREATE OR REPLACE VIEW bb.event (
   pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
   kind        UInt16                                       COMMENT 'Event kind.',
   created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1.',
-  tags        Array(Array(String))                         COMMENT 'The tags; [] at level meta.',
+  tags        Array(Array(String))                         COMMENT 'The tags; at level meta only the first d of an addressable kind and the first expiration.',
   content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
   sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level: full keeps everything, lean drops content, meta also drops tags and sig.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.',
   content_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
   insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.'
 ) AS
@@ -1201,7 +1332,7 @@ CREATE OR REPLACE VIEW bb.event_by_id (
   pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
   kind        UInt16                                       COMMENT 'Event kind.',
   created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed.',
-  tags        Array(Array(String))                         COMMENT 'The tags; [] at level meta.',
+  tags        Array(Array(String))                         COMMENT 'The tags; at level meta only the first d of an addressable kind and the first expiration.',
   content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
   sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
@@ -1257,7 +1388,7 @@ CREATE OR REPLACE VIEW bb.events_of (
   pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
   kind        UInt16                                       COMMENT 'Event kind.',
   created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed.',
-  tags        Array(Array(String))                         COMMENT 'The tags; [] at level meta.',
+  tags        Array(Array(String))                         COMMENT 'The tags; at level meta only the first d of an addressable kind and the first expiration.',
   content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
   sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
@@ -1283,7 +1414,7 @@ CREATE OR REPLACE VIEW bb.feed (
   pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
   kind        UInt16                                       COMMENT 'Event kind.',
   created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed.',
-  tags        Array(Array(String))                         COMMENT 'The tags; [] at level meta.',
+  tags        Array(Array(String))                         COMMENT 'The tags; at level meta only the first d of an addressable kind and the first expiration.',
   content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
   sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
@@ -1399,7 +1530,7 @@ WHERE (length(a) > 100
   -- a prefix only narrows: the tags of the event decide
   AND arrayExists(t -> t[1] = {name:String} AND t[2] = {value:String}, e.tags)
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. Events at level meta keep no tags.';
+COMMENT 'The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. An event at level meta keeps only d, and only of an addressable kind.';
 
 -- bb.coverage and bb.presence read the sessions of every address that the relay map counts as the relay, and the
 -- removed windows from prune_log (docs/spec/data.md#presence): the arg of months, provenance and keep is the JSON array
@@ -1563,8 +1694,9 @@ WITH
                                   toUnixTimestamp64Milli(ended)), ended,
                             asked AND status IN ('refused_auth', 'refused_size', 'refused_age')) AS refused_session
             FROM sess GROUP BY c),
-  -- the four restricted kinds of docs/spec/collect.md#restricted: no session proves their absence
-  has([4, 1059, 78, 30078], k) AS restricted,
+  -- no session proves the absence of a restricted kind (docs/spec/collect.md#restricted). With no row in kinds, which
+  -- no migrate leaves, every kind counts as one: never an absence that is not proven.
+  (SELECT count() = 0 OR countIf(kind = k AND has(marks, 'restricted')) > 0 FROM bigbrotr.kinds) AS restricted,
   'Tuple(sighting Tuple(method String, access String, import_id Nullable(UInt16), first_seen_ms Int64))'
     AS sighting_json,
   'Tuple(session Tuple(id UInt64, method String, access String, t_from UInt64, t_to UInt64, status String, ended_ms Int64))'

@@ -17,7 +17,7 @@ use bigbrotr_core::{
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
-use bigbrotr_store::dedupe::{Map, Seen, Window};
+use bigbrotr_store::dedupe::{Map, Seen, Window, relay_ids};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Epoch;
 use proptest::prelude::*;
@@ -883,6 +883,85 @@ async fn window_read_takes_each_id_once() {
     );
     assert_eq!(none.len(), 0);
     assert_eq!(none.local_set(w, relays[0]), Some(Vec::new()));
+}
+
+// Property (#2513): the read of the ids of one relay gets from ClickHouse the rows of that relay with `src = 0` and no
+// other, and gives the set that the load of the window gives the relay: each id once, in `created_at` then id order,
+// also an id with rows of more than one method and one in two parts not merged. A relay with imports alone, and a range
+// with no row, give an empty set. The reads run as the user `collect`. Source of truth: `result_rows` of each read in
+// `system.query_log` against the rows counted by SQL; `Window::read` and `Map::local_set` on the same range.
+#[tokio::test]
+async fn relay_ids_reads_the_rows_of_one_relay() {
+    const FROM: u64 = 1_796_688_000;
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    ch.query("SYSTEM STOP MERGES sightings")
+        .execute()
+        .await
+        .unwrap();
+    // Each insert is one part: the method, `src`, the relay, and the ids. Relay 2 has most rows of the window.
+    let parts = [
+        ("live", 0, 1, "numbers(300)"),
+        ("live", 0, 1, "numbers(100)"),
+        ("req", 0, 1, "numbers(200, 200)"),
+        ("neg", 0, 1, "numbers(250, 100)"),
+        ("live", 0, 2, "numbers(20000)"),
+        ("import", 5, 1, "numbers(390, 100)"),
+        ("import", 5, 3, "numbers(100)"),
+    ];
+    for (method, src, relay, ids) in parts {
+        ch.query(&format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {FROM} + number % 6, SHA256(toString(number)), {relay}, '{method}', {src}, now64(3), 20796, 1 \
+             FROM {ids}"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    }
+    let relays = [RelayId(1), RelayId(2), RelayId(3)];
+    let (from, to) = (FROM + 1, FROM + 5);
+    let collect = db.store_as("collect").await;
+    let mut map = Map::new();
+    let w = map.load_window(
+        Window::read(&collect, from, to, &relays, true)
+            .await
+            .unwrap(),
+    );
+    let mut want_rows = Vec::new();
+    for (r, some) in relays.into_iter().zip([true, true, false]) {
+        let set = relay_ids(&collect, from, to, r).await.unwrap();
+        assert_eq!(!set.is_empty(), some, "{r:?}");
+        assert_eq!(map.local_set(w, r), Some(set), "{r:?}");
+        let rows: u64 = ch
+            .query(&format!(
+                "SELECT count() FROM (SELECT 1 FROM sightings WHERE created_at >= {from} AND created_at < {to} \
+                 AND relay = {} AND src = 0)",
+                r.0
+            ))
+            .fetch_one()
+            .await
+            .unwrap();
+        want_rows.push(rows);
+    }
+    // 700 rows of relay 1 with `src` 0, 4 of each 6 in the range: more than its 400 ids there.
+    assert!(want_rows[0] > 400 && want_rows[1] > 10 * want_rows[0] && want_rows[2] == 0);
+    let empty = relay_ids(&collect, FROM + 6, FROM + 60, relays[0]).await;
+    assert_eq!(empty.unwrap(), Vec::new());
+    want_rows.push(0);
+
+    let read: Vec<u64> = db
+        .query_log(
+            &format!(
+                "SELECT result_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                 AND query_kind = 'Select' AND endsWith(user, '_collect') AND has(tables, '{}.sightings') \
+                 AND startsWith(query, 'SELECT created_at, id FROM') ORDER BY event_time_microseconds",
+                db.name()
+            ),
+            4,
+        )
+        .await;
+    assert_eq!(read, want_rows);
 }
 
 // Property: a copy of an id in the map writes one `sightings` row and no `events` row, with no fallback read, and

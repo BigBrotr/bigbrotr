@@ -297,6 +297,7 @@ async fn every_column_names_a_codec() {
             "config_log",
             "docs",
             "events",
+            "headline_log",
             "hosts",
             "imports",
             "ip_info",

@@ -37,6 +37,22 @@ pub(crate) const STATISTICS: [&str; 23] = [
 /// The working tables of the day pass, which a crash makes new (docs/spec/statistics.md#day-job).
 pub(crate) const WORKING: [&str; 3] = ["day_events", "day_new", "day_pairs"];
 
+/// The statistics tables of the questions q-108 to q-145 at v0.4. Source of truth: the release lines of
+/// docs/spec/statistics.md, `seen_day` to `relay_list_stats`.
+pub(crate) const QUESTIONS: [&str; 7] = [
+    "author_cohort",
+    "author_dist",
+    "author_volume_month",
+    "facet_month",
+    "holder_month",
+    "relay_list_stats",
+    "seen_day",
+];
+
+/// The tables beside them: the record of what was shown, the kind registry, and the working table of
+/// `author_volume_month` (docs/spec/data.md#small-record, #kind-registry, docs/spec/statistics.md#author-volume-month).
+pub(crate) const BESIDE_QUESTIONS: [&str; 3] = ["author_month_work", "headline_log", "kinds"];
+
 /// Table name to its storage policy, then its values of `fsync_after_insert`, `fsync_part_directory`,
 /// `non_replicated_deduplication_window` and `default_compression_codec`, as `system.tables` shows them; empty when
 /// the table does not name one.
@@ -60,25 +76,28 @@ async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
         .collect()
 }
 
-// Property: every statistics table, imports and by_arrival write each part synced with its directory, and only
-// retention keeps insert tokens; a working table is not synced; every statistics table names its codec. The default of
+// Property: every statistics table, imports, headline_log and by_arrival write each part synced with its directory, and
+// only retention keeps insert tokens; a working table is not synced, nor is kinds, which migrate writes again from its
+// file; every statistics table names its codec. The default of
 // the engine for the window is 0, so a table that names none drops no repeated insert. Source of truth:
 // docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
-// docs/spec/data.md#transitions, #small-record and #locators, and the policies and the codec rule of
+// docs/spec/statistics.md#author-volume-month, docs/spec/data.md#transitions, #small-record, #kind-registry and
+// #locators, and the policies and the codec rule of
 // docs/spec/data.md#engines and #codec-rule.
 #[tokio::test]
 async fn stats_tables_sync() {
     let db = TempDb::new().await;
     let read = settings(&db).await;
     let of = |table: &str| read.get(table).unwrap().each_ref().map(String::as_str);
-    for table in STATISTICS {
+    for table in STATISTICS.into_iter().chain(QUESTIONS) {
         assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
     }
-    for table in WORKING {
+    for table in WORKING.into_iter().chain(["author_month_work", "kinds"]) {
         assert_eq!(of(table), ["derived", "", "", "", ""], "{table}");
     }
     assert_eq!(of("by_arrival"), ["derived", "1", "1", "", ""]);
     assert_eq!(of("imports"), ["record", "1", "1", "", ""]);
+    assert_eq!(of("headline_log"), ["record", "1", "1", "", ""]);
     assert_eq!(of("retention"), ["record", "1", "1", "10000", ""]);
     let default: String = db
         .clickhouse()

@@ -9,11 +9,13 @@
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
 //! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
-//! released its shared hold (`lock`), applies, and deletes the announcement. With nothing pending it applies nothing
-//! and announces nothing. Each run that applies ends with the step that no file can hold, because it depends on the
-//! state of the installation: the clean-stop mark of a database where collect never ran (docs/spec/data.md#postgresql).
+//! released its shared hold (`lock`), applies, and deletes the announcement. Each run that applies, also with nothing
+//! pending, ends with the two steps that no file can hold, and each writes only when it has something to change: the
+//! clean-stop mark of a database where collect never ran (docs/spec/data.md#postgresql), and the table `kinds` when its
+//! rows are not those of this build (`kinds`).
 
 mod cmd;
+mod kinds;
 mod limits;
 mod lock;
 pub mod schema;
@@ -22,6 +24,7 @@ pub mod users;
 
 use std::time::Duration;
 
+use bigbrotr_core::kinds::{LINES, Line};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -188,6 +191,8 @@ pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;
 /// What one run of `migrate` does besides the engines.
 pub struct Options<'a> {
     pub files: Files<'a>,
+    /// The kind registry that the table `kinds` holds after the run.
+    pub kinds: &'a [Line],
     /// `--dry-run`: read what is pending and print it; write nothing.
     pub dry_run: bool,
     /// `--confirm=<migration>`: consent to the rewrite of this heavy migration.
@@ -206,10 +211,11 @@ pub struct Options<'a> {
 }
 
 impl Options<'static> {
-    /// The files of this binary, no backup target, no flag, `SCHEMA_WAIT` on the wall clock.
+    /// The files and the kind registry of this binary, no backup target, no flag, `SCHEMA_WAIT` on the wall clock.
     pub fn new() -> Options<'static> {
         Options {
             files: Files::BINARY,
+            kinds: &LINES,
             dry_run: false,
             confirm: None,
             backup: None,
@@ -261,7 +267,7 @@ struct Done<'a> {
 
 /// Under the lock of `migrate`: the ledgers, the backup check, then with a migration pending the announcement, the
 /// schema lock, the files, and the end of the announcement; then the clean-stop mark of a database where collect never
-/// ran, and the rewrite that `--confirm` names.
+/// ran, the kinds of this build, and the rewrite that `--confirm` names.
 async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let pg = store.postgres();
     pg.execute("SELECT pg_advisory_lock($1)", &[&LOCK])
@@ -298,6 +304,10 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         ended?;
     }
     collect_stop::set_if_never_ran(store.postgres()).await?;
+    // The first ClickHouse file makes the table.
+    if !o.files.clickhouse.is_empty() {
+        kinds::set(store, o.kinds).await?;
+    }
     if let Some(m) = confirm {
         cmd::queue(store, m).await?;
     }

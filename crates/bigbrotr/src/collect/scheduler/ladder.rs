@@ -1,7 +1,8 @@
 //! The history wait (docs/spec/collect.md#history-wait): per relay, a run of failed history sessions and a run of
 //! violations, and the wait that each gives by `core::retry`. While a wait runs, the role leaves the relay out of the
 //! relays of `plan::next`, so its window closes 10 min after its last session and its last final row (rule 2), and
-//! another month gets work.
+//! another month gets work. A window that ended `violation` or `inconsistent` waits by itself too, after the other
+//! windows of its relay (`turn`).
 //!
 //! In RAM only: after a restart no relay waits. No clock and no random: the role passes the time and the spread of
 //! each end. This wait shares no state with the failure ladder of the live loop.
@@ -9,9 +10,11 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::retry;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::{RelayId, Window};
+
+use super::plan::{self, Inputs};
 
 /// The end of one history session (`plan::Assign::History`) of a relay. A live recovery is no history session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +22,8 @@ pub(crate) struct End {
     /// When it ended, Unix milliseconds.
     pub(crate) at_ms: u64,
     pub(crate) status: Status,
+    /// The window that it asked; empty for a body request that broke the 1% rule and ended no session of its relay.
+    pub(crate) asked: Window,
     /// Its written window is not empty: it covered a window, also only a part of the one it asked.
     pub(crate) covered: bool,
     /// A close of the failure class on the relay's own history connection ended it: its dial, its socket, silence,
@@ -30,10 +35,21 @@ pub(crate) struct End {
     pub(crate) spread: i32,
 }
 
-/// The two runs of every relay that has one.
+/// The two runs of every relay that has one, and its failed windows.
 #[derive(Debug, Default)]
 pub(crate) struct Ladder {
     relays: HashMap<RelayId, Runs>,
+    failed: HashMap<RelayId, Vec<Failed>>,
+}
+
+/// A window whose last session ended `violation` or `inconsistent`. No session covered a part of it since.
+#[derive(Clone, Copy, Debug)]
+struct Failed {
+    window: Window,
+    /// Its sessions that ended so.
+    sessions: u32,
+    /// The end of its wait, by that count: what the relay does with its other windows does not shorten it.
+    until_ms: u64,
 }
 
 #[derive(Debug, Default)]
@@ -47,21 +63,23 @@ struct Runs {
 }
 
 impl Ladder {
-    /// Folds the end of a history session of `relay`. A `violation` adds one to the violation run (a violation
-    /// covers nothing, docs/spec/collect.md#sessions); else a covered window ends both runs; else an `interrupted`
+    /// Folds the end of a history session of `relay`. A `violation` or `inconsistent` adds one to the violation run
+    /// (it covers nothing, docs/spec/collect.md#sessions); else a covered window ends both runs; else an `interrupted`
     /// end by its own close adds one to the failure run. Every other end changes nothing.
     pub(crate) fn end(&mut self, relay: RelayId, end: End) {
-        let runs = match (end.status, end.covered, end.own_close) {
-            (Status::Violation, ..) | (Status::Interrupted, false, true) => {
+        let violates = matches!(end.status, Status::Violation | Status::Inconsistent);
+        self.window(relay, &end, violates);
+        let runs = match (violates, end.status, end.covered, end.own_close) {
+            (true, ..) | (_, Status::Interrupted, false, true) => {
                 self.relays.entry(relay).or_default()
             }
-            (_, true, _) => {
+            (_, _, true, _) => {
                 self.relays.remove(&relay);
                 return;
             }
             _ => return,
         };
-        let wait = if end.status == Status::Violation {
+        let wait = if violates {
             runs.violations = runs.violations.saturating_add(1);
             retry::violation(runs.violations, end.spread)
         } else {
@@ -73,8 +91,67 @@ impl Ladder {
                 Duration::from_millis(end.at_ms.saturating_sub(runs.first_failure_ms));
             retry::failure(runs.failures, since_first, end.spread)
         };
-        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-        runs.until_ms = runs.until_ms.max(end.at_ms.saturating_add(wait_ms));
+        runs.until_ms = runs.until_ms.max(after(end.at_ms, wait));
+    }
+
+    /// The asked window of `end` among the failed ones of `relay`: a window that failed replaces the part of it that
+    /// failed before and counts on from it, and a window with a covered part is no failed one.
+    fn window(&mut self, relay: RelayId, end: &End, violates: bool) {
+        if end.asked.is_empty() || !(violates || end.covered) {
+            return;
+        }
+        let failed = self.failed.entry(relay).or_default();
+        let mut sessions = 0;
+        failed.retain(|f| {
+            let apart = f.window.t_to <= end.asked.t_from || end.asked.t_to <= f.window.t_from;
+            if !apart {
+                sessions = sessions.max(f.sessions);
+            }
+            apart
+        });
+        if violates {
+            let sessions = sessions.saturating_add(1);
+            failed.push(Failed {
+                window: end.asked,
+                sessions,
+                until_ms: after(end.at_ms, retry::violation(sessions, end.spread)),
+            });
+        }
+        if failed.is_empty() {
+            self.failed.remove(&relay);
+        }
+    }
+
+    /// Leaves in `relay` what the plan may ask it at `now_ms`: its failed windows count as covered while it has another
+    /// window to ask; with none left, all but the one whose wait ended first (docs/spec/collect.md#history-wait).
+    pub(crate) fn turn(&self, relay: &mut plan::Relay, inputs: &Inputs, now_ms: u64) {
+        let Some(failed) = self.failed.get(&relay.id) else {
+            return;
+        };
+        let covered = std::mem::take(&mut relay.covered);
+        let mut due: Vec<&Failed> = failed.iter().filter(|f| f.until_ms <= now_ms).collect();
+        due.sort_by_key(|f| f.until_ms);
+        for turn in std::iter::once(None).chain(due.into_iter().map(|f| Some(f.window))) {
+            relay.covered = failed
+                .iter()
+                .map(|f| f.window)
+                .filter(|w| Some(*w) != turn)
+                .chain(covered.iter().copied())
+                .collect();
+            if plan::left(relay, inputs).is_some() {
+                return;
+            }
+        }
+    }
+
+    /// Whether a failed window of `relay` lies between `covered` and `top`, the top of its range: the cursor stays above
+    /// that window, as history asks nothing between the cursor and the clock (docs/spec/collect.md#recovery-windows).
+    pub(crate) fn failed_above(&self, relay: RelayId, covered: Window, top: u64) -> bool {
+        self.failed.get(&relay).is_some_and(|failed| {
+            failed
+                .iter()
+                .any(|f| covered.t_to <= f.window.t_from && f.window.t_from < top)
+        })
     }
 
     /// Whether a wait of `relay` runs at `now_ms`: then the role leaves it out of the plan's relays. A wait that
@@ -89,11 +166,18 @@ impl Ladder {
     /// and starts with none when it comes back.
     pub(crate) fn retain(&mut self, in_registry: impl Fn(RelayId) -> bool) {
         self.relays.retain(|&relay, _| in_registry(relay));
+        self.failed.retain(|&relay, _| in_registry(relay));
     }
+}
+
+/// The end of a `wait` that starts at `at_ms`.
+fn after(at_ms: u64, wait: Duration) -> u64 {
+    at_ms.saturating_add(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::collections::{HashMap, HashSet};
     use std::time::Duration;
 
@@ -136,6 +220,7 @@ mod tests {
         /// Violations.
         Violation,
         UnservedAbove,
+        Inconsistent,
         /// Covering ends.
         Ok,
         Saturated,
@@ -149,7 +234,6 @@ mod tests {
         RefusedAuth,
         RefusedSize,
         RefusedAge,
-        Inconsistent,
         OtherUnsent,
         Stopped,
         /// No history session: the role never passes it.
@@ -164,6 +248,7 @@ mod tests {
         Kind::OwnUnsent,
         Kind::Violation,
         Kind::UnservedAbove,
+        Kind::Inconsistent,
         Kind::Ok,
         Kind::Saturated,
         Kind::UnservedBelow,
@@ -175,7 +260,6 @@ mod tests {
         Kind::RefusedAuth,
         Kind::RefusedSize,
         Kind::RefusedAge,
-        Kind::Inconsistent,
         Kind::OtherUnsent,
         Kind::Stopped,
         Kind::LiveRecovery,
@@ -205,6 +289,10 @@ mod tests {
         Some(End {
             at_ms,
             status,
+            asked: Window {
+                t_from: SEP,
+                t_to: OCT,
+            },
             covered,
             own_close,
             spread,
@@ -258,24 +346,40 @@ mod tests {
     #[derive(Debug, Default)]
     struct Run {
         sessions: HashMap<RelayId, u64>,
+        /// Each session: the second since `NOW`, the relay, the bottom of its window.
+        asked: Vec<(u64, u32, u64)>,
         closed: Vec<Window>,
+        /// The relays at the end.
+        relays: Vec<Relay>,
     }
 
-    /// The role over `plan::next`, every 30 s for 2 h from `NOW`: with `ladder`, it drops the runs of relays out of
-    /// the registry and leaves the waiting relays out of the plan's relays; with none it gives the plan every relay.
-    /// Every session ends at once: as `kind(relay)`, or covering its window for a relay that `kind`
-    /// does not name. `spread` gives the spread of each end.
+    /// The role over `plan::next`, every 30 s for 2 h from `NOW` (`run_for`).
     fn run(
         relays: &[Relay],
         slots: usize,
-        mut ladder: Option<&mut Ladder>,
+        ladder: Option<&mut Ladder>,
         kind: impl Fn(RelayId) -> Option<Kind>,
+        spread: impl FnMut() -> i32,
+    ) -> Run {
+        run_for(STEPS, relays, slots, ladder, |r, _| kind(r), spread)
+    }
+
+    /// The role over `plan::next`, every 30 s for `steps` steps from `NOW`: with `ladder`, it drops the runs of relays
+    /// out of the registry, leaves the waiting relays out of the plan's relays, and gives each other one its `turn`;
+    /// with none it gives the plan every relay. Every session ends at once: as `kind(relay, window)`, or covering its
+    /// window when `kind` names no end. `spread` gives the spread of each end.
+    fn run_for(
+        steps: u64,
+        relays: &[Relay],
+        slots: usize,
+        mut ladder: Option<&mut Ladder>,
+        kind: impl Fn(RelayId, Window) -> Option<Kind>,
         mut spread: impl FnMut() -> i32,
     ) -> Run {
         let mut state = relays.to_vec();
         let mut open: Vec<Open> = Vec::new();
         let mut out = Run::default();
-        for i in 0..STEPS {
+        for i in 0..steps {
             let clock = NOW + i * STEP_S;
             let mut planned = state.clone();
             if let Some(l) = ladder.as_deref_mut() {
@@ -283,18 +387,25 @@ mod tests {
                 l.retain(|id| registry.contains(&id));
                 planned.retain(|r| !l.waits(r.id, clock * 1_000));
             }
-            let input = Inputs {
+            let mut input = Inputs {
                 clock,
                 since: 0,
-                relays: planned,
+                relays: Vec::new(),
                 open: open.clone(),
                 credit: 1 << 30,
                 slots,
                 nip77: true,
+                wanted_start: 1_000_000,
                 memory: u64::MAX,
                 floor: 0,
                 density: Vec::new(),
             };
+            if let Some(l) = ladder.as_deref_mut() {
+                for r in &mut planned {
+                    l.turn(r, &input, clock * 1_000);
+                }
+            }
+            input.relays = planned;
             for step in plan::next(&input) {
                 match step {
                     Assign::Close(w) => {
@@ -308,6 +419,7 @@ mod tests {
                     }),
                     Assign::History { relay, window, .. } => {
                         *out.sessions.entry(relay).or_default() += 1;
+                        out.asked.push((clock - NOW, relay.0, window.t_from));
                         let o = open
                             .iter_mut()
                             .find(|o| {
@@ -315,12 +427,17 @@ mod tests {
                             })
                             .unwrap();
                         o.idle_since = clock;
-                        let k = kind(relay).unwrap_or(Kind::Ok);
-                        let end = end_of(k, clock * 1_000, spread()).unwrap();
+                        let k = kind(relay, window).unwrap_or(Kind::Ok);
+                        let mut end = end_of(k, clock * 1_000, spread()).unwrap();
+                        end.asked = window;
                         if end.covered {
                             let r = state.iter_mut().find(|r| r.id == relay).unwrap();
                             r.covered.push(window);
-                            r.cursor = Some(window.t_from);
+                            let top = plan::top(r.cursor, None, clock);
+                            let held = ladder.as_deref();
+                            if !held.is_some_and(|l| l.failed_above(relay, window, top)) {
+                                r.cursor = Some(window.t_from);
+                            }
                         }
                         if let Some(l) = ladder.as_deref_mut() {
                             l.end(relay, end);
@@ -329,6 +446,7 @@ mod tests {
                 }
             }
         }
+        out.relays = state;
         out
     }
 
@@ -418,25 +536,131 @@ mod tests {
         assert!(without.closed.is_empty());
     }
 
-    // Property: the same with `violation` ends: at most 4 sessions each in 2 h (15 min doubling, -20% spread: by hand
-    // 4), the windows close and the fifth relay gets its month. Source of truth: docs/spec/collect.md#history-wait, #backoff (the
-    // violation wait: 15 min doubling up to 24 h).
+    // Property: the same with `violation` and with `inconsistent` ends: at most 4 sessions each in 2 h (15 min doubling,
+    // -20% spread: by hand 4), the windows close and the fifth relay gets its month. Source of truth:
+    // docs/spec/collect.md#history-wait, #backoff (the violation wait: 15 min doubling up to 24 h).
     #[test]
     fn violating_relays_free_months() {
         let by_hand = sessions_by_hand(|n, _| (900_000 << (n - 1).min(10)).min(86_400_000) * 4 / 5);
         assert_eq!(by_hand, 4);
-        let violating = |r: RelayId| (r.0 != 5).then_some(Kind::UnservedAbove);
-        for slots in [100, 1] {
-            for (name, spread) in spreads() {
-                let mut ladder = Ladder::default();
-                let got = run(&five_relays(), slots, Some(&mut ladder), violating, spread);
-                check_freed(&format!("{name}, {slots} slots"), &got, 4);
+        for kind in [Kind::UnservedAbove, Kind::Inconsistent] {
+            let violating = |r: RelayId| (r.0 != 5).then_some(kind);
+            for slots in [100, 1] {
+                for (name, spread) in spreads() {
+                    let mut ladder = Ladder::default();
+                    let got = run(&five_relays(), slots, Some(&mut ladder), violating, spread);
+                    check_freed(&format!("{kind:?}, {name}, {slots} slots"), &got, 4);
+                }
             }
+            let without = run(&five_relays(), 100, None, violating, || 0);
+            let each = (1..=4).map(|id| (RelayId(id), STEPS)).collect();
+            assert_eq!(without.sessions, each);
         }
-        let without = run(&five_relays(), 100, None, violating, || 0);
-        let each = (1..=4).map(|id| (RelayId(id), STEPS)).collect();
-        assert_eq!(without.sessions, each);
     }
+
+    /// The steps of 24 h.
+    const DAY_STEPS: u64 = DAY / STEP_S;
+
+    // Property (#2513): a relay that fails its check at every session, with one window or with four, gets 7 sessions in
+    // 24 h, each after the wait of the one before; the four windows take turns. Another relay in the same month gets its
+    // session at once. Source of truth: the violation wait of docs/spec/collect.md#backoff by hand: 15 min, doubled at
+    // each session, so sessions at 0 min, 15 min, 45 min, 1 h 45, 3 h 45, 7 h 45 and 15 h 45, and the next at 31 h 45;
+    // docs/spec/collect.md#history-wait.
+    #[test]
+    fn relay_that_always_fails_its_check() {
+        let at = [0, 900, 2_700, 6_300, 13_500, 27_900, 56_700];
+        for (from, months) in [(OCT, [OCT; 7]), (JUL, [OCT, SEP, AUG, JUL, OCT, SEP, AUG])] {
+            let relays = [month_relay(1, 0, from, NOV), month_relay(2, 1, OCT, NOV)];
+            let fails = |r: RelayId, _| (r.0 == 1).then_some(Kind::Inconsistent);
+            let mut ladder = Ladder::default();
+            let got = run_for(DAY_STEPS, &relays, 100, Some(&mut ladder), fails, || 0);
+            let mut want: Vec<(u64, u32, u64)> =
+                at.into_iter().zip(months).map(|(s, m)| (s, 1, m)).collect();
+            want.insert(1, (0, 2, OCT));
+            assert_eq!(got.asked, want);
+        }
+    }
+
+    // Property (#2513): a relay that fails the check of one window finishes its other windows first; the failed one is
+    // asked again when none is left, each time after its own wait, which the covered windows do not shorten; the cursor
+    // stays above it until a session covers it, so nothing is lost. Two failed windows take turns: the one that fails
+    // for good does not hold the other. Source of truth: docs/spec/collect.md#history-wait; the violation wait by hand
+    // (15 min doubling), the plan's steps of 30 s, one session of a relay at each.
+    #[test]
+    fn failed_window_after_the_others() {
+        let october = Window {
+            t_from: OCT,
+            t_to: NOV,
+        };
+        let relay = month_relay(1, 0, JUL, NOV);
+        let left_of = |r: &Relay| {
+            let input = Inputs {
+                clock: NOW,
+                since: 0,
+                relays: Vec::new(),
+                open: Vec::new(),
+                credit: 1,
+                slots: 1,
+                nip77: true,
+                wanted_start: 1_000_000,
+                memory: u64::MAX,
+                floor: 0,
+                density: Vec::new(),
+            };
+            plan::left(r, &input)
+        };
+        // October fails 4 times: after the 3 other months at 990 s, then 30 min, 1 h and 2 h after each time.
+        let want = [
+            (0, 1, OCT),
+            (900, 1, SEP),
+            (930, 1, AUG),
+            (960, 1, JUL),
+            (990, 1, OCT),
+            (2_790, 1, OCT),
+            (6_390, 1, OCT),
+            (13_590, 1, OCT),
+        ];
+        for (steps, sessions, cursor, left) in
+            [(60, 5, NOV, Some(october)), (DAY_STEPS, 8, OCT, None)]
+        {
+            let failed = Cell::new(0);
+            let kind = |_, w: Window| {
+                (w == october && failed.replace(failed.get() + 1) < 4).then_some(Kind::Inconsistent)
+            };
+            let mut ladder = Ladder::default();
+            let relays = std::slice::from_ref(&relay);
+            let got = run_for(steps, relays, 100, Some(&mut ladder), kind, || 0);
+            assert_eq!(got.asked, want[..sessions]);
+            assert_eq!(got.relays[0].cursor, Some(cursor));
+            assert_eq!(left_of(&got.relays[0]), left);
+        }
+
+        // October always fails, September once: its second session comes before the third of October.
+        let failed = Cell::new(0);
+        let kind = |_, w: Window| {
+            (w == october || failed.replace(failed.get() + 1) < 1).then_some(Kind::Violation)
+        };
+        let mut ladder = Ladder::default();
+        let relays = [month_relay(1, 0, SEP, NOV)];
+        let got = run_for(STEPS, &relays, 100, Some(&mut ladder), kind, || 0);
+        let want = [
+            (0, 1, OCT),
+            (900, 1, SEP),
+            (2_700, 1, OCT),
+            (6_300, 1, SEP),
+            (6_330, 1, OCT),
+        ];
+        assert_eq!(got.asked, want);
+        // A relay that leaves the registry loses its failed windows too.
+        assert!(ladder.failed_above(RelayId(1), MONTH_OF_SEP, NOV));
+        ladder.retain(|_| false);
+        assert!(!ladder.failed_above(RelayId(1), MONTH_OF_SEP, NOV));
+    }
+
+    const MONTH_OF_SEP: Window = Window {
+        t_from: SEP,
+        t_to: OCT,
+    };
 
     // Property: after 12 failures and 3 violations a covering session ends both runs: the relay is in the plan's
     // relays at once and gets its session, and its next failure waits 2 s and its next violation 15 min, the first
@@ -485,6 +709,7 @@ mod tests {
             credit: 1,
             slots: 1,
             nip77: true,
+            wanted_start: 1_000_000,
             memory: u64::MAX,
             floor: 0,
             density: Vec::new(),
@@ -687,9 +912,12 @@ mod tests {
                     )
                 })
                 .collect();
-            let violations = run
-                .iter()
-                .filter(|(_, k, _)| matches!(k, Kind::Violation | Kind::UnservedAbove));
+            let violations = run.iter().filter(|(_, k, _)| {
+                matches!(
+                    k,
+                    Kind::Violation | Kind::UnservedAbove | Kind::Inconsistent
+                )
+            });
             let first = failures.first().map_or(0, |f| f.0);
             let by_failure = failures.iter().zip(1..).map(|((at, _, s), n)| {
                 at + ms(retry::failure(

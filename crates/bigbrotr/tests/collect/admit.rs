@@ -218,7 +218,7 @@ async fn bodies(db: &TempDb, ids: &[EventId]) -> Vec<(u16, String, String, Strin
 }
 
 /// What admission keeps of `e` at `level` (docs/spec/collect.md#levels): all of it at `full`; all but the content at
-/// `lean`, so tags and signature stay; at `meta` only id, author, kind and time, so no signature.
+/// `lean`, so tags and signature stay; at `meta` id, author, kind, time and at most two tags, so no signature.
 fn kept(e: &Event, level: &str) -> (u16, String, String, String) {
     let content = if level == "full" {
         e.content.clone()

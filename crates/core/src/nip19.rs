@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use crate::policy::KindClass;
 use crate::{EventId, Kind, PubKey};
 
 /// The longest reference in bytes (docs/spec/security.md#input-limits).
@@ -168,17 +169,13 @@ fn coordinate_text(s: &str) -> Result<Coordinate, Bad> {
 
 /// The coordinate rule of docs/spec/data.md#current-state.
 fn coordinate(kind: u32, pubkey: PubKey, d: String) -> Result<Coordinate, Bad> {
-    let replaceable = kind == 0 || kind == 3 || (10_000..20_000).contains(&kind);
-    let addressable = (30_000..40_000).contains(&kind);
-    if !(addressable || replaceable && d.is_empty()) {
-        return Err(Bad::Coordinate);
+    let kind = Kind(u16::try_from(kind).map_err(|_| Bad::Coordinate)?);
+    match kind.class() {
+        Some(KindClass::Addressable) => {}
+        Some(KindClass::Replaceable) if d.is_empty() => {}
+        _ => return Err(Bad::Coordinate),
     }
-    let kind = u16::try_from(kind).map_err(|_| Bad::Coordinate)?;
-    Ok(Coordinate {
-        kind: Kind(kind),
-        pubkey,
-        d,
-    })
+    Ok(Coordinate { kind, pubkey, d })
 }
 
 /// 32 bytes from exactly 64 lowercase hex characters.

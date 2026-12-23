@@ -3,6 +3,7 @@
 //! kinds that a rule stores are asked live only: relays do not keep them, so history never asks for them.
 
 use bigbrotr_core::Level;
+use bigbrotr_core::policy::EPHEMERAL;
 
 use super::kinds::Kinds;
 
@@ -22,7 +23,7 @@ pub(crate) struct Filters {
 
 impl Filters {
     pub(crate) fn of(kinds: &Kinds) -> Filters {
-        let live_only: Vec<u16> = (20000..=29999)
+        let live_only: Vec<u16> = EPHEMERAL
             .filter(|&k| kinds.level(k) != Level::Skip)
             .collect();
         let listed = (kinds.default.level == Level::Skip)
@@ -41,7 +42,7 @@ impl Filters {
         }
     }
 
-    /// The `live filter` line of `config check`: the REQ filter, then what it means.
+    /// The field `filters.live` of `config check --json`: the REQ filter, then what it means.
     pub(crate) fn live_text(&self) -> String {
         match &self.live {
             Some(kinds) => format!(
@@ -53,7 +54,7 @@ impl Filters {
         }
     }
 
-    /// The `history filter` line.
+    /// Its field `filters.history`.
     pub(crate) fn history_text(&self) -> String {
         let mut s = match &self.history {
             Some(kinds) if kinds.is_empty() => "no request: every kept kind is ephemeral".into(),

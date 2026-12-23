@@ -25,7 +25,6 @@ use bigbrotr_core::{RelayId, Window};
 
 use super::rows::Seen;
 use super::scheduler::plan::{HISTORY_MONTHS, partition};
-use crate::config::{Since, Unit};
 use crate::date::Date;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
@@ -164,6 +163,15 @@ struct Run {
     holding: u32,
     windows: Vec<Window>,
     wanted_since_ms: Option<i64>,
+}
+
+impl Run {
+    /// The age at `at_ms` of the oldest live copy that no acknowledged W covers yet, in seconds; 0 with none
+    /// (docs/spec/flow.md#metrics, the lag of the stage `record`).
+    fn oldest_wait_s(&self, at_ms: i64) -> f64 {
+        let oldest = self.live_waiting.first_key_value();
+        oldest.map_or(0.0, |(recv_ms, _)| float(lag(*recv_ms, at_ms)) / 1000.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -336,15 +344,9 @@ impl Tally {
         *self.inner().run.live_waiting.entry(recv_ms).or_default() += 1;
     }
 
-    /// The lag of the stage `record` at `at_ms`, in seconds (docs/spec/flow.md#metrics): the age of the oldest live copy
-    /// that no acknowledged W covers yet; 0 with none. The `live_p95_s` of the summary is of the copies acknowledged in
-    /// the last minute, so it is 0 while an epoch is held for longer.
+    /// The lag of the stage `record` at `at_ms` (`Run::oldest_wait_s`).
     pub(super) fn live_lag_s(&self, at_ms: i64) -> f64 {
-        self.inner()
-            .run
-            .live_waiting
-            .first_key_value()
-            .map_or(0.0, |(recv_ms, _)| float(lag(*recv_ms, at_ms)) / 1000.0)
+        self.inner().run.oldest_wait_s(at_ms)
     }
 
     /// A copy received at `recv_ms` that the stage sends to the chain at `now_ms`, decided by `how`.
@@ -503,7 +505,8 @@ impl Tally {
             lag: Lag {
                 admit_s: t.admit.p95(at_ms),
                 derived_s: t.derived.p95(at_ms),
-                live_p95_s: t.live.p95(at_ms),
+                // The p95 is of the copies acknowledged in the last minute: 0 while W stands for longer.
+                live_p95_s: t.live.p95(at_ms).max(t.run.oldest_wait_s(at_ms)),
             },
             memory: Memory {
                 used_bytes: reading.memory.0,
@@ -599,24 +602,6 @@ impl Tally {
 impl Default for Tally {
     fn default() -> Tally {
         Tally::new(crate::date::now_ms(), "all", 0)
-    }
-}
-
-/// `since` as the file writes it (docs/spec/config.md#time-window): `all`, `none`, a day, or a duration in its long
-/// form, singular for 1.
-pub(super) fn since_text(since: Since) -> String {
-    match since {
-        Since::All => "all".to_owned(),
-        Since::None => "none".to_owned(),
-        Since::Day(d) => d.to_string(),
-        Since::Back(n, unit) => {
-            let unit = match unit {
-                Unit::Days => "day",
-                Unit::Months => "month",
-                Unit::Years => "year",
-            };
-            format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
-        }
     }
 }
 
@@ -750,6 +735,27 @@ mod tests {
         // A minute later no sample is left.
         let c = t.collect(at + 61_000, &Reading::default());
         assert_eq!((c.lag.live_p95_s, c.lag.admit_s), (0.0, 0.0));
+    }
+
+    // Property (#2313): the live lag of the summary is the larger of the p95 of the last minute and the age of the oldest
+    // live copy that no acknowledged W covers. While each epoch is acknowledged with one and the same W, it grows with
+    // the clock, past the minute of the p95; once W covers the copy, it is the p95; a copy that came since is younger
+    // than that and changes nothing. Source of truth: the receive times and the acknowledgements written here, by hand.
+    #[test]
+    fn live_lag_while_w_stands() {
+        let t = tally();
+        let base = 1_700_000_100_000;
+        let live = |now| t.collect(now, &Reading::default()).lag.live_p95_s;
+        t.live(base);
+        for s in (10..=300).step_by(10) {
+            t.ack(base + s * 1_000, base - 1, 40);
+            assert_eq!(live(base + s * 1_000), float(s.unsigned_abs()));
+        }
+        t.ack(base + 301_000, base, 40);
+        assert_eq!(live(base + 302_000), 301.0);
+        t.live(base + 303_000);
+        assert_eq!(live(base + 310_000), 301.0);
+        assert_eq!(live(base + 363_000), 60.0, "the p95 has left the minute");
     }
 
     // Property: a run of the role after a pause starts with none of what the parts of the run before told of their
@@ -1100,24 +1106,6 @@ mod tests {
             limit,
             max.ok().and_then(|m| m.trim().parse().ok()).unwrap_or(7)
         );
-    }
-
-    // Property: the history line gives `since` in the long form that the file holds. Source of truth:
-    // docs/spec/config.md#time-window (`"all"`, `"none"`, a date, `"180 days"`; the singular for 1), by hand.
-    #[test]
-    fn since_as_the_file_writes_it() {
-        let day = Date::parse_day("2025-01-01").unwrap();
-        let cases = [
-            (Since::All, "all"),
-            (Since::None, "none"),
-            (Since::Day(day), "2025-01-01"),
-            (Since::Back(180, Unit::Days), "180 days"),
-            (Since::Back(1, Unit::Months), "1 month"),
-            (Since::Back(2, Unit::Years), "2 years"),
-        ];
-        for (since, text) in cases {
-            assert_eq!(since_text(since), text);
-        }
     }
 
     // Property: the resident memory is read from `VmRSS` in kB. Source of truth: a status file written by hand.

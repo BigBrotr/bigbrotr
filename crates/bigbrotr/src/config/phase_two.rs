@@ -2,7 +2,7 @@
 //! values in force that `config check` prints.
 
 use bigbrotr_core::Level;
-use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
@@ -13,19 +13,29 @@ use super::kinds::{Left, Rule};
 use super::{
     Collect, Config, Connections, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR, Load,
     MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window, build,
-    derived, kinds,
+    derived, keys, kinds,
 };
 
 impl File {
     pub(super) fn phase_two(&mut self, config: &Config, derived: &Derived, seeds: &Seeds) {
-        self.collect_share(config, derived, seeds);
+        let sized = self.reads(&[
+            "collect.relays",
+            "resources.memory",
+            "resources.connections",
+            "resources.bandwidth",
+        ]);
+        if sized {
+            self.collect_share(config, derived, seeds);
+        }
         if !self.errors.is_empty() {
             return;
         }
-        self.levels(config);
+        if self.reads(&["collect.default", "collect.kinds"]) {
+            self.levels(config);
+        }
         let c = &derived.collect;
         let relays = derived.load.relays;
-        if c.live < relays {
+        if sized && c.live < relays {
             let what = match config.relays {
                 Relays::Discovered => "active relays",
                 Relays::Listed(_) => "listed relays",
@@ -38,7 +48,7 @@ impl File {
                 _ => format!(
                     "the collect share of memory {} GB holds {} sockets: {} live and the history floor of \
                      {HISTORY_FLOOR}",
-                    gb(config.memory),
+                    gb(derived.memory),
                     c.socket_room,
                     c.live
                 ),
@@ -83,7 +93,6 @@ impl File {
     /// The sockets: the collect share holds the fixed parts and the history floor, and `connections` fits in it
     /// (docs/spec/config.md#shares).
     fn collect_share(&mut self, config: &Config, derived: &Derived, seeds: &Seeds) {
-        let at = |key: &str| self.origins.get(key).copied();
         let load = derived.load;
         let relays = load.relays;
         let c = &derived.collect;
@@ -93,7 +102,7 @@ impl File {
             let message = self.discovered_too_small(config, derived, seeds);
             let f = self.finding(
                 "resources.memory",
-                at("resources.memory"),
+                self.at("resources.memory"),
                 "collect-share",
                 message,
             );
@@ -179,14 +188,14 @@ impl File {
              {} GB is {} GB. {fixes}",
             gb(reserve),
             gb(reserve + u128::from(derived::fixed_parts(c.map_bytes))),
-            gb(config.memory),
+            gb(derived.memory),
             gb(share),
         );
         let key = match config.connections {
             Connections::Fixed(_) if floor_held => "resources.connections",
             _ => "resources.memory",
         };
-        let f = self.finding(key, at(key), "collect-share", message);
+        let f = self.finding(key, self.at(key), "collect-share", message);
         self.errors.push(f);
     }
 
@@ -213,7 +222,7 @@ impl File {
                 derived::sockets_of_need(l.relays, config.bandwidth),
                 l.events_per_day,
             );
-            (need <= config.memory).then_some((n, need))
+            (need <= derived.memory).then_some((n, need))
         });
         let mut fixes = vec![
             format!(
@@ -237,7 +246,7 @@ impl File {
             "memory = \"{}GB\" gives collect {} GB; with relays = \"discovered\" ({} active relays, {} events a day, \
              seed list {}) its fixed parts need {} GB: message pool {}, dedupe map {}, work {}, pool floor {}, \
              history floor {HISTORY_FLOOR} × 576 KiB = {}. Write {}, or {last}",
-            gb_short(config.memory),
+            gb_short(derived.memory),
             gb(derived.split.collect),
             thousands(load.relays),
             millions(load.events_per_day),
@@ -262,14 +271,18 @@ impl File {
                 .iter()
                 .chain([&kinds.encrypted])
                 .filter(|r| r.level == Level::Skip && r.line.is_some())
-                .filter(|r| r.left.span().is_none_or(|(a, b)| a < 20000 || b > 29999))
+                .filter(|r| {
+                    r.left
+                        .span()
+                        .is_none_or(|(a, b)| !(EPHEMERAL.contains(&a) && EPHEMERAL.contains(&b)))
+                })
                 .copied()
                 .collect();
             for r in skipped {
                 let key = format!("collect.kinds.{}", r.left.key());
                 let what = match r.left {
                     Left::Encrypted => {
-                        format!("the encrypted kinds {}", kinds::runs(kinds::ENCRYPTED))
+                        format!("the encrypted kinds {}", kinds::encrypted())
                     }
                     Left::Class(c) => format!("the {} kinds", kinds::class_name(Some(c))),
                     Left::Kind(k) => format!("kind {k}"),
@@ -333,24 +346,33 @@ impl File {
         }
     }
 
-    /// Every value used, with its origin (docs/spec/config.md#config-check).
+    /// Every value used, with its origin (docs/spec/config.md#config-check): the keys of `keys::KEYS`, the tables of the
+    /// file one after the other, and the rule that no key sets, `ephemeral`.
     pub(super) fn values(&self, config: &Config, derived: &Derived) -> Vec<Setting> {
-        let origin = |key: &str| match self.origins.get(key) {
-            Some(&o) => format!("{}:{}", self.name, self.position(o).0),
+        let origin = |key: &str| match self.at(key) {
+            Some(at) => format!("{}:{}", self.name, self.position(at).0),
             None => "default".to_owned(),
         };
         let setting = |key: &str, value: Value, origin: String| Setting {
             key: key.to_owned(),
             not_applied: build::not_applied(key).map(str::to_owned),
+            // A rule of `[collect.kinds]` is no key of the table: its level is a word, the same everywhere.
+            written: match self.origins.get(key) {
+                Some(o) => o.written.clone(),
+                None => keys::default_text(key)
+                    .or_else(|| value.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+            },
             value,
             origin,
+            set: self.at(key).is_some(),
         };
+        // A value that is the same in the file, in the document and in the text.
+        let plain = |key: &str, value: Value| setting(key, value, origin(key));
+        let urls = |list: &[RelayUrl]| json!(list.iter().map(RelayUrl::as_str).collect::<Vec<_>>());
         let (relays, inputs) = match &config.relays {
             Relays::Discovered => (json!("discovered"), "active relays"),
-            Relays::Listed(l) => (
-                json!(l.iter().map(RelayUrl::as_str).collect::<Vec<_>>()),
-                "listed relays",
-            ),
+            Relays::Listed(list) => (urls(list), "listed relays"),
         };
         let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
         let since = match derived.since {
@@ -359,36 +381,23 @@ impl File {
             Window::From(d) => d.to_string(),
         };
         let kinds = &config.kinds;
+        let level = |rule: &Rule| json!(kinds::level_name(rule.level));
         let mut values = vec![
-            setting("collect.relays", relays, origin("collect.relays")),
-            setting(
-                "collect.networks",
-                json!(networks),
-                origin("collect.networks"),
-            ),
-            setting("collect.since", json!(since), origin("collect.since")),
-            setting(
+            plain("collect.relays", relays),
+            plain("collect.networks", json!(networks)),
+            plain("collect.since", json!(since)),
+            plain(
                 "collect.provenance",
                 json!(if config.provenance { "all" } else { "off" }),
-                origin("collect.provenance"),
             ),
-            setting(
-                "collect.default",
-                json!(kinds::level_name(kinds.default.level)),
-                origin("collect.default"),
-            ),
-            setting(
-                "collect.kinds.encrypted",
-                json!(kinds::level_name(kinds.encrypted.level)),
-                origin("collect.kinds.encrypted"),
-            ),
+            plain("collect.default", level(&kinds.default)),
+            plain("collect.max_event_size", json!(config.max_event_size)),
+            plain("collect.kinds.encrypted", level(&kinds.encrypted)),
         ];
-        for r in &kinds.rules {
-            let key = format!("collect.kinds.{}", r.left.key());
-            values.push(setting(
-                &key,
-                json!(kinds::level_name(r.level)),
-                origin(&key),
+        for rule in &kinds.rules {
+            values.push(plain(
+                &format!("collect.kinds.{}", rule.left.key()),
+                level(rule),
             ));
         }
         let c = &derived.collect;
@@ -407,64 +416,37 @@ impl File {
             Connections::Auto => format!("computed: {inputs}, bandwidth"),
             Connections::Fixed(_) => origin("resources.connections"),
         };
-        values.extend([
-            setting("ephemeral kinds", json!("skip"), "default".into()),
-            setting(
-                "collect.max_event_size",
-                json!(config.max_event_size),
-                origin("collect.max_event_size"),
-            ),
-        ]);
+        values.extend([setting("ephemeral kinds", json!("skip"), "default".into())]);
         // A key of `[identity]` has no default, so a file without it has no value to print.
         for (key, value) in [
             ("identity.name", &config.identity.name),
             ("identity.licence", &config.identity.licence),
         ] {
             if let Some(value) = value {
-                values.push(setting(key, json!(value), origin(key)));
+                values.push(plain(key, json!(value)));
             }
         }
         values.extend([
-            setting(
-                "census.canary",
-                json!(
-                    config
-                        .canary
-                        .iter()
-                        .map(RelayUrl::as_str)
-                        .collect::<Vec<_>>()
-                ),
-                origin("census.canary"),
-            ),
-            setting(
-                "resources.memory",
-                json!(config.memory),
-                origin("resources.memory"),
-            ),
+            plain("census.canary", urls(&config.canary)),
+            plain("resources.memory", json!(derived.memory)),
             setting(
                 "resources.connections",
                 json!({"sockets": c.sockets(), "live": c.live, "history": c.history_pool}),
                 connections,
             ),
             setting("resources.disk_free_min", disk.0, disk.1),
-            setting(
-                "resources.bandwidth",
-                json!(config.bandwidth.unwrap_or(0)),
-                origin("resources.bandwidth"),
-            ),
-            setting(
+            plain("resources.bandwidth", json!(config.bandwidth.unwrap_or(0))),
+            plain(
                 "resources.transfer_per_month",
                 json!(config.transfer_per_month.unwrap_or(0)),
-                origin("resources.transfer_per_month"),
             ),
-            setting(
+            plain(
                 "resources.new_connections_per_second",
                 json!({
                     "per_second": config.new_connections_per_second,
                     "collect_gap_ms": derived.collect_gap.as_millis(),
                     "census_gap_ms": derived.census_gap.as_millis(),
                 }),
-                origin("resources.new_connections_per_second"),
             ),
         ]);
         values

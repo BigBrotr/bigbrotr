@@ -316,6 +316,7 @@ async fn whole_range_is_no_cut() {
             credit: CREDIT,
             slots: 100,
             nip77: true,
+            wanted_start: 1_000_000,
             memory: runner.memory_left(),
             floor: plan::floor(runner.setup.room.windows, runner.cut, clock),
             density: Vec::new(),

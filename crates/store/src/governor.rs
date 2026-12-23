@@ -36,8 +36,9 @@ const MERGE_HOT: f64 = 0.9;
 const MERGE_CALM: f64 = 0.7;
 const CHAIN_HOT: f64 = 0.5;
 const CHAIN_CALM: f64 = 0.25;
-/// The bound on the rows of `wanted`, about 10 min of body fetch (docs/spec/flow.md, the limits table row 11): above
-/// it no new NIP-77 session starts (`Neg::Hold`).
+/// The highest bound on the rows of `wanted`, about 10 min of body fetch (docs/spec/flow.md, the limits table row 11):
+/// above the bound no new NIP-77 session starts (`Neg::Hold`). collect takes a lower one from a small PostgreSQL share
+/// (`Governor::with_wanted_max`).
 pub const WANTED_MAX: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 const ROW_FRESH: Duration = Duration::from_secs(30);
@@ -541,7 +542,7 @@ pub struct Governor {
     /// The governor of the tick of a job (`alone`): at a `disk_free_min` of 0 its row keeps the value it has (`tick`),
     /// and it takes the counts of `wanted` as they are.
     job: bool,
-    /// The bound on `wanted`: `WANTED_MAX`, lower only in a test (`with_wanted_max`).
+    /// The bound on `wanted`: `WANTED_MAX`, or that of `with_wanted_max`; in the tick of a job that of the row.
     wanted_max: u64,
     /// The sockets count the bytes they receive; the governor takes them at each tick.
     received: Received,
@@ -636,8 +637,8 @@ impl Governor {
         }
     }
 
-    /// The governor whose bound on `wanted` is `rows`, not `WANTED_MAX`: a test reaches the bound with a few rows.
-    #[cfg(feature = "testkit")]
+    /// The governor whose bound on `wanted` is `rows`: collect gives the one of its PostgreSQL share
+    /// (docs/spec/flow.md#wanted-share).
     pub fn with_wanted_max(self, rows: u64) -> Governor {
         Governor {
             wanted_max: rows,
@@ -667,6 +668,10 @@ impl Governor {
                     .unwrap_or_default();
                 if self.job {
                     kept_free_min = stages["store"]["disk_free_min_bytes"].as_u64();
+                    // The bound of the last collect: a job knows no PostgreSQL share.
+                    if let Some(rows) = stages["store"]["wanted_max"].as_u64() {
+                        self.wanted_max = rows;
+                    }
                 }
                 serde_json::from_value(stages["transfer"].clone())
                     .unwrap_or_else(|_| MonthCount::start(at))
@@ -771,6 +776,8 @@ impl Governor {
             "transfer": month,
             "store": sizes,
         });
+        // `status` judges `wanted` against the bound of this tick (docs/spec/flow.md#status).
+        stages["store"]["wanted_max"] = self.wanted_max.into();
         if let Some((delayed_tick, rejected_tick)) = tick_counts {
             stages["store"]["delayed_inserts"] = delayed_tick.into();
             stages["store"]["rejected_inserts"] = rejected_tick.into();
