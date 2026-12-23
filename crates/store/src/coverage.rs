@@ -5,9 +5,11 @@
 //! history ends of a relay since its probe (docs/spec/collect.md#spot-checks, "3 in a row" and "Depth limit"); and
 //! from `sightings`, the newest id that a relay served, which its class probe asks for (docs/spec/collect.md#class),
 //! and the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask
-//! (docs/spec/collect.md#spot-checks). Each read is one statement, with the ClickHouse user of the store: `collect` in
-//! the role. The denominators of a count, for the readers of the statistics, are in `denominators`.
+//! (docs/spec/collect.md#spot-checks). Each read here is one statement, with the ClickHouse user of the store:
+//! `collect` in the role. The targets of the deletion requests that a relay gave, which the spot check "deletion" asks,
+//! are in `deletion`; the denominators of a count, for the readers of the statistics, in `denominators`.
 
+mod deletion;
 mod denominators;
 
 use std::collections::BTreeMap;
@@ -21,6 +23,7 @@ use serde::Deserialize;
 
 use crate::{Error, Store, ch_error};
 
+pub use deletion::Target;
 pub use denominators::Denominators;
 
 /// A `req` or `neg` session that is history, not a live recovery: a recovery asks up to its start, so its `t_to`
