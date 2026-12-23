@@ -1285,7 +1285,9 @@ mod cycle {
 
         let read = store.census_status().await.unwrap();
         let mut pools = Pools::new(&[], &[]);
-        let beside = status::beside(&store, &read, &mut pools, T0).await.unwrap();
+        let beside = status::beside(&store, &read, &mut pools, status::Outward::default(), T0)
+            .await
+            .unwrap();
         let doc = status::document(&read, &beside, T0);
         assert_eq!(doc.registry.relays, 9);
         assert_eq!((doc.active.addresses, doc.active.addresses_cdn), (2, 1));

@@ -47,7 +47,6 @@ impl Store {
     pub async fn life_since(&self, since: SystemTime) -> Result<Life, Error> {
         let at = "count discovery and the life cycle";
         self.postgres_run(Again::Always, |pg| async move {
-            // The row before is read by the primary key, for the rows of the time alone.
             let r = pg
                 .query_one(
                     "SELECT (SELECT count(*) FROM relay WHERE network <> 'import' AND discovered_at >= $1) \
@@ -57,8 +56,9 @@ impl Store {
                        count(*) FILTER (WHERE l.health = 'down' AND b.health IS DISTINCT FROM 'down'), \
                        count(*) FILTER (WHERE l.health = 'up' AND b.health = 'down') \
                      FROM relay_state_log l LEFT JOIN LATERAL \
-                       (SELECT p.health FROM relay_state_log p WHERE p.relay = l.relay AND p.at < l.at \
-                        ORDER BY p.at DESC LIMIT 1) AS b ON l.health IN ('up', 'down') \
+                       (SELECT p.health FROM relay_state_log p \
+                        WHERE l.health IN ('up', 'down') AND p.relay = l.relay AND p.at < l.at \
+                        ORDER BY p.at DESC LIMIT 1) AS b ON true \
                      WHERE l.at >= $1",
                     &[&since],
                 )
@@ -82,10 +82,15 @@ impl Store {
         sets: &[S],
         since: SystemTime,
     ) -> Result<Vec<Option<u32>>, Error> {
-        let rows: Vec<(u32, Vec<u32>)> = self
+        #[derive(clickhouse::Row, Deserialize)]
+        struct Opens {
+            relay: u32,
+            times: Vec<u32>,
+        }
+        let rows: Vec<Opens> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay, groupArray(assumeNotNull(ms)) FROM checks \
+                "SELECT relay, groupArray(assumeNotNull(ms)) AS times FROM checks \
                  WHERE type = 'open' AND method < {COLLECT_METHOD} AND status = 'ok' AND ms IS NOT NULL \
                    AND at >= fromUnixTimestamp64Milli(?) GROUP BY relay"
             ))
@@ -93,7 +98,8 @@ impl Store {
             .fetch_all()
             .await
             .map_err(ch_error("read the open times"))?;
-        let of_relay: HashMap<u32, Vec<u32>> = rows.into_iter().collect();
+        let of_relay: HashMap<u32, Vec<u32>> =
+            rows.into_iter().map(|r| (r.relay, r.times)).collect();
         Ok(sets
             .iter()
             .map(|set| {

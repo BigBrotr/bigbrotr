@@ -184,9 +184,10 @@ fn head(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
 #[cfg(test)]
 pub(super) mod tests {
     use bigbrotr_census::status::{
-        Active, CensusStatusFormat, Checks, Dormant, Registry, RoundItem, StateHealth,
+        Active, CensusStatusFormat, Checks, Dormant, Last24h, NetworkRelays, Probe, Publish,
+        Registry, RoundItem, StateHealth,
     };
-    use bigbrotr_core::doc::Vantage;
+    use bigbrotr_core::doc::{Network, Vantage};
 
     use super::*;
 
@@ -198,7 +199,7 @@ pub(super) mod tests {
         }
     }
 
-    /// The document of the example of docs/spec/census.md#reading, as far as the v0.3 fields reach.
+    /// The document of the example of docs/spec/census.md#reading.
     pub(in crate::render) fn example() -> CensusStatusDoc {
         let pair = |state, health, relays| StateHealth {
             state,
@@ -249,6 +250,28 @@ pub(super) mod tests {
                 addresses_cdn: 412,
                 refused: 24,
             },
+            networks: vec![
+                NetworkRelays {
+                    network: Network::Clearnet,
+                    up: 1_712,
+                    flaky: 90,
+                    down: 331,
+                    unknown: 0,
+                    refusing: 9,
+                    dormant: 16_612,
+                    open_p50_ms: Some(188),
+                },
+                NetworkRelays {
+                    network: Network::Tor,
+                    up: 21,
+                    flaky: 6,
+                    down: 14,
+                    unknown: 0,
+                    refusing: 0,
+                    dormant: 292,
+                    open_p50_ms: Some(1_910),
+                },
+            ],
             vantage: Vantage {
                 families: vec!["v4".into(), "v6".into()],
                 geohash: Some("u0".into()),
@@ -263,6 +286,27 @@ pub(super) mod tests {
                     "wss://relay.damus.io".into(),
                     "wss://relay.primal.net".into(),
                 ],
+            },
+            last_24h: Last24h {
+                discovered: 525,
+                validated: 61,
+                aliases_found: 212,
+                went_down: 38,
+                came_back: 44,
+            },
+            probe: Probe {
+                on: false,
+                relays_24h: None,
+                ok_24h: None,
+                fail_24h: None,
+                skip_24h: None,
+                unknown_24h: None,
+            },
+            publish: Publish {
+                on: false,
+                signed_24h: None,
+                acknowledged_24h: None,
+                waiting: None,
             },
         }
     }
