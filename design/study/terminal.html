@@ -207,8 +207,9 @@ ways forward
                       what dropping the months before 2027-02 frees (move since
                       forward first); the other prune forms free space only
                       above the history guard
-    a lower level in [collect.kinds], then bigbrotr config check
-                      keep less from now on
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env &amp;&amp; docker compose up -d
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-why-disk:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status disk
 The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
@@ -238,8 +239,9 @@ ways forward
                       what dropping the months before 2027-02 frees (move since
                       forward first); the other prune forms free space only
                       above the history guard
-    a lower level in [collect.kinds], then bigbrotr config check
-                      keep less from now on
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env &amp;&amp; docker compose up -d
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-why-disk:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status disk
 The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
@@ -269,8 +271,9 @@ ways forward
                       what dropping the months before 2027-02 frees (move since
                       forward first); the other prune forms free space only
                       above the history guard
-    a lower level in [collect.kinds], then bigbrotr config check
-                      keep less from now on
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env &amp;&amp; docker compose up -d
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first"><code>status disk</code> is the detail of one part: where the space goes, how fast it goes, and what happens at each step down.</p>
@@ -543,10 +546,12 @@ unknown  not asked: no ok session covers that time yet
 <li>With <code>--absence</code> (section 1) the relays where the event is <code>absent</code> follow, each with the session that proves it and the time it proves it at.</li>
 <li><code>absent</code> needs a history session that ended <code>ok</code> over <code>created_at</code>, or a later audit that found it gone. A live session proves that an event arrived, never that it did not. So a two-minute-old event is mostly unknown (<code>2,085</code> of the <code>2,104</code> collected relays, <code>not_asked</code> for most), and the count falls as the history pass asks.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr config check
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 37016f27 <span class="dim">·</span> 2 keys set, every other one a default
+file        hash a9b3a445 <span class="dim">·</span> 2 keys set, every other one a default
             bigbrotr config check -v has them all
+exposed
+  pages, api    with a token only
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
@@ -579,41 +584,78 @@ files       .env generated block matches
 [resources]
   memory        11GB                                      bigbrotr.toml:49
 <span class="p">$</span> bigbrotr config check
-0 errors, 0 warnings in bigbrotr.toml. It is not applied yet.
+0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
+warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
+  keep kind 7, so every audit downloads those bodies again to drop them;
+  consider "meta" (about 42 B per event)
 file        hash 5be091c2 <span class="dim">·</span> not applied: collect, census
             collect has run since 2027-11-02 08:14 UTC
-changes against the running configuration
-  collect.kinds."30023"     lean → full                   bigbrotr.toml:21
+changes since the last bigbrotr config env
+  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
+        bigbrotr refetch --kinds 5
+      it asks the relays that served each id; an id that no relay serves any
+      more stays meta
+      then maintain rebuilds deletion, facet_day, facet_month
+  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
       rows already stored stay lean. To make them full:
         bigbrotr refetch --kinds 30023
-      it asks the relays that served each id; an id that no relay
-      serves any more stays lean
-      then maintain rebuilds facet_month, which counts the events of
-      each level (time not measured)
-  collect.kinds."5"         meta → lean                   bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and
-      signature
-      rows already stored stay meta until this has run:
-        bigbrotr refetch --kinds 5
-      then maintain rebuilds deletion: about 3 min at 1.4 G stored
-      events (estimate: 20 s on a smaller record x 8.4), and
-      facet_month (time not measured)
-  collect.kinds.encrypted   full → lean              line removed: default
-      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
-      17375, 30024, 31234 are stored without content
-      rows already stored stay full; the file never deletes.
-      To free about 9.8 GB (estimate):
+      it asks the relays that served each id; an id that no relay serves any
+      more stays lean
+      then maintain rebuilds facet_month
+  collect.kinds.encrypted     full → lean                 line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+      30024, 31234 are stored without content
+      30,122,940 events are stored above lean and stay as they are; the file
+      never deletes. Once it is applied, this frees 9.8 GB (estimate):
         bigbrotr prune --kinds 4,1059 --to lean
-  collect.kinds."7"         full → skip                   bigbrotr.toml:23
+  collect.kinds."7"           full → skip                 bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-apply   bigbrotr config env &amp;&amp; docker compose up -d
-        it restarts collect and census: live sockets close for a few
-        seconds, and the gap is fetched again as req</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr config check
+      214,803,117 events of it are stored and stay; the file never deletes. Once
+      it is applied, this frees 41 GB (estimate):
+        bigbrotr prune --kinds 7
+exposed
+  pages, api    with a token only
+apply       bigbrotr config env &amp;&amp; docker compose up -d
+            it restarts collect and census: live sockets close for a few
+            seconds, and the gap is fetched again as req
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB → clickhouse 5.49 GB <span class="dim">·</span> collect 2.48 <span class="dim">·</span> serve 0.62
+            postgres 0.27 <span class="dim">·</span> fixed first: census 1.07 <span class="dim">·</span> maintain 1.07
+collect     needs 0.84 of its 2.48 GB
+            every listed relay has a live socket;
+            history pool 1 (room for 2,785 sockets)
+disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
+            history stops at 16.7 GB
+traffic     live about 41 GB a month (estimate)
+            history at most 5MB/s
+estimate    at most 421 B per event
+            size unknown until 24 h of collection
+            (estimate; seeds.txt 2027-01-20)
+note        encrypted content is not stored;
+            to keep it: encrypted = "full" in [collect.kinds]
+alerts      notify on <span class="dim">·</span> heartbeat on
+files       generated files stale
+            bind sources under ./data owned by uid 1000
+[collect]
+  relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
+[collect.kinds]
+  "30023"       full                                      bigbrotr.toml:21
+  "5"           lean                                      bigbrotr.toml:22
+  "7"           skip                                      bigbrotr.toml:23
+[resources]
+  memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 37016f27 · 2 keys set, every other one a default
+file        hash a9b3a445 · 2 keys set, every other one a default
             bigbrotr config check -v has them all
+exposed
+  pages, api    with a token only
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
@@ -646,41 +688,78 @@ files       .env generated block matches
 [resources]
   memory        11GB                                      bigbrotr.toml:49
 $ bigbrotr config check
-0 errors, 0 warnings in bigbrotr.toml. It is not applied yet.
+0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
+warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
+  keep kind 7, so every audit downloads those bodies again to drop them;
+  consider "meta" (about 42 B per event)
 file        hash 5be091c2 · not applied: collect, census
             collect has run since 2027-11-02 08:14 UTC
-changes against the running configuration
-  collect.kinds."30023"     lean → full                   bigbrotr.toml:21
+changes since the last bigbrotr config env
+  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
+        bigbrotr refetch --kinds 5
+      it asks the relays that served each id; an id that no relay serves any
+      more stays meta
+      then maintain rebuilds deletion, facet_day, facet_month
+  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
       rows already stored stay lean. To make them full:
         bigbrotr refetch --kinds 30023
-      it asks the relays that served each id; an id that no relay
-      serves any more stays lean
-      then maintain rebuilds facet_month, which counts the events of
-      each level (time not measured)
-  collect.kinds."5"         meta → lean                   bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and
-      signature
-      rows already stored stay meta until this has run:
-        bigbrotr refetch --kinds 5
-      then maintain rebuilds deletion: about 3 min at 1.4 G stored
-      events (estimate: 20 s on a smaller record x 8.4), and
-      facet_month (time not measured)
-  collect.kinds.encrypted   full → lean              line removed: default
-      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
-      17375, 30024, 31234 are stored without content
-      rows already stored stay full; the file never deletes.
-      To free about 9.8 GB (estimate):
+      it asks the relays that served each id; an id that no relay serves any
+      more stays lean
+      then maintain rebuilds facet_month
+  collect.kinds.encrypted     full → lean                 line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+      30024, 31234 are stored without content
+      30,122,940 events are stored above lean and stay as they are; the file
+      never deletes. Once it is applied, this frees 9.8 GB (estimate):
         bigbrotr prune --kinds 4,1059 --to lean
-  collect.kinds."7"         full → skip                   bigbrotr.toml:23
+  collect.kinds."7"           full → skip                 bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-apply   bigbrotr config env &amp;&amp; docker compose up -d
-        it restarts collect and census: live sockets close for a few
-        seconds, and the gap is fetched again as req</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr config check
+      214,803,117 events of it are stored and stay; the file never deletes. Once
+      it is applied, this frees 41 GB (estimate):
+        bigbrotr prune --kinds 7
+exposed
+  pages, api    with a token only
+apply       bigbrotr config env &amp;&amp; docker compose up -d
+            it restarts collect and census: live sockets close for a few
+            seconds, and the gap is fetched again as req
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
+            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
+collect     needs 0.84 of its 2.48 GB
+            every listed relay has a live socket;
+            history pool 1 (room for 2,785 sockets)
+disk        inserts refused at 10 GB free · live stops at 13.3 GB
+            history stops at 16.7 GB
+traffic     live about 41 GB a month (estimate)
+            history at most 5MB/s
+estimate    at most 421 B per event
+            size unknown until 24 h of collection
+            (estimate; seeds.txt 2027-01-20)
+note        encrypted content is not stored;
+            to keep it: encrypted = "full" in [collect.kinds]
+alerts      notify on · heartbeat on
+files       generated files stale
+            bind sources under ./data owned by uid 1000
+[collect]
+  relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
+[collect.kinds]
+  "30023"       full                                      bigbrotr.toml:21
+  "5"           lean                                      bigbrotr.toml:22
+  "7"           skip                                      bigbrotr.toml:23
+[resources]
+  memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 37016f27 | 2 keys set, every other one a default
+file        hash a9b3a445 | 2 keys set, every other one a default
             bigbrotr config check -v has them all
+exposed
+  pages, api    with a token only
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
@@ -713,38 +792,73 @@ files       .env generated block matches
 [resources]
   memory        11GB                                      bigbrotr.toml:49
 $ bigbrotr config check
-0 errors, 0 warnings in bigbrotr.toml. It is not applied yet.
+0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
+warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
+  keep kind 7, so every audit downloads those bodies again to drop them;
+  consider "meta" (about 42 B per event)
 file        hash 5be091c2 | not applied: collect, census
             collect has run since 2027-11-02 08:14 UTC
-changes against the running configuration
-  collect.kinds."30023"     lean -&gt; full                  bigbrotr.toml:21
+changes since the last bigbrotr config env
+  collect.kinds."5"           meta -&gt; lean                bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
+        bigbrotr refetch --kinds 5
+      it asks the relays that served each id; an id that no relay serves any
+      more stays meta
+      then maintain rebuilds deletion, facet_day, facet_month
+  collect.kinds."30023"       lean -&gt; full                bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
       rows already stored stay lean. To make them full:
         bigbrotr refetch --kinds 30023
-      it asks the relays that served each id; an id that no relay
-      serves any more stays lean
-      then maintain rebuilds facet_month, which counts the events of
-      each level (time not measured)
-  collect.kinds."5"         meta -&gt; lean                  bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and
-      signature
-      rows already stored stay meta until this has run:
-        bigbrotr refetch --kinds 5
-      then maintain rebuilds deletion: about 3 min at 1.4 G stored
-      events (estimate: 20 s on a smaller record x 8.4), and
-      facet_month (time not measured)
-  collect.kinds.encrypted   full -&gt; lean             line removed: default
-      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
-      17375, 30024, 31234 are stored without content
-      rows already stored stay full; the file never deletes.
-      To free about 9.8 GB (estimate):
+      it asks the relays that served each id; an id that no relay serves any
+      more stays lean
+      then maintain rebuilds facet_month
+  collect.kinds.encrypted     full -&gt; lean                line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+      30024, 31234 are stored without content
+      30,122,940 events are stored above lean and stay as they are; the file
+      never deletes. Once it is applied, this frees 9.8 GB (estimate):
         bigbrotr prune --kinds 4,1059 --to lean
-  collect.kinds."7"         full -&gt; skip                  bigbrotr.toml:23
+  collect.kinds."7"           full -&gt; skip                bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-apply   bigbrotr config env &amp;&amp; docker compose up -d
-        it restarts collect and census: live sockets close for a few
-        seconds, and the gap is fetched again as req</pre><!-- /term --></div></details></div><div class="notes">
+      214,803,117 events of it are stored and stay; the file never deletes. Once
+      it is applied, this frees 41 GB (estimate):
+        bigbrotr prune --kinds 7
+exposed
+  pages, api    with a token only
+apply       bigbrotr config env &amp;&amp; docker compose up -d
+            it restarts collect and census: live sockets close for a few
+            seconds, and the gap is fetched again as req
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB -&gt; clickhouse 5.49 GB | collect 2.48 | serve 0.62
+            postgres 0.27 | fixed first: census 1.07 | maintain 1.07
+collect     needs 0.84 of its 2.48 GB
+            every listed relay has a live socket;
+            history pool 1 (room for 2,785 sockets)
+disk        inserts refused at 10 GB free | live stops at 13.3 GB
+            history stops at 16.7 GB
+traffic     live about 41 GB a month (estimate)
+            history at most 5MB/s
+estimate    at most 421 B per event
+            size unknown until 24 h of collection
+            (estimate; seeds.txt 2027-01-20)
+note        encrypted content is not stored;
+            to keep it: encrypted = "full" in [collect.kinds]
+alerts      notify on | heartbeat on
+files       generated files stale
+            bind sources under ./data owned by uid 1000
+[collect]
+  relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
+[collect.kinds]
+  "30023"       full                                      bigbrotr.toml:21
+  "5"           lean                                      bigbrotr.toml:22
+  "7"           skip                                      bigbrotr.toml:23
+[resources]
+  memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first">The first line answers the question: is the file valid. The rest says what was understood from it.</p>
 <ul>
 <li><code>config check</code> never writes the file: the file belongs to the operator.</li>
@@ -824,7 +938,7 @@ summary
   setup     backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 <span class="ok">✓</span> wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 6de114ec
+<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 56c18184
                         every other key as a comment
 <span class="ok">✓</span> wrote .env            data ./data <span class="dim">·</span> uid 1000 <span class="dim">·</span> gid 1000 <span class="dim">·</span> instance bigbrotr
 <span class="ok">✓</span> wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -888,7 +1002,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 6de114ec
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 56c18184
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -952,7 +1066,7 @@ summary
   setup     backup none | notify off | heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 + wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-+ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 6de114ec
++ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 56c18184
                         every other key as a comment
 + wrote .env            data ./data | uid 1000 | gid 1000 | instance bigbrotr
 + wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1058,6 +1172,7 @@ Nothing was written.</pre><!-- /term --></div></details></div><div class="notes"
 The record is whole: 13 checks passed. Nothing to do.
 <span class="ok">✓</span> engines     clickhouse 26.8.59.11 <span class="dim">·</span> postgres 18.1
 <span class="ok">✓</span> schema      clickhouse 0014 <span class="dim">·</span> postgres 0009 <span class="dim">·</span> hashes match
+<span class="ok">✓</span> config      valid <span class="dim">·</span> applied to every role <span class="dim">·</span> generated files current
   data        857,204,118 events <span class="dim">·</span> 8,301,557,004 sightings <span class="dim">·</span> 1,688 relays
               received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
 <span class="ok">✓</span> invariants  checked to insert day 2027-05-17, and the open days now
@@ -1092,6 +1207,7 @@ The record is whole: 13 checks passed. Nothing to do.
     its own action
 <span class="ok">✓</span> engines     clickhouse 26.8.59.11 <span class="dim">·</span> postgres 18.1
 <span class="ok">✓</span> schema      clickhouse 0014 <span class="dim">·</span> postgres 0009 <span class="dim">·</span> hashes match
+<span class="ok">✓</span> config      valid <span class="dim">·</span> applied to every role <span class="dim">·</span> generated files current
   data        857,204,118 events <span class="dim">·</span> 8,301,557,004 sightings <span class="dim">·</span> 1,688 relays
               received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
 <span class="err">✗</span> invariants  checked to insert day 2027-05-17, and the open days now
@@ -1109,6 +1225,7 @@ The record is whole: 13 checks passed. Nothing to do.
 The record is whole: 13 checks passed. Nothing to do.
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
+✓ config      valid · applied to every role · generated files current
   data        857,204,118 events · 8,301,557,004 sightings · 1,688 relays
               received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
 ✓ invariants  checked to insert day 2027-05-17, and the open days now
@@ -1143,6 +1260,7 @@ $ bigbrotr doctor
     its own action
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
+✓ config      valid · applied to every role · generated files current
   data        857,204,118 events · 8,301,557,004 sightings · 1,688 relays
               received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
 ✗ invariants  checked to insert day 2027-05-17, and the open days now
@@ -1160,6 +1278,7 @@ $ bigbrotr doctor
 The record is whole: 13 checks passed. Nothing to do.
 + engines     clickhouse 26.8.59.11 | postgres 18.1
 + schema      clickhouse 0014 | postgres 0009 | hashes match
++ config      valid | applied to every role | generated files current
   data        857,204,118 events | 8,301,557,004 sightings | 1,688 relays
               received 2027-05-12 09:11 -&gt; 2027-05-18 07:40 UTC, in 5 d 22 h
 + invariants  checked to insert day 2027-05-17, and the open days now
@@ -1194,6 +1313,7 @@ x cursors beyond acknowledged: 41 cursors claim history that the record does not
     its own action
 + engines     clickhouse 26.8.59.11 | postgres 18.1
 + schema      clickhouse 0014 | postgres 0009 | hashes match
++ config      valid | applied to every role | generated files current
   data        857,204,118 events | 8,301,557,004 sightings | 1,688 relays
               received 2027-05-12 09:11 -&gt; 2027-05-18 07:40 UTC, in 5 d 22 h
 x invariants  checked to insert day 2027-05-17, and the open days now
@@ -1418,6 +1538,7 @@ on your own machine.
 <b>Configure:</b>
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
+  token         new | list | remove
   notify        test
   open          Print the login link of the pages; it holds a secret
   completions   Print shell completions (bash, zsh, fish)
@@ -1471,6 +1592,7 @@ Start:
 Configure:
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
+  token         new | list | remove
   notify        test
   open          Print the login link of the pages; it holds a secret
   completions   Print shell completions (bash, zsh, fish)
@@ -1524,6 +1646,7 @@ Start:
 Configure:
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
+  token         new | list | remove
   notify        test
   open          Print the login link of the pages; it holds a secret
   completions   Print shell completions (bash, zsh, fish)
@@ -2154,7 +2277,7 @@ $ echo $?
 <li>A missing flag gets a way that works today: <code>--json</code> and <code>jq</code>.</li>
 <li>No state line here: the command did not start, so there is nothing to say about what was written.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>Alarms in <code>status</code></b><span class="c"><!-- cols:status-alarm:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr status
+<div class="ex"><div><div class="tw"><div class="label"><b>Alarms in <code>status</code></b><span class="c"><!-- cols:status-alarm:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
@@ -2171,17 +2294,18 @@ backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</
           verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup
 Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-alarm:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
+0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-alarm:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status
 verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 bigbrotr 0.5.0 · up 58 d 2 h · config 5e1d07c2 applied · 2027-07-09 09:40 UTC
@@ -2198,17 +2322,18 @@ backup    s3 · last ok 31 h ago !
           verified 41 of 112 partitions
 alerts    CollectionPaused · critical · since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow · warn · since 2027-07-06 11:20 UTC
+          DiskLow · warn · since 2027-07-06 11:20 UTC · 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero · warn · since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate · warn · since 04:40 UTC
+          BackupLate · warn · since 04:40 UTC · last backup 31 h ago
             fix: bigbrotr backup run
 notify    on · last alert sent 09:12 UTC · heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup
 Nothing was deleted, and nothing stored was lost.
 $ echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-alarm:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-alarm:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status
 verdict   fail | CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 bigbrotr 0.5.0 | up 58 d 2 h | config 5e1d07c2 applied | 2027-07-09 09:40 UTC
@@ -2225,11 +2350,12 @@ backup    s3 | last ok 31 h ago !
           verified 41 of 112 partitions
 alerts    CollectionPaused | critical | since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow | warn | since 2027-07-06 11:20 UTC
+          DiskLow | warn | since 2027-07-06 11:20 UTC | 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero | warn | since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate | warn | since 04:40 UTC
+          BackupLate | warn | since 04:40 UTC | last backup 31 h ago
             fix: bigbrotr backup run
 notify    on | last alert sent 09:12 UTC | heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup
@@ -2487,7 +2613,7 @@ the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div>
   <h3>Six stock themes</h3>
   <p>The hues each default theme gives to the colours the command names. The figures are in the table of <a href="#colour">5.1</a>: where a colour falls under 3:1 (yellow and green on xterm's white, Solarized), the mark and the word still say the state.</p>
   <!-- palette-data -->
-  <div class="pals"><div class="tw"><div class="label"><b>xterm, its own default</b><span class="c"><!-- cols:status-alarm:pal-xterm -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-xterm --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00cd00;--term-warn:#cdcd00;--term-err:#cd0000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
+  <div class="pals"><div class="tw"><div class="label"><b>xterm, its own default</b><span class="c"><!-- cols:status-alarm:pal-xterm -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-xterm --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00cd00;--term-warn:#cdcd00;--term-err:#cd0000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
@@ -2504,17 +2630,18 @@ backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</
           verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup
 Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>macOS Terminal, Basic</b><span class="c"><!-- cols:status-alarm:pal-basic -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-basic --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00a600;--term-warn:#999900;--term-err:#990000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>macOS Terminal, Basic</b><span class="c"><!-- cols:status-alarm:pal-basic -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-basic --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00a600;--term-warn:#999900;--term-err:#990000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
@@ -2531,17 +2658,18 @@ backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</
           verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup
 Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Light</b><span class="c"><!-- cols:status-alarm:pal-solarized-light -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-light --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#fdf6e3;--term-ink:#657b83;--term-dim:#b1b8b3;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#fdf6e3"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Light</b><span class="c"><!-- cols:status-alarm:pal-solarized-light -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-light --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#fdf6e3;--term-ink:#657b83;--term-dim:#b1b8b3;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#fdf6e3"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
@@ -2558,17 +2686,18 @@ backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</
           verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup
 Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>GNOME Terminal, GNOME dark</b><span class="c"><!-- cols:status-alarm:pal-gnome -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-gnome --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#171421;--term-ink:#d0cfcc;--term-dim:#747276;--term-ok:#26a269;--term-warn:#a2734c;--term-err:#c01c28;--term-line:#171421"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>GNOME Terminal, GNOME dark</b><span class="c"><!-- cols:status-alarm:pal-gnome -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-gnome --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#171421;--term-ink:#d0cfcc;--term-dim:#747276;--term-ok:#26a269;--term-warn:#a2734c;--term-err:#c01c28;--term-line:#171421"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
@@ -2585,17 +2714,18 @@ backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</
           verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup
 Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Windows Terminal, Campbell</b><span class="c"><!-- cols:status-alarm:pal-campbell -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-campbell --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#0c0c0c;--term-ink:#cccccc;--term-dim:#6c6c6c;--term-ok:#13a10e;--term-warn:#c19c00;--term-err:#c50f1f;--term-line:#0c0c0c"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Windows Terminal, Campbell</b><span class="c"><!-- cols:status-alarm:pal-campbell -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-campbell --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#0c0c0c;--term-ink:#cccccc;--term-dim:#6c6c6c;--term-ok:#13a10e;--term-warn:#c19c00;--term-err:#c50f1f;--term-line:#0c0c0c"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
@@ -2612,17 +2742,18 @@ backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</
           verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup
 Nothing was deleted, and nothing stored was lost.
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Dark</b><span class="c"><!-- cols:status-alarm:pal-solarized-dark -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-dark --><pre data-check-skip="contrast" class="term pal cols-80 l77" tabindex="0" style="--term-bg:#002b36;--term-ink:#839496;--term-dim:#426066;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#002b36"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Dark</b><span class="c"><!-- cols:status-alarm:pal-solarized-dark -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-dark --><pre data-check-skip="contrast" class="term pal cols-80 l80" tabindex="0" style="--term-bg:#002b36;--term-ink:#839496;--term-dim:#426066;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#002b36"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
           fix: bigbrotr status disk
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 58 d 2 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-07-09 09:40 UTC
@@ -2639,11 +2770,12 @@ backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</
           verified 41 of 112 partitions
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
-          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC
+          DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
             fix: bigbrotr status disk
           HistoryCreditZero <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-08 07:58 UTC
+          history speed 0 %
             fix: bigbrotr status history
-          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC
+          BackupLate <span class="dim">·</span> warn <span class="dim">·</span> since 04:40 UTC <span class="dim">·</span> last backup 31 h ago
             fix: bigbrotr backup run
 notify    on <span class="dim">·</span> last alert sent 09:12 UTC <span class="dim">·</span> heartbeat stopped at 09:12 UTC
 more      bigbrotr status collect|history|relays|census|disk|backup

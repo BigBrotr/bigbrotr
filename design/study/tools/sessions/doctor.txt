@@ -2,6 +2,7 @@ $ bigbrotr doctor
 The record is whole: 13 checks passed. Nothing to do.
 {ok}✓{/} engines     clickhouse 26.8.59.11 {dim}·{/} postgres 18.1
 {ok}✓{/} schema      clickhouse 0014 {dim}·{/} postgres 0009 {dim}·{/} hashes match
+{ok}✓{/} config      valid {dim}·{/} applied to every role {dim}·{/} generated files current
   data        857,204,118 events {dim}·{/} 8,301,557,004 sightings {dim}·{/} 1,688 relays
               received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
 {ok}✓{/} invariants  checked to insert day 2027-05-17, and the open days now
@@ -36,6 +37,7 @@ $ bigbrotr doctor
     its own action
 {ok}✓{/} engines     clickhouse 26.8.59.11 {dim}·{/} postgres 18.1
 {ok}✓{/} schema      clickhouse 0014 {dim}·{/} postgres 0009 {dim}·{/} hashes match
+{ok}✓{/} config      valid {dim}·{/} applied to every role {dim}·{/} generated files current
   data        857,204,118 events {dim}·{/} 8,301,557,004 sightings {dim}·{/} 1,688 relays
               received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
 {err}✗{/} invariants  checked to insert day 2027-05-17, and the open days now

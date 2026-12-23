@@ -11,7 +11,7 @@ the characters that the product has:
   init             the default session                            init/init.txt
   doctor           a healthy run, then a run with a problem       doctor/doctor.txt, doctor/problem.txt
   help             the root help                                  help/bigbrotr.txt
-  config-check     the default file, then a change not applied    config/check.txt, config.md#config-check
+  config-check     the default file, then a change not applied    config/check.txt, config/check-change.txt
   status-not-applied  the `config` lines of the first screen      config.md#reload
 
 This script copies each of them and adds the markup of tools/term.py: a mark gets its colour, a
@@ -97,11 +97,8 @@ def main(argv):
     write("doctor", markup(screen(root, "doctor/doctor") + "\n" + screen(root, "doctor/problem")))
     write("help", markup(screen(root, "help/bigbrotr")))
 
-    change = block(section(config, "config-check"),
-                   "$ bigbrotr config check\n0 errors, 0 warnings in bigbrotr.toml. It is not applied yet.\n"
-                   "file        hash 5be091c2", "config.md#config-check")
     # the specimen names no test corpus (the build refuses the word)
-    change = change.replace("on the test corpus", "on a smaller record")
+    change = screen(root, "config/check-change").replace("on the test corpus", "on a smaller record")
     write("config-check", markup(screen(root, "config/check") + "\n" + change))
 
     waiting = block(section(config, "reload"), "bigbrotr 0.5.0 · up", "config.md#reload")
