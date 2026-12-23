@@ -7,15 +7,10 @@ use std::ops::Deref;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{AnalyticsError, Items, NoParams, PageItem};
+use super::{AnalyticsError, Items, NoParams, PageItem, ZapsMeaning};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(ZapsFormat, "bigbrotr.stats.zaps/1");
-
-sentence!(
-    ZapsMeaning,
-    "\"Receipt amounts (unverified)\": the amounts that kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender."
-);
 
 /// A page of receipt amounts, as given; `ZapsDoc::try_from` checks each median against its receipts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

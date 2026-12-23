@@ -195,7 +195,7 @@ pub async fn event_scan(
 /// The page of the collected relays of the event `id` whose word at `at_ms` is `word` (docs/spec/api.md#res-sightings),
 /// at most `limit` items after the cursor `after`, a `next` of an earlier page.
 pub async fn sightings(
-    store: &Store,
+    door: impl Into<Door<'_>>,
     id: &EventId,
     at_ms: Option<i64>,
     now_ms: i64,
@@ -203,11 +203,15 @@ pub async fn sightings(
     limit: usize,
     after: Option<&str>,
 ) -> Result<SightingsDoc, LookupError> {
-    let reads = Reads::of(store.into()).await?;
-    let filter = page::Filter::of(id, word, at_ms);
-    let (at_ms, before) = reads.start(at_ms, now_ms).await?;
-    let body = reads.by_id(&hex::encode(id.0), &before).await?;
-    page::sightings(&reads, &body, at_ms, &filter, limit, after).await
+    let door = door.into();
+    door.within(async {
+        let reads = Reads::of(door).await?;
+        let filter = page::Filter::of(id, word, at_ms);
+        let (at_ms, before) = reads.start(at_ms, now_ms).await?;
+        let body = reads.by_id(&hex::encode(id.0), &before).await?;
+        page::sightings(&reads, &body, at_ms, &filter, limit, after).await
+    })
+    .await
 }
 
 /// The document of the relay of `url` (any address: an alias gives its own document, with no measurements) at

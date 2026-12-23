@@ -291,7 +291,10 @@ fn counts(
     candidates: u64,
     now_ms: i64,
 ) -> RegistryCounts {
-    let collected: Vec<&Registered> = registry.iter().filter(|r| collect.collects(r)).collect();
+    let collected: Vec<&Registered> = registry
+        .iter()
+        .filter(|r| r.is_collected(collect))
+        .collect();
     let sets: [Vec<RelayId>; 2] = [
         collected.iter().map(|r| RelayId(r.id)).collect(),
         registry.iter().map(|r| RelayId(r.id)).collect(),
@@ -346,7 +349,7 @@ fn counts(
 /// (`events_30d`, `seen_on_no_other`) and v0.5 (`removals`, NIP-11 and `geo`), and for a relay that is not collected,
 /// with `not_collected` in `missing`.
 fn item(r: &Registered, health: Health, facts: Option<&Facts>, collect: &Collect) -> RelayItem {
-    let collected = collect.collects(r);
+    let collected = r.is_collected(collect);
     let missing = if collected {
         Vec::new()
     } else {

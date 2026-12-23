@@ -64,7 +64,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
     }
     let month = doc.items.iter().find_map(|r| r.seen_on_no_other.as_ref());
     let no_other = match month {
-        Some(m) if m.low_coverage => {
+        Some(m) if m.low_coverage == Some(true) => {
             format!("ON NO OTHER {} (low coverage)", inert_line(&m.month))
         }
         Some(m) => format!("ON NO OTHER {}", inert_line(&m.month)),
@@ -97,7 +97,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                         format!(
                             "{} (of {} covering)",
                             percent(o.share),
-                            thousands(o.relays_covered)
+                            or_dash(o.relays_covered, thousands)
                         )
                     } else {
                         o.share.to_string()
@@ -131,7 +131,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
              out, as a share of its events that month; \"of {} covering\" is relays_covered, the collected relays \
              that covered the month and could have held its events: {}",
             inert_line(&m.month),
-            thousands(m.relays_covered),
+            or_dash(m.relays_covered, thousands),
             docs(env!("CARGO_PKG_VERSION"), "coverage"),
         ));
     }

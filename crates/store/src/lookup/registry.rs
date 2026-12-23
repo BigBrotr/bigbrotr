@@ -43,9 +43,9 @@ impl Collect {
         }
     }
 
-    /// Collect reads the relay now: the role runs, the relay is `active` and `[collect] relays` holds it.
-    pub(super) fn collects(&self, r: &Registered) -> bool {
-        self.runs && r.state == RelayState::Active && self.holds(&r.url)
+    /// Collect reads the relay `url` now: the role runs, the relay is `active` and `[collect] relays` holds it.
+    pub fn collects(&self, url: &str, is_active: bool) -> bool {
+        self.runs && is_active && self.holds(url)
     }
 }
 
@@ -86,6 +86,11 @@ pub(super) struct Registered {
 }
 
 impl Registered {
+    /// Collect reads the relay now, by `Collect::collects`.
+    pub(super) fn is_collected(&self, collect: &Collect) -> bool {
+        collect.collects(&self.url, self.state == RelayState::Active)
+    }
+
     /// The words of the run of refusals that the census wrote (`refused_since`), with the facts of its refused
     /// answers: `relay_state::words`, the one rule.
     pub(super) fn words(

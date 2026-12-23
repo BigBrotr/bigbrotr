@@ -3,10 +3,11 @@
 // Each test file compiles this module whole and uses a part of it.
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
+use std::fmt::Display;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::EventsDoc;
+use bigbrotr_core::doc::{EventsDoc, Source};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::{Budget, Collect, Cursor, Filter, Query, ReadError, Relays};
 use bigbrotr_store::coordination::Coordination;
@@ -111,6 +112,14 @@ pub(crate) async fn query_of(db: &TempDb, collect: Collect) -> Query {
     open(db, collect, KindPolicy::all(Level::Full)).await
 }
 
+/// The name of the test installation.
+pub(crate) fn source() -> Source {
+    Source {
+        name: Some("observatory".to_owned()),
+        npub: Some("npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj".to_owned()),
+    }
+}
+
 async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
     let reader = db.reader().await;
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -120,6 +129,7 @@ async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
         coordination,
         collect,
         kinds,
+        source(),
     )
     .await
     .unwrap()
@@ -187,6 +197,18 @@ pub(crate) async fn acknowledge(db: &TempDb, numbers: &[u64]) {
         ))
         .await
         .unwrap();
+}
+
+/// The checkpoint of the derived table `table`: the insert day `done` is its last one, with the relay map of now.
+pub(crate) async fn done(db: &TempDb, table: &str, done: impl Display, state: &str) {
+    run(
+        db,
+        &format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT '{table}', {done}, 1, max(version), [], '{state}', now64(3) FROM relay_canon"
+        ),
+    )
+    .await;
 }
 
 /// One part for each partition of each of `tables`, as after the merges.

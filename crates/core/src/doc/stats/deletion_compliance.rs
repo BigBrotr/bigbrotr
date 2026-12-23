@@ -6,17 +6,15 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AnalyticsError, Items, MonthRow, NoParams, NotRecorded, PageItem, sum};
+use super::{
+    AnalyticsError, DeletionComplianceMeaning, Items, MonthRow, NoParams, NotRecorded, PageItem,
+    sum,
+};
 use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
 format_word!(
     DeletionComplianceFormat,
     "bigbrotr.stats.deletion_compliance/1"
-);
-
-sentence!(
-    DeletionComplianceMeaning,
-    "For each valid deletion request and each relay R that held a target before the request reached R: what R did after it."
 );
 
 /// A page of what each relay did with the targets of the deletion requests it received, with `told` as the

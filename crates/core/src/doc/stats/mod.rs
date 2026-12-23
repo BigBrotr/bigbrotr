@@ -1,7 +1,7 @@
 //! The statistics documents (docs/spec/api.md#res-stats), one per question: `bigbrotr.stats.<question>/1`. They have
 //! one key order: `format`, `meaning`, `params`, the fields of the question, `items`, `coverage` (the documents whose
 //! numbers depend on what was asked, docs/spec/api.md#denominators), `missing`, how complete the tables are
-//! ([`Complete`](super::Complete)), `kept` (the three month questions of v0.8), what to cite
+//! ([`Complete`](super::Complete)), `kept` (the questions that read a table of the monthly job), what to cite
 //! ([`Citation`](super::Citation)), `next` and `plan`.
 
 use std::borrow::Cow;
@@ -17,34 +17,13 @@ use serde_json::{Map, Value, json};
 
 use super::{Missing, MissingWord, sum};
 
-/// The value of `meaning` of one v0.8 or v0.10 document: the sentence of its section that says what the number
-/// counts. One variant, so the sentence is the same in every answer of a release and no other string reads as it.
-macro_rules! sentence {
-    ($name:ident, $text:literal) => {
-        /// The value of `meaning`: the sentence of the section of the table that says what the number counts.
-        #[derive(
-            Clone,
-            Copy,
-            Debug,
-            PartialEq,
-            Eq,
-            serde::Serialize,
-            serde::Deserialize,
-            schemars::JsonSchema,
-        )]
-        pub enum $name {
-            #[serde(rename = $text)]
-            Sentence,
-        }
-    };
-}
-
 mod arrival_spread;
 mod authors;
 mod delay;
 mod deletion_compliance;
 mod deletions;
 mod events;
+mod meaning;
 mod no_holder_left;
 mod overlap;
 mod relay;
@@ -56,19 +35,23 @@ mod zaps;
 
 pub use arrival_spread::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem,
-    ArrivalSpreadMeaning, KBand, SpreadBounds, SpreadBucket,
+    KBand, SpreadBounds, SpreadBucket,
 };
 pub use authors::{AuthorsDoc, AuthorsFormat, AuthorsPerPeriod};
 pub use delay::{DelayBucket, DelayFields, Late, StatsDelayDoc, StatsDelayFormat};
 pub use deletion_compliance::{
     DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
-    DeletionComplianceItem, DeletionComplianceMeaning,
+    DeletionComplianceItem,
 };
 pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, Marked, Targets};
 pub use events::{EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
+pub use meaning::{
+    ArrivalSpreadMeaning, AuthorsMeaning, DelayMeaning, DeletionComplianceMeaning,
+    DeletionsMeaning, EventsMeaning, MEANINGS, NoHolderLeftMeaning, OverlapMeaning, RelayMeaning,
+    RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning, ZapsMeaning,
+};
 pub use no_holder_left::{
     NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,
-    NoHolderLeftMeaning,
 };
 pub use overlap::{
     ContentGroups, Form, MonthGroups, NotStored, OverlapDoc, OverlapFormat, OverlapPair,
@@ -76,22 +59,19 @@ pub use overlap::{
 };
 pub use relay::{ArrivalDelay, KindMonth, RelayOverlap, StatsRelayDoc, StatsRelayFormat};
 pub use relay_reach::{
-    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning,
-    RelayReachParams,
+    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachParams,
 };
-pub use replication::{Replication, ReplicationDoc, ReplicationFormat};
+pub use replication::{RelaysBucket, Replication, ReplicationDoc, ReplicationFormat};
 pub use selective_absence::{
     AuthorCell, AuthorCellFields, Explanation, Explanations, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
-    SelectiveAbsenceParams, StatedLimit, StatedLimitFields,
+    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceParams,
+    StatedLimit, StatedLimitFields,
 };
 pub use spot_checks::{
     AnnouncedAnswers, ClaimedAbsentAnswers, SpotCheckCounts, SpotChecks, SpotChecksDoc,
-    SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams,
+    SpotChecksDocFields, SpotChecksFormat, SpotChecksParams,
 };
-pub use zaps::{
-    Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning,
-};
+pub use zaps::{Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat};
 
 /// The coverage of one month in the kind-less form: the denominator of the counts of that month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -349,7 +329,7 @@ impl std::error::Error for AnalyticsError {}
 /// `part / whole`, `None` when `whole` is 0. Every integer of a document is below 2^53 (docs/spec/api.md#conventions),
 /// so both counts are exact in f64 and the share is the one rounding of the division.
 #[allow(clippy::as_conversions)]
-fn share(part: u64, whole: u64) -> Option<f64> {
+pub fn share(part: u64, whole: u64) -> Option<f64> {
     (whole > 0).then(|| part as f64 / whole as f64)
 }
 

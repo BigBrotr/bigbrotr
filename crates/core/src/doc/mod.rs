@@ -57,8 +57,8 @@ pub use author::{
 };
 pub use count::{CountBasis, CountDoc, CountFormat};
 pub use coverage::{
-    CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, NextWindow,
-    RelayCoverage, Window,
+    CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, RelayCoverage,
+    Window,
 };
 pub use cut::{
     Citation, Cited, Complete, CountBy, Cut, Denominator, KeptMonth, Question, Rebuilding, Source,
@@ -100,23 +100,24 @@ pub use relay::{
 pub use stats::{
     AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
     ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell,
-    AuthorCellFields, AuthorsDoc, AuthorsFormat, AuthorsPerPeriod, ClaimedAbsentAnswers,
-    ContentGroups, DelayBucket, DelayFields, DeletionCompliance, DeletionComplianceDoc,
-    DeletionComplianceFields, DeletionComplianceFormat, DeletionComplianceItem,
-    DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat, EventsPerPeriod,
-    Explanation, Explanations, Form, Items, KBand, KindMonth, Late, Marked, MonthCoverage,
-    MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields,
-    NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams, NotRecorded, NotStored,
-    OverlapDoc, OverlapFormat, OverlapPair, OverlapParams, PageItem, Period, PeriodParams,
-    RelayOverlap, RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat,
-    RelayReachMeaning, RelayReachParams, Replication, ReplicationDoc, ReplicationFormat,
-    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat,
-    SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams, SpotCheckCounts,
-    SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning,
-    SpotChecksParams, SpreadBounds, SpreadBucket, StatedLimit, StatedLimitFields, StatsDelayDoc,
-    StatsDelayFormat, StatsEventsDoc, StatsEventsFormat, StatsRelayDoc, StatsRelayFormat, Targets,
-    Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning,
-    params_slot,
+    AuthorCellFields, AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod,
+    ClaimedAbsentAnswers, ContentGroups, DelayBucket, DelayFields, DelayMeaning,
+    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
+    DeletionComplianceItem, DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat,
+    DeletionsMeaning, EventsMeaning, EventsPerPeriod, Explanation, Explanations, Form, Items,
+    KBand, KindMonth, Late, MEANINGS, Marked, MonthCoverage, MonthGroups, MonthKindCoverage,
+    MonthRow, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat,
+    NoHolderLeftItem, NoHolderLeftMeaning, NoParams, NotRecorded, NotStored, OverlapDoc,
+    OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams, PageItem, Period, PeriodParams,
+    RelayMeaning, RelayOverlap, RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat,
+    RelayReachMeaning, RelayReachParams, RelaysBucket, Replication, ReplicationDoc,
+    ReplicationFormat, ReplicationMeaning, SelectiveAbsence, SelectiveAbsenceDoc,
+    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
+    SelectiveAbsenceParams, SpotCheckCounts, SpotChecks, SpotChecksDoc, SpotChecksDocFields,
+    SpotChecksFormat, SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket, StatedLimit,
+    StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
+    StatsRelayDoc, StatsRelayFormat, Targets, Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc,
+    ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot, share,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
@@ -314,6 +315,8 @@ pub enum MissingWord {
     NotMeasured,
     /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
     NotKeptPerInsertDay,
+    /// The count does not fit the budget of the request.
+    OverBudget,
 }
 
 /// `missing`: the path of each `null` field that is missing for a known cause, with its word, in the order of the

@@ -118,7 +118,7 @@ fn relay_item(
     seen: Option<(u64, Option<f64>)>,
 ) -> Value {
     let no_other = seen.and_then(|(_, share)| share).map(|share| {
-        json!({ "month": "2026-11", "events": 0, "share": share,
+        json!({ "month": "2026-11", "as_of": "2026-12-09", "events": 0, "share": share,
                 "declared": { "yes": 0, "no": 0, "unknown": 0 },
                 "relays_covered": 1294, "relays_collected": 1482, "weighted_share": 0.91, "low_coverage": false })
     });
@@ -844,8 +844,8 @@ fn rebuild_of_cli_md() {
 /// Property: the plan of `rebuild --drop-removed` prints each of its examples of docs/spec/cli.md#rebuild on a terminal,
 /// each line in at most 80 columns, and one row with every month in a pipe; months in a row are one run, over the end of a
 /// year and at both overflow partitions, and a gap is shown. A table that loses its months with another one, or that
-/// counts them again, says so. Only a table with months and none removed says that every row stays. Source of truth: the
-/// examples, and the calendar by hand.
+/// counts them again, says so. Only a table with months and none removed says that nothing is to drop. Source of truth:
+/// the examples, and the calendar by hand.
 #[test]
 fn drop_plan_of_cli_md() {
     let names = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
@@ -923,7 +923,7 @@ fn drop_plan_of_cli_md() {
     );
     assert_eq!(
         last(&drop(&[], 0)),
-        "no removed month in t: every row of it stays"
+        "no removed month in t: nothing to drop"
     );
 }
 

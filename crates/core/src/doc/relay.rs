@@ -122,15 +122,19 @@ pub struct LiveSocket {
 pub struct SeenOnNoOther {
     /// `YYYY-MM`.
     pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
+    pub as_of: String,
     pub events: u64,
     pub share: f64,
     /// Whether the author declares this relay as a write relay at `created_at`.
     pub declared: YesNoUnknown,
-    pub relays_covered: u64,
-    pub relays_collected: u64,
-    /// Null when the collected relays have no events in the 3 months before (docs/spec/statistics.md#coverage).
+    /// Null, as the three fields after it, for a month that has no denominators: history does not ask for it
+    /// (docs/spec/api.md#denominators).
+    pub relays_covered: Option<u64>,
+    pub relays_collected: Option<u64>,
+    /// Null also when the collected relays have no events in the 3 months before (docs/spec/statistics.md#coverage).
     pub weighted_share: Option<f64>,
-    pub low_coverage: bool,
+    pub low_coverage: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

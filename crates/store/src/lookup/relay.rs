@@ -45,7 +45,7 @@ pub(super) async fn relay(
         .await?
         .ok_or(LookupError::NoRelay)?;
     let as_of_ms = reads.as_of().await?;
-    let collected = collect.collects(&r);
+    let collected = r.is_collected(collect);
     let sessions = Sessions::read(&reads, r.id, now_ms).await?;
     let vantage = vantage(Store::newest_round(&door.clickhouse()).await?);
     let host_active = registry::active_on(store, r.host.0).await?;

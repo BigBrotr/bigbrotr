@@ -449,7 +449,7 @@ client accepts a value that it does not know.
 | address family | `family` of an `open` check | `v4`, `v6` | no |
 | refusal words | `refused.words` | `paused`, `refuses`, `refuses_daily`, `bot_protection` | yes |
 | candidate | — | `waiting`, `expired` | no |
-| outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `removed`, `not_covered`, `below_retention` | yes |
+| outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_recorded`, `removed`, `not_covered`, `below_retention` | yes |
 | missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_kept_per_insert_day`, `over_budget` | yes |
 | statistics theme | `theme` of `bigbrotr.stats/1` | the tokens of the themes of [web.md#stats-index](web.md#stats-index), their one home | yes |
 | route access | `access` of a route in `bigbrotr.index/1` | `public`, `ops` | no |
