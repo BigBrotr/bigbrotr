@@ -543,7 +543,7 @@ fn statistics_keys_in_order() {
     ];
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
         ("replication", &["count_by", "not_recorded"][..]),
-        ("authors", &["gift_wrap_keys"]),
+        ("authors", &["one_time_keys"]),
         ("deletions", &["targets", "marked"]),
         ("overlap", &["groups", "not_stored", "not_recorded"]),
         (
@@ -1140,7 +1140,7 @@ fn value_without_source_is_null() {
             "stats.relay",
             &["/since", "/arrival_delay", "/removals", "/reach"],
         ),
-        ("stats.authors", &["/gift_wrap_keys"]),
+        ("stats.authors", &["/one_time_keys", "/items/0/two_days"]),
     ];
     for (name, paths) in cases {
         let mut doc: Value = serde_json::from_str(&golden(name)).unwrap();

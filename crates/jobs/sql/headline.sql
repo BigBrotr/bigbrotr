@@ -50,6 +50,9 @@ FROM (
   SELECT 'authors_new_month' AS name, month, authors, month
   FROM bb.author_cohort WHERE class = 'flow' AND key = 'new' AND has(months, month)
   UNION ALL
+  SELECT 'authors_two_days_month' AS name, month, sumIf(authors, key != '1'), month
+  FROM bb.author_cohort WHERE class = 'days' AND has(months, month) GROUP BY month
+  UNION ALL
   SELECT 'authors_note_month' AS name, month, authors, month
   FROM bb.author_volume_month WHERE scope = 'kind' AND kind = 1 AND events_min IS NULL AND has(months, month)
   UNION ALL

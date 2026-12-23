@@ -148,13 +148,14 @@ GROUP BY kind ORDER BY events DESC LIMIT 10;
 
 ## Active authors at an earlier cut
 
-The authors with an event in the month, as the record was at the end of an insert day. Gift wraps (kind 1059) have a
-random key, so they are no authors. For the record as it is now, `bb.active_authors` answers in milliseconds.
+The authors with an event in the month, as the record was at the end of an insert day. A group message (kind
+445) and a gift wrap (kind 1059) are each signed by a fresh random key, so they make no author. For the record as it is
+now, `bb.active_authors` answers in milliseconds.
 
 ```sql
--- 12. Monthly active authors of 2026-11 as of the end of insert day 2026-12-01 (q-78); gift wraps are not authors
+-- 12. Monthly active authors of 2026-11 as of the end of insert day 2026-12-01 (q-78); one-time keys are not authors
 SELECT uniqExact(pubkey) AS authors
-FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200 AND kind != 1059
+FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200 AND kind NOT IN (445, 1059)
   AND insert_day <= '2026-12-01';
 ```
 

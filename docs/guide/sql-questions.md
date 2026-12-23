@@ -19,7 +19,7 @@ fills the view: before it, the view is missing or has no row.
 | On how many relays the events of a month were seen at any time, held at the last audit, or over distinct content groups, with the relays that covered it | `bb.replication`, `bb.replication_month`; each relay: `bb.coverage_month` | under 1 s | v0.4 |
 | On how many relays an event of a month and kind is, in one row: mean, median, 90th percentile, share on one relay | `bb.replication_summary` | under 1 s | v0.4 |
 | How many relays hold half of the events of a month; which events are on relays of one host or one network only | `bb.relay_cover`; `bb.holder_month` | ms; under 1 s for `bb.holder_month` | v0.4 |
-| Daily, weekly and monthly active authors (no gift-wrap key) | `bb.active_authors` | ms | v0.4 |
+| Daily, weekly and monthly active authors (no one-time key) | `bb.active_authors` | ms | v0.4 |
 | How the events of a month are spread over their authors; how many authors stay, come and leave; events, kinds, lifetime and relays per author | `bb.author_volume_month`; `bb.author_cohort`; `bb.author_dist` | ms | v0.4 |
 | Which relays the current relay lists name, how long and how old the lists are | `bb.relay_list_stats` | ms | v0.4 |
 | New events per relay and day | `bb.relay_day` | ms | v0.4 |

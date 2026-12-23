@@ -39,7 +39,11 @@ const HEADLINES: &[(&str, bool, &[&str])] = &[
         true,
         &["authors_day", "authors_week", "authors_month"],
     ),
-    ("author_cohort", true, &["authors_new_month"]),
+    (
+        "author_cohort",
+        true,
+        &["authors_new_month", "authors_two_days_month"],
+    ),
     ("author_volume_month", true, &["authors_note_month"]),
     (
         "holder_month",

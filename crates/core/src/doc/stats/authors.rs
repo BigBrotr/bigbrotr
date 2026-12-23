@@ -39,4 +39,7 @@ pub struct AuthorsPerPeriod {
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
     pub authors: u64,
+    /// Those with an event on two or more days of the month, as of the last month end (`author_cohort`): many keys of a
+    /// month never write again. Null for a day, for a week and for a month that has not ended by then.
+    pub two_days: Option<u64>,
 }

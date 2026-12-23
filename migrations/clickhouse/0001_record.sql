@@ -542,7 +542,7 @@ CREATE TABLE IF NOT EXISTS day_bodies (
   content_len UInt32                                       COMMENT 'Bytes of content as received.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The level of the row.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
-  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] at meta, for kind 1059, and when no table asks for them.',
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] at meta, for the kinds of one-time keys, and when no table asks for them.',
   ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
   ins         UInt16                                       COMMENT 'Insert day of the row.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
@@ -604,7 +604,7 @@ CREATE TABLE IF NOT EXISTS day_new (
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
   readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',
-  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for kind 1059, and in the rebuild of a table that reads none.'
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for the kinds of one-time keys, and in the rebuild of a table that reads none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 
 -- The new events of each key with each facet value, per day of created_at and kind: no event id

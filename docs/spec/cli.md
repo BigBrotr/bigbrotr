@@ -690,7 +690,7 @@ Release: v0.4
 |---|---|---|---|
 | `stats events` | how many events, by day or month and kind | `/v1/stats/events` | v0.4 |
 | `stats replication` | on how many relays the events of a month were seen holding at any time; `--count-by held_at_last_audit\|content_groups` for the other counts | `/v1/stats/replication` | v0.4; `held_at_last_audit` v0.5 |
-| `stats authors` | keys that signed an event, per day, week and month, gift-wrap keys apart | `/v1/stats/authors` | v0.4 |
+| `stats authors` | keys that signed an event, per day, week and month, one-time keys apart | `/v1/stats/authors` | v0.4 |
 | `stats delay` | how long after `created_at` an event first arrives (live only), by kind; late first live arrivals by class | `/v1/stats/delay` | v0.5 |
 | `stats deletions` | deletion and vanish requests and how many stored events they mark | `/v1/stats/deletions` | v0.4 |
 | `stats overlap` | which relays hold the same events: Jaccard and containment per pair | `/v1/stats/overlap` | v0.4 |

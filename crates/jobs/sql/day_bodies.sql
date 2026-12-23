@@ -10,7 +10,7 @@ SELECT kind, pubkey, created_at, id, content_len, level,
           tags, []),
        if(level = 'meta', [], arrayConcat(
      -- the facets of the tags
-     if(NOT {facets:Bool} OR kind = 1059, [], arrayDistinct(arrayConcat(
+     if(NOT {facets:Bool} OR kind IN one_time_kinds, [], arrayDistinct(arrayConcat(
        arrayMap(t -> ('tag', substringUTF8(t[1], 1, 32)), arrayFilter(t -> length(t) >= 1, tags)),
        if(kind = 1, arrayMap(t -> ('hashtag', substringUTF8(lowerUTF8(t[2]), 1, 64)),
                              arrayFilter(t -> t[1] = 't' AND length(t) >= 2 AND t[2] != '', tags)), []),

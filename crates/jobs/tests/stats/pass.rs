@@ -203,6 +203,7 @@ fn events() -> Vec<(Ev, Vec<String>)> {
         (ev(7).text("+").level("lean"), vec![]),
         (with(1, &[&["t", "x"]]).text(&nsec).level("meta"), vec![]),
         (with(1059, &[&["p", &other], &["client", "x"]]), vec![]),
+        (with(445, &[&["h", "x"], &["client", "x"]]), vec![]),
         // 5,000 tags
         (
             many.iter().fold(ev(1), |ev, word| ev.tag(&["t", word])),

@@ -63,6 +63,7 @@ pub(crate) fn events() -> Vec<Ev> {
         on_b(ev(1, &a, u64::MAX, 11)),
         // no author, a restricted kind, an event with no sighting, and the second insert day
         ev(1059, &gift, NOV + 6 * DAY, 12).seen(2, "req", T, D),
+        ev(445, &gift, NOV + 7 * DAY, 13).seen(2, "req", T, D),
         on_b(ev(4, &b, NOV + 9 * DAY, 13)),
         ev(1, &b, NOV + 9 * DAY, 14).unseen(),
         Ev::new(7, &a, NEXT + 60, &id(15), LAST),
@@ -373,21 +374,21 @@ const BOTH: [Case; 10] = [
     case(
         "author_day",
         "day, pubkey_prefix, as_of",
-        "SELECT DISTINCT {day}, substring(lower(hex(pubkey)), 1, 16), {as_of} FROM {events} WHERE kind != 1059",
+        "SELECT DISTINCT {day}, substring(lower(hex(pubkey)), 1, 16), {as_of} FROM {events} WHERE kind NOT IN (445, 1059)",
     ),
     case(
         "active_authors",
         "period, start, authors, as_of",
         "SELECT p.1, p.2, uniqExact(pubkey), {as_of} FROM {events} \
          ARRAY JOIN [('day', {day}), ('week', toMonday({day})), ('month', toStartOfMonth({day}))] AS p \
-         WHERE kind != 1059 GROUP BY p.1, p.2",
+         WHERE kind NOT IN (445, 1059) GROUP BY p.1, p.2",
     ),
     case(
         "author_relay",
         "pubkey_prefix, relay, events, first_insert_day, as_of",
         "SELECT substring(lower(hex(e.pubkey)), 1, 16) AS a, {url} AS relay, count(), toDate(min(p.mi)), {as_of} \
          FROM {pairs} AS p INNER JOIN {events} AS e ON e.created_at = p.created_at AND e.id = p.id \
-         WHERE e.kind != 1059 GROUP BY a, relay",
+         WHERE e.kind NOT IN (445, 1059) GROUP BY a, relay",
     ),
     // the months that ended; the ratios as whole millionths
     case(
@@ -432,7 +433,7 @@ const INSTANCE: [Case; 3] = [
         "SELECT {url} AS relay, count() AS n, countIf(listed) AS l, toInt64(round(l / n * 1000000)), \
                 uniqExact(e.pubkey), uniqExactIf(e.pubkey, listed), {as_of} \
          FROM {pairs} AS p INNER JOIN {events} AS e ON e.created_at = p.created_at AND e.id = p.id \
-         WHERE e.kind != 1059 AND ignore((hex(substring(e.pubkey, 1, 1)) = 'A1' AND r IN (1, 2)) AS listed) = 0 \
+         WHERE e.kind NOT IN (445, 1059) AND ignore((hex(substring(e.pubkey, 1, 1)) = 'A1' AND r IN (1, 2)) AS listed) = 0 \
          GROUP BY relay",
     ),
     // no two relays share 10,000 events, so each relay is a group of its own; no audit found an event gone

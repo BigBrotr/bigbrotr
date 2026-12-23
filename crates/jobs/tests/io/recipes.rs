@@ -160,7 +160,7 @@ async fn v04_run() {
 
     let authors = |cut: i32| {
         format!(
-            "SELECT uniqExact(pubkey) FROM events FINAL WHERE kind != 1059 AND created_at >= 1793491200 \
+            "SELECT uniqExact(pubkey) FROM events FINAL WHERE kind NOT IN (445, 1059) AND created_at >= 1793491200 \
              AND created_at < 1796083200 AND ins <= {cut}"
         )
     };

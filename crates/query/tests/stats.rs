@@ -53,11 +53,12 @@ const DAILY: [&str; 10] = [
     "current",
     "relay_span",
 ];
-const MONTHLY: [&str; 4] = [
+const MONTHLY: [&str; 5] = [
     "overlap",
     "replication_month",
     "seen_only_here",
     "author_dist",
+    "author_cohort",
 ];
 
 async fn insert(db: &TempDb, table: &str, columns: &str, rows: &[&str]) {
@@ -256,7 +257,19 @@ async fn world() -> TempDb {
         &db,
         "author_dist",
         "metric, b, authors, as_of",
-        &["'gift_wrap_keys', 0, 41, 20787", "'events', 0, 6, 20787"],
+        &["'one_time_keys', 0, 41, 20787", "'events', 0, 6, 20787"],
+    )
+    .await;
+    insert(
+        &db,
+        "author_cohort",
+        "class, month, key, authors, as_of",
+        &[
+            "'days', '2026-11-01', '1', 2, 20787",
+            "'days', '2026-11-01', '2-3', 2, 20787",
+            "'days', '2026-11-01', '16+', 1, 20787",
+            "'flow', '2026-11-01', 'new', 5, 20787",
+        ],
     )
     .await;
     relay_rows(&db).await;
@@ -1052,14 +1065,14 @@ async fn sums_by_hand() {
 
     let doc = whole(&db, &q, "authors --period month --since 2026-11").await;
     assert_eq!(
-        items(&doc, &["start", "authors"]),
-        json!([["2026-11-01", 5], ["2026-12-01", 2]])
+        items(&doc, &["start", "authors", "two_days"]),
+        json!([["2026-11-01", 5, 3], ["2026-12-01", 2, null]])
     );
-    assert_eq!(doc["gift_wrap_keys"], 41);
+    assert_eq!(doc["one_time_keys"], 41);
     let doc = whole(&db, &q, "authors --period week").await;
     assert_eq!(
-        items(&doc, &["start", "authors"]),
-        json!([["2026-11-27", 4]])
+        items(&doc, &["start", "authors", "two_days"]),
+        json!([["2026-11-27", 4, null]])
     );
 
     let doc = whole(&db, &q, "relay wss://old.example.com").await;
@@ -2082,7 +2095,7 @@ async fn before_the_first_day() {
     let not = "not_measured";
     assert_eq!(
         whole(&db, &q, "authors").await["missing"],
-        json!({"gift_wrap_keys": not})
+        json!({"one_time_keys": not})
     );
     let requests = whole(&db, &q, "deletions").await;
     assert_eq!(requests["missing"], json!({"targets": not, "marked": not}));

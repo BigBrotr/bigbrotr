@@ -116,7 +116,11 @@ fn read(kind: u16) -> (&'static str, &'static str, &'static str, Vec<&'static st
     let marks: Vec<&str> = marks.iter().map(|m| m.as_str()).collect();
     assert_eq!(k.is_encrypted(), marks.contains(&"encrypted"), "{kind}");
     assert_eq!(k.is_restricted(), marks.contains(&"restricted"), "{kind}");
-    assert_eq!(k.has_one_time_key(), marks.contains(&"one_time_key"), "{kind}");
+    assert_eq!(
+        k.has_one_time_key(),
+        marks.contains(&"one_time_key"),
+        "{kind}"
+    );
     (k.name(), k.nip(), k.family().as_str(), marks)
 }
 
@@ -138,7 +142,13 @@ fn one_list() {
         );
     }
 
-    let sets = [&ENCRYPTED[..], &RESTRICTED[..], &READABLE[..]].map(numbers);
+    let sets = [
+        &ENCRYPTED[..],
+        &RESTRICTED[..],
+        &READABLE[..],
+        &ONE_TIME_KEY[..],
+    ]
+    .map(numbers);
     let mut read = 0;
     for file in code() {
         let text = std::fs::read_to_string(&file).unwrap();

@@ -1,5 +1,7 @@
 //! `stats authors`: the active authors of each day, week or month, from `active_authors`, and the one-time keys
-//! apart, from `author_dist`.
+//! apart, from `author_dist`; of a month also those active on two or more days, from `author_cohort`.
+
+use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
     AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, Missing, Period, PeriodParams,
@@ -15,7 +17,7 @@ use crate::{Budget, Query, ReadError};
 const TABLES: Tables = Tables {
     needed: &["active_authors"],
     daily: &["coverage_month", "relay_day"],
-    monthly: &["author_dist"],
+    monthly: &["author_dist", "author_cohort"],
     by_run: false,
     sightings: false,
 };
@@ -88,9 +90,21 @@ pub async fn authors(
         let keys: Vec<u64> = r.rows("one-time keys", sql, &[]).await?;
         keys.first().copied()
     };
+    let two_days: BTreeMap<u16, u64> = if period != Period::Month {
+        BTreeMap::new()
+    } else if let Some(word) = frame.left_out("author_cohort") {
+        missing.0.push(("two_days".to_owned(), word));
+        BTreeMap::new()
+    } else {
+        let sql = "SELECT toUInt16(month), sumIf(authors, key != '1') FROM bigbrotr.author_cohort \
+                   WHERE class = 'days' GROUP BY month";
+        let rows: Vec<(u16, u64)> = r.rows("authors of two days", sql, &[]).await?;
+        rows.into_iter().collect()
+    };
     let items = found.into_iter().map(|(start, authors)| AuthorsPerPeriod {
         start: date(start.into()),
         authors,
+        two_days: two_days.get(&start).copied(),
     });
     Ok(AuthorsDoc {
         format: AuthorsFormat::V1,
