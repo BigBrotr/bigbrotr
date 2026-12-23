@@ -192,6 +192,10 @@ fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
         Some(json) => Filter::parse(json.as_bytes(), now_ms),
         None => Filter::of_parameters(&args.fields.parameters(), now_ms),
     }
+    .and_then(|filter| match &args.with {
+        Some(names) => filter.with(names),
+        None => Ok(filter),
+    })
     .map_err(|e| Failure::read(&e))?;
     if let Some(sort) = args.sort {
         filter.sort = sort.into();

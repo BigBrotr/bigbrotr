@@ -1211,6 +1211,7 @@ fn v04_tree() {
         "--count --by day",
         "--count --by month",
         "--count --by kind",
+        "--with relays --limit 100",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
@@ -1286,6 +1287,7 @@ fn v04_tree() {
         "--count --by week",
         "--by day",
         "--count --sort arrived_ms",
+        "--count --with relays",
         "--limit 0",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
@@ -1307,6 +1309,17 @@ fn v04_tree() {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         refuses_field(&[&["query"][..], &flags].concat(), field);
     }
+    // the filter has one parser, so the two forms of it and the flag beside both refuse the same
+    for (flags, field) in [
+        ("--with relays --limit 101", "limit"),
+        ("--with fields", "with"),
+        ("--with=", "with"),
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        refuses_field(&[&["query", FILTER][..], &flags].concat(), field);
+        refuses_field(&[&["query", "--kinds", "1"][..], &flags].concat(), field);
+    }
+    refuses_field(&["query", r#"{"kinds":[1],"with":["fields"]}"#], "with");
     for line in [
         "coverage --since 2026-12 --until 2026-11",
         "stats events --since 2026-11-02 --until 2026-11-01",

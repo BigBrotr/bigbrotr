@@ -8,13 +8,15 @@ use crate::{Query, Rest};
 /// Insert days, the first and the last one.
 pub(crate) type Days = (u16, u16);
 
+/// The start of each period of `config_log` in milliseconds, and whether its provenance is `off`: the input of `days_off`.
+pub(crate) const STARTS: &str = "SELECT toUnixTimestamp64Milli(at) AS ms, toBool(provenance = 'off') AS is_off \
+     FROM bigbrotr.config_log ORDER BY ms";
+
 impl Query {
     /// The insert days on which collect ran without provenance at some instant (docs/spec/api.md#res-event), in their
     /// order; while it does, the last one is `u16::MAX`.
     pub(crate) async fn unrecorded_days(&self, rest: Rest) -> Result<Vec<Days>, LookupError> {
-        let sql = "SELECT toUnixTimestamp64Milli(at) AS ms, toBool(provenance = 'off') AS is_off \
-                   FROM bigbrotr.config_log ORDER BY ms";
-        let starts = self.read(sql, "periods of provenance", rest).await?;
+        let starts = self.read(STARTS, "periods of provenance", rest).await?;
         Ok(days_off(&starts))
     }
 }
@@ -29,7 +31,7 @@ pub(crate) fn is_in(ins: &str, off: &[Days]) -> String {
 
 /// The days that hold some instant of a period with provenance `off`; `starts`: when each period begins, and whether
 /// it is one. The last period has no end.
-fn days_off(starts: &[(i64, bool)]) -> Vec<Days> {
+pub(crate) fn days_off(starts: &[(i64, bool)]) -> Vec<Days> {
     let day = |ms: i64| u16::try_from(ms.max(0) / 86_400_000).unwrap_or(u16::MAX);
     let ends = starts.iter().skip(1).map(|(next, _)| day(next - 1));
     let mut days: Vec<Days> = Vec::new();

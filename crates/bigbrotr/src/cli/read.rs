@@ -118,6 +118,9 @@ pub(crate) struct QueryArgs {
     /// With --count, the count of each UTC day, UTC month or kind too
     #[arg(long, value_enum, requires = "count")]
     pub(crate) by: Option<Groups>,
+    /// Give each event its relays too, 100 events a page at most
+    #[arg(long, value_name = "relays", conflicts_with = "count")]
+    pub(crate) with: Option<String>,
 }
 
 /// The groups of `--count`.

@@ -22,6 +22,10 @@ pub const MAX_VALUES: usize = 1_000;
 /// The page size when the filter names none.
 pub const DEFAULT_LIMIT: u16 = 100;
 pub const MAX_LIMIT: u16 = 500;
+/// The most events of a page with their sightings.
+pub const MAX_LIMIT_WITH_RELAYS: u16 = 100;
+/// The one value of `with`.
+const RELAYS: &str = "relays";
 
 /// The field that orders a list (docs/spec/api.md#pagination); each has one direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,13 +124,15 @@ pub struct Filter {
     /// because the next page has another "now"; its cursor has their instants.
     pub written: BTreeMap<Bound, String>,
     pub limit: u16,
+    /// `with: ["relays"]`: each item with its sightings. Like the page size, it selects no event.
+    pub with_relays: bool,
 }
 
 impl Filter {
     /// The filter of a JSON object with the keys of NIP-01 (`ids`, `authors`, `kinds`, `#<letter>`, `since`, `until`,
-    /// `limit`), NIP-50 (`search`) and the extensions of this core (`coordinates`, `relay`, `month`, `sort`,
+    /// `limit`), NIP-50 (`search`) and the extensions of this core (`coordinates`, `relay`, `month`, `sort`, `with`,
     /// `arrived_since`, `arrived_until`). The bounds and `month` take a time value (docs/spec/api.md#time-values), a span
-    /// back from `now_ms`. The canonical JSON has these keys without `limit`, and `since` and `until` for a `month`, so
+    /// back from `now_ms`. The canonical JSON has these keys without `limit` and `with`, and `since` and `until` for a `month`, so
     /// `parse(canonical(f))` gives `f` again with the default page size, but for the instants of the arrival, which it
     /// holds in milliseconds. An unknown or repeated key, a value of the wrong form, a list over its limit
     /// or an empty list is `400 invalid-filter`, with one entry per field, its first reason.
@@ -189,7 +195,7 @@ impl Filter {
         let mut fields: Vec<(&str, Value)> = Vec::new();
         for (name, value) in pairs {
             let values: Option<Vec<Value>> = match name.as_str() {
-                "ids" | "authors" => Some(value.split(',').map(Value::from).collect()),
+                "ids" | "authors" | "with" => Some(value.split(',').map(Value::from).collect()),
                 "kinds" => Some(value.split(',').map(number).collect()),
                 // Never split: a coordinate and a tag value can hold a comma.
                 "coordinates" => Some(vec![Value::from(value.as_str())]),
@@ -214,6 +220,16 @@ impl Filter {
             .map(|(name, value)| format!("{}:{value}", Value::from(name)))
             .collect();
         Filter::parse(format!("{{{}}}", fields.join(",")).as_bytes(), now_ms)
+    }
+
+    /// This filter with the expansions `names`, comma-separated: the flag `--with`, which goes with a filter of either
+    /// form.
+    pub fn with(mut self, names: &str) -> Result<Filter, ReadError> {
+        let names = names.split(',').map(Value::from).collect();
+        match self.set("with", &names, 0) {
+            Ok(()) => Ok(self),
+            Err(reason) => Err(invalid(vec![ProblemField::new("with", reason)])),
+        }
     }
 
     /// One key of the JSON into the filter, or the reason it is refused.
@@ -264,6 +280,11 @@ impl Filter {
                 let text = value.as_str().ok_or("not a string")?;
                 self.relay =
                     Some(url::canonical(text).map_err(|e| format!("not a relay URL: {e}"))?);
+            }
+            "with" => {
+                list(value, |v| (v.as_str() == Some(RELAYS)).then_some(()))
+                    .map_err(|e| e.words("relays, the one expansion"))?;
+                self.with_relays = true;
             }
             "search" => self.search = Some(value.as_str().ok_or("not a string")?.to_owned()),
             "sort" => {
@@ -385,6 +406,11 @@ impl Filter {
                 "limit",
                 "a page by arrival has at least 1 event".to_owned(),
             ));
+        } else if self.with_relays && self.limit > MAX_LIMIT_WITH_RELAYS {
+            errors.push(ProblemField::new(
+                "limit",
+                format!("not a number from 0 to {MAX_LIMIT_WITH_RELAYS}, the most with relays"),
+            ));
         }
         errors.extend(self.reversed(|_| true));
         if self.sort != EventSort::ArrivedMs {
@@ -403,8 +429,8 @@ impl Filter {
     }
 
     /// The canonical JSON of the rows that the filter selects: keys in byte order, each list sorted with no repeat,
-    /// `sort` always written, an empty list or an absent value left out. The page size is no part of it: a walk may
-    /// change `limit` and keep its cursor (docs/spec/api.md#arrival). The cursor binds a page to its hash.
+    /// `sort` always written, an empty list or an absent value left out. The page size and `with` are no part of it: a
+    /// walk may change them and keep its cursor (docs/spec/api.md#arrival). The cursor binds a page to its hash.
     pub fn canonical(&self) -> String {
         let mut f = self.clone();
         f.normalize();
@@ -461,6 +487,7 @@ impl Filter {
         let others = Filter {
             ids: Vec::new(),
             limit: 0,
+            with_relays: false,
             ..self.clone()
         };
         !self.ids.is_empty() && others == Filter::default()

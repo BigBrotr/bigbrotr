@@ -90,7 +90,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `author <hex\|npub\|nprofile>` | an author's summary ([author, coverage, query](#author-coverage-query)) | v0.4 |
 | `kinds [--kinds <list>] [--family <list>]` | the kind registry: name, NIP, family, class and the storage level here ([api.md#res-kinds](api.md#res-kinds)) | v0.4 |
 | `coverage [--by relay\|month] [--relay <url>] [--since] [--until] [--month]` | what was collected per relay and month, and what is unknown | v0.4 |
-| `query ['<NIP-01 filter>'] [filter flags] [--sort created_at\|arrived_ms] [--limit] [--cursor] [--all] [--count [--by day\|month\|kind]] [--with relays]` | run a filter through the query core, as the API does: one JSON filter as the argument, or the flags of the GET parameters (`--ids`, `--coordinates`, `--authors`, `--kinds`, `--tag <letter>=<value>`, `--since`, `--until`, `--month`, `--relay`, `--arrived-since`, `--arrived-until`), never both; `--with relays` adds the column `relays` | v0.4 |
+| `query ['<NIP-01 filter>'] [filter flags] [--sort created_at\|arrived_ms] [--limit] [--cursor] [--all] [--count [--by day\|month\|kind]] [--with relays]` | run a filter through the query core, as the API does: one JSON filter as the argument, or the flags of the GET parameters (`--ids`, `--coordinates`, `--authors`, `--kinds`, `--tag <letter>=<value>`, `--since`, `--until`, `--month`, `--relay`, `--arrived-since`, `--arrived-until`), never both; `--with relays` adds the column `RELAYS` | v0.4 |
 | `stats events\|replication\|authors\|delay\|deletions\|overlap` · `stats relay <url>` (`--since`, `--until`, `--month`, `--kinds`, `--period`, `--count-by`, `--as-of`, `--limit`, `--cursor`, `--compare previous\|year`, `--format csv`) · `stats` · `stats summary` | the statistics, by the question; with no question the index of the questions; `summary` the headline numbers over time ([stats](#stats)) | v0.4; `stats delay` v0.5 |
 | `stats arrival-spread\|spot-checks\|deletion-compliance\|no-holder-left\|selective-absence` | the analytics questions ([stats](#stats)) | v0.8 |
 | `stats relay-reach\|zaps` · `rank [<pubkey>] [--from <key>] [--limit] [--cursor]` | relay reach, zap receipt amounts, the ranking, the estimate from one key ([stats](#stats)) | v0.10 |
@@ -1117,7 +1117,7 @@ CREATED (UTC)        KIND   LEVEL  CONTENT
 next: --cursor eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0
 ```
 
-The content is the last column and the one that a narrow terminal cuts; `event` prints it whole.
+The content is the last column and the one that a narrow terminal cuts; `event` prints it whole. With `--with relays` the column `RELAYS` before it is the number of relays on which the event was seen, `—` where provenance was off when it arrived; `--json` has each relay with its method and its first time ([api.md#res-events](api.md#res-events)).
 
 `coverage` reads the coverage tables `coverage_month` and `coverage_span` ([statistics.md](statistics.md)), the same core function as `GET /v1/coverage` ([api.md#res-coverage](api.md#res-coverage)), with the same filters: `--by relay|month`, `--relay`, `--network`, `--state`, `--method`, `--status`, `--since`, `--until`, `--month`, `--limit`, `--cursor`. `--json` prints a `bigbrotr.coverage/1` page.
 

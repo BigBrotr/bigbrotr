@@ -71,7 +71,7 @@ pub use event::{
     References, RelaySighting, RemovalCause, RetentionCause, RetentionProof, SightingCounts,
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
-pub use events::{EventItem, EventsDoc, EventsFormat};
+pub use events::{EventItem, EventsDoc, EventsFormat, SeenOn};
 pub use meta::{Nip85Surface, RankSurface};
 pub use page::{Page, StatsPage};
 pub use presence::{

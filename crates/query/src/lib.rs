@@ -42,7 +42,7 @@ pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::Rest;
 pub use error::{Estimate, ReadError, TooBroad};
-pub use filter::{EventSort, Filter};
+pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS};
 pub use plan::{Path, Plan};
 
 use filter::invalid;
@@ -149,7 +149,7 @@ impl Query {
         }
         doc.page.plan = page.plan.as_str().to_owned();
         doc.not_found = page.not_found;
-        doc.missing = self.unknown_marks(&page.items);
+        doc.missing = self.unknown_of(&page.items);
         doc.items = Some(page.items);
         doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
         Ok(doc)
@@ -175,6 +175,10 @@ impl Query {
         path: Option<Path>,
         budget: Budget,
     ) -> Result<CountDoc, ReadError> {
+        if f.with_relays {
+            let reason = "a count has no items".to_owned();
+            return Err(invalid(vec![ProblemField::new("with", reason)]));
+        }
         let f = &Filter {
             sort: EventSort::CreatedAt,
             ..f.clone()
