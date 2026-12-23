@@ -392,10 +392,9 @@ async fn paid_relays() -> TempDb {
             "INSERT INTO current VALUES (10002, unhex('{author}'), '', ({AT}, bitNot(toFixedString(unhex('{list}'), 32))), 1)"
         ),
         "INSERT INTO relay_declared VALUES (2, 9, 9, 1, 1), (3, 5, 5, 1, 1)".to_owned(),
-        format!(
-            "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
-             FROM events GROUP BY pubkey, kind"
-        ),
+        "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
+         FROM events GROUP BY pubkey, kind"
+            .to_owned(),
         format!(
             "INSERT INTO coverage_span SELECT arrayJoin([1, 2, 3, 5]), 'anon', 'req', [({AT}, {AT} + 86400, [])], [], \
              [], {INS}"
@@ -622,7 +621,9 @@ fn decoded(cursor: &str) -> String {
         .flat_map(|b| (0..6).rev().map(move |i| digit(b) >> i & 1))
         .collect();
     let bytes = bits
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|b| b.iter().fold(0, |n, bit| n << 1 | bit));
     String::from_utf8(bytes.collect()).unwrap()
 }
