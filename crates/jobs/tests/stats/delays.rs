@@ -798,9 +798,11 @@ async fn a_join_over_the_limit_is_cut() {
         whole.push(rows);
     }
 
-    // Measured: the whole slice of either table fails in each run up to 27 MB, and that of `delay_first` ends well at 28.
-    // Most of the time goes to the cuts of the day pass, whose `day_pairs` takes 85 MB: a lower limit makes more of them.
-    let store = limited(&rig, &memory(22_000_000)).await;
+    // Measured: the whole slice of either table fails in each run up to 26 MB, and that of `delay_first` ends well at 28.
+    // Between 22 and 23 MB a refusal starts to come as code 734 in place of 241, which fails the step (#2603): 20 MB
+    // stays clear of both borders. Most of the time goes to the cuts of the day pass, whose `day_pairs` takes 85 MB: a
+    // lower limit makes more of them.
+    let store = limited(&rig, &memory(20_000_000)).await;
     let report = day::run(rig.job_on(&store), after(D), ONE).await;
     let failed = report.unwrap().unwrap().failed;
     assert!(failed.is_empty(), "{failed:?}");
