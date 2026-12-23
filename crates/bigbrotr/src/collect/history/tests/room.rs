@@ -791,7 +791,7 @@ async fn lists_leave_with_their_holder() {
         hold_from: vec![(relay.0, Trigger::Fetched)],
         ..Wiring::default()
     };
-    let mut role = Role::start_with(&db, &[relay.clone()], DEC_1, wiring).await;
+    let mut role = Role::start_with(&db, std::slice::from_ref(&relay), DEC_1, wiring).await;
     let (account, tapped) = (role.account.clone(), Arc::clone(&role.tapped));
     role.until("the session waits for its bodies", || async {
         !tapped.lock().unwrap().held_from.is_empty()
@@ -823,7 +823,8 @@ async fn queued_session_leaves_with_its_actor() {
     let now = SystemTime::now();
     db.store().want(relay.0, now, &ids).await.unwrap();
     let wiring = Wiring::default();
-    let mut role = Role::start_with(&db, &[relay.clone()], NOV_1 - 150 * DAY, wiring).await;
+    let mut role =
+        Role::start_with(&db, std::slice::from_ref(&relay), NOV_1 - 150 * DAY, wiring).await;
     let account = role.account.clone();
     let (steps, tapped) = (Arc::clone(&role.steps), Arc::clone(&role.tapped));
     // The walks that started and did not begin, once the same one waits for three steps: it is in the queue.
@@ -833,7 +834,7 @@ async fn queued_session_leaves_with_its_actor() {
         let started = |l: &&(u64, String, _)| l.1 == "history session starts";
         let started = tapped.log.iter().filter(started).count();
         let step = steps.load(Ordering::SeqCst);
-        since = (started > tapped.opened.len()).then(|| match since {
+        since = (started > tapped.opened.len()).then_some(match since {
             Some((n, at)) if n == started => (n, at),
             _ => (started, step),
         });
