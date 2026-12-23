@@ -1525,8 +1525,8 @@ async fn signed() -> (TempDb, Vec<String>) {
         (2, NOVEMBER + 60, &[2]),
         (3, NOVEMBER + 86_400, &[1]),
         (4, DECEMBER, &[3]),
-        (5, JANUARY, &[1, 2, 3]),
-        (6, JANUARY + 60, &[1, 3]),
+        (5, DECEMBER + 2 * 86_400, &[1, 2, 3]),
+        (6, DECEMBER + 2 * 86_400 + 60, &[1, 3]),
     ] {
         let template = Template {
             created_at,
