@@ -2634,7 +2634,11 @@ async fn relay_set(
 ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
     let mut set = Vec::new();
     for span in read_spans(window) {
-        set.extend(dedupe::relay_ids(store, span.t_from, span.t_to, relay).await?);
+        set.extend(
+            dedupe::relay_ids(store, span.t_from, span.t_to, relay)
+                .await?
+                .held,
+        );
     }
     Ok(set)
 }

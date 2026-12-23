@@ -2036,6 +2036,7 @@ impl Stage {
             unserved: Vec::new(),
             tls: self.tls(o.relay),
             status: Status::Open,
+            compared: 0,
         })
     }
 
@@ -2073,6 +2074,7 @@ impl Stage {
             unserved: e.unserved,
             tls: self.tls(e.relay),
             status: e.status,
+            compared: 0,
         })
     }
 

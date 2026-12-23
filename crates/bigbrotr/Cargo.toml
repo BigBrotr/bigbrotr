@@ -16,11 +16,13 @@ bigbrotr-store.workspace = true
 # The requests to notify_url and heartbeat_url (docs/spec/flow.md#alerts): the HTTP client of DECISIONS.md.
 bytes.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
 prometheus-client.workspace = true
+rustix.workspace = true
 rustls.workspace = true
 schemars.workspace = true
 serde.workspace = true

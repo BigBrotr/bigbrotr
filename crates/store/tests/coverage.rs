@@ -943,6 +943,7 @@ fn written_row(
         unserved: Vec::new(),
         tls: false,
         status,
+        compared: 0,
     }
 }
 

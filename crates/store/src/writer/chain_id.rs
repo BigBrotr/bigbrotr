@@ -37,6 +37,8 @@ impl Form {
                 "by_arrival",
                 "events",
                 "sightings",
+                "transitions",
+                "retention",
                 "checks",
                 "sessions",
                 "samples",

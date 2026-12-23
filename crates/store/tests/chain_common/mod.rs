@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
@@ -19,7 +20,8 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
-    Ack, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, SessionMethod, SessionRow, Stream, Writer,
+    Ack, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Retention, SessionMethod, SessionRow,
+    Stream, Transition, Writer,
 };
 use sha2::{Digest, Sha256};
 
@@ -179,11 +181,7 @@ pub(crate) fn session(
         t_from,
         t_to,
         started_ms: 1_796_860_000_000,
-        ended_ms: if status == Status::Open {
-            0
-        } else {
-            1_796_860_700_000
-        },
+        ended_ms: if status == Status::Open { 0 } else { ENDED_MS },
         found: 0,
         missing: 0,
         remote_ids: 0,
@@ -194,7 +192,91 @@ pub(crate) fn session(
         unserved: Vec::new(),
         tls: true,
         status,
+        compared: 0,
     }
+}
+
+/// The end of the sessions of `session`.
+pub(crate) const ENDED_MS: i64 = 1_796_860_700_000;
+
+/// The transition of `e` on `relay` that `session` found, `at_ms` its end.
+pub(crate) fn transition(
+    e: &Event,
+    relay: RelayId,
+    session: u64,
+    at_ms: i64,
+    state: TransitionState,
+) -> Transition {
+    Transition {
+        created_at: e.created_at,
+        id: e.id,
+        relay,
+        at_ms,
+        state,
+        session: SessionId(session),
+    }
+}
+
+/// The horizon `[t_from, t_min)` that `session` found on `relay`, with `n` ids of the local set in it.
+pub(crate) fn retention(
+    relay: RelayId,
+    session: u64,
+    (t_from, t_min): (u64, u64),
+    n: u64,
+) -> Retention {
+    Retention {
+        relay,
+        at_ms: ENDED_MS,
+        session: SessionId(session),
+        access: Access::Anon,
+        t_from,
+        t_min,
+        n,
+    }
+}
+
+/// A row of `transitions`: `created_at`, the id as lower hex, the relay, `at` in milliseconds, the state and the
+/// session.
+pub(crate) type TransitionOf = (u64, String, u32, i64, String, u64);
+
+/// `transition` as the row that it leaves.
+pub(crate) fn transition_row(t: &Transition) -> TransitionOf {
+    let state = match t.state {
+        TransitionState::Gone => "gone",
+        TransitionState::Back => "back",
+    };
+    (
+        t.created_at,
+        hex::encode(t.id.0),
+        t.relay.0,
+        t.at_ms,
+        state.to_owned(),
+        t.session.0,
+    )
+}
+
+/// The rows of `transitions` after the merge, in the order of the key.
+pub(crate) async fn transitions(db: &TempDb) -> Vec<TransitionOf> {
+    db.clickhouse()
+        .query(
+            "SELECT created_at, lower(hex(id)), relay, toUnixTimestamp64Milli(at), toString(state), session \
+             FROM transitions FINAL ORDER BY created_at, id, relay, at",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The rows of `retention`: the relay, `at` in milliseconds, the session, the access, `t_from`, `t_min` and `n`.
+pub(crate) async fn retentions(db: &TempDb) -> Vec<(u32, i64, u64, String, u64, u64, u64)> {
+    db.clickhouse()
+        .query(
+            "SELECT relay, toUnixTimestamp64Milli(at), session, toString(access), t_from, t_min, n FROM retention \
+             ORDER BY ALL",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
 }
 
 pub(crate) async fn refuse(db: &TempDb, step: &str) {

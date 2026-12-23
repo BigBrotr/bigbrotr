@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
 use crate::ops::PER_PARTITION;
+use crate::pg::rows::repeats::Table;
 use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
 
@@ -194,7 +195,14 @@ pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Resu
     let mut deleted = 0;
     for p in left(store, rewrite, Rewrite::copied).await? {
         room::check(store, "events", p).await?;
-        deleted += delete_marked(store, lock, "events", &rewrite.copied(&window(p)), "id").await?;
+        deleted += delete_marked(
+            store,
+            lock,
+            Table::Events,
+            &rewrite.copied(&window(p)),
+            "id",
+        )
+        .await?;
     }
     Ok(deleted)
 }

@@ -14,7 +14,7 @@ use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::ops::prune::Month;
 use bigbrotr_store::ops::rebuild::{self, Rebuild, RebuildDoc, Step};
 use bigbrotr_store::ops::{Hooks, LOCATORS};
-use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::{self, TempDb};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use super::compact::ROOM;
 use super::doctor::within;
 use super::governor::{Held, with_go_ahead};
+use super::repair::clear_marks;
 use super::{copy, relays};
 
 const DAY_MS: i64 = 86_400_000;
@@ -170,7 +171,7 @@ async fn damage(db: &TempDb, tbl: Locator) {
 }
 
 /// `state` of the `derived` row of `tbl` in PostgreSQL, and of its copy in `derived_state`; `None` with no row.
-async fn states(db: &TempDb, tbl: Locator) -> (Option<String>, Option<String>) {
+pub(crate) async fn states(db: &TempDb, tbl: Locator) -> (Option<String>, Option<String>) {
     let pg = db
         .postgres()
         .query_opt("SELECT state FROM derived WHERE tbl = $1", &[&tbl.as_str()])
@@ -227,7 +228,8 @@ pub(crate) async fn lock_free(db: &TempDb, tbl: Locator) {
     .await;
 }
 
-fn ok(s: &str) -> (Option<String>, Option<String>) {
+/// `states` of a locator whose two rows say `s`.
+pub(crate) fn ok(s: &str) -> (Option<String>, Option<String>) {
     (Some(s.to_owned()), Some(s.to_owned()))
 }
 
@@ -323,6 +325,51 @@ async fn locator_equals_events() {
         .collect();
     assert_eq!(meta.len(), 1, "{meta:?}");
     assert!(meta[0].starts_with("d/k/"), "{meta:?}");
+}
+
+// Property: a whole rebuild of a locator closes the marks of that locator, and of no other, before it reads `events`:
+// it gives the rows of every day. A skip of the chain while the rebuild runs marks its day again, also a day marked
+// before the rebuild: that mark stays open after it, as the rows of the skipped insert can be in a month that was read
+// before them. Source of truth: docs/spec/data.md#locators ("Written in the chain"), docs/spec/statistics.md#rebuild,
+// the marks written here with the function of the chain.
+#[tokio::test]
+async fn whole_rebuild_closes_its_marks() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    record(&db).await;
+    // The writer marks a day of its own when a loaded engine takes more than the deadline of a locator insert.
+    clear_marks(&db).await;
+    let mark = async |tbl: Locator, ins: i32| {
+        marked_day::mark(db.postgres(), tbl, ins, std::time::SystemTime::now())
+            .await
+            .unwrap()
+    };
+    let marks = async || -> Vec<(Locator, i32)> {
+        let marks = marked_day::list(db.postgres()).await.unwrap();
+        marks.into_iter().map(|m| (m.tbl, m.ins)).collect()
+    };
+    for (tbl, ins) in [
+        (Locator::IdIndex, 20_796),
+        (Locator::IdIndex, 20_797),
+        (Locator::Tags, 20_797),
+    ] {
+        assert!(mark(tbl, ins).await);
+    }
+    let skip = async {
+        assert_eq!(marks().await, [(Locator::Tags, 20_797)]);
+        assert!(mark(Locator::IdIndex, 20_797).await);
+    };
+    let run = rebuild_on(
+        db.store(),
+        Locator::IdIndex,
+        Hooks::awaiting(Step::Month(2), skip),
+    );
+    with_go_ahead(&db, &collect, run).await;
+    assert_eq!(states(&db, Locator::IdIndex).await, ok("ok"));
+    assert_eq!(
+        marks().await,
+        [(Locator::IdIndex, 20_797), (Locator::Tags, 20_797)]
+    );
 }
 
 // Property: a rebuild killed between two months leaves `state` `rebuilding` (a miss answers "index incomplete") and its
