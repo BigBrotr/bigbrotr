@@ -496,7 +496,9 @@ impl TempDb {
 
     /// The stored event `id` is lowered to `meta` for good, as a mark leaves it.
     pub async fn lower(&self, id: &EventId) {
-        lower(&self.store, id).await.unwrap();
+        if let Err(e) = lower(&self.store, id).await {
+            panic!("{e}");
+        }
     }
 
     /// The writer as the user `census`, the user of the census role, with its own PostgreSQL connection.
