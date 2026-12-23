@@ -130,14 +130,13 @@ impl Job {
 }
 
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
-/// behind at most; then the backup, before the jobs that can run for hours, and its verify after it. A backup that is due
-/// while `locators` or `rebuilds` runs goes between two steps of it. The marked days,
-/// seconds each, are before the whole rebuilds, so the marks of a whole locator wait for no more than the run of
-/// `locators` that goes on. `keep` waits for the go-ahead itself, but not under a disk guard, which only a removal
-/// ends: so it never waits behind a heavy job that the guard holds. The rewrite of a heavy migration is the last heavy
-/// one: it runs one partition at a time for hours or days, and each other job that is due goes before the next one.
-/// `refetch` is last, as it is due again at the tick after each step: before the others it would take the start of
-/// every tick from them.
+/// behind at most; then the backup, before the jobs that can run for hours, and its verify after it. A backup that is
+/// due while `locators` or `rebuilds` runs goes between two steps of it. The marked days, seconds each, are before the
+/// whole rebuilds, so the marks of a whole locator wait for no more than the run of `locators` that goes on. `keep`
+/// waits for the go-ahead itself, but not under a disk guard, which only a removal ends: so it never waits behind a
+/// heavy job that the guard holds. The rewrite of a heavy migration is the last heavy one: it runs one partition at a
+/// time for hours or days, and each other job that is due goes before the next one. `refetch` is last, as it is due
+/// again at the tick after each step: before the others it would take the start of every tick from them.
 pub(crate) const TABLE: [Job; 14] = [
     Job {
         heavy: false,
@@ -570,8 +569,8 @@ impl Jobs {
         }
     }
 
-    /// Whether only a disk guard can be what holds the go-ahead back. The backup does not wait for that: it writes
-    /// nothing on the disk of the record, and a full disk is when it is needed most.
+    /// Whether a disk guard holds: then no go-ahead comes until space is free. The backup does not wait for that: it
+    /// writes nothing on the disk of the record, and a full disk is when it is needed most.
     async fn disk_guarded(&self, store: &Store) -> bool {
         let guarded = governor::disk_guarded(store, self.with.config.disk_free_min).await;
         guarded.unwrap_or_else(|e| {
@@ -749,10 +748,11 @@ async fn locked(
             ran
         }
     };
-    if job.turns {
-        // A backup that took the last turn still runs beside this job.
-        drop(with.turns.take().await);
-    }
+    // A backup beside this job has ended once this one has the turn, and one that waits then takes the slot itself.
+    let _last = match job.turns {
+        true => Some(with.turns.take().await),
+        false => None,
+    };
     // The end of the session frees the lock too, but some moments after the return.
     if slot && let Err(e) = session.unlock(job.slot()).await {
         tracing::warn!(job = job.name, error = %e, "the lock of a job ended with its session");

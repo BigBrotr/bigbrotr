@@ -641,9 +641,15 @@ async fn backup_between_months() {
         daily("scrub", Work::Scrub),
     ];
     let filled_index = "SELECT count() > 0 FROM id_index";
+    // The rows of a step are in `<table>_next`, then in the table: before the rebuild no table of the statistics has one.
     let filled_next = "SELECT count() > 0 FROM system.parts WHERE database = currentDatabase() AND active AND rows > 0 \
-                       AND endsWith(table, '_next')";
-    for (table, filled) in [(LOCATORS, filled_index), (REBUILDS, filled_next)] {
+                       AND match(table, '_(next|day|month)$')";
+    let of_index = "startsWith(query, 'INSERT INTO id_index ')";
+    let of_next = "match(query, '^INSERT INTO [a-z_]+_next ')";
+    for (table, filled, fills) in [
+        (LOCATORS, filled_index, of_index),
+        (REBUILDS, filled_next, of_next),
+    ] {
         let long = table[0].name;
         let db = TempDb::new().await;
         let s3 = s3(&db).await;
@@ -685,18 +691,16 @@ async fn backup_between_months() {
         })
         .await;
         let heavy = logged(&db, HEAVY).await;
-        let of = |kind: &'static str| heavy.iter().filter(move |h| h.0 == kind);
-        let first = of("Backup").map(|h| h.1).min().unwrap();
-        let last = of("Backup").map(|h| h.2).max().unwrap();
-        let fills: Vec<_> = of("Insert").collect();
-        assert!(fills.iter().any(|f| f.2 <= first), "{long}: {heavy:?}");
-        assert!(fills.iter().any(|f| f.1 >= last), "{long}: {heavy:?}");
-        assert!(
-            fills.iter().all(|f| f.2 <= first || f.1 >= last),
-            "{long}: {heavy:?}"
-        );
+        let (backups, others): (Vec<_>, Vec<_>) = heavy.iter().partition(|h| h.0 == "Backup");
+        let first = backups.iter().map(|h| h.1).min().unwrap();
+        let last = backups.iter().map(|h| h.2).max().unwrap();
+        let apart = others.iter().all(|h| h.2 <= first || h.1 >= last);
+        assert!(apart, "{long}: {heavy:?}");
+        let fills = logged(&db, fills).await;
+        let (before, after) = (fills[0].2 <= first, fills[fills.len() - 1].1 >= last);
+        assert!(before && after, "{long}: {fills:?}, {heavy:?}");
         if long == "locators" {
-            assert_eq!(fills.len(), 5, "{heavy:?}");
+            assert_eq!(fills.len(), 5, "{fills:?}");
             assert_eq!(
                 logged(&db, "query LIKE 'TRUNCATE TABLE id_index%'")
                     .await
