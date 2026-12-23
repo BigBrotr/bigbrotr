@@ -620,6 +620,7 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             before: Some("2025-01".into()),
             kinds: Vec::new(),
             to: None,
+            import: None,
             author: None,
             event: None,
             dry_run: false,

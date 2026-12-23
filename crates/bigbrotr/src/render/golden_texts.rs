@@ -655,6 +655,7 @@ fn prune_kinds_of_cli_md() {
             of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
         ],
         to: Some("lean".to_owned()),
+        import: None,
         author: None,
         event: None,
         dry_run: false,

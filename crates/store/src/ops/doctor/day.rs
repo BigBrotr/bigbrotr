@@ -257,7 +257,7 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 /// seal days only, which are after every closed day, and a `batch` row read later is only newer.
 pub(super) async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
     let clean = store.collect_clean().await?;
-    let live = store.live_imports().await?;
+    let live = store.live_imports(None).await?;
     let live: Vec<String> = live
         .into_iter()
         .map(|(run, _)| BodyWriter::Import(run).to_string())

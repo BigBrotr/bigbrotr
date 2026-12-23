@@ -54,6 +54,11 @@ impl Store {
         if self.postgres_run(Again::Always, held).await? {
             return Ok(Runs::Lock);
         }
+        self.inserts_of(writer).await
+    }
+
+    /// What still runs of `writer` when no process of it holds its lock: the inserts of one that went before its end.
+    async fn inserts_of(&self, writer: BodyWriter) -> Result<Runs, Error> {
         let inserts = match writer {
             BodyWriter::Collect => self.chain_inserts_running().await?,
             BodyWriter::Import(run) => {
@@ -72,14 +77,23 @@ impl Store {
     }
 
     /// The import runs with a `running` job row that have not stopped, each with what still runs of it, in the order of
-    /// their ids. It reads `system.processes` only for a run whose process went before its end.
-    pub(crate) async fn live_imports(&self) -> Result<Vec<(NonZeroU16, Runs)>, Error> {
+    /// their ids. It reads `system.processes` only for a run whose process went before its end. The caller holds the job
+    /// lock of the run `held`, so no process of that one does.
+    pub(crate) async fn live_imports(
+        &self,
+        held: Option<NonZeroU16>,
+    ) -> Result<Vec<(NonZeroU16, Runs)>, Error> {
         let mut live = Vec::new();
         for run in self
             .postgres_run(Again::Always, job::running_imports)
             .await?
         {
-            let runs = self.what_runs(BodyWriter::Import(run)).await?;
+            let writer = BodyWriter::Import(run);
+            let runs = if held == Some(run) {
+                self.inserts_of(writer).await?
+            } else {
+                self.what_runs(writer).await?
+            };
             if runs != Runs::Nothing {
                 live.push((run, runs));
             }

@@ -3,7 +3,8 @@
 //! `created_at` months before a month from `sightings`, `transitions` and `events`, and the `asked_at` months before it
 //! from `samples` (this module); `--provenance --before` drops the months of `sightings` and `transitions` only
 //! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
-//! sightings and transitions (`keys`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
+//! sightings and transitions (`keys`); `--import` deletes the sightings of one import run and the events that only it
+//! brought (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
 //! (`level`). A list of kinds is one action per kind, in the order typed, under one plan and one question. `keep` drops
 //! one whole month by the same steps, for the key `keep` of the file (docs/spec/config.md#keep). The `prune_log` row is
 //! written first, so a removed window answers `unknown` with the reason `removed` from step 0 on. A drop waits for no
@@ -11,6 +12,7 @@
 //! runs its steps inside the pause of the writers (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a
 //! new token of the collect fence, and a collect and imports that have stopped.
 
+mod import;
 mod keys;
 mod kinds;
 mod level;
@@ -18,6 +20,7 @@ mod provenance;
 mod room;
 
 use std::fmt::Write;
+use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::nip19::{self, Input};
@@ -38,6 +41,7 @@ use crate::pg::rows::repeats::{self, Table};
 use crate::writer::{Rewrite, Runs};
 use crate::{Error, Store, ch_error};
 
+pub use self::import::ImportDoc;
 pub use self::kinds::KindList;
 pub use crate::calendar::Month;
 
@@ -110,12 +114,16 @@ fn richness(level: Level) -> u8 {
     clap::ArgGroup::new("form")
         .required(true)
         .multiple(true)
-        .args(["before", "kinds", "author", "id"])
+        .args(["before", "import", "kinds", "author", "id"])
 ))]
 pub struct Args {
     /// Drop the whole created_at months before this month; with --kinds, only their rows before it
     #[arg(long, value_name = "YYYY-MM", value_parser = Month::parse)]
     pub before: Option<Month>,
+    /// Undo one import by its number: remove its sightings and the events that only it brought, and rebuild the
+    /// statistics without it
+    #[arg(long, value_name = "N", conflicts_with_all = ["before", "kinds", "author", "id"])]
+    pub import: Option<NonZeroU16>,
     /// With --before: drop only the sightings and transitions of those months; the events stay
     #[arg(long, requires = "before", conflicts_with_all = ["kinds", "author", "id"])]
     pub provenance: bool,
@@ -135,7 +143,7 @@ pub struct Args {
     /// Print the plan and change nothing
     #[arg(long)]
     pub dry_run: bool,
-    /// The month, the kinds as typed, the npub or the id again, to confirm
+    /// The month, the import number, the kinds as typed, the npub or the id again, to confirm
     #[arg(long, value_name = "NAME")]
     pub confirm: Option<String>,
     /// What `since` of the file asks history for. The binary reads the file and sets it; `None` refuses
@@ -174,6 +182,9 @@ impl Args {
                 stores,
             });
         }
+        if let Some(run) = self.import {
+            return Ok(Action::Import(run));
+        }
         if let Some(text) = &self.author {
             return author(text).map(Action::Author);
         }
@@ -182,7 +193,8 @@ impl Args {
         }
         let Some(month) = self.before else {
             return Err(Error::PruneRefused {
-                reason: "prune needs a form: --before, --kinds, --author or --id".to_owned(),
+                reason: "prune needs a form: --before, --import, --kinds, --author or --id"
+                    .to_owned(),
                 fix: "bigbrotr prune --help".to_owned(),
             });
         };
@@ -203,11 +215,14 @@ impl Args {
         })
     }
 
-    /// The name that confirms the action (docs/spec/cli.md#prune): the month, the kinds as typed, the npub or the id;
-    /// empty for a reference that does not decode, which `action` refuses.
+    /// The name that confirms the action (docs/spec/cli.md#prune): the month, the import number, the kinds as typed, the
+    /// npub or the id; empty for a reference that does not decode, which `action` refuses.
     pub fn name(&self) -> String {
         if let Some(list) = &self.kinds {
             return list.typed().to_owned();
+        }
+        if let Some(run) = self.import {
+            return run.to_string();
         }
         if let Some(text) = &self.author {
             return author(text).map(npub).unwrap_or_default();
@@ -270,6 +285,8 @@ pub enum Action {
         before: Option<Month>,
         stores: Vec<Level>,
     },
+    /// `--import <N>`.
+    Import(NonZeroU16),
     /// `--author <pubkey>`.
     Author(PubKey),
     /// `--id <ref>`.
@@ -282,6 +299,7 @@ impl Action {
         match self {
             Action::Before { month, .. } | Action::Provenance { month, .. } => month.to_string(),
             Action::Kinds { list, .. } => list.typed().to_owned(),
+            Action::Import(run) => run.to_string(),
             Action::Author(pubkey) => npub(*pubkey),
             Action::Id(id) => hex::encode(id.0),
         }
@@ -292,6 +310,7 @@ impl Action {
         match self {
             Action::Before { .. } | Action::Provenance { .. } => "month",
             Action::Kinds { .. } => "kinds",
+            Action::Import(_) => "import number",
             Action::Author(_) => "npub",
             Action::Id(_) => "id",
         }
@@ -314,6 +333,7 @@ impl Action {
                 }
                 flags
             }
+            Action::Import(run) => format!("--import {run}"),
             Action::Author(pubkey) => format!("--author {}", npub(*pubkey)),
             Action::Id(id) => format!("--id {}", hex::encode(id.0)),
         }
@@ -338,7 +358,7 @@ pub struct PruneDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: PruneFormat,
     pub ok: bool,
-    /// The form, as `what` of its `prune_log` row: `months` (`--before`), `provenance`, `kind`, `level`
+    /// The form, as `what` of its `prune_log` row: `months` (`--before`), `provenance`, `import`, `kind`, `level`
     /// (`--kinds --to`), `author` or `id`.
     pub what: String,
     /// The first month kept, `YYYY-MM`, of `--before`; `null` without it.
@@ -347,6 +367,8 @@ pub struct PruneDoc {
     pub kinds: Vec<KindDoc>,
     /// The level of `--to`: `lean` or `meta`.
     pub to: Option<String>,
+    /// The import run of `--import`.
+    pub import: Option<ImportDoc>,
     /// The author of `--author`, `npub1…`.
     pub author: Option<String>,
     /// The event of `--id`, lower-case hex.
@@ -359,7 +381,7 @@ pub struct PruneDoc {
     pub months: Vec<u32>,
     /// The `asked_at` months removed from `samples`, `YYYYMM`.
     pub samples_months: Vec<u32>,
-    /// The events that `kind`, `author` and `id` remove and `level` rewrites, each id once; `null` for a drop.
+    /// The events that `import`, `kind`, `author` and `id` remove and `level` rewrites, each id once; `null` for a drop.
     pub events: Option<u64>,
     /// Rows removed: of the dropped partitions before any merge; of the other forms each key once. `level`: the
     /// richer rows deleted.
@@ -372,7 +394,8 @@ pub struct PruneDoc {
     pub id: Option<u64>,
     /// The `prune_log` ids of the actions that had stopped in the middle and that this run finished first.
     pub finished: Vec<u64>,
-    /// The jobs queued for maintain: one `rebuild:<locator>` per locator that the action changed.
+    /// The jobs queued for maintain: one `rebuild:<locator>` per locator that the action changed, and for `import` one
+    /// `rebuild:<table>` per statistics table.
     pub rebuilds: Vec<String>,
     /// Free bytes of the record volume after the action; `null` in a dry run.
     pub free_bytes: Option<u64>,
@@ -635,6 +658,15 @@ async fn carry_out(
                 why,
             })));
         }
+        // Before the pause: an import that runs would go on after it.
+        let _import = match form.import() {
+            Some(n) => Some(
+                import::hold(store, n)
+                    .await?
+                    .ok_or_else(|| import::runs_now(n))?,
+            ),
+            None => None,
+        };
         let pause = Pause::of(store, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
         changed = true;
@@ -770,7 +802,7 @@ fn refuse(action: &Action, confirm: Option<&str>, dry_run: bool) -> Result<(), E
             ref stores,
             ..
         } => still_stored(list.kinds(), stores, to.map_or(Level::Skip, Poorer::level))?,
-        Action::Author(_) | Action::Id(_) => {}
+        Action::Import(_) | Action::Author(_) | Action::Id(_) => {}
     }
     let name = action.name();
     if !dry_run && confirm != Some(name.as_str()) {
@@ -911,6 +943,8 @@ struct Plan {
     events: Option<u64>,
     /// `--to`: the levels above the target that the rows have now, richest first.
     levels: Vec<String>,
+    /// `--import`: the run.
+    import: Option<ImportDoc>,
     /// The id of the row, once it is written.
     id: Option<u64>,
     /// The rebuild jobs that the run queued.
@@ -926,6 +960,7 @@ impl Action {
             Action::Kinds {
                 list, to, before, ..
             } => return Plan::kinds(store, list, *to, *before).await,
+            Action::Import(run) => import::plan(store, *run).await,
             Action::Author(pubkey) => keys::plan(store, Select::Author(*pubkey)).await,
             Action::Id(id) => keys::plan(store, Select::Id(*id)).await,
         };
@@ -955,6 +990,7 @@ impl Action {
             before: None,
             kinds: Vec::new(),
             to: None,
+            import: plans.iter().find_map(|p| p.import.clone()),
             author: None,
             event: None,
             dry_run,
@@ -1001,6 +1037,7 @@ impl Action {
                     .collect();
                 if to.is_some() { "level" } else { "kind" }
             }
+            Action::Import(_) => "import",
             Action::Author(pubkey) => {
                 doc.author = Some(npub(*pubkey));
                 "author"
@@ -1290,6 +1327,20 @@ async fn finish_locked(
             );
             continue;
         }
+        let _import = match run.form.import() {
+            Some(n) => match import::hold(store, n).await? {
+                Some(lock) => Some(lock),
+                None => {
+                    tracing::warn!(
+                        id = run.id,
+                        import = n,
+                        "a prune waits for the end of the import that it removes: its row stays running"
+                    );
+                    continue;
+                }
+            },
+            None => None,
+        };
         let pause = Pause::of(store, &run.form, hooks.bound).await?;
         tracing::info!(
             id = run.id,
@@ -1339,20 +1390,25 @@ impl Pause {
         if !form.removes_events() {
             return Ok(None);
         }
-        Pause::take(store, bound.unwrap_or(STOP_WAIT))
+        Pause::take(store, bound.unwrap_or(STOP_WAIT), form.import())
             .await
             .map(Some)
     }
 
     /// Takes `prune_pause`, replaces the token of the collect fence, then waits until collect and the imports have
     /// stopped. At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run.
-    async fn take(store: &Store, bound: Duration) -> Result<Pause, Error> {
+    /// The caller holds the job lock of the import run `held`.
+    async fn take(
+        store: &Store,
+        bound: Duration,
+        held: Option<NonZeroU16>,
+    ) -> Result<Pause, Error> {
         let pause = Pause(JobLock::take(store, Key::PRUNE_PAUSE).await?);
         // The token before the first read of the collect lock: a writer that takes its lock after that read finds
         // the new token, and one that took it before is the holder that the wait sees (docs/spec/collect.md#collect-fence).
         let stopped = async {
             store.fence_collect().await?;
-            writers_stopped(store, bound).await
+            writers_stopped(store, bound, held).await
         };
         match stopped.await {
             Ok(()) => Ok(pause),
@@ -1398,14 +1454,18 @@ async fn free(pause: Option<Pause>) {
 /// reads `prune_pause` under its lock before it writes, and its earlier process has nothing left that runs. Writers that
 /// have stopped at the call pass also with a `bound` of 0. Each read has the bound `STOP_WAIT` whatever `bound` is, so a
 /// hung read never hangs the prune. At `bound`: `Err(CollectNotStopped)`, exit 1, which names a writer and what still
-/// ran of it.
-async fn writers_stopped(store: &Store, bound: Duration) -> Result<(), Error> {
+/// ran of it. The caller holds the job lock of the import run `held`.
+async fn writers_stopped(
+    store: &Store,
+    bound: Duration,
+    held: Option<NonZeroU16>,
+) -> Result<(), Error> {
     let called = tokio::time::Instant::now();
     loop {
         let read = async {
             match store.what_runs(BodyWriter::Collect).await? {
                 Runs::Nothing => {
-                    let live = store.live_imports().await?;
+                    let live = store.live_imports(held).await?;
                     let first = live.first().copied();
                     Ok(first.map(|(run, runs)| (BodyWriter::Import(run), runs)))
                 }
@@ -1472,6 +1532,8 @@ pub(super) enum Form {
     Provenance(Vec<u32>),
     /// One kind of `--kinds`, `--author`, `--id`: the events that a selection finds, by their keys in `prune_keys`.
     Keys(Select),
+    /// `--import`: the sightings of a run, and the events that only it brought, by their keys in `prune_keys`.
+    Import(NonZeroU16),
     /// One kind of `--kinds --to`: the rows of a kind above a level, written again at that level.
     Level(Rewrite),
 }
@@ -1483,6 +1545,7 @@ impl Form {
             Form::Keep(_) => "keep",
             Form::Provenance(_) => "provenance",
             Form::Keys(select) => select.what(),
+            Form::Import(_) => "import",
             Form::Level(_) => "level",
         }
     }
@@ -1494,6 +1557,7 @@ impl Form {
                 serde_json::to_string(self.months()).unwrap_or_default()
             }
             Form::Keys(select) => select.arg(),
+            Form::Import(run) => run.to_string(),
             Form::Level(rewrite) => rewrite.arg(),
         }
     }
@@ -1505,6 +1569,7 @@ impl Form {
                 .ok()
                 .map(|[month]: [u32; 1]| Form::Keep(month)),
             "provenance" => serde_json::from_str(arg).ok().map(Form::Provenance),
+            "import" => arg.parse().ok().map(Form::Import),
             "level" => Rewrite::parse(arg).map(Form::Level),
             _ => Select::parse(what, arg).map(Form::Keys),
         }
@@ -1516,7 +1581,7 @@ impl Form {
         match self {
             Form::Months(_) | Form::Keep(_) => TABLES.to_vec(),
             Form::Provenance(_) => pointers.to_vec(),
-            Form::Keys(_) => [&pointers[..], &["events"]].concat(),
+            Form::Keys(_) | Form::Import(_) => [&pointers[..], &["events"]].concat(),
             Form::Level(_) => vec!["events"],
         }
     }
@@ -1524,7 +1589,20 @@ impl Form {
     /// A form that removes events pauses collect (docs/spec/collect.md#prune-pause, step 1); `--provenance` and
     /// `--to` keep every body.
     fn removes_events(&self) -> bool {
-        matches!(self, Form::Months(_) | Form::Keep(_) | Form::Keys(_))
+        !matches!(self, Form::Provenance(_) | Form::Level(_))
+    }
+
+    /// A form that names its events by key: step 1 writes them into `prune_keys`, and the end deletes them.
+    fn has_keys(&self) -> bool {
+        matches!(self, Form::Keys(_) | Form::Import(_))
+    }
+
+    /// The run of `--import`.
+    fn import(&self) -> Option<NonZeroU16> {
+        match self {
+            Form::Import(run) => Some(*run),
+            _ => None,
+        }
     }
 
     /// The months of a drop, the `removed` marker; empty for the other forms.
@@ -1532,7 +1610,7 @@ impl Form {
         match self {
             Form::Months(months) | Form::Provenance(months) => months,
             Form::Keep(month) => std::slice::from_ref(month),
-            Form::Keys(_) | Form::Level(_) => &[],
+            Form::Keys(_) | Form::Import(_) | Form::Level(_) => &[],
         }
     }
 
@@ -1540,7 +1618,7 @@ impl Form {
     /// a removal of events; `tags` after `--to meta`, whose rows keep only `d`; none when every event keeps its tags.
     fn locators(&self) -> &'static [Locator] {
         match self {
-            Form::Months(_) | Form::Keep(_) | Form::Keys(_) => &LOCATORS,
+            Form::Months(_) | Form::Keep(_) | Form::Keys(_) | Form::Import(_) => &LOCATORS,
             Form::Level(Rewrite {
                 to: Poorer::Meta, ..
             }) => &[Locator::Tags],
@@ -1555,6 +1633,7 @@ impl Form {
             Form::Keep(month) => format!("keep {}", partition_name(*month)),
             Form::Provenance(months) => format!("provenance {}", span(months)),
             Form::Keys(select) => select.describe(),
+            Form::Import(run) => format!("import {run}"),
             Form::Level(rewrite) => rewrite.describe(),
         }
     }
@@ -1702,8 +1781,11 @@ async fn steps(
     if let Some(pause) = pause {
         pause.prove().await?;
     }
-    let rebuilds = queue_rebuilds(store, lock, run.id, &months, run.form.locators()).await?;
-    if let Form::Keys(_) = run.form {
+    let mut rebuilds = queue_rebuilds(store, lock, run.id, &months, run.form.locators()).await?;
+    if let Form::Import(import) = run.form {
+        rebuilds.extend(import::forget(store, lock, run.id, import).await?);
+    }
+    if run.form.has_keys() {
         keys::forget(store, lock, run.id).await?;
     }
     run.log(store, lock, "done").await?;
@@ -1722,7 +1804,7 @@ async fn remove(
         return Ok(None);
     }
     for step in run.step + 1..=3 {
-        if step == 1 && !matches!(run.form, Form::Keys(_)) {
+        if step == 1 && !run.form.has_keys() {
             continue;
         }
         run.rows += work(store, lock, run, step).await?;
@@ -1742,6 +1824,10 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
             keys::write(store, lock, run.id, *select).await?;
             0
         }
+        (Form::Import(import), 1) => {
+            import::write(store, lock, run.id, *import).await?;
+            0
+        }
         (Form::Keep(month), 2) => {
             drop_pointers(store, lock, &[*month]).await?
                 + drop_partitions(store, lock, "samples", &[*month]).await?
@@ -1759,6 +1845,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
         }
         (Form::Provenance(months), 2) => drop_pointers(store, lock, months).await?,
         (Form::Keys(_), 2) => keys::pointers(store, lock, run.id).await?,
+        (Form::Import(import), 2) => import::pointers(store, lock, run.id, *import).await?,
         (Form::Level(rewrite), 2) => {
             level::insert(store, lock, *rewrite).await?;
             0
@@ -1770,6 +1857,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
         }
         (Form::Provenance(_), _) => 0,
         (Form::Keys(select), _) => keys::events(store, lock, run.id, *select).await?,
+        (Form::Import(_), _) => import::events(store, lock, run.id).await?,
         (Form::Level(rewrite), _) => level::delete(store, lock, *rewrite).await?,
     })
 }
@@ -1788,6 +1876,10 @@ async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop
             // an audit of a removed id is then a row whose body step 3 dropped. With the writer stopped, the rows of
             // the keys go again.
             run.rows += keys::pointers(store, lock, run.id).await?;
+            keys::months(store, run.id).await?
+        }
+        Form::Import(import) => {
+            run.rows += import::pointers(store, lock, run.id, *import).await?;
             keys::months(store, run.id).await?
         }
         Form::Provenance(months) => months.clone(),
@@ -1916,7 +2008,8 @@ async fn queue_rebuilds(
     months: &[u32],
     locators: &[Locator],
 ) -> Result<Vec<String>, Error> {
-    if locators.is_empty() {
+    // No month: `--import` of a run whose events another source saw too, so no locator lost a row.
+    if locators.is_empty() || months.is_empty() {
         return Ok(Vec::new());
     }
     let args = serde_json::json!({ "prune": id, "months": months });
@@ -1979,6 +2072,7 @@ impl PruneDoc {
         match self.what.as_str() {
             "months" => self.plan_months(&mut s),
             "provenance" => self.plan_provenance(&mut s),
+            "import" => self.plan_import(&mut s),
             _ => self.plan_rewrite(&mut s, marks),
         }
         s
@@ -2021,6 +2115,7 @@ impl PruneDoc {
                     free,
                 );
             }
+            "import" => self.undid(&mut s, marks),
             _ => self.rewrote(&mut s, marks),
         }
         s
@@ -2028,12 +2123,16 @@ impl PruneDoc {
 
     /// Whether the plan found a row to remove or to rewrite.
     fn found(&self) -> bool {
-        !self.months.is_empty() || !self.samples_months.is_empty()
+        let run = self.import.as_ref().is_some_and(|i| i.source.is_some());
+        run || !self.months.is_empty() || !self.samples_months.is_empty()
     }
 
     fn nothing(&self) -> String {
         let before = self.before.as_deref().unwrap_or_default();
         let kinds: Vec<u16> = self.kinds.iter().map(|k| k.kind).collect();
+        if let Some(import) = &self.import {
+            return format!("nothing to remove: no import {}", import.import_id);
+        }
         match (self.what.as_str(), &self.to, &self.author, &self.event) {
             ("months", ..) => format!("nothing to drop before {before}"),
             ("provenance", ..) => {
@@ -2090,6 +2189,77 @@ impl PruneDoc {
         s.push_str(KEPT_COUNTS);
     }
 
+    fn plan_import(&self, s: &mut String) {
+        let Some(import) = &self.import else { return };
+        let ImportDoc {
+            import_id: run,
+            sightings,
+            events_kept: kept,
+            ..
+        } = import;
+        let mut lines = vec![match (&import.source, &import.day) {
+            (Some(source), Some(day)) => format!("import {run} · {source} · {day}"),
+            _ => format!("import {run} · no row says what it read"),
+        }];
+        let events = self.events.unwrap_or_default();
+        lines.push(format!(
+            "{} sighting{} with src = {run}",
+            thousands(*sightings),
+            plural_of(*sightings)
+        ));
+        lines.push(format!(
+            "{} event{} that no other source saw",
+            thousands(events),
+            plural_of(events)
+        ));
+        if *kept > 0 {
+            lines.push(format!(
+                "{} event{} without provenance stay: collect can have brought them",
+                thousands(*kept),
+                plural_of(*kept)
+            ));
+        }
+        lines.push("the relays that it added to the registry stay".to_owned());
+        block(s, "plan", &lines);
+        if !self.months.is_empty() {
+            block(s, "frees", &self.compacted());
+        }
+        block(
+            s,
+            "rebuild",
+            &[
+                format!("every statistics table, without import {run}:"),
+                "an import is not an observation".to_owned(),
+            ],
+        );
+    }
+
+    /// The result of `--import`.
+    fn undid(&self, s: &mut String, marks: Marks) {
+        let Some(import) = &self.import else { return };
+        let events = self.events.unwrap_or_default();
+        let _ = writeln!(
+            s,
+            "{} removed import {}: {} sighting{}, {} event{}",
+            marks.ok,
+            import.import_id,
+            thousands(import.sightings),
+            plural_of(import.sightings),
+            thousands(events),
+            plural_of(events)
+        );
+        let locators = LOCATORS.map(|l| format!("rebuild:{}", l.as_str()));
+        let statistics = self.rebuilds.iter().filter(|job| !locators.contains(job));
+        let tables = statistics.count();
+        let _ = writeln!(
+            s,
+            "queued {} for compaction and {tables} statistics table{} for rebuild",
+            partitions(self.months.len()),
+            plural(tables)
+        );
+        let _ = writeln!(s, "progress: bigbrotr status");
+    }
+
     /// The result of a drop of whole months.
     fn dropped(&self, s: &mut String, marks: Marks, done: &str, free: u64) {
         let n = self.months.len();
@@ -2143,23 +2313,9 @@ impl PruneDoc {
             );
         }
         block(s, "plan", &lines);
-        block(
-            s,
-            "frees",
-            &[
-                format!(
-                    "about {} (estimate), as maintain compacts",
-                    gigabytes(self.bytes)
-                ),
-                format!(
-                    "{} ({}),",
-                    partitions(self.months.len()),
-                    span(&self.months)
-                ),
-                "one at a time at its daily heavy hour, above the history guard".to_owned(),
-                "statistics keep these rows until the next rebuild".to_owned(),
-            ],
-        );
+        let mut frees = self.compacted();
+        frees.push("statistics keep these rows until the next rebuild".to_owned());
+        block(s, "frees", &frees);
         for group in self.kind_groups() {
             let kinds: Vec<u16> = group.iter().map(|k| k.kind).collect();
             let _ = writeln!(
@@ -2170,6 +2326,22 @@ impl PruneDoc {
                 marks.ok
             );
         }
+    }
+
+    /// What a form that rewrites partitions frees, and when.
+    fn compacted(&self) -> Vec<String> {
+        vec![
+            format!(
+                "about {} (estimate), as maintain compacts",
+                gigabytes(self.bytes)
+            ),
+            format!(
+                "{} ({}),",
+                partitions(self.months.len()),
+                span(&self.months)
+            ),
+            "one at a time at its daily heavy hour, above the history guard".to_owned(),
+        ]
     }
 
     /// The kinds of the list, each alone; consecutive kinds with no row and one level in the file together, so a range

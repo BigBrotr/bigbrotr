@@ -111,6 +111,49 @@ pub async fn running_imports(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, 
     Ok(runs)
 }
 
+/// What the job row of an import run says of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRow {
+    /// `running` also when the process of the run went before its end.
+    pub state: State,
+    /// `imports.source`; `None` for a run that wrote no checkpoint yet.
+    pub source: Option<String>,
+    pub started: Option<SystemTime>,
+}
+
+/// The job row of the import run `run`; `None` for a number that no run has, and for a run that `prune --import`
+/// removed.
+pub async fn import(c: &impl GenericClient, run: NonZeroU16) -> Result<Option<ImportRow>, Error> {
+    let at = "read the job row of an import";
+    let row = c
+        .query_opt(
+            "SELECT state, checkpoint -> 'source' ->> 'name', started FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1",
+            &[&BodyWriter::Import(run).to_string()],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map(|r| {
+        Ok(ImportRow {
+            state: get(&r, 0, at)?,
+            source: get(&r, 1, at)?,
+            started: get(&r, 2, at)?,
+        })
+    })
+    .transpose()
+}
+
+/// Deletes the job row of the import run `run`, by which `import` finds the run of a source again: the next import of
+/// the same source is then a new run (docs/spec/data.md#prune).
+pub async fn forget_import(c: &impl GenericClient, run: NonZeroU16) -> Result<(), Error> {
+    c.execute(
+        "DELETE FROM job WHERE name = $1",
+        &[&BodyWriter::Import(run).to_string()],
+    )
+    .await
+    .map_err(pg_error("delete the job row of an import"))?;
+    Ok(())
+}
+
 /// Writes a new row of `name` in state `running` since `at` and returns its id.
 pub async fn start(
     c: &impl GenericClient,

@@ -1,5 +1,5 @@
-//! The room of a rewrite (docs/spec/flow.md#disk, "Freeing space under the guards"). A prune by kind, author or id
-//! deletes rows with a lightweight delete or writes poorer copies; it frees space only when maintain compacts the
+//! The room of a rewrite (docs/spec/flow.md#disk, "Freeing space under the guards"). A prune by kind, author or id, or
+//! of an import, deletes rows with a lightweight delete or writes poorer copies; it frees space only when maintain compacts the
 //! partition, and needs room for one partition until then. So it runs under the history guard, never under the
 //! collection guard, one partition at a time, smallest first, and only while free space minus the partition stays
 //! above the engine refusal. A drop runs under every guard and reads none of this.
@@ -13,7 +13,7 @@
 //! that the steps rewrite. With none, the prune exits 1 (not enough disk: a retry with room goes on,
 //! docs/spec/cli.md#exit-codes), and a start leaves the row `running` and takes no pause for it.
 
-use super::{Form, Run, Stop, keys, level, partition_name};
+use super::{Form, Run, Stop, import, keys, level, partition_name};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::ops::gigabytes;
@@ -141,6 +141,7 @@ async fn next_refusal(
 ) -> Result<Option<String>, Error> {
     let next = match form {
         Form::Keys(select) => keys::next(store, id, *select, step).await?,
+        Form::Import(run) => import::next(store, id, *run, step).await?,
         Form::Level(rewrite) => level::next(store, *rewrite, step)
             .await?
             .map(|p| ("events", p)),
@@ -160,7 +161,7 @@ pub(super) async fn refuses(store: &Store, form: &Form) -> Result<Option<String>
 /// The detail of a rewrite refused for `why` before its step 0.
 pub(super) fn refused(why: &str) -> String {
     format!(
-        "{why}; a prune by kind, author or id, or --to, needs room for one partition until maintain compacts it"
+        "{why}; a prune by kind, author, id or import, or --to, needs room for one partition until maintain compacts it"
     )
 }
 
