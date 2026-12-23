@@ -124,7 +124,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.tests != 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 19
+    timeout-minutes: 29
     strategy:
       fail-fast: false
       matrix:
@@ -141,10 +141,13 @@ jobs:
       failed_6: ${{ steps.failed.outputs.failed_6 }}
     steps:
       - uses: actions/checkout@v7
+      - id: profile                           # the build profiles, which the action's own hash does not read
+        run: echo "key=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
         with:
-          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
-          shared-key: workspace-${{ hashFiles('Cargo.toml') }}   # each share needs the same dependencies; the job caches saves them
+          # With the profiles, not the whole Cargo.toml: after any other change the last entry of dev is restored,
+          # and only the new dependencies are compiled (170 to 280 s more a share without it, 2026-12-23).
+          shared-key: workspace-${{ steps.profile.outputs.key }}   # each share needs the same dependencies; the job caches saves them
           save-if: false
       # The test runner of the gate (tools/gate): a prebuilt binary, not a build from source. The version of the
       # development host on 2026-12-20: tools/gate and tools/merge-train read its lines, and each fails loudly on a
@@ -153,7 +156,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.154
       - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
-        timeout-minutes: 16
+        timeout-minutes: 26                   # a cold build takes 3 to 6 min of it, after a change of a build profile
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
         run: |
@@ -203,10 +206,13 @@ jobs:
     timeout-minutes: 13
     steps:
       - uses: actions/checkout@v7
+      - id: profile                           # the build profiles, which the action's own hash does not read
+        run: echo "key=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
         with:
-          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
-          shared-key: checks-${{ hashFiles('Cargo.toml') }}   # clippy builds other artefacts than cargo test
+          # With the profiles, not the whole Cargo.toml: after any other change the last entry of dev is restored,
+          # and only the new dependencies are compiled (170 to 280 s more a share without it, 2026-12-23).
+          shared-key: checks-${{ steps.profile.outputs.key }}   # clippy builds other artefacts than cargo test
           save-if: false
       # The fast gate runs the design check when design/ differs from origin/dev, and always with no origin/dev
       # (tools/gate). The checkout of a train branch has only that branch.
@@ -239,10 +245,12 @@ jobs:
     name: caches ${{ matrix.key }}
     steps:
       - uses: actions/checkout@v7
+      - id: profile                           # the build profiles, which the action's own hash does not read
+        run: echo "key=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ matrix.key }}-${{ hashFiles('Cargo.toml') }}   # the names that the other jobs restore
+          shared-key: ${{ matrix.key }}-${{ steps.profile.outputs.key }}   # the names that the other jobs restore
           cache-on-failure: false
       - name: Build what the cache holds
         if: steps.cache.outputs.cache-hit != 'true'
@@ -264,7 +272,7 @@ jobs:
     if: needs.changed.outputs.release != 'false'
     runs-on: ubuntu-latest
     # Above the sum of the limits of its steps, so that a step that hangs fails the job. The slowest run seen: 602 s.
-    timeout-minutes: 28
+    timeout-minutes: 34
     env:
       IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}
     steps:
@@ -283,13 +291,16 @@ jobs:
         run: |
           until grep -q ' Compiling bigbrotr v' "$RUNNER_TEMP/image.log" 2> /dev/null || [ -e "$RUNNER_TEMP/image.rc" ]; do sleep 2; done
           tail -n 3 "$RUNNER_TEMP/image.log"
+      - id: profile                           # the build profiles, which the action's own hash does not read
+        run: echo "key=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
         with:
-          # With Cargo.toml: the action's own hash does not read [profile.*], and a change there left a stale cache.
-          shared-key: workspace-${{ hashFiles('Cargo.toml') }}
+          # With the profiles, not the whole Cargo.toml: after any other change the last entry of dev is restored,
+          # and only the new dependencies are compiled (170 to 280 s more a share without it, 2026-12-23).
+          shared-key: workspace-${{ steps.profile.outputs.key }}
           save-if: false
       - name: Beside the image build, the test binary of the release tests and the engines of the loopback check
-        timeout-minutes: 8                    # 47 s with a warm cache; a new Cargo.toml has none: a cold build
+        timeout-minutes: 14                   # 47 s with a warm cache; a cold build takes about 10 min beside the image
         run: |
           docker compose up -d --wait clickhouse postgres > "$RUNNER_TEMP/engines.log" 2>&1 &
           engines=$!

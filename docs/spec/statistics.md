@@ -1316,41 +1316,32 @@ The pairs come from one array per event, not from a join of the pairs with thems
 ```sql
 -- The content groups of month M: the connected components of the pairs contained both ways.
 -- One row per relay of the stored set: relay, grp = the lowest relay id of its group.
-WITH RECURSIVE
+WITH
 p AS (SELECT r1, r2, sum(n) AS n FROM bigbrotr.overlap WHERE month = {M} GROUP BY r1, r2),  -- sums the slices
 ev AS (SELECT r1 AS relay, n FROM p WHERE r1 = r2),                -- the stored set, events per relay
-e AS (           -- the pairs that join a group; stored both ways, so both edge directions are here
+e AS (           -- the pairs that join a group, both ways, and each relay of the set with itself
   SELECT p.r1 AS a, p.r2 AS b FROM p
   INNER JOIN ev AS ea ON ea.relay = p.r1
   INNER JOIN ev AS eb ON eb.relay = p.r2
-  WHERE p.r1 != p.r2 AND p.n >= {group_min_shared}
-    AND p.n / ea.n >= {group_containment} AND p.n / eb.n >= {group_containment}),
-pos AS (SELECT a AS relay, toUInt32(row_number() OVER (ORDER BY a)) AS i FROM (SELECT DISTINCT a FROM e)),
-g AS (           -- ids[i]: the i-th relay in a pair, by id; adj[i]: the positions of its partners
-  SELECT arrayMap(x -> x.2, s) AS ids, arrayMap(x -> x.3, s) AS adj
-  FROM (SELECT arraySort(x -> x.1, groupArray((pa.i, pa.relay, nb))) AS s
-        FROM (SELECT e.a AS a, groupArray(pb.i) AS nb FROM e INNER JOIN pos AS pb ON pb.relay = e.b GROUP BY e.a) AS q
-        INNER JOIN pos AS pa ON pa.relay = q.a)),
-r AS (           -- one row per round; lab[i]: a position in the group of ids[i]; it only goes down
-  SELECT 0 AS round, arrayMap(i -> toUInt32(i), arrayEnumerate(ids)) AS lab, 1 AS changed FROM g
-  UNION ALL
-  SELECT round + 1,
-         arrayFold((acc, t) ->                              -- 32 steps per round; one step:
-           arrayMap(m -> acc[m],                            -- 2. then the label of that label
-             arrayMap((l, nb) -> arrayMin(arrayPushBack(arrayMap(j -> acc[j], nb), l)),
-                      acc, adj)),                           -- 1. the lowest label of the relay and its partners
-           range(32), lab) AS nlab,
-         nlab != lab
-  FROM r CROSS JOIN g WHERE changed = 1)                   -- stops after the first round with no change
-SELECT ev.relay AS relay, if(c.grp = 0, ev.relay, c.grp) AS grp    -- a relay in no pair is a group of one
-FROM ev LEFT JOIN (
-  SELECT x.1 AS relay, g.ids[x.2] AS grp
-  FROM (SELECT lab FROM r WHERE changed = 0) AS f CROSS JOIN g
-  ARRAY JOIN arrayZip(g.ids, f.lab) AS x) AS c ON c.relay = ev.relay
+  WHERE p.r1 = p.r2 OR (p.n >= {group_min_shared}
+    AND p.n / ea.n >= {group_containment} AND p.n / eb.n >= {group_containment})),
+g AS (           -- ids[i]: the i-th relay of the set, by id; adj[i]: the positions of its partners and its own
+  SELECT arrayMap(x -> x.1, s) AS ids, arrayMap(x -> x.2, s) AS adj
+  FROM (SELECT arraySort(groupArray((a, nb))) AS s
+        FROM (SELECT a, groupArray(i) AS nb FROM (SELECT a, dense_rank() OVER (ORDER BY b) AS i FROM e) GROUP BY a))),
+f AS (           -- lab[i]: the lowest relay of the group of ids[i] in the pairs so far; at first each one is alone
+  SELECT ids, arrayFold(
+    (lab, nb) -> arrayMap(l -> if(has(arrayDistinct(arrayMap(j -> lab[j], nb)) AS met, l), arrayMin(met), l), lab),
+    adj, ids) AS lab FROM g)    -- one step per relay: the groups that its partners are in become one
+SELECT x.1 AS relay, x.2 AS grp FROM f ARRAY JOIN arrayZip(ids, lab) AS x
 -- the read: distinct content groups = uniqExact(grp); a relay outside the stored set is a group of one
 ```
 
-Why this method. ClickHouse 26.8 has `WITH RECURSIVE` with `UNION ALL` only: `UNION DISTINCT` fails with `UNSUPPORTED_METHOD` (measured on 26.8.59.11). With `UNION ALL`, a walk over pairs does not stop on a cycle, and every pair is stored both ways. So the query keeps the whole state in one row: an array with one label per relay in a pair. One step gives each relay the lowest label of itself and its partners, then the label of that label. A label only goes down, and it always names a relay of the same component. When a round changes nothing, each component has one label: its lowest relay id. The result is exact, not an estimate. Bound: after t steps, the label of a relay is at most the lowest position within t pairs of it, so 999 steps are enough for 1,000 relays. At 32 steps per round (start value; it changes only the speed) that is at most 33 rounds, under the limit `max_recursive_cte_evaluation_depth` of 1,000 (the 26.8 default). Why 32 steps per round: the recursion reads the `overlap` rows of M again in every round. With one step per round, 1,000 relays in one chain with scrambled ids took 242 rounds and 7.7 s (measured); with 32 steps per round, 7 rounds and 0.50–0.59 s (measured). Measured on synthetic months of 1,000 relays at the start values (development container, ClickHouse 26.8.59.11, 4 runs): one chain with ids in order 0.22–0.32 s; one chain with scrambled ids 0.50–0.59 s; every relay paired with every other (999,000 rows) 0.83–1.11 s; 500 groups of two 0.19–0.27 s. Real months have few qualifying pairs; their time is not measured.
+Why this method. The query keeps the whole state in one row: an array with one label per relay of the stored set, at first its own id. It takes the relays one after the other: the groups that the relay and its partners are in become one, under their lowest label. When a relay has had its step, it and all its partners have one label, and a later step changes equal labels together, so after the last relay two relays have one label exactly when a path of pairs joins them. The result is exact, not an estimate, and it needs no second pass over the pairs. Bound: one step per relay, at most 1,000, and each step passes once over the labels; the steps together join at most 999 groups.
+
+<a id="no-recursion"></a>**No recursive statement.** No statement that runs in a workload with CPU slots ([flow.md#reader-limits](flow.md#reader-limits)) uses `WITH RECURSIVE`. The server runs each round of it in an inner pipeline while the outer one keeps its slot; when the slots are taken, the statement waits for itself until its time limit, and every other read of the workload waits too. Measured with 2 slots, as on a host with 4 cores (ClickHouse 26.8.73.10, 4 cores, 1,000 relays): a recursive form of this query stood in 3 of 3 runs on 500 groups of two, with no other statement beside it; the form above ended in 292 of 292 rounds of 6 at once over months of five shapes, each in at most 0.41 s, and in 63 of 63 rounds with 1 slot.
+
+Measured on synthetic months of 1,000 relays at the start values (the same server, 2 slots, best of 3): one chain, with ids in order or scrambled, 0.04 s; 500 groups of two 0.04 s; two groups of 500 where each relay is paired with every other 0.19 s; one such group of all (999,000 rows) 0.26 s; at most 72 MB. Twelve such months, 4 at once as the read asks them: 0.3 s for groups of two, 1.8 s for one group of all. Real months have few qualifying pairs; their time is not measured.
 
 Release: v0.4 (first set)
 
