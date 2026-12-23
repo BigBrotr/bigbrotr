@@ -49,7 +49,8 @@ impl chain::Clock for Jump {
 }
 
 /// The clock of the dialer: a wait ends at once and moves it, as the 20 s from an `open` to its `GET`.
-struct Skip(TokioClock, Mutex<Duration>);
+#[derive(Default)]
+pub(crate) struct Skip(TokioClock, Mutex<Duration>);
 
 impl Clock for Skip {
     fn now(&self) -> Duration {
@@ -168,7 +169,7 @@ async fn checks_dial() {
         "{engines:?}"
     );
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let clock: Arc<dyn Clock> = Arc::new(Skip(TokioClock::default(), Mutex::default()));
+    let clock: Arc<dyn Clock> = Arc::new(Skip::default());
     let gap = Duration::from_millis(200);
     let net = net(
         crate::config::Identity::default().guard(engines),

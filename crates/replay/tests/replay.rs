@@ -2103,6 +2103,26 @@ fn no_eose_limit_zero_gets_live_only() {
     assert_eq!((counters.eoses, counters.closes), (0, 1));
 }
 
+/// Property: a `NoEoseOf` relay sends no `EOSE` to the subscriptions whose id starts with its `sub`, and one to each
+/// other; both get their stored event. Source of truth: the event published here and the pong after each step.
+#[test]
+fn no_eose_of_one_subscription() {
+    let stored = fixtures::synthetic(1);
+    let rt = runtime();
+    let mut cfg = config(stored.clone(), 0, Rate::off());
+    cfg.hostile = vec![Hostile::NoEoseOf { sub: "gap" }];
+    let handle = rt.block_on(Server::spawn(cfg)).unwrap();
+    let mut ws = connect(&handle, 0);
+    for (n, sub, eose) in [(1, "gap", false), (2, "live", true), (3, "gap-1", false)] {
+        send(&mut ws, &json!(["REQ", sub, {"limit": 1}]));
+        let mut answer = until_pong(&mut ws, n);
+        if eose {
+            assert_eq!(answer.pop(), Some(json!(["EOSE", sub])));
+        }
+        assert_eq!(copies(&answer), [(sub.to_owned(), stored[0].id)]);
+    }
+}
+
 /// Property: the served log of a `NoEose` relay has one line per copy sent: the stored answer with method `req`, the
 /// published events with method `live`, and no other line. Source of truth: the copies the client read, each
 /// classified by whether the test published it, and the pong after them, which comes after their log lines.

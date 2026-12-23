@@ -1316,7 +1316,12 @@ impl Relay {
                         c.send_text(&wire::event_msg(&sub, &hostile::forged(e)));
                     }
                 }
-                if mode != Some(Hostile::NoEose) {
+                let no_eose = match &mode {
+                    Some(Hostile::NoEose) => true,
+                    Some(Hostile::NoEoseOf { sub: of }) => sub.starts_with(of),
+                    _ => false,
+                };
+                if !no_eose {
                     c.send_text(&wire::eose_msg(&sub));
                     self.counters.eoses += 1;
                 }
