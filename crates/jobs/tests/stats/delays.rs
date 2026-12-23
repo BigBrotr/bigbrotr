@@ -747,6 +747,10 @@ async fn the_list_before_a_removed_one_holds_again() {
     list(&mut rows, 1, T - 177 * DAY, D, &[(A, "")]);
     list(&mut rows, 1, T - 147 * DAY, D, &[(C, "")]);
     rows.event(1, 1, T, D, &[(1, "live", x), (5, "live", x + 64)]);
+    // `keep` leaves the three newest months of the record: with these two, of an author with no list, July is not one.
+    for days in [90, 60] {
+        rows.event(2, 1, T - days * DAY, D, &[(1, "live", x)]);
+    }
     rows.write(&rig).await;
     rig.run(D).await;
     let on_c = format!("5 202612 7 {D} 1");
