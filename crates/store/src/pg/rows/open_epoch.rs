@@ -11,6 +11,7 @@ use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{Client, GenericClient};
 
 use super::get;
+use super::marked_day::{LOCATORS, Locator};
 use crate::pg::lock::Key;
 use crate::{Error, pg_error};
 
@@ -65,8 +66,16 @@ impl<'a> FromSql<'a> for BodyWriter {
 /// a take whose answer was lost, and nothing was sent under it. So its take runs on the connection of the collect
 /// lock.
 ///
+/// `days`: the insert days of the bodies of an import block, which `release` marks; none for collect, whose journal
+/// and marks keep its locators whole.
+///
 /// After an error the transaction can be open or committed: the caller closes the connection, or ends.
-pub async fn take(c: &Client, writer: BodyWriter, seal_ms: i64) -> Result<u64, Error> {
+pub async fn take(
+    c: &Client,
+    writer: BodyWriter,
+    seal_ms: i64,
+    days: &[i32],
+) -> Result<u64, Error> {
     let at = "take an epoch number";
     let lost = match writer {
         BodyWriter::Collect => "; DELETE FROM open_epoch WHERE writer = 'collect'",
@@ -77,15 +86,19 @@ pub async fn take(c: &Client, writer: BodyWriter, seal_ms: i64) -> Result<u64, E
         Key::EPOCH_NUMBER.sql()
     );
     let writer = writer.to_string();
-    let values: [(&(dyn ToSql + Sync), Type); 2] = [(&seal_ms, Type::INT8), (&writer, Type::TEXT)];
+    let values: [(&(dyn ToSql + Sync), Type); 3] = [
+        (&seal_ms, Type::INT8),
+        (&writer, Type::TEXT),
+        (&days, Type::INT4_ARRAY),
+    ];
     // The three requests go out in this order, none waits for the answer before it: a client that stalls holds the
     // lock, and with it the takes of every other writer, for no longer than the server needs.
     let (begun, number, committed) = tokio::join!(
         biased;
         c.batch_execute(&begin),
         c.query_typed_one(
-            "INSERT INTO open_epoch (epoch, writer) \
-             SELECT greatest($1, 1, 1 + (SELECT max(epoch) FROM batch), 1 + (SELECT max(epoch) FROM open_epoch)), $2 \
+            "INSERT INTO open_epoch (epoch, writer, days) \
+             SELECT greatest($1, 1, 1 + (SELECT max(epoch) FROM batch), 1 + (SELECT max(epoch) FROM open_epoch)), $2, $3 \
              RETURNING epoch",
             &values,
         ),
@@ -111,6 +124,17 @@ pub(crate) async fn writers(c: &Client) -> Result<Vec<BodyWriter>, Error> {
     .collect()
 }
 
+/// The open numbers, each with its writer.
+pub(crate) async fn list(c: &impl GenericClient) -> Result<Vec<(i64, BodyWriter)>, Error> {
+    let at = "read the open epoch numbers";
+    c.query("SELECT epoch, writer FROM open_epoch ORDER BY epoch", &[])
+        .await
+        .map_err(pg_error(at))?
+        .iter()
+        .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
+        .collect()
+}
+
 /// Deletes the row of `epoch`, in the transaction that writes its `batch` row: the number is acknowledged.
 pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Error> {
     let epoch = i64::try_from(epoch).unwrap_or(i64::MAX);
@@ -123,13 +147,28 @@ pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Erro
 /// Deletes every row of `writer`, and returns how many. Only after that writer has stopped
 /// (docs/spec/data.md#writer-stopped): a row of the record that lands under a number later can be below a position
 /// that a walk by arrival has passed.
+///
+/// The same statement marks the `days` of each row for the four locators: the block stopped after its bodies, perhaps,
+/// and no later run writes their locator rows, as it finds the bodies stored. So the rebuild of the marked days does
+/// (docs/spec/data.md#locators), and until then a read by a locator says that the day is incomplete.
 pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, Error> {
-    c.execute(
-        "DELETE FROM open_epoch WHERE writer = $1",
-        &[&writer.to_string()],
-    )
-    .await
-    .map_err(pg_error(format!("release the epoch numbers of {writer}")))
+    let at = format!("release the epoch numbers of {writer}");
+    let row = c
+        .query_one(
+            "WITH gone AS (DELETE FROM open_epoch WHERE writer = $1 RETURNING epoch, days), \
+             marks AS (INSERT INTO marked_day (tbl, ins, since) \
+               SELECT tbl, ins, to_timestamp(min(epoch) / 1000.0) \
+               FROM gone, unnest(days) AS ins, unnest($2::text[]) AS tbl GROUP BY tbl, ins \
+               ON CONFLICT (tbl, ins) DO NOTHING) \
+             SELECT count(*) FROM gone",
+            &[
+                &writer.to_string(),
+                &LOCATORS.map(Locator::as_str).as_slice(),
+            ],
+        )
+        .await
+        .map_err(pg_error(at.clone()))?;
+    get::<i64>(&row, 0, &at).map(|n| u64::try_from(n).unwrap_or(0))
 }
 
 /// The end of the walk by arrival: the last acknowledged epoch below every open one, as the smaller of the highest

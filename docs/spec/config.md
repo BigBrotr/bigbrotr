@@ -338,7 +338,7 @@ Release: v0.3
 <a id="filters"></a>
 ### What the request filters ask relays for
 
-- With `default = "skip"` and at most 64 kinds kept in total (start value), the REQ and NEG-OPEN filters list the kept kinds, so relays send nothing else. `init --kinds` writes this form.
+- With at most 64 kinds kept in total (start value), the REQ and NEG-OPEN filters list the kept kinds, so relays send nothing else: `default = "skip"` and a short list, the form that `init --kinds` writes, or an open default whose rules skip all the other kinds. The filters of history count without the ephemeral kinds, which they never ask for.
 - Otherwise the filter asks for all kinds and admission drops the skipped ones. NIP-01 filters have no negation. `config check` says which case applies.
 - `skip` inside an open default: relays keep those events and list their ids in NIP-77 sets, so every audit would fetch them again to drop them. Dropped ids stay in the dedupe map for 48 h as skipped; `config check` warns and proposes `meta` (about 42 B per event, estimate), which stops the refetch.
 - Kinds 5 and 62 carry the deletion and vanish requests. When a file keeps replaceable or addressable kinds but stores kind 5 or 62 below `lean`, `bb.current_*` shows deleted and vanished events as live; `config check` warns and proposes `"5" = "lean"` and `"62" = "lean"` ([data.md#current-state](data.md#current-state)).
@@ -1216,7 +1216,7 @@ Release: v0.3 (`--before`), v0.5 (the other forms)
 
 Both remove from events, sightings and transitions, and the `samples` of the `asked_at` months before the first kept month, with the same marker as `prune`. Protections:
 
-- `config check` prints the first kept month and the date of the next removal, and the limit of `keep` for the entity statistics tables: after a rebuild (for example after a change of the relay map) `relay_span`, `author_kind` and `author_relay` cover only the months still in the record, and their views print "since <oldest kept month>"; the period tables keep the removed months ([statistics.md#rebuild](statistics.md#rebuild)). Not printed: in some of them a rebuild can change the rows of the other months too ([statistics.md#rebuild](statistics.md#rebuild), step 5), as in `relay_lag` for the authors whose relay list was in a removed month ([statistics.md#relay-lag](statistics.md#relay-lag)) and `delay_first` for a burst that had events there ([statistics.md#delay-first](statistics.md#delay-first));
+- `config check` prints the first kept month and the date of the next removal, and the limit of `keep` for the entity statistics tables: after a rebuild (for example after a change of the relay map) `relay_span`, `author_kind`, `author_relay`, `current` and `deletion` cover only the months still in the record, and the comments of their views say "A removed month leaves it at the next rebuild"; the period tables keep the removed months ([statistics.md#rebuild](statistics.md#rebuild)). Not printed: in some of them a rebuild can change the rows of the other months too ([statistics.md#rebuild](statistics.md#rebuild), step 5), as in `relay_lag` for the authors whose relay list was in a removed month ([statistics.md#relay-lag](statistics.md#relay-lag)) and `delay_first` for a burst that had events there ([statistics.md#delay-first](statistics.md#delay-first));
 - maintain removes at most one month per round, and `status` announces it 24 h before (`maintain.keep` of [api.md#res-status](api.md#res-status));
 - a copy of what goes: export the announced month alone, with `bigbrotr export --month <YYYY-MM>`, after the round of a day (03:00 UTC). It has the time up to the next round, which removes that month. The announcement of a month stops no export; a removal stops each export that runs, of any month ([data.md#export-prune](data.md#export-prune)). So while one month goes a day, an export of the whole record that needs more than 24 h cannot end: for that one, write `keep = "off"`, and the smaller `keep` again after its end (test `keep::an_announced_month_is_exported`);
 - a month is small below a tenth of a month: 1/30 of the bytes of the 3 newest months (start value). A removal costs the same whatever it frees: a pause of collect and the locators built again.
@@ -1368,7 +1368,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
-# default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
+# default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 

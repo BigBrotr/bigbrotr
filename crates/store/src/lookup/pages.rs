@@ -100,9 +100,7 @@ pub(super) async fn checks(
     }
     window_fields(&mut fields, filter.since, filter.until);
     let (r, hash) = subject(door.store, url, fields).await?;
-    let after: Option<CheckKey> = after
-        .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
-        .transpose()?;
+    let after: Option<CheckKey> = after.map(|c| cursor::key(c, &hash)).transpose()?;
     // the type of a cursor is a word of the enum, never text of the client in the statement
     if let Some((_, t, _, _)) = &after {
         word::<CheckType>(t, "read a cursor of checks").map_err(|_| LookupError::Cursor)?;
@@ -195,9 +193,7 @@ pub(super) async fn sessions(
     }
     window_fields(&mut fields, filter.since, filter.until);
     let (r, hash) = subject(door.store, url, fields).await?;
-    let after: Option<(i64, u64)> = after
-        .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
-        .transpose()?;
+    let after: Option<(i64, u64)> = after.map(|c| cursor::key(c, &hash)).transpose()?;
     let reads = Reads::of(door).await?;
     let mut cond = window("started", filter.since, filter.until);
     if let Some(m) = filter.method {

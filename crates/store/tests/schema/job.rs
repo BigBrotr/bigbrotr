@@ -187,6 +187,7 @@ async fn the_holder_is_the_newest_running_row() {
     .unwrap();
     let nobody = Holder {
         by: None,
+        daily: false,
         id: None,
         started: Some("00:00".to_owned()),
         minutes: Some(1),

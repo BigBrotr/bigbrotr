@@ -1,7 +1,6 @@
 -- Of the canonical relays that collect read from the start of each month of {MONTHS} (YYYYMM) to the end of the insert
 -- day {T}, those that no session gave a second of the month, in the first of the three words that holds
--- (docs/spec/api.md#res-coverage). The relays are those of crates/store/sql/denominators.sql: a session that started, or
--- a try of collect.
+-- (docs/spec/api.md#res-coverage). The relays are those of crates/store/sql/collected.sql.
 WITH
   toDateTime64(toDate({T}) + 1, 3, 'UTC') AS cut,
   arrayMap(m -> (m, toDateTime64(makeDate(intDiv(m, 100), m % 100, 1), 3, 'UTC')), {MONTHS}) AS months,
@@ -13,7 +12,7 @@ WITH
       WHERE started >= first AND started < cut GROUP BY relay
       UNION ALL
       SELECT relay AS address, max(at) AS last FROM bigbrotr.checks
-      WHERE method = 128 AND relay != 0 AND at >= first AND at < cut GROUP BY relay)
+      WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at >= first AND at < cut GROUP BY relay)
     GROUP BY relay),
   asked AS (
     SELECT relay, month, max(covered_s) AS covered, groupUniqArrayArray(mapKeys(statuses)) AS ends

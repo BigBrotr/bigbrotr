@@ -6,22 +6,28 @@
 //!
 //! - the admission stage: each live copy it takes (`Tally::live`), each copy it sends to the chain, with how the dedupe
 //!   map decided it (`Tally::copy`), and the copies that wait in it (`Tally::queue`);
-//! - the governor flow: each acknowledged epoch, with its W and its slowest locator step (`Tally::ack`);
+//! - the governor flow: each acknowledged epoch, with its W, its slowest locator step and the bodies that the chain
+//!   found stored (`Tally::ack`);
 //! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
-//!   the plan (docs/spec/collect.md#history-asks), with the hosts whose pause holds one (`Tally::history`); the
+//!   the plan (docs/spec/collect.md#history-asks), with the hosts that hold one by their pause (`Tally::history`); the
 //!   months of its open windows (`Tally::windows`); and its body fetch (`Tally::fetched`, `Tally::wanted_since`).
 //!
 //! The tick reads the rest at its own instant (`Reading`): the socket states that the relay status rows of the same
-//! tick hold, the host pauses, the pools, the cold bytes, the chain in flight, the byte counters of the sockets and the
-//! cgroup. A rate or a share of copies is of the last minute, each lag a nearest-rank p95 of the last minute, and the
-//! two dedupe shares are since the start.
+//! tick hold, the host pauses, the relays that wait for their host, the pools, the cold bytes, the chain in flight, the
+//! byte counters of the sockets, the time that the verify pool worked and the cgroup. A rate or a share of copies is of
+//! the last minute, each lag a nearest-rank p95 of the last minute, the busy share of the verify pool since the tick
+//! before, the share of known ids that the map answered since the start, and that of repeated bodies since the chain
+//! started.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::{CollectRelays, Ingest};
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::{RelayId, Window};
+use bigbrotr_net::verify::Verify;
+use bigbrotr_store::writer::Ack;
 
 use super::rows::Seen;
 use super::scheduler::plan::{HISTORY_MONTHS, partition};
@@ -46,11 +52,39 @@ pub(super) enum Decided {
     Map,
     /// The fallback read found the body: a known id that needed a read.
     Read,
-    /// A new body: the fallback read found none.
+    /// A body: the fallback read found none, or the queue was full and no read checked it, so it can repeat a stored
+    /// one (`Seen::Unsure`: the chain counts it in `Ack::repeated`).
     New,
-    /// A live copy of an id that the map did not know, written as new while the fallback queue was full: no read
-    /// checked it, so its body can repeat a stored one.
-    Unchecked,
+}
+
+/// The time that the threads of the verify pool worked, read at one instant.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Worked {
+    /// Real time, as the pool counts it: neither the time of the tick nor a clock that steps.
+    pub(super) at: Instant,
+    /// All threads added up, since the start of the pool.
+    pub(super) worked: Duration,
+    pub(super) threads: usize,
+}
+
+impl Worked {
+    pub(super) fn of(pool: &Verify) -> Worked {
+        Worked {
+            at: Instant::now(),
+            worked: pool.worked(),
+            threads: pool.threads(),
+        }
+    }
+
+    /// The part of the time of every thread since `before` that the threads worked. The pool counts a check when it
+    /// ends, so one that began before `before` can bring more than the time between: at most 1. `None` with no time
+    /// between.
+    fn share_since(self, before: Worked) -> Option<f64> {
+        let threads = float(u64::try_from(self.threads).unwrap_or(u64::MAX));
+        let whole = self.at.duration_since(before.at).as_secs_f64() * threads;
+        let worked = self.worked.saturating_sub(before.worked).as_secs_f64();
+        (whole > 0.0).then(|| (worked / whole).min(1.0))
+    }
 }
 
 /// The copies that wait in the admission stage at one instant (the rows `admission` and `dedupe` of
@@ -89,6 +123,8 @@ pub(super) struct Reading {
     pub(super) memory: (u64, u64),
     /// The ids of the dedupe map at the last read of a tick that found the map free; `None` before the first.
     pub(super) map_entries: Option<u64>,
+    /// The verify pool of the actors.
+    pub(super) verify: Option<Worked>,
 }
 
 /// The relays by socket state (docs/spec/collect.md#backoff), as their status rows hold it.
@@ -129,11 +165,9 @@ struct Inner {
     since: String,
     share: u64,
     copies_total: u64,
-    /// Copies of known ids, by the map and by a read; new bodies, and those that no read checked.
+    /// Copies of known ids, by the map and by a read.
     by_map: u64,
     by_read: u64,
-    bodies: u64,
-    unchecked: u64,
     copies: Counts,
     new: Counts,
     admit: Lags,
@@ -158,9 +192,15 @@ struct Run {
     queue: Queue,
     history: BTreeSet<RelayId>,
     left: BTreeSet<RelayId>,
-    holding: u32,
+    holding: BTreeSet<String>,
     windows: Vec<Window>,
     wanted_since_ms: Option<i64>,
+    /// The bodies sent to the chain of this run, and those of them that `events` held before (`Ack::repeated`, a total
+    /// of the same chain).
+    bodies: u64,
+    repeated: u64,
+    /// The verify pool at the tick before: each run has a pool of its own.
+    verify: Option<Worked>,
 }
 
 impl Run {
@@ -302,8 +342,6 @@ impl Tally {
             copies_total: 0,
             by_map: 0,
             by_read: 0,
-            bodies: 0,
-            unchecked: 0,
             copies: Counts::default(),
             new: Counts::default(),
             admit: Lags::default(),
@@ -355,12 +393,9 @@ impl Tally {
         match how {
             Decided::Map => t.by_map += 1,
             Decided::Read => t.by_read += 1,
-            Decided::New | Decided::Unchecked => {
-                t.bodies += 1;
+            Decided::New => {
+                t.run.bodies += 1;
                 t.new.add(now_ms, 1);
-                if how == Decided::Unchecked {
-                    t.unchecked += 1;
-                }
             }
         }
         t.admit.add(now_ms, lag(recv_ms, now_ms), 1);
@@ -371,16 +406,17 @@ impl Tally {
         self.inner().run.queue = q;
     }
 
-    /// An epoch acknowledged at `at_ms` with `w_ms` and the time of its slowest locator step: each live copy that its W
-    /// covers is acknowledged now (docs/spec/flow.md#metrics, the stage `record`).
-    pub(super) fn ack(&self, at_ms: i64, w_ms: i64, locators_ms: u32) {
+    /// An epoch acknowledged at `at_ms`: each live copy that its W covers is acknowledged now
+    /// (docs/spec/flow.md#metrics, the stage `record`).
+    pub(super) fn ack(&self, at_ms: i64, ack: &Ack) {
         let mut t = self.inner();
-        let later = t.run.live_waiting.split_off(&w_ms.saturating_add(1));
+        t.run.repeated = ack.repeated;
+        let later = t.run.live_waiting.split_off(&ack.w_ms.saturating_add(1));
         let covered = std::mem::replace(&mut t.run.live_waiting, later);
         for (recv_ms, n) in covered {
             t.live.add(at_ms, lag(recv_ms, at_ms), n);
         }
-        t.derived.add(at_ms, u64::from(locators_ms), 1);
+        t.derived.add(at_ms, u64::from(ack.locators_ms), 1);
     }
 
     /// At a step of the plan: the relays of the history classes, those of them with a second left to ask
@@ -390,12 +426,12 @@ impl Tally {
         &self,
         history: BTreeSet<RelayId>,
         left: BTreeSet<RelayId>,
-        holding: &BTreeSet<String>,
+        holding: BTreeSet<String>,
     ) {
         let mut t = self.inner();
         t.run.history = history;
         t.run.left = left;
-        t.run.holding = count(holding.len());
+        t.run.holding = holding;
     }
 
     /// The open windows of the plan.
@@ -474,6 +510,19 @@ impl Tally {
         // Copies and bodies of the minute, over its part since the start.
         let per_s = window_s(MINUTE_MS);
         let s = reading.seen.states;
+        // A host that the runner found holding, or that holds a request at this instant, of a relay with work left.
+        let mut holding: BTreeSet<&str> = t.run.holding.iter().map(String::as_str).collect();
+        let waiting = &reading.seen.host_waits;
+        holding.extend(
+            (waiting.iter())
+                .filter(|(relay, _)| t.run.left.contains(relay))
+                .map(|(_, host)| host.as_str()),
+        );
+        let before = std::mem::replace(&mut t.run.verify, reading.verify);
+        let verify_busy_share = reading
+            .verify
+            .zip(before)
+            .and_then(|(now, before)| now.share_since(before));
         let age = |ms: Option<i64>| ms.map_or(0, |m| lag(m, at_ms));
         Collect {
             at_ms,
@@ -499,9 +548,7 @@ impl Tally {
                 } else {
                     ratio(t.by_map, t.by_map + t.by_read)
                 },
-                // Every body that no read checked: the repeated bodies are among them, the only source of one
-                // (docs/spec/collect.md#dedupe-map). Which of them repeat a stored key: #1892.
-                repeated_bodies_share: ratio(t.unchecked, t.bodies),
+                repeated_bodies_share: ratio(t.run.repeated, t.run.bodies),
             },
             lag: Lag {
                 admit_s: t.admit.p95(at_ms),
@@ -543,8 +590,7 @@ impl Tally {
                             .count(),
                     ),
                     hosts: count(reading.seen.hosts.len()),
-                    // The request ceiling and the connection budget of a host hold requests too: #1874.
-                    holding: t.run.holding,
+                    holding: count(holding.len()),
                 },
                 permits: Permits {
                     live_bytes: reading.live_bytes,
@@ -555,8 +601,7 @@ impl Tally {
                     oldest_ms: age(t.run.queue.first_ms),
                     received_per_s: float(copies) / per_s,
                     new_share: ratio(new, copies),
-                    // The verify pool that measures its busy time comes with #1874.
-                    verify_busy_share: None,
+                    verify_busy_share,
                 },
                 dedupe: Dedupe {
                     fallback: u32::try_from(t.run.queue.fallback).unwrap_or(u32::MAX),
@@ -669,6 +714,19 @@ mod tests {
         Tally::new(1_700_000_000_000, "all", 1 << 30)
     }
 
+    /// An epoch with this W, a slowest locator step of 40 ms and no repeated body.
+    fn acked(w_ms: i64) -> Ack {
+        Ack {
+            epoch: 1,
+            w_ms,
+            rows: 0,
+            chain_ms: 300,
+            copies: 0,
+            repeated: 0,
+            locators_ms: 40,
+        }
+    }
+
     /// The nearest-rank p95 of `lags`, by hand: the value at rank ceil(0.95 n) of the sorted list.
     fn p95_by_hand(lags: &[i64]) -> f64 {
         let mut sorted = lags.to_vec();
@@ -700,7 +758,7 @@ mod tests {
             t.copy(r + 5, r - 50_000, Decided::New);
         }
         for (at, w) in acks {
-            t.ack(at, w, 40);
+            t.ack(at, &acked(w));
         }
         let lags: Vec<i64> = recv
             .iter()
@@ -718,16 +776,68 @@ mod tests {
         assert_eq!((c.lag.live_p95_s, c.lag.admit_s), (0.0, 0.0));
     }
 
-    // Property: collect writes no share for the work of the verify threads, which nobody measures yet, and never 0.
-    // Source of truth: docs/spec/api.md#conventions ("a value that was not measured is `null`, never `0`").
+    // Property: the busy share of the verify pool is the time that its threads worked since the tick before over that
+    // time of every thread, at most 1; the first tick of a run has none, null and never 0, also after a pause, whose
+    // new pool counts from 0. The time between two ticks is real time: a wall clock that steps back changes nothing.
+    // Source of truth: docs/spec/flow.md#status (the bottleneck rule, step 2, `admission`),
+    // docs/spec/api.md#conventions ("a value that was not measured is `null`, never `0`"); the times written here, by
+    // hand.
     #[test]
-    fn verify_busy_is_not_measured() {
-        let c = tally().collect(1_700_000_100_000, &Reading::default());
+    fn verify_busy_between_two_ticks() {
+        let t = tally();
+        let start = Instant::now();
+        let at = |t: &Tally, at_ms: i64, s: u64, worked: u64| {
+            let reading = Reading {
+                verify: Some(Worked {
+                    at: start + Duration::from_secs(s),
+                    worked: Duration::from_secs(worked),
+                    threads: 4,
+                }),
+                ..Reading::default()
+            };
+            let c = t.collect(at_ms, &reading);
+            c.stages.admission.verify_busy_share
+        };
+        let ms = 1_700_000_100_000;
+        assert_eq!(at(&t, ms, 0, 8), None);
+        assert_eq!(at(&t, ms + 10_000, 10, 38), Some(0.75));
+        assert_eq!(at(&t, ms - 90_000, 20, 38), Some(0.0));
+        // A check of 5 s that ended in this span and began before it.
+        assert_eq!(at(&t, ms + 30_000, 30, 83), Some(1.0));
+        assert_eq!(at(&t, ms + 30_000, 30, 83), None, "no time between");
+        let next = t.next_run();
+        assert_eq!(at(&next, ms + 40_000, 40, 1), None);
+        assert_eq!(at(&next, ms + 50_000, 50, 21), Some(0.5));
+        let c = tally().collect(ms, &Reading::default());
         let row = serde_json::to_value(&c).unwrap();
         assert_eq!(
             row["stages"]["admission"].get("verify_busy_share"),
             Some(&serde_json::Value::Null)
         );
+    }
+
+    // Property: `stages.hosts.holding` counts each host once that holds history work that is due: by its pause, as the
+    // runner finds it, or by a request of a relay with work left that waits for the host at the tick; the wait of a
+    // relay with no work left (its revisit) is none. Source of truth: docs/spec/flow.md#status (the bottleneck rule,
+    // step 3).
+    #[test]
+    fn hosts_that_hold_work() {
+        let t = tally();
+        let host = |h: &str| h.to_owned();
+        t.history(
+            (1..=4).map(RelayId).collect(),
+            (1..=3).map(RelayId).collect(),
+            BTreeSet::from([host("paused.example")]),
+        );
+        let mut reading = Reading::default();
+        assert_eq!(t.collect(1, &reading).stages.hosts.holding, 1);
+        reading.seen.host_waits = BTreeMap::from([
+            (RelayId(1), host("paused.example")),
+            (RelayId(2), host("full.example")),
+            (RelayId(3), host("full.example")),
+            (RelayId(4), host("done.example")),
+        ]);
+        assert_eq!(t.collect(2, &reading).stages.hosts.holding, 2);
     }
 
     // Property (#2313): the live lag of the summary is the larger of the p95 of the last minute and the age of the oldest
@@ -741,10 +851,10 @@ mod tests {
         let live = |now| t.collect(now, &Reading::default()).lag.live_p95_s;
         t.live(base);
         for s in (10..=300).step_by(10) {
-            t.ack(base + s * 1_000, base - 1, 40);
+            t.ack(base + s * 1_000, &acked(base - 1));
             assert_eq!(live(base + s * 1_000), float(s.unsigned_abs()));
         }
-        t.ack(base + 301_000, base, 40);
+        t.ack(base + 301_000, &acked(base));
         assert_eq!(live(base + 302_000), 301.0);
         t.live(base + 303_000);
         assert_eq!(live(base + 310_000), 301.0);
@@ -769,7 +879,7 @@ mod tests {
             t.live(r);
             t.copy(r + 5, r, Decided::Map);
         }
-        t.ack(base + 52_000, base + 51_500, 40);
+        t.ack(base + 52_000, &acked(base + 51_500));
         // The tail of the clean stop, and the state of the stage and of the runner at that stop.
         for i in 0..20 {
             let r = base + 59_000 + i;
@@ -785,7 +895,7 @@ mod tests {
         t.history(
             BTreeSet::from([RelayId(1), RelayId(2)]),
             BTreeSet::from([RelayId(2)]),
-            &BTreeSet::from(["a.example".to_owned()]),
+            BTreeSet::from(["a.example".to_owned()]),
         );
         t.windows(vec![Window {
             t_from: 0,
@@ -800,7 +910,7 @@ mod tests {
             next.live(*r);
             next.copy(r + 5, *r, Decided::Map);
         }
-        next.ack(base + 191_000, base + 190_000, 40);
+        next.ack(base + 191_000, &acked(base + 190_000));
         let lags: Vec<i64> = recv.iter().map(|r| base + 191_000 - r).collect();
         let at = base + 195_000;
         let c = t.collect(at, &Reading::default());
@@ -826,9 +936,10 @@ mod tests {
         assert_eq!((c.since_ms, next.copies()), (1_700_000_000_000, 220));
     }
 
-    // Property: the dedupe shares are since the start: the share of copies of known ids that the map answered without
-    // a read, and the share of bodies that no read checked; the rates are of the last minute. Source of truth: the
-    // counts by hand (6 by the map, 2 by a read, 3 new bodies of which 1 unchecked).
+    // Property: the share of copies of known ids that the map answered without a read is since the start; that of the
+    // repeated bodies, what the chain counts over the bodies sent to it, is since the chain started, so a run after a
+    // pause starts at 0; the rates are of the last minute. Source of truth: the counts by hand (6 by the map, 2 by a
+    // read, 3 bodies, of which the chain found 1 stored).
     #[test]
     fn shares_and_rates() {
         let t = tally();
@@ -841,16 +952,18 @@ mod tests {
             ),
             (1.0, 0.0)
         );
-        for (how, n) in [
-            (Decided::Map, 6),
-            (Decided::Read, 2),
-            (Decided::New, 2),
-            (Decided::Unchecked, 1),
-        ] {
+        for (how, n) in [(Decided::Map, 6), (Decided::Read, 2), (Decided::New, 3)] {
             for _ in 0..n {
                 t.copy(now, now - 3, how);
             }
         }
+        t.ack(
+            now + 500,
+            &Ack {
+                repeated: 1,
+                ..acked(now)
+            },
+        );
         let c = t.collect(now + 1_000, &Reading::default());
         assert_eq!(c.ingest.dedupe_hit_share, 0.75);
         assert_eq!(c.ingest.repeated_bodies_share, 1.0 / 3.0);
@@ -861,6 +974,14 @@ mod tests {
         assert_eq!(
             (later.ingest.received_per_s, later.ingest.dedupe_hit_share),
             (0.0, 0.75)
+        );
+        let resumed = t.next_run().collect(now + 61_000, &Reading::default());
+        assert_eq!(
+            (
+                resumed.ingest.dedupe_hit_share,
+                resumed.ingest.repeated_bodies_share
+            ),
+            (0.75, 0.0)
         );
     }
 

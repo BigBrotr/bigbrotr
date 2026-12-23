@@ -740,6 +740,27 @@ fn secrets_readable_under_compose() {
         assert_eq!(out.status.code(), Some(2), "{said}");
         assert!(said.contains("loopback address"), "{said}");
     });
+    // The status row of a start is written before the role reads its file, with the password of its secret file.
+    cases.run("a_start_that_fails_is_a_start", || {
+        let state = || {
+            let sql = "SELECT state FROM role_status WHERE role = 'maintain'";
+            let psql = ["postgres", "psql", "-U", "bigbrotr", "-Atc", sql];
+            text(&release.compose(&[&EXEC[..], &psql].concat()), sql)
+        };
+        text(&release.compose(&["stop", "maintain"]), "stop");
+        assert_eq!(state(), "stopped\n");
+        let run = [
+            "run",
+            "--rm",
+            "--no-deps",
+            "maintain",
+            "-c",
+            "/none.toml",
+            "maintain",
+        ];
+        assert_eq!(release.compose(&run).status.code(), Some(2));
+        assert_eq!(state(), "running\n");
+    });
     cases.run("a_role_waits_for_an_engine_that_is_away", || {
         text(&release.compose(&["stop"]), "stop");
         let roles = ["up", "-d", "--no-deps", "collect", "census", "maintain"];

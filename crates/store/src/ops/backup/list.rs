@@ -67,7 +67,7 @@ pub async fn page(
     let hash = cursor::hash(&filter);
     let after: Option<String> = after
         .map(|c| {
-            cursor::key(c, &hash).ok_or_else(|| Error::BackupRefused {
+            cursor::key(c, &hash).map_err(|_| Error::BackupRefused {
                 reason: NOT_ITS_CURSOR.to_owned(),
                 fix: "run the command again without --cursor".to_owned(),
             })

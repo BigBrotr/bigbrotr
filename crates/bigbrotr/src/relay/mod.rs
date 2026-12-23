@@ -259,7 +259,7 @@ fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
                 None => "bigbrotr relay list --scope known".into(),
             }],
         ),
-        LookupError::Cursor => Failure::cursor(),
+        LookupError::Cursor | LookupError::NoCursor => Failure::cursor(),
         LookupError::Store(e) => Failure::store(e),
         _ => Failure::internal("a lookup gave no document".into(), e.to_string()),
     }
@@ -276,7 +276,7 @@ where
     let runtime = crate::runtime(out)?;
     runtime
         .block_on(async { work(Coordination::connect(&pg).await?).await })
-        .map_err(|e| out.problem(&crate::store_problem(&e), crate::store_exit(&e)))
+        .map_err(|e| Failure::store(&e).print(out))
 }
 
 /// `bigbrotr.relay.block/1`: the relay that `relay block` wrote, and what it was; with `dry_run`, what it would end.
@@ -286,7 +286,7 @@ pub(crate) struct BlockDoc {
     pub(crate) ok: bool,
     pub(crate) url: String,
     /// The relay number; null with `dry_run` for a URL that is no relay yet.
-    pub(crate) relay: Option<u32>,
+    pub(crate) relay_id: Option<u32>,
     /// `active`, `dormant`, `alias` or `blocked` for a relay; `candidate` for a candidate that the blocked relay
     /// replaced; `unknown` for a URL that had no row, and with `dry_run` for each URL that is no relay.
     pub(crate) was: String,
@@ -319,7 +319,7 @@ pub(crate) struct UnblockDoc {
     pub(crate) format: UnblockFormat,
     pub(crate) ok: bool,
     pub(crate) url: String,
-    pub(crate) relay: u32,
+    pub(crate) relay_id: u32,
     /// `dormant` after an unblock; the state that the relay kept when it was not `blocked`.
     pub(crate) state: RelayState,
     /// False when the relay was not `blocked`: nothing was written.
@@ -403,7 +403,7 @@ pub(crate) fn block(args: &RelayBlockArgs, out: &Out) -> u8 {
         format: BlockFormat::V1,
         ok: true,
         url: url.as_str().to_owned(),
-        relay: Some(b.relay.0),
+        relay_id: Some(b.relay.0),
         changed: b.was != Was::Relay(RelayState::Blocked),
         was,
         dry_run: false,
@@ -433,7 +433,7 @@ fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
             format: BlockFormat::V1,
             ok: true,
             url: url.as_str().to_owned(),
-            relay: relay.as_ref().map(|r| r.relay_id),
+            relay_id: relay.as_ref().map(|r| r.relay_id),
             was: relay
                 .as_ref()
                 .map_or_else(|| UNKNOWN.to_owned(), |r| render::form::word(&r.state)),
@@ -453,7 +453,7 @@ fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
 /// The lines above the prompt of `relay block` (docs/spec/cli.md#relay).
 fn question(doc: &BlockDoc) -> String {
     let url = inert_line(&doc.url);
-    let (Some(relay), Some(plan)) = (doc.relay, doc.plan) else {
+    let (Some(relay), Some(plan)) = (doc.relay_id, doc.plan) else {
         return format!(
             "Block {url} (no relay of the registry)?\nIt enters the registry as blocked, so discovery skips it.\n"
         );
@@ -477,7 +477,7 @@ fn question(doc: &BlockDoc) -> String {
 }
 
 fn block_text(doc: &BlockDoc, style: &Style) -> String {
-    let relay = relay_line(&doc.url, doc.relay);
+    let relay = relay_line(&doc.url, doc.relay_id);
     if doc.was == BLOCKED {
         return format!(
             "{} {relay} · blocked already: nothing changed\n",
@@ -487,7 +487,7 @@ fn block_text(doc: &BlockDoc, style: &Style) -> String {
     let command = shell_word(&doc.url);
     if doc.dry_run {
         return format!(
-            "{}dry run: nothing was changed. To block it: bigbrotr relay block {command}\n",
+            "{}dry run: nothing was changed; to block it:\n  bigbrotr relay block {command}\n",
             question(doc)
         );
     }
@@ -528,7 +528,7 @@ pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
         format: UnblockFormat::V1,
         ok: true,
         url: url.as_str().to_owned(),
-        relay: relay.0,
+        relay_id: relay.0,
         state,
         changed,
     };
@@ -536,7 +536,7 @@ pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
 }
 
 fn unblocked_text(doc: &UnblockDoc, style: &Style) -> String {
-    let relay = relay_line(&doc.url, Some(doc.relay));
+    let relay = relay_line(&doc.url, Some(doc.relay_id));
     if doc.changed {
         format!(
             "{} {relay} · dormant · the census checks it again now\n",
