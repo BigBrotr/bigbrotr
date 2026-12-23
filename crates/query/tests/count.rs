@@ -302,3 +302,40 @@ async fn whole_days_from_the_statistics() {
         assert!(fits.unwrap().since > NOV, "{json}: {fits:?}");
     }
 }
+
+// Property: a count of a tag among so many authors that no second of their rows fits the memory of one query is still
+// exact, from the bodies, as the page of the same filter. Source of truth: the 200 events written here.
+#[tokio::test]
+async fn authors_over_the_memory_of_a_query() {
+    let db = database().await;
+    run(&db, "SYSTEM STOP MERGES by_author").await;
+    let author = "SHA256(toString(number % 500))";
+    let row = ["1", author, "1790000000 + number", "[['t', 'x']]"];
+    bodies(&db, "a", 200, row).await;
+    rebuild(&db, &ALL).await;
+    // what the 500 wrote else: 3 parts with 2 granules of each, so a second of them is estimated at about 1.5 M rows
+    for part in 0..3 {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO by_author SELECT substring({author}, 1, 8), 1780000000 + number * 40 + {part}, 1, \
+                 substring(SHA256(toString(number * 3 + {part})), 1, 8) FROM numbers(1024000) \
+                 SETTINGS max_insert_threads = 1, max_memory_usage = 1000000000"
+            ),
+        )
+        .await;
+    }
+    let authors: Vec<String> = db
+        .clickhouse()
+        .query("SELECT lower(hex(SHA256(toString(number)))) FROM numbers(500)")
+        .fetch_all()
+        .await
+        .unwrap();
+    let json = format!(
+        r##"{{"authors": ["{}"], "#t": ["x"]}}"##,
+        authors.join(r#"", ""#)
+    );
+    let doc = query(&db).await.count(&filter(&json), None, ANSWER).await;
+    let doc = doc.unwrap();
+    assert_eq!((doc.count, doc.basis), (Some(200), CountBasis::DistinctIds));
+}

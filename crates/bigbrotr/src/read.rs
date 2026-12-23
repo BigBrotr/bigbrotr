@@ -63,14 +63,14 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
                 // A pipe has the rows alone, so there a short page would look like the last one.
                 let style = out.style();
                 if !(out.json() || style.tty || style.quiet || args.page.all)
-                    && let Some(short) = render::query::short(&page)
+                    && let Some(short) = render::query::short(&page, filter.limit)
                 {
                     out.line(&short);
                 }
                 Ok(page)
             },
             |page| page.page.next.as_ref(),
-            render::query::events,
+            |page, style, listing| render::query::events(page, filter.limit, style, listing),
         )
         .await
     });
