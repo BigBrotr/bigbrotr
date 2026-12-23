@@ -1,5 +1,5 @@
-//! `level_raise`: a derived table to rebuild after a level raise of a kind from meta
-//! (docs/spec/statistics.md#level-raise). The day job decides the rebuild; this keeps its state.
+//! `level_raise`: a derived table to rebuild after a level raise of a kind. docs/spec/statistics.md#level-raise says
+//! which raise marks which table. The day job decides the rebuild; this keeps its state.
 
 use std::time::SystemTime;
 
@@ -11,6 +11,7 @@ use crate::{Error, pg_error};
 text_enum! {
     Table {
         Deletion = "deletion",
+        FacetMonth = "facet_month",
     }
 }
 

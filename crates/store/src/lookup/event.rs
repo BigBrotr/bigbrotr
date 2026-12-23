@@ -53,18 +53,13 @@ const DAY_MS: i64 = 86_400_000;
 /// (`max_query_size`); a key takes at most 99 bytes, so 500 take at most 49,500.
 const ARRIVALS_READ: usize = 500;
 
-/// The first `d` tag value, `''` if none; `None` for a body that keeps no tags (`meta`).
-fn d_tag(body: &Body) -> Option<&str> {
-    if body.level == "meta" {
-        return None;
-    }
-    Some(
-        body.tags
-            .iter()
-            .find(|t| t.first().is_some_and(|n| n == "d"))
-            .and_then(|t| t.get(1))
-            .map_or("", String::as_str),
-    )
+/// The first `d` tag value, `''` if none.
+fn d_tag(body: &Body) -> &str {
+    body.tags
+        .iter()
+        .find(|t| t.first().is_some_and(|n| n == "d"))
+        .and_then(|t| t.get(1))
+        .map_or("", String::as_str)
 }
 
 impl Reads<'_> {
@@ -72,7 +67,7 @@ impl Reads<'_> {
     pub(super) async fn current(&self, c: &Coordinate) -> Result<Body, LookupError> {
         let mut versions = self.versions(c.kind, &hex::encode(c.pubkey.0)).await?;
         if c.kind.class() == Some(KindClass::Addressable) {
-            versions.retain(|v| d_tag(v) == Some(c.d.as_str()));
+            versions.retain(|v| d_tag(v) == c.d);
         }
         self.winner(&versions)
             .await?
@@ -128,19 +123,16 @@ impl Reads<'_> {
     }
 
     /// `versions` and `marks.replaced` of `body`: `null` and false for a kind that is neither replaceable nor
-    /// addressable, and for an addressable body at `meta`, which keeps no `d`.
+    /// addressable.
     async fn coordinate(&self, body: &Body) -> Result<(Option<NonZeroU64>, bool), Error> {
         let kind = Kind(body.kind);
         let d = match kind.class() {
             Some(KindClass::Replaceable) => None,
-            Some(KindClass::Addressable) => match d_tag(body) {
-                Some(d) => Some(d),
-                None => return Ok((None, false)),
-            },
+            Some(KindClass::Addressable) => Some(d_tag(body)),
             _ => return Ok((None, false)),
         };
         let mut versions = self.versions(kind, &body.pubkey).await?;
-        versions.retain(|v| d.is_none() || d_tag(v) == d);
+        versions.retain(|v| d.is_none_or(|d| d_tag(v) == d));
         let count = NonZeroU64::new(crate::count(versions.len()));
         let replaced = self
             .winner(&versions)

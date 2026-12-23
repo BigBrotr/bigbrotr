@@ -161,8 +161,8 @@ struct Version {
     id: String,
     /// The insert day of the body.
     ins: u16,
-    /// The first `d` tag value, `''` if none; `None` at `meta`, which keeps no tags.
-    d: Option<String>,
+    /// The first `d` tag value, `''` if none.
+    d: String,
 }
 
 /// A coordinate as a key (docs/spec/data.md#current-state): kind and pubkey (lower-case hex), and `d` for an
@@ -176,15 +176,10 @@ fn coordinate(c: &Coordinate) -> Coordinates {
 }
 
 impl Version {
-    /// The coordinate of the version; none for an addressable version at `meta`, which keeps no `d`.
-    fn coordinate(&self) -> Option<Coordinates> {
-        match Kind(self.kind).class() {
-            Some(KindClass::Addressable) => self
-                .d
-                .clone()
-                .map(|d| (self.kind, self.pk.clone(), Some(d))),
-            _ => Some((self.kind, self.pk.clone(), None)),
-        }
+    fn coordinate(&self) -> Coordinates {
+        let d =
+            matches!(Kind(self.kind).class(), Some(KindClass::Addressable)).then(|| self.d.clone());
+        (self.kind, self.pk.clone(), d)
     }
 
     /// The future rule: a version competes when its `created_at` is at most a day after its arrival,
@@ -208,12 +203,11 @@ const DAY_MS: i64 = 86_400_000;
 fn current<'v>(versions: &'v [Version], arrivals: &HashMap<String, i64>) -> Vec<&'v Version> {
     let mut best: HashMap<Coordinates, &Version> = HashMap::new();
     for v in versions.iter().filter(|v| v.competes(arrivals)) {
-        let Some(key) = v.coordinate() else { continue };
         // ids are lower-case hex of one length: their text order is their byte order
         let wins = |b: &Version| {
             (v.created_at, std::cmp::Reverse(&v.id)) > (b.created_at, std::cmp::Reverse(&b.id))
         };
-        best.entry(key)
+        best.entry(v.coordinate())
             .and_modify(|b| {
                 if wins(b) {
                     *b = v;
@@ -921,7 +915,7 @@ impl<'q> Reads<'q> {
             let sql = format!(
                 "SELECT e.kind AS kind, lower(hex(e.pubkey)) AS pk, e.created_at AS created_at, \
                  lower(hex(e.id)) AS id, e.ins AS ins, \
-                 if(e.level = 'meta', NULL, arrayFirst(t -> t[1] = 'd', e.tags)[2]) AS d \
+                 arrayFirst(t -> t[1] = 'd', e.tags)[2] AS d \
                  FROM bigbrotr.events AS e FINAL WHERE {} {FINAL}",
                 ranges.join(" OR ")
             );
@@ -929,7 +923,7 @@ impl<'q> Reads<'q> {
             versions.extend(self.fetch::<Version>(&sql, f).await?);
         }
         let asked: HashSet<Coordinates> = f.addresses.iter().map(coordinate).collect();
-        versions.retain(|v| v.coordinate().is_some_and(|k| asked.contains(&k)));
+        versions.retain(|v| asked.contains(&v.coordinate()));
         let mut arrivals: HashMap<String, i64> = HashMap::new();
         for chunk in versions.chunks(TERMS) {
             let keys: Vec<String> = chunk
@@ -1388,14 +1382,14 @@ mod tests {
         f
     }
 
-    fn version(kind: u16, created_at: u64, id: u8, d: Option<&str>) -> Version {
+    fn version(kind: u16, created_at: u64, id: u8, d: &str) -> Version {
         Version {
             kind,
             pk: "11".repeat(32),
             created_at,
             id: format!("{id:02x}").repeat(32),
             ins: 20_785,
-            d: d.map(str::to_owned),
+            d: d.to_owned(),
         }
     }
 
@@ -1409,23 +1403,23 @@ mod tests {
 
     // Property: the current version of a coordinate is the highest `created_at` among the versions that compete, the
     // lowest id at a tie; a version more than a day after its arrival does not compete, its arrival is its first
-    // sighting or else the end of its insert day; an addressable coordinate takes only the versions of its `d`, so
-    // never a `meta` version, and a replaceable one takes every version. Source of truth: the table of
+    // sighting or else the end of its insert day; an addressable coordinate takes only the versions of its `d`, and
+    // a replaceable one takes every version, whatever its `d`. Source of truth: the table of
     // docs/spec/data.md#current-state, applied by hand to the versions below.
     #[test]
     fn current_version() {
         // the end of the insert day 20785 (2026-11-28) is 1,795,910,400 s
         let end = 1_795_910_400;
         let versions = [
-            version(0, end - 10, 1, Some("")),
-            version(0, end - 10, 2, None),
+            version(0, end - 10, 1, ""),
+            version(0, end - 10, 2, "x"),
             // from the future: more than a day after the end of its insert day, no sighting
-            version(0, end + 86_401, 3, Some("")),
+            version(0, end + 86_401, 3, ""),
             // a day after its first sighting at most: competes, at the limit
-            version(0, end + 200_000, 4, Some("")),
-            version(30023, end - 5, 5, Some("a")),
-            version(30023, end - 1, 6, None),
-            version(30023, end - 2, 7, Some("b")),
+            version(0, end + 200_000, 4, ""),
+            version(30023, end - 5, 5, "a"),
+            version(30023, end - 1, 6, ""),
+            version(30023, end - 2, 7, "b"),
         ];
         let mut arrivals = HashMap::new();
         arrivals.insert(
@@ -1441,7 +1435,7 @@ mod tests {
             let key = super::coordinate(c);
             let of_c: Vec<Version> = versions
                 .iter()
-                .filter(|v| v.coordinate() == Some(key.clone()))
+                .filter(|v| v.coordinate() == key)
                 .cloned()
                 .collect();
             let won = current(&of_c, arrivals);
@@ -1450,14 +1444,15 @@ mod tests {
         };
         assert_eq!(id(&arrivals, &coordinate(0, "")), Some("04".to_owned()));
         arrivals.remove(&"04".repeat(32));
-        // with no sighting, 4 is from the future too; 1 and 2 tie, the lowest id wins, the meta version 2 counts
+        // with no sighting, 4 is from the future too; 1 and 2 tie, the lowest id wins, whatever its `d`
         assert_eq!(id(&arrivals, &coordinate(0, "")), Some("01".to_owned()));
         assert_eq!(
             id(&arrivals, &coordinate(30023, "a")),
             Some("05".to_owned())
         );
         assert_eq!(id(&arrivals, &coordinate(30023, "b")), None);
-        assert_eq!(id(&arrivals, &coordinate(30023, "")), None);
+        assert_eq!(id(&arrivals, &coordinate(30023, "")), Some("06".to_owned()));
+        assert_eq!(id(&arrivals, &coordinate(30023, "c")), None);
         assert_eq!(id(&arrivals, &coordinate(3, "")), None);
     }
 

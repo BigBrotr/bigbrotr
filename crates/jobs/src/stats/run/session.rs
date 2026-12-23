@@ -37,6 +37,15 @@ impl Session {
             .map_err(pg_failed(format!("take the job lock {name}")))
     }
 
+    /// Takes the job lock `name`, and waits while another session holds it.
+    pub(crate) async fn lock(&self, name: &str) -> Result<(), Error> {
+        self.pg
+            .execute("SELECT pg_advisory_lock(hashtext($1)::bigint)", &[&name])
+            .await
+            .map(|_| ())
+            .map_err(pg_failed(format!("wait for the job lock {name}")))
+    }
+
     /// Frees the job lock `name`, and proves that this session held it to here.
     pub async fn unlock(&self, name: &str) -> Result<(), Error> {
         let at = || format!("free the job lock {name}");
@@ -129,7 +138,7 @@ impl Session {
     /// PostgreSQL, the authority, so a committed `done_ins` never points past rows that were lost. It waits for no
     /// go-ahead: no pause falls between the mark of a `sum` table and its checkpoint
     /// (docs/spec/statistics.md#sum-once).
-    async fn checkpoint(&self, job: Job<'_>, row: &Derived) -> Result<(), Error> {
+    pub(crate) async fn checkpoint(&self, job: Job<'_>, row: &Derived) -> Result<(), Error> {
         const KIND: &str = "derived_state";
         let ms = row
             .updated
@@ -147,8 +156,9 @@ impl Session {
         ];
         let sql = "INSERT INTO derived_state \
                    (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-                   SELECT {tbl:String}, {done_ins:UInt16}, {epoch:UInt32}, {canon:UInt32}, {canon_removed:UInt32}, \
-                          {kept_months:Array(UInt32)}, {state:String}, fromUnixTimestamp64Milli({updated:Int64})";
+                   SELECT {tbl:String}, {done_ins:UInt16}, {epoch:UInt32}, {canon:UInt32}, \
+                          {canon_removed:Nullable(UInt32)}, {kept_months:Array(UInt32)}, {state:String}, \
+                          fromUnixTimestamp64Milli({updated:Int64})";
         open(job.store, sql, &params, KIND)?
             .execute()
             .await

@@ -96,7 +96,9 @@ async fn list_reads_manifests() {
     // A proof of another piece counts for no backup that names a different one.
     proven(&db, "sightings", "202412", "pieces/sightings/202412/other").await;
 
-    let doc: ListDoc = list::run(db.store(), &target).await.unwrap();
+    let doc: ListDoc = list::page(db.store(), &target, usize::MAX, None)
+        .await
+        .unwrap();
     let all = files(&target).await;
     let ids: Vec<&str> = doc.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, [second.id.as_str(), first.id.as_str()]);
@@ -130,7 +132,9 @@ async fn list_reads_manifests() {
         )
         .await
         .unwrap();
-    let e = list::run(db.store(), &target).await.unwrap_err();
+    let e = list::page(db.store(), &target, usize::MAX, None)
+        .await
+        .unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
     assert!(
         e.to_string()

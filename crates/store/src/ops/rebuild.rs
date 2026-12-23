@@ -24,8 +24,8 @@ const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_
 
 /// The statement that inserts into `tbl` the rows of the rows of `events` that `filter` keeps: the rows that the chain
 /// writes for those body rows (docs/spec/data.md#locators). `tags` holds the single-letter tags with a value, NIP-01's
-/// `[A-Za-z]`; a `meta` row has no tags, so it has no `tags` row. The prefixes are the first bytes of the id and the
-/// pubkey. A row already there has the same key, and the two merge (`ReplacingMergeTree`).
+/// `[A-Za-z]`, that the row keeps at its level. The prefixes are the first bytes of the id and the pubkey. A row already
+/// there has the same key, and the two merge (`ReplacingMergeTree`).
 pub(super) fn insert(tbl: Locator, filter: &str) -> String {
     let (columns, select, from) = match tbl {
         Locator::IdIndex => (
@@ -266,7 +266,7 @@ impl Lock {
                 done_ins: 0,
                 epoch: 1,
                 canon: 0,
-                canon_removed: 0,
+                canon_removed: None,
                 kept_months: Vec::new(),
                 rolled: 0,
                 state,

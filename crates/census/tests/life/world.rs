@@ -10,11 +10,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::Error;
 use bigbrotr_census::canary::Canary;
-use bigbrotr_census::checks::{Checks, Net, OPEN_READ_MS, offset};
+use bigbrotr_census::checks::{Checks, Net, OPEN_READ_MS};
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
+use bigbrotr_census::installation::Installation;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
+use bigbrotr_census::refusal::{self, Form};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::url::canonical;
@@ -25,6 +27,8 @@ use bigbrotr_net::msg::RelayMsg;
 use bigbrotr_net::validate::READ_TIMEOUT;
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup;
+use bigbrotr_store::pg::rows::relay_status::HostStatus;
 use bigbrotr_store::testkit::{Manual, TempDb, epoch, seal};
 use bigbrotr_store::writer::{CheckKind, CheckRow, Writer};
 use futures_util::{SinkExt, StreamExt};
@@ -32,7 +36,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::clock::Virtual;
+use crate::clock::{STILL, Virtual, each_check};
 use crate::common::Canaries;
 
 /// 2026-12-09 00:00:00 UTC: a day, an hour and a slice boundary.
@@ -106,6 +110,8 @@ pub(crate) struct World {
     pub(crate) canaries: Canaries,
     /// The canary of the next census that starts; `None`: `canaries` as `[census] canary`.
     pub(crate) canary: Option<Canary<Hosts>>,
+    /// The installation of the next census that starts.
+    pub(crate) of: Installation,
     net: Virtual,
     census: Option<Census>,
 }
@@ -134,14 +140,27 @@ impl World {
             metrics: CensusMetrics::default(),
             canaries: Canaries::spawn().await,
             canary: None,
+            of: STILL,
             net,
             census: None,
         }
     }
 
+    /// Lets the relay map load in this database: the dictionary `canon` logs in as `canon_loader`
+    /// (docs/spec/security.md#secrets), made here by SQL, which reads the map table alone.
+    pub(crate) async fn load_map(&self) {
+        for sql in [
+            "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", self.db.name()),
+        ] {
+            let ch = self.db.clickhouse();
+            ch.query_raw(&sql).execute().await.unwrap();
+        }
+    }
+
     /// Registers `url` as `active` at `at_ms`, as a passed validation writes it (docs/spec/census.md#validation): health
-    /// `unknown` and a `validated` row of the state log. Its check points fall in slice `slot` (0 to 5) of each 30 min
-    /// (docs/spec/census.md#pace, rule 1): the id is the first free one whose fixed offset is in it.
+    /// `unknown` and a `validated` row of the state log. Its check points are the start of slice `slot` (0 to 5) of
+    /// each 30 min (docs/spec/census.md#pace, rule 1): the id is the first free one with that offset.
     pub(crate) async fn relay(&self, url: &str, slot: i64, at_ms: i64) -> Relay {
         let host = canonical(url).unwrap().host().to_owned();
         if url.contains(".test") {
@@ -157,8 +176,8 @@ impl World {
             .collect();
         let id = (1..)
             .find(|id: &i32| {
-                let of = offset(RelayId(id.cast_unsigned()), OPEN_READ_MS);
-                !taken.contains(id) && of.div_euclid(SLICE_MS) == slot
+                let of = STILL.offset(RelayId(id.cast_unsigned()), OPEN_READ_MS);
+                of == slot * SLICE_MS && !taken.contains(id)
             })
             .unwrap();
         pg.execute(
@@ -224,7 +243,8 @@ impl World {
     /// Starts a census at the time of the clock.
     pub(crate) async fn begin(&mut self) {
         let store = self.db.store_as("census").await;
-        let held = cycle::start(&store, &self.clock).await.unwrap();
+        let of = self.of;
+        let held = cycle::start(&store, &self.clock, of).await.unwrap();
         let net = self.dialer().await;
         let writer = self.writer().await;
         let (rows, taken) = mpsc::channel(1);
@@ -238,7 +258,7 @@ impl World {
         let (stop, stopped) = oneshot::channel::<()>();
         let (clock, metrics) = (self.clock.clone(), self.metrics.clone());
         let task = tokio::spawn(async move {
-            let mut checks = Checks::new(&net, None);
+            let mut checks = Checks::new(&net, of, None);
             cycle::rounds(
                 &store,
                 &held,
@@ -280,12 +300,13 @@ impl World {
         }
     }
 
-    /// Waits until the round that ends at `end` is open and its checks have ended.
+    /// Waits until the round that ends at `end` is open and its checks have ended. The clock goes on to a check that
+    /// starts later in it: a `dormant` relay is due some hours after the row that made it so.
     pub(crate) async fn opened(&mut self, end: i64) {
-        let mut asked = self.clock.deadline();
+        let open = each_check(&self.clock, end);
         let task = &mut self.census.as_mut().unwrap().task;
         tokio::select! {
-            open = tokio::time::timeout(DEADLINE, asked.wait_for(|d| *d == Some(end))) => {
+            open = tokio::time::timeout(DEADLINE, open) => {
                 assert!(open.is_ok(), "no round that ends at {end} opened");
             }
             ended = task => panic!("the loop ended: {ended:?}"),
@@ -383,6 +404,49 @@ impl World {
             .iter()
             .map(|l| (l.get(0), l.get(1), l.get(2), l.get(3), l.get(4)))
             .collect()
+    }
+
+    /// `refused_since` of `r` in ms: the start of its run of refusals.
+    pub(crate) async fn refused_since(&self, r: &Relay) -> Option<i64> {
+        let row = self
+            .db
+            .postgres()
+            .query_opt(
+                "SELECT floor(extract(epoch FROM refused_since) * 1000)::bigint FROM relay_status WHERE relay = $1",
+                &[&r.id.0.cast_signed()],
+            )
+            .await
+            .unwrap();
+        row.and_then(|row| row.get(0))
+    }
+
+    /// The pause and the counts of the host of `r` now, as both roles read them before each new connection.
+    pub(crate) async fn host(&self, r: &Relay) -> HostStatus {
+        let coordination = Coordination::connect(&self.db.postgres_url())
+            .await
+            .unwrap();
+        let now = at(self.clock.now());
+        coordination.host(r.host, now).await.unwrap()
+    }
+
+    /// The refusal line that `relay show` prints for `r` now, with each time in ms: the document of the relay, in the
+    /// words of the census. After `load_map`.
+    pub(crate) async fn refusal_line(&self, r: &Relay) -> Option<String> {
+        let form = Form {
+            day: |ms| ms.to_string(),
+            clock: |ms| ms.to_string(),
+            count: |n| n.to_string(),
+            window: str::to_owned,
+            inert: str::to_owned,
+        };
+        let collect = lookup::Collect {
+            runs: true,
+            relays: lookup::Relays::Discovered,
+        };
+        let url = canonical(&r.url).unwrap();
+        let store = self.db.store_as(&self.db.reader().await).await;
+        let doc = lookup::relay(&store, &url, &collect, self.clock.now()).await;
+        refusal::refused(&doc.unwrap().refused, &form)
     }
 
     /// The socket state of `r` as the tick of collect writes it.

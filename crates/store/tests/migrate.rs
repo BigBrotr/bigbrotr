@@ -2,10 +2,13 @@
 //! Each test finds a migration by its name part, never by its number (docs/spec/cli.md#migrate).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bigbrotr_core::Kind as EventKind;
+use bigbrotr_core::kinds::{Family, LINES, Line};
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
     POSTGRES, SCHEMA_WAIT, SchemaLock, Target, TargetOf, migrate, statements,
@@ -127,6 +130,102 @@ async fn twice_is_noop() {
         "the PostgreSQL ledger, applied times included"
     );
     assert_eq!(tables(&db).await, before);
+}
+
+/// Name, NIP, family and marks of a kind, as the file writes them.
+type Named = (String, String, String, String);
+
+/// The rows of `kinds`, and the identity of the table, which only a swap changes.
+async fn kinds(db: &TempDb) -> (BTreeMap<u16, Named>, String) {
+    let ch = db.clickhouse();
+    let rows: Vec<(u16, String, String, String, String)> = ch
+        .query("SELECT kind, name, nip, family, arrayStringConcat(marks, ' ') FROM kinds")
+        .fetch_all()
+        .await
+        .unwrap();
+    let uuid = ch
+        .query("SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = 'kinds'")
+        .fetch_one()
+        .await
+        .unwrap();
+    let n = rows.len();
+    let rows: BTreeMap<_, _> = rows
+        .into_iter()
+        .map(|(kind, name, nip, family, marks)| (kind, (name, nip, family, marks)))
+        .collect();
+    assert_eq!(rows.len(), n, "a kind with two rows");
+    (rows, uuid)
+}
+
+// Property: after migrate the table kinds holds one row per kind of config/kinds.tsv, ranges written out, a line of one
+// kind over the range that holds it; a run with the same file writes nothing, nor does --dry-run with another; and a run
+// of a build whose file lost kind 1 and moved kind 7 to another family leaves exactly the kinds of that file, and nothing
+// of a run that stopped before its swap or after it. Source of truth: the file, read here line by line
+// (docs/spec/data.md#kind-registry), and the identity of the table in system.tables.
+#[tokio::test]
+async fn kinds_rows_equal_file() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/kinds.tsv");
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut want: BTreeMap<u16, Named> = BTreeMap::new();
+    let (ranges, single): (Vec<&str>, Vec<&str>) = text
+        .lines()
+        .partition(|l| l.split('\t').next().unwrap().contains('-'));
+    for line in ranges.into_iter().chain(single) {
+        let f: Vec<String> = line.split('\t').map(str::to_owned).collect();
+        let (first, last) = f[0].split_once('-').unwrap_or((&f[0], &f[0]));
+        for kind in first.parse().unwrap()..=last.parse().unwrap() {
+            want.insert(
+                kind,
+                (f[1].clone(), f[2].clone(), f[3].clone(), f[4].clone()),
+            );
+        }
+    }
+    let db = TempDb::new().await;
+    let (rows, table) = kinds(&db).await;
+    assert_eq!(rows, want);
+
+    migrate(db.store(), Mode::Apply).await.unwrap();
+    assert_eq!(kinds(&db).await, (rows.clone(), table.clone()));
+
+    let lines: Vec<Line> = LINES
+        .iter()
+        .filter(|l| l.first != EventKind(1))
+        .map(|l| match l.first {
+            EventKind(7) => Line {
+                family: Family::Other,
+                ..*l
+            },
+            _ => *l,
+        })
+        .collect();
+    assert_eq!(lines.len(), LINES.len() - 1);
+    let plan = Options {
+        kinds: &lines,
+        dry_run: true,
+        ..Options::new()
+    };
+    migrations::run(db.store(), &plan).await.unwrap();
+    assert_eq!(kinds(&db).await, (rows, table));
+
+    assert!(want.remove(&1).is_some());
+    want.get_mut(&7).unwrap().2 = "other".to_owned();
+    let other = Options {
+        kinds: &lines,
+        ..Options::new()
+    };
+    // The first run writes the kinds, the second finds them there.
+    for _ in 0..2 {
+        for sql in [
+            "CREATE TABLE kinds_next AS kinds",
+            "INSERT INTO kinds_next (kind, name) VALUES (1, 'of a run that stopped')",
+        ] {
+            db.clickhouse().query(sql).execute().await.unwrap();
+        }
+        let doc = migrations::run(db.store(), &other).await.unwrap();
+        assert!(doc.applied.is_empty());
+        assert_eq!(kinds(&db).await.0, want);
+        assert!(!has_table(&db, "kinds_next").await);
+    }
 }
 
 // Property: `migrate` in `Mode::Check` after the PostgreSQL connection of the store ended (its backend terminated, the

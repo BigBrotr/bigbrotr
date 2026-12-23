@@ -603,7 +603,9 @@ async fn backup_waits_while_verify_runs() {
         let mut short = plan(t0 + 60);
         short.lock_wait = Duration::from_secs(1);
         let e = run(db.store(), &target, short).await.unwrap_err();
-        let listed = list::run(db.store(), &target).await.unwrap();
+        let listed = list::page(db.store(), &target, usize::MAX, None)
+            .await
+            .unwrap();
         release.send(()).unwrap();
         (e, listed)
     };
@@ -973,5 +975,88 @@ async fn backup_facts_of_real_runs() {
     run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let second_end = ended_by(&db, "backup run").await;
     assert_eq!(c.backup_facts().await.unwrap(), facts(Some(second_end), 0));
+    clean(&target).await;
+}
+
+// Property (test `backup::verify_all_goes_on`): `backup verify <id> --all` stopped after 2 of 5 partitions ends with
+// exit 130, says 2 and that their proofs stay, and leaves those two rows of `backup_proof`; the same command then
+// proves the 3 others first, then those 2 again, the older proof first, and is whole. The step that was stopped in the
+// middle (its partition restored, not yet counted) leaves no proof and no table once the next run has ended. Source of
+// truth: docs/spec/deploy.md#backup-verify (step 2, the order), docs/spec/cli.md#output (`stop`), the rows of
+// `backup_proof`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verify_all_goes_on() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    insert(&db, OCT, 3, 0).await;
+    insert(&db, NOV, 3, 10).await;
+    let backup = run(db.store(), &target, plan(start())).await.unwrap();
+    let mut m = manifest(&target, &backup.id).await;
+    // The five partitions of the box: the months of `events` and `sightings`, and one more.
+    let of_events = |t: &str| t == "events" || t == "sightings";
+    let one = m.tables.iter().position(|e| !of_events(&e.table)).unwrap();
+    let mut i = 0;
+    m.tables.retain(|e| {
+        let kept = of_events(&e.table) || i == one;
+        i += 1;
+        kept
+    });
+    assert_eq!(m.tables.len(), 5);
+    let path = format!("backups/{}/BACKUP.json", backup.id);
+    let bytes = serde_json::to_vec(&m).unwrap();
+    target.put(&path, bytes).await.unwrap();
+
+    let (reached, stop) = oneshot::channel();
+    let e = with_go_ahead(
+        &db,
+        &collect,
+        verify::run_until(
+            db.store(),
+            &target,
+            Some(&backup.id),
+            Scope::All,
+            &v(),
+            Hooks::awaiting(Point::Proven(2), async move {
+                reached.send(()).unwrap();
+                std::future::pending::<()>().await;
+            }),
+            async { stop.await.unwrap() },
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.exit_code(), 130, "{e}");
+    assert!(
+        e.to_string().contains(&format!(
+            "this run proved 2 partitions of backup {}",
+            backup.id
+        )),
+        "{e}"
+    );
+    let first: Vec<(String, String)> = db
+        .postgres()
+        .query(
+            "SELECT tbl, partition FROM backup_proof WHERE result = 'ok' ORDER BY proven_at",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(first.len(), 2);
+
+    let doc = done(&db, &collect, &target, Some(&backup.id), Scope::All).await;
+    assert!(doc.ok, "{doc:?}");
+    let order: Vec<(String, String)> = doc
+        .partitions
+        .iter()
+        .map(|p| (p.table.clone(), p.partition.clone()))
+        .collect();
+    assert_eq!(order.len(), 5);
+    assert!(order[..3].iter().all(|p| !first.contains(p)), "{order:?}");
+    assert_eq!(order[3..], first);
+    assert_eq!(scratch_tables(&db).await, 0);
     clean(&target).await;
 }

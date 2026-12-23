@@ -49,13 +49,19 @@ pub(crate) async fn commit(db: &TempDb, number: u64, events: &[Event], ins: i32)
 }
 
 /// Body rows written with SQL, as no relay sends them: the edges of `tags` (a tag of one element, a name of more than
-/// one letter, a digit, an upper-case letter, a letter of two bytes, an empty value), a `meta` row, whose tags are
-/// `[]`, and one row in each overflow partition (before 2020 and from 2040), on the insert day `ins`.
+/// one letter, a digit, an upper-case letter, a letter of two bytes, an empty value), a `meta` row, which keeps `d` and
+/// `expiration`, and one row in each overflow partition (before 2020 and from 2040), on the insert day `ins`.
 async fn edge_rows(db: &TempDb, ins: i32) {
     let tags = "[['e'], ['p', 'x'], ['client', 'y'], ['1', 'z'], ['T', 'w'], ['é', 'v'], ['p', ''], ['t', 'u', 'hint']]";
     for (byte, kind, created_at, tags, level) in [
         (0xe1_u8, 1_u16, month_start("2024-12") + 50, tags, "full"),
-        (0xe2, 7, month_start("2024-12") + 60, "[]", "meta"),
+        (
+            0xe2,
+            30_007,
+            month_start("2024-12") + 60,
+            "[['d', 'k'], ['expiration', '9']]",
+            "meta",
+        ),
         (0xe3, 1, 1_500_000_000, "[['p', 'old']]", "full"),
         (0xe4, 1, 2_300_000_000, "[['p', 'new']]", "lean"),
     ] {
@@ -264,7 +270,7 @@ fn all_months() -> Vec<String> {
 // Property: `rebuild` of each locator, run while the writer commits an epoch between two months (bodies in a
 // month already read, in a month not yet read, and in a month that did not exist at the start), leaves the locator
 // equal to a build from all of `events`: the rows taken out come back, the row that no event has is gone, every tag
-// edge is as NIP-01 says, `meta` rows have no tags. `state` is `rebuilding` during the run and `ok` after it, in
+// edge is as NIP-01 says, a `meta` row has its `d` alone. `state` is `rebuilding` during the run and `ok` after it, in
 // PostgreSQL and in `derived_state`, and the job row is `done`. A record table is refused. Source of truth: the build
 // from `events` by the SQL of this file (`expected`), written from docs/spec/data.md#locators, and
 // docs/spec/statistics.md#rebuild, "Locators".
@@ -304,17 +310,19 @@ async fn locator_equals_events() {
         assert_eq!(states(&db, tbl).await, ok("ok"), "{tbl:?}");
         assert_eq!(jobs(&db, tbl).await, ["done"], "{tbl:?}");
     }
-    // The edges: the tags of the edge row are p/x, T/w and p/'' and t/u, nothing of the meta row.
+    // The edges: the tags of the edge row are p/x, T/w and p/'' and t/u; of the meta row d/k.
     let tags = actual(&db, Locator::Tags).await;
     let edge: Vec<&String> = tags
         .iter()
         .filter(|t| t.ends_with("/20797") && t.contains("/1/1E1E1E1E/E1E1E1E1/"))
         .collect();
     assert_eq!(edge.len(), 4, "{edge:?}");
-    assert!(
-        !tags.iter().any(|t| t.contains("/7/1D1D1D1D/")),
-        "a meta row has no tags"
-    );
+    let meta: Vec<&String> = tags
+        .iter()
+        .filter(|t| t.contains("/30007/1D1D1D1D/"))
+        .collect();
+    assert_eq!(meta.len(), 1, "{meta:?}");
+    assert!(meta[0].starts_with("d/k/"), "{meta:?}");
     assert!(rebuild::locator("events").is_err());
 }
 

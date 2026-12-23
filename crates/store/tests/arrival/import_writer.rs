@@ -4,8 +4,8 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::{Access, Event, Level, Method, RelayId};
-use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_core::{Access, Event, Kind, Level, Method, RelayId};
+use bigbrotr_replay::fixtures::{keys, signed, synthetic};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor::{Day, closed_days};
 use bigbrotr_store::ops::prune::Poorer;
@@ -155,9 +155,10 @@ async fn last_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
 
 // Property: two blocks of a run write the `events` and `sightings` rows of the input, each sighting with `src` = the
 // run, its method (`*_auth` for a session after AUTH) and its first time, the lowest and the highest time included; a
-// second copy in one block adds nothing, and a body stated as `lean` or `meta` has the level and the content length of
-// the source. A block with no row is an epoch too. Each block has a `batch` row of `import:7` with the insert day of
-// its seal, the job row holds the checkpoint of the last block and is `done` after `finish`, when the job lock is free.
+// second copy in one block adds nothing, and a body stated as `lean` or `meta` has the level, the tags and the content
+// length of the source. A block with no row is an epoch too. Each block has a `batch` row of `import:7` with the insert
+// day of its seal, the job row holds the checkpoint of the last block and is `done` after `finish`, when the job lock is
+// free.
 // A run that another process writes is refused. A run that is done can be written again, from an empty checkpoint: its
 // rows are there, so the record stays as it was. Source of truth: the input built here, read
 // back with the SQL of this test.
@@ -165,7 +166,16 @@ async fn last_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
 async fn rows_and_batches() {
     let db = TempDb::without_fsync().await;
     let relay = relays(&db, 2).await;
-    let events = synthetic(6);
+    let mut events = synthetic(6);
+    // The event that the source holds at `meta` is addressable, so two of its tags are there.
+    let tags = [["e", "x"], ["d", "k"], ["expiration", "1796774400"]];
+    events[3] = signed(
+        &keys()[0],
+        events[3].created_at,
+        Kind(30_023),
+        tags.map(|t| t.map(str::to_owned).to_vec()).to_vec(),
+        "text".to_owned(),
+    );
     let run = import(&db, db.store()).await;
     assert!(run.checkpoint().is_empty());
     assert_eq!(job(&db).await, ("running".to_owned(), false, None));
@@ -229,11 +239,11 @@ async fn rows_and_batches() {
         .unwrap();
     assert_eq!((empty.new, empty.sightings), (0, 0));
 
-    type Row = (String, u64, u16, String, String, u32, u32, u16);
+    type Row = (String, u64, u16, String, String, u32, String, u16);
     let mut got: Vec<Row> = db
         .clickhouse()
         .query(
-            "SELECT lower(hex(id)), created_at, kind, lower(hex(sig)), content, content_len, toUInt32(length(tags)), ins \
+            "SELECT lower(hex(id)), created_at, kind, lower(hex(sig)), content, content_len, toJSONString(tags), ins \
              FROM events",
         )
         .fetch_all()
@@ -250,7 +260,7 @@ async fn rows_and_batches() {
                 3 => (stripped(e, Level::Meta), u32::MAX),
                 _ => (e.clone(), received),
             };
-            let tags = u32::try_from(e.tags.len()).unwrap();
+            let tags = serde_json::to_string(&e.tags).unwrap();
             let sig = hex::encode(e.sig);
             (
                 lower_hex(&e),
@@ -359,8 +369,8 @@ async fn rows_and_batches() {
 fn stripped(e: &Event, level: Level) -> Event {
     let mut e = e.clone();
     e.content = String::new();
+    e.tags = level.tags(e.kind, &e.tags);
     if level == Level::Meta {
-        e.tags = Vec::new();
         e.sig = [0; 64];
     }
     e
