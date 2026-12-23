@@ -466,6 +466,148 @@ async fn kinds_with_no_tags() {
     }
 }
 
+// Property: the values of a kind that a period, an import or a prune left with no tags are known again once a refetch of
+// the kind that started after the end of each of them has left no event at `meta`: the newest `done` row of
+// `refetch:<kind>` says it. An import or a prune that has not ended holds them `null`. A mark waits for a rebuild of
+// `deletion` that started after the end of the refetch too, as the table has the tags of a raised request from there on.
+// Source of truth: docs/spec/collect.md#refetch, "What says that a raise is served", docs/spec/statistics.md#level-raise
+// and docs/spec/api.md#res-event.
+#[tokio::test]
+async fn known_again_after_a_refetch() {
+    // (name, state, started, ended, the end of the checkpoint)
+    type Row<'a> = (&'a str, &'a str, u32, u32, &'a str);
+    const NONE: &str = r#"{"left":{}}"#;
+    const LEAN: &str = r#"{"left":{"lean":4}}"#;
+    const META: &str = r#"{"left":{"lean":4,"meta":1}}"#;
+
+    let db = database().await;
+    events(&db, &[(1, 1, A1, AT, "[]".to_owned())]).await;
+    done(&db, "deletion", 20_786, "ok").await;
+    let q = query(&db).await;
+    let full = r#"INSERT INTO config_log (at, provenance, levels) VALUES (toDateTime64(100, 3), 'all', '{"default":"full"}')"#;
+    // `meta` for the three kinds from the second 100 to 200
+    let raised = r#"INSERT INTO config_log (at, provenance, levels) VALUES
+        (toDateTime64(100, 3), 'all', '{"5":"meta","62":"meta","7":"meta","default":"full"}'),
+        (toDateTime64(200, 3), 'all', '{"default":"full"}')"#;
+    let import = format!("{full}; INSERT INTO imports (id, meta_kinds) VALUES (3, [7])");
+    let prune = |state: &str| {
+        let row = format!(
+            r#"(1, 'level', '{{"kinds":[7],"to":"meta"}}', '{state}', toDateTime64(200, 3))"#
+        );
+        format!("{full}; INSERT INTO prune_log (id, what, arg, state, updated) VALUES {row}")
+    };
+    let refetch = |started, end| ("refetch:7", "done", started, started + 50, end);
+    let of_import = |state| ("import:3", state, 100, 200, "{}");
+    // (rows of the record, job rows, whether the references, the mark of a deletion and that of a vanish are known)
+    let cases: &[(&str, &[Row], [bool; 3])] = &[
+        (raised, &[], [false; 3]),
+        (raised, &[refetch(201, NONE)], [true, false, false]),
+        (raised, &[refetch(201, LEAN)], [true, false, false]),
+        (raised, &[refetch(201, META)], [false; 3]),
+        (raised, &[refetch(201, "{}")], [false; 3]),
+        (raised, &[refetch(199, NONE)], [false; 3]),
+        (
+            raised,
+            &[("refetch:7", "failed", 201, 250, NONE)],
+            [false; 3],
+        ),
+        (
+            raised,
+            &[refetch(201, META), refetch(300, NONE)],
+            [true, false, false],
+        ),
+        (
+            raised,
+            &[refetch(201, NONE), refetch(300, META)],
+            [false; 3],
+        ),
+        (
+            raised,
+            &[refetch(201, NONE), ("refetch:7", "running", 300, 300, "{}")],
+            [true, false, false],
+        ),
+        (raised, &[("refetch:5", "done", 201, 250, NONE)], [false; 3]),
+        (
+            raised,
+            &[
+                ("refetch:5", "done", 201, 250, NONE),
+                ("rebuild:deletion", "done", 249, 300, "{}"),
+            ],
+            [false; 3],
+        ),
+        (
+            raised,
+            &[
+                ("refetch:5", "done", 201, 250, NONE),
+                ("rebuild:deletion", "running", 251, 251, "{}"),
+            ],
+            [false; 3],
+        ),
+        (
+            raised,
+            &[
+                ("refetch:5", "done", 201, 250, NONE),
+                ("rebuild:deletion", "done", 251, 300, "{}"),
+            ],
+            [false, true, false],
+        ),
+        (
+            raised,
+            &[
+                ("refetch:62", "done", 201, 250, LEAN),
+                ("rebuild:deletion", "done", 251, 300, "{}"),
+            ],
+            [false, false, true],
+        ),
+        (&import, &[refetch(201, NONE)], [false, true, true]),
+        (
+            &import,
+            &[of_import("running"), refetch(201, NONE)],
+            [false, true, true],
+        ),
+        (
+            &import,
+            &[of_import("done"), refetch(199, NONE)],
+            [false, true, true],
+        ),
+        (&import, &[of_import("done"), refetch(201, NONE)], [true; 3]),
+        (&prune("done"), &[refetch(199, NONE)], [false, true, true]),
+        (&prune("done"), &[refetch(201, NONE)], [true; 3]),
+        (
+            &prune("running"),
+            &[refetch(201, NONE)],
+            [false, true, true],
+        ),
+    ];
+    for (record, jobs, known) in cases {
+        for sql in record.split("; ") {
+            run(&db, sql).await;
+        }
+        for (name, state, started, ended, end) in *jobs {
+            let sql = format!(
+                "INSERT INTO job (name, state, started, ended, checkpoint) VALUES ('{name}', '{state}', \
+                 to_timestamp({started}), to_timestamp({ended}), '{{\"end\":{end}}}')"
+            );
+            db.postgres().batch_execute(&sql).await.unwrap();
+        }
+        let doc = get(&q, 1).await;
+        let marks = [doc.marks.deletion_requested, doc.marks.vanish_requested];
+        let is_known = [
+            doc.references.is_some(),
+            marks[0].is_some(),
+            marks[1].is_some(),
+        ];
+        assert_eq!(is_known, *known, "{record}\n{jobs:?}");
+        for table in ["config_log", "imports", "prune_log"] {
+            run(&db, &format!("TRUNCATE TABLE {table}")).await;
+        }
+        db.postgres()
+            .batch_execute("DELETE FROM job")
+            .await
+            .unwrap();
+    }
+}
+
 mod lookup {
     use bigbrotr_core::doc::EventRequest;
 

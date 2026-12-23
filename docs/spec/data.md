@@ -2018,8 +2018,9 @@ An import writes its rows synced, as every writer does, and ends with a count ch
 - *Not known.* The column has the default `[NULL]`: a `NULL` in the list says that the kinds of the run are not known, as in a row from before the column, and stands for every kind.
 - *After `prune --import N`.* An event that another source has too stays, at `meta` as well ([#prune-import-events](#prune-import-events)), and the `imports` row goes. So at its end the prune looks for events at `meta` of the kinds that run N and the last prune of an import name, and its `prune_log` row names those that have one (`meta`), before the `imports` row goes. The last such row counts: with no name left the values are known again.
 - *A prune to `meta`.* `prune --kinds 7 --to meta` takes the tags in the same way, whatever `config_log` says: its `prune_log` row names the kind, and one for the marked events stands for every kind but 5 and 62, which no mark lowers.
+- *Known again.* A refetch of the kind that started after the end of each of these, of the import run by its `job` row, and that left no event at `meta` ([collect.md#refetch](collect.md#refetch)). While an import that names the kind runs or stands stopped, or a prune to `meta` has not ended, no refetch counts.
 
-Tests: `import::meta_kinds_before_rows`, `presence::import_at_meta`, `presence::import_at_meta_removed_month`, `presence::import_at_meta_pruned`, `presence::a_kind_pruned_to_meta`, `presence::an_answer_beside_an_import`, `kinds_with_no_tags`.
+Tests: `import::meta_kinds_before_rows`, `presence::import_at_meta`, `presence::import_at_meta_removed_month`, `presence::import_at_meta_pruned`, `presence::a_kind_pruned_to_meta`, `presence::an_answer_beside_an_import`, `kinds_with_no_tags`, `known_again_after_a_refetch`.
 
 Release: v0.4 (export folders, JSONL dumps, removal of one import run with `prune --import <N>`)
 

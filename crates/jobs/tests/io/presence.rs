@@ -356,11 +356,12 @@ async fn import_at_meta_pruned() {
     let known = counted(&here, &note).await;
     assert_eq!(known.1, [Some(false); 2]);
     assert_eq!(said(&doc_of(&q, &note).await), known);
-    let left = "SELECT concat(toString(id), ' ', arg) FROM prune_log FINAL";
+    // import 5 brought no event at `meta`, and the row of import 2 names those of that one
+    let left = "SELECT concat(toString(id), ' ', arg) FROM prune_log FINAL ORDER BY id";
     assert_eq!(
         here.ch(left).await,
         [
-            r#"1 {"import":5,"meta":[5,7,62]}"#,
+            r#"1 {"import":5,"meta":[]}"#,
             r#"2 {"import":2,"meta":[5]}"#,
             r#"3 {"import":4,"meta":[]}"#,
         ]
