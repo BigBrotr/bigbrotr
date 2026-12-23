@@ -312,7 +312,8 @@ mod monitor {
         }
         w.db.postgres()
             .execute(
-                "INSERT INTO relay_status (relay, refused_until) VALUES ($1, to_timestamp($2::bigint / 1000.0))",
+                "INSERT INTO relay_status (relay, at, socket, attempts, refused_until, refused_wait) \
+                 VALUES ($1, now(), 'probe', 0, to_timestamp($2::bigint / 1000.0), 600)",
                 &[&ids[4].cast_signed(), &(T0 + 24 * HOUR)],
             )
             .await
@@ -389,7 +390,11 @@ mod monitor {
     #[tokio::test]
     async fn address_checks_on_change() {
         let net = replay(2).await;
-        let w = World::new(Guard::default(), "127.0.0.2/32 test-cdn\n").await;
+        let w = World::new(
+            Guard::default(),
+            "127.0.0.2/32 test-cdn https://cdn.example/ranges\n",
+        )
+        .await;
         for (i, name) in ["one", "two"].into_iter().enumerate() {
             w.relay(&format!("ws://{name}.test:{}", net.addr(i).port()), "up")
                 .await;
@@ -456,8 +461,8 @@ mod monitor {
         }
 
         let info = "SELECT concat(replaceOne(toString(ip), '::ffff:', ''), ' ', edition, ' ', \
-             ifNull(toString(asn), '-'), ' ', as_org, ' ', prefix, ' ', toString(country) = '\\0\\0' ? '-' : \
-             toString(country), ' ', ifNull(toString(lat), '-'), ' ', ifNull(toString(lon), '-'), ' ', \
+             ifNull(toString(asn), '-'), ' ', as_org, ' ', prefix, ' ', if(toStringCutToZero(country) = '', '-', toStringCutToZero(country)), ' ', \
+             ifNull(toString(lat), '-'), ' ', ifNull(toString(lon), '-'), ' ', \
              ifNull(toString(accuracy_km), '-'), ' ', cdn) AS row FROM ip_info ORDER BY row";
         assert_eq!(
             w.texts(info).await,
@@ -574,6 +579,7 @@ mod monitor {
     // canary gives a relay its `http` row, with no second `open`. Source of truth: docs/spec/census.md#cadence; SQL.
     #[tokio::test]
     async fn host_of_a_relay_not_opened() {
+        use bigbrotr_census::monitor::METHOD;
         use bigbrotr_core::doc::CheckStatus;
         use bigbrotr_store::writer::{CheckKind, CheckRow};
         let net = replay(1).await;
@@ -583,7 +589,7 @@ mod monitor {
         let down = w.relay(&url, "down").await;
         w.db.postgres()
             .execute(
-                "INSERT INTO relay_status (relay, socket) VALUES ($1, 'backoff')",
+                "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, now(), 'backoff', 1)",
                 &[&down.cast_signed()],
             )
             .await
@@ -601,7 +607,12 @@ mod monitor {
                 .get(0);
         let mut checks = w.checks(Places::default());
         let mut of_probe = [CheckKind::Open, CheckKind::Read, CheckKind::Http]
-            .map(|kind| CheckRow::new(kind, host.cast_unsigned(), probed, T0, CheckStatus::Ok))
+            .map(|kind| {
+                let host = host.cast_unsigned();
+                let mut row = CheckRow::new(kind, host, probed, T0, CheckStatus::Ok);
+                row.method = METHOD;
+                row
+            })
             .to_vec();
         checks.probed(&mut of_probe);
         assert_eq!(of_probe.len(), 2);
@@ -667,7 +678,8 @@ mod monitor {
             let name = format!("c{i}.test");
             let url = format!("ws://{name}:{}", addr.port());
             if i == 3 {
-                w.relay(&url, "up").await;
+                // Due at once.
+                w.relay(&url, "unknown").await;
             } else {
                 urls.push(canonical(&url).unwrap());
             }
