@@ -364,10 +364,11 @@ async fn a_wait_of_collect_makes_no_request_late() {
 
 // Property: late requests keep to the half of the history pool that the sweep may take, so slow relays leave the other
 // half to history: of four relays that write one event in 5 s, with 600 rows each, two hold a place of the four, and a
-// NIP-77 relay that comes later covers its window, with ids that a late request has too. A relay whose request is late
-// gets no session, which would wait behind that request. Source of truth: the requests that the relays count, `sessions
-// FINAL` and the sessions that the actors open; docs/spec/collect.md#slow-request. Restricted: a pool of 4, so of the
-// two late requests one is past a quarter of it. Hostile: relays that are never silent.
+// NIP-77 relay that comes later covers its window, with ids that a late request has too. A session that the plan gives
+// one of the two behind its open request frees no turn, and one whose request is late gets no session, which would wait
+// behind that request. Source of truth: the requests that the relays count, `sessions FINAL` and the runner's line for
+// each session that starts; docs/spec/collect.md#slow-request. Restricted: a pool of 4, so of the two late requests one
+// is past a quarter of it. Hostile: relays that are never silent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_relays_leave_half_of_the_pool() {
     const SLOW_RELAYS: usize = 4;
@@ -403,12 +404,11 @@ async fn slow_relays_leave_half_of_the_pool() {
     role.until("two slow relays asked", || async { asked().len() == 2 })
         .await;
     let two = asked();
+    asks::write_class(&db, two[0], Class::Paged).await;
     for _ in 0..3 {
         role.step_with_bytes(&two).await;
     }
-    for relay in &two {
-        asks::write_class(&db, *relay, Class::Paged).await;
-    }
+    asks::write_class(&db, two[1], Class::Paged).await;
     set_state(&db, good, "active").await;
     while november_neg(&db, good).await.is_none() {
         assert!(role.steps() < 100, "no session of the relay that serves");
@@ -416,8 +416,49 @@ async fn slow_relays_leave_half_of_the_pool() {
     }
     assert_eq!(november_neg(&db, good).await.unwrap().0, "ok");
     assert_eq!(asked(), two, "a third slow relay holds a place");
-    let opened = role.tapped.lock().unwrap().opened.clone();
-    assert!(opened.iter().all(|(relay, _)| *relay == good), "{opened:?}");
+    let starts: BTreeSet<u64> = {
+        let tapped = role.tapped.lock().unwrap();
+        let starts = tapped
+            .log
+            .iter()
+            .filter(|l| l.1 == "history session starts");
+        starts.map(|(_, _, fields)| fields["relay"]).collect()
+    };
+    let expected = [two[0], good].map(|relay| u64::from(relay.0));
+    assert_eq!(starts, BTreeSet::from(expected));
+    role.stop().await;
+}
+
+// Property: the rows that wait for the end of a walk of their relay go out at that end, with no step of the plan between,
+// also when the walk took longer than a turn of the sweep: a credit of 1 byte holds the walk for four steps of 300 s,
+// and a turn is 900 s. Source of truth: the requests that the relay counts, and the steps of the plan;
+// docs/spec/collect.md#slow-request and #sweep-turns. Restricted: the next pass of the sweep comes a step after the end
+// of the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_go_out_at_the_end_of_a_walk() {
+    let db = TempDb::new().await;
+    let below = synthetic_at(20, NOV_1 - 86_400);
+    let corpus = [&synthetic(20)[..], &below[..]].concat();
+    let mut own = Own::default();
+    let relay = own.add(&db, &corpus, ReplayClass::Paged, None).await;
+    asks::write_class(&db, relay, Class::Paged).await;
+    want(&db, relay, &below).await;
+    let wiring = Wiring {
+        step_s: 300,
+        visit: Duration::from_secs(900),
+        credit: 1,
+        ..by_step()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    for _ in 0..3 {
+        role.step_and_epoch().await;
+    }
+    assert!(own.asked(0).is_empty(), "a request behind the walk");
+    role.credit.set(CREDIT);
+    role.until("no row", || async { wanted_rows(&db, relay).await == 0 })
+        .await;
+    assert_eq!(role.steps(), 4);
+    assert_eq!(own.asked(0).len(), 1);
     role.stop().await;
 }
 
