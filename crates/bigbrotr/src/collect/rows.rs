@@ -3,6 +3,8 @@
 //!
 //! - A refusal: the pause that the shared table of the actors holds for the host goes into the rows of every relay
 //!   of that host at once (`Rows::refused`).
+//! - The end of the 403 rule (rule 7): the census takes its pause out of the rows, and the next tick ends the run of
+//!   refusals of the host in the table (`Rows::end_403`).
 //! - The 10 s tick (`Rows::tick`): the rows give the table each pause in force that it does not hold yet (another
 //!   role wrote it, or an earlier process); each pause of the table that the rows do not hold yet is written again
 //!   (its first write failed); then each relay gets the tick columns of its actor's snapshot and of collect's own
@@ -161,14 +163,11 @@ fn counts_of(v: &serde_json::Value) -> impl Iterator<Item = (&String, u64)> {
 /// rule 7).
 #[derive(Default)]
 struct Barred {
-    /// By host: the end of its pause in the rows, in Unix ms, and the URL of one of its relays.
-    hosts: HashMap<String, (i64, RelayUrl)>,
+    /// By host: the end of the pause that the rule set last, in Unix ms.
+    hosts: HashMap<String, i64>,
     out: BTreeSet<RelayId>,
 }
 
-/// A host whose pause has a wait above this loses the actors of its relays with no open socket: the refusal rule
-/// doubles a pause up to 6 h, so a longer one is of the 403 rule, or the relay asked for it itself.
-const BARRED_ABOVE_S: i32 = 21_600;
 /// The end of a pause alone gives no actor back for this long: the census checks the host again in that time, and
 /// either renews the pause or ends it.
 const BARRED_REST_MS: i64 = 3_600_000;
@@ -447,6 +446,8 @@ pub(super) struct Rows {
     actors: Actors,
     shares: Shares,
     cold: watch::Receiver<ColdBytes>,
+    /// By host, one relay of each host whose pause was that of the 403 rule at the last read of the rows.
+    daily: Mutex<HashMap<String, RelayUrl>>,
 }
 
 impl Rows {
@@ -467,13 +468,10 @@ impl Rows {
             actors,
             shares,
             cold,
+            daily: Mutex::default(),
         };
         match rows.coordination.relay_statuses().await {
-            Ok(listed) => {
-                let at = SystemTime::now();
-                rows.take_pauses(&listed, at);
-                rows.bar(&listed, at);
-            }
+            Ok(listed) => rows.read_pauses(&listed, SystemTime::now()),
             Err(e) => {
                 tracing::warn!(error = %e, "host pauses not read at the start; the first tick reads them")
             }
@@ -529,8 +527,7 @@ impl Rows {
                 return seen;
             }
         };
-        self.take_pauses(&rows, at);
-        self.bar(&rows, at);
+        self.read_pauses(&rows, at);
         self.board.seed(&rows, at);
         // A running actor of a relay wins over the last snapshot of an earlier actor of it. The others wait for the
         // next tick if this write fails: no actor of theirs gives a later snapshot.
@@ -619,6 +616,34 @@ impl Rows {
         seen
     }
 
+    /// The pauses of `rows`, read at `at`, go into the table: first the ends of the 403 rule, then the pauses in force.
+    /// The board gets the hosts that the rule holds.
+    fn read_pauses(&self, rows: &[Listed], at: SystemTime) {
+        self.end_403(rows);
+        self.take_pauses(rows, at);
+        self.bar(rows, at);
+    }
+
+    /// Ends the run of refusals in the table of each host whose pause is no longer that of the 403 rule since the last
+    /// read of the rows: the census took it out at the first answer that is no 403, and the table would write the old
+    /// pause back (`write_pauses`) and double its wait (docs/spec/collect.md#backoff, rule 7). A pause that took its
+    /// place comes back with `take_pauses`; so does the one of the next daily 403, which the census has not judged yet.
+    fn end_403(&self, rows: &[Listed]) {
+        let daily: HashMap<String, RelayUrl> = rows
+            .iter()
+            .filter(|l| l.row.refused_daily)
+            .filter_map(|l| canonical(&l.url).ok())
+            .map(|url| (url.host().to_owned(), url))
+            .collect();
+        let mut last = self.daily.lock().unwrap_or_else(PoisonError::into_inner);
+        for (host, url) in last.iter() {
+            if !daily.contains_key(host) {
+                self.table.end_refusals(url);
+            }
+        }
+        *last = daily;
+    }
+
     /// Each pause of `rows` in force at `at` that ends later than the table's pause of its host goes into the table.
     fn take_pauses(&self, rows: &[Listed], at: SystemTime) {
         let now = unix_ms(at);
@@ -645,56 +670,28 @@ impl Rows {
         }
     }
 
-    /// The hosts of the 403 rule at `at`, from the pauses of `rows`. A host whose rows no longer hold the pause that a
-    /// read before saw running got an answer that is no 403: the census took the pause out of the rows, so the table
-    /// takes the one that they hold now, or none, before `write_pauses` could write the old one back.
+    /// The hosts that the 403 rule holds at `at`: those of a pause of the rule in `rows`, until `BARRED_REST_MS` after
+    /// its end. Also when another pause has taken its place since that end: it can be of the next daily 403, which the
+    /// census writes at the answer and makes a pause of the rule only when it judges the round.
     fn bar(&self, rows: &[Listed], at: SystemTime) {
         let now = unix_ms(at);
-        let mut hosts: HashMap<String, (i64, RelayUrl)> = HashMap::new();
-        let mut shorter: HashMap<String, Pause> = HashMap::new();
+        let mut barred = self.board.barred();
+        let before = std::mem::take(&mut barred.hosts);
         for l in rows {
-            let (Some(until), Some(wait)) = (l.row.refused_until.map(unix_ms), l.row.refused_wait)
+            let (Some(until), Ok(url)) = (l.row.refused_until.map(unix_ms), canonical(&l.url))
             else {
                 continue;
             };
-            let Ok(url) = canonical(&l.url) else {
-                continue;
+            let last = before.get(url.host()).copied().filter(|&u| u <= now);
+            let end = if l.row.refused_daily {
+                Some(until)
+            } else {
+                last
             };
-            let host = url.host().to_owned();
-            if wait <= BARRED_ABOVE_S {
-                let pause = shorter.entry(host).or_insert(Pause {
-                    until_ms: now,
-                    wait_s: 0,
-                });
-                if until > pause.until_ms {
-                    *pause = Pause {
-                        until_ms: until,
-                        wait_s: u32::try_from(wait).unwrap_or(0),
-                    };
-                }
-            } else if until + BARRED_REST_MS > now {
-                let h = hosts.entry(host).or_insert((until, url));
-                h.0 = h.0.max(until);
+            if let Some(end) = end.filter(|&u| now < u + BARRED_REST_MS) {
+                let host = barred.hosts.entry(url.host().to_owned()).or_insert(end);
+                *host = end.max(*host);
             }
-        }
-        let before = std::mem::replace(&mut self.board.barred().hosts, hosts.clone());
-        let mut ended = 0_u32;
-        for (host, (until, url)) in before {
-            if until > now && !hosts.contains_key(&host) {
-                ended += 1;
-                let none = Pause {
-                    until_ms: now,
-                    wait_s: 0,
-                };
-                self.table
-                    .pause(&url, shorter.get(&host).copied().unwrap_or(none));
-            }
-        }
-        if ended > 0 {
-            tracing::info!(
-                hosts = ended,
-                "the 403 pause of a host ended: its relays are read again"
-            );
         }
     }
 
@@ -903,6 +900,107 @@ pub(super) mod tests {
         }
     }
 
+    // Property: the 24 h pause that the census wrote for the 403 rule of a host holds in collect from the next tick, and
+    // once the census took it out of the rows at an answer that is no 403, the next tick frees the host and leaves the
+    // rows with no pause; the next refusal of the host pauses it 60 s, not 6 h. When a refusal ended the rule, its
+    // shorter pause is the one that holds. A pause of 12 h or 24 h that the relay asked for is not of the rule: once it
+    // is over, a pause of 60 s of the census holds the host, and the run of collect keeps its wait. Source of truth:
+    // docs/spec/collect.md#backoff, rule 7 ("ends the rule, and with it the run of refusals of the host in both roles,
+    // with no quiet time (the one exception)") and the refusal wait ("can raise its wait and never lowers it"); the rows
+    // read with SQL.
+    #[tokio::test]
+    async fn end_of_the_403_rule() {
+        let db = TempDb::new().await;
+        let url = canonical("wss://shut.example.com").unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        let host: i32 = db
+            .postgres()
+            .query_one("SELECT host FROM relay", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let host = u32::try_from(host).unwrap();
+        let census = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let lock = db.store().census_lock().await.unwrap();
+        let table = Table::new(Arc::new(TokioClock::default()), &NetMetrics::default());
+        let board = Board::default();
+        board.add(relay, url.clone(), 1);
+        let rows = Rows::start(
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            table.clone(),
+            board,
+            Actors::default(),
+            Shares::default(),
+            watch::channel(ColdBytes::default()).1,
+        )
+        .await;
+        let shut = snapshot(Socket::Refused, Outcome::Refused(Refusal::Http(403)));
+        let tick = async || {
+            let now = SystemTime::now();
+            rows.last(now, vec![(relay, shut.clone())]).await;
+            now
+        };
+        let stored = async || -> Option<i32> {
+            let sql = "SELECT refused_wait FROM relay_status WHERE refused_until IS NOT NULL";
+            let row = db.postgres().query_opt(sql, &[]).await.unwrap();
+            row.map(|r| r.get(0))
+        };
+        let wait = || table.paused(&url).map(|p| p.wait_s);
+        let day = Duration::from_secs(86_400);
+
+        for shorter in [None, Some(60)] {
+            let now = tick().await;
+            assert_eq!(wait(), None);
+            lock.pause_403(host, now).await.unwrap();
+            tick().await;
+            tick().await;
+            assert_eq!((wait(), stored().await), (Some(86_400), Some(86_400)));
+            match shorter {
+                None => lock.end_403(host, now).await.map(drop).unwrap(),
+                Some(s) => {
+                    let over = now + day;
+                    let until = over + Duration::from_secs(60);
+                    census.pause_host(relay, over, until, s).await.unwrap();
+                }
+            }
+            tick().await;
+            assert_eq!(wait(), shorter.map(i32::unsigned_abs));
+            assert_eq!(stored().await, shorter);
+            if shorter.is_none() {
+                let next = table.refused(&url, Refusal::Http(429), None, 0);
+                assert_eq!(next.wait_s, 60);
+                table.end_refusals(&url);
+            }
+        }
+
+        for own in [43_200, 86_400] {
+            table.end_refusals(&url);
+            let clear = "UPDATE relay_status SET refused_until = NULL, refused_wait = NULL";
+            db.postgres().batch_execute(clear).await.unwrap();
+            let over = SystemTime::now() - Duration::from_secs(1);
+            let began = over - Duration::from_secs(own);
+            let wait_s = u32::try_from(own).unwrap();
+            table.pause(
+                &url,
+                Pause {
+                    until_ms: unix_ms(over),
+                    wait_s,
+                },
+            );
+            let written = i32::try_from(own).unwrap();
+            census
+                .pause_host(relay, began, over, written)
+                .await
+                .unwrap();
+            let now = tick().await;
+            assert_eq!((wait(), stored().await), (None, Some(written)));
+            let until = now + Duration::from_secs(60);
+            census.pause_host(relay, now, until, 60).await.unwrap();
+            tick().await;
+            assert_eq!((wait(), stored().await), (Some(wait_s), Some(60)));
+        }
+    }
+
     // Property: the outcome of a snapshot goes into the row as its words: a failure by the name of its check reason, a
     // refusal by its answer, as `refusals_day` keys it; the columns of other writers keep the row's values. Source of
     // truth: docs/spec/data.md#postgresql (`outcome_reason`: the check reason of census.md#check-result or the
@@ -1038,6 +1136,7 @@ pub(super) mod tests {
                 tick,
                 refused_until: None,
                 refused_wait: None,
+                refused_daily: false,
                 refused_since: None,
                 hour_start: None,
                 conns_hour: 0,

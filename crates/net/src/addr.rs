@@ -1278,6 +1278,22 @@ impl Table {
         }
     }
 
+    /// Ends the run of refusals of the host of `relay` with its pause, whatever is left of it: the next refusal of the
+    /// host waits its first wait. The one end with no quiet time: the first answer that is no 403 after the 403 rule
+    /// (docs/spec/collect.md#backoff, rule 7), which the caller knows from the rounds of the relay.
+    pub fn end_refusals(&self, relay: &RelayUrl) {
+        let unix_ms = self.inner.clock.unix_ms();
+        let metrics = &self.inner.metrics;
+        let mut state = self.inner.state();
+        let host = state.host(relay, unix_ms, metrics);
+        host.pause = None;
+        if std::mem::take(&mut host.counted) {
+            metrics.hosts_paused.dec();
+        }
+        drop(state);
+        self.inner.room.notify_waiters();
+    }
+
     /// The refusal pause of the host of `relay`, while it runs.
     pub fn paused(&self, relay: &RelayUrl) -> Option<Pause> {
         let unix_ms = self.inner.clock.unix_ms();

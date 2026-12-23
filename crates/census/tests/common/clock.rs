@@ -7,8 +7,44 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bigbrotr_census::installation::Installation;
 use bigbrotr_net::addr::Clock;
+use bigbrotr_store::chain;
 use bigbrotr_store::testkit::Manual;
+
+/// The installation of the tests: its canary probe starts at the boundary, with no delay.
+#[allow(dead_code, reason = "not every binary has a run")]
+pub(crate) const STILL: Installation = Installation::new(22886);
+
+/// Takes `clock` on to each check of the open round of a loop, until the loop waits for the end `end` of the round: its
+/// checks have ended.
+#[allow(dead_code, reason = "not every binary has a loop")]
+pub(crate) async fn each_check(clock: &Manual, end: i64) {
+    let mut asked = clock.deadline();
+    loop {
+        let ahead = |d: &Option<i64>| d.is_some_and(|d| clock.now() < d && d <= end);
+        let at = asked.wait_for(ahead).await.unwrap().unwrap();
+        if at == end {
+            return;
+        }
+        clock.set(at);
+    }
+}
+
+/// The census clock of a round with no loop: it goes on to each check at once.
+#[allow(dead_code, reason = "not every binary has a round with no loop")]
+pub(crate) struct Going<'a>(pub(crate) &'a Manual);
+
+impl chain::Clock for Going<'_> {
+    fn now_ms(&self) -> i64 {
+        self.0.now()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.0.set(self.0.now().max(at_ms));
+        Box::pin(std::future::ready(()))
+    }
+}
 
 /// The time of the census clock plus each wait of the table and of the checks, which ends at once. So the waits of a
 /// round (the opens of an address in a second, the gap between two starts on a host, the minute of the requests) pass

@@ -1,23 +1,27 @@
 //! `bigbrotr.census.status/1` (docs/spec/census.md#reading, docs/spec/cli.md#census): the census loop, the registry
 //! counts by state and health, the addresses of the latest `open` of the `active` and the `dormant` relays, the
-//! vantage and the canary: the v0.3 lines of `census status`. A field that a later issue fills (the refusals, the
-//! `limited` rounds, the canary pool) is 0 or empty until that issue exists. The lines of v0.5 (networks, the last
-//! 24 h, the write probe, publishing) are not here yet. And the fields of the census in `bigbrotr.status/1`
+//! vantage and the canary: the v0.3 lines of `census status`. The lines of v0.5 (networks, the last 24 h, the write
+//! probe, publishing) are not here yet. And the fields of the census in `bigbrotr.status/1`
 //! (`role_fields`), which the role keeps in its `role_status` row.
 
-use bigbrotr_core::RelayId;
+use std::time::SystemTime;
+
 use bigbrotr_core::doc::{CensusRelays, Health, RelayState, Vantage};
-use bigbrotr_core::relay_state::REFUSES_MS;
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::relay_state::refuses;
+use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusStatus;
-use bigbrotr_store::lookup::{AddressCount, address_counts};
+use bigbrotr_store::lookup::{
+    AddressCount, LimitedCount, LookupError, address_counts, limited_rounds,
+};
 use bigbrotr_store::writer::Families;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::canary::{Pool, Pools};
 use crate::cycle::SLICE_MS;
+use crate::installation::Installation;
 
 /// The interval of the `open` + `read` check of an `active` relay that answers (start value,
 /// docs/spec/census.md#cadence).
@@ -31,22 +35,48 @@ pub struct Addresses {
     pub dormant: AddressCount,
 }
 
-/// Reads the `Addresses` of the registry: the relays of `Store::census_relays` by state, then one read of `checks`.
-pub async fn addresses(store: &Store) -> Result<Addresses, bigbrotr_store::Error> {
-    let registry = store.census_relays().await?;
-    let of = |state| -> Vec<RelayId> {
-        registry
-            .relays
-            .iter()
-            .filter(|r| r.state == state)
-            .map(|r| r.id)
-            .collect()
+/// What `census status` reads beside `Store::census_status`, which `health census` reads too, every few seconds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Beside {
+    pub addresses: Addresses,
+    /// The `limited` rounds of the `active` relays in 24 h.
+    pub limited: LimitedCount,
+    /// The canary pool at the end of the newest stored round, or now before the first.
+    pub canary: Pool,
+}
+
+/// Reads the `Beside` of the document of `s` at `as_of_ms`: the relays of `Store::census_relays` by state, then
+/// `checks`. `pools` are those of the census (`[census] canary`, the seed list of its release), so the pool is the one
+/// that its probe had.
+pub async fn beside(
+    store: &Store,
+    s: &CensusStatus,
+    pools: &mut Pools,
+    as_of_ms: i64,
+) -> Result<Beside, LookupError> {
+    let registry = store.census_relays().await?.relays;
+    let of = |state| {
+        let of = registry.iter().filter(move |r| r.state == state);
+        of.map(|r| r.id)
     };
-    let sets = [of(RelayState::Active), of(RelayState::Dormant)];
+    let sets: [Vec<RelayId>; 2] = [
+        of(RelayState::Active).collect(),
+        of(RelayState::Dormant).collect(),
+    ];
     let counts = address_counts(store, &sets).await?;
-    Ok(Addresses {
-        active: counts.first().copied().unwrap_or_default(),
-        dormant: counts.get(1).copied().unwrap_or_default(),
+    let limited = limited_rounds(store, &of(RelayState::Active).collect(), as_of_ms).await?;
+    let ended = s.newest_round.as_ref().map(|r| r.row.finished_ms);
+    let of = Installation::read(store).await?;
+    let canary = pools
+        .at(store, &registry, of, ended.unwrap_or(as_of_ms))
+        .await?;
+    Ok(Beside {
+        addresses: Addresses {
+            active: counts.first().copied().unwrap_or_default(),
+            dormant: counts.get(1).copied().unwrap_or_default(),
+        },
+        limited,
+        canary,
     })
 }
 
@@ -76,9 +106,10 @@ pub async fn role_fields(
         .iter()
         .filter(|r| r.state == RelayState::Active)
     {
-        let refuses = |since| now_ms.saturating_sub(unix_ms(since)) >= REFUSES_MS;
         let n = match r.health {
-            _ if r.refused_since.is_some_and(refuses) => &mut relays.refusing,
+            _ if r.refused_since.is_some_and(|t| refuses(unix_ms(t), now_ms)) => {
+                &mut relays.refusing
+            }
             Health::Up => &mut relays.up,
             Health::Flaky => &mut relays.flaky,
             Health::Down => &mut relays.down,
@@ -100,9 +131,24 @@ pub async fn role_fields(
     ]))
 }
 
-/// The document of `census status` from the rows of `Store::census_status` and the `Addresses`, read at `as_of_ms`.
-/// The fields that later issues fill (refusals, pauses, `limited` rounds, the canary pool) are 0 or empty.
-pub fn document(s: &CensusStatus, addresses: &Addresses, as_of_ms: i64) -> CensusStatusDoc {
+/// The document of `census status` from the rows of `Store::census_status` and what is read beside them, at `as_of_ms`.
+pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatusDoc {
+    let Beside {
+        addresses,
+        limited,
+        canary,
+    } = beside;
+    let refusing = |(_, since): &&(Health, SystemTime)| refuses(unix_ms(*since), as_of_ms);
+    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    // The words of a run of 7 days take the place of the health word (docs/spec/census.md#refusals).
+    let refusing_in = |state: RelayState, health: Health| {
+        let runs = s.refused.iter().filter(refusing);
+        match state {
+            RelayState::Active => count(runs.filter(|(h, _)| *h == health).count()),
+            _ => 0,
+        }
+    };
+    let refuse = s.refused.iter().filter(refusing).count();
     let sum = |alias: bool| {
         s.relays
             .iter()
@@ -141,21 +187,22 @@ pub fn document(s: &CensusStatus, addresses: &Addresses, as_of_ms: i64) -> Censu
             .map(|c| StateHealth {
                 state: c.state,
                 health: c.health,
-                relays: c.relays,
+                relays: c.relays.saturating_sub(refusing_in(c.state, c.health)),
             })
+            .filter(|c| c.relays > 0)
             .collect(),
         active: Active {
             addresses: addresses.active.addresses,
             addresses_cdn: addresses.active.cdn,
-            refusing: 0,
-            paused: 0,
-            limited_rounds_24h: 0,
-            limited_relays_24h: 0,
+            refusing: count(refuse),
+            paused: count(s.refused.len() - refuse),
+            limited_rounds_24h: limited.rounds,
+            limited_relays_24h: limited.relays,
         },
         dormant: Dormant {
             addresses: addresses.dormant.addresses,
             addresses_cdn: addresses.dormant.cdn,
-            refused: 0,
+            refused: s.dormant_refused,
         },
         vantage: Vantage {
             families: match newest.and_then(|r| r.row.families) {
@@ -172,8 +219,11 @@ pub fn document(s: &CensusStatus, addresses: &Addresses, as_of_ms: i64) -> Censu
         checks: Checks {
             rows: s.checks_rows,
             rounds_unknown: s.rounds_unknown,
-            canary_pool: 0,
-            canary_now: Vec::new(),
+            canary_pool: u32::try_from(canary.len()).unwrap_or(u32::MAX),
+            canary_now: match newest {
+                None => Vec::new(),
+                Some(_) => canary.now().iter().map(|u| u.as_str().to_owned()).collect(),
+            },
         },
     }
 }
@@ -222,7 +272,8 @@ pub struct CensusStatusDoc {
     /// The newest `open` + `read` check of the census; null before the first.
     pub last_check_ms: Option<i64>,
     pub registry: Registry,
-    /// The relays per state and health: one item per pair that has relays, by state, then by health.
+    /// The relays per state and health: one item per pair that has relays, by state, then by health. A relay that
+    /// refuses this installation is in `active.refusing`, not here.
     pub relays: Vec<StateHealth>,
     pub active: Active,
     pub dormant: Dormant,
@@ -277,7 +328,7 @@ pub struct Active {
     pub addresses_cdn: u64,
     /// Relays whose run of refused rounds is 7 days or more (docs/spec/census.md#refusals).
     pub refusing: u64,
-    /// Relays whose host is paused now after a rate-limit answer.
+    /// Relays whose run of refused rounds is shorter than 7 days: "paused (rate limit)".
     pub paused: u64,
     /// `limited` rounds in the last 24 h, and the relays that had them.
     pub limited_rounds_24h: u64,
@@ -302,7 +353,7 @@ pub struct Checks {
     pub rounds_unknown: u64,
     /// The relays of the canary pool (docs/spec/census.md#canary).
     pub canary_pool: u32,
-    /// The canary relays of the newest probe, as their URLs.
+    /// The canary relays that the probe of the newest round asked first, as their URLs; empty before the first round.
     pub canary_now: Vec<String>,
 }
 
@@ -312,12 +363,14 @@ mod tests {
 
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+    use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_store::census::{Holder, RelayCount, StoredRound};
     use bigbrotr_store::writer::RoundRow;
 
     use super::*;
 
     const T0: i64 = 1_796_854_500_000;
+    const WEEK: i64 = 7 * 86_400_000;
 
     fn at(ms: i64) -> SystemTime {
         UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())
@@ -353,6 +406,11 @@ mod tests {
                 pair(RelayState::Blocked, Health::Unknown, 2),
                 pair(RelayState::Dormant, Health::Down, 7),
             ],
+            refused: vec![
+                (Health::Up, at(T0 + 5 - WEEK)),
+                (Health::Up, at(T0 + 6 - WEEK)),
+            ],
+            dormant_refused: 3,
             candidates_waiting: 11,
             candidates_expired: 13,
             holder,
@@ -365,19 +423,31 @@ mod tests {
 
     // Property: the document carries each value of the read: the lock holder as `ok` and its start, the newest round
     // with its status, the relays without the aliases and the aliases apart, the pairs as read, the addresses of each
-    // state, the vantage of the newest round with an empty geohash as none, and 0 for each field of a later issue. Source of truth: the fields
-    // of docs/spec/census.md#reading, and the sums worked out here by hand.
+    // state, the vantage of the newest round with an empty geohash as none; a relay whose run of refusals is 7 days
+    // old counts in `refusing` in place of its health word, a younger run in `paused`; the canary relays of the newest
+    // round, none before the first. Source of truth: the fields of docs/spec/census.md#reading, #refusals, and the sums
+    // worked out here by hand.
     #[test]
     fn document_of_a_read() {
-        let addresses = Addresses {
-            active: AddressCount {
-                addresses: 2,
-                cdn: 1,
+        let pool: Vec<RelayUrl> = ["wss://a.example", "wss://b.example"]
+            .map(|u| canonical(u).unwrap())
+            .into();
+        let beside = Beside {
+            addresses: Addresses {
+                active: AddressCount {
+                    addresses: 2,
+                    cdn: 1,
+                },
+                dormant: AddressCount {
+                    addresses: 4,
+                    cdn: 0,
+                },
             },
-            dormant: AddressCount {
-                addresses: 4,
-                cdn: 0,
+            limited: LimitedCount {
+                rounds: 19,
+                relays: 2,
             },
+            canary: Pool::new(pool, SLICE_MS),
         };
         let doc = document(
             &read(
@@ -386,7 +456,7 @@ mod tests {
                 }),
                 Some(round(42, T0, true)),
             ),
-            &addresses,
+            &beside,
             T0 + 5,
         );
         assert!(doc.ok);
@@ -419,6 +489,19 @@ mod tests {
         );
         assert_eq!(doc.relays.len(), 4);
         assert_eq!(
+            doc.active,
+            Active {
+                addresses: 2,
+                addresses_cdn: 1,
+                refusing: 1,
+                paused: 1,
+                limited_rounds_24h: 19,
+                limited_relays_24h: 2
+            }
+        );
+        // The 5 `up` relays without the one that refuses.
+        assert_eq!(doc.relays[0].relays, 4);
+        assert_eq!(
             doc.vantage,
             Vantage {
                 families: vec!["v4".into(), "v6".into()],
@@ -430,31 +513,25 @@ mod tests {
             (
                 doc.checks.rows,
                 doc.checks.rounds_unknown,
-                doc.checks.canary_pool
+                doc.checks.canary_pool,
+                doc.checks.canary_now.as_slice()
             ),
-            (17, 1, 0)
+            (17, 1, 2, ["wss://a.example".to_owned()].as_slice())
         );
-        assert_eq!(
-            (
-                doc.active.addresses,
-                doc.active.addresses_cdn,
-                doc.dormant.addresses,
-                doc.dormant.refused
-            ),
-            (2, 1, 4, 0)
-        );
+        assert_eq!((doc.dormant.addresses, doc.dormant.refused), (4, 3));
         let json = serde_json::to_value(&doc).unwrap();
         assert_eq!(json["format"], "bigbrotr.census.status/1");
         assert_eq!(json["round"]["status"], "unknown");
 
         // No census, no round: not ok, every value of the loop null; a holder whose start is hidden: ok with a null
         // start.
-        let doc = document(&read(None, None), &Addresses::default(), T0);
+        let doc = document(&read(None, None), &beside, T0);
+        assert!(doc.checks.canary_now.is_empty());
         assert!(!doc.ok && doc.running_since_ms.is_none() && doc.round.is_none());
         assert!(doc.vantage.families.is_empty() && doc.vantage.asn.is_none());
         let doc = document(
             &read(Some(Holder { started: None }), None),
-            &Addresses::default(),
+            &Beside::default(),
             T0,
         );
         assert!(doc.ok && doc.running_since_ms.is_none());

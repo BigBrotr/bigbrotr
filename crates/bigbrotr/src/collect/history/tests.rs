@@ -113,7 +113,16 @@ impl chain::Clock for OneStatement {
     }
 }
 
-/// Every name is the loopback address of the replay relays, but the names of `down`, which do not resolve.
+/// `Loopback` gives `r<i>.own.test` the address `own_address(i)`, so the socket caps of one address hold no relay back when
+/// a test has many.
+const OWN_ADDRESS: &str = ".own.test";
+
+fn own_address(i: usize) -> Ipv4Addr {
+    Ipv4Addr::new(127, 0, 2, u8::try_from(i + 1).unwrap())
+}
+
+/// Every name is the loopback address of the replay relays, but the names of `down`, which do not resolve, and those with
+/// an address of their own (`OWN_ADDRESS`).
 struct Loopback {
     down: BTreeSet<String>,
 }
@@ -123,7 +132,12 @@ impl Resolve for Loopback {
         if self.down.contains(host) {
             return Err(Dns::NoName);
         }
-        Ok(vec![LOOPBACK])
+        let own = host
+            .strip_suffix(OWN_ADDRESS)
+            .and_then(|h| h.strip_prefix('r'))
+            .and_then(|i| i.parse().ok())
+            .map(|i| IpAddr::V4(own_address(i)));
+        Ok(vec![own.unwrap_or(LOOPBACK)])
     }
 }
 

@@ -576,6 +576,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     use bigbrotr_core::{EventId, RelayId, SessionId};
+    use bigbrotr_net::addr::Reach;
     use proptest::prelude::*;
 
     use super::{ATTEMPTS, End, Fetch, IDS_PER_REQUEST, Request, Wanted, Ways};
@@ -1457,5 +1458,33 @@ mod tests {
             super::Step::default()
         );
         assert!(fetch.ids.is_empty() && fetch.open.is_empty());
+    }
+
+    // Property: a relay that cannot be asked before the next hour is asked nothing: an id queued there goes to another
+    // holder, and its session ends `interrupted`, so it holds no month; an id that nobody else announced leaves the
+    // fetch. A relay that only finds no free place keeps its ids, and is asked at the next step with one. Source of
+    // truth: docs/spec/collect.md#nip77 ("Wanted rows and the body fetch") and #history-reach. Race: the last connection
+    // of the hour goes between two steps.
+    #[test]
+    fn relay_that_waits_for_the_next_hour() {
+        let mut fetch = Fetch::default();
+        fetch.add(S1, A, &[wanted(1, &[A, B], 0), wanted(2, &[A], 0)]);
+        fetch.add(S2, B, &[wanted(1, &[A, B], 0)]);
+        let step = step_of(&mut fetch, &none(), &actors(&[A, B]), 0);
+        assert_eq!(step, super::Step::default());
+        let ways = |places: usize| {
+            let mut ways = Ways::new(places);
+            ways.add(A, Reach::Wait, "a");
+            ways.add(B, Reach::Dial(1), "b");
+            ways
+        };
+        let step = fetch.step(&none(), &mut ways(0), 16);
+        assert_eq!(step.requests, []);
+        assert_eq!(step.ended, vec![(S1, End::Interrupted)]);
+        assert!(!fetch.holds(&id(2)));
+        let step = fetch.step(&none(), &mut ways(1), 16);
+        let r = only(&step.requests);
+        assert_eq!((r.relay, r.session, &r.ids[..]), (B, S2, &[id(1)][..]));
+        assert_eq!(step.ended, vec![]);
     }
 }

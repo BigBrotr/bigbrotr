@@ -565,6 +565,7 @@ async fn registry_equals_sql() {
             conns_day: 0,
             requests_day: 0,
             refusals_day: 0,
+            sockets: 0,
         }
     );
 }

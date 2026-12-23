@@ -9,24 +9,13 @@ use crate::collect::rows::Rows;
 
 const DAY: Duration = Duration::from_secs(86_400);
 
-/// The end of the pause of the host of `relay` in the rows, as the census writes it after an answer that is no 403.
-async fn answered(db: &TempDb, relay: RelayId) {
-    db.postgres()
-        .execute(
-            "UPDATE relay_status SET refused_until = NULL, refused_wait = NULL, refused_since = NULL \
-             WHERE relay IN (SELECT r.id FROM relay r JOIN relay o ON o.host = r.host WHERE o.id = $1)",
-            &[&i32::try_from(relay.0).unwrap()],
-        )
-        .await
-        .unwrap();
-}
-
-// Property: while the rows hold a pause of 86,400 s for a host, its relay with no open socket has no actor and is
-// counted as refused; the relay of the host whose live socket is open keeps it and delivers; a relay of another host is
-// not touched. An answer that is no 403 gives the actor back, and it dials. A pause that only ends gives it back 1 h
-// after its end, not before; a pause of 6 h takes no actor. Source of truth: docs/spec/collect.md#backoff, rule 7; the
-// upgrades and the live subscriptions of the replay relays, the sessions by SQL. Race: the runner reads the registry
-// between two reads of the rows.
+// Property: while the census holds a host by the 403 rule, its relay with no open socket has no actor and is counted as
+// refused; the relay of the host whose live socket is open keeps it and delivers; a relay of another host is not
+// touched. An answer that is no 403 gives the actor back, and it dials. A pause that only ends gives it back 1 h after
+// its end, not before, also when the refusal of the daily check set its own pause and its round is not judged yet. A
+// pause of 24 h that the relay asked for takes no actor. Source of truth: docs/spec/collect.md#backoff, rule 7; the
+// writes of the census; the upgrades and the live subscriptions of the replay relays, the sessions by SQL. Race: the
+// runner reads the registry between two reads of the rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blocked_403_drops_actor() {
     let db = TempDb::new().await;
@@ -73,23 +62,32 @@ async fn blocked_403_drops_actor() {
         role.cold.clone(),
     )
     .await;
-    let pause = async |wait: Duration| {
-        let now = SystemTime::now();
+    let census = db.store().census_lock().await.unwrap();
+    let host: i32 = db
+        .postgres()
+        .query_one(
+            "SELECT host FROM relay WHERE id = $1",
+            &[&i32::try_from(silent.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let host = u32::try_from(host).unwrap();
+    let refused = async |at: SystemTime, wait: Duration| {
         let wait_s = i32::try_from(wait.as_secs()).unwrap();
         coordination
-            .pause_host(silent, now, now + wait, wait_s)
+            .pause_host(silent, at, at + wait, wait_s)
             .await
             .unwrap();
-        now + wait
     };
 
-    // 6 h, the longest pause that the refusal rule gives: the relay keeps its actor.
-    pause(DAY / 4).await;
+    // The relay asked for 24 h itself: it keeps its actor.
+    refused(SystemTime::now(), DAY).await;
     rows.tick(SystemTime::now()).await;
     role.steps_on().await;
     assert_eq!(running(), all);
 
-    let until = pause(DAY).await;
+    census.pause_403(host, SystemTime::now()).await.unwrap();
     let seen = rows.tick(SystemTime::now()).await;
     assert_eq!(seen.paused.len(), 1, "{seen:?}");
     role.until("the relay with no open socket has no actor", || async {
@@ -118,7 +116,7 @@ async fn blocked_403_drops_actor() {
 
     // The relay answers the census: its actor comes back and dials.
     net.restart(0).await.unwrap();
-    answered(&db, silent).await;
+    census.end_403(host, SystemTime::now()).await.unwrap();
     rows.tick(SystemTime::now()).await;
     assert_eq!(role.table.paused(&relays[0].1), None);
     role.until("the live subscription of the relay", || async {
@@ -139,13 +137,20 @@ async fn blocked_403_drops_actor() {
         actors[&silent].status().socket != Socket::Connected
     })
     .await;
-    let until = pause(DAY).await.max(until);
-    let minute = Duration::from_secs(60);
-    for (at, has) in [
-        (SystemTime::now(), false),
-        (until + 59 * minute, false),
-        (until + 61 * minute, true),
+    let now = SystemTime::now();
+    census.pause_403(host, now).await.unwrap();
+    let (until, minute) = (now + DAY, Duration::from_secs(60));
+    for (at, has, refusal) in [
+        (now, false, false),
+        (until + 5 * minute, false, false),
+        // The census dials the host, and the refusal waits for its judgement.
+        (until + 6 * minute, false, true),
+        (until + 59 * minute, false, false),
+        (until + 61 * minute, true, false),
     ] {
+        if refusal {
+            refused(at, minute).await;
+        }
         rows.tick(at).await;
         role.until("the actor follows the rule", || async {
             running().contains(&silent) == has

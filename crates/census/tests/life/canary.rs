@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use bigbrotr_census::canary::{Canary, POOL};
-use bigbrotr_census::cycle::SLICE_MS;
+use bigbrotr_census::canary::{Canary, FIRST_SEEDS, POOL, PROBE};
+use bigbrotr_census::cycle::{EVIDENCE_WAIT_MS, SLICE_MS};
+use bigbrotr_census::installation::Installation;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_replay::{Handle, Hostile, Over, Refusal, Server};
 use bigbrotr_store::writer::CheckRow;
@@ -43,7 +44,7 @@ async fn probed(w: &mut World, nets: [(&Handle, usize); 2]) -> [BTreeSet<usize>;
     ]
 }
 
-// Property: until 7 days of rounds exist, three probes in a row ask the first 9 lines of the seed list. After them they
+// Property: until 7 days of rounds exist, three probes in a row ask 9 lines of the seed list. After them they
 // ask the 9 relays on 9 hosts with the most answered checks of the census: not one that only the sockets of collect
 // answered for (it limits each fresh connection), not the second relay of a host, and not the relays that answered less.
 // Source of truth: docs/spec/census.md#canary ("Canary relays"); the connections that the replay relays counted, in
@@ -87,7 +88,6 @@ async fn pool_from_fresh_answers() {
     w.start().await;
 
     let nets = [(&seed_net, POOL + 2), (&net, 13)];
-    let first: BTreeSet<usize> = (0..POOL).collect();
     let mut from = T0;
     for k in 1..=14 {
         for i in [10, 11] {
@@ -101,15 +101,87 @@ async fn pool_from_fresh_answers() {
         if k == 13 {
             // The last rounds before the seventh day ends: 15 min in slices with no check.
             w.judge(from + SLICE_MS).await;
-            assert_eq!(probed(&mut w, nets).await, [first.clone(), BTreeSet::new()]);
+            let [seeds, relays] = probed(&mut w, nets).await;
+            assert_eq!((seeds.len(), relays.len()), (POOL, 0));
         }
         from = T0 + k * 12 * HOUR;
         w.judge(from).await;
     }
     w.judge(from + SLICE_MS).await;
-    assert_eq!(probed(&mut w, nets).await, [BTreeSet::new(), first]);
+    assert_eq!(
+        probed(&mut w, nets).await,
+        [BTreeSet::new(), (0..POOL).collect()]
+    );
     w.stop().await;
     assert!(rounds(&w).await.iter().all(|r| r.2 == "ok"));
+}
+
+/// The time from the first boundary to the probe there, and the seeds of 50, each on a host of its own, that the first
+/// three probes of a new installation `of` asked.
+async fn first_probes(of: Installation) -> (i64, BTreeSet<usize>) {
+    let mut w = World::new().await;
+    let net = Server::spawn(replay(FIRST_SEEDS, Vec::new()))
+        .await
+        .unwrap();
+    let seeds: Vec<RelayUrl> = (0..FIRST_SEEDS)
+        .map(|i| {
+            let host = format!("seed{i}.test");
+            w.hosts.set(&host, vec![V4]);
+            canonical(&url(&net, i, &host)).unwrap()
+        })
+        .collect();
+    let hosts = w.hosts.clone();
+    w.canary = Some(Canary::new(
+        &[],
+        &seeds,
+        Box::new(move || Ok(hosts.clone())),
+    ));
+    w.of = of;
+    w.begin().await;
+    let mut asked = w.clock.deadline();
+    // With no relay to check, the census waits for the probe from the start of a round on.
+    let probe = *asked.wait_for(Option::is_some).await.unwrap();
+    let delay = probe.unwrap() - (T0 + SLICE_MS);
+    for k in 1..=3 {
+        let (end, before) = (T0 + SLICE_MS * i64::try_from(k).unwrap(), (k - 1) * PROBE);
+        w.opened(end + delay).await;
+        w.clock.set(end + delay - 1);
+        let asked: usize = upgrades(&net, FIRST_SEEDS).iter().sum();
+        assert_eq!(asked, before, "before the probe of round {k}");
+        w.clock.set(end + delay);
+        w.opened(end + EVIDENCE_WAIT_MS).await;
+        let asked: usize = upgrades(&net, FIRST_SEEDS).iter().sum();
+        assert_eq!(asked, before + PROBE, "after the probe of round {k}");
+        w.clock.set(end + EVIDENCE_WAIT_MS);
+    }
+    w.opened(T0 + 4 * SLICE_MS + delay).await;
+    w.stop().await;
+    assert_eq!(
+        rounds(&w)
+            .await
+            .iter()
+            .map(|r| r.2.as_str())
+            .collect::<Vec<_>>(),
+        ["ok"; 3]
+    );
+    (delay, dialled(&net, &[0; FIRST_SEEDS]))
+}
+
+// Property: with no rounds yet, two installations with one seed list choose different pools of 9 among its first 50
+// lines, and their probes start at different times, each at the boundary plus the delay of its value, at most 20 s:
+// no canary relay is asked before. Source of truth: docs/spec/census.md#canary ("chosen by the installation value"; the
+// probe "0 to 20 s after"); the connections that the replay relays counted at each time of the clock. The choice among
+// lines that share a host: `canary::tests::first_pools`.
+#[tokio::test]
+async fn pool_takes_installation() {
+    let [a, b] = [1, 2].map(Installation::new);
+    let (delay_a, pool_a) = Box::pin(first_probes(a)).await;
+    let (delay_b, pool_b) = Box::pin(first_probes(b)).await;
+    assert_eq!((pool_a.len(), pool_b.len()), (POOL, POOL));
+    assert_ne!(pool_a, pool_b);
+    assert_eq!((delay_a, delay_b), (a.probe_delay_ms(), b.probe_delay_ms()));
+    assert!((1..=20_000).contains(&delay_a) && (1..=20_000).contains(&delay_b));
+    assert_ne!(delay_a, delay_b);
 }
 
 // Property: `[census] canary` is the pool, whatever the seed list says. Source of truth: docs/spec/census.md#canary

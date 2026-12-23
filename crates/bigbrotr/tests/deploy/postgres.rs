@@ -1,9 +1,11 @@
 //! The health check of PostgreSQL (docs/spec/deploy.md#compose-yaml): it passes only on the server that takes TCP
 //! connections, never on the server of the image's first start, so `up --wait` returns when migrate can connect.
+//! And what a restart of the cluster keeps: the value of the installation.
 
 use std::process::{Command, Output};
 
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::testkit::TempDb;
 
 use super::{Project, healthcheck, read, root, until};
 
@@ -270,4 +272,49 @@ fn connect_after_up_wait() -> Result<(), String> {
         .block_on(Coordination::connect(&url))
         .map(drop)
         .map_err(|e| e.to_string())
+}
+
+// Property: the value of the installation that the census reads (`Store::installation_value`, with a store of the
+// ClickHouse user `census`) is the same before and after a restart of PostgreSQL, and the cluster of another
+// installation, the shared one of the tests, has another. Source of truth: docs/spec/census.md#pace, rule 1 (the
+// 64-bit `system_identifier` "differs between installations and stays the same across restarts"); `pg_controldata` in
+// the container, which reads the file of the cluster.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn installation_value() {
+    let db = TempDb::new().await;
+    let project = Project::new(
+        "services:
+  postgres:
+    ports: !override ['127.0.0.1::5432']
+    environment: {POSTGRES_INITDB_ARGS: --no-sync}
+    healthcheck: {interval: 100ms, retries: 1200}",
+    );
+    ok(
+        &project.compose(&["up", "-d", "--wait", "postgres"]),
+        "up --wait",
+    );
+    let value = async || {
+        // Docker chooses the port again at each start.
+        let at = project.published("postgres", "5432");
+        let url = format!("postgres://bigbrotr:bigbrotr@{at}/bigbrotr");
+        let store = db.store_on("census", &url).await;
+        store.installation_value().await.unwrap()
+    };
+    let before = value().await;
+    ok(&project.compose(&["restart", "postgres"]), "restart");
+    ok(
+        &project.compose(&["up", "-d", "--wait", "postgres"]),
+        "up --wait after the restart",
+    );
+    assert_eq!(value().await, before);
+
+    let control = project.exec(&["postgres", "sh", "-c", "pg_controldata \"$PGDATA\""]);
+    let control = ok(&control, "pg_controldata");
+    let line = control
+        .lines()
+        .find_map(|l| l.strip_prefix("Database system identifier:"));
+    let written: u64 = line.unwrap().trim().parse().unwrap();
+    assert_eq!(before.cast_unsigned(), written);
+    let other = db.store_as("census").await.installation_value().await;
+    assert_ne!(other.unwrap(), before);
 }

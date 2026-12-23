@@ -10,11 +10,13 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use bigbrotr_census::checks::{Checks, Net};
+use bigbrotr_census::installation::Installation;
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_net::addr::{CdnRanges, Kind};
 use bigbrotr_net::dial::{Dns, Guard, Resolve, dial};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Rate, Server};
+use bigbrotr_store::chain;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::CheckKind;
@@ -85,6 +87,17 @@ impl Clock for OfCensus {
     fn sleep(&self, wait: Duration) -> Sleep {
         let to = self.time.now() + i64::try_from(wait.as_millis()).unwrap().max(1);
         Box::pin(pass(self.time.clone(), self.steps.clone(), to))
+    }
+}
+
+/// The clock of the rounds: a round waits for the point of each of its checks, and collect goes on in that time.
+impl chain::Clock for OfCensus {
+    fn now_ms(&self) -> i64 {
+        self.time.now()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(pass(self.time.clone(), self.steps.clone(), at_ms))
     }
 }
 
@@ -228,11 +241,11 @@ mod host {
             Guard::default(),
             Loopback,
             Table::with_cdn(of_table, &NetMetrics::default(), CdnRanges::default()),
-            clock,
+            clock.clone(),
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Duration::from_millis(200),
         );
-        let mut checks = Checks::new(&census, None);
+        let mut checks = Checks::new(&census, Installation::new(1), None);
         let store = db.store_as("census").await;
         let upgrades = || -> Vec<usize> {
             (0..urls.len())
@@ -246,7 +259,7 @@ mod host {
             let mut of_census = 0;
             for started in (0..12).map(|k| from + k * SLICE) {
                 let checked = checks
-                    .round(&store, &time, started, started + SLICE)
+                    .round(&store, &*clock, started, started + SLICE)
                     .await
                     .unwrap();
                 of_census += checked
@@ -283,6 +296,7 @@ mod host {
         drop(steps);
         drop(checks);
         drop(census);
+        drop(clock);
         collect.await.unwrap();
     }
 

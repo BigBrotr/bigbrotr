@@ -670,6 +670,49 @@ mod tests {
         assert!(!ladder.failed_above(RelayId(1), MONTH_OF_SEP, NOV));
     }
 
+    // Property: a window that failed by the method of one class is a window as any other once the class of the relay
+    // changed: the new method asks it at once, before the older months, and the cursor passes it. The violation run and
+    // its wait stay: 3 failures give 1 h. Source of truth: docs/spec/collect.md#history-wait; the wait by hand.
+    #[test]
+    fn failed_windows_go_with_the_class() {
+        let october = Window {
+            t_from: OCT,
+            t_to: NOV,
+        };
+        let id = RelayId(1);
+        let mut ladder = Ladder::default();
+        for _ in 0..3 {
+            let asked = Some((Class::Nip77, october));
+            let end = violate(NOW * 1_000, 0);
+            ladder.end(id, End { asked, ..end });
+        }
+        let turn = |ladder: &mut Ladder, class: Class| {
+            let input = Inputs {
+                clock: NOW,
+                since: 0,
+                relays: Vec::new(),
+                open: Vec::new(),
+                credit: 1,
+                ways: Ways::free(1),
+                nip77: true,
+                wanted_start: 1_000_000,
+                memory: u64::MAX,
+                floor: 0,
+                density: Vec::new(),
+            };
+            let mut relay = month_relay(1, 0, JUL, NOV);
+            relay.class = class;
+            ladder.turn(&mut relay, &input, NOW * 1_000);
+            plan::left(&relay, &input).unwrap().t_to
+        };
+        assert_eq!(turn(&mut ladder, Class::Nip77), OCT);
+        assert!(ladder.failed_above(id, MONTH_OF_SEP, NOV));
+        assert_eq!(turn(&mut ladder, Class::Paged), NOV);
+        assert!(!ladder.failed_above(id, MONTH_OF_SEP, NOV));
+        let over = (NOW + 3_600) * 1_000;
+        assert!(ladder.waits(id, over - 1) && !ladder.waits(id, over));
+    }
+
     const MONTH_OF_SEP: Window = Window {
         t_from: SEP,
         t_to: OCT,

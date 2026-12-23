@@ -76,8 +76,9 @@ async fn epoch(role: &mut Role, clock: &Manual) {
     role.acks.changed().await.expect("the chain ended");
 }
 
-/// The most that the test moves the clock of the actors: a report that needs more never comes. That clock starts as far
-/// before the wall clock, so no session ends after the W of the stage.
+/// The most that the test moves the clock of the actors: a report that needs more never comes. That clock starts at noon
+/// of the day before the wall clock: no session ends after the W of the stage, and `Status::read_pause`, a counter of
+/// the UTC day, does not start again at a midnight inside the test.
 const ACTORS_LIMIT: Duration = Duration::from_secs(3_600);
 
 /// Ends when nothing else came for `POLL`; then 1 s of the actors has passed.
@@ -387,7 +388,7 @@ async fn heavy_relay(share: config::Collect) {
     .unwrap();
     let relays = relays(&db, &net, 4).await;
     let hostile = relays[0].0;
-    let actors = Moved::new(now_ms() - i64::try_from(ACTORS_LIMIT.as_millis()).unwrap());
+    let actors = Moved::new((now_ms() / 86_400_000 - 1) * 86_400_000 + 43_200_000);
     let clock = Manual::new(actors.unix_ms());
     let wiring = Wiring {
         hot: Hot::History(std::collections::BTreeSet::new()),

@@ -1851,11 +1851,19 @@ impl Runner {
         }));
     }
 
-    /// Whether the open request `asked` to `relay` cannot go out yet: its dial waits, or a session of the relay runs
-    /// before it. It holds none of the connections of the fetch, else as many of them as those stop every other relay.
-    fn waits(&self, relay: RelayId, asked: &Asked) -> bool {
+    /// The relays whose open request cannot go out yet: its dial waits, or a session of the relay runs before it. Such a
+    /// request holds none of the connections of the fetch, and in the sweep its relay holds no turn and no rows of the
+    /// next page: else as many of them as those stop every other relay.
+    fn waiting(&self) -> BTreeSet<RelayId> {
         let runs = |s| self.runs.get(&s).is_some_and(|r| r.ended.is_none());
-        asked.behind.is_some_and(runs) || matches!(self.reach(relay), Some((Reach::Wait, _)))
+        let waits = |relay: RelayId, asked: &Asked| {
+            asked.behind.is_some_and(runs) || matches!(self.reach(relay), Some((Reach::Wait, _)))
+        };
+        let asked = self.asked.iter();
+        asked
+            .filter(|(r, a)| waits(**r, a))
+            .map(|(r, _)| *r)
+            .collect()
     }
 
     /// The body requests that the free connections take, the ids that failed and the sessions that wait on nothing.
@@ -1864,8 +1872,8 @@ impl Runner {
     fn pump(&mut self) {
         self.end_turns();
         let mut ways = self.ways(self.fetch.relays());
-        let out = self.asked.iter().filter(|(r, a)| !self.waits(**r, a));
-        let slots = FETCH_SLOTS.saturating_sub(out.count());
+        let out = self.asked.len() - self.waiting().len();
+        let slots = FETCH_SLOTS.saturating_sub(out);
         let step = self.fetch.step(&self.served, &mut ways, slots);
         // Fetch fails an id also without a count of the store: a row at the last attempt when its session came, or
         // a count that the store did not write. `fetched` gives the hub the failures that the store counted.
@@ -2227,7 +2235,7 @@ impl Runner {
     /// table, and one slow relay does not hold it.
     async fn sweep(&mut self) {
         self.end_turns();
-        let free = self.sweep.serves.len() <= self.sweep_most() / 2;
+        let free = self.sweep.serves.difference(&self.waiting()).count() <= self.sweep_most() / 2;
         if self.sweep.at.is_none() && self.sweep.later && free {
             self.sweep.at = Some(None);
             self.sweep.later = false;
@@ -2289,20 +2297,13 @@ impl Runner {
         if self.parts.keys.borrow().waiting > 0 {
             return None;
         }
-        let open: usize = self
-            .sweep
-            .sessions
-            .values()
-            .map(|s| self.fetch.open(*s))
-            .sum();
-        // A request that cannot go out holds none of the rows of the next page.
-        let sweeps = |a: &Asked| self.sweep.sessions.values().any(|s| *s == a.req.session);
-        let waits = self
-            .asked
-            .iter()
-            .filter(|(r, a)| sweeps(a) && self.waits(**r, a));
-        let waits: usize = waits.map(|(_, a)| a.req.ids.len()).sum();
-        if open.saturating_sub(waits) >= SWEEP_PAGE {
+        let waiting = self.waiting();
+        let sessions = self.sweep.sessions.iter();
+        let open = sessions
+            .filter(|(r, _)| !waiting.contains(r))
+            .map(|(_, s)| self.fetch.open(*s))
+            .sum::<usize>();
+        if open >= SWEEP_PAGE {
             return None;
         }
         let limit = u32::try_from(SWEEP_PAGE).unwrap_or(u32::MAX);
@@ -2344,16 +2345,18 @@ impl Runner {
         let turn = |r: &RelayId| !self.sweep.turns.contains(r) && !busy.contains(r);
         let mut next: Vec<RelayId> = askable.iter().copied().filter(turn).collect();
         next.sort_by_key(|r| (!ways.visits(*r), *r));
+        let serving = self.sweep.serves.difference(&waiting).count();
+        let mut turns = self.sweep_most().saturating_sub(serving);
         next.retain(|r| {
-            let gets = self.sweep.serves.len() < self.sweep_most() && ways.take(*r);
+            let gets = turns > 0 && ways.take(*r);
             if gets {
+                turns -= 1;
                 self.sweep.serves.insert(*r);
                 self.sweep.turns.insert(*r);
             }
             !gets
         });
         self.sweep.later |= !next.is_empty();
-        let turns = self.sweep_most().saturating_sub(self.sweep.serves.len());
         let lacks = next.iter().filter(|r| ways.can(**r)).count().min(turns);
         let mut by_relay: BTreeMap<RelayId, Vec<Wanted>> = BTreeMap::new();
         let deleting = self.sweep.deleting();
@@ -2394,7 +2397,8 @@ impl Runner {
                 attempts: u8::try_from(attempts.clamp(0, i16::from(fetch::ATTEMPTS) - 1))
                     .unwrap_or(0),
             };
-            let serves = |r: &RelayId| self.sweep.serves.contains(r);
+            // A relay whose request waits has its rows of an earlier page.
+            let serves = |r: &RelayId| self.sweep.serves.contains(r) && !waiting.contains(r);
             let own: Vec<RelayId> = holders.into_iter().filter(serves).collect();
             given += usize::from(!own.is_empty());
             for relay in own {

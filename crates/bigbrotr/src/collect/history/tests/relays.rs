@@ -402,6 +402,106 @@ async fn spent_hours_leave_the_fetch_to_the_others() {
     role.stop().await;
 }
 
+// Property: a body request that waits behind a session of its own relay holds none of the 16 connections of the fetch and
+// none of the 16 turns of the sweep, and its rows no page: while 16 of them wait, the bodies of the NEG session of one
+// more relay come and those of its rows that only the sweep asks, and none of the 16 sessions has ended then. Source of
+// truth: docs/spec/collect.md#history-reach; the rows of `wanted`, the sightings and the sessions by SQL. Hostile: 16
+// relays that write one event in about 5 s, in walks that would take a quarter of an hour, one of them with more rows
+// than a page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_behind_a_walk_leave_the_fetch() {
+    let db = TempDb::new().await;
+    let bodies = synthetic_at(20, NOV_1 + 20 * 86_400);
+    // Below the range of history: no session wants it.
+    let old = synthetic_at(1, NOV_1 - 10 * 86_400).remove(0);
+    let slow = Hostile::Slow { bytes_per_s: 100 };
+    let (mut nets, mut relays) = (Vec::new(), Vec::new());
+    for i in 0..=FETCH_SLOTS {
+        let last = i == FETCH_SLOTS;
+        let config = Config {
+            corpus: match last {
+                true => bodies.iter().chain([&old]).cloned().collect(),
+                false => synthetic(200),
+            },
+            relays: usize::from(last),
+            rate: Rate::off(),
+            hostile: if last { Vec::new() } else { vec![slow.clone()] },
+            classes: vec![match last {
+                true => ReplayClass::Nip77(Nip77::default()),
+                false => ReplayClass::Paged,
+            }],
+            served_log: None,
+        };
+        let net = bigbrotr_replay::Server::spawn_on(own_address(i), config)
+            .await
+            .unwrap();
+        let url = canonical(&format!("ws://r{i}{OWN_ADDRESS}:{}", net.addr(0).port())).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        let class = if last { Class::Nip77 } else { Class::Paged };
+        asks::write_class(&db, relay, class).await;
+        nets.push(net);
+        relays.push((relay, url));
+    }
+    let (last, slow) = (relays[FETCH_SLOTS].0, &relays[..FETCH_SLOTS]);
+    set_state(&db, last, "dormant").await;
+    let wiring = Wiring {
+        sockets: Sockets {
+            live: relays.len(),
+            // Half of the pool has a turn of the sweep for each of the 16.
+            history: 2 * FETCH_SLOTS + 1,
+        },
+        ..discovered(relays.len())
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    // The open walks of 2023-11, the month of the events.
+    let walks = || async {
+        db.clickhouse()
+            .query(
+                "SELECT uniqExact(relay) FROM sessions FINAL WHERE method = 'req' AND status = 'open' \
+                 AND JSONExtractUInt(filter, 'since') = ?",
+            )
+            .bind(NOV_1)
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+    };
+    let all = u64::try_from(FETCH_SLOTS).unwrap();
+    role.until("the walks of the slow relays", || async {
+        walks().await == all
+    })
+    .await;
+    let below = synthetic_at(FETCH_SLOTS, NOV_1 - 86_400);
+    for ((relay, _), e) in slow.iter().zip(&below) {
+        db.store()
+            .want(*relay, SystemTime::now(), &[e.id])
+            .await
+            .unwrap();
+    }
+    neg::want_made_up(&db, slow[0].0, 9_000).await;
+    // The sweep reads the rows in a step, and the requests wait behind the sessions.
+    role.steps_on().await;
+    set_state(&db, last, "active").await;
+    let mut want = hex_ids(&bodies);
+    role.until("the bodies of the last relay", || async {
+        sighted(&db, last).await == want
+    })
+    .await;
+    db.store()
+        .want(last, SystemTime::now(), &[old.id])
+        .await
+        .unwrap();
+    want.insert(hex::encode(old.id.0));
+    role.until("the body that only the sweep asks", || async {
+        sighted(&db, last).await == want
+    })
+    .await;
+    assert_eq!(walks().await, all, "a walk ended");
+    let waiting = i64::try_from(FETCH_SLOTS).unwrap() + 9_000;
+    let left = all_wanted(&db).await - neg::wanted_rows(&db, last).await;
+    assert_eq!(left, waiting);
+    role.stop().await;
+}
+
 // Property: a history socket serves the bodies of its relay before the socket of another relay takes its place: more
 // relays than history sockets, each with `wanted` rows for several requests, take one connection each for all of them,
 // beside those of live and of the probe. Source of truth: docs/spec/collect.md#sweep (the relays that a pass serves); the

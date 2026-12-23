@@ -6,13 +6,15 @@ use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{self, Attempt, CheckReason, Open, Read, Slice, Writer};
-use bigbrotr_core::url::canonical;
-use bigbrotr_replay::{At, Config, Handle, Hostile, Over, Rate, Refusal, Server, fixtures};
+use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_replay::{At, Config, Handle, Header, Hostile, Over, Rate, Refusal, Server, fixtures};
+use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::writer::RoundRow;
 use tokio::sync::{mpsc, watch};
 
+use crate::clock::STILL;
 use crate::log::Lines;
 use crate::world::*;
 
@@ -28,10 +30,16 @@ pub(crate) fn replay(relays: usize, hostile: Vec<Hostile>) -> Config {
     }
 }
 
-fn http(status: u16) -> Hostile {
+/// An upgrade answered with HTTP `status` and no header.
+pub(crate) fn http(status: u16) -> Hostile {
+    http_after(status, None)
+}
+
+/// As `http`, with `Retry-After: <retry_after_s>`.
+pub(crate) fn http_after(status: u16, retry_after_s: Option<u32>) -> Hostile {
     Hostile::Refuse(Refusal::Upgrade {
         status,
-        retry_after_s: None,
+        retry_after_s,
         headers: Vec::new(),
     })
 }
@@ -258,9 +266,9 @@ async fn epoch_tokens() {
     let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
     let r = w.relay(&url(&net, 0, "r.test"), 0, T0 - MIN).await;
     let store = w.db.store_as("census").await;
-    let held = cycle::start(&store, &w.clock).await.unwrap();
+    let held = cycle::start(&store, &w.clock, STILL).await.unwrap();
     let dialer = w.dialer().await;
-    let mut checks = Checks::new(&dialer, None);
+    let mut checks = Checks::new(&dialer, STILL, None);
     let (rows, taken) = mpsc::channel(1);
     let (acks, acked) = watch::channel(None);
     let chain = tokio::spawn(chain::census::run(taken, w.writer().await, acks));
@@ -508,6 +516,250 @@ async fn refusing_live_answers() {
     let id: String = event.id.0.iter().map(|b| format!("{b:02x}")).collect();
     net.publish(0, event);
     assert_eq!(w.collect.event(&r).await, id);
+}
+
+// Property: a relay that refuses this installation is never judged by it: HTTP 429, 403 and 503 with `Retry-After` on
+// the upgrade, `CLOSED rate-limited:` and a `NOTICE` about the rate leave the health `up` after 100 rounds, and no
+// connection of the census comes in the pause of the host, which is in the rows that collect reads. The run reads
+// "paused (rate limit)" before 7 days and "refuses this installation" after them; after 30 days the relay is `dormant`
+// with the reason `refused-30d`, with one connection a day, and its first answered round makes it `active`. An HTTP 503
+// without `Retry-After`, with no socket to its host, is a failure: `down`, then `dormant` with `down-7d`. Source of
+// truth: docs/spec/census.md#exit-tests (`cycle::refused_never_judges`), #refusals (the table), #life-cycle; the rows
+// read with SQL and the connections that the replay relays counted. The fourth element of a `CLOSED`, a wait in ms:
+// the tests of `net::msg`.
+#[tokio::test]
+async fn refused_never_judges() {
+    const HALF_DAY: i64 = 12 * HOUR;
+    let mut w = World::new().await;
+    w.load_map().await;
+    let net = Server::spawn(replay(6, Vec::new())).await.unwrap();
+    let mut relays = Vec::new();
+    for i in 0..6 {
+        let url = url(&net, i, &format!("refuses{i}.test"));
+        relays.push(w.relay(&url, 0, T0 - MIN).await);
+    }
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    let modes = [
+        http(429),
+        http(403),
+        Hostile::Refuse(Refusal::Upgrade {
+            status: 503,
+            retry_after_s: Some(7_200),
+            headers: Vec::new(),
+        }),
+        Hostile::Refuse(Refusal::RateLimited { per_minute: 0 }),
+        Hostile::Refuse(Refusal::Notice),
+        http(503),
+    ];
+    for (i, mode) in modes.into_iter().enumerate() {
+        net.set_hostile(i, Some(mode)).unwrap();
+    }
+    let (refusing, failing) = (&relays[..5], &relays[5]);
+    // Each pause of a host as a role reads it, with the time of the read.
+    let mut pauses = Vec::new();
+    for k in 2..=101 {
+        w.judge(T0 + k * SLICE_MS).await;
+        for r in refusing {
+            if let Some(until) = w.host(r).await.refused_until {
+                pauses.push((r.id.0, w.clock.now(), until));
+            }
+        }
+    }
+    let first =
+        "SELECT toUnixTimestamp64Milli(min(at)) FROM checks WHERE relay = ? AND status = 'fail'";
+    let mut since = Vec::new();
+    for r in refusing {
+        assert_eq!(w.health(r).await, words("active", "up"), "{}", r.url);
+        let at: i64 =
+            w.db.clickhouse()
+                .query(first)
+                .bind(r.id.0)
+                .fetch_one()
+                .await
+                .unwrap();
+        assert_eq!(w.refused_since(r).await, Some(at), "{}", r.url);
+        since.push(at);
+    }
+    assert_eq!(w.health(failing).await, words("active", "down"));
+    assert_eq!(w.refused_since(failing).await, None);
+
+    let step = async |w: &mut World, days: std::ops::RangeInclusive<i64>| {
+        for k in days.start() * 2..=days.end() * 2 {
+            w.judge(T0 + k * HALF_DAY).await;
+        }
+    };
+    let say = async |w: &World, text: &str| {
+        for (r, since) in refusing.iter().zip(&since) {
+            let line = w.refusal_line(r).await.unwrap();
+            let text = text.replace("{since}", &since.to_string());
+            assert!(line.starts_with(&text), "{}: {line}", r.url);
+        }
+    };
+    step(&mut w, 1..=6).await;
+    say(&w, "paused (rate limit)").await;
+    step(&mut w, 7..=8).await;
+    say(&w, "refuses this installation since {since} (").await;
+    // The reconnects of collect are rounds of the relay that is down: the third failed one in a row.
+    let mut rows = Vec::new();
+    for k in 0..3 {
+        rows.extend(w.collect.connect(failing, T0 + 8 * DAY + k * 20_000).await);
+    }
+    w.collect.write(rows, T0 + 8 * DAY + 2 * MIN).await;
+    step(&mut w, 9..=29).await;
+    say(&w, "refuses this installation since {since} (").await;
+    for r in refusing {
+        assert_eq!(w.health(r).await, words("active", "up"), "{}", r.url);
+    }
+    // The run of a relay with one connection a day is 30 days old at its check of day 31.
+    step(&mut w, 30..=32).await;
+    let reason = async |w: &World, r: &Relay| w.log(r).await.pop().unwrap().4;
+    for r in refusing {
+        assert_eq!(w.health(r).await, words("dormant", "unknown"), "{}", r.url);
+        assert_eq!(reason(&w, r).await, "refused-30d");
+    }
+    assert_eq!(w.health(failing).await, words("dormant", "unknown"));
+    assert_eq!(reason(&w, failing).await, "down-7d");
+
+    let upgrades = || -> Vec<usize> { (0..5).map(|i| net.counters(i).upgrades.len()).collect() };
+    let before = upgrades();
+    step(&mut w, 33..=36).await;
+    let daily: Vec<usize> = upgrades().iter().zip(&before).map(|(n, b)| n - b).collect();
+    assert_eq!(daily, [4; 5]);
+    for i in 0..5 {
+        net.set_hostile(i, None).unwrap();
+    }
+    step(&mut w, 37..=38).await;
+    w.stop().await;
+    for r in refusing {
+        assert_eq!(w.health(r).await, words("active", "up"), "{}", r.url);
+        assert_eq!(w.refused_since(r).await, None);
+        for (at, status, _) in opens(&w, r).await {
+            let paused = pauses.iter().any(|(id, read, until)| {
+                *id == r.id.0 && *read < at && *until > crate::world::at(at)
+            });
+            assert!(
+                !paused || status == "skip",
+                "{}: a connection at {at} in a pause",
+                r.url
+            );
+        }
+    }
+    assert!(pauses.len() > 100, "{}", pauses.len());
+}
+
+// Property: after 7 days of HTTP 403 alone the pause of the host is 24 h, written into the rows of all its relays, so a
+// relay gets one connection a day from the census. The stand-in for collect dials only when the test says so: that
+// collect drops the actors of the host, which else dial at the end of each pause, is #645. The line reads "(HTTP 403;
+// one connection a day)", and with `cf-mitigated` "blocked by the CDN's bot protection". A relay of the same host keeps
+// the live socket of collect, which delivers, stays `up` and has no such line. The first 101 ends the pause and the run
+// of refusals of the host: the next refusal pauses the host for 60 s, not for the wait that the run had reached. A
+// first answer of 429 that asks for 24 h ends the rule too, and its pause is the relay's own: the judgement of that
+// round does not take it away, and the next refusal doubles its wait, up to 6 h.
+// Source of truth: docs/spec/census.md#exit-tests (`cycle::blocked_403_daily`), #refusals, docs/spec/collect.md#backoff
+// (rule 7, "no quiet time"); the pause read with SQL and the connections that the replay relays counted.
+#[tokio::test]
+async fn blocked_403_daily() {
+    let mut w = World::new().await;
+    w.load_map().await;
+    let paths = vec![
+        (At::Exact("/shut".into()), 0),
+        (At::Exact("/live".into()), 1),
+    ];
+    let net = Server::spawn_with_paths(replay(3, Vec::new()), vec![paths])
+        .await
+        .unwrap();
+    let door = |path: &str| format!("ws://door.test:{}/{path}", net.addr(0).port());
+    let shut = w.relay(&door("shut"), 0, T0 - MIN).await;
+    let live = w.relay(&door("live"), 3, T0 - MIN).await;
+    let cdn = w.relay(&url(&net, 2, "cdn.test"), 0, T0 - MIN).await;
+    let rows = w.collect.connect(&live, T0 + 1_000).await;
+    w.collect.write(rows, T0 + 1_000).await;
+    w.socket(&live, "connected").await;
+    net.set_hostile(0, Some(http(403))).unwrap();
+    let challenge = Refusal::Upgrade {
+        status: 403,
+        retry_after_s: None,
+        headers: vec![(Header::CfMitigated, "challenge".to_owned())],
+    };
+    net.set_hostile(2, Some(Hostile::Refuse(challenge)))
+        .unwrap();
+
+    w.start().await;
+    let mut from = T0;
+    let mut go = async |w: &mut World, to: i64| {
+        w.deliveries(&[&live], from).await;
+        w.judge(to).await;
+        from = to;
+    };
+    for k in 1..=14 {
+        go(&mut w, T0 + k * 12 * HOUR).await;
+    }
+    let week = T0 + 7 * DAY;
+    let upgrades = || [0, 1, 2].map(|i| net.counters(i).upgrades.len());
+    let before = upgrades();
+    // Every 2 hours for 4 days, each time with a check point of `shut` and `cdn`.
+    for k in 1..=48 {
+        go(&mut w, week + k * 2 * HOUR).await;
+        let host = w.host(&live).await;
+        let last = week + (k * 2 * HOUR).div_euclid(DAY) * DAY;
+        // The 403 of the open round gets its pause at its judgement.
+        if (k * 2 * HOUR) % DAY != 0 {
+            assert_eq!(
+                (host.refused_until, host.refused_wait),
+                (Some(at(last + DAY)), Some(86_400)),
+                "{k}"
+            );
+        }
+    }
+    let after = upgrades();
+    assert_eq!([0, 1, 2].map(|i| after[i] - before[i]), [4, 0, 4]);
+    assert_eq!(
+        w.refusal_line(&shut).await.unwrap(),
+        format!("refuses this installation since {T0} (HTTP 403; one connection a day)")
+    );
+    assert_eq!(
+        w.refusal_line(&cdn).await.unwrap(),
+        format!(
+            "blocked by the CDN's bot protection since {T0} (HTTP 403, cf-mitigated challenge; one connection a day)"
+        )
+    );
+    assert_eq!(w.refusal_line(&live).await, None);
+    assert_eq!(w.health(&live).await, words("active", "up"));
+    assert_eq!(w.collect.holds(&live), 1);
+
+    net.set_hostile(0, None).unwrap();
+    go(&mut w, week + 5 * DAY).await;
+    go(&mut w, week + 5 * DAY + SLICE_MS).await;
+    let host = w.host(&live).await;
+    assert_eq!((host.refused_until, host.refused_wait), (None, None));
+    assert_eq!(w.refusal_line(&shut).await, None);
+    assert_eq!(w.health(&shut).await, words("active", "up"));
+    assert_eq!(w.host(&cdn).await.refused_wait, Some(86_400));
+
+    net.set_hostile(0, Some(http(429))).unwrap();
+    go(&mut w, week + 5 * DAY + 30 * MIN).await;
+    assert_eq!(w.host(&shut).await.refused_wait, Some(60));
+
+    net.set_hostile(2, Some(http_after(429, Some(86_400))))
+        .unwrap();
+    let last = upgrades()[2];
+    go(&mut w, week + 6 * DAY).await;
+    go(&mut w, week + 6 * DAY + SLICE_MS).await;
+    assert_eq!(upgrades()[2], last + 1);
+    let host = w.host(&cdn).await;
+    assert_eq!(host.refused_wait, Some(86_400));
+    assert!(host.refused_until >= Some(at(week + 6 * DAY)));
+    net.set_hostile(2, Some(http(429))).unwrap();
+    let mut k = 0;
+    while upgrades()[2] == last + 1 {
+        k += 1;
+        assert!(k <= 60, "no check after the pause");
+        go(&mut w, week + 6 * DAY + k * 30 * MIN).await;
+    }
+    assert_eq!(w.host(&cdn).await.refused_wait, Some(21_600));
+    w.stop().await;
+    assert_eq!(w.collect.holds(&live), 1);
 }
 
 // Property: the failed connections of collect to a relay that died are rounds of it by their time, three in a row for
@@ -1091,4 +1343,304 @@ async fn blocked_canary() {
     assert_eq!(status, ["ok", "unknown"]);
     let state: RelayState = serde_json::from_value(w.health(&r).await.0.into()).unwrap();
     assert_eq!(state, RelayState::Blocked);
+}
+
+/// `relay alias <address> --of <target>`, `--none` without a target, one second later on the clock: its exit code.
+async fn decide(w: &World, address: &str, target: Option<&str>) -> u8 {
+    w.clock.set(w.clock.now() + 1_000);
+    let co = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+    let url = |u: &str| -> RelayUrl { canonical(u).unwrap() };
+    let decided = match target {
+        Some(target) => canon::alias(&co, &url(address), &url(target), &w.clock).await,
+        None => canon::unalias(&co, &url(address), &w.clock).await,
+    };
+    decided.unwrap().exit_code()
+}
+
+/// Every row of `relay` and of its state log.
+async fn registry(w: &World) -> Vec<String> {
+    w.db.postgres()
+        .query(
+            "SELECT row_to_json(r)::text FROM relay r UNION ALL SELECT row_to_json(l)::text FROM relay_state_log l \
+             ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// The version of the relay map that the next daily step writes.
+async fn mapped(w: &World) -> u32 {
+    w.clock.set(w.clock.now() + 1_000);
+    match canon::daily(w.db.store(), at(w.clock.now())).await.unwrap() {
+        Daily::Reloaded { version, .. } => version,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The relay that `r` counts under, through the relay map as every read applies it.
+async fn counts_under(w: &World, r: &Relay) -> u32 {
+    let sql = format!(
+        "SELECT dictGetOrDefault('{}.canon', 'canonical', toUInt64(?), toUInt32(?))",
+        w.db.name()
+    );
+    let ch = w.db.clickhouse();
+    let read = ch.query(&sql).bind(r.id.0).bind(r.id.0);
+    read.fetch_one().await.unwrap()
+}
+
+/// Two relays at `/a` and `/b` of one endpoint, with the check points of `slots`.
+async fn two_paths(w: &World, slots: [i64; 2]) -> (Handle, Relay, Relay) {
+    let paths = vec![(At::Exact("/a".into()), 0), (At::Exact("/b".into()), 1)];
+    let net = Server::spawn_with_paths(replay(2, Vec::new()), vec![paths])
+        .await
+        .unwrap();
+    let door = |path: &str| format!("ws://door.test:{}/{path}", net.addr(0).port());
+    let a = w.relay(&door("a"), slots[0], T0 - MIN).await;
+    let b = w.relay(&door("b"), slots[1], T0 - MIN).await;
+    (net, a, b)
+}
+
+// Property: while the census runs, `relay alias A --of B` makes A an alias of B with the reason `operator`, and A
+// counts under B from the version that the next daily step writes; `--none` makes A `active` with the reason
+// `operator`, and it counts for itself from another version. A target on another host exits 2 and changes no row.
+// Source of truth: docs/spec/census.md#exit-tests (`cycle::operator_alias`), #life-cycle; the rows read with SQL and
+// the relay map.
+#[tokio::test]
+async fn operator_alias() {
+    let mut w = World::new().await;
+    w.load_map().await;
+    let (_net, a, b) = two_paths(&w, [0, 0]).await;
+    let far = w.relay("ws://far.test:81/b", 5, T0 - MIN).await;
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    let decisions = async |w: &World| -> Vec<(String, String)> {
+        let sql = "SELECT to_state, reason FROM relay_state_log WHERE relay = $1 AND reason = 'operator' ORDER BY at";
+        let rows = w.db.postgres().query(sql, &[&a.id.0.cast_signed()]).await;
+        let rows = rows.unwrap();
+        rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+    };
+
+    let before = registry(&w).await;
+    assert_eq!(decide(&w, &a.url, Some(&far.url)).await, 2);
+    assert_eq!(registry(&w).await, before);
+    let daily = canon::daily(w.db.store(), at(w.clock.now())).await;
+    assert_eq!(daily.unwrap(), Daily::Equal);
+
+    assert_eq!(decide(&w, &a.url, Some(&b.url)).await, 0);
+    assert_eq!(w.health(&a).await, words("alias", "unknown"));
+    assert_eq!(decisions(&w).await, [words("alias", "operator")]);
+    let version = mapped(&w).await;
+    assert_eq!(counts_under(&w, &a).await, b.id.0);
+    w.judge(T0 + 30 * MIN).await;
+    assert_eq!(w.health(&a).await, words("alias", "unknown"));
+
+    assert_eq!(decide(&w, &a.url, None).await, 0);
+    assert_eq!(w.health(&a).await, words("active", "unknown"));
+    assert_eq!(
+        decisions(&w).await,
+        [words("alias", "operator"), words("active", "operator")]
+    );
+    assert!(mapped(&w).await > version);
+    assert_eq!(counts_under(&w, &a).await, a.id.0);
+    w.stop().await;
+}
+
+// Property: the scope of an alias over the scheme pair of a host, and the relay map over a chain of aliases, by the
+// decisions of docs/spec/census.md#exit-tests (`cycle::operator_alias_pair`), in their order: each exit code, no
+// changed row after exit 2, `alias_of` of every row after each decision (only the row that the decision names changes),
+// and the address that each path alias counts under after the next daily step. Source of truth: that row, #scheme-pair,
+// docs/spec/data.md#canonical; `alias_of` read with SQL and the relay map as every read applies it.
+#[tokio::test]
+async fn operator_alias_pair() {
+    let w = World::new().await;
+    w.load_map().await;
+    let [ws, wss] = ["ws://h.test", "wss://h.test"];
+    let [ws_x, wss_x] = ["ws://h.test/x", "wss://h.test/x"];
+    let [ws_o, wss_p] = ["ws://h.test/o", "wss://h.test/p"];
+    let [o, r, t, u] = ["o", "r", "t", "u"].map(|path| format!("wss://h.test/{path}"));
+    let [o, r, t, u] = [&o, &r, &t, &u].map(String::as_str);
+    let ports = ["ws://h.test:8080", "wss://h.test:8443", "ws://h.test:443"];
+    let other = "wss://g.test";
+    let mut relays = BTreeMap::new();
+    for url in [ws, wss, ws_x, wss_x, ws_o, wss_p, o, r, t, u, other]
+        .into_iter()
+        .chain(ports)
+    {
+        relays.insert(url, w.relay(url, 0, T0 - MIN).await);
+    }
+    // The target of each alias, as the decisions leave it.
+    let mut aliases: BTreeMap<String, String> = BTreeMap::new();
+    let mut go = async |address: &str, target: Option<&str>, exit: u8| {
+        let before = registry(&w).await;
+        assert_eq!(
+            decide(&w, address, target).await,
+            exit,
+            "{address} {target:?}"
+        );
+        match (exit, target) {
+            (0, Some(target)) => {
+                aliases.insert(address.to_owned(), target.to_owned());
+            }
+            (0, None) => {
+                aliases.remove(address);
+            }
+            _ => assert_eq!(registry(&w).await, before, "{address} {target:?}"),
+        }
+        let sql =
+            "SELECT a.url, t.url FROM relay a JOIN relay t ON t.id = a.alias_of ORDER BY a.url";
+        let rows = w.db.postgres().query(sql, &[]).await.unwrap();
+        let stored: BTreeMap<String, String> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+        assert_eq!(stored, aliases, "{address} {target:?}");
+    };
+    let under = async |address: &str, want: &str| {
+        assert_eq!(
+            counts_under(&w, &relays[address]).await,
+            relays[want].id.0,
+            "{address}"
+        );
+    };
+
+    go(ws, Some(wss), 0).await;
+    go(ws_x, Some(wss), 0).await;
+    go(ws, None, 0).await;
+    go(ws_x, None, 0).await;
+    go(wss, Some(ws), 2).await;
+    go(ports[0], Some(ports[1]), 2).await;
+    go(ports[2], Some(wss), 2).await;
+    go(ws, Some(other), 2).await;
+    go(wss_x, Some(wss), 0).await;
+    go(ws, Some(wss_x), 2).await;
+
+    go(ws_x, Some(ws), 0).await;
+    go(ws, Some(wss), 0).await;
+    mapped(&w).await;
+    under(ws_x, wss).await;
+    go(ws, None, 0).await;
+    mapped(&w).await;
+    under(ws_x, ws).await;
+
+    go(o, Some(r), 0).await;
+    go(r, Some(t), 0).await;
+    go(t, Some(u), 0).await;
+    mapped(&w).await;
+    under(o, u).await;
+    go(r, None, 0).await;
+    mapped(&w).await;
+    under(o, r).await;
+
+    go(ws_o, Some(ws), 0).await;
+    go(ws, Some(wss), 0).await;
+    go(wss, Some(wss_p), 0).await;
+    mapped(&w).await;
+    under(ws_o, wss_p).await;
+    go(wss, None, 0).await;
+    go(ws, None, 0).await;
+    mapped(&w).await;
+    under(ws_o, ws).await;
+}
+
+// Property: the census does nothing about an alias. A relay with a failed check in the open round becomes an alias of
+// another path of its host: that round writes no change of it, and in the three rounds with its check point after it
+// the relay gets no connection, though it answers again and is in `[census] canary`, and no row of `checks`,
+// `relay_latest` and `relay_state_log`. Its target is checked in each of these rounds and stays `up`. Source of truth:
+// docs/spec/census.md#alias-row ("never"); the rows read with SQL and the connections that the replay relay counted.
+#[tokio::test]
+async fn alias_not_judged() {
+    let mut w = World::new().await;
+    let (net, a, b) = two_paths(&w, [0, 0]).await;
+    let canary = [
+        canonical(&a.url).unwrap(),
+        w.canaries.urls[0].clone(),
+        w.canaries.urls[1].clone(),
+    ];
+    let hosts = w.hosts.clone();
+    for url in &canary[1..] {
+        hosts.set(url.host(), w.canaries.hosts[url.host()].clone());
+    }
+    w.canary = Some(Canary::new(
+        &canary,
+        &[],
+        Box::new(move || Ok(hosts.clone())),
+    ));
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    let asked = net.counters(0).upgrades.len();
+    assert_eq!(asked, 2, "its check and one probe");
+    net.set_hostile(0, Some(http(503))).unwrap();
+    w.judge(T0 + 30 * MIN).await;
+    net.set_hostile(0, None).unwrap();
+    assert_eq!(decide(&w, &a.url, Some(&b.url)).await, 0);
+    let asked = net.counters(0).upgrades.len();
+    let since = w.clock.now();
+    for k in 2..=4 {
+        w.judge(T0 + k * 30 * MIN).await;
+    }
+    w.judge(T0 + 4 * 30 * MIN + SLICE_MS).await;
+    w.stop().await;
+
+    assert_eq!(net.counters(0).upgrades.len(), asked);
+    // The last one is the failed check of the round that was open.
+    let opened = opens(&w, &a).await;
+    let last = opened.last().map(|o| (o.0, o.1.as_str()));
+    assert_eq!(last, Some((T0 + 30 * MIN, "fail")), "{opened:?}");
+    assert_eq!(log(&w, &a).await, [row(T0, "up", "answered", "round")]);
+    assert_eq!(w.health(&a).await, words("alias", "unknown"));
+    let latest = "SELECT toUnixTimestamp64Milli(max(at)) FROM relay_latest WHERE relay = ?";
+    let latest: i64 =
+        w.db.clickhouse()
+            .query(latest)
+            .bind(a.id.0)
+            .fetch_one()
+            .await
+            .unwrap();
+    assert!(latest < since, "{latest}");
+    let of_target = opens(&w, &b).await.into_iter().map(|o| (o.0, o.1));
+    let want = (0..=4).map(|k| (T0 + k * 30 * MIN, "ok".to_owned()));
+    assert_eq!(of_target.collect::<Vec<_>>(), want.collect::<Vec<_>>());
+    assert_eq!(w.health(&b).await, words("active", "up"));
+    assert!(rounds(&w).await.iter().all(|r| r.2 == "ok"));
+}
+
+// Property: an alias that `relay alias --none` makes `active` is checked in the next round that begins, not at its
+// check points (15 min and 20 min in each half hour), and that round moves its health from `unknown`: `up` when it
+// answered, `flaky` when it failed. Source of truth: docs/spec/census.md#life-cycle (`alias` to `active` · `unknown`:
+// "the first round comes as soon as possible"; the first answered and the first failed round); the rows read with SQL.
+#[tokio::test]
+async fn unalias_first_round() {
+    let mut w = World::new().await;
+    let (net, a, b) = two_paths(&w, [3, 4]).await;
+    let target = format!("{}/target", a.url.trim_end_matches("/a"));
+    w.relay(&target, 5, T0 - MIN).await;
+    for r in [&a, &b] {
+        assert_eq!(decide(&w, &r.url, Some(&target)).await, 0);
+    }
+    net.set_hostile(1, Some(http(503))).unwrap();
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    for r in [&a, &b] {
+        assert_eq!(decide(&w, &r.url, None).await, 0);
+    }
+    let first = T0 + 2 * SLICE_MS;
+    w.judge(first).await;
+    w.judge(first + SLICE_MS).await;
+    w.stop().await;
+    for (r, status, health, outcome) in [
+        (&a, "ok", "up", "answered"),
+        (&b, "fail", "flaky", "failed"),
+    ] {
+        let opened = opens(&w, r).await;
+        let at = opened[0].0;
+        assert_eq!(
+            (opened.len(), opened[0].1.as_str()),
+            (1, status),
+            "{opened:?}"
+        );
+        assert!((first..first + SLICE_MS).contains(&at), "{at}");
+        assert_eq!(log(&w, r).await, [row(at, health, outcome, "round")]);
+        assert_eq!(w.health(r).await, words("active", health));
+    }
 }

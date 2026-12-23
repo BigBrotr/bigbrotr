@@ -1180,13 +1180,13 @@ async fn probe_fields_read_and_write() {
     db.postgres()
         .execute(
             "INSERT INTO relay_status (relay, at, socket, class, probed_at, page, depth_limit, auth_required, \
-               refused_until, refused_wait, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
+               refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
                hour_start, conns_hour, day, conns_day, requests_day, refusals_day, refused_after_success, \
                spot_checks_day, broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
                bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, pinned, wanted, invalid, \
                silence_closes, seen_on_no_other) \
              VALUES ($1, '2026-12-01 00:00:00+00', 'connected', 'live', '1900-01-01 00:00:00+00', -2147483648, \
-               9223372036854775807, true, '2026-12-02 00:00:00+00', 60, '2026-12-01 00:00:00+00', 'refused', \
+               9223372036854775807, true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
                'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:00:00+00', 5, \
                '2026-12-01', 9, 11, '{\"429\": 2}', 1, '{\"absence\": {\"pass\": 3}}', false, 4, \
                '2026-12-03 00:00:00+00', 'boom', 1.5, '2026-12-01 00:00:02+00', 0.25, 12, 13, 14, 15, 16, 17, \
