@@ -10,6 +10,7 @@ mod parts;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use bigbrotr_core::doc::SetupGap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +64,10 @@ pub struct DoctorDoc {
     /// Absent with no backup target (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<BackupState>,
+    /// The parts of the installation that are not set up, as in `bigbrotr.status/1`: neither a warning nor a problem
+    /// (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Vec<SetupGap>>,
     /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prune: Option<PruneInProgress>,
@@ -269,7 +274,7 @@ impl Args {
 /// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` and the ClickHouse share of
 /// the checked configuration file, and the backup target.
 pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, Error> {
-    check(
+    let mut doc = check(
         store,
         Args {
             wait: ACK_WAIT,
@@ -283,7 +288,9 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
             },
         },
     )
-    .await
+    .await?;
+    doc.setup.clone_from(&facts.setup);
+    Ok(doc)
 }
 
 /// `doctor` with the `Args` of a test.
@@ -537,6 +544,7 @@ impl DoctorDoc {
             parts,
             disk,
             backup,
+            setup: None,
             prune: running.map(|r| PruneInProgress {
                 id: r.id,
                 what: r.form.what().to_owned(),

@@ -88,6 +88,16 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::status::parts::DiskDoc),
         },
         Document {
+            name: "status.relays",
+            major: 1,
+            schema: || schemars::schema_for!(crate::status::relays::RelaysDoc),
+        },
+        Document {
+            name: "status.backup",
+            major: 1,
+            schema: || schemars::schema_for!(crate::status::backup::BackupDoc),
+        },
+        Document {
             name: "status.relay",
             major: 1,
             schema: || schemars::schema_for!(crate::status::RelayDoc),

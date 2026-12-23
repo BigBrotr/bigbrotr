@@ -966,6 +966,23 @@ async fn backup_facts_of_real_runs() {
     let doc = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
     assert!(!doc.ok);
     assert!(ended_by(&db, "backup verify").await > first_end);
+    // `status` shows the same of the rows as the verify itself.
+    let shown = c.backup_status(std::time::SystemTime::now()).await.unwrap();
+    assert_eq!(shown.last_ok, Some((first_end, Some(first.id.clone()))));
+    let cycle = shown.cycle.unwrap();
+    assert_eq!(
+        (cycle.cycle, cycle.done, cycle.total),
+        (doc.cycle, doc.cycle_done, doc.cycle_total)
+    );
+    assert_eq!(shown.failures, 3);
+    let failed: Vec<_> = shown
+        .failed
+        .iter()
+        .map(|f| (f.tbl.as_str(), f.partition.as_str(), f.backup.as_str()))
+        .collect();
+    for name in [("events", "202411"), ("events", "202412"), ("pg:job", "")] {
+        assert!(failed.contains(&(name.0, name.1, &first.id)), "{failed:?}");
+    }
     assert_eq!(
         c.backup_facts(std::time::SystemTime::now()).await.unwrap(),
         facts(Some(first_end), 3)

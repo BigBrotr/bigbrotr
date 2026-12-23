@@ -114,6 +114,16 @@ impl Coordination {
         .await
     }
 
+    /// The rows of the active relays that a live socket does not read at `at` (`relay_status::out_of_live`), with their
+    /// URLs, in relay order.
+    pub async fn out_of_live(&self, at: SystemTime) -> Result<Vec<Listed>, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = relay_status::out_of_live(&c, at).await;
+            (c, rows)
+        })
+        .await
+    }
+
     /// The status of the relay whose stored URL is `url`, in one statement. `RelayUrl` is the canonical form that the
     /// `relay` table stores, so two spellings of one URL find one relay.
     pub async fn relay(&self, url: &RelayUrl) -> Result<RelayLookup, Error> {
@@ -357,15 +367,19 @@ impl Coordination {
     }
 }
 
-/// The four reads of `Coordination::snapshot`, in one REPEATABLE READ READ ONLY transaction.
-async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
-    let tx = c
-        .build_transaction()
+/// A transaction whose statements read one committed state and write nothing.
+pub(crate) async fn read_only(c: &mut Client) -> Result<Transaction<'_>, Error> {
+    c.build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
         .read_only(true)
         .start()
         .await
-        .map_err(pg_error("start a read-only transaction"))?;
+        .map_err(pg_error("start a read-only transaction"))
+}
+
+/// The four reads of `Coordination::snapshot`, in one transaction of `read_only`.
+async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
+    let tx = read_only(c).await?;
     let snapshot = Snapshot {
         governor: governor::read(&tx).await?,
         epochs: batch::newest(&tx, COLLECT, n).await?,
@@ -421,7 +435,7 @@ async fn url_row(c: &Client, url: &RelayUrl, at: SystemTime) -> Result<Option<Ur
 }
 
 /// Ends a read-only transaction. It wrote nothing, so `COMMIT` only frees its snapshot.
-async fn end(tx: Transaction<'_>) -> Result<(), Error> {
+pub(crate) async fn end(tx: Transaction<'_>) -> Result<(), Error> {
     tx.commit()
         .await
         .map_err(pg_error("end a read-only transaction"))

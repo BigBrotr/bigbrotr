@@ -177,6 +177,8 @@ pub(crate) enum StatusPart {
     Collect,
     /// How far history is, and what holds its credit
     History,
+    /// The relays without a live socket, the paused hosts and the relays in backoff, each with its reason
+    Relays,
     /// What collect does now with one relay
     Relay {
         /// A URL, a host (read as wss://) or a relay number
@@ -186,6 +188,8 @@ pub(crate) enum StatusPart {
     Census,
     /// The free space, what stops at which free space, and ways forward
     Disk,
+    /// The target, the last backup and its error, the verify cycle, and the commands to go on
+    Backup,
 }
 
 /// The relay commands (docs/spec/cli.md#relay).

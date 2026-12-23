@@ -1,0 +1,141 @@
+//! `bigbrotr status relays` (docs/spec/cli.md#status, "Parts"): the relays that collect does not read live now, in
+//! three groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
+
+use super::super::form::{age_between, count, counted, minute, word};
+use super::super::inert::{inert, inert_line};
+use super::super::screen::Screen;
+use super::{LABEL, last_tick, no_state, relays as relay_count, runs, start, state_mark};
+use crate::cli::Style;
+use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, RevisitReason};
+
+/// The items of a group on a terminal.
+const SHOWN: usize = 10;
+
+pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
+    let mut s = Screen::new(style, LABEL);
+    match doc.collect {
+        None => no_state(&mut s),
+        Some(state) if !runs(state) => {
+            let tick = last_tick(doc.heartbeat_age_s.unwrap_or(0));
+            let last = vec![format!("{tick}, its last sockets:")];
+            s.state("collect", state_mark(state), &word(&state), &[last]);
+            s.fix(LABEL, &start("collect"));
+        }
+        Some(_) => {}
+    }
+    let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
+    group(
+        &mut s,
+        style,
+        "revisit",
+        &format!(
+            "{} without a live socket, read once a day",
+            relay_count(style, n(doc.revisit.len()))
+        ),
+        doc.revisit.iter().map(revisit),
+    );
+    group(
+        &mut s,
+        style,
+        "paused",
+        &counted(
+            style,
+            n(doc.paused.len()),
+            "host that refused",
+            "hosts that refused",
+        ),
+        doc.paused.iter().map(|p| paused(style, p, doc.as_of_ms)),
+    );
+    group(
+        &mut s,
+        style,
+        "backoff",
+        &format!(
+            "{} after a failed connection",
+            relay_count(style, n(doc.backoff.len()))
+        ),
+        doc.backoff.iter().map(|b| backoff(style, b, doc.as_of_ms)),
+    );
+    s.row(
+        "more",
+        &[vec![
+            "bigbrotr status relay <relay>".to_owned(),
+            "bigbrotr relay show <relay>".to_owned(),
+        ]],
+    );
+    s.end()
+}
+
+/// A name and the facts beside it.
+type Item = (String, Vec<String>);
+
+/// On a terminal `head` and the first items under it; in a pipe one record of `label` for each item, or `none`.
+fn group(
+    s: &mut Screen<'_>,
+    style: &Style,
+    label: &str,
+    head: &str,
+    items: impl ExactSizeIterator<Item = Item>,
+) {
+    let len = items.len();
+    if len == 0 {
+        s.row(label, &[vec!["none".to_owned()]]);
+        return;
+    }
+    if !style.tty {
+        for (name, facts) in items {
+            s.row(label, &[vec![name], facts]);
+        }
+        return;
+    }
+    s.row(label, &[vec![head.to_owned()]]);
+    for (name, facts) in items.take(SHOWN) {
+        s.name(&format!("  {name}"), &facts);
+    }
+    if len > SHOWN {
+        let more = count(style, u64::try_from(len - SHOWN).unwrap_or(u64::MAX));
+        s.line(&format!("  {more} more: bigbrotr status relays --json"));
+    }
+}
+
+fn revisit(r: &Revisit) -> Item {
+    let reason = match r.reason {
+        RevisitReason::BeyondLiveBudget => "beyond the live budget",
+    };
+    (inert(&r.url), vec![reason.to_owned()])
+}
+
+fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {
+    let mut facts = vec![match p.state {
+        PauseState::Paused => "paused (rate limit)".to_owned(),
+        PauseState::Refusing => "refuses this installation".to_owned(),
+    }];
+    facts.extend(p.reasons.iter().map(|r| inert_line(r)));
+    facts.push(format!("ends in {}", age_between(now_ms, p.until_ms)));
+    facts.extend(
+        p.refused_since_ms
+            .map(|since| format!("since {} UTC", minute(since))),
+    );
+    let of_host = u64::try_from(p.relays.len()).unwrap_or(u64::MAX);
+    facts.push(relay_count(style, of_host));
+    (inert(&p.host), facts)
+}
+
+fn backoff(style: &Style, b: &Backoff, now_ms: i64) -> Item {
+    let mut facts: Vec<String> = b.reason.iter().map(|r| inert_line(r)).collect();
+    let attempts = u64::try_from(b.attempts).unwrap_or(0);
+    facts.push(counted(
+        style,
+        attempts,
+        "attempt failed",
+        "attempts failed",
+    ));
+    facts.extend(b.next_attempt_ms.map(|at| {
+        if at <= now_ms {
+            "next attempt due now".to_owned()
+        } else {
+            format!("next attempt in {}", age_between(now_ms, at))
+        }
+    }));
+    (inert(&b.url), facts)
+}

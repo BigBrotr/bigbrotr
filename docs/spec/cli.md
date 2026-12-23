@@ -561,7 +561,7 @@ disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
 alerts    none · ended in the last 24 h: none
 notify    on · heartbeat off
-more      bigbrotr status collect|history|census|disk
+more      bigbrotr status collect|history|relays|census|disk|backup
 ```
 
 | Line | Meaning |
@@ -608,17 +608,17 @@ try       bigbrotr relay list
           bigbrotr status --watch
 ```
 
-**Parts.** `status <part>` gives the detail of one part of the first screen, and `--watch` redraws the first screen or a part every 2 s until Ctrl-C (exit 130) or until the reader closes the pipe: on a terminal in the place of the last one; outside a terminal each read after the one before, with no control code, and with `--json` one document for each read. A read that fails prints its problem and the next one is tried; when the first one fails the command exits with its code. One idiom, so a part is found by its name (`status relays` and `status backup` come with #637):
+**Parts.** `status <part>` gives the detail of one part of the first screen, and `--watch` redraws the first screen or a part every 2 s until Ctrl-C (exit 130) or until the reader closes the pipe: on a terminal in the place of the last one; outside a terminal each read after the one before, with no control code, and with `--json` one document for each read. A read that fails prints its problem and the next one is tried; when the first one fails the command exits with its code. One idiom, so a part is found by its name:
 
 | Part | What it prints |
 |---|---|
 | `status collect` | the state of collect; each stage of the flow with what is in flight, the oldest item, the rate and the use; the governor line (credit, parts, merges, wanted), the write chain against the epoch, the lag of each step, the share of received events that the dedupe map answered, and of repeated bodies, the memory of each service against its limit; then the bottleneck ([flow.md#status](flow.md#status)) |
 | `status history` | the relays whose history is done and the open windows; each input of the history credit against its threshold, with `!` when it is past it, `✓` when it is not and no mark when the last tick did not read it; then a sentence and a command for each input that holds history, the total cold quota ([flow.md#cold-quota](flow.md#cold-quota)) and the traffic of the day with the time when history goes on ([flow.md#transfer](flow.md#transfer)) among them. The bytes that history received, its rate of the last hour and the host that sets the end come with #2139 |
-| `status relays` | the relays without a live socket (beyond the live budget or the per-address cap, read by the daily `req` revisit), the hosts paused for a refusal, and the relays in backoff, each with its reason |
+| `status relays` | the relays without a live socket (beyond the live budget or the per-address cap, read by the daily `req` revisit), the hosts paused for a refusal, and the relays in backoff, each with its reason: the answer that refused, or the last error with the failed attempts and the next one. A relay whose host is paused stands under its host. A terminal shows the first 10 of each group and the count of the rest, a pipe and `--json` every one. With an explicit `[collect] relays` list only the relays of the list |
 | `status relay <relay>` | what the sockets of one relay do now: sockets and address, live rate, history credit, the host line (requests and new connections against the per-relay and per-host budget, refusals today, the pause) and the checks line (example in [flow.md#status](flow.md#status)) |
 | `status census` | the census loop, the registry counts by state and health with their addresses, the vantage and the canary; from v0.5 the counts per network, discovery, the write probe and publication ([census.md#reading](census.md#reading)) |
 | `status disk` | the free space, with the age of the reading when it is older than 3 ticks, and a collect that does not run with the command that starts it, because nothing resumes without it; the guards and the room before each, the growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)) |
-| `status backup` | the target, the last backup and its error, the verify cycle and the last failure, and the commands to go on |
+| `status backup` | the target, the last complete backup with its id, a run that has not ended, the last backup run and the last verify run, each with its error when it failed, the verify cycle and the partitions whose last proof failed, and the commands to go on. All of it is read from PostgreSQL ([data.md#postgresql](data.md#postgresql), "Backup runs"), so it answers while the target does not; `backup list` reads the target itself |
 
 ```
 $ bigbrotr status history
@@ -636,6 +636,32 @@ governor  credit 0 % for 41 min
   Credit comes back when parts < 150 and merges < 70 %.
   Usual cause: an HDD under ClickHouse, or memory below the computed need.
   fix: bigbrotr config check
+```
+
+```
+$ bigbrotr status relays
+revisit   1 relay without a live socket, read once a day
+  wss://small.example.net · beyond the live budget
+paused    2 hosts that refused
+  relay.example.com · paused (rate limit) · 429 · ends in 12 min · 1 relay
+  filter.example.org · refuses this installation · 403 · ends in 21 h 30 min
+          since 2027-05-02 00:00 UTC · 2 relays
+backoff   2 relays after a failed connection
+  wss://down.example.org · timeout · 4 attempts failed · next attempt in 3 min
+  wss://gone.example.org · dns · 19 attempts failed · next attempt in 55 min
+more      bigbrotr status relay <relay> · bigbrotr relay show <relay>
+```
+
+```
+$ bigbrotr status backup
+target    s3
+last ok   31 h ago · 2027-05-11 01:54 UTC · 2027-05-11T0140Z
+backup    ✗ failed 7 h ago
+          clickhouse: BACKUP of events/202705: the target answered HTTP 403
+          AccessDenied; the last complete backup stays
+verify    ✓ ended 30 h ago
+cycle     verified 41 of 112 partitions
+          fix: bigbrotr backup run
 ```
 
 **The document.** `--json` prints `bigbrotr.status/1`, and each part prints its own document (`bigbrotr.status.collect/1`, `bigbrotr.status.census/1`, and so on): a part of `status` takes the family name `bigbrotr.status.<part>/1`; no other rename of a command renames a document (`rebuild` prints `bigbrotr.maintain.rebuild/1`, `relay check` prints `bigbrotr.relay.probe/1`). [api.md#res-status](api.md#res-status) owns every field, those of the first screen among them: `seen`, `traffic`, `alerts_ended`, the history fields and the role state `paused`.
@@ -1392,7 +1418,7 @@ From v0.3, when an insert day before today is open, the clean-stop mark `collect
 
 At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at v0.2. So at v0.1 three of them, `cursors_beyond_acknowledged`, `relays_missing_in_clickhouse` and `identity_sequences_behind_data`, are reported with no repair command: the fix text says "repair: `bigbrotr reconcile` (v0.2)" and that data collected by v0.1 is throwaway ([ROADMAP.md](../../ROADMAP.md)). The exit code is 3, as for any invariant above 0. At v0.1 and v0.2 `doctor` computes the invariants directly (the record is small); the stored per-day results start at v0.3.
 
-`parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)).
+`parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)); the text has the `setup` line of `status` before the count, and none when every part is set. `doctor` reads the gaps from its own environment, so it names them also before maintain has run, and counts none as a warning or a problem.
 
 Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`, `collect-unclean-stop`, `derived`), v0.6 (`public mode without a proxy`), v0.7 (`--report`)
 
@@ -1809,7 +1835,7 @@ alerts    CollectionPaused · critical · since 09:12 UTC
           BackupLate · warn · since 04:40 UTC
             fix: bigbrotr backup run
 notify    on · last alert sent 09:12 UTC · heartbeat stopped at 09:12 UTC
-more      bigbrotr status collect|history|census|disk
+more      bigbrotr status collect|history|relays|census|disk|backup
 Nothing was deleted. No acknowledged epoch was lost.
 $ bigbrotr status disk
 disk      41 GB free of 466 GB ✗

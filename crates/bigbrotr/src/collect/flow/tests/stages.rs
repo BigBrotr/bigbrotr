@@ -561,7 +561,7 @@ async fn collect_judges_maintain() {
             (down, Some(0)),
             "{age_s} s {state:?}"
         );
-        let rows = status::read(&mut c).await.unwrap();
+        let rows = status::read(&mut c, at).await.unwrap();
         let v = status::build(&rows, &derived, unix_ms(at))
             .unwrap()
             .doc

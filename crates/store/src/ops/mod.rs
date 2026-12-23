@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
-use bigbrotr_core::doc::Document;
+use bigbrotr_core::doc::{Document, SetupGap};
 use serde::Serialize;
 
 use self::backup::target::Target;
@@ -65,6 +65,9 @@ pub struct Facts {
     /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
     /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
+    /// The open setup gaps as the app reads them (docs/spec/deploy.md#setup-gaps), for the `setup` line of `doctor`;
+    /// `None`: the app did not read them.
+    pub setup: Option<Vec<SetupGap>>,
     /// `None` or empty: no target, a setup gap (docs/spec/deploy.md#backup). Compose gives an empty variable for a
     /// line that `.env` does not have.
     pub backup_url: Option<String>,
@@ -84,6 +87,7 @@ impl Default for Facts {
     fn default() -> Facts {
         Facts {
             config: None,
+            setup: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")

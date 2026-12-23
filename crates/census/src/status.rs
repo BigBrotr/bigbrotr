@@ -88,15 +88,7 @@ pub async fn role_fields(
     now_ms: i64,
 ) -> Result<Map<String, Value>, bigbrotr_store::Error> {
     let registry = store.census_relays().await?;
-    let mut relays = CensusRelays {
-        up: 0,
-        flaky: 0,
-        down: 0,
-        unknown: 0,
-        refusing: 0,
-        addresses: 0,
-        addresses_cdn: 0,
-    };
+    let (mut up, mut flaky, mut down, mut unknown, mut refusing) = (0, 0, 0, 0, 0);
     let mut active: Vec<RelayId> = Vec::new();
     for r in registry
         .relays
@@ -104,13 +96,11 @@ pub async fn role_fields(
         .filter(|r| r.state == RelayState::Active)
     {
         let n = match r.health {
-            _ if r.refused_since.is_some_and(|t| refuses(unix_ms(t), now_ms)) => {
-                &mut relays.refusing
-            }
-            Health::Up => &mut relays.up,
-            Health::Flaky => &mut relays.flaky,
-            Health::Down => &mut relays.down,
-            Health::Unknown => &mut relays.unknown,
+            _ if r.refused_since.is_some_and(|t| refuses(unix_ms(t), now_ms)) => &mut refusing,
+            Health::Up => &mut up,
+            Health::Flaky => &mut flaky,
+            Health::Down => &mut down,
+            Health::Unknown => &mut unknown,
         };
         *n += 1;
         active.push(r.id);
@@ -120,8 +110,16 @@ pub async fn role_fields(
         .first()
         .copied()
         .unwrap_or_default();
-    relays.addresses = u32::try_from(on.addresses).unwrap_or(u32::MAX);
-    relays.addresses_cdn = u32::try_from(on.cdn).unwrap_or(u32::MAX);
+    let whole = |n: u64| Some(u32::try_from(n).unwrap_or(u32::MAX));
+    let relays = CensusRelays {
+        up: whole(up),
+        flaky: whole(flaky),
+        down: whole(down),
+        unknown: whole(unknown),
+        refusing: whole(refusing),
+        addresses: whole(on.addresses),
+        addresses_cdn: whole(on.cdn),
+    };
     Ok(Map::from_iter([
         ("last_check_ms".to_owned(), json!(last_check_ms)),
         ("relays".to_owned(), json!(relays)),

@@ -17,7 +17,9 @@ use super::super::screen::{WIDTH, width};
 use super::*;
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
+use crate::status::backup::{BackupDoc, FailedProof};
 use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
+use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, derived, governor, part, rows};
 use crate::status::{RelayDoc, build};
 
@@ -170,7 +172,63 @@ pub(in crate::render) fn one_relay() -> RelayDoc {
         "last_error": null, "live_rate": 412.0, "bucket": 1840.0, "read_pause_ms": 41_000,
         "credit_bytes": 2_100_000, "served_today_bytes": 3_400_000_000_u64, "cold_bytes": 6_200_000,
         "cold_per_relay_bytes": 32_000_000, "pinned_ms": NOW - 241_000, "wanted": 0, "invalid": {},
-        "silence_closes": 0, "seen_on_no_other": 0.004
+        "silence_closes": 0, "seen_on_no_other": 0.004,
+        "host": {
+            "requests_today": 8_204, "requests_per_minute_max": 20,
+            "relay_connections_hour": 3, "relay_connections_hour_max": 12,
+            "host_connections_hour": 7, "host_connections_hour_max": 60,
+            "refusals_today": 0, "paused_until_ms": null
+        },
+        "spot_checks_today": { "passed": 6 }, "broad_filters_refused": false, "depth_limit": null
+    }))
+    .unwrap()
+}
+
+/// `status relays` of docs/spec/cli.md#status.
+pub(in crate::render) fn out_of_live() -> RelaysDoc {
+    let min = 60_000;
+    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
+    serde_json::from_value(json!({
+        "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
+        "collect": "running", "heartbeat_age_s": 4,
+        "revisit": [
+            { "url": "wss://small.example.net", "relay": 1741, "reason": "beyond_live_budget" }
+        ],
+        "paused": [
+            {
+                "host": "relay.example.com", "state": "paused", "until_ms": NOW + 12 * min,
+                "refused_since_ms": null, "reasons": ["429"], "relays": ["wss://relay.example.com"]
+            },
+            {
+                "host": "filter.example.org", "state": "refusing", "until_ms": NOW + 1_290 * min,
+                "refused_since_ms": 1_809_216_000_000_i64, "reasons": ["403"],
+                "relays": ["wss://filter.example.org/a", "wss://filter.example.org/b"]
+            }
+        ],
+        "backoff": [
+            backoff("wss://down.example.org", 88, 4, 3 * min, "timeout"),
+            backoff("wss://gone.example.org", 412, 19, 55 * min, "dns")
+        ]
+    }))
+    .unwrap()
+}
+
+/// `status backup` of docs/spec/cli.md#status: the last backup failed.
+pub(in crate::render) fn failed_backup() -> BackupDoc {
+    let hour = 3_600_000;
+    serde_json::from_value(json!({
+        "format": "bigbrotr.status.backup/1", "ok": true, "as_of_ms": NOW, "target": "s3",
+        "last_ok_ms": NOW - 31 * hour, "last_ok": "2027-05-11T0140Z", "running": null,
+        "run": {
+            "state": "failed", "backup": "2027-05-12T0140Z", "started_ms": NOW - 7 * hour, "ended_ms": NOW - 7 * hour,
+            "error": "clickhouse: BACKUP of events/202705: the target answered HTTP 403 AccessDenied; the last complete backup stays"
+        },
+        "verify_run": {
+            "state": "done", "backup": "2027-05-11T0140Z", "started_ms": NOW - 30 * hour,
+            "ended_ms": NOW - 30 * hour, "error": null
+        },
+        "cycle": { "cycle": 3, "done": 41, "total": 112 }, "last_failure_ms": null, "failures": 0, "failed": [],
+        "fix": ["bigbrotr backup run"]
     }))
     .unwrap()
 }
@@ -190,6 +248,8 @@ fn screens(style: &Style) -> Vec<(&'static str, String)> {
         ("status history", history(&slow_history(), style)),
         ("status disk", disk(&full_disk(), style)),
         ("status relay", relay(&one_relay(), style)),
+        ("status relays", relays_part(&out_of_live(), style)),
+        ("status backup", backup_part(&failed_backup(), style)),
         ("status census", census::status(&census_doc(), style)),
     ]
 }
@@ -255,6 +315,18 @@ fn part_screens_of_the_spec() {
             "cli.md",
             "status",
             "$ bigbrotr status history",
+        ),
+        (
+            relays_part(&out_of_live(), &TTY),
+            "cli.md",
+            "status",
+            "$ bigbrotr status relays",
+        ),
+        (
+            backup_part(&failed_backup(), &TTY),
+            "cli.md",
+            "status",
+            "$ bigbrotr status backup",
         ),
         (
             disk(&full_disk(), &TTY),
@@ -327,7 +399,8 @@ fn largest_first_screen() -> StatusDoc {
     collect.history.days_left = Some(u32s);
     collect.ingest.events_per_s = 1e13;
     let c = &mut doc.roles.census.as_mut().unwrap().relays;
-    (c.up, c.flaky, c.down, c.unknown, c.refusing) = (u32s, u32s, u32s, u32s, u32s);
+    let most = Some(u32s);
+    (c.up, c.flaky, c.down, c.unknown, c.refusing) = (most, most, most, most, most);
     doc.lag.live_p95_s = Some(1e9);
     let seen = doc.seen.as_mut().unwrap();
     (seen.events, seen.sightings, seen.relays) = (LARGEST, LARGEST, u32s);
@@ -414,6 +487,29 @@ fn first_screen_fits() {
     far.last_error = Some("a cause of many words ".repeat(12));
     far.invalid =
         Some(json!({ "id": LARGEST, "signature": LARGEST, "filter": LARGEST, "size": LARGEST }));
+    let h = &mut far.host;
+    (h.requests_today, h.relay_connections_hour) = (i64::MAX, i64::MAX);
+    (h.host_connections_hour, h.refusals_today) = (i64::MAX, i64::MAX);
+    h.paused_until_ms = Some(NOW);
+    far.depth_limit = Some(NOW / 1_000);
+    let mut unread = out_of_live();
+    unread.revisit[0].url.clone_from(&far.url);
+    let paused = &mut unread.paused[0];
+    paused.host = "h".repeat(253);
+    paused.reasons = vec!["rate-limited".to_owned(); 8];
+    let backoff = &mut unread.backoff[0];
+    backoff.url.clone_from(&far.url);
+    (backoff.reason, backoff.attempts) = (far.last_error.clone(), i32::MAX);
+    let mut unproven = failed_backup();
+    unproven.failures = LARGEST;
+    unproven.last_failure_ms = Some(NOW);
+    unproven.failed = vec![FailedProof {
+        table: "events".to_owned(),
+        partition: "p".repeat(200),
+        backup: "2027-05-12T0140Z".to_owned(),
+        at_ms: NOW,
+        detail: far.last_error.clone(),
+    }];
     let mut months = full_disk();
     let m = months.months.as_mut().unwrap();
     m.count = LARGEST;
@@ -440,6 +536,8 @@ fn first_screen_fits() {
             ("status history, largest", history(&held, style)),
             ("status disk, largest", disk(&months, style)),
             ("status relay, largest", relay(&far, style)),
+            ("status relays, largest", relays_part(&unread, style)),
+            ("status backup, largest", backup_part(&unproven, style)),
             (
                 "status census, largest",
                 census::status(&largest_census(), style),
@@ -467,6 +565,29 @@ fn first_screen_fits() {
         pipe.starts_with(&format!("{}\trelay 2147483647\t", far.url)),
         "{pipe}"
     );
+}
+
+// render::long_groups_are_cut. Property: on a terminal a group of `status relays` shows its first 10 relays, the count of
+// all and that of the rest, with the command that gives each one; a pipe has one record for each; exactly 10 have no
+// rest, and an empty group says `none`. Source of truth: docs/spec/cli.md#status (the table "Parts").
+#[test]
+fn long_groups_are_cut() {
+    let mut doc = out_of_live();
+    let one = doc.backoff[0].clone();
+    (doc.revisit, doc.paused) = (Vec::new(), Vec::new());
+    for (n, more) in [(10, false), (1_011, true)] {
+        doc.backoff = vec![one.clone(); n];
+        let tty = relays_part(&doc, &TTY);
+        assert!(
+            tty.starts_with("revisit   none\npaused    none\nbackoff   1"),
+            "{tty}"
+        );
+        assert_eq!(tty.matches(&one.url).count(), 10);
+        let rest = "\n  1,001 more: bigbrotr status relays --json\n";
+        assert_eq!(tty.contains(rest), more, "{tty}");
+        let pipe = relays_part(&doc, &PIPE);
+        assert_eq!(pipe.matches("\nbackoff\twss://").count(), n);
+    }
 }
 
 // render::stage_cells_never_touch. Property: in each line of the table two cells have a space between them, at the

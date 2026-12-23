@@ -192,6 +192,7 @@ fn config_check(
 ) -> ConfigCheckDoc {
     let mut checked = config::check(path, date::Date::today(), seeds);
     let (setup, secret_files) = config::setup_gaps(env);
+    let setup = setup.iter().map(render::form::gap).collect();
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
@@ -275,6 +276,9 @@ fn with_disk_free_min(
 ) -> StoreCmd {
     use bigbrotr_store::ops::OpsCmd;
     use bigbrotr_store::ops::backup::BackupCmd;
+    if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
+        facts.setup = Some(config::setup_gaps(|name| std::env::var(name).ok()).0);
+    }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd

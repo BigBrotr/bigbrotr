@@ -12,16 +12,6 @@ use crate::config::{DiskFreeMin, size};
 use crate::date::Date;
 use crate::render::form::{float, whole};
 
-macro_rules! format_word {
-    ($name:ident, $word:literal) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-        pub(crate) enum $name {
-            #[serde(rename = $word)]
-            V1,
-        }
-    };
-}
-
 /// `bigbrotr.status.collect/1`: each stage of the flow with its limits, and what the engine feels of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
@@ -350,7 +340,9 @@ impl View {
                 .volume_bytes
                 .saturating_sub(disk.free_bytes)
                 .saturating_sub(disk.used_bytes),
-            growth_bytes_per_day: None,
+            growth_bytes_per_day: self
+                .growth_per_day
+                .map(|b| i64::try_from(b).unwrap_or(i64::MAX)),
             days_to_history_guard: disk.days_to_history_guard,
             disk_free_min: FreeMin {
                 setting: match min {

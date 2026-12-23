@@ -4,7 +4,8 @@
 use std::pin::pin;
 use std::time::SystemTime;
 
-use bigbrotr_store::pg::rows::job::{self, Holder, State};
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::job::{self, BackupRun, BackupStatus, Cycle, Holder, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 use tokio_postgres::Client;
@@ -286,4 +287,122 @@ async fn once_and_again_after_a_failure() {
         job::last_done(pg, "restore").await.unwrap(),
         Some((t(DAY_START + 9), Some("new".to_owned())))
     );
+}
+
+// Property: `Coordination::backup_status` gives the last complete backup by the clock of the read, the last end of each
+// of the two commands with its error, a run with no end beside them, the cycle of the last run that knew one, and the
+// failed proofs, the newest 10 and the count of all. A run refused before the lock is a failed run of no backup, a
+// queued first sight of a target is no run, and a row that an older build wrote (no checkpoint) has no error and no
+// cycle. Hostile: an error with a NUL and of 3,000 characters is kept without the NUL, cut to 2,000. Restricted: a
+// connection that may only read gives the same. Source of truth: docs/spec/data.md#postgresql, "Backup runs", and the
+// rows planted here.
+#[tokio::test]
+async fn backup_status_of_the_rows() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let read_only = format!(
+        "{}&options=-c%20default_transaction_read_only%3Don",
+        db.postgres_url()
+    );
+    let c = Coordination::connect(&read_only).await.unwrap();
+    let s = |s| t(DAY_START + s);
+    assert_eq!(
+        c.backup_status(s(0)).await.unwrap(),
+        BackupStatus::default()
+    );
+    let start = async |by: &str, id: &str, at| {
+        let args = json!({ "by": by, "id": id });
+        job::start(pg, job::BACKUP, &args, s(at)).await.unwrap()
+    };
+    pg.batch_execute(
+        "INSERT INTO job (name, state, started) VALUES ('backup', 'queued', to_timestamp(1796774400)); \
+         INSERT INTO job (name, args, state, started, ended) VALUES ('backup', '{\"by\":\"backup run\",\"id\":\"old\"}', \
+           'done', to_timestamp(1796774400), to_timestamp(1796774401))",
+    )
+    .await
+    .unwrap();
+    let run =
+        |by: &str, id: Option<&str>, started, ended: Option<u64>, state, error: Option<&str>| {
+            BackupRun {
+                by: by.to_owned(),
+                id: id.map(str::to_owned),
+                started: s(started),
+                ended: ended.map(s),
+                state,
+                error: error.map(str::to_owned),
+            }
+        };
+    let old = c.backup_status(s(9)).await.unwrap();
+    assert_eq!(
+        old.last_ok,
+        Some((t(1_796_774_401), Some("old".to_owned())))
+    );
+    assert_eq!((old.runs[0].error.clone(), old.cycle), (None, None));
+
+    let cycle = |done| {
+        Some(Cycle {
+            cycle: 2,
+            done,
+            total: 5,
+        })
+    };
+    let first = start("backup run", "a", 10).await;
+    job::end_backup(pg, first, s(11), cycle(0), None)
+        .await
+        .unwrap();
+    let verify = start("backup verify", "a", 12).await;
+    let hostile = format!("bad\0piece{}", "x".repeat(3_000));
+    job::end_backup(pg, verify, s(13), cycle(3), Some(&hostile))
+        .await
+        .unwrap();
+    // The clock was ahead: this end counts for no read before it.
+    let ahead = start("backup run", "b", 14).await;
+    job::end_backup(pg, ahead, s(500), None, None)
+        .await
+        .unwrap();
+    job::backup_refused(pg, s(15), "no room").await.unwrap();
+    start("backup verify", "a", 16).await;
+    for i in 0..12 {
+        pg.execute(
+            "INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, result, detail, proven_at) \
+             VALUES ('events', $1, 'a', 'p', 2, $2, 'rows', $3)",
+            &[
+                &format!("2024{i:02}"),
+                &if i == 0 { "ok" } else { "fail" },
+                &s(20 + i),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+
+    let got = c.backup_status(s(30)).await.unwrap();
+    assert_eq!(got.last_ok, Some((s(11), Some("a".to_owned()))));
+    let cut = format!("badpiece{}", "x".repeat(1_992));
+    assert_eq!(
+        got.runs,
+        [
+            run(
+                "backup run",
+                None,
+                15,
+                Some(15),
+                State::Failed,
+                Some("no room")
+            ),
+            run(
+                "backup verify",
+                Some("a"),
+                12,
+                Some(13),
+                State::Failed,
+                Some(&cut)
+            ),
+            run("backup verify", Some("a"), 16, None, State::Running, None),
+        ]
+    );
+    assert_eq!(got.cycle, cycle(3));
+    assert_eq!((got.last_failure, got.failures), (Some(s(31)), 11));
+    let shown: Vec<&str> = got.failed.iter().map(|f| f.partition.as_str()).collect();
+    assert_eq!((shown.len(), shown[0], shown[9]), (10, "202411", "202402"));
 }

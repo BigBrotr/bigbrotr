@@ -1,0 +1,173 @@
+//! The document of `bigbrotr status backup` (docs/spec/cli.md#status, "Parts"): the target, the last backup and its
+//! error, the verify cycle and its failures, and the commands to go on, from the rows of PostgreSQL alone.
+
+use bigbrotr_core::doc::{SetupId, every_key_required};
+use bigbrotr_store::pg::rows::job::{BACKUP_RUN, BackupRun, State};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::View;
+use crate::date::unix_ms;
+
+/// The word of the target of an installation that has none, as in its setup gap.
+pub(crate) const NO_TARGET: &str = "none";
+
+/// `bigbrotr.status.backup/1`: the backups of this installation as their runs left them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct BackupDoc {
+    pub(crate) format: BackupFormat,
+    pub(crate) ok: bool,
+    pub(crate) as_of_ms: i64,
+    /// `s3`, `file`, `unknown` (`BIGBROTR_BACKUP_URL` names no target) or `none`; null before maintain has run, the role
+    /// that reads the target.
+    pub(crate) target: Option<String>,
+    /// The end of the last backup that is complete, and its id.
+    pub(crate) last_ok_ms: Option<i64>,
+    pub(crate) last_ok: Option<String>,
+    /// The run that holds the target now; its row stays after its process died, until the next run starts.
+    pub(crate) running: Option<Running>,
+    /// The last `backup run` that ended, of maintain or of a person; null before the first.
+    pub(crate) run: Option<RunRow>,
+    /// The last `backup verify` that ended.
+    pub(crate) verify_run: Option<RunRow>,
+    /// The verify cycle on the newest backup; null before a backup is complete.
+    pub(crate) cycle: Option<Cycle>,
+    /// The time of the newest failed proof; null when the last proof of each partition and file passed.
+    pub(crate) last_failure_ms: Option<i64>,
+    /// How many partitions and files have a failed proof, and the newest of them.
+    pub(crate) failures: u64,
+    pub(crate) failed: Vec<FailedProof>,
+    /// The commands to go on; empty when there is nothing to do.
+    pub(crate) fix: Vec<String>,
+}
+format_word!(BackupFormat, "bigbrotr.status.backup/1");
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct Running {
+    /// `backup run` or `backup verify`.
+    pub(crate) command: String,
+    pub(crate) backup: Option<String>,
+    pub(crate) started_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct RunRow {
+    /// `done` or `failed`.
+    pub(crate) state: String,
+    /// The backup that it worked on; null for a run refused before it had one.
+    pub(crate) backup: Option<String>,
+    pub(crate) started_ms: i64,
+    pub(crate) ended_ms: Option<i64>,
+    /// Why it failed; null when it did not, and when its process died.
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct Cycle {
+    pub(crate) cycle: u32,
+    pub(crate) done: u64,
+    pub(crate) total: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct FailedProof {
+    /// A ClickHouse table, or `pg:<table>`.
+    pub(crate) table: String,
+    /// `""` for a table without partitions.
+    pub(crate) partition: String,
+    pub(crate) backup: String,
+    pub(crate) at_ms: i64,
+    /// The step that failed.
+    pub(crate) detail: Option<String>,
+}
+
+impl From<&BackupRun> for RunRow {
+    fn from(r: &BackupRun) -> RunRow {
+        RunRow {
+            state: r.state.as_str().to_owned(),
+            backup: r.id.clone(),
+            started_ms: unix_ms(r.started),
+            ended_ms: r.ended.map(unix_ms),
+            error: r.error.clone(),
+        }
+    }
+}
+
+impl View {
+    pub(crate) fn backup_part(&self) -> BackupDoc {
+        let b = &self.backup;
+        let ended = |own: bool| {
+            let mut runs = b.runs.iter().filter(|r| r.ended.is_some());
+            runs.find(|r| (r.by == BACKUP_RUN) == own)
+        };
+        let (run, verify) = (ended(true), ended(false));
+        let running = b.runs.iter().find(|r| r.ended.is_none());
+        let target = self
+            .doc
+            .backup
+            .as_ref()
+            .map(|b| b.target.clone().unwrap_or_else(|| NO_TARGET.to_owned()));
+        let failed = |run: Option<&BackupRun>| run.is_some_and(|r| r.state == State::Failed);
+        let command = |c: &str| c.to_owned();
+        let fix = match target.as_deref() {
+            None => super::text::start("maintain").to_vec(),
+            Some(NO_TARGET) => self
+                .doc
+                .setup
+                .iter()
+                .flatten()
+                .find(|g| g.id == SetupId::Backup)
+                .map(|g| g.fix.clone())
+                .unwrap_or_default(),
+            Some(_) => {
+                let again = failed(run) || b.last_ok.is_none() || b.failures > 0;
+                let prove = failed(verify) || b.failures > 0;
+                [
+                    again.then(|| command("bigbrotr backup run")),
+                    prove.then(|| command("bigbrotr backup verify")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            }
+        };
+        BackupDoc {
+            format: BackupFormat::V1,
+            ok: true,
+            as_of_ms: self.doc.as_of_ms,
+            target,
+            last_ok_ms: b.last_ok.as_ref().map(|(at, _)| unix_ms(*at)),
+            last_ok: b.last_ok.as_ref().and_then(|(_, id)| id.clone()),
+            running: running.map(|r| Running {
+                command: r.by.clone(),
+                backup: r.id.clone(),
+                started_ms: unix_ms(r.started),
+            }),
+            run: run.map(RunRow::from),
+            verify_run: verify.map(RunRow::from),
+            cycle: b.cycle.map(|c| Cycle {
+                cycle: c.cycle,
+                done: c.done,
+                total: c.total,
+            }),
+            last_failure_ms: b.last_failure.map(unix_ms),
+            failures: b.failures,
+            failed: b
+                .failed
+                .iter()
+                .map(|f| FailedProof {
+                    table: f.tbl.clone(),
+                    partition: f.partition.clone(),
+                    backup: f.backup.clone(),
+                    at_ms: unix_ms(f.at),
+                    detail: f.detail.clone(),
+                })
+                .collect(),
+            fix,
+        }
+    }
+}
