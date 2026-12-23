@@ -22,6 +22,8 @@ pub(super) mod seed_list;
 mod outward;
 #[path = "rank.rs"]
 mod rank;
+#[path = "serve.rs"]
+mod serve;
 
 /// The host of a run: the seed list and the setup variables of docs/spec/config.md#setup-gaps that are set.
 struct Host<'a> {
@@ -579,9 +581,9 @@ fn refusals_exit_2() {
         ),
         (
             "later-key",
-            format!("{head}marked = \"meta\"\n[resources]\nmemory = \"6GB\"\n"),
+            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://relay.example.org\"\n"),
             "later-release",
-            3,
+            6,
         ),
         (
             "alert-target",
@@ -2758,17 +2760,17 @@ fn errors_v03() {
         ),
         (
             "later key",
-            collect("marked = \"lean\"\n"),
+            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://relay.example.org\"\n"),
             "later-release",
-            3,
-            "marked in [collect]",
+            6,
+            "url in [serve]",
         ),
         (
             "later table",
-            format!("[collect]\n{relays}{res}[serve]\naccess = \"public\"\n"),
+            format!("[collect]\n{relays}{res}[search]\nenabled = false\n"),
             "later-release",
             5,
-            "[serve]",
+            "[search]",
         ),
     ];
     let fixes = ["write", "remove", "split", "did you mean", "keep", "list"];

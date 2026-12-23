@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days};
-pub use day::{Day, closed_days, last_closed, off_days, put_checks, removing};
+pub use day::{Day, closed_days, is_closed, last_closed, off_days, put_checks, removing};
 pub use parts::{Parts, broken_parts};
 
 use super::progress::{self, Bar};
@@ -225,7 +225,8 @@ pub struct VerifyState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Finding {
-    /// The key of this document that the finding is about, as a path: `invariants.sessions_beyond_data`.
+    /// What the finding is about, as a path: a key of this document (`invariants.sessions_beyond_data`), or a setting
+    /// of `bigbrotr.toml` (`serve.access`).
     pub key: String,
     pub severity: Severity,
     /// What was found, with the number.
@@ -255,10 +256,9 @@ pub struct Summary {
 const STORED_DAYS_NAMED: usize = 5;
 /// The fix of the three invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
 pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
-const RECONCILE_AGAIN: &str =
-    "if it comes back after reconcile, open an issue and attach: bigbrotr doctor --json";
+const RECONCILE_AGAIN: &str = "if it comes back after reconcile, open an issue and attach: bigbrotr doctor --report > report.json";
 /// The fix of an invariant that no command repairs: the record lost rows that it acknowledged.
-const REPORT: &str = "open an issue and attach: bigbrotr doctor --json";
+const REPORT: &str = "open an issue and attach: bigbrotr doctor --report > report.json";
 
 /// What a run of doctor reads besides the engines: the bound of its wait for the epoch in flight, the insert day of
 /// today, `--full`, and the facts outside the store that the app gives (`Facts`).
@@ -291,7 +291,7 @@ impl Args {
 }
 
 /// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` and the ClickHouse share of
-/// the checked configuration file, and the backup target.
+/// the checked configuration file, the backup target, and what stands in front of serve.
 pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, Error> {
     let mut doc = check(
         store,
@@ -309,7 +309,26 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
     )
     .await?;
     doc.setup.clone_from(&facts.setup);
+    if facts.public_without_proxy {
+        doc.warn(public_without_proxy());
+    }
     Ok(doc)
+}
+
+/// The warning of a public serve with nothing in front of it (docs/spec/cli.md#doctor).
+fn public_without_proxy() -> Finding {
+    Finding {
+        key: "serve.access".to_owned(),
+        severity: Severity::Warning,
+        detail: "public mode without a proxy: serve answers everybody with no TLS in front of it, and it cannot tell \
+                 one visitor from another"
+            .to_owned(),
+        fix: vec![
+            "set COMPOSE_PROFILES=proxy and BIGBROTR_DOMAIN in .env, then: bigbrotr config env && docker compose up -d"
+                .to_owned(),
+            "with a reverse proxy of your own, write its address in [serve] trusted_proxies".to_owned(),
+        ],
+    }
 }
 
 /// `doctor` with the `Args` of a test.
@@ -420,6 +439,12 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
 }
 
 impl DoctorDoc {
+    /// One more finding, a warning.
+    fn warn(&mut self, finding: Finding) {
+        self.findings.push(finding);
+        self.summary.warn += 1;
+    }
+
     fn new(
         engines: Engines,
         schema: Schemas,

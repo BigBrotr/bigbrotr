@@ -312,3 +312,27 @@ async fn day_after_its_round() {
     assert_eq!(state().await, at(D));
     assert_eq!(rig.read(ROWS).await, row);
 }
+
+// Property (order): a day that `relay_reach` has before its insert day is closed keeps its turn in `headline_log`: the
+// step of the census writes no row there, and the job of the insert day writes them once it is closed. Source of truth:
+// docs/spec/statistics.md#headline-log ("written once per closed day"), and the one note written here.
+#[tokio::test]
+async fn a_census_day_takes_no_headline_day() {
+    let rig = Rig::new().await;
+    rounds(&rig, &every_five_minutes(1, T0 - 150_000, 290)).await;
+    rebuild::trigger(rig.job(), after(D), ONE)
+        .await
+        .unwrap()
+        .unwrap();
+    rig.checkpoint("relay_reach", D - 1, "ok").await;
+    let headlines = "SELECT concat(toString(toUInt16(insert_day)), ' ', name) FROM headline_log \
+                     WHERE name = 'events_total' ORDER BY ALL";
+    let ran = rig.run(D).await;
+    assert_eq!((ran.closed, ran.days.len()), (None, 1));
+    assert_eq!(rig.read(headlines).await, [""; 0]);
+
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D)])
+        .await;
+    assert_eq!(rig.run(D).await.closed, Some(D));
+    assert_eq!(rig.read(headlines).await, [format!("{D} events_total")]);
+}

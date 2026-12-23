@@ -900,6 +900,7 @@ fn neg_limits() {
     let limits = Nip77 {
         max_sync: 300,
         frame_max: 4096,
+        count: true,
     };
     let mut cfg = config(corpus.clone(), 2, Rate::off());
     cfg.classes = vec![Class::Nip77(limits), Class::Paged];
@@ -976,6 +977,7 @@ fn neg_limits() {
     small.classes = vec![Class::Nip77(Nip77 {
         max_sync: 10,
         frame_max: 4095,
+        count: true,
     })];
     let err = rt.block_on(Server::spawn(small)).err().unwrap();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
@@ -2099,6 +2101,26 @@ fn no_eose_limit_zero_gets_live_only() {
     );
     let counters = handle.counters(0);
     assert_eq!((counters.eoses, counters.closes), (0, 1));
+}
+
+/// Property: a `NoEoseOf` relay sends no `EOSE` to the subscriptions whose id starts with its `sub`, and one to each
+/// other; both get their stored event. Source of truth: the event published here and the pong after each step.
+#[test]
+fn no_eose_of_one_subscription() {
+    let stored = fixtures::synthetic(1);
+    let rt = runtime();
+    let mut cfg = config(stored.clone(), 0, Rate::off());
+    cfg.hostile = vec![Hostile::NoEoseOf { sub: "gap" }];
+    let handle = rt.block_on(Server::spawn(cfg)).unwrap();
+    let mut ws = connect(&handle, 0);
+    for (n, sub, eose) in [(1, "gap", false), (2, "live", true), (3, "gap-1", false)] {
+        send(&mut ws, &json!(["REQ", sub, {"limit": 1}]));
+        let mut answer = until_pong(&mut ws, n);
+        if eose {
+            assert_eq!(answer.pop(), Some(json!(["EOSE", sub])));
+        }
+        assert_eq!(copies(&answer), [(sub.to_owned(), stored[0].id)]);
+    }
 }
 
 /// Property: the served log of a `NoEose` relay has one line per copy sent: the stored answer with method `req`, the

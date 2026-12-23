@@ -14,7 +14,7 @@ const SHOWN: usize = 10;
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     match doc.collect {
-        None => no_state(&mut s),
+        None => no_state(&mut s, doc.collects),
         Some(state) if !runs(state) => {
             let tick = last_tick(doc.heartbeat_age_s.unwrap_or(0));
             let last = vec![format!("{tick}, its last sockets:")];
@@ -24,16 +24,19 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
         Some(_) => {}
     }
     let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
-    group(
-        &mut s,
-        style,
-        "revisit",
-        &format!(
-            "{} without a live socket, read once a day",
-            relay_count(style, n(doc.revisit.len()))
-        ),
-        doc.revisit.iter().map(revisit),
-    );
+    // The pause of a host holds for the census too; the other two groups are of the sockets of collect.
+    if doc.collects {
+        group(
+            &mut s,
+            style,
+            "revisit",
+            &format!(
+                "{} without a live socket, read once a day",
+                relay_count(style, n(doc.revisit.len()))
+            ),
+            doc.revisit.iter().map(revisit),
+        );
+    }
     group(
         &mut s,
         style,
@@ -46,16 +49,18 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
         ),
         doc.paused.iter().map(|p| paused(style, p, doc.as_of_ms)),
     );
-    group(
-        &mut s,
-        style,
-        "backoff",
-        &format!(
-            "{} after a failed connection",
-            relay_count(style, n(doc.backoff.len()))
-        ),
-        doc.backoff.iter().map(|b| backoff(style, b, doc.as_of_ms)),
-    );
+    if doc.collects {
+        group(
+            &mut s,
+            style,
+            "backoff",
+            &format!(
+                "{} after a failed connection",
+                relay_count(style, n(doc.backoff.len()))
+            ),
+            doc.backoff.iter().map(|b| backoff(style, b, doc.as_of_ms)),
+        );
+    }
     s.row(
         "more",
         &[vec![

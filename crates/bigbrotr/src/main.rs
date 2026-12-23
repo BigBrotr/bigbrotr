@@ -19,6 +19,7 @@ mod logs;
 mod machine;
 mod maintain;
 mod metrics;
+mod open;
 mod probe;
 mod prune;
 mod read;
@@ -29,7 +30,9 @@ mod rebuild;
 mod record;
 mod relay;
 mod render;
+mod report;
 mod restore;
+mod serve;
 mod status;
 mod transfer;
 #[cfg(test)]
@@ -41,6 +44,7 @@ use std::process::ExitCode;
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_jobs::JobsCmd;
+use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::migrations::Machine;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
@@ -58,6 +62,7 @@ use cli::{
 use config::Service;
 use doc::ConfigCheckDoc;
 use login::User;
+use render::screen::{WIDTH, words};
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -125,19 +130,40 @@ fn no_secret(text: &str) -> String {
     out + &text[at..]
 }
 
-/// A word that is no argument where it stands and is a command of its own (`maintain` before `rebuild id_index`): clap
-/// suggests only names that are near to it at the same place, so this adds that command as its suggestion.
+/// The suggestions that clap does not make. A word that is no argument where it stands and is a command of its own
+/// (`maintain` before `rebuild id_index`): that command. A word that is no command of a group (`schema nope`): all the
+/// commands of the group; clap names only one that is near to the word.
 fn suggest_command(e: &mut clap::Error) {
-    let Some(ContextValue::String(word)) = e.get(ContextKind::InvalidArg) else {
-        return;
+    let tip = match e.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(word)) => Cli::command()
+            .find_subcommand(word)
+            .map(|_| format!("a command of this name exists: 'bigbrotr {word}'")),
+        _ if e.kind() == ErrorKind::InvalidSubcommand => commands_of_group(e),
+        _ => None,
     };
-    if Cli::command().find_subcommand(word).is_some() {
-        let tip = format!("a command of this name exists: 'bigbrotr {word}'");
+    if let Some(tip) = tip {
         e.insert(
             ContextKind::Suggested,
             ContextValue::StyledStrs(vec![tip.into()]),
         );
     }
+}
+
+/// The commands of the group in the usage line of `e`, "Usage: bigbrotr schema [OPTIONS] <COMMAND>"; `None` for a word
+/// in the place of the command itself, whose list is the help.
+fn commands_of_group(e: &clap::Error) -> Option<String> {
+    let Some(ContextValue::StyledStr(usage)) = e.get(ContextKind::Usage) else {
+        return None;
+    };
+    let usage = usage.to_string();
+    let path = usage.split_whitespace().skip(2);
+    let path: Vec<&str> = path.take_while(|w| !w.starts_with(['[', '<'])).collect();
+    let root = Cli::command();
+    let group = path
+        .iter()
+        .try_fold(&root, |group, word| group.find_subcommand(word))?;
+    let names: Vec<&str> = group.get_subcommands().map(|c| c.get_name()).collect();
+    (!path.is_empty()).then(|| format!("bigbrotr {} takes {}", path.join(" "), names.join(", ")))
 }
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
@@ -157,16 +183,31 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             }
         }
         Command::Init(args) => ended(init::command(&args, out), out),
-        Command::Schema(SchemaCmd::Json { name }) => schema_json(name.as_deref(), out),
+        Command::Schema(SchemaCmd::Json { name, rest }) => schema_json(name.as_deref(), &rest, out),
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
             &metrics::reference_registry(),
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
+        Command::Schema(SchemaCmd::Config) => {
+            let doc = config::ConfigKeysDoc::new();
+            out.document(&doc, |_| render::reference::config_keys(&doc))
+        }
+        Command::Schema(SchemaCmd::Alerts) => {
+            let doc = alerts::AlertRulesDoc::new();
+            out.document(&doc, |_| render::reference::alert_rules(&doc))
+        }
+        Command::Schema(SchemaCmd::Openapi) => Failure::unbuilt("schema openapi").print(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Restore(args))) => restore::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
             backup_list(from.as_deref(), &page, &facts, out)
         }
+        Command::Store(StoreCmd::Ops(OpsCmd::Doctor {
+            full,
+            strict,
+            report: true,
+            ..
+        })) => report::command(full, strict, global, out),
         Command::Store(cmd) => {
             if matches!(cmd, StoreCmd::Ops(OpsCmd::Doctor { .. }))
                 && let Some(refused) = deploy::foreign_folder(&global.config)
@@ -203,6 +244,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Discover(args)) => relay::discover(&args, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, global, out),
+        Command::Open { token } => ended(open::command(token.as_deref(), out), out),
         Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
         // #705: the decision and the reload of the relay map.
         Command::Relay(RelayCmd::Alias(args)) => relay::alias(&args, out),
@@ -213,6 +255,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Stats(cmd) => ended(read::stats(&cmd), out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         Command::Maintain => maintain::role(global, out),
+        Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
     }
 }
@@ -277,13 +320,27 @@ fn ended(result: Result<u8, Failure>, out: &Out) -> u8 {
     result.unwrap_or_else(|failure| failure.print(out))
 }
 
-/// The schema of one document; with no name, the name of every document, one per line.
-fn schema_json(name: Option<&str>, out: &Out) -> u8 {
+/// The schema of one document; with no name, the name of every document, one per line. A name is one word: `rest`, the
+/// words after it, refuses the command.
+fn schema_json(name: Option<&str>, rest: &[String], out: &Out) -> u8 {
     let documents = doc::documents();
+    let names: Vec<&str> = documents.iter().map(|d| d.name).collect();
     let Some(name) = name else {
-        let names: String = documents.iter().map(|d| format!("{}\n", d.name)).collect();
-        return out.raw(&names);
+        return out.raw(&format!("{}\n", names.join("\n")));
     };
+    if !rest.is_empty() {
+        let dotted = format!("{name}.{}", rest.join("."));
+        let command = match names.contains(&dotted.as_str()) {
+            true => format!("bigbrotr schema json {dotted}"),
+            false => "bigbrotr schema json".to_owned(),
+        };
+        return Failure::usage(
+            "schema json takes one name".into(),
+            "the parts of a name are joined with dots".into(),
+            vec![command],
+        )
+        .print(out);
+    }
     match documents.iter().find(|d| d.name == name) {
         Some(d) => match serde_json::to_string_pretty(&(d.schema)()) {
             Ok(text) => out.raw(&format!("{text}\n")),
@@ -295,7 +352,7 @@ fn schema_json(name: Option<&str>, out: &Out) -> u8 {
         },
         None => Failure::usage(
             format!("no document has the name \"{name}\""),
-            "bigbrotr schema json with no name prints the name of every document".into(),
+            words(&format!("the names are {}", names.join(", ")), WIDTH).join("\n"),
             vec!["bigbrotr schema json".into()],
         )
         .print(out),
@@ -303,7 +360,8 @@ fn schema_json(name: Option<&str>, out: &Out) -> u8 {
 }
 
 /// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup run`, `backup verify`;
-/// docs/spec/deploy.md#backup): `file_of_store`. Without a checked file `backup verify` refuses and `doctor` shows no
+/// docs/spec/deploy.md#backup): `of_store`, and for `doctor` whether a public serve has a proxy in front. Without a
+/// checked file `backup verify` refuses and `doctor` shows no
 /// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
 /// may ship none.
 fn with_file(
@@ -322,7 +380,11 @@ fn with_file(
     else {
         return cmd;
     };
-    facts.config = file_of_store(global, seeds());
+    let checked = config::check(&global.config, date::today(), seeds());
+    facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
+        config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
+    });
+    facts.config = of_store(global, checked);
     cmd
 }
 
@@ -332,7 +394,10 @@ fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
-    let checked = config::check(&global.config, date::today(), seeds);
+    of_store(global, config::check(&global.config, date::today(), seeds))
+}
+
+fn of_store(global: &Global, checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
     checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
         path: global.config.clone(),
         disk_free_min: c.disk_free_min.of_store(),
@@ -378,6 +443,8 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let machine = machine(&cmd, global);
+    let dry_run = matches!(&cmd, StoreCmd::Migrate(m) if m.dry_run);
+    let config = dry_run.then(|| config::changes(&global.config, date::today()));
     let user = match &cmd {
         StoreCmd::Sql(_) => User::Reader,
         StoreCmd::Migrate(_) | StoreCmd::Ops(_) => User::Admin,
@@ -406,7 +473,8 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         Ok(report)
     });
     match report {
-        Ok(Report::Migrate(doc)) => {
+        Ok(Report::Migrate(store)) => {
+            let doc = doc::MigrateDoc { store, config };
             out.document(&doc, |style| render::migrate::migrate(&doc, style))
         }
         Ok(Report::Ops(report)) => match out.document(&report, |style| render::ops(&report, style))

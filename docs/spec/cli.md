@@ -343,7 +343,7 @@ Examples:
   bigbrotr init --store nothing                measure relays, store no event
 ```
 
-The default installation, Enter at every question (v0.3.0; from v0.5 question 2 has the fourth answer `4 nothing: measure relays only`):
+The default installation, Enter at every question (the answer `4 nothing` of question 2 is there from v0.5):
 
 ```
 ~/bigbrotr $ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" \
@@ -366,7 +366,8 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB [1]
+    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
@@ -393,10 +394,11 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash bff484b8
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 131459d8
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+                        the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
 ✓ made  data/           clickhouse/ · postgres/
@@ -438,7 +440,8 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB [1]
+    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
@@ -463,7 +466,7 @@ these answers do not fit this machine
   → 20 relays, 64.8 % of events (seed list) · memory need 5.9 GB
     traffic: live about 230 GB a month
 
-? 2/4 What to store of each event?  1 full · 2 lean · 3 meta            [1]
+? 2/4 What to store?  1 full · 2 lean · 3 meta · 4 nothing              [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (590 B per event, 35 GB a month)
 
@@ -490,10 +493,11 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 3ee9d01e
+✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash e419bc79
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+                        the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
 ✓ made  data/           clickhouse/ · postgres/
@@ -612,6 +616,8 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 
 A role that has a row and does not work prints what it is, and under it, after `fix:`, the command that starts it: `○ stale` with `last tick 31 s ago, its last numbers:` and the numbers of that tick; `◌ no state` for a collect that has not given a first tick. A `backup` line needs a target and a `notify` line a target that is on: with neither the `setup` line says it.
 
+Where every kind of the file is `skip`, no collect is to run ([config.md#questions](config.md#questions), from v0.5). The first screen then has no `collect` and no `history` line, no `seen` line when nothing was ever collected, and never the form of the first hours. `status collect`, `status history`, `status relays` and `status disk` print `collect   does not run: every kind is skip`; the first two print nothing else, and `status relays` names only the paused hosts, which the census does not ask either. `status relay <relay>` has no answer (exit 1), also when an earlier collect left a row of the relay, and names `bigbrotr relay show`, which has the measures of the census.
+
 <a id="first-start"></a>The first hours have their own form: the verdict says `first start`, `seen` says since when, and a `try` block names three commands that answer at once. It is printed while `seen` is `null` (a new installation, or one with no network: the verdict says `first start` alone and the line reads `seen      nothing yet`) or its first epoch is younger than 24 hours.
 
 ```
@@ -702,7 +708,7 @@ $ bigbrotr status --json
                "fix": ["write the URL into the secret file secrets/heartbeat_url", "bigbrotr config env",
                        "docker compose up -d"] } ],
   "config_hash": "5e1d07c2", "config_applied": true, "generated_current": true,
-  "schema": { "clickhouse": null, "postgres": 9 },
+  "schema": { "clickhouse": null, "postgres": 9 }, "collects": true,
   "roles": {
     "collect": { "state": "running", "since_ms": 1810096800000, "heartbeat_age_s": 4,
       "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 0, "backoff": 158, "paused": 9, "refusing": 3,
@@ -1480,14 +1486,14 @@ $ ./bigbrotr doctor
                       the gap is fetched again
     bigbrotr doctor   should then show 0
   If it comes back after reconcile, open an issue and attach:
-    bigbrotr doctor --json
+    bigbrotr doctor --report > report.json
 $ echo $?
 3
 ```
 
 From v0.3 `doctor` warns when the file is not applied to a running role, or when the generated files are stale ([config.md#reload](config.md#reload)). A warning, never a problem, as for a role that is not running: the record is whole, and what is left is a step of the operator. So `doctor` exits 0, and 3 with `--strict`. The `config` line then starts with `!`. `not applied: <roles>` stands in place of `applied to every role`, and the generated files go to the line under it, so that four roles fit 80 columns: `! config      valid · not applied: collect`, then `generated files stale` or `generated files current`. With stale files alone the line reads `valid · applied to every role · generated files stale`. In the document `config_applied` or `generated_current` is `false`, and `findings` has one warning with the key `config`: its detail has the words of the two `config` lines of `status`, joined by ` · ` (`not applied: collect · generated files stale`), so it names the roles, and its `fix` is the list of `config_fix`, the one way that `status` prints after `fix:`. `doctor/1` has no list of the roles: `bigbrotr.status/1` holds `config_applied` for each ([api.md#res-status](api.md#res-status)). With no role to compare `config_applied` is `null`, and the line says nothing of the roles. Test: `doctor::config_not_applied_is_a_warning`.
 
-`doctor --report` (v0.7) prints one JSON document for a bug report, `bigbrotr.report/1`: the documents of `doctor`, `status`, `config check` and `status census`, with the versions of the binary, of both engines and of the schema. It holds no secret, no URL of an alert or backup target and no relay URL (the relays of the file are a count); its last line on stderr names the one thing it cannot read, the logs: `add the logs: docker compose logs --since 1h --no-color > logs.txt`. The issue form for an operator asks for this file.
+`doctor --report` (v0.7) prints one JSON document for a bug report, `bigbrotr.report/1`: the documents of `doctor`, `status`, `status census` and `config check` (the keys `doctor`, `status`, `status_census` and `config_check`), with `versions`: the binary, both engines and both schemas. A command that gives no document has its problem in that place, so an engine that is down hides no other part. The report holds no secret, no URL of an alert or backup target, no relay URL, and no folder, host, user or database of the installation. In every text a relay URL is `relay <number>`, or `relay ?` when the registry does not have it, and any other URL is `(URL)`. Each folder or file that a variable `BIGBROTR_*`, a line of `.env` or a value of the file names, the install folder and the home folder are `(path)`, so a folder below one stays readable (`(path)/clickhouse`); each host, user and database in their URLs, in any form that the engine takes, a file named with no `/`, the domain, the name of the instance, the host and the user of the process, and any other text of the operator in the file are `(name)`. A name that the release gives (`clickhouse`, `bigbrotr`, a login, the path of the file in the container) and a word of the program (`tor`) stay. In `config_check` a value stays when it is a number, a truth value or a word that every file can have (`"discovered"`, `"18 months"`); a list, as the relays, is its length, and any other text of the operator is `(text)`, also for a key that a later version adds. The last line on stderr names the one thing that the command cannot read, the logs: `add the logs: docker compose logs --since 1h --no-color > logs.txt`. The exit code is that of `doctor`, but 3 also when an engine does not answer: the document is whole then too. The issue form for an operator asks for this file.
 
 `doctor` warns `public mode without a proxy` when `[serve] access = "public"` while `COMPOSE_PROFILES` does not hold `proxy` and `[serve] trusted_proxies` is empty: TLS and the client address then rest on nothing in front of serve ([security.md#public-mode](security.md#public-mode), [deploy.md#public](deploy.md#public)). A warning, not a problem: exit 0 unless `--strict` (v0.6).
 
@@ -1872,7 +1878,7 @@ Release: v0.3 (locators), v0.4 (`by_arrival`; statistics tables; `disk_free_min`
 <a id="migrate"></a>
 ## migrate
 
-Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step, from v0.4 the write of the table `kinds` and the mark of a database where collect never ran, and from v0.10 the `done` row of a heavy migration with nothing to rewrite still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running; after a rewrite that failed, the same `--confirm` queues it again. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. Its line `config` says what the release of this binary changes in your file: `new keys` are the keys and tables that this release added and the file does not write, `removed keys` the keys of the file that this binary does not read, each with its new form; `removed keys` is complete after any upgrade, `new keys` is about this one release: an upgrade before 1.0.0 can pass over releases ([which one](deploy.md#which-release)), and the notes of each release that it passed over name the keys it added. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows or one that `restore` made and nothing was written since ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
+Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step, from v0.4 the write of the table `kinds` and the mark of a database where collect never ran, and from v0.10 the `done` row of a heavy migration with nothing to rewrite still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running; after a rewrite that failed, the same `--confirm` queues it again. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. Its line `config` says what the release of this binary changes in your file: `new keys` are the keys and tables that this release added and the file does not write, `removed keys` the keys of the file that this binary does not read, each with its new form; `removed keys` is complete after any upgrade, `new keys` is about this one release: an upgrade before 1.0.0 can pass over releases ([which one](deploy.md#which-release)), and the notes of each release that it passed over name the keys it added. The error of `config check` for each removed key follows on a line of its own. A file that cannot be read gives `config  not read` and the reason, and the rest of the plan prints. `--json` has the line as `config`: `not_read` (the reason, else `null`), `new_keys` and `removed_keys` (`key`, `message`); without `--dry-run` it is `null`. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows or one that `restore` made and nothing was written since ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
 
 ```
 $ ./bigbrotr migrate --dry-run
@@ -1923,7 +1929,7 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | Command | Output | Exit codes |
 |---|---|---|
 | `config env` | one `✓ wrote <file>` line per file it writes (`deploy/compose.yaml`, each file of `deploy/roles/` that it writes, the two files of `deploy/config/`, `deploy/clickhouse/config.d` and `users.d` with the SHA-256 of `ch_admin`, `deploy/observe/`, `deploy/caddy/`, the marked block of `.env`), one `✓ made <folder>` line per bind folder it created (owned by `BIGBROTR_UID`: the data folders, the `file://` backup folder), the secret files it wrote because an upgrade needs them and they were missing ([deploy.md#secrets](deploy.md#secrets)), and "then: `docker compose up -d`", which restarts exactly the roles whose keys changed ([config.md#reload](config.md#reload)). A run with nothing to write prints `✓ every generated file is current`. A bind folder that the `cli` does not have, because it lies outside the install folder, has a line that says so, and the command that makes it on the host stands before `docker compose up -d` ([deploy.md#outside-folder](deploy.md#outside-folder)). It never touches your lines of `.env` or anything outside `deploy/` and the folders it creates, and in `deploy/roles/` it deletes no file ([deploy.md#compose](deploy.md#compose)). `--json` prints `bigbrotr.config.env/1`: `files`, `folders`, `not_mounted` and `then`, the commands to run in their order | 0; 1 when a file cannot be written (a full disk, a folder with no right to write: the roles and their files stay as they were, [deploy.md#one-run](deploy.md#one-run)); 2, with nothing written, for an invalid file, a `.env` or a user that it refuses ([deploy.md#env-file](deploy.md#env-file)), a `BIGBROTR_BACKUP_URL` that the rules of the target refuse, a missing secret it cannot make (`ch_admin`, `backup_credentials`), or a bind folder that exists and is not owned by `BIGBROTR_UID`, or whose links lead in a circle |
-| `open [--token <name>]` | the login link of the `ops` token, or of the named one, in two lines: `on this machine:  http://127.0.0.1:7070/login?token=…` and `from another machine, first:  ssh -L 7070:127.0.0.1:7070 <this host>`; with the `proxy` profile also `https://<BIGBROTR_DOMAIN>/login?token=…`. The link holds a secret: it goes to the terminal only, never into a log | 0; 2 when serve is not part of this release or the tokens file is missing; 4 for a token name that is not in the file |
+| `open [--token <name>]` | the login link of the `ops` token, or of the named one, in two lines: `on this machine:  http://127.0.0.1:7070/login?token=…` and `from another machine, first:  ssh -L 7070:127.0.0.1:7070 <this host>`; with the `proxy` profile also `on its public name:  https://<BIGBROTR_DOMAIN>/login?token=…`. It reads the tokens file and starts no browser: the arguments of a process are open to every user of the host. The link holds a secret: it goes to stdout only, never into a log. `--json` prints `bigbrotr.open/1` | 0; 2 when serve is not part of this release or the tokens file is missing; 4 for a token name that is not in the file |
 | `token new <name> [--ops] [--rows-per-minute N]` · `token list` · `token remove <name>` | `new` adds one line to `secrets/serve_tokens` (`name secret rows-per-minute scope`, [security.md#secrets](security.md#secrets)) with a secret of 24 random bytes (`bbt_` and 48 hex characters) and the scope `read`, or `ops` with `--ops` ([api.md#access](api.md#access)), and prints the secret once with the login link and the header form `Authorization: Bearer …`; a name that exists exits 2, and so does a name that is not 1 to 32 characters of `a-z`, `0-9`, `-` and `_`. `list` prints the name, the quota and the scope of each token, never a secret. `remove` deletes the line after the name is typed (`--confirm=<name>` in a script); the last token with the scope `ops` cannot be removed. serve reads the file again on `SIGHUP` ([api.md#access](api.md#access)), so `new` and `remove` end with the line `then: docker compose kill -s HUP serve`: from then the new token works, and a removed token and its cookies end. `--rows-per-minute` takes `unlimited` (the default) or a number with `M` or `G`. The file keeps mode 0600 and is written in place, in the same file, then fsync: Compose mounts the one file, and after a rename serve would read the old one until its container starts again. `--json` prints `bigbrotr.token.new/1` (the report of an action: it holds the secret) and `bigbrotr.tokens/1` (the list: never a secret) | 0; 2 a name that exists or is refused, or the last `ops` token; 4 a name that is not in the file |
 | `completions <shell>` | the completion script for `bash`, `zsh` or `fish` on stdout, for the command name `bigbrotr`. Its help gives the line that installs it for each shell (`bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr`) | 0; 2 for another shell |
 | `notify test` | sends one post to `notify_url`, the document `bigbrotr.notify/1` with `"type": "test"`, and one request to `heartbeat_url`, and prints one line per target: `notify     ✓ 200 in 0.31 s`, `heartbeat  off: secrets/heartbeat_url is missing`; never a URL. It reads the two secret files of the install folder and changes no alert state ([deploy.md#monitoring](deploy.md#monitoring)). `--json` prints `bigbrotr.notify.test/1` | 0 each target that is on answered 2xx; 1 a target did not; 2 no target is on, or a secret file breaks a file rule |

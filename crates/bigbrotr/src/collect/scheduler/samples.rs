@@ -39,20 +39,26 @@ pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<Known> {
     sample.ids()
 }
 
-/// A random sample of at most `SAMPLE` of the ids offered one at a time, each id equally likely (Algorithm R, J.
-/// Vitter): it holds `SAMPLE` ids however many come, so a list of any length is sampled in that memory while it
+/// A random sample of at most `most` of the ids offered one at a time, each id equally likely (Algorithm R, J.
+/// Vitter): it holds `most` ids however many come, so a list of any length is sampled in that memory while it
 /// arrives. The caller offers each id once and no id of a kind of the restricted set; `random` does both.
 #[derive(Debug)]
 pub(crate) struct Reservoir {
+    most: usize,
     ids: Vec<Known>,
     offered: u64,
     state: u64,
 }
 
 impl Reservoir {
-    /// `seed` as for `random`.
+    /// One of `SAMPLE` ids; `seed` as for `random`.
     pub(crate) fn new(seed: u64) -> Reservoir {
+        Reservoir::of(SAMPLE, seed)
+    }
+
+    pub(crate) fn of(most: usize, seed: u64) -> Reservoir {
         Reservoir {
+            most,
             ids: Vec::new(),
             offered: 0,
             state: seed,
@@ -61,11 +67,11 @@ impl Reservoir {
 
     pub(crate) fn offer(&mut self, id: Known) {
         self.offered += 1;
-        if self.ids.len() < SAMPLE {
+        if self.ids.len() < self.most {
             self.ids.push(id);
             return;
         }
-        // The n-th id takes a place with probability SAMPLE / n, a random one of the places.
+        // The n-th id takes a place with probability most / n, a random one of the places.
         let at = splitmix(&mut self.state) % self.offered;
         if let Some(place) = usize::try_from(at).ok().and_then(|at| self.ids.get_mut(at)) {
             *place = id;

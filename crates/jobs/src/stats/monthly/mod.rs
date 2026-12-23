@@ -363,6 +363,25 @@ async fn due_since(
     Ok(due)
 }
 
+/// Whether `table` holds the two last ended months at the insert day `day` as their newest runs that are due at it count
+/// them: a month that waits for a run would give the value of an earlier cut.
+pub(in crate::stats) async fn stands(
+    job: Job<'_>,
+    session: &Session,
+    table: Table,
+    day: Day,
+) -> Result<bool, Error> {
+    let row = derived::get(&session.pg, table.name).await?;
+    let built = row.is_some_and(|row| row.state != State::Rebuilding);
+    if !built || as_of(session, table).await? != Some(day) {
+        return Ok(false);
+    }
+    let last = whole::last_ended(day)?;
+    let before = if last % 100 == 1 { last - 89 } else { last - 1 };
+    let due = due(job, session, table).await?;
+    Ok(!due.iter().any(|month| [last, before].contains(month)))
+}
+
 /// The events of the month of a run, in `month_events`.
 struct Pass {
     /// The last insert day that they are read up to: the `as_of` of every table of the run.

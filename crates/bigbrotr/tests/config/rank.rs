@@ -205,6 +205,20 @@ fn rank_publish_errors() {
     let none = |_: &str| Some("/nonexistent".to_owned());
     assert!(start(Service::Maintain).needs.of_role(none).is_err());
     assert!(start(Service::Census).needs.of_role(none).is_ok());
+
+    // Serve reads the whole file and signs with no key: no value of it asks serve for one, though the role that signs
+    // with it does not start without it.
+    let all = format!(
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\nauth = \"on\"\n[census]\nwrite_probe = true\n\
+         [resources]\nmemory = \"6GB\"\n{}",
+        publishing(&[SEED], relays)
+    );
+    let path = named("rank-roles-serve", &all);
+    let start = |service| for_role(&path, service, today(), Some(Ok(fixture(3_000_000)))).unwrap();
+    for signs in [Service::Collect, Service::Census, Service::Maintain] {
+        assert!(start(signs).needs.of_role(none).is_err(), "{signs:?}");
+    }
+    assert!(start(Service::Serve).needs.of_role(none).is_ok());
 }
 
 /// Property: with publication on, `config check` prints who signs, with which secret file and service key, the seeds, and

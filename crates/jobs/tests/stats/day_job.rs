@@ -459,6 +459,47 @@ async fn failure_isolated() {
     assert_eq!(rows, rig.read(authors).await);
 }
 
+// Property: a table that fails on its day in every run holds back no other one: each run tries it again, and brings the
+// tables that do not read it one day on, though one pass takes one day. Source of truth: the checkpoints.
+#[tokio::test]
+async fn a_table_that_always_fails_holds_back_no_other() {
+    let rig = Rig::new().await;
+    let days: Vec<Ev> = (0..3)
+        .flat_map(|n| one_of_each(D + n, u64::from(n.unsigned_abs()) + 1))
+        .collect();
+    rig.write(&days).await;
+    for day in D..=D + 2 {
+        rig.epoch(day, 30).await;
+    }
+    checked(&rig, D..=D + 2).await;
+    rig.ch("ALTER TABLE author_day ADD CONSTRAINT held CHECK day < '2000-01-01'")
+        .await;
+    let one_day = Limits {
+        pass: 1,
+        ..ONE.into()
+    };
+    let held = |day: i32| {
+        [
+            ("author_day", D - 1, "failed"),
+            ("active_authors", D - 1, "ok"),
+            ("kind_day", day, "ok"),
+        ]
+    };
+    for reached in [D + 1, D + 2] {
+        let report = day::run(rig.job(), after(D + 2), one_day).await.unwrap();
+        let report = report.unwrap();
+        assert_eq!(failed(&report), [("author_day", D)]);
+        assert_eq!(report.waits, reached < D + 2);
+        let stands = rig.checkpoints().await;
+        for (table, day, state) in held(reached) {
+            assert!(
+                stands.contains(&(table.to_owned(), day, state.to_owned())),
+                "{table}: {stands:?}"
+            );
+        }
+    }
+}
+
 // Property: a `sum` table whose step fails while it fills `<table>_next` keeps its state and runs again; one whose step
 // fails after the mark stays `failed` with its old `done_ins`, though its rows are in place, runs no step again and has
 // one `queued` job row for its rebuild; the tables that read it wait. The causes: a constraint of `current`, then one of

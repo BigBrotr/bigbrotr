@@ -126,7 +126,7 @@ fn most_held(log: &[(bool, u64, u64)], events: &[Event]) -> u64 {
     most
 }
 
-/// Waits until each relay has a closed session over every second of 2023-11 and a sighting of each event, and stops
+/// Waits until each relay has a closed session over every second since 2023-11 and a sighting of each event, and stops
 /// the role. Returns the written windows of the sessions of each relay in the month.
 async fn covered_november(
     db: &TempDb,
@@ -139,7 +139,7 @@ async fn covered_november(
         relays.iter().all(|(r, _)| {
             written
                 .get(&r.0)
-                .is_some_and(|ws| holds(ws, NOV_1, START_S))
+                .is_some_and(|ws| holds(ws, NOV_1, SETTLED))
         })
     })
     .await;
@@ -402,6 +402,88 @@ async fn idle_window_gives_way() {
     }
 }
 
+/// The start of the plan clock in milliseconds.
+const START_MS: i64 = 1_701_734_400_000;
+/// The least room in which `november` opens whole: its bytes on disk say more, so the runner counts its ids.
+const COUNTED: u64 = 30 * A_DAY * ID + (A_DAY + 1) * READ;
+
+// Property: after an import a step proves again each open window, once the live range is proven, and counts the ids that
+// this adds in the load and in the added entries of the window; while the import can write, and before the live range is
+// proven again, the window has no proof and no step loads it. Source of truth: docs/spec/collect.md#proven-ranges ("An
+// import beside collect"), #dedupe-map (64 B an entry); the body that this test stores. Race: the import
+// ends between two steps, before the load of the live range.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn step_proves_a_window_after_an_import() {
+    let db = TempDb::new().await;
+    stored_elsewhere(&db, &november()).await;
+    let (net, _) = two_relays(&db, &[]).await;
+    let (mut runner, _reports, relays) = runner_alone(&db, &net, None).await;
+    bound(&mut runner, 0, COUNTED);
+    let (map, store) = (
+        Arc::clone(&runner.parts.map),
+        Arc::clone(&runner.parts.store),
+    );
+    dedupe::load_live(&store, &map, START_MS).await.unwrap();
+    step_at(&mut runner, START_S, &[(relays[0].0, DEC_1)], &[]).await;
+    let of = |w: &Win| (w.window.t_from, w.window.t_to, w.load, w.added);
+    let ids = 30 * A_DAY;
+    let before = (NOV_1, DEC_1, ids * ID, ids);
+    assert_eq!(of(&runner.windows[0]), before);
+    let never = EventId([7; 32]);
+    let seen = || admit::read_map(&map).lookup(&never, NOV_16);
+    assert_eq!(seen(), Seen::New);
+
+    admit::write_map(&map).importing(true);
+    let e = event(NOV_16 + 7, 99);
+    stored_elsewhere(&db, std::slice::from_ref(&e)).await;
+    for importing in [true, false] {
+        admit::write_map(&map).importing(importing);
+        runner.settle().await.unwrap();
+        assert_eq!((seen(), of(&runner.windows[0])), (Seen::Unsure, before));
+    }
+    dedupe::load_live(&store, &map, START_MS).await.unwrap();
+    runner.settle().await.unwrap();
+    assert_eq!(seen(), Seen::New);
+    assert!(admit::read_map(&map).known_id(&e.id).is_some());
+    let after = (NOV_1, DEC_1, ids * ID + 64, ids + 1);
+    assert_eq!(of(&runner.windows[0]), after);
+}
+
+// Property: with provenance `off` a window across the lower end of the live range takes the ids of `events` below that
+// end and the ids of the map from there on, one of an epoch in flight too: each once in the set of its sessions and in
+// its load, as `measure` counted it, also when `events` holds a body twice. Source of truth: docs/spec/collect.md#proven-ranges ("A window takes what the live
+// range holds"), #dedupe-map (112 B an id with no local set); the events of the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn window_with_provenance_off() {
+    let db = TempDb::new().await;
+    let below: Vec<Event> = (0..3).map(|n| event(DEC_1 + DAY + n, n)).collect();
+    let live: Vec<Event> = (0..4).map(|n| event(DEC_1 + 3 * DAY + n, n)).collect();
+    stored_elsewhere(&db, &[&below[..], &live[..]].concat()).await;
+    stored_elsewhere(&db, &below).await;
+    let (net, _) = two_relays(&db, &[]).await;
+    let (mut runner, _reports, relays) = runner_alone(&db, &net, None).await;
+    // Less than the bytes on disk say, so the runner counts the ids.
+    bound(&mut runner, 1 << 20, 2_000);
+    runner.setup.provenance = false;
+    let (map, store) = (
+        Arc::clone(&runner.parts.map),
+        Arc::clone(&runner.parts.store),
+    );
+    dedupe::load_live(&store, &map, START_MS).await.unwrap();
+    let in_flight = event(DEC_1 + 3 * DAY, 9);
+    let copy = admitted(&in_flight, relays[0], Method::Live, crate::date::now_ms()).unwrap();
+    admit::write_map(&map).enter(&copy, 7, dedupe::Hold::Arrival);
+    step_at(&mut runner, START_S, &[(relays[0].0, START_S)], &[]).await;
+    let w = &runner.windows[0];
+    assert_eq!((w.window.t_from, w.window.t_to), (DEC_1, START_S));
+    assert_eq!((w.load, w.added), (8 * ID, 3));
+    let set = admit::read_map(&map).local_set(w.map, relays[0]).unwrap();
+    let mut want: Vec<_> = below.iter().chain(&live).chain([&in_flight]).collect();
+    want.sort_by_key(|e| (e.created_at, e.id));
+    let want: Vec<_> = want.iter().map(|e| (e.created_at, e.id)).collect();
+    assert_eq!(set, want);
+}
+
 // scheduler::whole_month_when_it_fits. Property: with memory left for the load of a month and the two reads of a day
 // beside it, the plan opens the month in one window, and each relay covers it with one session; with room for the
 // month but not for the reads, it opens more than one. A session row of the test covers both relays down to the month,
@@ -516,7 +598,7 @@ async fn full_second_stops_no_other_relay() {
     role.until("each relay covers what it can", || async {
         let written = written(&db).await;
         let covers = |r: RelayId, from, to| written.get(&r.0).is_some_and(|w| holds(w, from, to));
-        covers(stopped, full + 1, START_S) && covers(other, OCT_1, NOV_1)
+        covers(stopped, full + 1, SETTLED) && covers(other, OCT_1, NOV_1)
     })
     .await;
     steps_on(&mut role, 5).await;
@@ -650,11 +732,11 @@ async fn a_relay(
     (net, (id, url))
 }
 
-/// Waits until a history session covers each second of `[from, START_S)` of each of `relays`.
+/// Waits until a history session covers each second of `[from, SETTLED)` of each of `relays`.
 async fn covered(db: &TempDb, role: &mut Role, relays: &[RelayId], from: u64) {
     role.until("a session over each second", || async {
         let written = written(db).await;
-        let whole = |r: &RelayId| written.get(&r.0).is_some_and(|w| holds(w, from, START_S));
+        let whole = |r: &RelayId| written.get(&r.0).is_some_and(|w| holds(w, from, SETTLED));
         relays.iter().all(whole)
     })
     .await;

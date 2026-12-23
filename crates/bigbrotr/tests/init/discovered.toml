@@ -55,3 +55,9 @@ memory = "11GB"                      # the whole installation; computed need for
 # transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
+
+[serve]
+# access = "private"                 # every request needs a token (bigbrotr open); "public": anonymous reads of pages and /v1
+# allowed_origins = []
+# trusted_proxies = []
+# surfaces = ["web", "api"]

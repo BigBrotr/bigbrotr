@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use super::{collect, refused, relay_line};
 use crate::cli::{Action, Confirm, Failure, Out, RelayAliasArgs, Style, relay_url};
-use crate::config::Relays;
+use crate::config::Config;
 use crate::login::User;
 use crate::render::form::{thousands, word};
 use crate::render::inert::inert_line;
@@ -108,7 +108,7 @@ impl Wanted {
     async fn question(&self, store: &Store) -> Result<String, Failure> {
         let relay = async |url: &RelayUrl| {
             // Which relays collect reads says nothing of a state, so the file is not needed.
-            let collect = collect(&Relays::Discovered);
+            let collect = collect(&Config::default());
             lookup::relay(store, url, &collect, crate::date::now_ms())
                 .await
                 .map_err(|e| refused(&e, Some(url)))

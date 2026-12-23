@@ -36,6 +36,7 @@ async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
     let report = OpsCmd::Doctor {
         full: false,
         strict: false,
+        report: false,
         facts: Default::default(),
     }
     .run(db.store())
@@ -258,6 +259,7 @@ async fn epoch_during_the_run_is_no_fault() {
         OpsCmd::Doctor {
             full: false,
             strict: false,
+            report: false,
             facts: Default::default(),
         }
         .run(&doctor_store)
@@ -2541,6 +2543,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
     let e = OpsCmd::Doctor {
         full: false,
         strict: false,
+        report: false,
         facts: Default::default(),
     }
     .run(db.store())
@@ -3033,6 +3036,7 @@ async fn strict_counts_warnings() {
         let report = OpsCmd::Doctor {
             full: false,
             strict,
+            report: false,
             facts: Default::default(),
         }
         .run(db.store())

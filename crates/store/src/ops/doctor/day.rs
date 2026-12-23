@@ -329,6 +329,16 @@ pub(super) async fn unchecked(
     Ok((from..=closed).collect())
 }
 
+/// Whether the insert day `day` is closed at `today`. A day with a stored check was closed, so it stays closed for a
+/// writer that starts again after it.
+pub async fn is_closed(store: &Store, day: Day, today: Day) -> Result<bool, Error> {
+    if day >= today {
+        return Ok(false);
+    }
+    let checked = invariant_day::last_whole(store.postgres(), Day::MAX).await?;
+    Ok(checked >= Some(day) || last_closed(store, today).await? >= day)
+}
+
 /// Whether a `prune` or `keep` action is `running`: between its steps the two checks can count what it removes in part
 /// (docs/spec/data.md#prune-restart), and a stored count is never read again, so no day is checked meanwhile.
 pub async fn removing(store: &Store) -> Result<bool, Error> {

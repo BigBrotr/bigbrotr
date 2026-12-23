@@ -172,11 +172,12 @@ async fn schema_docs_prints_schema_md() {
 }
 
 // Property: with one pending migration, that of ClickHouse, `migrate --dry-run` prints the schema of each engine now
-// and after, the migration with its type and estimate, the backup and what a start does, and exits 0; `--json` has it
-// as `pending` and nothing as `applied`. The ledgers of both engines, their tables and the announcement stay as they
-// were, and the next `migrate` applies that one migration. The earlier flag `--plan` exits 2, and so does `--dry-run`
-// beside `--confirm`. Source of truth: the lines of docs/spec/cli.md#migrate for the first file of
-// migrations/clickhouse/, the ledgers and the tables read by SQL.
+// and after, the migration with its type and estimate, what the release changes in the file of `-c`, the backup and
+// what a start does, and exits 0, also when that file cannot be read or has an error; `--json` has it as `pending`, and
+// nothing as `applied`. A run that applies has no `config`. The ledgers of both engines, their tables and the
+// announcement stay as they were, and the next `migrate` applies that one migration. The earlier flag `--plan` exits 2,
+// and so does `--dry-run` beside `--confirm`. Source of truth: the lines of docs/spec/cli.md#migrate for the first file
+// of migrations/clickhouse/, the ledgers and the tables read by SQL.
 #[tokio::test]
 async fn migrate_dry_run_applies_nothing() {
     let db = TempDb::unmigrated().await;
@@ -220,21 +221,50 @@ async fn migrate_dry_run_applies_nothing() {
         ("BIGBROTR_POSTGRES_URL", pg.as_str()),
         ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
-    let out = bigbrotr(&["migrate", "--dry-run"], &env);
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{said}");
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!(
-            "schema  clickhouse 0000 → 0001 · postgres 0001\n\
-             \x20 ch 0001_record  online  < 1 s\n\
-             backup  pre-{} not checked: no backup target is set\n\
-             at start: online migrations\n",
-            env!("CARGO_PKG_VERSION").split('-').next().unwrap()
-        )
-    );
-    let out = bigbrotr(&["migrate", "--dry-run", "--json"], &env);
+    // Beside the secret files: a file of the installation, with one key that no release has.
+    let file = format!("{}/bigbrotr.toml", secrets.dir());
+    std::fs::write(
+        &file,
+        "[collect]\nold_key = 3\n[resources]\nmemory = \"13GB\"\n",
+    )
+    .unwrap();
+    let gone = format!("{}/no-such-file.toml", secrets.dir());
+    let old_key = "unknown key `old_key` in [collect]; remove it (every key: docs/spec/config.md)";
+    for (file, config) in [
+        (
+            &file,
+            format!("config  new keys: none · removed keys: [collect] old_key\n  {old_key}\n"),
+        ),
+        (
+            &gone,
+            format!("config  not read\n  no configuration file at {gone}\n"),
+        ),
+    ] {
+        let out = bigbrotr(&["-c", file, "migrate", "--dry-run"], &env);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!(
+                "schema  clickhouse 0000 → 0001 · postgres 0001\n\
+                 \x20 ch 0001_record  online  < 1 s\n\
+                 {config}\
+                 backup  pre-{} not checked: no backup target is set\n\
+                 at start: online migrations\n",
+                env!("CARGO_PKG_VERSION").split('-').next().unwrap()
+            )
+        );
+    }
+    let out = bigbrotr(&["-c", &file, "migrate", "--dry-run", "--json"], &env);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        doc["config"],
+        serde_json::json!({
+            "not_read": null,
+            "new_keys": [],
+            "removed_keys": [{ "key": "[collect] old_key", "message": old_key }],
+        })
+    );
     assert_eq!(doc["pending"][0]["name"], "0001_record", "{doc}");
     assert_eq!(doc["applied"], serde_json::json!([]), "{doc}");
     assert_eq!(state().await, before);
@@ -249,6 +279,7 @@ async fn migrate_dry_run_applies_nothing() {
     let out = bigbrotr(&["migrate", "--json"], &env);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["applied"].as_array().unwrap().len(), 1, "{doc}");
+    assert_eq!(doc["config"], Value::Null, "{doc}");
     assert_ne!(state().await, before);
 }
 
@@ -823,7 +854,7 @@ async fn exit_codes() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains("invalid value 'nosuch'")
-            && stderr.contains("[possible values: collect, census, maintain]"),
+            && stderr.contains("[possible values: collect, census, maintain, serve]"),
         "{stderr}"
     );
     assert_eq!(bigbrotr(&[], &[]).status.code(), Some(2));
@@ -2714,6 +2745,53 @@ async fn maintain_stops(db: &TempDb, role: common::role::Collect) {
     let (status, log) = role.term().await;
     assert_eq!(status.code(), Some(0), "{log}");
     assert_eq!(maintain_state(db).await.as_deref(), Some("stopped"));
+}
+
+/// Property: maintain on the file of `init --store nothing`, with no collect on the database, leaves a `governor` row that
+/// `bigbrotr status` answers from, with exit 0, the verdict `ok` and no collect; 40 s after its start, past the 30 s in
+/// which it judges no role, `RoleDown` has not fired. A job writes that row too: that each tick does is
+/// `maintain::tick::tests::governor_row_with_no_collect`. Source of truth: docs/spec/config.md#questions (when
+/// every kind is `skip`, collect does not run), docs/spec/flow.md#alerts (`RoleDown`) and #governor.
+#[tokio::test]
+async fn maintain_with_no_collect() {
+    let db = TempDb::new().await;
+    let config = collect_file(
+        "maintain-no-collect",
+        "default = \"skip\"\n",
+        "encrypted = \"skip\"\n",
+    );
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0".to_owned()),
+        ("BIGBROTR_CONFIG", config),
+        (
+            "BIGBROTR_SEEDS",
+            common::seeds(3_000_000).display().to_string(),
+        ),
+        ("BIGBROTR_CLICKHOUSE_URL", ch),
+        ("BIGBROTR_POSTGRES_URL", pg),
+    ];
+    let role = maintain_ticks(&db, &env).await;
+    common::role::wait_until("a governor row 40 s after the start", &role, || async {
+        let sql = "SELECT EXISTS (SELECT FROM governor g, role_status r WHERE r.role = 'maintain' \
+                   AND g.at > r.since + interval '40 s')";
+        db.postgres()
+            .query_one(sql, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    })
+    .await;
+    let fired = "SELECT since IS NOT NULL FROM alert_state WHERE alert = 'RoleDown'";
+    let fired = db.postgres().query_one(fired, &[]).await.unwrap();
+    assert!(!fired.get::<_, bool>(0), "RoleDown has fired");
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let out = bigbrotr(&["status", "--json"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["verdict"]["state"], "ok", "{doc}");
+    assert_eq!(doc["roles"]["collect"], Value::Null);
+    maintain_stops(&db, role).await;
 }
 
 /// Property: a start of census or maintain that fails ends the word `stopped` of its row, so `RoleDown` judges it: with

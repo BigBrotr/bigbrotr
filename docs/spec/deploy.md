@@ -227,7 +227,8 @@ services:
     mem_limit: ${BIGBROTR_MEM_SERVE:?run bigbrotr config env}
     secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
     environment: {<<: *bbenv, BIGBROTR_LISTEN: "0.0.0.0:7070", BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens,
-                  BIGBROTR_EDGE_SUBNET: "172.31.255.0/28"}   # trust rule: security.md#public-mode
+                  BIGBROTR_EDGE_SUBNET: "172.31.255.0/28",   # trust rule: security.md#public-mode
+                  COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"}   # its start warns of public mode without a proxy
     networks: [default, edge]
     ports: ["127.0.0.1:7070:7070"]                          # this computer only
     healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
@@ -819,7 +820,7 @@ Nothing to type. An acknowledged epoch is on disk (fsync of the record), and the
 - `doctor` reports ClickHouse's detached parts: a part that ClickHouse moved aside at start as broken or unexpected is a problem with its table and partition.
 - `migrate` makes the SQL users again. ClickHouse 26.8 writes the file of a user, a settings profile or a workload with no fsync, so a power loss can leave such a file empty or older while the ledger names its migration as applied; the password step rewrites the file of each user at every start. At each start the user step drops a user whose file ClickHouse cannot read (code 515: no statement on that user works until then), runs again each statement of the applied ClickHouse files that makes a user, a grant, a revoke, a settings profile, the CPU resource or a workload, then sets each password ([Secrets](#secrets)). Test: `schema::users::earlier_objects_take_the_file`, its case `user_step_repairs_after_a_power_loss`. Not covered yet (#2038): an empty file of a settings profile stops ClickHouse at start (code 515, exit 3), before `migrate` can run.
 
-The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with `doctor --json`; if the rows matter, restore into a new data folder as in the rollback steps of [Restore](#restore).
+The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with the file of `doctor --report`; if the rows matter, restore into a new data folder as in the rollback steps of [Restore](#restore).
 
 Release: v0.3
 
@@ -875,7 +876,7 @@ setup     backup none · notify off · heartbeat off
 | Endpoint | Meaning |
 |---|---|
 | `/healthz` | the process is alive: 200 while it answers |
-| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s; maintain: a tick that both engines answered ended in the last 30 s); else 503 with the reason |
+| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s; maintain: a tick that both engines answered ended in the last 30 s; serve: both engines answer and hold their schema); else 503 with the reason |
 | `/metrics` | Prometheus metrics, names `bb_<part>_…` after the part of the product that each measures ([code.md#metrics](code.md#metrics)), no per-relay label |
 | `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
 
@@ -950,7 +951,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | A relay gives no events | `bigbrotr relay show <url>` | AUTH required, paused (rate limit) or refuses this installation (class `refused`), unreachable from this installation (`down`) | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
 | Search off by itself | `TextIndexStopped`; `status`: "text index stopped: not enough memory" | the largest part of `events` holds more text than the ClickHouse share can index ([config.md#search-guard](config.md#search-guard)) | raise `memory` to the row of [config.md#search-cost](config.md#search-cost), or set `[search] enabled = false`; then `bigbrotr config env && docker compose up -d`, which restarts maintain |
 | Search by id: "index incomplete" | `DerivedLag` | locators rebuilding after a restore or a power loss | wait for maintain; the answer is not "not found" by design |
-| `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `bigbrotr reconcile`, then `bigbrotr scrub`; open an issue with `doctor --json` |
+| `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `bigbrotr reconcile`, then `bigbrotr scrub`; open an issue with the file of `doctor --report` |
 
 Release: v0.3
 

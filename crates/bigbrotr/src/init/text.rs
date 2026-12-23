@@ -146,6 +146,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     }
     row("relays", &relays);
 
+    let collects = estimate.collects;
     let mut store = vec![answers.store.clone()];
     if let Some(kinds) = &answers.kinds {
         let word = if kinds.contains([',', '-']) {
@@ -165,11 +166,15 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         "meta" => "encrypted kinds at meta".to_owned(),
         _ => "encrypted kinds not stored".to_owned(),
     });
+    if !collects {
+        store = vec!["nothing".to_owned(), "collect does not run".to_owned()];
+    }
     row("store", &[store]);
 
     let word = if estimate.at_most { "at most" } else { "about" };
     let size = |bytes: Option<u64>| bytes.map(|b| format!("{word} {}", disk_size(b)));
     let history = match (size(estimate.history_bytes), size(estimate.month_bytes)) {
+        _ if !collects => vec!["none".to_owned()],
         _ if answers.since == "none" && estimate.month_bytes.is_none() => {
             vec!["none: live only".to_owned()]
         }
@@ -186,6 +191,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     };
     row("history", &[history]);
     let disk = match (estimate.months_to_history_guard, doc.data.free_bytes) {
+        _ if !collects => "the checks of the relays only".to_owned(),
         (Some(months), _) => format!("history guard {} (estimate)", runway(months)),
         (None, Some(_)) if estimate.history_bytes.is_some() => {
             "too small for this history (estimate)".to_owned()
@@ -203,6 +209,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         &[data(host), one("elsewhere: --data <dir>".to_owned())],
     );
     let live = match estimate.live_month_bytes {
+        Some(_) if !collects => one("the checks of the relays only".to_owned()),
         Some(bytes) => vec![format!("live about {} a month", about_bytes(bytes))],
         None => one("unknown until 24 h of collection".to_owned()),
     };
@@ -214,16 +221,17 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         .into_iter()
         .chain(once.map(|size| format!("history {size} once")))
         .collect();
-    if let (Some(last), true) = (traffic.last_mut(), estimate.live_month_bytes.is_some()) {
+    let estimated = collects && estimate.live_month_bytes.is_some();
+    if let (Some(last), true) = (traffic.last_mut(), estimated) {
         last.push_str(" (estimate)");
     }
-    row(
-        "traffic",
-        &[
-            traffic,
-            one("to cap it: transfer_per_month in [resources]".to_owned()),
-        ],
-    );
+    let mut traffic = vec![traffic];
+    if collects {
+        traffic.push(one(
+            "to cap it: transfer_per_month in [resources]".to_owned()
+        ));
+    }
+    row("traffic", &traffic);
     let need = estimate.memory_need_bytes;
     let memory = if answers.memory_bytes == super::whole_need(need) {
         format!("{}, the computed need", size::text(answers.memory_bytes))
@@ -306,19 +314,18 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             format!("instance {}", inert(&host.instance)),
         ]],
     );
-    let passwords = doc
-        .files
-        .iter()
-        .filter(|f| f.starts_with("secrets/"))
-        .count()
-        - 1;
+    let engine = |f: &&String| f.starts_with("secrets/ch_") || f.starts_with("secrets/pg_");
+    let passwords = doc.files.iter().filter(engine).count();
     row(
         &mut s,
         "wrote",
         "secrets/",
-        &[one(format!(
-            "{passwords} engine passwords and the identity key, mode 0600"
-        ))],
+        &[
+            one(format!(
+                "{passwords} engine passwords and the identity key, mode 0600"
+            )),
+            one("the token and the cookie key of serve".to_owned()),
+        ],
     );
     let keep = "keep a copy of secrets/identity_key off this host: no backup holds it";
     s.line(&if style.tty {
