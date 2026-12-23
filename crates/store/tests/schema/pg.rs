@@ -724,7 +724,7 @@ async fn candidate_rows() {
     candidate::upsert(pg, &b).await.unwrap();
     candidate::upsert(pg, &c).await.unwrap();
     let due = |at: u64, limit: i64| async move {
-        candidate::due(pg, t(at), &[Network::Clearnet], limit)
+        candidate::due(pg, t(at), &[Network::Clearnet], &[], limit)
             .await
             .unwrap()
             .into_iter()
@@ -734,7 +734,21 @@ async fn candidate_rows() {
     assert_eq!(due(DAY_START + 299, 10).await, Vec::<String>::new());
     assert_eq!(due(DAY_START + 600, 10).await, [B, A]);
     assert_eq!(due(DAY_START + 600, 1).await, [B]);
-    let read = candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], 10)
+    // A host is that of the URL rules, whatever port or path follows it.
+    for url in ["ws://[2606:4700::1111]:81/a", "ws://203.0.113.7:81"] {
+        let d = Candidate {
+            next_attempt_at: Some(t(DAY_START + 100)),
+            ..cand(url, DAY_START)
+        };
+        candidate::upsert(pg, &d).await.unwrap();
+        let host = [d.url.host().to_owned()];
+        assert_eq!(due(DAY_START + 100, 10).await, [url]);
+        let rest = candidate::due(pg, t(DAY_START + 100), &[Network::Clearnet], &host, 10);
+        assert_eq!(rest.await.unwrap(), []);
+        let sql = "DELETE FROM candidate WHERE url = $1";
+        pg.execute(sql, &[&url]).await.unwrap();
+    }
+    let read = candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], &[], 10)
         .await
         .unwrap();
     assert_eq!(
@@ -865,7 +879,7 @@ async fn candidate_rows() {
     .await
     .unwrap();
     assert!(matches!(
-        candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], 10).await,
+        candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], &[], 10).await,
         Err(Error::Postgres { .. })
     ));
 }

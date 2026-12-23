@@ -820,7 +820,7 @@ checks      14:05 UTC · open 187 ms ok · v4
             write —
 latency     24 h median from this installation · 48 checks
             open 188 ms · read 240 ms
-rounds      7 d: 331 ok · 2 limited · 0 refused · 3 unknown of 336
+rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
 nip11       strfry 1.0.4 · fetched 14:00 UTC
             declared NIPs 1 2 4 9 11 22 28 40 70 77 · tested 11 77
             max_limit 500 · max_message_length 131072 · auth_required false
@@ -862,8 +862,9 @@ wss://paid.example.org · relay 2204 · clearnet · class paged
 state       ◌ active    refuses this installation
 refused     refuses this installation since 2026-11-02 (HTTP 429 with
             Retry-After; host paused until 14:32:10)
-pace        checked every 60 min, not 30: host paid.example.org has 40 active
-            relays (host ceiling 60 new connections an hour)
+pace        checked every 7.5 h, not every 30 min: host paid.example.org has 40
+            active relays (the census opens at most 10 new connections an hour to a
+            host)
 …
 $ ./bigbrotr relay show wss://busy.example.net
 wss://busy.example.net · relay 731 · clearnet · class nip77

@@ -680,7 +680,7 @@ impl Shown {
     }
 }
 
-/// 3 times the interval of an answering relay on a host of at most 30 `active` relays, of a `down` relay and of a
+/// 3 times the interval of an answering relay on a host of at most 3 `active` relays, of a `down` relay and of a
 /// relay in a pause: 30 min, 6 h and 24 h.
 const FRESH: i64 = 90 * MIN;
 const FRESH_DOWN: i64 = 18 * HOUR;
@@ -742,34 +742,34 @@ fn evidence_cases() -> Vec<Shown> {
             Unknown,
         ),
         shown(
-            "40 on the host, 3 x 60 min",
+            "40 on the host, 3 x 7.5 h",
             "up",
-            |r, h| answered(r, h, NOW - 180 * MIN).into(),
+            |r, h| answered(r, h, NOW - 1_350 * MIN).into(),
             Up,
         )
         .on(40),
         shown(
             "40 on the host, 1 ms later",
             "flaky",
-            |r, h| answered(r, h, NOW - 180 * MIN - 1).into(),
+            |r, h| answered(r, h, NOW - 1_350 * MIN - 1).into(),
             Unknown,
         )
         .on(40),
-        // 1,100 relays: 1,800 s x 55 = 99,000 s, above the 6 h of a `down` relay
+        // Above the 6 h of a `down` relay.
         shown(
-            "down, 1,100 on the host, 3 x 27.5 h",
+            "down, 100 on the host, 3 x 19 h",
             "down",
-            |r, h| answered(r, h, NOW - 3 * 99_000_000).into(),
+            |r, h| answered(r, h, NOW - 57 * HOUR).into(),
             Down,
         )
-        .on(1_100),
+        .on(100),
         shown(
-            "down, 1,100 on the host, 1 ms later",
+            "down, 100 on the host, 1 ms later",
             "down",
-            |r, h| answered(r, h, NOW - 3 * 99_000_000 - 1).into(),
+            |r, h| answered(r, h, NOW - 57 * HOUR - 1).into(),
             Unknown,
         )
-        .on(1_100),
+        .on(100),
         shown(
             "a round stored unknown renews nothing",
             "up",
@@ -1153,9 +1153,9 @@ async fn health_unknown_when_the_evidence_is_old() {
         .iter()
         .map(|(id, host, c)| R::active(*id, &name(*id, *host), *host, c.health))
         .collect();
-    // hosts 40 and 1,100 hold as many active relays as their number says
+    // hosts 40 and 100 hold as many active relays as their number says
     let mut id = 100;
-    for host in [40, 1_100] {
+    for host in [40, 100] {
         let has = cases.iter().filter(|c| c.1 == host).count();
         for _ in u32::try_from(has).unwrap()..host {
             relays.push(R::active(id, &name(id, host), host, "up"));
@@ -2319,10 +2319,11 @@ async fn sessions_page() {
     );
 }
 
-// Property: `pace` is the interval of the census `open` + `read` check of docs/spec/census.md#pace step 2: 30 min for
-// an answering relay, the smallest multiple of 30 min that keeps its host under 60 new connections an hour (40 active
-// relays: 60 min, `stretched`); for a `down` relay the larger of 900 and `core::retry::failure` of its run of failed
-// connections of both writers since its last answer, never stretched; `null` for a relay outside `[collect] relays`.
+// Property: `pace` is the interval of the census `open` + `read` check of docs/spec/census.md#host-part: 30 min for an
+// answering relay, or the interval of its host (40 active relays: 7.5 h beside a collect, 90 min without; `stretched`),
+// with the part of the census; 2 h while a `live` row is in each round since the last check, and 30 min again after a
+// round with none; for a `down` relay the larger of 900 and `core::retry::failure` of its run of failed connections of
+// both writers since its last answer, or the interval of its host; `null` for a relay outside `[collect] relays`.
 // `alerts`: `SeenOnNoOtherHigh` above a share of 25%, `ListedRelayDown` for a listed relay `flaky` or `down` for 5 min,
 // since then. Source of truth: docs/spec/api.md#res-relay (`pace`, `alerts`), docs/spec/flow.md#alerts, the rows below.
 #[tokio::test]
@@ -2333,9 +2334,12 @@ async fn relay_pace_and_alerts() {
         R::active(2, "wss://down.example", 2, "down"),
         R::active(3, "wss://new-down.example", 3, "down"),
         R::active(4, "wss://out.example", 4, "up"),
+        R::active(50, "wss://live.example", 5, "up"),
+        R::active(51, "wss://cut.example", 6, "up"),
     ];
-    // 39 more active relays on the host of 1
-    relays.extend((5..44).map(|n| R::active(n, &format!("wss://big.example/p{n}"), 1, "up")));
+    // 39 more active relays on the host of 1, the last one `down`
+    relays.extend((5..43).map(|n| R::active(n, &format!("wss://big.example/p{n}"), 1, "up")));
+    relays.push(R::active(43, "wss://big.example/p43", 1, "down"));
     registry(&db, &relays).await;
     status(
         &db,
@@ -2382,6 +2386,17 @@ async fn relay_pace_and_alerts() {
         rows.push(Chk::census("read", 2, 2, at, "skip").reason("dependency"));
     }
     rows.push(Chk::collect("open", 2, 2, NOW - HOUR, "fail").reason("port-closed"));
+    // 50 and 51: checked 70 min ago; the socket of 51 delivered nothing in the last round
+    let slice = 5 * MIN;
+    let now = NOW.div_euclid(slice) * slice;
+    rounds(&db, now - 3 * HOUR, now, &[]).await;
+    for (relay, host, last) in [(50, 5, 1), (51, 6, 2)] {
+        rows.extend(answered(relay, host, now - 70 * MIN));
+        for k in last..=36 {
+            let from = now - k * slice;
+            rows.push(Chk::live(relay, host, from, from + 4 * MIN));
+        }
+    }
     world::checks(&db, &rows).await;
     let store = reader(&db).await;
     let listed = Collect {
@@ -2410,9 +2425,15 @@ async fn relay_pace_and_alerts() {
     let big = doc("wss://big.example", listed.clone()).await;
     assert_eq!(
         pace(&big),
-        Some((1_800, 3_600, true, 40, "big.example".to_owned()))
+        Some((1_800, 27_000, true, 40, "big.example".to_owned()))
     );
-    assert_eq!(big.pace.as_ref().map(|p| p.host_ceiling_per_h), Some(60));
+    assert_eq!(big.pace.as_ref().map(|p| p.host_ceiling_per_h), Some(10));
+    let held = doc("wss://big.example/p43", discovered()).await;
+    assert_eq!(pace(&held).map(|p| (p.0, p.1)), Some((900, 27_000)));
+    let live = doc("wss://live.example", discovered()).await;
+    assert_eq!(pace(&live).map(|p| (p.0, p.1, p.2)), Some((7_200, 7_200, false)));
+    let cut = doc("wss://cut.example", discovered()).await;
+    assert_eq!(pace(&cut).map(|p| p.0), Some(1_800));
     let alerts: Vec<(&str, i64, &str)> = big
         .alerts
         .iter()
@@ -2450,6 +2471,8 @@ async fn relay_pace_and_alerts() {
     assert!(out.alerts.is_empty() && out.live.is_none());
     // not listed: no ListedRelayDown
     let big = doc("wss://big.example", off).await;
+    assert_eq!(pace(&big).map(|p| p.1), Some(5_400));
+    assert_eq!(big.pace.as_ref().map(|p| p.host_ceiling_per_h), Some(50));
     assert_eq!(
         big.alerts
             .iter()

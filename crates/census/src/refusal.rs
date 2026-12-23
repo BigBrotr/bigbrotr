@@ -83,13 +83,20 @@ pub fn limited(l: &Limited, form: &Form) -> Option<String> {
     ))
 }
 
-/// The `pace` line: only when the host ceiling lengthened the interval of the census check.
+/// The `pace` line: only when the host lengthened the interval of the census check.
 pub fn pace(p: &Pace, form: &Form) -> Option<String> {
+    // The interval of a host is a multiple of 30 min, a step of the retry ladder one of 15 min.
+    let span = |s: u32| match (s / 3_600, s % 3_600) {
+        (0, _) => format!("{} min", s / 60),
+        (h, 0) => format!("{h} h"),
+        (h, _) => format!("{h}.5 h"),
+    };
     p.stretched.then(|| {
         format!(
-            "checked every {} min, not {}: host {} has {} active relays (host ceiling {} new connections an hour)",
-            p.interval_s / 60,
-            p.base_interval_s / 60,
+            "checked every {}, not every {}: host {} has {} active relays (the census opens at most {} new connections \
+             an hour to a host)",
+            span(p.interval_s),
+            span(p.base_interval_s),
             (form.inert)(&p.host),
             (form.count)(p.host_active_relays),
             p.host_ceiling_per_h
@@ -199,7 +206,7 @@ mod tests {
 
     // Property: the `limited` and `pace` lines equal those of the specification byte for byte, with "round" for one
     // round and the reason word for an answer with no HTTP status; no limited round and an interval that the host
-    // ceiling did not lengthen have no line. Source of truth: the two lines of docs/spec/census.md#reading, read from
+    // did not lengthen have no line. Source of truth: the two lines of docs/spec/census.md#reading, read from
     // the file.
     #[test]
     fn limited_and_pace_lines() {
@@ -237,13 +244,13 @@ mod tests {
                 stretched,
                 host: "relay.example.com".into(),
                 host_active_relays: 40,
-                host_ceiling_per_h: 60,
+                host_ceiling_per_h: 10,
             });
             pace(&p.unwrap(), &FORM)
         };
         let spec = lines("pace");
         assert_eq!(spec.len(), 1, "{spec:?}");
-        assert_eq!(paced(3_600, true).as_deref(), Some(spec[0]));
+        assert_eq!(paced(27_000, true).as_deref(), Some(spec[0]));
         assert_eq!(paced(1_800, false), None);
     }
 }

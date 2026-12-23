@@ -516,7 +516,7 @@ async fn registry_equals_sql() {
         .map(|r| r.get(0))
         .collect();
     let due: Vec<String> = census
-        .due_candidates(t(t0), &[Network::Clearnet], 2)
+        .due_candidates(t(t0), &[Network::Clearnet], &[], 2)
         .await
         .unwrap()
         .iter()
@@ -530,10 +530,16 @@ async fn registry_equals_sql() {
         (&[Network::Tor], 1),
         (&[], 0),
     ] {
-        let read = census.due_candidates(t(t0), networks, 10).await.unwrap();
+        let read = census.due_candidates(t(t0), networks, &[], 10).await;
+        let read = read.unwrap();
         assert_eq!(read.len(), due, "{networks:?}");
         assert!(read.iter().all(|c| networks.contains(&c.url.network())));
     }
+    // Past the hosts that are named, whatever stands before the limit.
+    let without = ["c0.example.com".to_owned(), "example.com".to_owned()];
+    let read = census.due_candidates(t(t0), &[Network::Clearnet], &without, 1);
+    let read = read.await.unwrap();
+    assert_eq!(read[0].url.as_str(), "wss://c1.example.com");
 
     // The host of `up` and `flaky`: counts in two hours and two days.
     let up_id = RelayId(u32::try_from(up).unwrap());
@@ -1203,10 +1209,8 @@ async fn canary_and_rounds() {
 
 // Property: the version of the document of a relay is the one that its newest `nip11` row with a document names, also
 // after a failed check, and a relay with none has no version; a stored document has its body only when older rules made
-// its facts, of its newest row; the relays whose last check made the `nip11` check are those with a `nip11` row at
-// their last census `open` or after it: one that a pause skipped is none, collect's rows do not count, and rows before
-// the range neither. A list of more relays and documents than one statement takes gives the same answer. Source of
-// truth: docs/spec/census.md#check-result (`docs`), #cadence (row `nip11`); the rows written here by hand.
+// its facts, of its newest row. A list of more relays and documents than one statement takes gives the same answer.
+// Source of truth: docs/spec/census.md#check-result (`docs`); the rows written here by hand.
 #[tokio::test]
 async fn documents() {
     let db = TempDb::new().await;
@@ -1285,11 +1289,6 @@ async fn documents() {
         body: body.map(str::to_owned),
     };
     assert_eq!(stored, [of(1, 0, Some("body 1")), of(2, 1, None)]);
-
-    assert_eq!(
-        store.nip11_checked(t(MONTH)).await.unwrap(),
-        [RelayId(1), RelayId(4)]
-    );
 }
 
 // Property: a stored URL that the URL rules do not give back unchanged (written by a hand, or under older rules)
@@ -1349,8 +1348,9 @@ async fn refused_url_fails_only_its_relay() {
     assert_eq!(got.refused, [RelayId(id(bad))]);
 }
 
-// Property: the last `http`, `dns` and `ssl` check of each subject since a time, by its own key (relay, host, host and
-// port), its skips too, without an `unknown` check, a row of collect and an older one;
+// Property: the last `open`, `nip11`, `http`, `dns` and `ssl` check of each subject since a time, by its own key (relay,
+// host, host and port), its skips too, without an `unknown` check, a row of collect and an older one, and without an
+// `open` or a `nip11` that the pause of the host skipped;
 // and `Periodic::of` of a row says the same as the read. Of certificates and addresses only those stored come back, an
 // address by its edition, over more keys than one statement takes. Source of truth: the rows written here.
 #[tokio::test]
@@ -1388,7 +1388,12 @@ async fn periodic_checks_and_stored_content() {
         row("ssl", 1, 0, 443, MONTH + 3, 1, "fail", "tls"),
         row("ssl", 1, 0, 8443, MONTH + 4, 1, "ok", ""),
         row("ssl", 1, 0, 80, MONTH + 5, 1, "skip", "not-applicable"),
-        row("open", 1, 5, 0, MONTH + 6, 1, "ok", ""),
+        row("open", 1, 5, 0, MONTH + 6, 1, "fail", "timeout"),
+        row("open", 1, 5, 0, MONTH + 7, 1, "skip", "monitor"),
+        row("open", 1, 5, 0, MONTH + 8, 128, "ok", ""),
+        row("nip11", 1, 5, 0, MONTH + 6, 1, "skip", "not-applicable"),
+        row("nip11", 1, 5, 0, MONTH + 7, 1, "skip", "monitor"),
+        row("nip11", 1, 6, 0, MONTH + 7, 1, "skip", "monitor"),
     ];
     insert(
         "checks (type, host, relay, port, at, method, status, reason)",
@@ -1399,6 +1404,8 @@ async fn periodic_checks_and_stored_content() {
     assert_eq!(
         store.periodic_checks(t(MONTH)).await.unwrap(),
         [
+            (Periodic::Open(5), MONTH + 6),
+            (Periodic::Nip11(5), MONTH + 6),
             (Periodic::Http(5), MONTH + 10),
             (Periodic::Dns(1), MONTH + 1),
             (Periodic::Ssl(1, 80), MONTH + 5),
@@ -1429,7 +1436,16 @@ async fn periodic_checks_and_stored_content() {
         assert_eq!(made(kind, CheckStatus::Skip, monitor), Some(want));
         assert_eq!(made(kind, CheckStatus::Unknown, monitor), None);
     }
-    assert_eq!(made(CheckKind::Open, CheckStatus::Ok, None), None);
+    for (kind, want) in [
+        (CheckKind::Open, Periodic::Open(5)),
+        (CheckKind::Nip11, Periodic::Nip11(5)),
+    ] {
+        let failed = Some(CheckReason::Timeout);
+        assert_eq!(made(kind, CheckStatus::Fail, failed), Some(want));
+        assert_eq!(made(kind, CheckStatus::Skip, monitor), None);
+        assert_eq!(made(kind, CheckStatus::Unknown, monitor), None);
+    }
+    assert_eq!(made(CheckKind::Read, CheckStatus::Ok, None), None);
 
     insert(
         "certs (fingerprint, der)",

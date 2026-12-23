@@ -19,7 +19,7 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]
 # encrypted = "lean"                 # ciphertext has no use for analysis; sender, recipient tag, time and size stay
 
 # [census]
-# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
+# canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 
 # [census.publish]
 # enabled = false                    # publish NIP-66 with the identity key, to the relays of this table

@@ -24,7 +24,7 @@ use std::net::IpAddr;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
-use bigbrotr_core::pace::OPEN_READ_MS;
+use bigbrotr_core::pace::LIVE_OPEN_READ_S;
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -64,10 +64,9 @@ const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 /// How far back a round proves that `WINDOW_MS` of rounds exist: the census may have been stopped for weeks.
 const ROUNDS_BACK_MS: i64 = 30 * DAY_MS;
-/// The checks of one relay in `WINDOW_MS` at the cadence of an `active` relay. More answers than these give no
-/// advantage: the probes of a pool relay are checks too, and it would stay in the pool with failures that no relay
-/// outside may have.
-const CHECKS_MAX: u64 = WINDOW_MS.unsigned_abs() / OPEN_READ_MS.unsigned_abs();
+/// The checks of one relay in `WINDOW_MS` at its longest interval on a host of its own. The share of a relay with fewer
+/// is taken of these, so a few good checks do not beat a week of them.
+const CHECKS_LEAST: u64 = WINDOW_MS.unsigned_abs() / (1_000 * LIVE_OPEN_READ_S as u64);
 
 /// An IP family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,11 +84,10 @@ impl Family {
     }
 }
 
-/// The pool of the day: the `active` clearnet relays of `relays` with the most answered census checks in `counts`, one
-/// per host, at most `POOL`; then, while it is not full, the lines of `seeds` whose host is not in it: first the first
+/// The pool of the day: the `active` clearnet relays of `relays` with the largest share of answered census checks in
+/// `counts`, one per host, at most `POOL`; then, while it is not full, the lines of `seeds` whose host is not in it: first the first
 /// `FIRST_SEEDS` lines in the order of the installation `of`, so that new installations do not all ask the same 9
-/// relays, then the others. Between two relays with the same answers the one with fewer other results comes first,
-/// then the lower id.
+/// relays, then the others. Of two relays with the same share the lower id comes first.
 ///
 /// The seed lines behind a short pool keep an installation of one or two relays from being its own canary: a relay
 /// that stops would then make every round `unknown`, and never be `down`.
@@ -108,15 +106,17 @@ pub fn pick(
             *other = other.saturating_add(c.rows);
         }
     }
-    let mut best: Vec<(u64, u64, &CensusRelay)> = relays
+    let mut best: Vec<(u64, &CensusRelay)> = relays
         .iter()
         .filter(|r| r.state == RelayState::Active && r.network == Network::Clearnet)
         .filter_map(|r| {
             let (answered, other) = results.get(&r.id).copied()?;
-            (answered > 0).then_some((answered.min(CHECKS_MAX), other, r))
+            let of = answered.saturating_add(other).max(CHECKS_LEAST);
+            // In parts of a million.
+            (answered > 0).then_some((answered.saturating_mul(1_000_000) / of, r))
         })
         .collect();
-    best.sort_by_key(|(answered, other, r)| (std::cmp::Reverse(*answered), *other, r.id.0));
+    best.sort_by_key(|(share, r)| (std::cmp::Reverse(*share), r.id.0));
     let dormant: HashSet<&RelayUrl> = relays
         .iter()
         .filter(|r| r.state == RelayState::Dormant)
@@ -127,7 +127,7 @@ pub fn pick(
     first.sort_by_key(|url| of.order(url));
     let mut hosts: HashSet<&str> = HashSet::new();
     best.iter()
-        .map(|(_, _, r)| &r.url)
+        .map(|(_, r)| &r.url)
         // A `dormant` relay gets one check a day, and no probe.
         .chain(
             first
@@ -879,12 +879,12 @@ mod tests {
         urls.iter().map(RelayUrl::as_str).collect()
     }
 
-    // Property: the pool is the `active` clearnet relays by their answered checks, one per host. The answers count up to
-    // 336, the checks of a week at one in 30 min: a pool relay with 700 answers and 300 failures comes after a relay
-    // that answered all its 336 checks. `CLOSED auth-required:` is an answer; `rate-limited:` is none. A relay with no
-    // answer, a `dormant` one and one on an overlay network are not in it. The clearnet seed lines fill a short pool, but for
-    // the hosts that it has and the `dormant` relays. Source of truth: docs/spec/census.md#canary ("Canary relays"),
-    // #cadence (30 min); the cases written here.
+    // Property: the pool is the `active` clearnet relays by the share of their checks that were answered, one per host: a
+    // relay beside a live socket that answered all its 84 checks of a week comes before a pool relay with 700 answers and
+    // 300 failures, and this one before a new relay with 58 answers of 58, which has the share of 84. `CLOSED
+    // auth-required:` is an answer; `rate-limited:` is none. A relay with no answer, a `dormant` one and one on an overlay
+    // network are not in it. The clearnet seed lines fill a short pool, but for the hosts that it has and the `dormant`
+    // relays. Source of truth: docs/spec/census.md#canary ("Canary relays"), #cadence (2 h); the cases written here.
     #[test]
     fn picks() {
         let active = RelayState::Active;
@@ -900,17 +900,19 @@ mod tests {
                 "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion",
                 active,
             ),
+            relay(8, "wss://new.example", active),
         ];
         let (ok, fail) = (CheckStatus::Ok, CheckStatus::Fail);
         let counts = [
             count(1, ok, None, 700),
             count(1, fail, Some(CheckReason::Timeout), 300),
-            count(2, ok, None, 336),
+            count(2, ok, None, 84),
             count(3, ok, None, 336),
             count(4, fail, Some(CheckReason::AuthRequired), 200),
             count(5, fail, Some(CheckReason::RateLimited), 336),
             count(6, ok, None, 336),
             count(7, ok, None, 336),
+            count(8, ok, None, 58),
         ];
         let seeds: Vec<RelayUrl> = [
             "wss://a.example",
@@ -931,14 +933,15 @@ mod tests {
         let of = Installation::new(1);
         let measured = [
             "wss://b.example",
-            "wss://a.example",
             "wss://members.example",
+            "wss://a.example",
+            "wss://new.example",
         ];
         let pool = pick(&relays, &counts, of, &seeds);
-        let (best, fill) = pool.split_at(3);
+        let (best, fill) = pool.split_at(4);
         assert_eq!(texts(best), measured);
         let hosts: HashSet<&str> = fill.iter().map(RelayUrl::host).collect();
-        assert_eq!((fill.len(), hosts.len()), (6, 6), "{fill:?}");
+        assert_eq!((fill.len(), hosts.len()), (5, 5), "{fill:?}");
         let fills = "limits s1 s2 s3 s4 s5 s6";
         assert!(
             hosts

@@ -334,7 +334,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             "SPDX licence of your observations in an export folder (\"CC0-1.0\"); empty: none stated",
         ),
         "census.canary" => {
-            of_default("empty: a pool of 9 relays with the most answered checks in 7 days")
+            of_default("empty: a pool of the 9 relays that answered best in 7 days")
         }
         "resources.memory" => {
             let need = format!(

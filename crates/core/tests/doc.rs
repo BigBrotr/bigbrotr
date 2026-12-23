@@ -1645,19 +1645,19 @@ fn relay_lines_are_fields() {
         (CheckReason::Http, Some(503), None)
     );
 
-    // pace      checked every 60 min, not 30: host relay.example.com has 40 active relays (host ceiling 60 new …)
+    // pace      checked every 7.5 h, not every 30 min: host relay.example.com has 40 active relays (the census opens …)
     let line = spec_line("census.md", "reading", "pace ");
     let n = numbers(&line);
     let host = between(&line, ": host ", " has ");
     let doc = relay_with(|d| {
-        d["pace"] = json!({ "interval_s": n[0] * 60, "base_interval_s": n[1] * 60, "stretched": true,
-            "host": host, "host_active_relays": n[2], "host_ceiling_per_h": n[3] });
+        d["pace"] = json!({ "interval_s": n[0] * 3600 + n[1] * 360, "base_interval_s": n[2] * 60,
+            "stretched": true, "host": host, "host_active_relays": n[3], "host_ceiling_per_h": n[4] });
     })
     .unwrap();
     let pace = doc.pace.unwrap();
     assert_eq!(
         (pace.interval_s, pace.base_interval_s, pace.stretched),
-        (3600, 1800, true)
+        (27_000, 1800, true)
     );
     assert_eq!(
         (
@@ -1665,7 +1665,7 @@ fn relay_lines_are_fields() {
             pace.host_active_relays,
             pace.host_ceiling_per_h
         ),
-        ("relay.example.com", 40, 60)
+        ("relay.example.com", 40, 10)
     );
 
     // An alias: its address, `state` alias, its target, and no pace: the census does not measure it.
