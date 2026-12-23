@@ -1,0 +1,19 @@
+#!/bin/sh
+# release-images REPOSITORY TAG VERSION DIR
+# The two images of a build (docs/spec/deploy.md#compose, "three steps"): pushes the local image REPOSITORY:TAG-runtime,
+# writes compose.yaml, which pins it by its digest, and SHA256SUMS into DIR (release-files), and makes the local image
+# REPOSITORY:TAG, the same image with that compose.yaml in it, for init. The caller tests REPOSITORY:TAG, then pushes it.
+# A build that is not published gives a REPOSITORY of a registry on 127.0.0.1.
+set -eu
+[ $# -eq 4 ] || { echo "usage: release-images REPOSITORY TAG VERSION DIR" >&2; exit 2; }
+repository=$1 tag=$2 version=$3 dir=$4
+runtime=$repository:$tag-runtime
+docker push --quiet "$runtime"
+# Of this repository: an image pushed to two of them has a digest of each.
+digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$runtime" | sed -n "s|^$repository@||p" | head -n 1)
+[ -n "$digest" ] || { echo "release-images: $runtime has no digest after its push" >&2; exit 1; }
+"$(dirname "$0")/release-files" "$dir" "$runtime@$digest" "$version"
+docker build --quiet --tag "$repository:$tag" --file - "$dir" << EOT
+FROM $runtime@$digest
+COPY --chmod=644 compose.yaml /usr/share/bigbrotr/compose.yaml
+EOT
