@@ -5,13 +5,14 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
-    Announced, Discovered, Health, Latency, Latest, Limited, LimitedRounds, Live, Missing,
-    MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RelayAlert, RelayDoc,
+    Announced, Discovered, Health, HealthDay, Latency, Latest, Limited, LimitedRounds, Live,
+    Missing, MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RelayAlert, RelayDoc,
     RelayFormat, RelayLinks, RelayState, RuleError, Sockets, Vantage,
 };
 use bigbrotr_core::pace::{HOST_PER_HOUR, OPEN_READ_S, host_interval_s};
 use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
 use bigbrotr_core::retry;
+use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
@@ -21,7 +22,7 @@ use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
 use crate::census::StoredRound;
 use crate::pg::rows::relay_status::Socket;
-use crate::writer::Families;
+use crate::writer::{COLLECT_METHOD, Families};
 use crate::{Error, Store, ch_error};
 
 /// The interval of a `dormant` relay and of an `active` one that refuses with HTTP 403 for 7 days: once a day.
@@ -32,6 +33,10 @@ const CENSUS_STALE_MS: i64 = 30_000;
 const SEEN_ON_NO_OTHER_HIGH: f32 = 0.25;
 /// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
 const LISTED_DOWN_HOLD_MS: i64 = 300_000;
+/// `CertificateExpiring` fires this long before the certificate ends (docs/spec/census.md#reading).
+const EXPIRING_MS: i64 = 14 * DAY_MS;
+/// The closed UTC days of `health_days` (docs/spec/api.md#res-relay).
+const HEALTH_DAYS: u32 = 30;
 
 /// The document of the relay of `url` at `now_ms`, for an installation whose collect is `collect`.
 pub(super) async fn relay(
@@ -69,6 +74,8 @@ pub(super) async fn relay(
         )
         .await?
     };
+    let mut alerts = alerts(store, &r, collect, now_ms).await?;
+    alerts.extend(measured.alerts);
     Ok(RelayDoc {
         format: RelayFormat::V1,
         url: r.url.clone(),
@@ -91,11 +98,11 @@ pub(super) async fn relay(
         pace: measured.pace,
         live: collected.then(|| sessions.live(&r)),
         received: sessions.received(),
-        alerts: alerts(store, &r, collect, now_ms).await?,
+        alerts,
         latest: measured.latest,
         tested_nips: measured.tested_nips,
         latency: measured.latency,
-        health_days: None,
+        health_days: measured.health_days,
         open_success: measured.open_success,
         collection: None,
         missing: Missing(missing),
@@ -138,6 +145,9 @@ struct Measured {
     tested_nips: Vec<u16>,
     latency: Latency,
     open_success: OpenSuccess,
+    health_days: Option<Vec<HealthDay>>,
+    /// The alert facts that the census rows give.
+    alerts: Vec<RelayAlert>,
     /// The census facts of the relay, for the health read rule.
     facts: Option<Facts>,
 }
@@ -173,6 +183,8 @@ impl Measured {
                 refused: 0,
                 unknown: 0,
             },
+            health_days: None,
+            alerts: Vec::new(),
             facts: None,
         })
     }
@@ -216,6 +228,8 @@ impl Measured {
             },
             limited: Limited::try_from(judged.limited).map_err(rule)?,
             pace,
+            health_days: Some(health_days(reads, &r.url, now_ms).await?),
+            alerts: census_alerts(reads, key, &latest, now_ms).await?,
             latest,
             tested_nips: evidence::tested_nips(facts.as_ref(), r.class),
             latency: latency(facts.as_ref(), vantage),
@@ -419,6 +433,117 @@ async fn alerts(
         });
     }
     Ok(out)
+}
+
+/// The two census facts of `alerts` (docs/spec/census.md#reading): the certificate of `latest.ssl` that ends in less
+/// than 14 days, an expired one included, then the newest change of the NIP-11 document when it is less than 24 h old.
+async fn census_alerts(
+    reads: &Reads<'_>,
+    (relay, host): (u32, u32),
+    latest: &Latest,
+    now_ms: i64,
+) -> Result<Vec<RelayAlert>, Error> {
+    let mut out = Vec::new();
+    let not_after = latest.ssl.as_ref().and_then(|c| c.not_after_ms);
+    if let Some(end) = not_after.filter(|end| end - now_ms < EXPIRING_MS) {
+        out.push(RelayAlert {
+            name: "CertificateExpiring".to_owned(),
+            since_ms: end - EXPIRING_MS,
+            value: day_of(end).to_string(),
+        });
+    }
+    // a row with no document says nothing of a change, so the row before is the last one that had a document
+    let changed: Option<(i64, String)> = reads
+        .query(
+            "SELECT toUnixTimestamp64Milli(at) AS at_ms, lower(hex(assumeNotNull(doc))) AS doc \
+             FROM (SELECT at, doc, doc_norm, \
+                     lagInFrame(doc_norm) OVER (ORDER BY at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS before \
+                   FROM checks \
+                   WHERE type = 'nip11' AND host = ? AND relay = ? AND method < ? AND doc IS NOT NULL) \
+             WHERE doc_norm != before ORDER BY at DESC LIMIT 1",
+        )
+        .bind(host)
+        .bind(relay)
+        .bind(COLLECT_METHOD)
+        .fetch_optional()
+        .await
+        .map_err(ch_error("read the NIP-11 changes of a relay"))?;
+    if let Some((since_ms, value)) = changed.filter(|(at, _)| now_ms - at < DAY_MS) {
+        out.push(RelayAlert {
+            name: "Nip11Changed".to_owned(),
+            since_ms,
+            value,
+        });
+    }
+    Ok(out)
+}
+
+/// The UTC day of an instant.
+fn day_of(at_ms: i64) -> Date {
+    Date::from_days(at_ms.div_euclid(DAY_MS))
+}
+
+/// One row of `bb.relay_health_day`.
+#[derive(clickhouse::Row, Deserialize)]
+struct DayRow {
+    day: String,
+    rounds: u16,
+    answered: u16,
+    limited: u16,
+    failed: u16,
+    refused: u16,
+    unknown: u16,
+    open_p50_ms: Option<u32>,
+    read_p50_ms: Option<u32>,
+}
+
+/// The stored days of the relay `url` among the last `HEALTH_DAYS` UTC days before the day of `now_ms`, in day order. A
+/// row whose outcomes are not its rounds is a problem, never a corrected count.
+async fn health_days(
+    reads: &Reads<'_>,
+    url: &str,
+    now_ms: i64,
+) -> Result<Vec<HealthDay>, LookupError> {
+    let today = day_of(now_ms);
+    let rows: Vec<DayRow> = reads
+        .query(
+            "SELECT toString(h.day) AS day, rounds, answered, limited, failed, refused, unknown, open_p50_ms, read_p50_ms \
+             FROM bb.relay_health_day AS h \
+             WHERE relay = ? AND h.day >= toDate(?) AND h.day < toDate(?) ORDER BY h.day",
+        )
+        .bind(url)
+        .bind(today.days_ago(HEALTH_DAYS).to_string())
+        .bind(today.to_string())
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the health days of a relay"))?;
+    rows.into_iter()
+        .map(|r| {
+            let outcomes = [r.answered, r.limited, r.failed, r.refused, r.unknown].map(u32::from);
+            let sum: u32 = outcomes.iter().sum();
+            if sum != u32::from(r.rounds) {
+                return Err(LookupError::Row {
+                    view: "bb.relay_health_day",
+                    detail: format!(
+                        "{}: {} rounds, but the outcomes add up to {sum}",
+                        r.day, r.rounds
+                    ),
+                });
+            }
+            let [answered, limited, failed, refused, unknown] = outcomes;
+            Ok(HealthDay {
+                day: r.day,
+                rounds: sum,
+                answered,
+                limited,
+                failed,
+                refused,
+                unknown,
+                open_p50_ms: r.open_p50_ms.map(u64::from),
+                read_p50_ms: r.read_p50_ms.map(u64::from),
+            })
+        })
+        .collect()
 }
 
 /// The addresses that the relay map counts under `url`, in URL order.

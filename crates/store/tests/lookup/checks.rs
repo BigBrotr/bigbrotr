@@ -1,5 +1,6 @@
-//! The facts of every census check type in `latest` of `lookup::relay` and in the items of `lookup::checks`
-//! (docs/spec/api.md#res-relay, docs/spec/census.md#check-result), read as `reader`. The rows go in through the census
+//! The facts of every census check type in `latest` of `lookup::relay` and in the items of `lookup::checks`, the
+//! alerts that they give and the health days (docs/spec/api.md#res-relay, docs/spec/census.md#check-result), read as
+//! `reader`. The rows go in through the census
 //! writer, `certs` and `ip_info` by SQL; each expected value is stated from the rows of the test or read by its own SQL.
 
 use std::collections::BTreeMap;
@@ -9,7 +10,7 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, CheckType, ChecksDoc, Latest, Network};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_store::Store;
-use bigbrotr_store::lookup::{self, CheckFilter, Collect, Relays};
+use bigbrotr_store::lookup::{self, CheckFilter, Collect, LookupError, Relays};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{
     CensusEpoch, CheckKind, CheckRow, HostCopy, ProbeSlot, RelayCopy, Round, Verify,
@@ -19,7 +20,9 @@ use serde_json::{Map, Value, json};
 
 use crate::fixture;
 use crate::schema::validate;
-use crate::world::{Chk, DAY, HOUR, MIN, NOW, R, ch, checks, discovered, registry, url};
+use crate::world::{
+    Chk, DAY, HOUR, MIN, NOW, R, Status, ch, checks, discovered, log, pg, registry, status, url,
+};
 
 /// The one host of these tests, its relay on port 443 and its relay on port 8443.
 const HOST: u32 = 1;
@@ -651,4 +654,239 @@ async fn checks_walk_by_address_and_port() {
             assert_eq!(ips, net, "{relay} {limit}");
         }
     }
+}
+
+/// The alert facts of `relay`, as name, `since_ms` and `value`.
+async fn alerts(store: &Store, relay: &str, collect: &Collect) -> Vec<(String, i64, String)> {
+    let doc = lookup::relay(store, &url(relay), collect, NOW)
+        .await
+        .unwrap();
+    doc.alerts
+        .into_iter()
+        .map(|a| (a.name, a.since_ms, a.value))
+        .collect()
+}
+
+// Property: `CertificateExpiring` is there while the certificate of `latest.ssl` ends in less than 14 days, an expired
+// one included: not at exactly 14 days, since 14 days before the end, with the day of the end; it comes after the
+// alert rules whose subject is the relay. Source of truth: docs/spec/census.md#reading, the times below.
+#[tokio::test]
+async fn certificate_expiring() {
+    let (db, store) = database().await;
+    pg(&db, "UPDATE relay SET health = 'flaky' WHERE id = 1").await;
+    let status_row = Status {
+        socket: "connected",
+        at: NOW - 3 * HOUR,
+        seen_on_no_other: Some(0.31),
+        ..Status::default()
+    };
+    status(&db, 1, &status_row).await;
+    let (up, flaky) = ((None, "active"), (Some("active"), "active"));
+    log(&db, 1, NOW - 2 * DAY, up, Some("up"), "validated").await;
+    log(&db, 1, NOW - HOUR, flaky, Some("flaky"), "round").await;
+    let listed = Collect {
+        runs: true,
+        relays: Relays::List(vec![url(PLAIN)]),
+    };
+    let rules = [
+        (
+            "SeenOnNoOtherHigh",
+            NOW - 3 * HOUR,
+            "seen on no other 31.0%",
+        ),
+        ("ListedRelayDown", NOW - 55 * MIN, "flaky"),
+    ];
+    // NOW is 2026-12-10 00:00 UTC
+    for (n, ends, value) in [
+        (1u8, NOW + 14 * DAY, None),
+        (2, NOW + 13 * DAY, Some("2026-12-23")),
+        (3, NOW - 2 * DAY, Some("2026-12-08")),
+    ] {
+        certificate(&db, n, "Example CA", "E1", ends / 1000).await;
+        let verify = if n == 3 {
+            Verify::SelfSigned
+        } else {
+            Verify::Ok
+        };
+        census(
+            &db,
+            vec![handshake(NOW - DAY + i64::from(n), 443, n, verify)],
+        )
+        .await;
+        let mut want: Vec<(String, i64, String)> = rules
+            .iter()
+            .map(|(name, since, value)| ((*name).to_owned(), *since, (*value).to_owned()))
+            .collect();
+        want.extend(value.map(|day| {
+            let since = ends - 14 * DAY;
+            ("CertificateExpiring".to_owned(), since, day.to_owned())
+        }));
+        assert_eq!(alerts(&store, PLAIN, &listed).await, want, "{ends}");
+    }
+}
+
+// Property: `Nip11Changed` names the newest `nip11` row whose document differs, by its hash without the volatile fields,
+// from the document before it, while that row is less than 24 h old; a check with no document is no change, nor is the
+// first document. Source of truth: docs/spec/census.md#reading, the sequences below.
+#[tokio::test]
+async fn nip11_changed() {
+    let db = fixture::database().await;
+    // the age of each row in hours and its hash without the volatile fields; '-': a failed check
+    let cases: [(&str, &[(i64, char)], Option<i64>); 8] = [
+        (
+            "one change",
+            &[(9, 'A'), (6, 'A'), (3, 'B'), (2, 'B')],
+            Some(3),
+        ),
+        ("a day ago", &[(30, 'A'), (24, 'B')], None),
+        ("two changes", &[(30, 'A'), (20, 'B'), (3, 'C')], Some(3)),
+        ("back", &[(9, 'A'), (6, 'B'), (3, 'A')], Some(3)),
+        ("one document", &[(3, 'A')], None),
+        (
+            "volatile fields",
+            &[(4, 'A'), (3, 'A'), (2, 'A'), (1, 'A')],
+            None,
+        ),
+        (
+            "a failed check between",
+            &[(9, 'A'), (6, '-'), (3, 'B'), (2, '-')],
+            Some(3),
+        ),
+        ("no document", &[(3, '-'), (2, '-')], None),
+    ];
+    let relays: Vec<R> = (1..=8)
+        .map(|n| R::active(n, &format!("wss://n{n}.example"), n, "up"))
+        .collect();
+    registry(&db, &relays).await;
+    // each row has a body of its own
+    let doc = |relay: u32, age: i64| format!("{:064x}", i64::from(relay) * 1000 + age);
+    let mut rows = Vec::new();
+    for (relay, (_, sequence, _)) in (1u32..).zip(&cases) {
+        for (age, norm) in *sequence {
+            let (status, doc, norm) = match norm {
+                '-' => ("'fail', 'http'", "NULL".to_owned(), "NULL".to_owned()),
+                c => (
+                    "'ok', ''",
+                    format!("unhex('{}')", doc(relay, *age)),
+                    format!("unhex('{}')", hex::encode([u8::try_from(*c).unwrap(); 32])),
+                ),
+            };
+            rows.push(format!(
+                "('nip11', {relay}, {relay}, fromUnixTimestamp64Milli({}), 1, 1, 1, {status}, {doc}, {norm})",
+                NOW - age * HOUR
+            ));
+        }
+    }
+    ch(
+        &db,
+        &format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, doc, doc_norm) VALUES {}",
+            rows.join(", ")
+        ),
+    )
+    .await;
+    let store = db.store_as(&db.reader().await).await;
+    for (relay, (what, _, changed)) in (1u32..).zip(cases) {
+        let want: Vec<(String, i64, String)> = changed
+            .map(|age| ("Nip11Changed".to_owned(), NOW - age * HOUR, doc(relay, age)))
+            .into_iter()
+            .collect();
+        let got = alerts(&store, &format!("wss://n{relay}.example"), &discovered()).await;
+        assert_eq!(got, want, "{what}");
+    }
+}
+
+// Property: `health_days` has one item per stored day of the 30 UTC days before the day of the read, in day order,
+// with the numbers of its row; a day with no row is absent, and the day of the read is never there. A relay with no row
+// has `[]`, an alias `null`. A row whose outcomes do not add up to its rounds is the problem of the lookup.
+// Source of truth: docs/spec/api.md#res-relay (`health_days`), the own SQL of the test on the table.
+#[tokio::test]
+async fn health_days() {
+    let db = fixture::database().await;
+    registry(
+        &db,
+        &[
+            R::active(1, "wss://h.example", 1, "up"),
+            R::active(2, "wss://new.example", 2, "up"),
+            R::active(3, "wss://bad.example", 3, "up"),
+            R::active(4, "ws://h.example", 1, "up").alias_of(1),
+        ],
+    )
+    .await;
+    let missing = [7, 19];
+    let mut rows: Vec<String> = (0..36)
+        .filter(|ago| !missing.contains(ago))
+        .map(|ago| {
+            let p50 = if ago == 3 {
+                "NULL".to_owned()
+            } else {
+                (180 + ago).to_string()
+            };
+            format!(
+                "(1, toDate('2026-12-10') - {ago}, {}, {}, 2, 3, 4, 5, {p50}, {p50})",
+                214 + ago,
+                200 + ago
+            )
+        })
+        .collect();
+    rows.push("(3, toDate('2026-12-09'), 288, 287, 0, 0, 0, 0, NULL, NULL)".to_owned());
+    ch(
+        &db,
+        &format!(
+            "INSERT INTO relay_health_day (relay, day, rounds, answered, limited, failed, refused, unknown, \
+               open_p50_ms, read_p50_ms) VALUES {}",
+            rows.join(", ")
+        ),
+    )
+    .await;
+    let store = db.store_as(&db.reader().await).await;
+    let days = |u: &'static str| {
+        let store = &store;
+        async move {
+            let doc = lookup::relay(store, &url(u), &discovered(), NOW).await?;
+            Ok::<_, LookupError>(doc.health_days)
+        }
+    };
+    let got = days("wss://h.example").await.unwrap().unwrap();
+    assert_eq!(got.len(), 28);
+    assert_eq!(
+        (got[0].day.as_str(), got[27].day.as_str()),
+        ("2026-11-10", "2026-12-09")
+    );
+    let own: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT toJSONString(map('day', toString(day), 'n', concat_ws(',', rounds, answered, limited, failed, \
+               refused, unknown, ifNull(toString(open_p50_ms), 'null'), ifNull(toString(read_p50_ms), 'null')))) \
+             FROM relay_health_day WHERE relay = 1 AND dateDiff('day', day, toDate('2026-12-10')) BETWEEN 1 AND 30 \
+             ORDER BY day",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let shown: Vec<String> = got
+        .iter()
+        .map(|d| {
+            let ms = |v: Option<u64>| v.map_or("null".to_owned(), |v| v.to_string());
+            let counts = [
+                d.rounds, d.answered, d.limited, d.failed, d.refused, d.unknown,
+            ];
+            let counts: Vec<String> = counts.iter().map(u32::to_string).collect();
+            let n = format!(
+                "{},{},{}",
+                counts.join(","),
+                ms(d.open_p50_ms),
+                ms(d.read_p50_ms)
+            );
+            format!(r#"{{"day":"{}","n":"{n}"}}"#, d.day)
+        })
+        .collect();
+    assert_eq!(shown, own);
+    assert_eq!(days("wss://new.example").await.unwrap(), Some(Vec::new()));
+    assert_eq!(days("ws://h.example").await.unwrap(), None);
+    let bad = days("wss://bad.example").await;
+    assert!(
+        matches!(&bad, Err(LookupError::Row { view: "bb.relay_health_day", detail }) if detail.contains("2026-12-09")),
+        "{bad:?}"
+    );
 }
