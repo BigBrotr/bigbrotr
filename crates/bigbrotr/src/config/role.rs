@@ -71,7 +71,6 @@ pub(crate) fn start(
 
 /// The file of `service`: the keys of its rows that are not at their default, in the order of the table. Equal values
 /// give equal bytes, and `for_role` reads them back.
-#[cfg_attr(not(test), expect(dead_code, reason = "config env writes it (#2414)"))]
 pub(crate) fn role_file(config: &Config, service: Service) -> String {
     let default = Config::default();
     let mut text = String::new();
@@ -104,13 +103,6 @@ pub(crate) struct Given<'a> {
 /// The hash of `service`, 64 hex digits: SHA-256 over its file, its lines of `.env` and the names of its optional
 /// secret files. It holds no credential: the backup target counts as parsed, and a line that the rules of the target
 /// refuse is the word `refused`, whatever it says.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "config env names the file of a role with it (#2414)"
-    )
-)]
 pub(crate) fn role_hash(config: &Config, service: Service, given: &Given<'_>) -> String {
     let (backup, instance, secrets): (bool, bool, &[&str]) = match service {
         Service::Collect | Service::Census | Service::Serve => (false, false, &[]),

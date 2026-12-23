@@ -193,6 +193,8 @@ async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> 
         coordination.map_err(|e| Failure::store(&e))?,
         derived.limits(),
         config::loaded(&start.config, derived),
+        start.config.identity.name.clone(),
+        config::role_hash(&start.config, Service::Serve, &config::Given::default()),
     ))
 }
 

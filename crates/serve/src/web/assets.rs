@@ -18,7 +18,12 @@ macro_rules! system {
             $name,
             $media,
             include_bytes!(concat!("../../../../design/study/system/", $name)),
-        )),+];
+        )),+, (
+            // What another site shows beside a link to a page (docs/spec/web.md#share).
+            "social-card.png",
+            "image/png",
+            include_bytes!("../../../../design/brand/png/social-card.png"),
+        )];
     };
 }
 

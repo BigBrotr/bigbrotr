@@ -16,15 +16,35 @@ pub struct Installation {
     coordination: Mutex<Coordination>,
     limits: Limits,
     loaded: Loaded,
+    /// `[identity] name`.
+    name: Option<String>,
+    /// The hash of what this serve loaded (docs/spec/config.md#reload).
+    config_hash: String,
 }
 
 impl Installation {
-    pub fn new(coordination: Coordination, limits: Limits, loaded: Loaded) -> Installation {
+    pub fn new(
+        coordination: Coordination,
+        limits: Limits,
+        loaded: Loaded,
+        name: Option<String>,
+        config_hash: String,
+    ) -> Installation {
         Installation {
             coordination: Mutex::new(coordination),
             limits,
             loaded,
+            name,
+            config_hash,
         }
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub fn config_hash(&self) -> &str {
+        &self.config_hash
     }
 
     /// `bigbrotr.status/1` of now.

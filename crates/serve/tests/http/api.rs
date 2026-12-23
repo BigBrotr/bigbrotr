@@ -2,7 +2,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use bigbrotr_core::doc::{CheckType, CountBy, PresenceWord, RelayState};
 use bigbrotr_core::nip19::Input;
@@ -17,14 +16,14 @@ use bigbrotr_query::{
     Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
-use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
 use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
-use crate::common::{app, as_ops, get, open_to_all, private, query, send, start};
+use crate::common::{app, as_ops, get, open_to_all, private, query, send, start, tick};
 use crate::world::{AUTHOR, id, world};
 
 const BUDGET: Budget = Budget::OPERATOR;
@@ -367,7 +366,7 @@ async fn refused_by_name() {
         ("/v1/status?at=now".to_owned(), json!(["at"])),
         ("/v1/config?marker".to_owned(), json!(["marker"])),
     ] {
-        let answer = get(addr, &target).await;
+        let answer = as_ops(addr, &target).await;
         assert_eq!(answer.status, 400, "{target}: {}", answer.text());
         let doc = answer.json();
         assert_eq!(doc["type"], "/docs/problems#invalid-filter", "{target}");
@@ -412,29 +411,6 @@ async fn no_caller_no_answer() {
             assert_eq!(answer.json()["type"], "/docs/problems#token-required");
             assert_eq!(answer.header("www-authenticate"), Some("Bearer"));
         }
-    }
-}
-
-/// A row of the governor.
-fn tick() -> Governor {
-    Governor {
-        at: SystemTime::now(),
-        credit: 1 << 29,
-        cap: 1 << 30,
-        epoch_ms: 2000,
-        live: Live::Reading,
-        bulk: Bulk::MayStart,
-        guard: Guard::None,
-        p: Some(7.0),
-        m: None,
-        l: None,
-        delayed: 0,
-        rejected: 0,
-        disk_free: 212_118_002_176,
-        wanted: 0,
-        reason: "calm: credit up".to_owned(),
-        stages: json!({ "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
-                                   "disk_free_min_bytes": 10_000_000_000u64 } }),
     }
 }
 

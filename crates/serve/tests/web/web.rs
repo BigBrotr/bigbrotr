@@ -4,7 +4,7 @@ use bigbrotr_core::PubKey;
 use bigbrotr_serve::http::{Asked, Problem, Routes};
 use bigbrotr_serve::web::blocks::{Notice, Source, Title, Tone};
 use bigbrotr_serve::web::chart::{self, Axis, Frame, Plot, Series, Tables, Value};
-use bigbrotr_serve::web::{self, Html, Page, Place, Reader, avatar, fmt, state};
+use bigbrotr_serve::web::{self, Context, Html, Page, Place, Reader, avatar, fmt, state};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::common::{Answer, bare, get, send, start};
@@ -100,11 +100,14 @@ fn blocks(written: &Written, reader: Reader) -> Html {
     let page = Blocks {
         page: Page {
             title: name.clone(),
-            reader,
+            context: Context {
+                reader,
+                ..Context::default()
+            },
             place: Some(Place::Events),
-            own_box: false,
             json: vec![format!("/v1/relays/{url}")],
             cli: Some(format!("bigbrotr relay {url}")),
+            ..Page::default()
         },
         title: Title {
             kind: name.clone(),
@@ -456,6 +459,45 @@ async fn files_of_the_design_system() {
     }
 }
 
+/// Whether a keyboard stops at `tag`.
+fn is_stop(tag: &Tag) -> bool {
+    match tag.name.as_str() {
+        "a" => tag.get("href").is_some(),
+        "button" | "input" | "select" | "textarea" | "summary" => tag.get("type") != Some("hidden"),
+        _ => tag.get("tabindex") == Some("0"),
+    }
+}
+
+// Property (`web::page_semantics`): every page has one `main`, whose skip link is the first stop of a keyboard; a page
+// of a place of the bar marks that place and no other; and a text of a stranger names no language and takes its
+// direction from itself. Source of truth: docs/spec/web.md#accessibility.
+#[tokio::test]
+async fn page_semantics() {
+    for (target, page) in pages(&Written::harmless()).await {
+        let tags = tags(page.text());
+        let mains: Vec<&Tag> = tags.iter().filter(|t| t.name == "main").collect();
+        assert_eq!(mains.len(), 1, "{target}");
+        let first = tags.iter().find(|t| is_stop(t)).unwrap();
+        assert!(first.is("skip"), "{target}: {first:?}");
+        let to = first.get("href").and_then(|href| href.strip_prefix('#'));
+        assert_eq!(to, mains[0].get("id"), "{target}");
+        let current: Vec<_> = tags
+            .iter()
+            .filter(|t| t.get("aria-current").is_some())
+            .map(|t| (t.get("aria-current").unwrap(), t.get("href").unwrap()))
+            .collect();
+        let place = ["/probe/visitor", "/probe/operator"].contains(&target.as_str());
+        let expected: &[_] = if place { &[("page", "/events")] } else { &[] };
+        assert_eq!(current, expected, "{target}");
+        for text in tags.iter().filter(|t| t.is("content")) {
+            assert_eq!(
+                (text.get("lang"), text.get("dir")),
+                (Some(""), Some("auto"))
+            );
+        }
+    }
+}
+
 // Property: the bar and the footer offer a reader only what the reader can open. Source of truth: the table of
 // docs/spec/web.md#access.
 #[test]
@@ -472,7 +514,7 @@ fn the_bar_hides_what_is_closed() {
     assert_eq!(links(Reader::Stranger), ["/login"]);
     assert_eq!(
         links(Reader::Visitor),
-        [&public[..], &["/docs", "/login"]].concat()
+        [&public[..], &["/about", "/docs", "/login"]].concat()
     );
     for mode in [false, true] {
         assert_eq!(
@@ -480,7 +522,7 @@ fn the_bar_hides_what_is_closed() {
                 public: mode,
                 ops: true
             }),
-            [&public[..], &["/status", "/config", "/docs"]].concat()
+            [&public[..], &["/status", "/config", "/status", "/docs"]].concat()
         );
         assert_eq!(
             links(Reader::Token {

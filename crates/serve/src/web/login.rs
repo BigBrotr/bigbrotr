@@ -4,15 +4,15 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use askama::Template;
-use axum::Extension;
 use axum::extract::{RawQuery, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::unix_ms;
 
 use super::blocks::Title;
+use super::head::Context;
 use super::html::Html;
-use super::page::{Page, Reader};
+use super::page::Page;
 use crate::access::end_session;
 use crate::http::{App, Caller, Problem, params};
 
@@ -30,20 +30,20 @@ struct LoginPage {
 /// `GET /login`: the form, or with `token=` (the link of `bigbrotr open`) the session.
 pub(super) async fn form(
     State(app): State<Arc<App>>,
-    Extension(reader): Extension<Reader>,
+    context: Context,
     RawQuery(query): RawQuery,
 ) -> Result<Response, Problem> {
     let secret = token(query.as_deref().unwrap_or_default())?;
     Ok(match secret {
-        Some(secret) => open(&app, reader, &secret),
-        None => page(reader, false).into_response(),
+        Some(secret) => open(&app, context, &secret),
+        None => page(context, false).into_response(),
     })
 }
 
 /// `POST /login`: the form with its token.
 pub(super) async fn log_in(
     State(app): State<Arc<App>>,
-    Extension(reader): Extension<Reader>,
+    context: Context,
     request: Request,
 ) -> Result<Response, Problem> {
     let (parts, body) = request.into_parts();
@@ -51,7 +51,7 @@ pub(super) async fn log_in(
     // Bytes that are no text are no token.
     let form = std::str::from_utf8(&body).unwrap_or_default();
     let secret = token(form)?.unwrap_or_default();
-    Ok(open(&app, reader, &secret))
+    Ok(open(&app, context, &secret))
 }
 
 /// `POST /logout`. Without a session it ends none: a form on another site sends no cookie, so it logs nobody out.
@@ -74,9 +74,9 @@ fn token(form: &str) -> Result<Option<String>, Problem> {
 
 /// The session of the token `secret`, or the form again. The way on is always the home: a target from the request
 /// would send the reader wherever a link says.
-fn open(app: &App, reader: Reader, secret: &str) -> Response {
+fn open(app: &App, context: Context, secret: &str) -> Response {
     let Some(token) = app.access.token(secret.as_bytes()) else {
-        let mut response = super::answer(StatusCode::UNAUTHORIZED, page(reader, true));
+        let mut response = super::answer(StatusCode::UNAUTHORIZED, page(context, true));
         response
             .headers_mut()
             .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
@@ -95,11 +95,11 @@ fn home() -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response()
 }
 
-fn page(reader: Reader, refused: bool) -> Html {
+fn page(context: Context, refused: bool) -> Html {
     Html::of(&LoginPage {
         page: Page {
             title: "Log in".to_owned(),
-            reader,
+            context,
             ..Page::default()
         },
         title: Title {

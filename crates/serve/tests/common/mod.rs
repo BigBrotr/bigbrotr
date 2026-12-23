@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::Source;
@@ -17,13 +18,20 @@ use bigbrotr_serve::http::{self, App, Pages, Routes};
 use bigbrotr_serve::tokens;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::governor::{Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// The secrets of the two tokens of `access`, one for each scope.
 pub(crate) const OPS: &str = "bbt_0b5";
 pub(crate) const READ: &str = "bbt_4ead";
+/// `[identity] name` of the serve of a test.
+const NAME: Option<&str> = Some("Example Observatory");
+/// The hash of the configuration that the serve of a test loaded.
+pub(crate) const CONFIG_HASH: &str =
+    "3c1f9a02b4d6e8f03c1f9a02b4d6e8f03c1f9a02b4d6e8f03c1f9a02b4d6e8f0";
 pub(crate) const COOKIE_KEY: [u8; 32] = [7; 32];
 
 pub(crate) fn access() -> Access {
@@ -47,14 +55,16 @@ pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
 /// A serve in `private` mode on an empty pair of databases.
 pub(crate) async fn private(db: &TempDb) -> Arc<App> {
     let operator = query(db, db.store_as("bigbrotr").await).await;
-    let installation = installation(&db.postgres_url()).await;
+    let installation = installation(&db.postgres_url(), NAME).await;
     Arc::new(App::private(access(), operator, installation))
 }
 
 /// A serve in `public` mode, which reads through `operator` and `anonymous`.
 pub(crate) async fn open_to_all(db: &TempDb, operator: Store, anonymous: Store) -> Arc<App> {
-    let (operator, anonymous) = (query(db, operator).await, query(db, anonymous).await);
-    let installation = installation(&db.postgres_url()).await;
+    // each on the heap: together they are more than a future of a test may hold
+    let operator = Box::pin(query(db, operator)).await;
+    let anonymous = Box::pin(query(db, anonymous)).await;
+    let installation = Box::pin(installation(&db.postgres_url(), NAME)).await;
     Arc::new(App::public(access(), operator, anonymous, installation))
 }
 
@@ -76,7 +86,7 @@ pub(crate) async fn query(db: &TempDb, store: Store) -> Query {
 }
 
 /// What a serve says of itself, over a connection of its own to PostgreSQL at `url`.
-pub(crate) async fn installation(url: &str) -> Installation {
+pub(crate) async fn installation(url: &str, name: Option<&str>) -> Installation {
     let limits = Limits {
         bandwidth: None,
         live_pool: 16_000_000,
@@ -90,7 +100,13 @@ pub(crate) async fn installation(url: &str) -> Installation {
         rules: &[],
     };
     let coordination = Coordination::connect(url).await.unwrap();
-    Installation::new(coordination, limits, loaded())
+    Installation::new(
+        coordination,
+        limits,
+        loaded(),
+        name.map(str::to_owned),
+        CONFIG_HASH.to_owned(),
+    )
 }
 
 /// A loaded file with one key.
@@ -152,6 +168,29 @@ fn loaded() -> Loaded {
             history: "all kinds".to_owned(),
         },
         history_from: "all".to_owned(),
+    }
+}
+
+/// A row of the governor of a collect that reads: with it an installation has a status.
+pub(crate) fn tick() -> Governor {
+    Governor {
+        at: SystemTime::now(),
+        credit: 1 << 29,
+        cap: 1 << 30,
+        epoch_ms: 2000,
+        live: Live::Reading,
+        bulk: Bulk::MayStart,
+        guard: Guard::None,
+        p: Some(7.0),
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 212_118_002_176,
+        wanted: 0,
+        reason: "calm: credit up".to_owned(),
+        stages: json!({ "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
+                                   "disk_free_min_bytes": 10_000_000_000u64 } }),
     }
 }
 

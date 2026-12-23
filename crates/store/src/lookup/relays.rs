@@ -11,7 +11,7 @@ use bigbrotr_core::doc::{
     RelayState, RelaysDoc, RelaysFormat, SelfLink,
 };
 use bigbrotr_core::relay_state::Words;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use serde::{Deserialize, Serialize};
 
 use super::addresses::{self, Newest};
@@ -21,6 +21,7 @@ use super::evidence::{self, Facts, Rows};
 use super::registry::{self, Collect, Registered};
 use super::relay::{self, relay_path};
 use super::{Door, LookupError, Reads, cursor};
+use crate::Error;
 use crate::count;
 use crate::pg::rows::relay_status::Socket;
 
@@ -196,6 +197,19 @@ fn words<T: Serialize>(set: &[T]) -> Vec<serde_json::Value> {
 /// An empty set holds every value.
 fn any<T: PartialEq>(set: &[T], v: &T) -> bool {
     set.is_empty() || set.contains(v)
+}
+
+/// The collected relays whose URL is no secret (docs/spec/census.md#url-rules, R11), by URL.
+pub async fn collected_relays(door: Door<'_>, collect: &Collect) -> Result<Vec<RelayUrl>, Error> {
+    let registry = registry::all(door.store).await?;
+    let mut relays: Vec<RelayUrl> = registry
+        .iter()
+        .filter(|r| r.is_collected(collect))
+        .filter_map(|r| canonical(&r.url).ok())
+        .filter(|url| !url.secret_path())
+        .collect();
+    relays.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(relays)
 }
 
 /// The page of `filter` at `now_ms`: at most `limit` items, at least 1, after the item of the cursor `after`. The fields
