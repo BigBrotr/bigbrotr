@@ -34,7 +34,9 @@ text_enum! {
 /// Adds the richer rows of each kind of `rows` to `late` of the marks of that kind whose rebuild is `done`, in the
 /// caller's transaction. A mark that waits takes none: of a kind that was raised before, a `late` above 0 would start
 /// the rebuild at once, and not a day after the raise. The marks are locked in key order: a block of an import and an
-/// epoch of collect can add to the same ones at once.
+/// epoch of collect can add to the same ones at once. The tables of lists read the versions of an author again only with
+/// a new one, so they need a mark also where no raise made one, as after an import that left the kind at `meta`: it gets
+/// one here, older than every raise, and its rebuild is due as that of any late row.
 pub(crate) async fn add_late(
     c: &impl GenericClient,
     rows: &BTreeMap<u16, u64>,
@@ -47,6 +49,15 @@ pub(crate) async fn add_late(
         .values()
         .map(|n| i64::try_from(*n).unwrap_or(i64::MAX))
         .collect();
+    c.execute(
+        "INSERT INTO level_raise (tbl, kind, raised, state, rebuilt_at) \
+         SELECT tbl, kind, to_timestamp(0), 'done', now() \
+         FROM (VALUES ('list_span', 3), ('list_span', 10000), ('write_relay_span', 10002)) AS lists (tbl, kind) \
+         WHERE kind = ANY($1) ORDER BY tbl, kind ON CONFLICT (tbl, kind) DO NOTHING",
+        &[&kinds],
+    )
+    .await
+    .map_err(pg_error("mark the lists for their late rows"))?;
     c.execute(
         "WITH held AS (SELECT tbl, kind FROM level_raise WHERE kind = ANY($1) AND state = 'done' \
                        ORDER BY tbl, kind FOR UPDATE) \
@@ -73,7 +84,8 @@ mod tests {
 
     // Property: two transactions that each add 1 to one kind at once give 2: the second waits for the first and adds to
     // what it left, for each table of the kind; one that rolls back adds nothing. A mark that waits or is rebuilt now,
-    // and a kind with no mark, take none, and no kind at all is no statement. Source of truth: docs/spec/statistics.md#level-raise, rule 4, and the rows written here.
+    // and a kind with no mark, take none, but for the kinds of the lists, which get a mark; no kind at all is no
+    // statement. Source of truth: docs/spec/statistics.md#level-raise, rule 4, and the rows written here.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn add_late_rows() {
         let db = TempDb::postgres_only().await;
@@ -135,5 +147,16 @@ mod tests {
         assert_eq!(marks().await, want);
         add_late(db.postgres(), &rows(&[])).await.unwrap();
         assert_eq!(marks().await, want);
+
+        for _ in 0..2 {
+            let lists = rows(&[(3, 1), (10_000, 2), (10_002, 3)]);
+            add_late(db.postgres(), &lists).await.unwrap();
+        }
+        let lists = [
+            "list_span 3 2",
+            "list_span 10000 4",
+            "write_relay_span 10002 6",
+        ];
+        assert_eq!(marks().await, [&want[..], &lists].concat());
     }
 }

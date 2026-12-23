@@ -552,7 +552,6 @@ async fn needed(
         if table.of_census() { census } else { closed }
     };
     let canon = loaded(session).await?;
-    let lacks_refetched = job::lacks_refetched(&session.pg).await?;
     for table in tables()?.into_iter().filter(ready) {
         let name = table.name();
         let stands = derived::get(&session.pg, name).await?.is_some_and(|row| {
@@ -561,14 +560,20 @@ async fn needed(
                 && !(table.relays() && row.canon != canon)
         });
         let marks = level_raise::due(session, name, now).await?;
-        let is_asked = asked.contains(&lock_of(name)) || (name == "deletion" && lacks_refetched);
-        let is_pruned = match table {
-            Table::Day(step) => match step.lists() {
-                Some(kinds) => last_prune(job, kinds).await? > pruned(session, name).await?,
-                None => false,
-            },
-            _ => false,
+        let lists = match table {
+            Table::Day(step) => step.lists(),
+            _ => None,
         };
+        let is_pruned = match lists {
+            Some(kinds) => last_prune(job, kinds).await? > pruned(session, name).await?,
+            None => false,
+        };
+        let tags_of = lists.or((name == "deletion").then_some(OF_DELETION));
+        let is_asked = asked.contains(&lock_of(name))
+            || match tags_of {
+                Some(kinds) => job::lacks_refetched(&session.pg, name, kinds).await?,
+                None => false,
+            };
         if !stands || is_asked || is_pruned || !marks.is_empty() {
             needed.tables.push(name);
         }
@@ -577,7 +582,10 @@ async fn needed(
     Ok(needed)
 }
 
-/// The last prune action that took events of `kinds`: a day writes only the authors with a new version, so the versions
+/// The kinds whose tags `deletion` reads.
+const OF_DELETION: &[u16] = &[5, 62];
+
+/// The last prune action that took events or sightings of `kinds`: a day writes only the authors with a new version, so the versions
 /// that a prune took stay in a table of lists until its rebuild (docs/spec/statistics.md#lists).
 async fn last_prune(job: Job<'_>, kinds: &[u16]) -> Result<u64, Error> {
     const FILE: &str = "last_prune";

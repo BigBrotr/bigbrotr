@@ -500,6 +500,23 @@ async fn a_table_that_always_fails_holds_back_no_other() {
     }
 }
 
+// Property: a table that is behind one that waits for its rebuild gets the days that this one holds, and the run ends
+// with no day that waits. Source of truth: the checkpoints.
+#[tokio::test]
+async fn a_table_behind_one_that_is_rebuilt_gets_its_days() {
+    let rig = Rig::new().await;
+    rig.write(&one_of_each(D, 1)).await;
+    rig.write(&one_of_each(D + 4, 2)).await;
+    rig.run(D + 4).await;
+    rig.checkpoint("relay_removal_month", D, "failed").await;
+    rig.checkpoint("current", D + 2, "rebuilding").await;
+    let run = Box::pin(day::run(rig.job(), after(D + 4), ONE));
+    let report = rig.beside_collect(run).await.unwrap().unwrap();
+    assert!(!report.waits && report.failed.is_empty(), "{report:?}");
+    let stands = ("relay_removal_month".to_owned(), D + 2, "ok".to_owned());
+    assert!(rig.checkpoints().await.contains(&stands));
+}
+
 // Property: a `sum` table whose step fails while it fills `<table>_next` keeps its state and runs again; one whose step
 // fails after the mark stays `failed` with its old `done_ins`, though its rows are in place, runs no step again and has
 // one `queued` job row for its rebuild; the tables that read it wait. The causes: a constraint of `current`, then one of

@@ -134,10 +134,9 @@ async fn tables(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Tabl
     let census = census_days(job).await?.map(|days| days.1.into());
     let mut tables = Tables::read(session, closed, census).await?;
     // Between the steps of a prune the checks can count what it removes in part: no day is checked meanwhile.
-    if let Some(first) = unchecked.first()
-        && !doctor::removing(job.store).await?
-    {
-        tables.checks = Some(At {
+    if let Some(first) = unchecked.first() {
+        tables.removal = doctor::last_removal(job.store).await?;
+        tables.checks = tables.removal.map(|_| At {
             done: first - 1,
             last: closed,
             runs: true,
@@ -186,16 +185,16 @@ async fn days(
             };
             if checks {
                 let found = pass::faults(job, days, &slices).await?;
-                // Left to a run after the prune.
-                let removing = doctor::removing(job.store).await?;
-                if !removing {
+                // With a prune that began since the start of the run, also one that has ended: left to the next run.
+                let holds = doctor::last_removal(job.store).await? == tables.removal;
+                if holds {
                     session.prove().await?;
                     let took = start.elapsed();
                     doctor::put_checks(job.store, first..=last, &found, now, took).await?;
                 }
                 tables.checks = tables.checks.map(|at| At {
                     done: last,
-                    runs: !removing,
+                    runs: holds,
                     ..at
                 });
             }
@@ -329,6 +328,8 @@ struct Tables {
     at: BTreeMap<&'static str, At>,
     /// The checks of the invariants; `None`: no day waits for them, or a prune runs.
     checks: Option<At>,
+    /// The last prune action before the run; `None`: no day waits for the checks, or one runs.
+    removal: Option<u64>,
     /// The last closed insert day.
     closed: Option<Day>,
 }
@@ -363,6 +364,7 @@ impl Tables {
         Ok(Tables {
             at: tables,
             checks: None,
+            removal: None,
             closed,
         })
     }
@@ -390,11 +392,12 @@ impl Tables {
             .min()
     }
 
-    /// The last day that one pass from the day `first` on can take: up to there the same tables lack every day.
+    /// The last day that one pass from the day `first` on can take: up to there the same tables lack every day. One that
+    /// this run does not work on counts too: a table that reads it gets no day after its last one.
     fn last_with(&self, first: Day) -> Day {
         let of = |at: At| match at.next() {
             Some(day) if day == first => at.last,
-            _ => Some(at.done).filter(|&done| at.runs && done >= first),
+            _ => Some(at.done).filter(|&done| done >= first),
         };
         self.by_day()
             .map(|(_, at)| at)

@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clickhouse::query::Query;
 
 use crate::calendar;
-use crate::ops::prune::{Run, kept};
+use crate::ops::prune::kept;
 use crate::ops::{OFF_DAYS, sighted};
 use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
@@ -339,10 +339,18 @@ pub async fn is_closed(store: &Store, day: Day, today: Day) -> Result<bool, Erro
     Ok(checked >= Some(day) || last_closed(store, today).await? >= day)
 }
 
-/// Whether a `prune` or `keep` action is `running`: between its steps the two checks can count what it removes in part
-/// (docs/spec/data.md#prune-restart), and a stored count is never read again, so no day is checked meanwhile.
-pub async fn removing(store: &Store) -> Result<bool, Error> {
-    Ok(!Run::running(store).await?.is_empty())
+/// The id of the last `prune` or `keep` action, 0 with none; `None` while one is `running`. Between its steps the two
+/// checks can count what it removes in part (docs/spec/data.md#prune-restart), and a pass reads the bodies some time
+/// before it counts them: with another answer after the count than before the pass, the count is not stored, because a
+/// stored one is never read again.
+pub async fn last_removal(store: &Store) -> Result<Option<u64>, Error> {
+    let (last, running): (u64, u64) = store
+        .clickhouse()
+        .query("SELECT max(id), countIf(state = 'running') FROM prune_log FINAL")
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the last prune action"))?;
+    Ok((running == 0).then_some(last))
 }
 
 /// The insert days on which collect wrote no sightings for its bodies (`OFF_DAYS`), in order.

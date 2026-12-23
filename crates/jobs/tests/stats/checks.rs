@@ -1,6 +1,9 @@
 //! The two invariants of a closed insert day, which the day pass counts (docs/spec/statistics.md#day-faults).
 
-use crate::rig::{D, DAY, Ev, Rig, T, hex32};
+use bigbrotr_jobs::stats::day;
+use bigbrotr_jobs::stats::run::Limits;
+
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 /// The rows of `invariant_day`: the insert day, the events with no sighting, the sightings with no event.
 async fn stored(rig: &Rig) -> Vec<(i32, i64, i64)> {
@@ -86,4 +89,41 @@ async fn found_by_the_pass() {
     assert_eq!(report.days.len(), 1);
     assert!(report.days[0].steps.is_empty() && report.days[0].pass.is_some());
     assert_eq!(stored(&rig).await[3..], [(D + 3, 1, 0)]);
+}
+
+// Property: a prune that begins and ends while a pass goes on gives no fault: the pass has the body that it took, in its
+// copy, and the count is left to the next run. Source of truth: the record after the prune, which breaks no invariant.
+#[tokio::test]
+async fn a_prune_inside_the_pass_is_no_fault() {
+    let rig = Rig::new().await;
+    let ev = |n: u64| Ev::new(1, &hex32(1, n), T + n, &hex32(2, n), D);
+    rig.write(&(1..=20).map(ev).collect::<Vec<_>>()).await;
+    let row = |state: &str| {
+        format!(
+            "INSERT INTO prune_log SELECT 7, now64(3), 'author', '\"{}\"', ['sightings', 'events'], '{state}', 0, 0, \
+             now64(3) + if('{state}' = 'done', 1, 0)",
+            hex32(1, 5)
+        )
+    };
+    let prune = async {
+        while rig.read("SELECT count() FROM day_bodies").await != ["20"] {
+            tokio::task::yield_now().await;
+        }
+        rig.ch(&row("running")).await;
+        for table in ["sightings", "events"] {
+            let gone = format!("DELETE FROM {table} WHERE id = unhex('{}')", hex32(2, 5));
+            rig.ch(&gone).await;
+        }
+        rig.ch(&row("done")).await;
+    };
+    // A slice for each event, so the prune ends before the pass.
+    let slices = Limits {
+        pass: ONE,
+        ..Limits::from(1)
+    };
+    let pass = rig.beside_collect(Box::pin(day::run(rig.job(), after(D), slices)));
+    let (report, ()) = tokio::join!(pass, prune);
+    assert!(report.unwrap().unwrap().failed.is_empty());
+    rig.run(D).await;
+    assert_eq!(stored(&rig).await, [(D, 0, 0)]);
 }
