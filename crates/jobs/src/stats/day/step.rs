@@ -206,7 +206,7 @@ pub(in crate::stats) const OF_DATE: &str =
 const OF_PERIOD: &str =
     "multiIf(start < '2020-01-01', 0, start >= '2040-01-01', 1, toYYYYMM(start))";
 
-/// Every step, each one below the steps of `after`.
+/// Every step, each one below the steps of `after`: the whole tables last.
 pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "kind_day",
@@ -344,15 +344,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::WriteRelays,
     },
     Step {
-        table: "relay_list_stats",
-        pass: &[],
-        relays: true,
-        month: None,
-        after: &["author_day", "current", "write_relay_span"],
-        place: Place::Whole,
-        fill: Fill::Classes("relay_list_stats"),
-    },
-    Step {
         table: "author_relay",
         pass: &[PAIRS],
         relays: true,
@@ -360,15 +351,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::File("author_relay"),
-    },
-    Step {
-        table: "relay_declared",
-        pass: &[],
-        relays: true,
-        month: None,
-        after: &["write_relay_span", "author_relay"],
-        place: Place::Whole,
-        fill: Fill::File("relay_declared"),
     },
     Step {
         table: "arrival_spread",
@@ -462,6 +444,24 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::Reach,
+    },
+    Step {
+        table: "relay_list_stats",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &["author_day", "current", "write_relay_span"],
+        place: Place::Whole,
+        fill: Fill::Classes("relay_list_stats"),
+    },
+    Step {
+        table: "relay_declared",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &["write_relay_span", "author_relay"],
+        place: Place::Whole,
+        fill: Fill::File("relay_declared"),
     },
 ];
 

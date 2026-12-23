@@ -6,12 +6,13 @@ use bigbrotr_jobs::stats::monthly::{self, Run, Table, whole};
 use bigbrotr_jobs::stats::run::{Session, Slice};
 use bigbrotr_store::ops::prune::{self, History, Month};
 
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, hex32};
 use crate::run::{apart, at_go_ahead, limited, memory, sent, slice};
 
 pub(crate) const TABLE: Table = Table {
     name: "relay_month",
     sql: include_str!("relay_month.sql"),
+    sliced: true,
     reads: None,
 };
 
@@ -52,7 +53,7 @@ async fn due(rig: &Rig, day: i32) -> Vec<u32> {
 /// Runs `month` once `relay_day` holds the insert day `day`.
 async fn run(rig: &Rig, month: u32, day: i32) -> Run {
     rig.checkpoint("relay_day", day, "ok").await;
-    let run = monthly::run(rig.job(), &session(rig).await, TABLE, month, ONE).await;
+    let run = rig::month(rig.job(), &session(rig).await, TABLE, month, ONE).await;
     run.unwrap().unwrap()
 }
 
@@ -229,7 +230,7 @@ async fn month_kept_after_source_removed() {
     let session = session(&rig).await;
     let mut all = Vec::new();
     for month in monthly::months(rig.job(), &session, TABLE).await.unwrap() {
-        let ran = monthly::run(rig.job(), &session, TABLE, month, ONE).await;
+        let ran = rig::month(rig.job(), &session, TABLE, month, ONE).await;
         all.push((month, ran.unwrap().unwrap()));
     }
     let expected = [
@@ -282,7 +283,7 @@ async fn slices_of_k_events() {
         one,
         [format!("1 202611 1802 {D}"), format!("2 202611 1802 {D}")]
     );
-    let ran = monthly::run(rig.job(), &session(&rig).await, TABLE, 202_611, K).await;
+    let ran = rig::month(rig.job(), &session(&rig).await, TABLE, 202_611, K).await;
     assert_eq!(ran.unwrap(), Some(Run::Done { as_of: D }));
     assert_eq!(rig.read(ROWS).await, one);
     let parts = "SELECT count() > 2 FROM relay_month";
@@ -343,7 +344,7 @@ async fn cut_slices_equal_one() {
     );
 
     let store = limited(&rig, &memory(40_000_000)).await;
-    let ran = monthly::run(
+    let ran = rig::month(
         rig.job_on(&store),
         &session(&rig).await,
         TABLE,
@@ -380,7 +381,7 @@ async fn a_failed_month_stays_due() {
     let mine = session(&rig).await;
     let other = session(&rig).await;
     assert!(other.try_lock("rebuild:relay_month").await.unwrap());
-    let held = monthly::run(rig.job(), &mine, TABLE, 202_611, ONE).await;
+    let held = rig::month(rig.job(), &mine, TABLE, 202_611, ONE).await;
     assert_eq!(held.unwrap(), None);
     drop(other);
 
@@ -388,12 +389,12 @@ async fn a_failed_month_stays_due() {
     while !mine.try_lock("rebuild:relay_month").await.unwrap() {
         tokio::task::yield_now().await;
     }
-    let refused = monthly::run(rig.job_on(&collect), &mine, TABLE, 202_611, ONE).await;
+    let refused = rig::month(rig.job_on(&collect), &mine, TABLE, 202_611, ONE).await;
     assert!(refused.unwrap_err().to_string().contains("privileges"));
 
     rig.ch("ALTER TABLE relay_month ADD CONSTRAINT held CHECK relay != 1")
         .await;
-    let failed = monthly::run(rig.job(), &mine, TABLE, 202_611, ONE).await;
+    let failed = rig::month(rig.job(), &mine, TABLE, 202_611, ONE).await;
     assert!(failed.unwrap_err().to_string().contains("held"));
     assert_eq!(state(&rig).await, (D, "failed".to_owned(), vec![202_401]));
     assert_eq!(rig.read(ROWS).await, Vec::<String>::new());
@@ -403,7 +404,7 @@ async fn a_failed_month_stays_due() {
     rig.checkpoint(TABLE.name, D, "rebuilding").await;
     assert_eq!(due(&rig, D).await, NONE);
     rig.checkpoint(TABLE.name, D, "failed").await;
-    let ran = monthly::run(rig.job(), &mine, TABLE, 202_611, ONE).await;
+    let ran = rig::month(rig.job(), &mine, TABLE, 202_611, ONE).await;
     assert_eq!(ran.unwrap(), Some(Run::Done { as_of: D }));
     assert_eq!(state(&rig).await.1, "ok");
     assert_eq!(rig.read(ROWS).await, [format!("1 202611 1 {D}")]);

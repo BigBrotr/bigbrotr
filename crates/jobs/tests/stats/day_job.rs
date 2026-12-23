@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
@@ -13,7 +13,7 @@ use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, Session
 use bigbrotr_jobs::io::export::{self, ExportCmd, Said};
 use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::stats::day::{self, Report};
-use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_jobs::stats::run::{Limits, Session};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{self, Inputs};
@@ -48,10 +48,28 @@ fn failed(report: &Report) -> Vec<(&'static str, i32)> {
     report.failed.iter().map(|f| (f.table, f.day)).collect()
 }
 
-/// The steps that ended in `report`, by day.
+/// The steps of each run of days, by the last day; the whole tables of the last one are made after its other steps.
 fn steps(report: &Report) -> Vec<(i32, Vec<&'static str>)> {
-    let names = |d: &day::Done| d.steps.iter().map(|s| s.0).collect();
-    report.days.iter().map(|d| (d.day, names(d))).collect()
+    let mut steps: Vec<(i32, Vec<&'static str>)> = Vec::new();
+    for done in &report.days {
+        let names = done.steps.iter().map(|s| s.0);
+        match steps.last_mut() {
+            Some((day, all)) if *day == done.days.1 => all.extend(names),
+            _ => steps.push((done.days.1, names.collect())),
+        }
+    }
+    steps
+}
+
+/// The whole tables, the last ones of `TABLES`: they are made once, after the last day that waits.
+const WHOLE: usize = 2;
+
+/// Stores the checks of the insert days `D` to `last`, as a pass that found no fault.
+async fn checked(rig: &Rig, last: i32) {
+    let (now, took) = (SystemTime::now(), Duration::ZERO);
+    doctor::put_checks(rig.db.store(), D..=last, &[], now, took)
+        .await
+        .unwrap();
 }
 
 /// An event for every table on the insert day `day`: a note, a profile, a follow list, a mute list, a relay list and a
@@ -261,19 +279,20 @@ async fn days_oldest_first() {
         .await;
     rig.write(&one_of_each(D + 3, 3)).await;
     // Every day up to D + 2 is checked, so the closure gives no day.
-    for d in D..=D + 2 {
-        doctor::check_day(rig.db.store(), d, SystemTime::now(), ONE)
-            .await
-            .unwrap()
-            .unwrap();
-    }
+    checked(&rig, D + 2).await;
     let days = day::closed_days(rig.db.store(), after(D + 2)).await;
     assert_eq!(days.unwrap(), Vec::<i32>::new());
-    let report = rig.run(D + 2).await;
+    let one_day = Limits {
+        pass: 1,
+        ..ONE.into()
+    };
+    let report = rig.run_k(D + 2, one_day).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let by_day = TABLES[..TABLES.len() - WHOLE].to_vec();
     let all = TABLES.to_vec();
     assert_eq!(
         steps(&report),
-        [(D, all.clone()), (D + 1, all.clone()), (D + 2, all)]
+        [(D, by_day.clone()), (D + 1, by_day), (D + 2, all)]
     );
     assert_eq!(rig.checkpoints().await, all_at(D + 2));
     assert_eq!(rig.read("SELECT sum(n) FROM author_kind").await, ["12"]);
@@ -951,7 +970,6 @@ async fn closure_is_doctor_closure() {
     let live = writer(&collect).await;
     assert_eq!(closed(&rig, D + 3).await, [D, D + 1], "the next take");
     cut(&rig, live).await;
-    let checks = doctor::check_day(rig.db.store(), D, SystemTime::now(), ONE).await;
-    assert!(checks.unwrap().is_some());
+    checked(&rig, D).await;
     assert_eq!(closed(&rig, D + 3).await, [D + 1], "D is checked");
 }

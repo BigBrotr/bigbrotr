@@ -7,7 +7,7 @@ use bigbrotr_jobs::stats::run::{Session, rows};
 use bigbrotr_jobs::stats::sql;
 
 use crate::authors::three_days;
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, hex32};
 
 /// 2026-11, with the first second of it.
 pub(crate) const MONTH: u32 = 202_611;
@@ -22,7 +22,7 @@ pub(crate) fn table(name: &str) -> Table {
 /// Runs `month` of `name` with slices of `k` events up to the insert day of `relay_day`, for a table with a checkpoint.
 pub(crate) async fn run(rig: &Rig, name: &str, month: u32, k: u64) -> Result<Run, Error> {
     let session = Session::open(rig.job()).await.unwrap();
-    let ran = monthly::run(rig.job(), &session, table(name), month, k).await;
+    let ran = rig::month(rig.job(), &session, table(name), month, k).await;
     ran.map(|ran| ran.unwrap())
 }
 

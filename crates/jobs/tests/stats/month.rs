@@ -13,7 +13,7 @@ use crate::deletions::{Audit, Check, Gone, relays, say};
 use crate::monthly::{TABLE, rig as step_rig};
 use crate::overlap::{MONTH, START, run};
 use crate::rebuild::{asked, prune_before, rows};
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 /// The test table, read as one of these tables: a run is due by their five inputs.
 const STEP: Table = Table {
@@ -39,7 +39,7 @@ async fn due(rig: &Rig, day: i32) -> Vec<u32> {
 
 async fn step(rig: &Rig, month: u32) {
     let session = Session::open(rig.job()).await.unwrap();
-    let ran = monthly::run(rig.job(), &session, STEP, month, ONE).await;
+    let ran = rig::month(rig.job(), &session, STEP, month, ONE).await;
     assert!(matches!(ran.unwrap(), Some(Run::Done { .. })));
 }
 

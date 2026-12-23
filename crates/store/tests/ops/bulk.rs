@@ -13,7 +13,6 @@ use bigbrotr_store::Store;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
-use bigbrotr_store::ops::doctor::check_day;
 use bigbrotr_store::ops::{Hooks, bulk, rebuild, repair, scrub};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -476,11 +475,6 @@ async fn every_bulk_statement_has_an_id() {
         .await
         .unwrap();
     assert_eq!(doc.checked, 5);
-    let checks = check_day(db.store(), ins, SystemTime::now(), 2_000_000_000)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(checks.map(|c| c.value), [0, 0]);
     clean(&target).await;
 
     let logged: Vec<(String, String)> = db

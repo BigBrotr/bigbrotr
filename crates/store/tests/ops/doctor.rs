@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::ops::doctor::{
-    Args, Day, DoctorDoc, Invariants, RECONCILE, Severity, broken_parts, check_day, closed_days,
-    run_with,
+    Args, Day, DoctorDoc, Invariants, RECONCILE, Severity, broken_parts, closed_days, off_days,
+    put_checks, run_with,
 };
 use bigbrotr_store::ops::prune::{self, History};
 use bigbrotr_store::ops::{Hooks, OpsCmd, OpsReport, compact};
@@ -812,14 +812,47 @@ async fn stored_rows(db: &TempDb) -> Vec<(Day, String, i64)> {
         .collect()
 }
 
-/// Checks every day that `closed_days` gives at `today`, as maintain does at the smallest memory; returns those days.
+/// Stores the checks of the insert day `day` by a count of the tests, in the place of the day job.
+async fn check(db: &TempDb, day: Day) {
+    let off = off_days(db.store()).await.unwrap();
+    let mut found = Vec::new();
+    for (name, faults) in [
+        (
+            Invariant::SightingsWithoutEvent,
+            format!(
+                "SELECT count() FROM (SELECT created_at, id FROM sightings GROUP BY created_at, id HAVING min(ins) = {day}) \
+                 WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)"
+            ),
+        ),
+        (
+            Invariant::EventsWithoutSighting,
+            format!(
+                "SELECT uniqExact(created_at, id) FROM events WHERE ins = {day} AND NOT has({off:?}, ins) \
+                   AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings) \
+                   AND _partition_id NOT IN (SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) \
+                                             FROM prune_log FINAL WHERE what = 'provenance')"
+            ),
+        ),
+    ] {
+        let n: u64 = db.clickhouse().query(&faults).fetch_one().await.unwrap();
+        found.push((day, name, n));
+    }
+    put_checks(
+        db.store(),
+        day..=day,
+        &found,
+        SystemTime::now(),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
+}
+
+/// Checks every day that `closed_days` gives at `today`; returns those days.
 pub(super) async fn check_closed(db: &TempDb, today: Day) -> Vec<Day> {
     let days = closed_days(db.store(), today).await.unwrap();
-    for d in &days {
-        let checks = check_day(db.store(), *d, SystemTime::now(), SHARE_6GB)
-            .await
-            .unwrap();
-        assert!(checks.is_some(), "no prune runs: day {d} is checked");
+    for &day in &days {
+        check(db, day).await;
     }
     days
 }
@@ -992,12 +1025,7 @@ async fn day_closure() {
     );
 
     // Day D checked: the next call starts after it.
-    assert!(
-        check_day(db.store(), D, SystemTime::now(), SHARE_6GB)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    check(&db, D).await;
     assert_eq!(
         closed_days(db.store(), D + 5).await.unwrap(),
         vec![D + 1, D + 2, D + 3]
@@ -1937,40 +1965,9 @@ async fn detached_read_denied_is_an_error() {
     assert_eq!(e.exit_code(), 1);
 }
 
-// Property (race): while a prune action is `running` in `prune_log` (here one killed after its step 2: the sightings
-// of the months before M dropped, their events not yet), `check_day` stores no row, since its counts hold what the
-// action removed in part; after the action is finished, the same day is stored with 0. Source of truth: the `running`
-// row of the real prune, the record of `setup` (every body with its sightings, insert day D), and
-// docs/spec/data.md#prune-restart.
-#[tokio::test]
-async fn check_day_waits_for_a_running_prune() {
-    let (db, _, _) = super::prune::setup().await;
-    let m = super::prune::month(super::prune::M);
-    prune::before_with(
-        &another_store(&db).await,
-        m,
-        History::LiveOnly,
-        Hooks::killed(2),
-    )
-    .await
-    .unwrap();
-    assert_eq!(closed_days(db.store(), D + 1).await.unwrap(), vec![D]);
-    assert_eq!(
-        check_day(db.store(), D, SystemTime::now(), SHARE_6GB)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(stored_rows(&db).await, Vec::new());
-
-    prune::finish_running(db.store()).await.unwrap();
-    assert_eq!(check_closed(&db, D + 1).await, vec![D]);
-    assert!(stored_rows(&db).await.iter().all(|(_, _, v)| *v == 0));
-}
-
 /// The memory limit of each read of a record check in the query log of `db`, in the order the reads started:
-/// `("parts", limit)` for the count of the rows of its parts, `("day", limit)` for a read of `check_day`,
-/// `("doctor", limit)` for one of doctor, the limit "" for a read that set none; once there are `n`.
+/// `("parts", limit)` for the count of the rows of its parts, `("doctor", limit)` for one of the faults, the limit "" for a
+/// read that set none; once there are `n`.
 async fn check_limits(db: &TempDb, n: usize) -> Vec<(String, String)> {
     db.query_log(
         &format!(
@@ -1983,18 +1980,15 @@ async fn check_limits(db: &TempDb, n: usize) -> Vec<(String, String)> {
     .await
 }
 
-/// A read of a record check in `system.query_log`: the count of the rows of its parts, a read of `check_day`, or a
-/// read of doctor.
+/// A read of a record check in `system.query_log`: the count of the rows of its parts, or a read of the faults.
 const CHECK_READ: &str = "(startsWith(query, 'SELECT bitShiftRight(reinterpretAsUInt64(id)') \
-     OR startsWith(query, 'SELECT count() FROM (SELECT') \
      OR startsWith(query, 'SELECT created_at, id FROM sightings WHERE') \
      OR startsWith(query, 'SELECT DISTINCT created_at, id FROM events WHERE'))";
-/// The kind of a `CHECK_READ`: "parts", "day" or "doctor".
-const READ_KIND: &str = "multiIf(startsWith(query, 'SELECT bitShiftRight'), 'parts', \
-     startsWith(query, 'SELECT count() FROM (SELECT'), 'day', 'doctor')";
+/// The kind of a `CHECK_READ`: "parts" or "doctor".
+const READ_KIND: &str = "if(startsWith(query, 'SELECT bitShiftRight'), 'parts', 'doctor')";
 
-// Property: each read of the two record checks, by `check_day` and by doctor on the open days, the count of the rows
-// of its parts included, carries the memory limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"` (1.19 GB), 8 GB at
+// Property: each read of the two record checks by doctor on the open days, the count of the rows of its parts included,
+// carries the memory limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"` (1.19 GB), 8 GB at
 // `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's own
 // `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (2.39 GB and 18.51 GB in its table) and
 // the rule of docs/spec/data.md#write-chain.
@@ -2018,14 +2012,6 @@ async fn check_memory_follows_the_share() {
         (None, 8_000_000_000),
     ] {
         let limit = limit.to_string();
-        if let Some(share) = share {
-            let values = check_day(db.store(), D, SystemTime::now(), share)
-                .await
-                .unwrap()
-                .map(|checks| checks.map(|c| c.value));
-            assert_eq!(values, Some([1, 1]));
-            want.extend(["parts", "day", "parts", "day"].map(|r| (r.to_owned(), limit.clone())));
-        }
         // Today is D: day D is open, so doctor reads it on the record.
         let doc = run_with(
             db.store(),
@@ -2047,26 +2033,13 @@ async fn check_memory_follows_the_share() {
 }
 
 // Property (restricted, hostile input): a check that needs more memory than its limit fails as its own query, with a
-// line that names the limit, and stores no row. The share 0, whose half ClickHouse would read as no limit, gives the
-// least limit, 1 B, over which every read goes. The same check at the share of `"6GB"` then stores its row. Source of
-// truth: the engine's own error (`MEMORY_LIMIT_EXCEEDED`, code 241), the fault seeded here with SQL on D, and
+// line that names the limit. The share 0, whose half ClickHouse would read as no limit, gives the least limit, 1 B, over
+// which every read goes. Source of truth: the engine's own error (`MEMORY_LIMIT_EXCEEDED`, code 241), the fault seeded here with SQL on D, and
 // docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn check_over_its_memory_fails_alone() {
     let db = TempDb::new().await;
     lone_sighting(&db, D, 0xa1).await;
-    let e = check_day(db.store(), D, SystemTime::now(), 0)
-        .await
-        .unwrap_err();
-    let text = e.to_string();
-    assert!(
-        text.contains("check sightings_without_event of 2026-12-09 with a memory limit of 1 B")
-            && text.contains("MEMORY_LIMIT_EXCEEDED"),
-        "{text}"
-    );
-    assert_eq!(e.exit_code(), 1);
-    assert_eq!(stored_rows(&db).await, Vec::new());
-
     let e = run_with(
         db.store(),
         Args {
@@ -2082,18 +2055,6 @@ async fn check_over_its_memory_fails_alone() {
         text.contains("read the sightings without event with a memory limit of 1 B")
             && text.contains("MEMORY_LIMIT_EXCEEDED"),
         "{text}"
-    );
-
-    check_day(db.store(), D, SystemTime::now(), SHARE_6GB)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        stored_rows(&db).await,
-        vec![
-            (D, "events_without_sighting".to_owned(), 0),
-            (D, "sightings_without_event".to_owned(), 1),
-        ]
     );
 }
 
@@ -2277,7 +2238,7 @@ async fn epochs_between_the_parts_are_no_fault() {
 // share of 400 MB, with the one fault of each check counted once and each read under its limit. 500 k keys that
 // share their first 8 bytes are one bucket that no smaller bucket splits: at a share of 100 MB their read needs more
 // than its limit of 50 MB (173 MB measured) and fails as its own query (`MEMORY_LIMIT_EXCEEDED`, code 241) with a
-// line that names the check and the limit, and `check_day` stores no row. Source of truth: the faults seeded here
+// line that names the check and the limit. Source of truth: the faults seeded here
 // with SQL, the engine's own error and `system.query_log`, and docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn shared_prefix_split_deeper() {
@@ -2300,17 +2261,13 @@ async fn shared_prefix_split_deeper() {
     );
 
     keyed(&db, 500_000, &relays[..1], (0, "0123456789abcdef"), "eight").await;
-    let e = check_day(db.store(), D, SystemTime::now(), 100_000_000)
-        .await
-        .unwrap_err();
+    let e = doctor_at_share(db.store(), 100_000_000).await.unwrap_err();
     let text = e.to_string();
     assert!(
-        text.contains(
-            "check sightings_without_event of 2026-12-09 with a memory limit of 50000000 B"
-        ) && text.contains("MEMORY_LIMIT_EXCEEDED"),
+        text.contains("read the sightings without event with a memory limit of 50000000 B")
+            && text.contains("MEMORY_LIMIT_EXCEEDED"),
         "{text}"
     );
-    assert_eq!(stored_rows(&db).await, Vec::new());
 }
 
 /// The `epoch-cut` text of docs/spec/cli.md#doctor for epoch `epoch` and `k` sightings.

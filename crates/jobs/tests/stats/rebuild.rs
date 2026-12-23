@@ -16,7 +16,7 @@ use crate::author_cohort::whole_rows;
 use crate::authors::three_days;
 use crate::month::answers;
 use crate::overlap::{START, monthly_rows};
-use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
+use crate::rig::{self, A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 
 /// The monthly tables that count relays, whose rows of one key from two slices stay apart.
 const MONTHLY: [&str; 8] = [
@@ -81,7 +81,7 @@ pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
     let mut ran = Vec::new();
     for table in monthly::tables().unwrap() {
         for month in monthly::due(rig.job(), &session, table).await.unwrap() {
-            monthly::run(rig.job(), &session, table, month, ONE)
+            rig::month(rig.job(), &session, table, month, ONE)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1229,7 +1229,7 @@ async fn triggers() {
     assert!(trigger(&rig, D + 1).await.is_none());
 
     let days = rig.run(D + 2).await.days;
-    assert_eq!(days.iter().map(|d| d.day).collect::<Vec<_>>(), [D + 2]);
+    assert!(days.iter().all(|d| d.days == (D + 2, D + 2)), "{days:?}");
     assert_eq!(rig.read(AUTHORS).await, rig.read(&direct(D + 2)).await);
 }
 
