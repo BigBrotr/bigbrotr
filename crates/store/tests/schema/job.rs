@@ -405,6 +405,14 @@ async fn backup_status_of_the_rows() {
     assert_eq!((got.last_failure, got.failures), (Some(s(31)), 11));
     let shown: Vec<&str> = got.failed.iter().map(|f| f.partition.as_str()).collect();
     assert_eq!((shown.len(), shown[0], shown[9]), (10, "202411", "202402"));
+
+    // The end counts and not the start: a run refused while the daily one ran does not hide the good end of that one.
+    let daily = start("backup run", "d", 31).await;
+    job::backup_refused(pg, s(32), "no room").await.unwrap();
+    job::end_backup(pg, daily, s(33), None, None).await.unwrap();
+    let got = c.backup_status(s(40)).await.unwrap();
+    let done = run("backup run", Some("d"), 31, Some(33), State::Done, None);
+    assert_eq!(got.runs[0], done);
 }
 
 // Property: `run` makes the row `running` and keeps its first start; `save` writes the checkpoint of its row alone; a

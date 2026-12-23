@@ -360,7 +360,14 @@ pub async fn end_backup(
     Ok(())
 }
 
-/// A `backup run` refused at `at` before it took the job lock: a row that is `failed` with its `error`.
+/// The SQL condition of a row that engines with no record hold too, so a restore takes them as empty: the `done` row of
+/// a rewrite, which `migrate` writes on tables with no part (`migrations::rewrite`), and a refused `backup run`
+/// (`backup_refused`), which names no backup. Never NULL.
+pub(crate) const OF_NO_RECORD: &str = "(state = 'done' AND starts_with(name, 'migrate:') OR name = 'backup' \
+    AND state = 'failed' AND args ->> 'by' IS NOT DISTINCT FROM 'backup run' AND args ->> 'id' IS NULL)";
+
+/// A `backup run` refused at `at` before it took the job lock: a row that is `failed` with its `error` and names no
+/// backup.
 pub async fn backup_refused(
     c: &impl GenericClient,
     at: SystemTime,
@@ -483,7 +490,7 @@ pub struct FailedProof {
 pub struct BackupStatus {
     /// The end of the newest `backup run` that is `done`, by the rule of `BackupFacts::done_at`, and its backup.
     pub last_ok: Option<(SystemTime, Option<String>)>,
-    /// The newest row of each of the two commands that ended, and that of a run with no end yet.
+    /// The row of each of the two commands that ended last, by the clock of the read, and that of a run with no end yet.
     pub runs: Vec<BackupRun>,
     /// The verify cycle as the last run that knew the newest backup left it; `None` before one.
     pub cycle: Option<Cycle>,
@@ -512,8 +519,8 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
             "SELECT DISTINCT ON (args ->> 'by', ended IS NULL) args ->> 'by', args ->> 'id', started, ended, state, \
                checkpoint ->> 'error' \
              FROM job WHERE name = $1 AND args ->> 'by' IS NOT NULL AND started IS NOT NULL \
-             ORDER BY args ->> 'by', ended IS NULL, id DESC",
-            &[&BACKUP],
+             ORDER BY args ->> 'by', ended IS NULL, ended > $2, ended DESC, id DESC",
+            &[&BACKUP, &now],
         )
         .await
         .map_err(pg_error(at))?
