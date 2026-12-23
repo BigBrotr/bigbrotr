@@ -32,7 +32,6 @@ const FILES: &str = "COMPOSE_FILE";
 /// The user of every service.
 const UID: &str = "BIGBROTR_UID";
 const GID: &str = "BIGBROTR_GID";
-/// The public part of the identity key, the name that the read commands give to this installation.
 const LIMIT: &str = "BIGBROTR_MEM_";
 /// The lines of the operator that put Caddy in front of serve (docs/spec/deploy.md#compose-override).
 const PROFILES: &str = "COMPOSE_PROFILES";

@@ -286,6 +286,11 @@ impl Tallies {
         }
     }
 
+    /// The relay of `session`.
+    pub(crate) fn relay(&self, session: SessionId) -> Option<RelayId> {
+        self.of.get(&session).map(|(relay, _)| *relay)
+    }
+
     /// What the wanted ids of `session` take in RAM.
     pub(crate) fn bytes(&self, session: SessionId) -> u64 {
         self.of.get(&session).map_or(0, |(_, t)| t.bytes())

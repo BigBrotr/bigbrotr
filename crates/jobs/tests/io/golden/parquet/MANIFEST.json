@@ -611,7 +611,7 @@
         {
           "name": "remote_ids",
           "type": "UBIGINT",
-          "meaning": "neg: size of the set of the relay for the window; NULL for req and live."
+          "meaning": "neg: size of the set of the relay for the finished pieces; NULL for req and live."
         },
         {
           "name": "bytes",
@@ -1055,10 +1055,10 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 17579,
+      "bytes": 17588,
       "rows": null,
       "created_at": null,
-      "sha256": "2cc7aeebf4020cbcc1b81a9594524b227a1614630ae2702a4a9d34515acea4aa"
+      "sha256": "ffc3247df653c4906206ffe5d9745de84927c58d2206608fc01d858dd42a2f0e"
     },
     {
       "path": "checks/part-0000.parquet",

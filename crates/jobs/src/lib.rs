@@ -1,7 +1,7 @@
 //! The jobs (docs/spec/code.md#workspace): `stats` (lane data) and `io` (lane data-io). Each lane adds its tables and
 //! commands in its own module, so the two never meet in this file.
 
-use bigbrotr_core::doc::Document;
+use bigbrotr_core::doc::{Document, schema_of};
 
 pub mod io;
 pub mod stats;
@@ -20,17 +20,17 @@ impl JobsCmd {
             Document {
                 name: "export.plan",
                 major: 1,
-                schema: || schemars::schema_for!(io::export::PlanDoc),
+                schema: schema_of::<io::export::PlanDoc>,
             },
             Document {
                 name: "import",
                 major: 1,
-                schema: || schemars::schema_for!(io::import::report::Report),
+                schema: schema_of::<io::import::report::Report>,
             },
             Document {
                 name: "refetch",
                 major: 1,
-                schema: || schemars::schema_for!(io::refetch::RefetchDoc),
+                schema: schema_of::<io::refetch::RefetchDoc>,
             },
         ]
     }

@@ -4,6 +4,8 @@
 //! relays that serve nothing by id (`Hostile::AdvertisePopular`); a body comes only on the live socket of a relay
 //! whose NIP-77 set leaves the ids of the test out (`Hostile::HideFromSet`), when the test publishes it there.
 
+use std::collections::hash_map::Entry;
+
 use bigbrotr_core::Kind;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_store::migrations::Target;
@@ -681,9 +683,11 @@ async fn unserved_kept_row() {
     );
     assert_eq!(times_asked(&net, 0, &e.id), 4);
     assert!(attempts(&db, r).await.is_empty());
+    // The stop can cut a session of the newest window, whose row ends above.
     let rows = neg_rows(&db, r).await;
+    let november = |(s, _, to): &&(String, u64, u64)| s == "interrupted" && *to == DEC_1;
     assert_eq!(
-        rows.iter().filter(|(s, ..)| s == "interrupted").count(),
+        rows.iter().filter(november).count(),
         1,
         "the session of the first run: {rows:?}"
     );
@@ -1523,7 +1527,14 @@ async fn dropped_wanted_keys_leave() {
     let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
     role.hold_chain.send_replace(true);
     let (tapped, deletes) = (Arc::clone(&role.tapped), Arc::clone(&role.deletes));
-    role.until("the deletes of every body, the window held", || async {
+    let seen = std::fmt::from_fn(|f| {
+        let (deletes, held) = (&deletes, tapped.lock().unwrap().held_from.len());
+        write!(
+            f,
+            "{EVENTS} deletes, the window held: {deletes:?} deletes, {held} reports held"
+        )
+    });
+    role.until(&seen, || async {
         deletes.load(Ordering::SeqCst) == EVENTS && !tapped.lock().unwrap().held_from.is_empty()
     })
     .await;
@@ -1559,6 +1570,47 @@ async fn dropped_wanted_keys_leave() {
             .any(|p| (dropped(2)..=dropped(1)).contains(&p.1)),
         "no page with the rows of the dropped keys: {pages:?}"
     );
+}
+
+// neg::body_leaves_wanted_once. Property: the sweep delivers no body that is on its way to the chain. One NIP-77 replay
+// relay serves 2,000 events of 2023-11: each `wanted` row is deleted once, and the relay gets no `neg` sighting beside
+// its `req` one. Race: the stage waits in the middle of a copy, as the channel to the chain is full, while the sweep
+// reads two pages with the rows. Restricted: the range is proven, so no copy waits for a fallback read
+// (docs/spec/collect.md#dedupe-map). Oracles: the deletes that the stage sent; `wanted` and `sightings` read with SQL of
+// this test; docs/spec/collect.md#sweep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn body_leaves_wanted_once() {
+    const EVENTS: usize = 2_000;
+    let db = TempDb::new().await;
+    let mut own = sweep::Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let a = own.add(&db, &synthetic(EVENTS), nip77, None).await;
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, Wiring::default()).await;
+    role.hold_items.send_replace(true);
+    let (tapped, deletes) = (Arc::clone(&role.tapped), Arc::clone(&role.deletes));
+    let items = role.items.clone();
+    let full = || items.upgrade().is_some_and(|items| items.capacity() == 0);
+    role.until("the stage waits", || async { full() }).await;
+    let read = tapped.lock().unwrap().pages.len();
+    role.until("two pages of the sweep", || async {
+        let pages = &tapped.lock().unwrap().pages;
+        pages.iter().skip(read).filter(|p| p.1 > 0).count() >= 2
+    })
+    .await;
+    assert!(full());
+    role.hold_items.send_replace(false);
+    role.until("no wanted row", || async { wanted_rows(&db, a).await == 0 })
+        .await;
+    role.stop().await;
+    assert_eq!(deletes.load(Ordering::SeqCst), EVENTS);
+    let announced = db
+        .clickhouse()
+        .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'neg'")
+        .bind(a.0)
+        .fetch_one::<u64>()
+        .await
+        .unwrap();
+    assert_eq!(announced, 0);
 }
 
 // neg::sweep_reads_at_steps (review of PR #1924, must-fix 2). Property: the sweep reads `wanted` at the plan steps and
@@ -2846,6 +2898,139 @@ async fn cut_session_covers_its_pieces() {
         assert_eq!(asked.len(), once.len(), "count {count}: a body asked twice");
         assert!(!count || named <= 7_500, "{named} ids named");
     }
+}
+
+/// A closed NEG session of 2023-11: the bodies that came for it, its samples among them, and the ids that it named and
+/// that its relay had not served before it.
+#[derive(Debug)]
+struct Asked {
+    status: String,
+    covers: bool,
+    found: u64,
+    wanted: u64,
+}
+
+/// The closed NEG sessions of `relay` in 2023-11, in the order of their starts. `need`: the ids that each named;
+/// `served`: when the relay sent a body first.
+async fn asked_by_session(
+    db: &TempDb,
+    relay: RelayId,
+    need: &HashMap<SessionId, Vec<EventId>>,
+    served: &HashMap<EventId, i64>,
+) -> Vec<Asked> {
+    let rows = db
+        .clickhouse()
+        .query(
+            "SELECT id, toString(status), t_from < t_to, found, toUnixTimestamp64Milli(started) FROM sessions FINAL \
+             WHERE relay = ? AND method = 'neg' AND status != 'open' AND t_from >= ? AND t_to <= ? \
+             ORDER BY id",
+        )
+        .bind(relay.0)
+        .bind(NOV_1)
+        .bind(DEC_1)
+        .fetch_all::<(u64, String, bool, u64, i64)>()
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|(id, status, covers, found, started)| {
+            let named: BTreeSet<&EventId> =
+                need.get(&SessionId(id)).into_iter().flatten().collect();
+            let wanted = named.iter().filter(|id| served[**id] >= started).count();
+            Asked {
+                status,
+                covers,
+                found,
+                wanted: u64::try_from(wanted).unwrap(),
+            }
+        })
+        .collect()
+}
+
+// neg::closed_socket_keeps_the_window (docs/spec/collect.md#nip77, "What the relay can serve"). Property: a relay that
+// closes each connection after 300 bodies, so its connections of one hour give fewer bodies than the window has, comes to
+// the end of the window all the same. A session whose relay has no connection left covers nothing, and the next one wants
+// at most half of what came for it, 500 in any case; each session that this room cut and that got its bodies doubles it.
+// The relay sends no body twice, but the samples of a check. Source of truth: the 4,000 ids of the corpus, the served log
+// of the relay, the lists that it gave, and the rows of `sessions FINAL` and `samples`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closed_socket_keeps_the_window() {
+    const IDS: u64 = 4_000;
+    let events = synthetic(usize::try_from(IDS).unwrap());
+    let db = TempDb::new().await;
+    let log =
+        std::env::temp_dir().join(format!("bigbrotr-closed-socket-{}.log", std::process::id()));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::CloseAfter { bodies: 300 }],
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: Some(bigbrotr_replay::ServedLog::create(&log).unwrap()),
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    // Its part of `wanted` has room for all: only what the relay serves cuts a session.
+    let mut role = Role::start_with(&db, &relays, NOV_1, narrow(5 * IDS, 0)).await;
+    role.until("2023-11 covered", || async {
+        lowest(&november(&db, relay).await) == Some(NOV_1)
+    })
+    .await;
+    let need = role.tapped.lock().unwrap().need.clone();
+    role.stop().await;
+
+    assert_chain(&november(&db, relay).await);
+    assert_eq!(sweep::seen(&db, relay, "req").await, hex_ids(&events));
+
+    let lines = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    let mut served: HashMap<EventId, i64> = HashMap::new();
+    let mut twice = BTreeSet::new();
+    for line in lines.lines() {
+        let of: Vec<&str> = line.split('\t').collect();
+        if of[2] != "req" {
+            continue;
+        }
+        let mut id = [0; 32];
+        hex::decode_to_slice(of[1], &mut id).unwrap();
+        match served.entry(EventId(id)) {
+            Entry::Vacant(first) => {
+                first.insert(of[3].parse().unwrap());
+            }
+            Entry::Occupied(_) => {
+                twice.insert(EventId(id));
+            }
+        }
+    }
+    let samples = samples::samples_of(&db, relay).await;
+    let sampled: BTreeSet<EventId> = samples.iter().map(|s| s.id).collect();
+    assert!(
+        twice.is_subset(&sampled),
+        "{} bodies asked twice, {} of them samples",
+        twice.len(),
+        twice.intersection(&sampled).count()
+    );
+
+    let sessions = asked_by_session(&db, relay, &need, &served).await;
+    let mut room = u64::MAX;
+    for s in &sessions {
+        assert!(s.wanted <= room, "a room of {room}: {sessions:?}");
+        match s.status.as_str() {
+            "interrupted" => {
+                assert!(!s.covers, "{sessions:?}");
+                room = (s.found / 2).max(500);
+            }
+            // `assert_chain` holds the others: `no_credit` with a stretch, and `ok` at the end.
+            _ => room = room.saturating_mul(2),
+        }
+    }
+    assert_eq!((sessions[0].covers, sessions[0].wanted), (false, IDS));
+    let cut = sessions.iter().filter(|s| s.covers).count();
+    assert!(
+        cut > 1,
+        "no session cut by what the relay serves: {sessions:?}"
+    );
 }
 
 /// The ids that the relays named in the need lists of `role`.

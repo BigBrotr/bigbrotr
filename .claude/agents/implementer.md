@@ -67,7 +67,7 @@ train runs all; a red one comes back as a fix. After a merge of `dev`:
    word for word; the PR body has one line, `Moved to hardening: #<H>`. A
    move that the review calls wrong: build it.
    The Design or Context of #N names an artefact of a parked issue (a
-   pinned schema, a settled list or manifest, a held-out script, an exit
+   pinned schema, a pinned list or manifest, a held-out script, an exit
    row): build the feature without it; no wait and no spec conflict for
    it. The PR body names it under "Left for the harden phase".
 

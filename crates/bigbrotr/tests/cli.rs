@@ -1208,6 +1208,9 @@ fn v04_tree() {
         "--sort created_at --limit 4 --cursor abc",
         "--sort arrived_ms --cursor abc",
         "--count",
+        "--count --by day",
+        "--count --by month",
+        "--count --by kind",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
@@ -1279,6 +1282,8 @@ fn v04_tree() {
         "--order arrival",
         "--sort arrived_ms --arrived-since now",
         "--count --cursor abc",
+        "--count --by week",
+        "--by day",
         "--count --sort arrived_ms",
         "--limit 0",
     ] {

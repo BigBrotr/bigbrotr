@@ -1,7 +1,7 @@
 <a id="spec"></a>
 # BigBrotr specification
 
-This folder is the specification of BigBrotr: the decided design, one version only. Issues, pull requests and agents cite it. Where code and this specification differ, one of them is a bug: fix the code, or change the section that the issue cites in the same pull request with a `Spec change:` line. A settled or frozen item ([../ARCHITECTURE.md#what-freezes](../ARCHITECTURE.md#what-freezes)) or a `DECISIONS.md` row is never changed this way: the pull request stays a draft with a `Spec conflict: <anchor>: <reason>` line, and the planner decides ([../../AGENTS.md](../../AGENTS.md)).
+This folder is the specification of BigBrotr: the decided design, one version only. Issues, pull requests and agents cite it. Where code and this specification differ, one of them is a bug: fix the code, or change the section that the issue cites in the same pull request with a `Spec change:` line. A `DECISIONS.md` row is never changed this way: the pull request stays a draft with a `Spec conflict: <anchor>: <reason>` line, and the planner decides ([../../AGENTS.md](../../AGENTS.md)).
 
 <a id="files"></a>
 ## Files
@@ -45,7 +45,7 @@ Every number carries its status: `(measured)` with where it was measured (the te
 
 Words that assert intent or value ("censorship", "mirror", "quality", "cannot be replaced", "dead", "on purpose", "loses data") are not used for a measurement.
 
-The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages, the groups of features: a feature starts when its dependencies are closed, whatever its stage, and no stage after v0.1 has a close, an exit exam or a tag of its own. None keeps data for the next. At the tag `0.1.0`, when the last feature has merged, the logical model, the physical layout and the formats are settled. v1.0 is the harden phase: it judges every exit table, holds every long proof, and is the first release for real use (the tag `1.0.0`):
+The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages, the groups of features: a feature starts when its dependencies are closed, whatever its stage, and no stage after v0.1 has a close, an exit exam or a tag of its own. None keeps data for the next. v1.0 is the harden phase: it judges every exit table, holds every long proof, and ends with the first release, `0.1.0`, for the owner's own production. A stage name is no version, and everything may change until the release `1.0.0` ([DECISIONS.md](../../DECISIONS.md#product-and-releases)):
 
 | Release | Name | The need it serves |
 |---|---|---|
@@ -55,25 +55,25 @@ The stages that `Release:` lines name, each for one need ([product.md#releases](
 | v0.4 | read | the query core, statistics with coverage, export and import, `keep` |
 | v0.5 | observatory | the full census, NIP-66, Tor, AUTH, the audit and `refetch` |
 | v0.6 | surfaces | the HTTP API, the web pages, public mode, arm64 |
-| v0.7 | stable | `--json`, API and configuration formats to rely on, attested releases |
+| v0.7 | stable | the `--json`, API and configuration formats (frozen at `1.0.0`), attested releases |
 | v0.8 | analytics | arrival spread, answers to id checks, deletion compliance, events no audited holder still has, author-selective absence |
 | v0.9 | protocols | the archive relay and NIP-50 |
 | v0.10 | graph | follow history, counts per key, relay reach, zap receipt amounts (unverified), ranking, NIP-85 |
-| v1.0 | validate | every long proof, both freezes, the start of the upgrade promise, the first production install |
+| v1.0 | validate | the hardening, every long proof, the release `0.1.0`, the first production install |
 
 Release: —
 
 <a id="no-trail"></a>
 ## Nothing built on the way leaves a trail
 
-Only the product at v1.0 counts. Before v1.0 a change replaces what it changes, in the same pull request, with every consumer: code, tests, documents, examples and this specification. Nothing is kept for an earlier stage: no alias of an old name, no reader of an old format, no flag for an old behaviour, no second path to the same result. No stage before v1.0 keeps data ([deploy.md#upgrade](deploy.md#upgrade)), so no stage needs any of these.
+Only the product at the release `1.0.0` counts. Before it a change replaces what it changes, however large, in the same pull request, with every consumer: code, tests, documents, examples and this specification. Nothing is kept for an earlier build or an earlier `0.x` release: no alias of an old name, no reader of an old format, no flag for an old behaviour, no second path to the same result. No build before `1.0.0` keeps data ([deploy.md#upgrade](deploy.md#upgrade)), so none needs any of these.
 
-Every version mark is 1 until v1.0. Before v1.0 a change edits the definition of version 1; the marks exist for changes after v1.0. A sentence of this specification that makes a change "the next version" speaks of a change after v1.0. A new mark gets a row in this table in the pull request that adds it:
+Every version mark is 1 until `1.0.0`. Before it a change edits the definition of version 1; the marks exist for changes after it. A sentence of this specification that makes a change "the next version" speaks of a change after `1.0.0`. A new mark gets a row in this table in the pull request that adds it:
 
 | Mark | What it names | Pattern that the test reads |
 |---|---|---|
 | document name | each `--json` and API document, the export manifest, the reports of the load test and the crash drill ([api.md#documents](api.md#documents), [code.md#load-report](code.md#load-report)) | `bigbrotr\.[a-z0-9_.]+/(\d+)`, `loadtest/(\d+)(?:[^\d-]\|$)`, `crash-drill/(\d+)(?:[^\d-]\|$)` |
-| committed schema file | the JSON Schema of a settled document ([code.md#migrations](code.md#migrations)) | `schemas/[a-z0-9_.]+-(\d+)\.json` |
+| committed schema file | the JSON Schema of a document ([code.md#migrations](code.md#migrations)) | `schemas/[a-z0-9_.]+-(\d+)\.json` |
 | API path prefix | `/v1` ([api.md#versioning](api.md#versioning)) | ``(?:^\|[\s"'`(])/v(\d+)\b`` |
 | URL rules | `norm_version` ([census.md#url-rules](census.md#url-rules)) | `norm_version\s*=\s*(\d+)`, `URL rules v(\d+)` |
 | NIP-11 conformance rules | `rule_version` ([census.md#nip11-rules](census.md#nip11-rules)) | `rule_version"?\s*[:=]\s*(\d+)`, `conformance rules v(\d+)` |
@@ -83,11 +83,11 @@ Every version mark is 1 until v1.0. Before v1.0 a change edits the definition of
 | NIP-66 extended format | the label `bigbrotr-1` ([nip66.md#extended](nip66.md#extended)) | `bigbrotr-(\d+)` |
 | rank algorithm | `rank_runs.algorithm` and the NIP-85 service key ([nip85.md#service-key](nip85.md#service-key)) | `algorithm (\d+)`, `ALGORITHM: u8 = (\d+)` |
 
-The schema follows the same rule: each engine has one schema file, which a schema change edits in place until the tag `0.1.0` ([data.md#fold](data.md#fold)).
+The schema follows the same rule: each engine has one schema file, which a schema change edits in place until the tag `1.0.0` ([data.md#fold](data.md#fold)).
 
 **The check.** The gate test `schema::no_trail` ([code.md#migrations](code.md#migrations)) reads this section and checks the files of the product, each check in the paths that it names:
 
-1. Each engine has the migration file `0001_record.sql`, and every other migration file is in the test's list of files added after the tag `0.1.0`. The list is empty until that tag; the pull request that adds such a file adds it to the list. `0001_record.sql` has no statement for an earlier state of the schema: no statement starts with `ALTER TABLE`, `DROP` or `RENAME`, read statement by statement with no comment ([data.md#fold](data.md#fold)).
+1. Each engine has the migration file `0001_record.sql`, and every other migration file is in the test's list of files added after the tag `1.0.0`. The list is empty until that tag; the pull request that adds such a file adds it to the list. `0001_record.sql` has no statement for an earlier state of the schema: no statement starts with `ALTER TABLE`, `DROP` or `RENAME`, read statement by statement with no comment ([data.md#fold](data.md#fold)).
 2. No pattern of the table captures a number above 1. The test reads each pattern as its cell writes it, with `\|` read as `|`, in the syntax of the `regex` crate ([code.md#dependencies](code.md#dependencies): no look-around), one line at a time. A row whose patterns match nothing fails too, so a mark that goes also leaves the table. It reads only the paths of the product (`crates/*/src/`, `crates/*/schemas/` with the names of its files, `crates/jobs/sql/`, `migrations/`, `config/`, `deploy/`, `compose.yaml`, `docs/spec/`), and the API path prefix only where the product defines or documents its own routes (`crates/query/src/`, `crates/serve/`, `deploy/`, `docs/spec/api.md`, `docs/spec/web.md`): a test, a study of `gates/` and a tool hold relay paths such as `/v2` and test inputs, which are no mark of the product.
 3. No word of the `Words:` line below, case ignored. A word that ends in `-` matches at the start of a word, a word that starts with `_` at the end of an identifier, any other word at the start of an identifier. This check reads only the paths where a name belongs to the product: `migrations/`, `config/`, `deploy/`, `crates/*/schemas/` and `compose.yaml`. Why: over every file the list found 82 lines on `dev` (2026-12-22), all honest names and no trail (a local `old_events`, the ClickHouse setting `old_parts_lifetime`, the S3 call `list_objects_v2`, the word "compatible"), and none in these paths.
 4. No dead code that the lint cannot see, and from the tag `0.1.0` no table that nothing reads. No `allow` and no `expect` under `crates/*/src/` names the lint `dead_code`, in any form of the attribute (alone, after other lints, with a reason, over several lines, inside `cfg_attr`), so the lint of the gate (`clippy -D warnings`, [code.md#ci](code.md#ci)) fails on a field of the configuration or the flag types that no code reads, as long as no derived trait reads the field. In the build phase a part is built before the code that reads it: the line `Dead code:` below names the files that may hold the attribute, each with the issue that uses or removes the code. The pull request of that issue takes its file off the line, and a file of the line that holds no such attribute fails. One file stays on it: the function `shipped_text` of `crates/net/src/addr/cdn.rs` runs only in the build script of the crate, which includes the file, and the binary reads the copy that the script writes. From the tag `0.1.0`, every table of the schema files is read: a `FROM` or a `JOIN` names it in SQL text under `crates/*/src/` or `crates/jobs/sql/`, or in a view or a dictionary source of the schema files; a `bb` view is an interface for SQL users and counts as read. The table check is not in the test before that tag, and #2246 adds it: in the build phase a table is built before the code that reads it (`prune_keys` and `level_raise` on 2026-12-22). No check covers a column that no code reads; the review and the simplify sweep of the close look for one.
@@ -459,7 +459,7 @@ client accepts a value that it does not know.
 | key of an item | `by` of `events` and `author-volume` | `kind`, `nip`, `family`, `all` | yes |
 | headline change | `what` of `changes` | `revised`, `coverage_fell` | yes |
 | replication count | `count_by` | `seen_at_any_time`, `held_at_last_audit`, `content_groups` | yes |
-| count basis | `basis` | `distinct_ids`, `statistics` | yes |
+| count basis | `basis` | `distinct_ids`, `locator`, `statistics` | yes |
 | provenance | `provenance` | `all`, `off` | no |
 | role | the keys of `roles` | `collect`, `census`, `serve`, `maintain` | no |
 | role state | `roles.<role>.state` | `running`, `idle`, `paused`, `stopped`, `stale` | yes |

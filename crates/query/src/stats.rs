@@ -7,7 +7,7 @@ mod authors;
 mod collection;
 mod cursor;
 mod deletions;
-mod events;
+pub(crate) mod events;
 mod frame;
 mod overlap;
 mod relay;

@@ -8,7 +8,8 @@ use super::{EventBody, Marks, Missing, Page, Stored};
 
 format_word!(EventsFormat, "bigbrotr.events/1");
 
-/// A page of events. When every kind of the filter is stored at `skip`, `items` and `next` are null and `missing`
+/// A page of events. It can have fewer items than `limit`, also none, where the request budget ended the walk early:
+/// only a null `next` is the end. When every kind of the filter is stored at `skip`, `items` and `next` are null and `missing`
 /// is `{"items": "not_collected"}`: an empty list would read as "none exist".
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EventsDoc {
@@ -23,6 +24,9 @@ pub struct EventsDoc {
     #[schemars(with = "Vec<String>")]
     pub not_found: Option<Vec<String>>,
     pub missing: Missing,
+    /// Unix seconds: every event of the filter with a later `created_at` is on this page or on one before it. Null when
+    /// `next` is, and on a page by arrival.
+    pub read_to: Option<u64>,
     #[serde(flatten)]
     pub page: Page,
 }

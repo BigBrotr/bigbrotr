@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Page {
     /// The keyset cursor of the next page: base64url, no padding, of `{"k": <sort key of the last row>, "f": <filter
-    /// hash>}`; null on the last page of a walk by `created_at`.
+    /// hash>}`; null at the end, and nowhere else: a page with it can have fewer items than asked, also none.
     pub next: Option<String>,
     /// The read path the plan chose.
     pub plan: String,

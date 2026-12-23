@@ -24,8 +24,10 @@ Read the PR text and commit messages only after you formed your findings.
    `git diff $(git merge-base origin/dev FETCH_HEAD) FETCH_HEAD` beside the
    diff at that sha. Code that reached `dev` by other PRs is not yours.
 2. First, each change under `docs/spec/`: it holds against the code and the
-   measured facts, and touches no settled or frozen item
-   (`docs/ARCHITECTURE.md`) and no `DECISIONS.md` row, else a must-fix.
+   measured facts, and contradicts no `DECISIONS.md` row, else a must-fix.
+   Until `1.0.0` everything may change (`DECISIONS.md`): "it breaks existing
+   data, users or formats", "there is no migration" and "it is much work" are
+   never a must-fix. An old form left beside the new one is a must-fix.
 3. Report. First line `Review: no must-fix` or `Review: must-fix`; second
    line `Head: <the sha you reviewed>`. Then:
    - Must fix: defects of correctness or safety, each with file, line and a
@@ -64,7 +66,7 @@ Read the PR text and commit messages only after you formed your findings.
    all, or an issue with no lane: the case is built now, a must-fix). In
    doubt, the case is normal use: a must-fix (a reconnect or a retry of a
    collector is normal use). A moved box that is the feature is a must-fix. An artefact of a parked issue
-   (a pinned schema, a settled list or manifest, a held-out script, an exit
+   (a pinned schema, a pinned list or manifest, a held-out script, an exit
    row) that the PR body names under "Left for the harden phase" is no
    must-fix.
    The first read names every point. A later read checks that each open
@@ -80,7 +82,7 @@ Read the PR text and commit messages only after you formed your findings.
    your commit, and a line `Repaired here:` for each. Else change nothing.
 
 **Mode plan** (a plan PR, `docs/LOOP.md`): read its files, `ROADMAP.md`,
-`docs/EXIT.md`, `DECISIONS.md` and `docs/ARCHITECTURE.md`. For each row that settles or freezes a
+`docs/EXIT.md`, `DECISIONS.md` and `docs/ARCHITECTURE.md`. For each row that sets or changes a
 format, a key, an engine or a durability level, answer with numbers:
 1. Is there a simpler mechanism with the same guarantee?
 2. What is lost or wrong after a crash, a retry, a restore?

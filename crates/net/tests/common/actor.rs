@@ -198,6 +198,8 @@ pub(crate) struct Run {
     pub(crate) verify: Verify,
     /// The reports beyond the sessions that the actor gives; an actor `beside` it gives the same.
     asks: Asks,
+    /// The sessions of the `Report::Asked`s so far: `next` does not give them.
+    pub(crate) asked: Vec<bigbrotr_core::SessionId>,
 }
 
 /// The parts of `Shared` that most tests leave off: the reports beyond the sessions that an actor gives
@@ -652,6 +654,7 @@ fn spawn_shared(
         bandwidth,
         verify,
         asks,
+        asked: Vec::new(),
     }
 }
 
@@ -675,10 +678,16 @@ impl Run {
 
     /// `next`, with the reply of a `Report::Checked` left to the test.
     pub(crate) async fn unjudged(&mut self) -> Report {
-        let mut report = tokio::time::timeout(LOST, self.reports.recv())
-            .await
-            .expect("no report from the actor")
-            .expect("the actor ended");
+        let mut report = loop {
+            let report = tokio::time::timeout(LOST, self.reports.recv())
+                .await
+                .expect("no report from the actor")
+                .expect("the actor ended");
+            match report {
+                Report::Asked { session } => self.asked.push(session),
+                other => break other,
+            }
+        };
         if let Report::Need { ids, reply, .. } = &mut report {
             let reply = std::mem::replace(reply, tokio::sync::oneshot::channel().0);
             let _ = reply.send(actor::Took {
@@ -728,7 +737,9 @@ impl Run {
         self.actor.join().await;
         let mut rest = Vec::new();
         while let Ok(r) = self.reports.try_recv() {
-            rest.push(r);
+            if !matches!(r, Report::Asked { .. }) {
+                rest.push(r);
+            }
         }
         rest
     }
@@ -793,6 +804,7 @@ impl Run {
             bandwidth: self.bandwidth.clone(),
             verify: self.verify.clone(),
             asks: self.asks.clone(),
+            asked: Vec::new(),
         }
     }
 }
