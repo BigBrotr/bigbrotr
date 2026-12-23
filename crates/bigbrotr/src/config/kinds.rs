@@ -1,6 +1,6 @@
 //! `default` and `[collect.kinds]` (docs/spec/config.md#kinds, #encrypted): the rules as written, the level of every
 //! kind, and which rule decides it. The levels come from the one resolver of core, `KindPolicy`; this module adds the
-//! rank of the `encrypted` group, above a class and below a number or a range, and the explanation of `--kind`.
+//! rank of the `encrypted` group, above a class and below a number or a range, and the explanation of `--kinds`.
 
 use std::fmt::Write;
 
@@ -61,7 +61,27 @@ pub(crate) struct Kinds {
     policy: KindPolicy,
 }
 
-/// Which rule decides a kind, for `--kind` and the warnings.
+impl Default for Kinds {
+    /// A file with no rule: `default = "full"`, `encrypted = "lean"` (docs/spec/config.md#defaults).
+    fn default() -> Kinds {
+        let rule = |left, level| Rule {
+            left,
+            level,
+            line: None,
+        };
+        let default = rule(Left::Default, Level::Full);
+        let encrypted = rule(Left::Encrypted, Level::Lean);
+        // The resolver refuses only a rule of the file, and there is none.
+        Kinds::new(default, encrypted, Vec::new()).unwrap_or_else(|_| Kinds {
+            default,
+            encrypted,
+            rules: Vec::new(),
+            policy: KindPolicy::all(default.level),
+        })
+    }
+}
+
+/// Which rule decides a kind, for `--kinds` and the warnings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Decision {
     pub(crate) level: Level,
