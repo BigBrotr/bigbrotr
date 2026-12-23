@@ -1,11 +1,14 @@
 //! The format `bigbrotr.export/1` and its golden folders (docs/spec/data.md#export): `golden/parquet`, the whole record
 //! of `fixture`, and `golden/jsonl`, one month of it.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Form;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::fixture::{
     self, Dir, EVENT_LINE, command, duckdb, export, files, has_duckdb, rows, sorted, sums_hold,
@@ -398,30 +401,112 @@ fn november(out: &Path) -> ExportCmd {
     }
 }
 
-// Property: an export of the record of `fixture` writes the golden folders again, byte for byte, on any database; so
-// a change of the format, or of the bytes that the engine writes, is seen here. Source of truth: the committed
-// folders, which the other tests of this file read. After a change that is meant: copy the folder that this test
-// names over `tests/io/golden`.
+/// Where a Parquet file names the ClickHouse `version` that wrote it, the last value of its footer.
+fn writer(file: &[u8], version: &str) -> Range<usize> {
+    let (release, _) = version.rsplit_once('.').unwrap();
+    let name = format!("ClickHouse version {release} (build ");
+    let at = file.windows(name.len()).rposition(|w| w == name.as_bytes());
+    let at = at.unwrap_or_else(|| panic!("no {name:?} in the file"));
+    let end = file[at..].iter().position(|b| *b == b')').unwrap();
+    at..at + end + 1
+}
+
+/// A Parquet file without the name of its writer: the text goes, and the two lengths that count it: its own, the byte
+/// before it, and the one of the footer, the four bytes before the last four.
+fn without_writer(file: &[u8], version: &str) -> Vec<u8> {
+    let Range { start, end } = writer(file, version);
+    let named = u8::try_from(end - start).unwrap();
+    let mut out = [&file[..start], &file[end..]].concat();
+    out[start - 1] = out[start - 1].wrapping_sub(named);
+    let at = out.len() - 8;
+    let length: &mut [u8; 4] = (&mut out[at..at + 4]).try_into().unwrap();
+    *length = u32::from_le_bytes(*length)
+        .wrapping_sub(named.into())
+        .to_le_bytes();
+    out
+}
+
+/// The files of a folder without what names the engine that wrote them: `software.clickhouse`, the writer in each
+/// Parquet file, and that file's size and checksum, which become those of the file without its writer.
+fn without_engine(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    let text = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+    let engine = manifest(folder)["software"]["clickhouse"].clone();
+    let version = engine.as_str().unwrap();
+    let (mut manifest, mut sums) = (text("MANIFEST.json"), text("SHA256SUMS"));
+    manifest = manifest.replacen(&format!("\"clickhouse\": {engine}"), "\"clickhouse\"", 1);
+    let mut out = BTreeMap::new();
+    for path in files(folder) {
+        let mut file = std::fs::read(folder.join(&path)).unwrap();
+        if path.ends_with(".parquet") {
+            let bare = without_writer(&file, version);
+            let sum = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+            let size = |n: usize| format!("\"path\": \"{path}\",\n      \"bytes\": {n},");
+            manifest = manifest
+                .replace(&size(file.len()), &size(bare.len()))
+                .replace(&sum(&file), &sum(&bare));
+            sums = sums.replace(&sum(&file), &sum(&bare));
+            file = bare;
+        }
+        out.insert(path, file);
+    }
+    out.insert("MANIFEST.json".to_owned(), manifest.into_bytes());
+    out.insert("SHA256SUMS".to_owned(), sums.into_bytes());
+    out
+}
+
+// Property: an export of the record of `fixture` writes the golden folders again, byte for byte but for what names the
+// engine: another patch release of ClickHouse than the one that wrote them runs this test too, and the format promises
+// equal bytes for one version (docs/spec/data.md#export, "Equal bytes"). So a change of the format, of a value, of the
+// order of the rows, or of the way the engine encodes them, is seen here. Source of truth: the committed folders,
+// which the other tests of this file read. After a change that is meant: copy the folder that this test names over
+// `tests/io/golden`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn golden_is_written_again() {
     let db = fixture::record().await;
     let dir = Dir::new(&db);
     export(&db, command(&dir.join("parquet"))).await.unwrap();
     export(&db, november(&dir.join("jsonl"))).await.unwrap();
-    let (new, old) = (dir.join(""), golden(""));
-    let mut names = files(&new);
-    names.extend(files(&old));
-    names.sort();
-    names.dedup();
-    let other: Vec<String> = names
-        .into_iter()
-        .filter(|f| std::fs::read(new.join(f)).ok() != std::fs::read(old.join(f)).ok())
-        .collect();
+    let mut other = Vec::new();
+    for form in FORMS {
+        sums_hold(&dir.join(form));
+        let [new, old] = [dir.join(form), golden(form)].map(|f| without_engine(&f));
+        let names: BTreeSet<&String> = new.keys().chain(old.keys()).collect();
+        let differs = names.into_iter().filter(|f| new.get(*f) != old.get(*f));
+        other.extend(differs.map(|f| format!("{form}/{f}")));
+    }
     assert!(
         other.is_empty(),
         "other files in {}: {other:?}",
-        new.display()
+        dir.join("").display()
     );
+}
+
+// Property: `without_writer` makes the files of two versions of ClickHouse equal, also when the text of one is longer,
+// and hides nothing else: a change of any other byte stays a change. Source of truth: the footer of a golden file, and
+// the same file with the text that ClickHouse 26.8.100 would write.
+#[test]
+fn only_the_writer_is_left_out() {
+    let folder = golden("parquet");
+    let software = &manifest(&folder)["software"]["clickhouse"];
+    let version = software.as_str().unwrap();
+    let file = std::fs::read(folder.join("samples/part-0000.parquet")).unwrap();
+    let bare = without_writer(&file, version);
+    let name = writer(&file, version);
+
+    let later = format!("ClickHouse version 26.8.100 (build {})", "7b".repeat(20));
+    let longer = u8::try_from(later.len() - name.len()).unwrap();
+    assert!(longer > 0);
+    let mut other = [&file[..name.start], later.as_bytes(), &file[name.end..]].concat();
+    other[name.start - 1] += longer;
+    let at = other.len() - 8;
+    other[at] = other[at].checked_add(longer).unwrap();
+    assert_eq!(without_writer(&other, "26.8.100.7"), bare);
+
+    for at in (0..file.len()).filter(|at| !name.contains(at)) {
+        let mut changed = file.clone();
+        changed[at] ^= 1;
+        assert_ne!(without_writer(&changed, version), bare, "byte {at}");
+    }
 }
 
 // Property: `bb.event` of a golden folder gives each event of the record up to the cut with every value and mark, and
@@ -445,7 +530,7 @@ fn golden_is_the_record() {
         lines
     );
 
-    let mut seen: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut seen: BTreeMap<String, i64> = BTreeMap::new();
     for (n, event) in events
         .iter()
         .enumerate()

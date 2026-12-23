@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 /// `text` as one word of a shell. A relay URL keeps `$`, `;`, `&` and `(` of its path, and a stranger can have chosen
 /// it: in a command that a person pastes it is only text.
+// Not a parser: it quotes the text for a shell and reads nothing out of it.
 pub fn shell_word(text: &str) -> Cow<'_, str> {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_./:@%+=,".contains(&b);
     if !text.is_empty() && text.bytes().all(plain) {
