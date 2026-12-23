@@ -533,7 +533,6 @@ mod tests {
         let reader = db.reader().await;
         let q = Query::new(
             db.store_as(&reader).await,
-            db.clickhouse_as(&reader),
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Collect {
                 runs: true,

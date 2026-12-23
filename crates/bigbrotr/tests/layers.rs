@@ -502,6 +502,10 @@ const FUZZED: &[(&str, &str)] = &[
     ("from_closed", "refusal_text"),
     ("from_notice", "refusal_text"),
     ("canonical", "url_canonical"),
+    ("parse", "time_value"),
+    ("month", "time_value"),
+    ("parse_day", "time_value"),
+    ("parse_month", "time_value"),
 ];
 /// Rule 5: the only files that may insert into `events` or `sightings`.
 const WRITER_FILES: &[&str] = &["crates/store/src/writer.rs", "crates/store/src/writer/"];

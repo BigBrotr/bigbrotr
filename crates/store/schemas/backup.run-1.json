@@ -4,6 +4,12 @@
   "description": "`bigbrotr.backup.run/1`: what one `backup run` wrote and removed.",
   "type": "object",
   "properties": {
+    "bytes_written": {
+      "description": "The bytes that this run wrote: its own pieces, the PostgreSQL files and the config files.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
     "config": {
       "description": "The config files, paths under the backup's folder.",
       "type": "array",
@@ -74,6 +80,7 @@
     "config",
     "pieces",
     "pieces_shared",
+    "bytes_written",
     "expiry_after",
     "elapsed_s"
   ],

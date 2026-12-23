@@ -5,11 +5,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Guard, Live};
+use bigbrotr_store::pg::rows::job::{self, BackupRun};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
+
+use bigbrotr_core::doc::CensusRelays;
 
 use super::*;
 use crate::cli::Style;
@@ -110,19 +113,23 @@ pub(crate) fn rows(g: Governor) -> Rows {
         postgres_schema: Some(5),
         roles: Vec::new(),
         alerts: Vec::new(),
+        growth_per_day: None,
+        backup: BackupStatus::default(),
         seen: None,
     }
 }
 
-const PIPE: Style = Style {
+pub(crate) const PIPE: Style = Style {
     tty: false,
     color: false,
     quiet: false,
+    width: 80,
 };
-const TTY: Style = Style {
+pub(crate) const TTY: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    width: 80,
 };
 
 // Property: the state and the heartbeat of collect come from `at_ms` of its part, never from the time of the row,
@@ -141,11 +148,11 @@ async fn stale_collect() {
         async move {
             row::upsert(db.postgres(), &g).await.unwrap();
             let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
-            build(&read(&mut c).await.unwrap(), d, NOW)
+            build(&read(&mut c, at(NOW)).await.unwrap(), d, NOW)
         }
     };
     assert_eq!(
-        build(&read(&mut c).await.unwrap(), &d, NOW),
+        build(&read(&mut c, at(NOW)).await.unwrap(), &d, NOW),
         Err(Unread::NoRow)
     );
 
@@ -180,7 +187,7 @@ async fn stale_collect() {
         .await
         .unwrap();
     let mut c2 = Coordination::connect(&fresh.postgres_url()).await.unwrap();
-    let v = build(&read(&mut c2).await.unwrap(), &d, NOW).unwrap();
+    let v = build(&read(&mut c2, at(NOW)).await.unwrap(), &d, NOW).unwrap();
     assert_eq!(v.doc.roles.collect, None);
     assert_eq!(v.doc.verdict.state, VerdictState::Ok);
     let first = text::status(&v.doc, &PIPE);
@@ -1485,4 +1492,350 @@ fn maintain_down_printed() {
     );
     let old = build(&rows(governor(NOW, Some(p))), &derived(), NOW + 30_001).unwrap();
     assert_eq!(old.doc.verdict.fix, ["docker compose up -d collect"]);
+}
+
+// status::alerts_of_the_rows. Property: `alerts` and `warnings` hold the firing rules of this build, the critical ones
+// first, then by start, each with the severity, the value, the fix and the page of its rule; `alerts_ended` the alerts
+// that ended in the last 24 hours, that hour included, and no warning; the verdict is the first `critical` alert, then
+// the first other rule, with the fix that its line has. `RoleDown` names the role of its value. With no row of a rule
+// the three are `null`, also beside the row of the heartbeat. Hostile: a row of a name that is no rule is nowhere, and a
+// value with control characters prints inert. Source of truth: docs/spec/flow.md#alerts ("Severity and verdict") and
+// docs/spec/api.md#res-status (`alerts`, `alerts_ended`, `warnings`).
+#[test]
+fn alerts_of_the_rows() {
+    let hour = 3_600_000;
+    let of = |alerts: Vec<Alert>| {
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        rows.alerts = alerts;
+        build(&rows, &derived(), NOW).unwrap().doc
+    };
+    let firing = |name: &str, since: i64, value: &str| Alert {
+        value: Some(value.to_owned()),
+        ..alert(name, Some(since), None, None)
+    };
+    let ended = |name: &str, ago: i64| alert(name, Some(NOW - 2 * ago), Some(NOW - ago), None);
+
+    let none = of(vec![alert(HEARTBEAT, None, None, Some((NOW, None)))]);
+    assert_eq!(
+        (&none.alerts, &none.alerts_ended, &none.warnings),
+        (&None, &None, &None)
+    );
+    assert_eq!(none.verdict.state, VerdictState::Ok);
+    let quiet = of(vec![alert("DiskLow", None, None, None)]);
+    assert_eq!(quiet.alerts, Some(Vec::new()));
+    assert_eq!(quiet.alerts_ended, Some(Vec::new()));
+    assert_eq!(quiet.warnings, Some(Vec::new()));
+
+    let doc = of(vec![
+        firing("BackupLate", NOW - hour, "last backup 31 h ago"),
+        firing("DiskLow", NOW - 2 * hour, "41 GB free"),
+        firing("RoleDown", NOW - 1_000, "census status row 40 s old"),
+        firing("PartsHigh", NOW - 9 * hour, "412 parts"),
+        firing("NoRuleOfThisBuild", NOW - 9 * hour, "x"),
+        ended("RefusedHigh", 24 * hour),
+        ended("HistoryCreditZero", 24 * hour + 1),
+        ended("ListedRelayDown", hour),
+        ended("ChainSlow", hour),
+    ]);
+    let names = |list: &Option<Vec<AlertDoc>>| -> Vec<String> {
+        list.iter().flatten().map(|a| a.name.clone()).collect()
+    };
+    assert_eq!(names(&doc.alerts), ["RoleDown", "DiskLow", "BackupLate"]);
+    assert_eq!(names(&doc.warnings), ["PartsHigh"]);
+    let ended: Vec<(&str, i64)> = doc
+        .alerts_ended
+        .iter()
+        .flatten()
+        .map(|a| (a.name.as_str(), a.ended_ms))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            ("RefusedHigh", NOW - 24 * hour),
+            ("ListedRelayDown", NOW - hour)
+        ]
+    );
+    let down = &doc.alerts.as_ref().unwrap()[0];
+    let census = ["docker compose ps", "docker compose logs census"];
+    assert_eq!(
+        (down.severity, &down.fix[..]),
+        (AlertSeverity::Critical, &census.map(str::to_owned)[..])
+    );
+    assert!(down.doc.ends_with("/alerts#role-down"), "{}", down.doc);
+    assert_eq!(doc.verdict.state, VerdictState::Fail);
+    assert_eq!(doc.verdict.reason.as_deref(), Some("RoleDown"));
+    assert_eq!(doc.verdict.fix, census);
+
+    let late = of(vec![firing(
+        "BackupLate",
+        NOW - hour,
+        "last \u{1b}[31mbackup\u{202e} 31 h ago",
+    )]);
+    assert_eq!(late.verdict.state, VerdictState::Warn);
+    assert_eq!(
+        late.verdict.fix,
+        ["bigbrotr backup run", "bigbrotr backup list"]
+    );
+    let text = text::status(&late, &PIPE);
+    assert!(
+        text.starts_with("verdict\twarn\tBackupLate: last \\u{001b}[31mbackup\\u{202e} 31 h ago\n"),
+        "{text}"
+    );
+    let warned = of(vec![firing("ChainSlow", NOW - hour, "1.9 s")]);
+    assert_eq!(warned.verdict.state, VerdictState::Warn);
+    assert_eq!(names(&warned.alerts), Vec::<String>::new());
+}
+
+// status::roles_of_the_rows. Property: each role is judged at the time of the read: `stale` when its row is older than
+// 3 ticks, but `stopped` after a clean stop; collect is `paused` while every live subscription is closed, and `stale`
+// wins over it; a stale role gives verdict `fail` with `RoleDown` and the command that starts it, before any alert. A
+// role with no row is absent. A census row with `fields` `{}`, or of another shape, gives `null` counts and the line
+// `no round has ended yet`. Source of truth: docs/spec/api.md#res-status (`roles`), docs/spec/flow.md#alerts
+// (`RoleDown`) and docs/spec/cli.md#status (the table).
+#[test]
+fn roles_of_the_rows() {
+    let row = |role: Role, age_ms: i64, state: State, fields: Value| RoleStatus {
+        role,
+        at: at(NOW - age_ms),
+        state,
+        since: at(NOW - 3_600_000),
+        fields: fields.as_object().unwrap().clone(),
+    };
+    let of = |roles: Vec<RoleStatus>| {
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        rows.roles = roles;
+        build(&rows, &derived(), NOW).unwrap().doc
+    };
+    let alone = of(Vec::new());
+    assert_eq!((&alone.roles.census, &alone.roles.maintain), (&None, &None));
+
+    let counts = json!({
+        "last_check_ms": NOW - 720_000,
+        "relays": { "up": 5, "flaky": 1, "down": 2, "unknown": 0, "refusing": 1, "addresses": 7, "addresses_cdn": 0 }
+    });
+    let next = json!({ "next": [ { "job": "backup", "at_ms": NOW + 7_800_000 } ] });
+    let doc = of(vec![
+        row(Role::Census, 30_000, State::Running, counts),
+        row(Role::Maintain, 9_000, State::Idle, next),
+    ]);
+    let census = doc.roles.census.as_ref().unwrap();
+    assert_eq!(
+        (census.state, census.relays.up),
+        (RoleState::Running, Some(5))
+    );
+    let maintain = doc.roles.maintain.as_ref().unwrap();
+    assert_eq!((maintain.state, maintain.next.len()), (RoleState::Idle, 1));
+    assert_eq!(doc.verdict.state, VerdictState::Ok);
+    let text = text::status(&doc, &PIPE);
+    for line in [
+        "census\trunning\tlast check 12 min ago\tup 5\tflaky 1\tdown 2\trefuse 1\n",
+        "maintain\tidle\tnext: backup in 2 h 10 min\n",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+
+    for fields in [json!({}), json!({ "last_check_ms": "x", "relays": 7 })] {
+        let doc = of(vec![row(Role::Census, 1_000, State::Running, fields)]);
+        let census = doc.roles.census.as_ref().unwrap();
+        assert_eq!(census.last_check_ms, None);
+        assert_eq!(census.relays, CensusRelays::default());
+        let text = text::status(&doc, &PIPE);
+        let line = "\ncensus\trunning\tno round has ended yet\n";
+        assert!(text.contains(line), "{text}");
+    }
+
+    let stale = of(vec![
+        row(Role::Census, 30_001, State::Running, json!({})),
+        row(Role::Maintain, 600_000, State::Stopped, json!({})),
+    ]);
+    let states = [
+        stale.roles.census.as_ref().unwrap().state,
+        stale.roles.maintain.as_ref().unwrap().state,
+    ];
+    assert_eq!(states, [RoleState::Stale, RoleState::Stopped]);
+    assert_eq!(stale.verdict.state, VerdictState::Fail);
+    assert_eq!(stale.verdict.reason.as_deref(), Some("RoleDown"));
+    let fix = ["docker compose ps", "docker compose logs census"];
+    assert_eq!(stale.verdict.fix, fix);
+
+    let closed = |part_ms: i64| {
+        let mut g = governor(NOW, Some(part(part_ms)));
+        (g.live, g.guard) = (Live::Closed, Guard::Collection);
+        let doc = build(&rows(g), &derived(), NOW).unwrap().doc;
+        doc.roles.collect.unwrap().state
+    };
+    assert_eq!(closed(NOW), RoleState::Paused);
+    assert_eq!(closed(NOW - 30_001), RoleState::Stale);
+}
+
+// status::disk_growth. Property: with 8 daily readings that grow by 1.4 GB a day, `status disk` gives that growth, and
+// the days left are the free space above the history guard over it; with none, or with readings that end a week ago,
+// the line says that the growth is not known and the days are `null`. The readings go through PostgreSQL. Source of
+// truth: docs/spec/flow.md#growth, docs/spec/flow.md#disk ("one rule": down to the history guard), and the division by
+// hand here.
+#[tokio::test]
+async fn disk_growth() {
+    let db = TempDb::postgres_only().await;
+    let g = governor(NOW, Some(part(NOW)));
+    let free = u64::try_from(g.disk_free).unwrap();
+    row::upsert(db.postgres(), &g).await.unwrap();
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let shown = async |now: i64| {
+        // The part of collect is of `NOW`: only the growth is of `now`.
+        let v = view(&db.postgres_url(), &derived(), now)
+            .await
+            .ok()
+            .unwrap();
+        let text = text::disk(&v.disk_part(DiskFreeMin::Auto), &PIPE);
+        let line = text.lines().find(|l| l.starts_with("growth\t")).unwrap();
+        (line.to_owned(), v.doc.disk)
+    };
+    let (line, disk) = shown(NOW).await;
+    assert_eq!(line, "growth\tnot known yet");
+    assert_eq!(disk.days_to_history_guard, None);
+
+    let day = 86_400_000;
+    for n in 0..8 {
+        let bytes = 400_000_000_000 + n * 1_400_000_000;
+        let at = at(NOW - (7 - i64::try_from(n).unwrap()) * day);
+        assert!(c.put_disk_day(at, bytes).await.unwrap());
+    }
+    let (line, disk) = shown(NOW).await;
+    let days = (free - disk.history_guard_bytes) / 1_400_000_000;
+    assert!(days > 0);
+    assert_eq!(
+        disk.days_to_history_guard,
+        Some(u32::try_from(days).unwrap())
+    );
+    // 2,266 days.
+    assert_eq!(
+        line,
+        "growth\tclickhouse +1.4 GB/day over 7 days\tabout 6 years left"
+    );
+    let (line, disk) = shown(NOW + 8 * day).await;
+    assert_eq!(
+        (line.as_str(), disk.days_to_history_guard),
+        ("growth\tnot known yet", None)
+    );
+}
+
+// status::backup_of_the_rows. Property: `backup` is `null` until maintain has written the kind of its target; its
+// target is `null` with none, and then the line is left out; the cycle and the last failure are those of the rows.
+// `status backup` gives the way on: maintain that never ran is started, no target is set up, a failed or missing backup
+// is run, a failed verify is run again, and a whole one needs nothing. Hostile: the error of a run prints inert. Source
+// of truth: docs/spec/api.md#res-status (`backup`, "`\"target\": null` means read, and none"), docs/spec/cli.md#status
+// (the table "Parts").
+#[test]
+fn backup_of_the_rows() {
+    let of = |target: Option<Value>, backup: BackupStatus| {
+        let mut row = maintain(Some(json!(setup_gaps(
+            target != Some(Value::Null),
+            true,
+            true
+        ))));
+        if let Some(target) = target {
+            row.fields.insert(BACKUP_TARGET.to_owned(), target);
+        }
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        (rows.roles, rows.backup) = (vec![row], backup);
+        build(&rows, &derived(), NOW).unwrap()
+    };
+    let line = |v: &View| {
+        let text = text::status(&v.doc, &PIPE);
+        let line = text.lines().find(|l| l.starts_with("backup\t"));
+        line.map(str::to_owned)
+    };
+    let run = |by: &str, state: job::State, error: Option<&str>| BackupRun {
+        by: by.to_owned(),
+        id: Some("2027-05-12T0140Z".to_owned()),
+        started: at(NOW - 7_200_000),
+        ended: Some(at(NOW - 3_600_000)),
+        state,
+        error: error.map(str::to_owned),
+    };
+    let never = build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
+    assert_eq!(never.doc.backup, None);
+    let part = never.backup_part();
+    assert_eq!(
+        (part.target.as_deref(), &part.fix[..]),
+        (None, &text::start("maintain")[..])
+    );
+    let old = of(None, BackupStatus::default());
+    assert_eq!((&old.doc.backup, line(&old)), (&None, None));
+
+    let off = of(Some(Value::Null), BackupStatus::default());
+    assert_eq!(off.doc.backup.as_ref().unwrap().target, None);
+    assert_eq!(line(&off), None);
+    let part = off.backup_part();
+    assert_eq!(part.target.as_deref(), Some("none"));
+    assert_eq!(part.fix.last().unwrap(), "docker compose up -d");
+
+    let new = of(Some(json!("s3")), BackupStatus::default());
+    assert_eq!(line(&new).as_deref(), Some("backup\ts3\tnone yet"));
+    assert_eq!(new.backup_part().fix, ["bigbrotr backup run"]);
+
+    let whole = BackupStatus {
+        last_ok: Some((at(NOW - 3_600_000), Some("2027-05-12T0140Z".to_owned()))),
+        runs: vec![
+            run("backup run", job::State::Done, None),
+            run("backup verify", job::State::Done, None),
+        ],
+        cycle: Some(job::Cycle {
+            cycle: 3,
+            done: 41,
+            total: 112,
+        }),
+        ..BackupStatus::default()
+    };
+    let v = of(Some(json!("s3")), whole.clone());
+    assert_eq!(
+        line(&v).as_deref(),
+        Some("backup\ts3\tlast ok 1 h ago\tverified 41 of 112 partitions")
+    );
+    assert_eq!(v.backup_part().fix, Vec::<String>::new());
+
+    let mut failed = whole;
+    failed.runs = vec![
+        run(
+            "backup run",
+            job::State::Failed,
+            Some("no \u{1b}[31mroom\u{202e}"),
+        ),
+        run("backup verify", job::State::Failed, None),
+    ];
+    (failed.failures, failed.last_failure) = (1, Some(at(NOW - 3_600_000)));
+    failed.failed = vec![job::FailedProof {
+        tbl: "events".to_owned(),
+        partition: "202705".to_owned(),
+        backup: "2027-05-12T0140Z".to_owned(),
+        at: at(NOW - 3_600_000),
+        detail: Some("restore".to_owned()),
+    }];
+    let v = of(Some(json!("s3")), failed.clone());
+    assert_eq!(
+        v.doc.backup.as_ref().unwrap().verify.last_failure_ms,
+        Some(NOW - 3_600_000)
+    );
+    let part = v.backup_part();
+    assert_eq!(part.fix, ["bigbrotr backup run", "bigbrotr backup verify"]);
+    let text = text::backup_part(&part, &PIPE);
+    for line in [
+        "error\tno \\u{001b}[31mroom\\u{202e}\n",
+        "error\tits process ended before it wrote an error\n",
+        "failed\tevents/202705\t2027-05-12T0140Z\trestore\n",
+        "fix\tbigbrotr backup run\nfix\tbigbrotr backup verify\n",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    // While one of the two runs, another one only waits for its lock.
+    failed.runs.push(BackupRun {
+        ended: None,
+        ..run("backup verify", job::State::Running, None)
+    });
+    let text = text::backup_part(&of(Some(json!("s3")), failed).backup_part(), &PIPE);
+    let running = "running\tbackup verify\tstarted 2 h ago, no end yet\n";
+    assert!(
+        text.contains(running) && !text.contains("\nfix\t"),
+        "{text}"
+    );
 }

@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, Network, RelayState};
 use bigbrotr_core::url::canonical;
-use bigbrotr_store::census::{Holder, RelayCount, StoredRound};
+use bigbrotr_store::census::{Holder, Refused, RelayCount, StoredRound};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{
     CensusEpoch, CheckKind, CheckRow, Families, HostCopy, RelayCopy, Round, RoundRow,
@@ -536,8 +536,17 @@ fn health(word: &str) -> Health {
     }
 }
 
-/// The rows of `status census` that the test counts with its own SQL: relays by state and health in the order of the
-/// stored words, candidates waiting and expired, rounds `unknown`, `checks` rows.
+/// A network of this file's rows.
+fn network(word: &str) -> Network {
+    match word {
+        "clearnet" => Network::Clearnet,
+        "tor" => Network::Tor,
+        _ => panic!("{word}"),
+    }
+}
+
+/// The rows of `status census` that the test counts with its own SQL: relays by state, health and network in the order
+/// of the stored words, candidates waiting and expired, rounds `unknown`, `checks` rows.
 async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
     let state = |w: &str| match w {
         "active" => RelayState::Active,
@@ -549,7 +558,8 @@ async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
     let pg = db.postgres();
     let relays = pg
         .query(
-            "SELECT state, health, count(*) FROM relay WHERE network <> 'import' GROUP BY 1, 2 ORDER BY 1, 2",
+            "SELECT state, health, network, count(*) FROM relay WHERE network <> 'import' \
+             GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
             &[],
         )
         .await
@@ -558,7 +568,8 @@ async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
         .map(|r| RelayCount {
             state: state(r.get(0)),
             health: health(r.get(1)),
-            relays: u64::try_from(r.get::<_, i64>(2)).unwrap(),
+            network: network(r.get(2)),
+            relays: u64::try_from(r.get::<_, i64>(3)).unwrap(),
         })
         .collect();
     let candidates = |status: &'static str| async move {
@@ -650,8 +661,8 @@ async fn latest(db: &TempDb, kind: &str, relay: u32, at_ms: i64) {
 }
 
 // Property: each field of `status census` equals the test's own count (docs/spec/census.md#reading, the v0.3 lines),
-// read by the census with the ClickHouse user `census`: the relays of every pair of state and health (the placeholder
-// relay of an import is none of them, docs/spec/census.md#sources), the health and the start of each run of refusals of an `active` relay (the runs of `dormant` ones
+// read by the census with the ClickHouse user `census`: the relays of every state, health and network (the placeholder
+// relay of an import is none of them, docs/spec/census.md#sources), the health, the network and the start of each run of refusals of an `active` relay (the runs of `dormant` ones
 // are not among them), the `dormant` relays whose newest change has the reason `refused-30d` (not one that was refused
 // earlier and is dormant with `down-7d` now), the candidates waiting and expired, the newest `rounds` row by number
 // (inserted first), the rounds `unknown`, every `checks` row (of the census and of collect), and the newest `open` or
@@ -690,6 +701,10 @@ async fn status_equals_sql() {
                   generate_series(1, (i + j)::integer % 3 + 1) AS n; \
              INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
+             SELECT 'ws://' || n || '.onion', 1, (SELECT id FROM host), 'tor', 'active', 'up', now(), now(), 'seed' \
+             FROM generate_series(1, 2) AS n; \
+             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) \
              VALUES ('import:x', 1, NULL, 'import', 'dormant', 'unknown', now(), now(), 'import:7'); \
              INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
              SELECT 'wss://c' || n || '.example.com', 'clearnet', now(), 'seed', now(), \
@@ -720,7 +735,7 @@ async fn status_equals_sql() {
 
     let got = census.census_status().await.unwrap();
     let (relays, waiting, expired, unknown, rows) = counted(&db).await;
-    assert_eq!(relays.len(), 16, "{relays:?}");
+    assert_eq!(relays.len(), 17, "{relays:?}");
     assert_eq!(got.relays, relays);
     assert_eq!(
         (got.candidates_waiting, got.candidates_expired),
@@ -728,21 +743,27 @@ async fn status_equals_sql() {
     );
     assert_eq!((waiting, expired), (3, 2));
     let mut refused = got.refused.clone();
-    refused.sort_by_key(|(_, since)| *since);
+    refused.sort_by_key(|r| r.since);
     let runs = db
         .postgres()
         .query(
-            "SELECT r.health, s.refused_since FROM relay r JOIN relay_status s ON s.relay = r.id \
+            "SELECT r.health, r.network, s.refused_since FROM relay r JOIN relay_status s ON s.relay = r.id \
              WHERE r.state = 'active' AND r.health <> 'down' ORDER BY s.refused_since",
             &[],
         )
         .await
         .unwrap();
-    let runs: Vec<(Health, SystemTime)> =
-        runs.iter().map(|r| (health(r.get(0)), r.get(1))).collect();
+    let runs: Vec<Refused> = runs
+        .iter()
+        .map(|r| Refused {
+            health: health(r.get(0)),
+            network: network(r.get(1)),
+            since: r.get(2),
+        })
+        .collect();
     assert_eq!(refused, runs);
-    // 3 `up`, 1 `flaky` and 3 `unknown`; the 2 `dormant` `flaky` relays.
-    assert_eq!((runs.len(), got.dormant_refused), (7, 2));
+    // 5 `up`, 2 of them on Tor, 1 `flaky` and 3 `unknown`; the 2 `dormant` `flaky` relays.
+    assert_eq!((runs.len(), got.dormant_refused), (9, 2));
     let newest = newest_round(&db).await;
     assert_eq!(got.newest_round, newest);
     assert_eq!(newest.map(|r| (r.number, r.row.unknown)), Some((7, true)));
