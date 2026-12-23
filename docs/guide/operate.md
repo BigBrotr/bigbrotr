@@ -21,8 +21,8 @@ want to change something.
 Each first line is the answer. When something is wrong, the command to type stands under it. `status` has parts for more:
 `./bigbrotr status collect`, `history`, `relays`, `census`, `disk` and `backup`. `-v` shows the numbers behind an answer.
 
-The four roles are `collect` (reads the relays), `census` (checks them), `serve` (API and pages) and `maintain` (backup,
-alerts, repairs). If one ends, Docker starts it again, and the others go on.
+Three roles do the work: `collect` reads the relays, `census` checks them, and `maintain` has the backup, the alerts and the
+repairs. If one ends, Docker starts it again, and the others go on.
 
 ## Change what is collected
 
