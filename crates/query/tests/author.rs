@@ -21,7 +21,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
 use common::{ANSWER, budget, database, done, query, query_storing, rebuild, run, too_broad};
-use fixture::{Rec, Ss};
+use fixture::{Rec, Ss, instant};
 
 /// The insert day 2026-12-09, the last closed one.
 const D: u16 = 20_796;
@@ -938,7 +938,7 @@ async fn presences(q: &Query, n: u8) -> BTreeMap<String, String> {
         PresenceWord::Absent,
         PresenceWord::Unknown,
     ]);
-    let page = q.event_relays(&id, Some(at), &all, 100, None, ANSWER);
+    let page = q.event_relays(&id, instant(at), &all, 100, None, ANSWER);
     for item in page.await.unwrap().items {
         let word = match (item.presence, item.reason) {
             (PresenceWord::Served | PresenceWord::Announced, _) => "seen",

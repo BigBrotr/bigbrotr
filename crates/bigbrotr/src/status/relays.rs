@@ -1,0 +1,203 @@
+//! The document of `bigbrotr status relays` (docs/spec/cli.md#status, "Parts"): the relays without a live socket, the
+//! hosts paused for a refusal and the relays in backoff, each with its reason, from the rows of `relay_status`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::SystemTime;
+
+use bigbrotr_core::doc::{RoleState, every_key_required};
+use bigbrotr_core::relay_state::refuses;
+use bigbrotr_core::url::canonical;
+use bigbrotr_store::pg::rows::relay_status::{Listed, Outcome, RelayStatus, Socket};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::date::unix_ms;
+
+/// `bigbrotr.status.relays/1`: the relays that collect does not read live now, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct RelaysDoc {
+    pub(crate) format: RelaysFormat,
+    pub(crate) ok: bool,
+    pub(crate) as_of_ms: i64,
+    /// The state of collect: the lists are those of its last tick. Null before the first one.
+    pub(crate) collect: Option<RoleState>,
+    /// The age of that tick.
+    pub(crate) heartbeat_age_s: Option<u64>,
+    /// The relays without a live socket: the daily `req` revisit reads them.
+    pub(crate) revisit: Vec<Revisit>,
+    /// The hosts whose pause has not ended, the first to end first. Their relays are in no other list.
+    pub(crate) paused: Vec<PausedHost>,
+    /// The relays that wait after a failed connection, the next attempt first.
+    pub(crate) backoff: Vec<Backoff>,
+}
+format_word!(RelaysFormat, "bigbrotr.status.relays/1");
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct Revisit {
+    /// The canonical URL (URL rules v1).
+    pub(crate) url: String,
+    pub(crate) relay: i32,
+    pub(crate) reason: RevisitReason,
+}
+
+/// Why a relay has no live socket (docs/spec/collect.md#relays).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RevisitReason {
+    /// Beyond the live budget, or beyond the live sockets of one address: the rows do not tell which.
+    LiveBudgetOrAddressCap,
+}
+
+/// One paused host (docs/spec/collect.md#backoff).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct PausedHost {
+    pub(crate) host: String,
+    /// `refusing`: the run of refused rounds is 7 days or more, "refuses this installation"; else `paused`.
+    pub(crate) state: PauseState,
+    /// The end of the pause.
+    pub(crate) until_ms: i64,
+    /// The first refused round of the run; null before the census has seen one.
+    pub(crate) refused_since_ms: Option<i64>,
+    /// The answers that refused: that of the last connection of collect (`429`, `rate-limited`), else those of the last
+    /// day with one. Empty: no row holds one.
+    pub(crate) reasons: Vec<String>,
+    /// The relays of the host that collect asks.
+    pub(crate) relays: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PauseState {
+    Paused,
+    Refusing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct Backoff {
+    pub(crate) url: String,
+    pub(crate) relay: i32,
+    /// The failed attempts in a row.
+    pub(crate) attempts: i32,
+    pub(crate) next_attempt_ms: Option<i64>,
+    /// The last error, a word of docs/spec/census.md#check-result; null when the row holds none.
+    pub(crate) reason: Option<String>,
+}
+
+/// The document of `rows` (`Coordination::out_of_live`) at `now_ms`. `only`: the URLs of an explicit `[collect] relays`
+/// list, because the row of a relay that left the list keeps its last state. `collect`: its state and the age of its tick.
+pub(crate) fn document(
+    rows: &[Listed],
+    only: Option<&BTreeSet<String>>,
+    collect: Option<(RoleState, u64)>,
+    now_ms: i64,
+) -> RelaysDoc {
+    let pauses = pauses(rows, now_ms);
+    let (paused, free): (Vec<&Listed>, Vec<&Listed>) = rows
+        .iter()
+        .filter(|l| only.is_none_or(|urls| urls.contains(&l.url)))
+        .partition(|l| pauses.contains_key(&host(l)));
+    let of = |socket: Socket| free.iter().filter(move |l| l.row.tick.socket == socket);
+    let mut backoff: Vec<Backoff> = of(Socket::Backoff)
+        .map(|l| Backoff {
+            url: l.url.clone(),
+            relay: l.row.tick.relay,
+            attempts: l.row.tick.attempts,
+            next_attempt_ms: l.row.tick.next_attempt.map(unix_ms),
+            reason: l.row.tick.last_error.clone(),
+        })
+        .collect();
+    backoff.sort_by_key(|b| (b.next_attempt_ms, b.relay));
+    RelaysDoc {
+        format: RelaysFormat::V1,
+        ok: true,
+        as_of_ms: now_ms,
+        collect: collect.map(|(state, _)| state),
+        heartbeat_age_s: collect.map(|(_, age_s)| age_s),
+        revisit: of(Socket::Revisit)
+            .map(|l| Revisit {
+                url: l.url.clone(),
+                relay: l.row.tick.relay,
+                reason: RevisitReason::LiveBudgetOrAddressCap,
+            })
+            .collect(),
+        paused: paused_hosts(&paused, &pauses, now_ms),
+        backoff,
+    }
+}
+
+/// The host of a relay; a stored URL that the URL rules refuse stands for its own host.
+fn host(l: &Listed) -> String {
+    canonical(&l.url).map_or_else(|_| l.url.clone(), |u| u.host().to_owned())
+}
+
+/// The end of the pause of each paused host. The pause is one for all relays of a host, and a relay that joined it
+/// later has no pause in its own row.
+fn pauses(rows: &[Listed], now_ms: i64) -> BTreeMap<String, i64> {
+    let mut hosts = BTreeMap::new();
+    for l in rows {
+        if let Some(until_ms) = l.row.refused_until.map(unix_ms).filter(|u| *u > now_ms) {
+            let end = hosts.entry(host(l)).or_insert(until_ms);
+            *end = until_ms.max(*end);
+        }
+    }
+    hosts
+}
+
+/// The hosts of `rows`, each with its end in `pauses`.
+fn paused_hosts(rows: &[&Listed], pauses: &BTreeMap<String, i64>, now_ms: i64) -> Vec<PausedHost> {
+    let mut hosts: BTreeMap<String, Vec<&Listed>> = BTreeMap::new();
+    for l in rows {
+        hosts.entry(host(l)).or_default().push(l);
+    }
+    let mut paused: Vec<PausedHost> = hosts
+        .into_iter()
+        .map(|(host, rows)| {
+            let since = rows.iter().filter_map(|l| l.row.refused_since).min();
+            let refused_since_ms = since.map(unix_ms);
+            PausedHost {
+                until_ms: pauses.get(&host).copied().unwrap_or(now_ms),
+                host,
+                state: if refused_since_ms.is_some_and(|s| refuses(s, now_ms)) {
+                    PauseState::Refusing
+                } else {
+                    PauseState::Paused
+                },
+                refused_since_ms,
+                reasons: reasons(rows.iter().map(|l| &l.row)),
+                relays: rows.iter().map(|l| l.url.clone()).collect(),
+            }
+        })
+        .collect();
+    paused.sort_by(|a, b| (a.until_ms, &a.host).cmp(&(b.until_ms, &b.host)));
+    paused
+}
+
+/// The answers that refused a host. The census writes no outcome of its own, only the counts of `refusals_day`.
+fn reasons<'a>(rows: impl Iterator<Item = &'a RelayStatus> + Clone) -> Vec<String> {
+    let last: Option<(SystemTime, &str)> = rows
+        .clone()
+        .filter(|r| r.tick.outcome == Some(Outcome::Refused))
+        .filter_map(|r| Some((r.tick.outcome_at?, r.tick.outcome_reason.as_deref()?)))
+        .max();
+    if let Some((_, reason)) = last {
+        return vec![reason.to_owned()];
+    }
+    let day = rows
+        .clone()
+        .filter(|r| {
+            r.refusals_day
+                .as_ref()
+                .is_some_and(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+        })
+        .filter_map(|r| r.day)
+        .max();
+    let answers: BTreeSet<String> = rows
+        .filter(|r| r.day == day)
+        .filter_map(|r| r.refusals_day.as_ref()?.as_object())
+        .flat_map(|m| m.keys().cloned())
+        .collect();
+    answers.into_iter().collect()
+}

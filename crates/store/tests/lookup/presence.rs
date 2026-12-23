@@ -10,7 +10,7 @@ use bigbrotr_store::lookup::{self, EventRelayFilter};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 
-use crate::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, n64};
+use crate::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant, n64};
 
 /// One answer: word, reason ('' unless unknown), absent_as_of in ms.
 type Answer = (String, String, Option<i64>);
@@ -304,7 +304,7 @@ async fn pages(store: &Store, id: &EventId, t: i64, limit: usize) -> BTreeMap<St
         let filter = fixture::words(words);
         let mut after: Option<String> = None;
         loop {
-            let of = (Some(t), NOW_MS);
+            let of = (instant(t), NOW_MS);
             let page =
                 lookup::event_relays(store, id, of.0, of.1, &filter, limit, after.as_deref())
                     .await

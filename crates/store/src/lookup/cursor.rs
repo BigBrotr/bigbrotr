@@ -1,9 +1,10 @@
 //! The cursor of docs/spec/api.md#pagination, one form for every page of a list: base64url with no padding of
-//! `{"k": <the sort key of the last item given>, "f": <the hash of the filter>}`. A page reads only a cursor whose
-//! hash is the one of its own filter.
+//! `{"k": <the sort key of the last item given>, "f": <the hash of the filter>}`, and of the instants of page 1 (`b`)
+//! for a filter with a span. A page reads only a cursor whose hash is the one of its own filter.
 
 use std::collections::BTreeMap;
 
+use bigbrotr_core::time::{Axis, Time};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,6 +18,8 @@ pub(crate) type Fields = BTreeMap<&'static str, Value>;
 struct Cursor<K> {
     k: K,
     f: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    b: Vec<u64>,
 }
 
 /// The first 8 bytes of BLAKE3 over the canonical JSON of `filter` (keys in their order, no space), as 16 lower-case
@@ -29,21 +32,89 @@ pub(crate) fn hash(filter: &Fields) -> String {
 
 /// `next`: the cursor of the item of key `k` on a page of the filter of hash `f`.
 pub(crate) fn next<K: Serialize>(k: K, f: &str) -> String {
-    let c = Cursor { k, f: f.to_owned() };
+    write(k, f, &[])
+}
+
+fn write<K: Serialize>(k: K, f: &str, b: &[u64]) -> String {
+    let (f, b) = (f.to_owned(), b.to_vec());
     // numbers, strings and arrays of them: serde_json has no error to give for them
-    b64url(&serde_json::to_vec(&c).unwrap_or_default())
+    b64url(&serde_json::to_vec(&Cursor { k, f, b }).unwrap_or_default())
 }
 
 /// The key of `cursor`, a cursor of the filter of hash `f`: `Cursor` for one of another filter, or of another list, whose
 /// key has another form (two lists with the same filter have the same hash), `NoCursor` for a text that is no cursor.
 pub(crate) fn key<K: DeserializeOwned>(cursor: &str, f: &str) -> Result<K, LookupError> {
+    read(cursor, f).map(|c| c.k)
+}
+
+fn read<K: DeserializeOwned>(cursor: &str, f: &str) -> Result<Cursor<K>, LookupError> {
     let c: Option<Cursor<Value>> =
         from_b64url(cursor).and_then(|json| serde_json::from_slice(&json).ok());
     let c = c.ok_or(LookupError::NoCursor)?;
     if c.f != f {
         return Err(LookupError::Cursor);
     }
-    serde_json::from_value(c.k).map_err(|_| LookupError::Cursor)
+    let k = serde_json::from_value(c.k).map_err(|_| LookupError::Cursor)?;
+    Ok(Cursor { k, f: c.f, b: c.b })
+}
+
+/// The place of one page in the walk of a list whose filter has `N` times.
+pub(crate) struct Place<K, const N: usize> {
+    /// The key after which the page starts: `None` on page 1.
+    pub(crate) after: Option<K>,
+    /// The times of the filter in Unix milliseconds. A span has the instant of page 1 on every page.
+    pub(crate) at: [Option<u64>; N],
+    hash: String,
+    /// The instants of the times that are a span, in the order of the filter.
+    spans: Vec<u64>,
+}
+
+impl<K: Serialize + DeserializeOwned, const N: usize> Place<K, N> {
+    /// The page of `filter` and its `times`, by name, that `cursor` asks for at `now_ms`; the errors are those of `key`,
+    /// and a cursor with another number of spans is `Cursor`. The hash takes a span as written, so it is the same at each request.
+    pub(crate) fn of(
+        mut filter: Fields,
+        times: [(&'static str, Option<Time>); N],
+        cursor: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Place<K, N>, LookupError> {
+        let mut spans = Vec::new();
+        for (name, time) in times {
+            match time {
+                Some(Time::At(at)) => filter.insert(name, at.into()),
+                Some(Time::Back(span)) => {
+                    spans.push(Time::Back(span).resolve(Axis::Clock, now_ms));
+                    filter.insert(name, span.to_string().into())
+                }
+                None => None,
+            };
+        }
+        let hash = hash(&filter);
+        let mut after = None;
+        if let Some(text) = cursor {
+            let c: Cursor<K> = read(text, &hash)?;
+            if c.b.len() != spans.len() {
+                return Err(LookupError::Cursor);
+            }
+            (after, spans) = (Some(c.k), c.b);
+        }
+        let mut of_page_1 = spans.iter().copied();
+        let at = times.map(|(_, time)| match time? {
+            Time::At(at) => Some(at),
+            Time::Back(_) => of_page_1.next(),
+        });
+        Ok(Place {
+            after,
+            at,
+            hash,
+            spans,
+        })
+    }
+
+    /// `next`: the cursor of the item of key `k` on this page.
+    pub(crate) fn next(&self, k: K) -> String {
+        write(k, &self.hash, &self.spans)
+    }
 }
 
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

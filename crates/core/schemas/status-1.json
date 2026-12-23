@@ -235,7 +235,7 @@
           "format": "int64"
         },
         "target": {
-          "description": "The target kind (`s3`, a folder); null when no target is set.",
+          "description": "The target kind, `s3` or `file`; null when no target is set.",
           "type": [
             "string",
             "null"
@@ -250,54 +250,75 @@
       ]
     },
     "CensusRelays": {
-      "description": "The active relays by health, the refusing ones, and the distinct addresses of all of them.",
+      "description": "The active relays by health, the refusing ones, and the distinct addresses of all of them. Null while the census has\nnot counted them.",
       "type": "object",
       "properties": {
         "addresses": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
         "addresses_cdn": {
           "description": "The addresses in the CDN ranges, counted apart.",
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
         "down": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
         "flaky": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
         "refusing": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
         "unknown": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
         "up": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         }
       },
       "required": [
-        "up",
-        "flaky",
-        "down",
-        "unknown",
-        "refusing",
         "addresses",
-        "addresses_cdn"
+        "addresses_cdn",
+        "down",
+        "flaky",
+        "refusing",
+        "unknown",
+        "up"
       ]
     },
     "CensusStatus": {
@@ -475,7 +496,7 @@
           "minimum": 0
         },
         "days_to_history_guard": {
-          "description": "At the growth of the last 7 days; null while the growth is not known.",
+          "description": "At the growth of the last 7 days; null while the growth is not known, and while the tables do not grow.",
           "type": [
             "integer",
             "null"

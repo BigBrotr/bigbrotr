@@ -72,15 +72,17 @@ CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
 CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the src of its sightings; never reused
 CREATE SEQUENCE rank_run;                -- rank_runs.run, one per ranking computation; never reused (v0.10)
 
-CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
+CREATE TABLE wanted (                    -- NIP-77 ids announced without a body, and the stored ids that a refetch asks
   id       bytea,
   relay    integer REFERENCES relay(id),
   at       timestamptz NOT NULL,
   attempts smallint NOT NULL DEFAULT 0,
+  job      bigint,                       -- job.id of the refetch that asks the id; NULL: a NIP-77 id
   PRIMARY KEY (id, relay)
 );
+CREATE INDEX wanted_job ON wanted (job) WHERE job IS NOT NULL;
 
-CREATE TABLE wanted_count (              -- the rows of wanted, by relay: the sum of n over the rows of the relay
+CREATE TABLE wanted_count (              -- the NIP-77 rows of wanted, by relay: the sum of n over the rows of the relay
   relay integer NOT NULL,
   n     bigint NOT NULL                  -- the rows that one statement added (above 0) or deleted (below 0), or the sum of such rows
 );
@@ -256,7 +258,7 @@ CREATE TABLE level_raise (               -- a derived table to rebuild after a l
   kind       integer,
   raised     timestamptz NOT NULL,       -- the config_log time of the raise
   state      text NOT NULL CHECK (state IN ('waiting', 'rebuilding', 'done')),
-  late       bigint NOT NULL DEFAULT 0,  -- richer rows of the kind written after the last rebuild (import, refetch)
+  late       bigint NOT NULL DEFAULT 0,  -- richer rows of the kind written after the last rebuild (import, refetch, a live copy treated as new)
   rebuilt_at timestamptz,
   PRIMARY KEY (tbl, kind)
 );
@@ -378,7 +380,8 @@ CREATE TRIGGER batch_fence BEFORE INSERT ON batch FOR EACH ROW EXECUTE FUNCTION 
 CREATE FUNCTION wanted_count() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   INSERT INTO wanted_count (relay, n)
-    SELECT relay, CASE TG_OP WHEN 'INSERT' THEN count(*) ELSE -count(*) END FROM changed GROUP BY relay;
+    SELECT relay, CASE TG_OP WHEN 'INSERT' THEN count(*) ELSE -count(*) END FROM changed
+    WHERE job IS NULL GROUP BY relay;
   RETURN NULL;
 END
 $$;

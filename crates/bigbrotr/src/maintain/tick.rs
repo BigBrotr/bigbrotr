@@ -24,7 +24,7 @@ use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
-use crate::status::{self, MIGRATION, SETUP, STALE_MS, setup_gaps};
+use crate::status::{self, BACKUP_TARGET, MIGRATION, SETUP, STALE_MS, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
@@ -39,8 +39,9 @@ pub(crate) struct Maintain<'a> {
     pub(crate) derived: Derived,
     /// The canonical URLs of an explicit `[collect] relays` list; `None` without one.
     pub(crate) listed: Option<BTreeSet<String>>,
-    /// A backup target is set: the backup rules exist.
-    pub(crate) target: bool,
+    /// The kind of the backup target (`Address::kind`; `unknown` for a value that names none); `None` with no target:
+    /// the backup rules do not exist.
+    pub(crate) target: Option<&'static str>,
     pub(crate) disk_free_min: DiskFreeMin,
     /// The boot id of the host; `None` when this host gives none, so the repair check does not run.
     pub(crate) boot_id: Option<String>,
@@ -288,7 +289,7 @@ impl Maintain<'_> {
 
     /// The facts of the backup rules at `now`; `None` without a target.
     async fn backup(&mut self, now: SystemTime) -> Result<Option<Backup>, Error> {
-        if !self.target {
+        if self.target.is_none() {
             return Ok(None);
         }
         if let Err(e) = self.coordination.backup_target_seen(now).await {
@@ -335,7 +336,7 @@ impl Maintain<'_> {
     async fn evaluate(&mut self, now: SystemTime) -> Result<Option<Evaluation>, String> {
         self.load().await.map_err(|e| e.to_string())?;
         let now_ms = unix_ms(now);
-        let rows = crate::status::read(&mut self.coordination)
+        let rows = crate::status::read(&mut self.coordination, now)
             .await
             .map_err(|e| e.to_string())?;
         let relays = self
@@ -414,8 +415,9 @@ impl Maintain<'_> {
         let next = self.jobs.next(unix_ms(now));
         fields.insert("next".into(), serde_json::json!(next));
         let (notify, heartbeat) = self.courier.on();
-        let gaps = setup_gaps(self.target, notify, heartbeat);
+        let gaps = setup_gaps(self.target.is_some(), notify, heartbeat);
         fields.insert(SETUP.into(), serde_json::json!(gaps));
+        fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));

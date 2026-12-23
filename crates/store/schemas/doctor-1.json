@@ -107,6 +107,16 @@
     "schema": {
       "$ref": "#/$defs/Schemas"
     },
+    "setup": {
+      "description": "The parts of the installation that are not set up, as in `bigbrotr.status/1`: neither a warning nor a problem\n(v0.3).",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/SetupGap"
+      }
+    },
     "stop": {
       "description": "Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long (v0.3).",
       "anyOf": [
@@ -467,6 +477,60 @@
       "required": [
         "clickhouse",
         "postgres"
+      ]
+    },
+    "SetupGap": {
+      "description": "One part of the installation that is not set up, with the steps that close it.",
+      "type": "object",
+      "properties": {
+        "fix": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "$ref": "#/$defs/SetupId"
+        },
+        "state": {
+          "$ref": "#/$defs/SetupState"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "fix"
+      ]
+    },
+    "SetupId": {
+      "oneOf": [
+        {
+          "description": "No backup target.",
+          "type": "string",
+          "const": "backup"
+        },
+        {
+          "description": "No `notify_url`.",
+          "type": "string",
+          "const": "notify"
+        },
+        {
+          "description": "No `heartbeat_url`.",
+          "type": "string",
+          "const": "heartbeat"
+        },
+        {
+          "description": "No `[rank] seeds` (v0.10).",
+          "type": "string",
+          "const": "ranking"
+        }
+      ]
+    },
+    "SetupState": {
+      "type": "string",
+      "enum": [
+        "none",
+        "off"
       ]
     },
     "Severity": {

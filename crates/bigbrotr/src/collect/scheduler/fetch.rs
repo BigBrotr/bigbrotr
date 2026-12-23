@@ -119,6 +119,8 @@ struct Session {
     late: bool,
     /// The turn of its relay in the sweep, no open NIP-77 session.
     sweep: bool,
+    /// It asks the ids of a refetch: every other id goes first.
+    refetch: bool,
 }
 
 #[derive(Debug, Default)]
@@ -171,6 +173,7 @@ impl Fetch {
             requests: 0,
             late: false,
             sweep: false,
+            refetch: false,
         });
         let mut taken = Vec::new();
         for w in wanted {
@@ -195,6 +198,14 @@ impl Fetch {
         self.add(session, relay, wanted);
         if let Some(s) = self.sessions.get_mut(&session) {
             s.sweep = true;
+        }
+    }
+
+    /// `sweep` for ids that a refetch asks of `relay` (docs/spec/collect.md#refetch).
+    pub(crate) fn refetch(&mut self, session: SessionId, relay: RelayId, wanted: &[Wanted]) {
+        self.sweep(session, relay, wanted);
+        if let Some(s) = self.sessions.get_mut(&session) {
+            s.refetch = true;
         }
     }
 
@@ -308,6 +319,11 @@ impl Fetch {
             let after = relays.partition_point(|r| *r <= last);
             relays.rotate_left(after);
         }
+        let refetch = |s: &SessionId| self.sessions.get(s).is_some_and(|s| s.refetch);
+        relays.sort_by_key(|r| {
+            let of = self.queues.get(r);
+            of.is_some_and(|q| q.by_session.keys().all(refetch))
+        });
         let mut requests = Vec::new();
         for relay in relays {
             if requests.len() >= slots {
@@ -627,16 +643,18 @@ impl Fetch {
         }
     }
 
-    /// The ids of the next request to `relay`: at most `IDS_PER_REQUEST` of the session after the last one asked.
+    /// The ids of the next request to `relay`: at most `IDS_PER_REQUEST` of the session after the last one asked, of a
+    /// refetch only when no other session has ids there.
     fn take(&mut self, relay: RelayId) -> Option<(SessionId, Vec<EventId>)> {
         let q = self.queues.get_mut(&relay)?;
         let after = q.last.map_or(Bound::Unbounded, Bound::Excluded);
+        let refetch = |s: &SessionId| self.sessions.get(s).is_some_and(|s| s.refetch);
         let session = q
             .by_session
             .range((after, Bound::Unbounded))
             .chain(q.by_session.iter())
             .map(|(n, _)| *n)
-            .next()?;
+            .min_by_key(refetch)?;
         let set = q.by_session.get_mut(&session)?;
         let mut ids = Vec::with_capacity(set.len().min(IDS_PER_REQUEST));
         while ids.len() < IDS_PER_REQUEST {
@@ -901,6 +919,31 @@ mod tests {
             .filter(|r| asked[*r] == fewest && bytes(**r) == least)
             .min()
             .unwrap()
+    }
+
+    // Property: an id of a refetch waits for every other id. With one place the relay that has only ids of a refetch is
+    // asked last, also when its turn comes, and at a relay with both a request carries the ids of the other sessions
+    // until none is left. Source of truth: docs/spec/collect.md#refetch and the ids given here.
+    #[test]
+    fn a_refetch_goes_last() {
+        let ids = |r: std::ops::Range<u32>, holder| -> Vec<Wanted> {
+            r.map(|n| wanted(n, &[holder], 0)).collect()
+        };
+        let mut fetch = Fetch::default();
+        fetch.refetch(S1, A, &ids(0..10, A));
+        fetch.refetch(S2, B, &ids(10..20, B));
+        fetch.sweep(S3, B, &ids(20..620, B));
+        let relays = actors(&[A, B]);
+        let mut order = Vec::new();
+        while order.len() < 4 {
+            let step = step_of(&mut fetch, &none(), &relays, 1);
+            let r = only(&step.requests);
+            order.push((r.relay, r.session, r.ids.len()));
+            fetch.report(r.no, &[], &[], End::Interrupted);
+        }
+        let last: BTreeSet<_> = order.split_off(2).into_iter().collect();
+        assert_eq!(order, [(B, S3, 500), (B, S3, 100)]);
+        assert_eq!(last, BTreeSet::from([(A, S1, 10), (B, S2, 10)]));
     }
 
     /// 1 to 5 holders, 1 and 2 often; relay ids from a small pool, so bytes and ids tie.

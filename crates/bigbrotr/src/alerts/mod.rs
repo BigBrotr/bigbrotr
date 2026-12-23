@@ -23,7 +23,7 @@ use crate::render::form::size;
 use crate::status::stages::{CHAIN_HOT, MaintainSeen, PARTS_HOT};
 use crate::status::{self, Rows, STALE_MS, Unread};
 
-pub(crate) use eval::{Change, Evaluation, Previous, Starts, evaluate};
+pub(crate) use eval::{Change, Evaluation, Previous, Starts, evaluate, verdict};
 
 /// The page of the alerts in the documentation of this release.
 const PAGE: &str = concat!(
@@ -649,6 +649,16 @@ pub(crate) fn role_fix(role: &str) -> Vec<String> {
         .into_iter()
         .map(|c| c.replace("<role>", role))
         .collect()
+}
+
+/// The commands of the fix of `rule` for its firing row: those of `RoleDown` name the role that its value names first.
+pub(crate) fn fix(rule: &Rule, row: &Alert) -> Vec<String> {
+    let role = row
+        .value
+        .as_deref()
+        .and_then(|v| v.split(' ').next())
+        .filter(|_| rule.name == "RoleDown");
+    role.map_or_else(|| rule.commands(), role_fix)
 }
 
 /// The hosts refused more than once on the UTC day of `now_ms`, and the hosts with a status row of that day: the day

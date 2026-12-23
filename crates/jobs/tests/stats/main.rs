@@ -28,6 +28,7 @@ mod pass;
 mod prune;
 mod query;
 mod rebuild;
+mod refetch;
 mod relay_list_stats;
 mod relay_reach;
 mod relays;

@@ -16,8 +16,8 @@ use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 use tokio_postgres::{Client, GenericClient};
 
 use super::{
-    COMMIT_CEILING, Epoch, ImportIds, SightingRow, by_arrival_rows, by_author_rows, by_time_rows,
-    content_len, copied_ids, event_months, id_index_rows, insert_client, level_value,
+    COMMIT_CEILING, Epoch, Found, ImportIds, SightingRow, by_arrival_rows, by_author_rows,
+    by_time_rows, content_len, copied_ids, event_months, id_index_rows, insert_client, level_value,
     registry_rows, row_bytes, send, sighting_method, tag_rows,
 };
 use crate::calendar::day;
@@ -224,12 +224,11 @@ impl Epoch {
         let mut richer = 0;
         self.bodies.retain_mut(|b| match stored.get(&b.row.id) {
             None => true,
-            Some(s) if b.row.level > s.level => {
-                b.stored = Some(s.ins);
-                richer += 1;
-                true
+            Some(s) => {
+                b.stored = s.raised_by_value(b.row.level);
+                richer += u64::from(b.stored.is_some());
+                b.stored.is_some()
             }
-            Some(_) => false,
         });
         let at = |(i, b): (usize, &super::Body)| (b.row.id, i);
         self.body_at = self.bodies.iter().enumerate().map(at).collect();
@@ -278,11 +277,11 @@ async fn acknowledge(
         chain_ms,
     )
     .await?;
-    for (part, rows) in epoch.stored_bodies(&HashSet::new()) {
+    for (part, rows) in epoch.stored_bodies(&Found::new()) {
         let part = i32::try_from(part).unwrap_or(i32::MAX);
         repeats::add(&tx, repeats::Table::Events, part, rows).await?;
     }
-    level_raise::add_late(&tx, &epoch.richer_kinds()).await?;
+    level_raise::add_late(&tx, &epoch.richer_kinds(&Found::new())).await?;
     open_epoch::acknowledged(&tx, epoch.number).await?;
     set_checkpoint(&tx, job, checkpoint).await?;
     tx.commit().await.map_err(pg_error(at))
@@ -430,7 +429,7 @@ impl ImportWriter {
             self.insert_refs("events", &rows).await?;
         }
         let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
-        let (id_index, tags) = (id_index_rows(epoch), tag_rows(epoch));
+        let (id_index, tags) = (id_index_rows(epoch), tag_rows(epoch, &Found::new()));
         let (by_time, by_author) = (by_time_rows(epoch), by_author_rows(epoch));
         tokio::try_join!(
             self.insert_refs("sightings", &sightings),
