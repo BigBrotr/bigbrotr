@@ -163,11 +163,6 @@ impl Tallies {
         }
     }
 
-    /// `session` is an open NEG session.
-    pub(crate) fn holds(&self, session: SessionId) -> bool {
-        self.of.contains_key(&session)
-    }
-
     /// One piece of `session` reconciled `n` need ids.
     pub(crate) fn need(&mut self, session: SessionId, n: u64) {
         if let Some((_, t)) = self.of.get_mut(&session) {
@@ -467,7 +462,7 @@ mod tests {
                         let got = all.take(SessionId(s)).map(|t| t.end(Status::Ok, WINDOW, &counter));
                         let want = own.remove(&SessionId(s)).map(|t| t.end(Status::Ok, WINDOW, &counter));
                         prop_assert_eq!(got, want, "session {}", s);
-                        prop_assert!(!all.holds(SessionId(s)));
+                        prop_assert!(all.take(SessionId(s)).is_none());
                     }
                 }
                 for i in 0..40 {
@@ -476,7 +471,6 @@ mod tests {
                 }
             }
             for (s, t) in own {
-                prop_assert!(all.holds(s));
                 let got = all.take(s).map(|t| t.end(Status::Ok, WINDOW, &counter));
                 prop_assert_eq!(got, Some(t.end(Status::Ok, WINDOW, &counter)));
             }

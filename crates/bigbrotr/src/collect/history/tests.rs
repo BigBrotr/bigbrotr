@@ -185,6 +185,10 @@ struct Wiring {
     step_s: u64,
     /// The real time between two steps.
     every: Duration,
+    /// `Setup::visit` and `Setup::slow`, on the plan's clock. It runs far ahead of the relays, so by default neither
+    /// ends anything.
+    visit: Duration,
+    slow: Duration,
     /// The host names that do not resolve.
     down: BTreeSet<String>,
     /// `Tapped::hold_fetched` from before the runner starts.
@@ -275,6 +279,8 @@ impl Default for Wiring {
         Wiring {
             step_s: STEP_S,
             every: Duration::from_millis(200),
+            visit: Duration::MAX,
+            slow: Duration::MAX,
             down: BTreeSet::new(),
             hold_fetched: None,
             hold_from: Vec::new(),
@@ -592,7 +598,7 @@ impl Role {
             want,
             announcers,
             bounds: admit::Bounds {
-                per_relay: wiring.wanted.per_relay,
+                rows: wiring.wanted,
                 neg: neg.clone(),
             },
             metrics: metrics::register(&mut registry),
@@ -962,6 +968,8 @@ impl Role {
                 provenance: true,
                 kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,
+                visit: wiring.visit,
+                slow: wiring.slow,
                 clock: plan_clock,
                 room: wiring.room,
                 wanted: wiring.wanted,
@@ -2588,3 +2596,4 @@ mod retry;
 mod room;
 mod spot;
 mod stages;
+mod sweep;

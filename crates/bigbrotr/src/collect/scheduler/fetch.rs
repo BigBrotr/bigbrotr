@@ -14,12 +14,15 @@
 //! takes its relay when it is free (new, back from a request, or left by a session), so a step costs the freed ids
 //! and the relays with a queue, not every open id.
 //!
+//! A request that is out for too long (`late`) holds back only its own relay: its ids go to the other relays that have
+//! them, and it holds no connection of the others.
+//!
 //! Only a relay that can be asked in a step is asked at that step (`Ways::can`: it has an actor, docs/spec/collect.md#relays,
 //! and its request waits for no new connection, docs/spec/collect.md#limits): the ids queued at any other relay take a
 //! relay again, and a session of such a relay stops as `interrupted`. A relay that finds no free place in the history
 //! pool keeps its queue for a later step.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 
 use bigbrotr_core::{EventId, RelayId, SessionId};
@@ -86,6 +89,8 @@ pub(crate) struct Fetch {
     sessions: BTreeMap<SessionId, Session>,
     ids: BTreeMap<EventId, Id>,
     open: BTreeMap<u64, Request>,
+    /// The requests that are out for too long (`late`): their ids are free for other relays.
+    late: BTreeMap<u64, Request>,
     /// The ids that take their relay at the next step.
     pending: Vec<EventId>,
     /// The ids that wait for a free request of their relay.
@@ -123,7 +128,13 @@ struct Id {
     place: Place,
 }
 
-/// Where an id waits. Each place has one owner: `pending`, one queue, or one open request.
+/// The ids that wait for a request to `relay`.
+fn queued(queues: &BTreeMap<RelayId, Queue>, relay: RelayId) -> usize {
+    let of = queues.get(&relay);
+    of.map_or(0, |q| q.by_session.values().map(BTreeSet::len).sum())
+}
+
+/// Where an id waits. Each place has one owner: `pending`, one queue, or one open request; a late request owns none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Place {
     /// No session that can still ask holds it.
@@ -133,7 +144,7 @@ enum Place {
     Pending,
     /// In the queue of a relay, for a session.
     Queued(RelayId, SessionId),
-    /// In an open request: never in two.
+    /// In an open request that is not late: never in two.
     Sent,
 }
 
@@ -169,9 +180,14 @@ impl Fetch {
         }
     }
 
-    /// A running session holds `id`, or an open request carries it.
-    pub(crate) fn holds(&self, id: &EventId) -> bool {
-        self.ids.contains_key(id)
+    /// Whether the sweep may give `id` to a relay that asks it soon: no session holds it, or it waits in the queue of a
+    /// relay with more than `long` ids (docs/spec/collect.md#sweep).
+    pub(crate) fn free(&self, id: &EventId, long: usize) -> bool {
+        match self.ids.get(id).map(|e| e.place) {
+            None => true,
+            Some(Place::Queued(relay, _)) => queued(&self.queues, relay) > long,
+            Some(Place::Idle | Place::Pending | Place::Sent) => false,
+        }
     }
 
     /// The ids that `session` still waits on: 0 for a session that has ended or never started.
@@ -191,15 +207,63 @@ impl Fetch {
     }
 
     /// The relays with ids that wait for a request.
-    pub(crate) fn queued(&self) -> impl Iterator<Item = RelayId> {
+    pub(crate) fn queues(&self) -> impl Iterator<Item = RelayId> {
         self.queues.keys().copied()
+    }
+
+    /// Request `no` takes too long: no other relay waits for its answer. Its ids take a relay again, and count no attempt;
+    /// `came`: those whose bodies it brought so far. The relay gets no other request before the `report` of this one,
+    /// whose answer counts for the ids that no other request brought meanwhile.
+    pub(crate) fn late(&mut self, no: u64, came: &HashSet<EventId>) {
+        let Some(mut req) = self.open.remove(&no) else {
+            return;
+        };
+        if let Some(s) = self.sessions.get_mut(&req.session) {
+            s.requests -= 1;
+        }
+        for id in req.ids.extract_if(.., |id| came.contains(id)) {
+            self.close(&id, false);
+        }
+        for id in &req.ids {
+            self.release(*id);
+        }
+        let relay = req.relay;
+        self.late.insert(no, req);
+        // What waits behind the late request takes another relay too.
+        self.drop_queue(relay);
+    }
+
+    /// The ids of `session` that no open request carries leave it.
+    pub(crate) fn give_back(&mut self, session: SessionId) {
+        let Some(s) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        let sent = |id: &EventId| self.ids.get(id).is_some_and(|e| e.place == Place::Sent);
+        let back: Vec<EventId> = s.ids.extract_if(.., |id| !sent(id)).collect();
+        for id in back {
+            self.unqueue(&id);
+            if let Some(e) = self.ids.get_mut(&id) {
+                e.sessions.remove(&session);
+            }
+            self.release(id);
+        }
+    }
+
+    /// An open request that is not late carries `id`.
+    pub(crate) fn sent(&self, id: &EventId) -> bool {
+        self.ids.get(id).is_some_and(|e| e.place == Place::Sent)
+    }
+
+    /// A running session holds `id`.
+    pub(crate) fn holds(&self, id: &EventId) -> bool {
+        self.ids.contains_key(id)
     }
 
     /// The next requests, at most `slots` (the free fetch connections), the failed ids and the ended sessions.
     /// `served`: bytes each relay served in the last 24 h; a relay not in it served none. `ways`: the relays that can be
     /// asked now, of `relays`; each request takes its place there. No request of this step goes to another relay,
-    /// whatever an earlier step, `add` or `stop_relay` saw. A relay with an open request gets none. An open request stays
-    /// open until its `report` or the `stop_relay` of its relay, also when its relay has no way any more.
+    /// whatever an earlier step, `add` or `stop_relay` saw. A relay with an open request, late or not, gets none. An open
+    /// request stays open until its `report` or the `stop_relay` of its relay, also when its relay has no way any more.
     pub(crate) fn step(
         &mut self,
         served: &BTreeMap<RelayId, u64>,
@@ -208,7 +272,8 @@ impl Fetch {
     ) -> Step {
         self.leave(ways);
         self.place(served, ways);
-        let busy: BTreeSet<RelayId> = self.open.values().map(|r| r.relay).collect();
+        let out = self.open.values().chain(self.late.values());
+        let busy: BTreeSet<RelayId> = out.map(|r| r.relay).collect();
         let mut relays: Vec<RelayId> = self
             .queues
             .keys()
@@ -272,7 +337,7 @@ impl Fetch {
     /// The end of request `no` (`Report::Fetched`): `missed` were asked and not served, `unsent` never went out,
     /// `refused` a refusal or the host pause stopped it. Every other id of the request arrived. Returns the new
     /// `wanted.attempts` of each counted id, to write; a request that is not open (reported twice, or to a relay
-    /// stopped since) counts nothing.
+    /// stopped since) counts nothing, and a late one nothing for an id that another request carries.
     pub(crate) fn report(
         &mut self,
         no: u64,
@@ -280,7 +345,9 @@ impl Fetch {
         unsent: &[EventId],
         refused: bool,
     ) -> Vec<(EventId, u8)> {
-        let Some(req) = self.open.remove(&no) else {
+        let late = self.late.remove(&no);
+        let own = late.is_none();
+        let Some(req) = late.or_else(|| self.open.remove(&no)) else {
             return Vec::new();
         };
         let missed: BTreeSet<&EventId> = missed.iter().collect();
@@ -290,24 +357,33 @@ impl Fetch {
         for id in &req.ids {
             if unsent.contains(id) {
                 stopped = true;
-                self.release(*id);
+                if own {
+                    self.release(*id);
+                }
             } else if missed.contains(id) {
+                // The late request gave the id back, and another one that carries it says whether it comes.
+                if !own && self.sent(id) {
+                    continue;
+                }
                 let Some(e) = self.ids.get_mut(id) else {
                     continue;
                 };
                 e.attempts = e.attempts.saturating_add(1);
                 *e.asked.entry(req.relay).or_default() += 1;
                 counted.push((*id, e.attempts));
-                if e.attempts >= ATTEMPTS {
+                let failed = e.attempts >= ATTEMPTS;
+                self.unqueue(id);
+                if failed {
                     self.close(id, true);
                 } else {
                     self.release(*id);
                 }
             } else {
+                self.unqueue(id);
                 self.close(id, false);
             }
         }
-        if let Some(s) = self.sessions.get_mut(&req.session) {
+        if own && let Some(s) = self.sessions.get_mut(&req.session) {
             s.requests -= 1;
         }
         if stopped {
@@ -335,6 +411,7 @@ impl Fetch {
         for n in ended {
             self.forget(n);
         }
+        self.late.retain(|_, r| r.relay != relay);
         let gone: Vec<u64> = self
             .open
             .iter()
@@ -405,11 +482,13 @@ impl Fetch {
         }
     }
 
-    /// Each pending id takes its relay and the session that asks: a session asks its own relay first; then each
-    /// holder that can be asked and was not yet, fewest bytes first, ties by relay id; then the one asked fewest times.
-    /// So a sole holder is asked `ATTEMPTS` times. An id that no session can still ask waits idle.
+    /// Each pending id takes its relay and the session that asks: a session asks its own relay first, of several sessions
+    /// the one whose relay has the fewest ids in its queue; then each holder that can be asked and was not yet, fewest
+    /// bytes first, ties by relay id; then the one asked fewest times. So a sole holder is asked `ATTEMPTS` times. A relay
+    /// whose request is late comes after all others. An id that no session can still ask waits idle.
     fn place(&mut self, served: &BTreeMap<RelayId, u64>, ways: &Ways) {
         let bytes = |r: &RelayId| served.get(r).copied().unwrap_or(0);
+        let late: BTreeSet<RelayId> = self.late.values().map(|r| r.relay).collect();
         for id in std::mem::take(&mut self.pending) {
             let Some(e) = self.ids.get_mut(&id) else {
                 continue;
@@ -428,15 +507,15 @@ impl Fetch {
             };
             let times = |r: &RelayId| e.asked.get(r).copied().unwrap_or(0);
             let own = live()
-                .filter(|(_, r)| times(r) == 0)
-                .min_by_key(|(_, r)| (bytes(r), *r));
+                .filter(|(_, r)| times(r) == 0 && !late.contains(r))
+                .min_by_key(|(_, r)| (queued(&self.queues, *r), bytes(r), *r));
             // The own relay of a live session can be asked: `leave` stopped every other session in this step.
             let pick = own.or_else(|| {
                 let (first, _) = live().next()?;
                 e.holders
                     .iter()
                     .filter(|r| ways.can(**r))
-                    .min_by_key(|r| (times(r), bytes(r), **r))
+                    .min_by_key(|r| (late.contains(r), times(r), bytes(r), **r))
                     .map(|r| (first, *r))
             });
             e.place = match pick {
