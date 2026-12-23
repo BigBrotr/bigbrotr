@@ -360,21 +360,18 @@ impl Strip {
     }
 }
 
-/// `text` with a mark in each place where `name` stands alone, or as the start of a longer path.
+/// `text` with a mark in each place where `name` is no part of a longer word: a path also inside a longer path.
 fn without(text: String, name: &str) -> String {
     if !text.contains(name) {
         return text;
     }
-    let mark = if name.contains('/') {
-        "(path)"
-    } else {
-        "(name)"
-    };
+    let path = name.contains('/');
+    let mark = if path { "(path)" } else { "(name)" };
     let in_word = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     while let Some((before, after)) = rest.split_once(name) {
-        let part = before.ends_with(in_word) || after.starts_with(in_word);
+        let part = (!path && before.ends_with(in_word)) || after.starts_with(in_word);
         out.push_str(before);
         out.push_str(if part { name } else { mark });
         rest = after;
@@ -430,15 +427,12 @@ fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<Stri
     let here = std::env::current_dir();
     found.extend(here.map(|folder| folder.display().to_string()));
     found.extend(std::fs::read_to_string("/proc/sys/kernel/hostname"));
-    let mut values: Vec<&Value> = config["values"].as_array().into_iter().flatten().collect();
+    let settings = config["values"].as_array().into_iter().flatten();
+    let mut values: Vec<&Value> = settings.map(|setting| &setting["value"]).collect();
     while let Some(value) = values.pop() {
         match value {
             Value::Array(list) => values.extend(list),
-            Value::Object(fields) => values.extend(
-                fields
-                    .get("value")
-                    .map_or_else(|| fields.values().collect::<Vec<_>>(), |value| vec![value]),
-            ),
+            Value::Object(fields) => values.extend(fields.values()),
             Value::String(text) if !is_word(text) && canonical(text).is_err() => {
                 named(text, &mut found);
                 found.push(text.clone());
@@ -449,13 +443,17 @@ fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<Stri
     let mut names = HashSet::new();
     for name in found {
         let name = name.trim().trim_end_matches('/');
-        // A folder by its other name, and as a command for a shell writes it.
-        let real = std::fs::canonicalize(name).ok();
-        let real = real.filter(|_| name.contains('/'));
-        for name in [Some(name.to_owned()), real.map(|p| p.display().to_string())] {
-            let name = name.unwrap_or_default();
-            let word = bigbrotr_core::shell_word(&name);
-            names.extend([word.trim_matches('\'').to_owned(), name]);
+        let mut forms = vec![name.to_owned()];
+        // What a link in a path leads to.
+        if name.contains('/')
+            && let Ok(real) = std::fs::canonicalize(name)
+        {
+            forms.push(real.display().to_string());
+        }
+        for form in forms {
+            // As a command for a shell writes it.
+            let word = bigbrotr_core::shell_word(&form);
+            names.extend([word.trim_matches('\'').to_owned(), form]);
         }
     }
     names.retain(|name| {
@@ -479,7 +477,7 @@ fn named(value: &str, found: &mut Vec<String>) {
         found.push(rest.to_owned());
         return;
     }
-    let (address, after) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let (address, after) = rest.split_at(rest.find(['/', '?', '#', '&']).unwrap_or(rest.len()));
     let (login, host) = address.rsplit_once('@').unwrap_or(("", address));
     let host = match host.rsplit_once(':') {
         Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
