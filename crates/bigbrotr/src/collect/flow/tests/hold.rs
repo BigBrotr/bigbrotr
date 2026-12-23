@@ -18,6 +18,8 @@ enum Answer {
     Starting,
     /// It stays open, with no answer.
     Silent,
+    /// `Silent` for one connection, then `Pass`.
+    SilentOnce,
 }
 
 /// A TCP front of the PostgreSQL of a test. Each answer but `Pass` also ends every connection that passed.
@@ -37,7 +39,7 @@ impl Front {
         let url = format!("{login}@{}/{database}", listener.local_addr().unwrap());
         let (answer, now) = watch::channel(Answer::Pass);
         let refused = Arc::new(AtomicU64::new(0));
-        let (server, count) = (server.to_owned(), Arc::clone(&refused));
+        let (server, count, next) = (server.to_owned(), Arc::clone(&refused), answer.clone());
         tokio::spawn(async move {
             let mut silent = Vec::new();
             while let Ok((client, _)) = listener.accept().await {
@@ -50,6 +52,10 @@ impl Front {
                     Answer::Closed => drop(client),
                     Answer::Starting => starting(client).await,
                     Answer::Silent => silent.push(client),
+                    Answer::SilentOnce => {
+                        silent.push(client);
+                        next.send_replace(Answer::Pass);
+                    }
                 }
                 count.fetch_add(1, Ordering::SeqCst);
             }
@@ -232,7 +238,7 @@ async fn lock_taken_again_after_refused_connections() {
 async fn no_hold_in_time_exits() {
     let db = TempDb::new().await;
     let clock = Manual::new(now_ms());
-    let away = Duration::from_secs(1);
+    let away = Duration::from_secs(3);
     let mut role = Role::start_on(
         &db,
         &db.postgres_url(),
@@ -262,7 +268,7 @@ async fn no_hold_in_time_exits() {
     let asked = tokio::time::timeout(DEADLINE, &mut role.asked).await;
     match asked.expect("no ask in time").unwrap() {
         Asked::Lost(why) => assert!(
-            why.starts_with("no hold within 1 s: ")
+            why.starts_with("no hold within 3 s: ")
                 && why.contains("is not currently accepting connections"),
             "{why}"
         ),
@@ -277,6 +283,53 @@ async fn no_hold_in_time_exits() {
     assert_eq!(last_batch(&db).await, written);
 }
 
+// Property: a tick that waits for PostgreSQL does not hold up the take of the lost lock. (1) The lock is taken again
+// beside work that never ends. (2) The limit holds beside a tick whose connections stay open with no answer: the role is
+// asked to end before that tick is over, and the flow ends with the same reason. Hostile: the silent connections.
+// Sources of truth: pg_locks; the end of the tick, which the harness tells and which alone comes no earlier than the
+// 30 s of a connect (`CONNECT_TIMEOUT` of the store).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lock_taken_again_beside_a_stuck_tick() {
+    let db = TempDb::new().await;
+    let front = Front::of(&db).await;
+    let mut role = Holder::on(&db, &front.url, DEADLINE).await;
+    let before = shared_holders(&db).await;
+    front.answer(Answer::Closed);
+    tokio::select! {
+        () = role.schema.beside(&role.store, std::future::pending()) => panic!("the hold cannot be proven"),
+        () = async {
+            front.refuses(1).await;
+            front.answer(Answer::Pass);
+            taken_again(&db, before[0].0).await;
+        } => {}
+    }
+
+    let db = TempDb::new().await;
+    let front = Front::of(&db).await;
+    let away = Duration::from_secs(4);
+    let clock = Manual::new(now_ms());
+    let mut role =
+        Role::start_on(&db, &front.url, away, Counter::from(0), calm(), on(&clock)).await;
+    let at = UNIX_EPOCH + Duration::from_secs(wall_s());
+    role.tick(at).await;
+    front.answer(Answer::Silent);
+    role.times.send(at + Duration::from_secs(10)).await.unwrap();
+    let asked = tokio::select! {
+        biased;
+        asked = &mut role.asked => asked,
+        _ = role.ticked.recv() => panic!("the tick ended first"),
+    };
+    let why = "no hold within 4 s: postgres: connect: no answer in 2 s";
+    assert_eq!(asked, Ok(Asked::Lost(why.into())));
+    role.chain.abort();
+    drop(role.times);
+    let (_, held) = tokio::time::timeout(DEADLINE, role.flow)
+        .await
+        .expect("the flow did not end in time")
+        .unwrap();
+    assert_eq!(held.err().as_deref(), Some(why));
+}
+
 // Property: a connection that opens and gives no answer costs one try, not the time of the whole take: the front keeps
 // it open with no answer, the next try passes, and the role has its hold. The time without PostgreSQL is below the
 // 30 s of a connect (`CONNECT_TIMEOUT` of the store). Source of truth: pg_locks; the front, which counts one silent
@@ -287,12 +340,8 @@ async fn silent_connection_costs_one_try() {
     let front = Front::of(&db).await;
     let mut role = Holder::on(&db, &front.url, AWAY).await;
     let before = shared_holders(&db).await;
-    front.answer(Answer::Silent);
-    let (asked, ()) = tokio::join!(role.again(), async {
-        front.refuses(1).await;
-        front.answer(Answer::Pass);
-    });
-    assert_eq!(asked, Err(TryRecvError::Empty));
+    front.answer(Answer::SilentOnce);
+    assert_eq!(role.again().await, Err(TryRecvError::Empty));
     assert_eq!(front.refused.load(Ordering::SeqCst), 1);
     taken_again(&db, before[0].0).await;
 }

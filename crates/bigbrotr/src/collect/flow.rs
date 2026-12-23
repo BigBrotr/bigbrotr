@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Display;
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Deref;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime};
@@ -37,7 +38,6 @@ use bigbrotr_store::writer::{Ack, ColdBytes};
 use bigbrotr_store::{Error, Store};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
 
 use super::admit::SharedMap;
@@ -567,7 +567,6 @@ pub(super) struct Flow {
     pub(super) rows: Rows,
     /// The relays that the admission stage saw refused (`Report::Refused`).
     pub(super) refused: mpsc::UnboundedReceiver<RelayId>,
-    pub(super) schema: Schema,
     pub(super) summary: Summary,
     /// The bytes of the sockets, given to the governor before its tick.
     pub(super) transfer: Transfer,
@@ -591,7 +590,7 @@ const RETAKE: Duration = Duration::from_secs(2);
 /// The wait between two tries.
 const BETWEEN: Duration = Duration::from_millis(100);
 
-/// What a read at a tick asks of the role, once.
+/// What the flow asks of the role, once: a read of the locks, or the end of a take.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Asked {
     /// The clean stop without an exit, then the release of the schema lock; the writer closes with the run, and the
@@ -622,11 +621,14 @@ pub(super) struct Schema {
     away: Duration,
 }
 
+/// A take of the lost lock on its way (`take`). `Err`: why there is no hold.
+type Taking = Pin<Box<dyn Future<Output = Result<SchemaLock, Cow<'static, str>>> + Send>>;
+
 /// The hold of the schema lock.
 enum Hold {
     Held(SchemaLock),
-    /// Lost with its connection: the task that takes the lock again (`take`). The flow goes on meanwhile.
-    Taking(JoinHandle<Result<SchemaLock, Cow<'static, str>>>),
+    /// Lost with its connection, and taken again.
+    Taking(Taking),
     /// Why it cannot be proven again. It is final: the role ends, so no later read takes the lock again.
     Lost(Cow<'static, str>),
 }
@@ -644,24 +646,20 @@ impl Schema {
     pub(super) async fn release(self) -> Result<(), Error> {
         match self.hold {
             Hold::Held(lock) => lock.release().await,
-            Hold::Taking(take) => {
-                take.abort();
-                Ok(())
-            }
-            Hold::Lost(_) => Ok(()),
+            Hold::Taking(_) | Hold::Lost(_) => Ok(()),
         }
     }
 
     /// Reads the announcement on the connection of the lock, then `prune_pause` on `store`, at a governor tick and at
-    /// the end of a take (`again`). A live announcement or a held `prune_pause` asks for the pause, and a hold that
-    /// cannot be proven asks the role to end. A read of `prune_pause` that fails asks nothing: the next tick reads it
-    /// again, and the prune waits for the writer of collect meanwhile. So does a tick while the lock is taken again.
+    /// the end of a take (`again`). A live announcement or a held `prune_pause` asks for the pause. A read of
+    /// `prune_pause` that fails asks nothing, nor does a tick with no hold: the next tick reads again, and the prune
+    /// waits for the writer of collect meanwhile.
     async fn read(&mut self, store: &Arc<Store>) {
-        let asked = match &self.hold {
+        let why = match &mut self.hold {
             Hold::Held(lock) => match lock.announced().await {
-                Ok(Some(_)) => Asked::Pause(Pause::Migration),
+                Ok(Some(_)) => Pause::Migration,
                 Ok(None) => match prune::pause_held(store).await {
-                    Ok(true) => Asked::Pause(Pause::Prune),
+                    Ok(true) => Pause::Prune,
                     Ok(false) => return,
                     Err(e) => {
                         tracing::warn!(error = %e, "prune_pause is not read; read again at the next tick");
@@ -670,51 +668,66 @@ impl Schema {
                 },
                 Err(e) => return self.lose(store, &e),
             },
-            Hold::Taking(_) => return,
-            Hold::Lost(why) => Asked::Lost(why.clone()),
+            Hold::Taking(_) | Hold::Lost(_) => return,
         };
         if let Some(ask) = self.ask.take() {
-            match asked {
-                Asked::Pause(Pause::Migration) => tracing::warn!(
+            match why {
+                Pause::Migration => tracing::warn!(
                     "collect pauses for a migration: it stops reading, writes its last epoch and releases the schema \
                      lock"
                 ),
-                Asked::Pause(Pause::Prune) => tracing::warn!(
+                Pause::Prune => tracing::warn!(
                     "collect pauses for a prune: it stops reading, writes every cold row and its last epoch, and \
                      closes its writer"
                 ),
-                Asked::Lost(_) => {}
             }
-            let _ = ask.send(asked);
+            let _ = ask.send(Asked::Pause(why));
         }
     }
 
-    /// Settles once a hold that ended with its connection is there again or cannot be; never while a hold lasts, nor
-    /// after one that cannot be proven, since the role ends then. So the span with no hold is the time to see the end
-    /// of the socket, the time without PostgreSQL and the take, not up to one tick (#1898). A caller that drops it
-    /// loses nothing: the next call waits for the same take.
+    /// Settles once a hold that ended with its connection is there again or cannot be, and then the role is asked to
+    /// end; never while a hold lasts, nor after one that cannot be proven. So the span with no hold is the time to see
+    /// the end of the socket, the time without PostgreSQL and the take, not up to one tick (#1898). A caller that drops
+    /// it loses nothing: the next call goes on with the same take.
     async fn again(&mut self, store: &Arc<Store>) {
-        if let Hold::Held(lock) = &self.hold {
+        if let Hold::Held(lock) = &mut self.hold {
             lock.lost().await;
             self.lose(store, &"its connection ended");
         }
         let Hold::Taking(take) = &mut self.hold else {
             return std::future::pending().await;
         };
-        let taken = take.await;
-        self.hold = match taken.unwrap_or_else(|e| Err(format!("its take ended: {e}").into())) {
-            Ok(lock) => Hold::Held(lock),
+        self.hold = match take.await {
+            Ok(lock) => {
+                tracing::info!("the schema lock is held again, on a new connection");
+                Hold::Held(lock)
+            }
             Err(why) => {
                 tracing::error!(why = %why, "collect ends with no clean stop");
+                if let Some(ask) = self.ask.take() {
+                    let _ = ask.send(Asked::Lost(why.clone()));
+                }
                 Hold::Lost(why)
             }
         };
     }
 
+    /// Runs `work`, which can wait for PostgreSQL longer than the lock may be away, and takes a lock that is lost
+    /// meanwhile again beside it. A hold that cannot be proven drops `work`: the role ends.
+    async fn beside(&mut self, store: &Arc<Store>, work: impl Future<Output = ()>) {
+        let mut work = std::pin::pin!(work);
+        while !matches!(self.hold, Hold::Lost(_)) {
+            tokio::select! {
+                () = &mut work => return,
+                () = self.again(store) => {}
+            }
+        }
+    }
+
     /// From here on the lock is taken again, for `away` at most.
     fn lose(&mut self, store: &Arc<Store>, error: &dyn Display) {
         tracing::warn!(%error, "the schema lock is lost; it is taken again on a new connection");
-        self.hold = Hold::Taking(tokio::spawn(take(Arc::clone(store), self.away)));
+        self.hold = Hold::Taking(Box::pin(take(Arc::clone(store), self.away)));
     }
 
     /// Settles only when the hold is lost and cannot be proven again: each end of the connection takes the lock again
@@ -733,7 +746,7 @@ impl Schema {
     /// cannot be proven.
     async fn held(&mut self, store: &Arc<Store>) -> Result<(), Cow<'static, str>> {
         loop {
-            match &self.hold {
+            match &mut self.hold {
                 Hold::Held(lock) => match lock.announced().await {
                     Ok(_) => return Ok(()),
                     Err(e) => self.lose(store, &e),
@@ -777,10 +790,16 @@ async fn take(store: Arc<Store>, away: Duration) -> Result<SchemaLock, Cow<'stat
         if no_right(&e) {
             return Err(format!("the schema lock cannot be taken again: {e}").into());
         }
-        if Instant::now() + BETWEEN >= end {
-            return Err(format!("no hold within {} s: {e}", away.as_secs()).into());
+        let (now, text) = (Instant::now(), e.to_string());
+        if now + BETWEEN >= end {
+            // The end cut this try short: it had no time for an answer, so the one before it is the reason.
+            let last = if now >= end && !said.is_empty() {
+                said
+            } else {
+                text
+            };
+            return Err(format!("no hold within {} s: {last}", away.as_secs()).into());
         }
-        let text = e.to_string();
         if text != said {
             tracing::warn!(error = %text, "no hold of the schema lock yet; tried again");
             said = text;
@@ -818,15 +837,16 @@ fn no_right(e: &Error) -> bool {
 impl Flow {
     /// Runs until `clock` ends, then gives back the rows for the last write of the stop and the schema lock, which the
     /// role releases after its last epoch; or why its hold cannot be proven, and then the role writes no last epoch.
-    /// The hold is proven once more at that end: a signal stops the role between two ticks, or during the tick that
-    /// found the hold lost. The end of the connection of the lock acts at once, never at the tick: the lock is taken
-    /// again on a new connection (`Schema::again`), and the loop goes on meanwhile. The cold bytes act at once too: the
-    /// quota protects memory (docs/spec/flow.md#cold-quota); so does a refusal, whose host pause goes into the rows at
-    /// once (docs/spec/collect.md#backoff, rule 1). The store opens its PostgreSQL connection again after it ended, so
-    /// a tick whose row was not written is followed by one that writes it.
+    /// The hold is proven once more at that end: a signal stops the role between two ticks, or while the lock is taken
+    /// again. The end of the connection of the lock acts at once, also beside a tick that waits for PostgreSQL: the lock
+    /// is taken again on a new connection (`Schema::again`), and the loop goes on meanwhile. The cold bytes act at once
+    /// too: the quota protects memory (docs/spec/flow.md#cold-quota); so does a refusal, whose host pause goes into the
+    /// rows at once (docs/spec/collect.md#backoff, rule 1). The store opens its PostgreSQL connection again after it
+    /// ended, so a tick whose row was not written is followed by one that writes it.
     pub(super) async fn run(
         mut self,
         store: Store,
+        mut schema: Schema,
         mut clock: impl Clock,
     ) -> (Rows, Result<Schema, Cow<'static, str>>) {
         let store = Arc::new(store);
@@ -838,14 +858,13 @@ impl Flow {
             tokio::select! {
                 at = clock.tick() => {
                     let Some(at) = at else {
-                        let held = self.schema.held(&store).await;
-                        return (self.rows, held.map(|()| self.schema));
+                        let held = schema.held(&store).await;
+                        return (self.rows, held.map(|()| schema));
                     };
-                    self.tick(&store, at).await;
+                    schema.beside(&store, self.tick(&store, at)).await;
+                    schema.read(&store).await;
                 }
-                () = self.schema.again(&store) => {
-                    self.schema.read(&store).await;
-                }
+                () = schema.again(&store) => schema.read(&store).await,
                 changed = self.cold.changed(), if cold_open => match changed {
                     Ok(()) => self.on_cold(),
                     Err(_) => cold_open = false,
@@ -868,8 +887,11 @@ impl Flow {
                         while let Ok(r) = self.refused.try_recv() {
                             relays.insert(r);
                         }
-                        let hosts = self.rows.refused(relays).await;
-                        self.summary.tally.refused(now_ms(), hosts);
+                        let refused = async {
+                            let hosts = self.rows.refused(relays).await;
+                            self.summary.tally.refused(now_ms(), hosts);
+                        };
+                        schema.beside(&store, refused).await;
                     }
                     None => refused_open = false,
                 },
@@ -883,9 +905,8 @@ impl Flow {
         self.steer.credit(&cold, None);
     }
 
-    /// One tick at `at`: the relay status rows, the stage summary of the same instant, then the governor row with it
-    /// and the read of the schema lock. An end of its connection between two ticks is seen at once (`Schema::again`).
-    async fn tick(&mut self, store: &Arc<Store>, at: SystemTime) {
+    /// One tick at `at`: the relay status rows, the stage summary of the same instant, then the governor row with it.
+    async fn tick(&mut self, store: &Store, at: SystemTime) {
         let seen = self.rows.tick(at).await;
         let reading = self.reading(seen);
         // The one set point of the gauge (docs/spec/flow.md#metrics): the part and the gauge come from the same read.
@@ -921,7 +942,6 @@ impl Flow {
             }
         };
         self.steer.credit(&self.cold.borrow(), Some(neg));
-        self.schema.read(store).await;
     }
 
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,

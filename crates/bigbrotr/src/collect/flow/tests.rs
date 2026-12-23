@@ -1123,7 +1123,7 @@ impl Role {
             Arc::clone(&actors),
             shares,
             (out, epoch, neg_tx),
-            (rows, refused_rx, schema),
+            (rows, refused_rx),
             &store_metrics,
             Summary {
                 tally: tally.clone(),
@@ -1137,6 +1137,7 @@ impl Role {
         let (done, ticked) = mpsc::unbounded_channel();
         let flow = tokio::spawn(flow.run(
             db.store_on("collect", pg).await,
+            schema,
             Steps {
                 times: times_rx,
                 done,

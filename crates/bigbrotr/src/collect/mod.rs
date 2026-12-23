@@ -449,11 +449,15 @@ impl Inputs<'_> {
                 Arc::clone(&actors),
                 shares.clone(),
                 (chain_out, epoch, neg),
-                (rows, refused_rx, flow::Schema::new(schema, ask)),
+                (rows, refused_rx),
                 &handles.store,
                 summary,
             )
-            .run(of_governor, Until(ticks(Instant::now()), flow_stopped)),
+            .run(
+                of_governor,
+                flow::Schema::new(schema, ask),
+                Until(ticks(Instant::now()), flow_stopped),
+            ),
         );
         let runner = history::Runner::new(
             history::Parts {
@@ -758,10 +762,10 @@ pub(super) fn shared<R>(
 /// inputs: the cold bytes, the acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0
 /// (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at each tick
 /// (docs/spec/flow.md#neg).
-/// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names, and reads `schema`
-/// at its tick. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row
-/// at each tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of
-/// `summary` give them, go into its monthly transfer before each tick (docs/spec/flow.md#transfer).
+/// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names. It sends the epoch
+/// length on `epoch`, the input of the chain, and builds the `collect` part of the row at each tick from `summary`
+/// (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary` give them, go into its
+/// monthly transfer before each tick (docs/spec/flow.md#transfer).
 fn governed_flow(
     (limits, wanted_max): (governor::Limits, u64),
     actors: flow::Actors,
@@ -771,7 +775,7 @@ fn governed_flow(
         watch::Sender<Duration>,
         watch::Sender<governor::Neg>,
     ),
-    (rows, refused, schema): (rows::Rows, mpsc::UnboundedReceiver<RelayId>, flow::Schema),
+    (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
     metrics: &StoreMetrics,
     summary: flow::Summary,
 ) -> flow::Flow {
@@ -808,7 +812,6 @@ fn governed_flow(
         chain_times,
         rows,
         refused,
-        schema,
         summary,
         transfer,
         dedupe_entries: metrics.dedupe_entries.clone(),
