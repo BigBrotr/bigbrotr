@@ -1,0 +1,5 @@
+$ bigbrotr prune --before 2025-01 --confirm=2025-01
+plan     drop the samples asked in 2024-12
+         no event before 2025-01 is stored
+frees    41 MB at once
+✓ dropped the samples: 9,412 rows, 598 GB are free now

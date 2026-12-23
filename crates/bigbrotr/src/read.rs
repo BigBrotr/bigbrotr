@@ -224,7 +224,7 @@ fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Resu
         Question::Overlap => (ask, Instead::Recipe(13)),
         _ => (
             format!("{ask} --count-by seen_at_any_time --as-of {day}"),
-            Instead::Methods("statistics.md#replication-month"),
+            Instead::Methods("/docs/methods#replication-month"),
         ),
     };
     Err(Failure {

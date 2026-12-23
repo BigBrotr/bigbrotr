@@ -1,0 +1,13 @@
+$ bigbrotr prune --id 5d1e40aa…40aa
+plan     event 5d1e40aa5d1e40aa5d1e40aa5d1e40aa5d1e40aa5d1e40aa5d1e40aa5d1e40aa
+         1 event · 34 rows in 1 partition
+         the event goes, with its sightings and transitions
+         bigbrotr.toml has no filter for one event:
+         this event can arrive again from relays
+frees    about 0 MB (estimate), as maintain compacts
+         1 partition (2027-04),
+         one at a time at its daily heavy hour, above the history guard
+         statistics keep these rows until the next rebuild
+✓ removed 34 rows
+later    maintain compacts 1 partition
+         progress: bigbrotr status

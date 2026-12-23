@@ -301,12 +301,14 @@ const PIPE: crate::cli::Style = crate::cli::Style {
     tty: false,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 const TTY: crate::cli::Style = crate::cli::Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 
@@ -436,6 +438,11 @@ async fn text_renders_from_document() {
         );
     }
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    let of_file = super::OfFile {
+        relays: listed,
+        cold_per_relay: 1,
+        postgres_url: db.postgres_url(),
+    };
     for (sessions, checks) in [(false, false), (true, false), (false, true)] {
         let show = RelayShowArgs {
             relay: url.as_str().to_owned(),
@@ -446,7 +453,8 @@ async fn text_renders_from_document() {
             until: None,
             page: Page::default(),
         };
-        let shown = super::shown(&store, &url, &show, Some(&listed), now, None)
+        let file = (!sessions && !checks).then_some(&of_file);
+        let shown = super::shown(&store, &url, &show, file, now, None)
             .await
             .unwrap();
         for style in [PIPE, TTY] {

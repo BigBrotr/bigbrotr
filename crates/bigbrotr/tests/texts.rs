@@ -172,3 +172,77 @@ fn no_old_migrate_flag() {
     let to = from + spec[from..].find("\nRelease: ").unwrap();
     assert!(!spec[from..to].contains("Built today:"));
 }
+
+#[test]
+fn no_old_status_relay_name() {
+    let form = "status relay";
+    assert_eq!(places("`bigbrotr status\n/// relay 17`", form).len(), 1);
+    assert_eq!(places("bigbrotr status relays", form), Vec::<String>::new());
+    no_form(form, &sources_and(&["docs/spec", "deploy"]));
+}
+
+/// The code of `text`, each line with its number: without the comments, and without its module of tests.
+fn code(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.lines()
+        .zip(1..)
+        .take_while(|(line, _)| !line.ends_with("mod tests {"))
+        .filter(|(line, _)| !line.trim_start().starts_with("//"))
+        .map(|(line, n)| (n, line.split(" // ").next().unwrap()))
+}
+
+/// Fails with each line of code that has one of `forms`, in a file that `of` takes.
+fn no_text(forms: &[&str], of: impl Fn(&Path) -> bool) {
+    let mut all = Vec::new();
+    for dir in sources() {
+        files(&dir, &mut all);
+    }
+    // The modules that only a test compiles, the replay server, and the schemas: a settled file names its section.
+    let of_tests = ["examples.rs", "golden_texts.rs", "modes.rs", "screens.rs"];
+    all.retain(|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let path = path.strip_prefix(root()).unwrap().to_string_lossy();
+        !path.contains("test")
+            && !path.contains("/replay/")
+            && !path.contains("/schemas/")
+            && !of_tests.contains(&&*name)
+    });
+    all.retain(|path| of(path));
+    assert!(all.len() > 150, "{} files", all.len());
+    let mut found = Vec::new();
+    for path in all {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let sql = path.extension().is_some_and(|e| e == "sql");
+        for (n, line) in code(&text).filter(|(_, line)| !(sql && line.starts_with("--"))) {
+            // A file that the source names for the compiler or for a test.
+            let read = line.contains("CARGO_MANIFEST_DIR") || line.contains("include_str!");
+            if !read && forms.iter().any(|form| line.contains(form)) {
+                found.push(format!("{}:{n}: {}", path.display(), line.trim()));
+            }
+        }
+    }
+    assert_eq!(found, Vec::<String>::new());
+}
+
+// Property: no text of the binary names a file of the repository, which a person who installs a release does not have;
+// the header of `SCHEMA.md`, a file of the repository, does. Source of truth: docs/spec/cli.md#rules.
+#[test]
+fn no_repository_path() {
+    let planted = "// docs/spec/a.md\nlet a = \"see docs/spec/a.md#b\"; // docs/spec\n";
+    assert_eq!(
+        code(planted).collect::<Vec<_>>(),
+        [(2, "let a = \"see docs/spec/a.md#b\";")]
+    );
+    no_text(
+        &["docs/spec", "docs/guide", "docs/config", ".md#"],
+        |path| !path.ends_with("migrations/schema.rs"),
+    );
+}
+
+// Property: the address of the site is written in one place, `bigbrotr_net::site!`, and each page of it comes from
+// `site.rs`, whose list `site::texts` holds. Source of truth: the source files.
+#[test]
+fn docs_urls_of_one_place() {
+    no_text(&["bigbrotr.com", "site!"], |path| {
+        !path.ends_with("net/src/lib.rs") && !path.ends_with("bigbrotr/src/site.rs")
+    });
+}

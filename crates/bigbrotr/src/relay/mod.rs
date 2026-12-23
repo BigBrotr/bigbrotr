@@ -20,7 +20,7 @@ use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::registry::{Unblocked, Was};
 use bigbrotr_store::{Error, Store};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) use add::{AddDoc, command as add};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
@@ -34,6 +34,7 @@ use crate::config::{self, Relays};
 use crate::render;
 use crate::render::form::Listing;
 use crate::render::inert::inert_line;
+use crate::status::{self, RelayNow};
 
 /// What `[collect] relays` of the file of `-c` says of the relays: collect runs in every v0.3 installation (a
 /// monitor-only installation comes with v0.5, docs/spec/census.md#scope).
@@ -182,11 +183,20 @@ fn network(n: Network) -> d::Network {
     }
 }
 
+/// `bigbrotr.relay/1` as `relay show` prints it: the resource of the API, and what collect does with the relay now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RelayShown {
+    #[serde(flatten)]
+    pub(crate) relay: d::RelayDoc,
+    /// Null for a relay that is not collected, and while collect has written no row for it.
+    pub(crate) now: Option<RelayNow>,
+}
+
 /// What `relay show` read: the relay document, or a page of its sessions or of its checks.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Shown {
-    Relay(Box<d::RelayDoc>),
+    Relay(Box<RelayShown>),
     Sessions(Box<d::SessionsDoc>),
     Checks(Box<d::ChecksDoc>),
 }
@@ -198,12 +208,18 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         Ok(url) => url,
         Err(code) => return code,
     };
-    // The file says which relays collect reads: only the relay document has that field.
-    let relays = if args.sessions || args.checks {
+    // The file says which relays collect reads and the quota of one: only the relay document has them.
+    let of_file = if args.sessions || args.checks {
         None
     } else {
-        match file(global, out, "relay show") {
-            Ok((config, _)) => Some(config.relays),
+        let read = file(global, out, "relay show")
+            .and_then(|(config, derived)| Ok((config, derived, crate::engines(out)?.1)));
+        match read {
+            Ok((config, derived, postgres_url)) => Some(OfFile {
+                relays: config.relays,
+                cold_per_relay: derived.collect.cold_per_relay,
+                postgres_url,
+            }),
             Err(code) => return code,
         }
     };
@@ -212,7 +228,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         // The relay document is a list of one page: clap takes the page flags with `--sessions` and `--checks` only.
         out.pages(
             &args.page,
-            async |cursor| shown(&store, &url, args, relays.as_ref(), now_ms, cursor).await,
+            async |cursor| shown(&store, &url, args, of_file.as_ref(), now_ms, cursor).await,
             Shown::next,
             Shown::text,
         )
@@ -239,23 +255,43 @@ impl Shown {
     }
 }
 
-/// The document of `relay show` with `args`, at `now_ms`; `relays` is `[collect] relays` for the relay document,
-/// `cursor` the place of the page.
+/// What the relay document takes from the file of `-c`, and the address of its status row.
+pub(crate) struct OfFile {
+    relays: Relays,
+    cold_per_relay: u64,
+    postgres_url: String,
+}
+
+/// The document of `relay show` with `args`, at `now_ms`; `file` is for the relay document, `cursor` the place of the
+/// page.
 pub(crate) async fn shown(
     store: &Store,
     url: &RelayUrl,
     args: &RelayShowArgs,
-    relays: Option<&Relays>,
+    file: Option<&OfFile>,
     now_ms: i64,
     cursor: Option<&str>,
 ) -> Result<Shown, Failure> {
     let limit = args.page.rows();
+    if let Some(file) = file {
+        let relay = lookup::relay(store, url, &collect(&file.relays), now_ms)
+            .await
+            .map_err(|e| refused(&e, Some(url)))?;
+        let now = if relay.live.is_some() {
+            status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
+                .await
+                .map_err(|e| Failure::store(&e))?
+        } else {
+            None
+        };
+        return Ok(Shown::Relay(Box::new(RelayShown { relay, now })));
+    }
     let shown = if args.sessions {
         let filter = SessionFilter::default();
         lookup::sessions(store, url, &filter, limit, cursor, now_ms)
             .await
             .map(|p| Shown::Sessions(Box::new(p)))
-    } else if args.checks {
+    } else {
         // A later page has the window of page 1, which was in order: now a span can count back to after a date.
         if cursor.is_none() {
             let [since, until] =
@@ -273,11 +309,6 @@ pub(crate) async fn shown(
         lookup::checks(store, url, &filter, limit, cursor, now_ms)
             .await
             .map(|p| Shown::Checks(Box::new(p)))
-    } else {
-        let relays = relays.unwrap_or(&Relays::Discovered);
-        lookup::relay(store, url, &collect(relays), now_ms)
-            .await
-            .map(|r| Shown::Relay(Box::new(r)))
     };
     shown.map_err(|e| refused(&e, Some(url)))
 }

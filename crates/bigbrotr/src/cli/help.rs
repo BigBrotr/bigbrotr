@@ -8,7 +8,7 @@ use clap::{Arg, Command, CommandFactory};
 
 use super::Cli;
 use crate::render::screen::{WIDTH, pad, width, words};
-use crate::render::status::docs;
+use crate::site::docs;
 
 /// What the program is, in the two lines of the first help.
 pub(super) const ABOUT: &str = "Discover, monitor and archive the Nostr network, with provenance,
@@ -16,33 +16,32 @@ on your own machine.";
 
 /// The commands of the first help, in the order in which a person meets them.
 const GROUPS: [(&str, &[&str]); 8] = [
-    ("Start", &["init", "status", "doctor", "health"]),
-    ("Configure", &["config", "key", "notify", "completions"]),
+    ("Start", &["init", "status", "doctor", "config check"]),
+    ("Configure", &["config env", "key", "notify", "completions"]),
     ("Relays", &["relay"]),
     (
         "Read (read-only ClickHouse user)",
         &["event", "author", "query", "coverage", "stats", "sql"],
     ),
     ("Data in and out", &["export", "import"]),
-    (
-        "Care",
-        &[
-            "backup",
-            "restore",
-            "upgrade",
-            "migrate",
-            "prune",
-            "refetch",
-            "rebuild",
-            "reconcile",
-            "scrub",
-        ],
-    ),
+    ("Care", &["backup", "restore", "upgrade", "prune", "scrub"]),
     ("Reference", &["schema"]),
     (
         "Roles (Compose runs them, one per service)",
         &["collect", "census", "maintain"],
     ),
+];
+
+/// What the first help does not have: the healthcheck of Docker, and the commands that another text names when they are
+/// the way forward.
+const NOT_FIRST: [&str; 7] = [
+    "health",
+    "migrate",
+    "rebuild",
+    "reconcile",
+    "refetch",
+    "relay check",
+    "relay sync",
 ];
 
 const EXIT_CODES: &str = "Exit codes: 0 ok · 1 runtime error · 2 usage or configuration
@@ -79,13 +78,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ("status collect", &[("status collect", "")]),
     ("status history", &[("status history", "")]),
     ("status relays", &[("status relays", "")]),
-    (
-        "status relay",
-        &[
-            ("status relay nos.lol", ""),
-            ("status relay 912", "by the number that a log prints"),
-        ],
-    ),
     ("status census", &[("status census", "")]),
     ("status disk", &[("status disk", "")]),
     ("status backup", &[("status backup", "")]),
@@ -328,27 +320,31 @@ fn first(root: &Command, usage: &str, version: &str) -> String {
     let mut s = format!("{ABOUT}\n\nUsage: {usage}\n\n");
     for (group, names) in GROUPS {
         let _ = writeln!(s, "{group}:");
-        let commands = names.iter().filter_map(|name| root.find_subcommand(name));
-        for command in commands.filter(|c| !c.is_hide_set()) {
+        for path in names {
+            let mut words = path.split(' ');
+            let command = words.try_fold(root, |c, name| c.find_subcommand(name));
+            let Some(command) = command.filter(|c| !c.is_hide_set()) else {
+                continue;
+            };
             // A group says what is in it; `status` is a command too.
             let mut says = Vec::new();
             if !command.is_subcommand_required_set() {
                 says.push(about(command));
             }
-            says.extend(under(command));
-            row(&mut s, command.get_name(), &says, 15);
+            let under: Vec<&str> = listed(command)
+                .map(Command::get_name)
+                .filter(|name| !NOT_FIRST.contains(&&*format!("{path} {name}")))
+                .collect();
+            if !under.is_empty() {
+                says.push(under.join(" | "));
+            }
+            row(&mut s, path, &says, 16);
         }
     }
     options(&mut s, "Global options", root.get_arguments(), 23);
     let docs = docs(version, "");
     let _ = write!(s, "\n{EXIT_CODES}\nDocs: {docs}\n");
     s
-}
-
-/// The names of the commands under `command`.
-fn under(command: &Command) -> Option<String> {
-    let names: Vec<&str> = listed(command).map(Command::get_name).collect();
-    (!names.is_empty()).then(|| names.join(" | "))
 }
 
 /// The commands under `command` that its help lists: not `help`, and not one that this build does not have.
@@ -516,7 +512,7 @@ pub(crate) mod tests {
 
     use clap::{ArgMatches, Command, FromArgMatches};
 
-    use super::{EXAMPLES, GROUPS, listed, of};
+    use super::{EXAMPLES, NOT_FIRST, listed, of};
     use crate::cli::Cli;
     use crate::render::screens::Reference;
 
@@ -589,9 +585,9 @@ pub(crate) mod tests {
             .collect()
     }
 
-    // Property: the first help has each command of this build once, in the group and with the words that `GROUPS` and the
-    // command tree give it, and the lines to come of docs/spec/cli.md#command-tree have each other command; together
-    // they are the commands of the table there. Source of truth: that table and that block, read as text.
+    // Property: the first help has each command of this build but those of `NOT_FIRST`, and the lines to come of
+    // docs/spec/cli.md#command-tree have each command that is not here; together they are the commands of the table
+    // there. Source of truth: that table and that block, read as text.
     #[test]
     fn root_matches_spec() {
         let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/cli.md");
@@ -616,18 +612,18 @@ pub(crate) mod tests {
         let later = names(block.split_once("\n```").unwrap().0);
 
         let first = help("");
-        let (listed, _) = first.split_once("\nGlobal options:\n").unwrap();
-        let now = names(listed);
-        let grouped = GROUPS.iter().map(|(_, names)| names.len()).sum::<usize>();
-        let hidden = of("0.5.0")
-            .get_subcommands()
-            .filter(|c| c.is_hide_set())
-            .count();
-        assert_eq!(
-            now.len() + hidden,
-            grouped,
-            "a command in no group, or in two"
-        );
+        let (shown, _) = first.split_once("\nGlobal options:\n").unwrap();
+        // `config` has a line for each of its commands.
+        let mut now: BTreeSet<String> = names(shown).into_iter().collect();
+        for path in NOT_FIRST {
+            match path.split_once(' ') {
+                Some((_, under)) => assert!(!shown.contains(&format!("| {under}")), "{shown}"),
+                None => assert!(now.insert(path.to_owned()), "{path} is in the first help"),
+            }
+        }
+        let tree = of("0.5.0");
+        let here = listed(&tree).map(|c| c.get_name().to_owned());
+        assert_eq!(now, here.collect());
 
         let all: BTreeSet<String> = now.iter().chain(&later).cloned().collect();
         assert_eq!(all, table);

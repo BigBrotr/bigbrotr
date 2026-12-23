@@ -5,8 +5,8 @@ use super::form::bytes;
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::docs;
 use crate::cli::Style;
+use crate::site::docs;
 use crate::upgrade::{STEPS, UpgradeDoc};
 
 /// The column where the text of a line starts.

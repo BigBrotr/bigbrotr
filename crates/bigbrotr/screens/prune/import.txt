@@ -1,5 +1,5 @@
 $ bigbrotr prune --import 2
-plan     import 2 · jsonl:archive-2024 · 2027-05-20
+plan     import 2, from jsonl:archive-2024 on 2027-05-20
          9,879,959 sightings go: each one with src = 2
          3,103,208 events go: no other source has a sighting of them
          the relays that it added to the registry stay
@@ -10,5 +10,6 @@ rebuild  every statistics table, without import 2:
          an import is not an observation
 Type the import number to confirm: 2
 ✓ removed import 2: 9,879,959 sightings, 3,103,208 events
-queued 14 partitions for compaction and 27 statistics tables for rebuild
-progress: bigbrotr status
+later    maintain compacts 14 partitions
+         and rebuilds 27 statistics tables
+         progress: bigbrotr status

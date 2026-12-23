@@ -1,5 +1,7 @@
 $ bigbrotr relay show wss://relay.example.com
-wss://relay.example.com · relay 204 · clearnet · class nip77
+This relay is up, and is read live. Nothing to do.
+relay       wss://relay.example.com
+            204 · clearnet · class nip77
 state       ● active    health up
 discovered  2024-03-11 08:02:51 UTC · source event
 aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
@@ -11,6 +13,8 @@ pace        checked every 60 min, not 30: host relay.example.com has 40 active
             relays (host ceiling 60 new connections an hour)
 live        socket connected · sockets live 1, history 1
             session 4,118,022 open since 2026-12-09 04:20:00 UTC
+            412 events/s now · 3.40 GB of history today
+            0.4 % of the new events of the last 24 h came from no other relay
 received    544,918 in the sessions of the last 24 h · 0 announced
             1,733,207 in all sessions · 9,104,331 announced · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered

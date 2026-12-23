@@ -1,0 +1,38 @@
+$ bigbrotr restore pre-0.5.0
+✓ backup 2027-05-16T0911Z
+  (tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt) is
+  restored; next:
+    mv
+    cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    cccccccccccccccccccccccccccccccccccccccccccc bigbrotr.toml
+    bigbrotr config env && docker compose up -d
+    bigbrotr doctor
+config      ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc…
+            is the file of the backup: compare it first
+schema      clickhouse 9999 · postgres 9999
+            the first start brings both to this release
+postgres    9,999,999,999,999 tables · 9,999,999,999,999 rows
+a_table_with_a_name_of_forty_characters_
+            9,999,999,999,999 partitions · 9,999,999,999,999 rows
+cursors     9,999,999,999,999 of 9,999,999,999,999 moved back to what the
+            sessions prove
+relays      9,999,999,999,999 copied to clickhouse
+            9,999,999,999,999 copied to postgres
+            not copied: relay 4294967295, 4294967294, 4294967293 … 37 more
+            postgres has another number for the URL or the host
+numbers     the next session is 9999999999999, not 9999999999999
+sample      9,999,999,999,999 events checked: 0 wrong ids, 9,999,999,999,999
+            wrong signatures ✗
+orphans     9,999,999,999,999 events with no sighting in the backup removed
+            they came while it was written; collect fetches them again
+indexes     no backup holds them: maintain builds each one again, id_index
+            first and by_arrival last; until then a search that misses says
+            "index incomplete", never "not found"
+            to build one now: bigbrotr rebuild <index>
+            9,999,999,999,999 insert days marked for them
+            statistics after them: a_table_with_a_name_of_forty_characters_,
+            a_table_with_a_name_of_forty_characters_,
+            a_table_with_a_name_of_forty_characters_ … 1 more
+            this release has no table a_table_with_a_name_of_forty_characters_,
+            a_table_with_a_name_of_forty_characters_,
+            a_table_with_a_name_of_forty_characters_ … 1 more: not built

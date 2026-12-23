@@ -1,4 +1,6 @@
 $ bigbrotr status census
+The last round judged no relay: this host had no working network. Look at its
+network.
 census    ● running   since 2026-12-02 09:14 UTC · last check 1 min ago
                       round 1748 · a round is 5 min · open + read every 30 min
                       the last round is unknown: it judged no relay !
@@ -8,7 +10,7 @@ active    30,000,000,000,006 relays on 9,999,999,999,999 addresses and
           9,999,999,999,999 CDN addresses
           up 9,999,999,999,999 · flaky 9,999,999,999,999
           down 9,999,999,999,999 · unknown 0 · refuse 9
-          paused (rate limit) now 4
+          wait (rate limit) now 4
           limited rounds in 24 h: 9,999,999,999,999 on 9,999,999,999,999 relays
 dormant   9,999,999,999,999 relays on 9,999,999,999,999 addresses and
           9,999,999,999,999 CDN addresses
@@ -17,6 +19,3 @@ blocked   9,999,999,999,999 relays
 vantage   v4 and v6 · geohash u0 · AS 24940
           every latency and "unreachable" is from here
 checks    265,180 rows · rounds unknown 0
-canary    pool of 9, asked now:
-          wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
-          wss://relay.damus.io · wss://relay.primal.net

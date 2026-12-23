@@ -9,9 +9,9 @@ the characters that the product has:
   status-alarm     the first screen at the collection guard      status/paused.txt
   status-why-disk  `status disk`                                  status/disk.txt
   init             the default session                            init/init.txt
-  doctor           a healthy run, then a run with a problem       cli.md#doctor
+  doctor           a healthy run, then a run with a problem       doctor/doctor.txt, doctor/problem.txt
   help             the root help                                  help/bigbrotr.txt
-  config-check     the default file, then a change not applied    config.md#config-check
+  config-check     the default file, then a change not applied    config/check.txt, config.md#config-check
   status-not-applied  the `config` lines of the first screen      config.md#reload
 
 This script copies each of them and adds the markup of tools/term.py: a mark gets its colour, a
@@ -87,7 +87,6 @@ def write(name, text):
 def main(argv):
     root = Path(argv[0]) if argv else HERE.parents[2]
     spec = root / "docs/spec"
-    cli = (spec / "cli.md").read_text(encoding="utf-8")
     config = (spec / "config.md").read_text(encoding="utf-8")
 
     write("status", markup(screen(root, "status/status")))
@@ -95,24 +94,15 @@ def main(argv):
     write("status-why-disk", markup(screen(root, "status/disk")))
     write("init", markup(screen(root, "init/init")))
 
-    doctor = section(cli, "doctor")
-    healthy = block(doctor, "$ ./bigbrotr doctor\nbigbrotr 0.5.0", "cli.md#doctor")
-    problem = block(doctor, "$ ./bigbrotr doctor\n…\n", "cli.md#doctor")
-    write("doctor", markup(healthy + "\n" + problem))
-
+    write("doctor", markup(screen(root, "doctor/doctor") + "\n" + screen(root, "doctor/problem")))
     write("help", markup(screen(root, "help/bigbrotr")))
 
-    # config.md#config-check has more than one example of the default file: the session is the one in 80 columns
-    examples = re.findall(r"```\n(\$ bigbrotr config check\n✓ bigbrotr\.toml · hash 5e1d07c2.*?)\n```",
-                          section(config, "config-check"), re.S)
-    fitting = [e for e in examples if max(len(line) for line in e.split("\n")) <= 80]
-    if not fitting:
-        raise SystemExit("spec_sessions: config.md#config-check has no example of the default file in 80 columns")
-    change = block(section(config, "config-check"), "$ bigbrotr config check\n✓ bigbrotr.toml · hash 5be091c2",
-                   "config.md#config-check")
+    change = block(section(config, "config-check"),
+                   "$ bigbrotr config check\n0 errors, 0 warnings in bigbrotr.toml. It is not applied yet.\n"
+                   "file        hash 5be091c2", "config.md#config-check")
     # the specimen names no test corpus (the build refuses the word)
     change = change.replace("on the test corpus", "on a smaller record")
-    write("config-check", markup(fitting[0] + "\n" + change))
+    write("config-check", markup(screen(root, "config/check") + "\n" + change))
 
     waiting = block(section(config, "reload"), "bigbrotr 0.5.0 · up", "config.md#reload")
     write("status-not-applied", markup("$ bigbrotr status\n…\n" + waiting + "\n…"))

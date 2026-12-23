@@ -3,11 +3,11 @@ verdict   ok · first start: collecting for 2 min
 setup     backup none · notify off · heartbeat off
           how: https://bigbrotr.com/docs/0.3/setup
 bigbrotr 0.3.0 · up 2 min · config 5e1d07c2 applied · 2027-02-02 10:14 UTC
-collect   ● running   412 of 1,812 relays live · 1,400 connecting
-                      61.2 events/s new · live 1.4 s behind
+collect   ● running   412 of 1,812 relays answer · 1,400 connect now
+                      61.2 events/s stored · live 1.4 s behind
 census    ● running   no round has ended yet
 maintain  ● idle      next: compaction in 58 min
-seen      7,204 events · 31,880 sightings · on 398 relays
+stored    7,204 events · 31,880 sightings · on 398 relays
           since 2027-02-02 10:12 UTC
 history   0 of 1,812 relays done
 disk      0.1 GB used · 3.6 TB free

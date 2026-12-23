@@ -187,9 +187,7 @@ pub(crate) fn no_address(host: &str, who: &str) -> Failure {
     Failure::unavailable(
         ProblemType::StoreUnavailable,
         format!("the engine host {host} has no address"),
-        format!(
-            "{who} dials no relay before it knows every address of the engines (docs/spec/collect.md#dial-guard)"
-        ),
+        format!("{who} dials no relay before it knows every address of the engines"),
         vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
     )
 }

@@ -438,7 +438,7 @@ pub struct Active {
     pub addresses_cdn: u64,
     /// Relays whose run of refused rounds is 7 days or more (docs/spec/census.md#refusals).
     pub refusing: u64,
-    /// Relays whose run of refused rounds is shorter than 7 days: "paused (rate limit)".
+    /// Relays whose run of refused rounds is shorter than 7 days: "waiting (rate limit)".
     pub paused: u64,
     /// `limited` rounds in the last 24 h, and the relays that had them.
     pub limited_rounds_24h: u64,

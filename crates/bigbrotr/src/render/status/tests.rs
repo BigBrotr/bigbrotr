@@ -20,7 +20,7 @@ use crate::status::backup::{BackupDoc, FailedProof, Running};
 use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
 use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, derived, governor, part, rows};
-use crate::status::{RelayDoc, build};
+use crate::status::{RelayNow, build};
 
 /// The document of the first example of docs/spec/cli.md#status.
 fn first_screen() -> StatusDoc {
@@ -130,6 +130,32 @@ pub(in crate::render) fn stages() -> CollectDoc {
     doc
 }
 
+/// The first hour of `status collect`: no tick yet.
+fn no_stages() -> CollectDoc {
+    let mut doc = stages();
+    (doc.collect, doc.stages, doc.epoch) = (None, None, None);
+    (doc.lag.chain_s, doc.lag.live_p95_s) = (None, None);
+    doc.memory.collect.used_bytes = None;
+    doc
+}
+
+/// A new event waits 31 s, because of the database.
+fn behind() -> CollectDoc {
+    let mut doc = stages();
+    doc.lag.live_p95_s = Some(31.2);
+    doc.collect.as_mut().unwrap().bottleneck = "engine".to_owned();
+    doc
+}
+
+/// History at its full speed, with no relay done.
+fn first_history() -> HistoryDoc {
+    let mut doc = history_with_credit();
+    doc.credit_bytes = doc.credit_cap_bytes;
+    let c = doc.collect.as_mut().unwrap();
+    (c.relays.history_done, c.history.days_left) = (0, None);
+    doc
+}
+
 /// History under way: the credit is half its cap and no input holds it.
 fn history_with_credit() -> HistoryDoc {
     let mut g = governor(NOW, Some(part(NOW)));
@@ -181,11 +207,28 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
     doc
 }
 
-pub(in crate::render) fn one_relay() -> RelayDoc {
+/// A disk with room, and that of the first hour: no growth is known, and no month is whole.
+fn room(first: bool) -> DiskDoc {
+    let mut doc = full_disk();
+    doc.free_bytes = 3_190_000_000_000;
+    doc.volume_bytes = 3_640_000_000_000;
+    doc.guard = "none".to_owned();
+    doc.days_to_history_guard = Some(2_210);
+    if first {
+        (doc.used_bytes, doc.growth_bytes_per_day) = (100_000_000, None);
+        doc.days_to_history_guard = None;
+        doc.disk_free_min.largest_partition = None;
+        doc.months.as_mut().unwrap().count = 0;
+        doc.months.as_mut().unwrap().oldest.clear();
+        doc.months.as_mut().unwrap().before = None;
+    }
+    doc
+}
+
+/// `now` of `relay show`.
+pub(in crate::render) fn relay_now() -> RelayNow {
     serde_json::from_value(json!({
-        "format": "bigbrotr.status.relay/1", "ok": true, "url": "wss://relay.example.org", "relay": 912,
-        "at_ms": NOW - 5_000, "socket": "connected", "class": "paged", "attempts": 0, "next_attempt_ms": null,
-        "last_error": null, "live_rate": 412.0, "bucket": 1840.0, "read_pause_ms": 41_000,
+        "at_ms": NOW - 5_000, "attempts": 0, "next_attempt_ms": null, "last_error": null, "live_rate": 412.0, "bucket": 1840.0, "read_pause_ms": 41_000,
         "credit_bytes": 2_100_000, "served_today_bytes": 3_400_000_000_u64, "cold_bytes": 6_200_000,
         "cold_per_relay_bytes": 32_000_000, "pinned_ms": NOW - 241_000, "wanted": 0, "invalid": {},
         "silence_closes": 0, "seen_on_no_other": 0.004,
@@ -228,6 +271,47 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     .unwrap()
 }
 
+/// Every relay is read live, and the first hour: no tick yet.
+fn all_live(first: bool) -> RelaysDoc {
+    let mut doc = out_of_live();
+    (doc.revisit, doc.paused, doc.backoff) = (Vec::new(), Vec::new(), Vec::new());
+    if first {
+        (doc.collect, doc.heartbeat_age_s) = (None, None);
+    }
+    doc
+}
+
+/// The last backup is good, and the first hour: a target and no backup.
+fn good_backup(first: bool) -> BackupDoc {
+    let mut doc = failed_backup();
+    let run = doc.verify_run.clone();
+    (doc.run, doc.fix) = (run, Vec::new());
+    if first {
+        (doc.run, doc.verify_run, doc.last_ok, doc.last_ok_ms) = (None, None, None, None);
+        doc.cycle = None;
+    }
+    doc
+}
+
+/// An installation with no backup target.
+fn no_backup() -> BackupDoc {
+    let mut doc = good_backup(true);
+    doc.target = Some("none".to_owned());
+    doc.fix = vec!["bigbrotr config env && docker compose up -d".to_owned()];
+    doc
+}
+
+/// The first hour of the census, and a census that does not run.
+fn census_now(running: bool) -> CensusStatusDoc {
+    let mut doc = census_doc();
+    if running {
+        (doc.round, doc.last_check_ms) = (None, None);
+    } else {
+        (doc.ok, doc.running_since_ms) = (false, None);
+    }
+    doc
+}
+
 /// The last backup failed.
 pub(in crate::render) fn failed_backup() -> BackupDoc {
     let hour = 3_600_000;
@@ -250,8 +334,6 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
 
 /// The reference screens of `status`.
 pub(in crate::render) fn references() -> Vec<Reference> {
-    let relay_command = "bigbrotr status relay wss://relay.example.org";
-    let far_command = format!("{relay_command}/{}", "a".repeat(176));
     let first = |name, doc: &StatusDoc| Reference::new(name, "bigbrotr status", doc, status);
     let mut all = vec![
         first("status/status", &first_screen()),
@@ -260,85 +342,71 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/stale", &stale()),
         first("status/largest", &largest_first_screen()),
     ];
-    for (name, doc) in [
-        ("status/collect", stages()),
-        ("status/collect-largest", largest_stages()),
+    let part = "bigbrotr status collect";
+    let detail = "bigbrotr status collect -v";
+    for (name, typed, doc) in [
+        ("status/collect", part, stages()),
+        ("status/collect-first", part, no_stages()),
+        ("status/collect-behind", part, behind()),
+        ("status/collect-largest", part, largest_stages()),
+        ("status/collect-detail", detail, stages()),
+        ("status/collect-detail-largest", detail, largest_stages()),
     ] {
-        all.push(Reference::new(
-            name,
-            "bigbrotr status collect",
-            &doc,
-            collect,
-        ));
+        all.push(Reference::new(name, typed, &doc, collect));
     }
-    for (name, doc) in [
-        ("status/history", slow_history()),
-        ("status/history-with-credit", history_with_credit()),
-        ("status/history-largest", largest_history()),
+    for (name, typed, doc) in [
+        ("status/history", "", slow_history()),
+        ("status/history-first", "", first_history()),
+        ("status/history-with-credit", "", history_with_credit()),
+        ("status/history-largest", "", largest_history()),
+        ("status/history-detail", " -v", slow_history()),
     ] {
-        all.push(Reference::new(
-            name,
-            "bigbrotr status history",
-            &doc,
-            history,
-        ));
+        let typed = format!("bigbrotr status history{typed}");
+        all.push(Reference::new(name, typed, &doc, history));
     }
     for (name, doc) in [
         ("status/disk", full_disk()),
+        ("status/disk-room", room(false)),
+        ("status/disk-first", room(true)),
         ("status/disk-largest", largest_disk()),
     ] {
         all.push(Reference::new(name, "bigbrotr status disk", &doc, disk));
     }
-    all.push(Reference::new(
-        "status/relay",
-        relay_command,
-        &one_relay(),
-        relay,
-    ));
-    all.push(Reference::new(
-        "status/relay-largest",
-        far_command,
-        &largest_relay(),
-        relay,
-    ));
+    let part = "bigbrotr status relays";
     for (name, doc) in [
         ("status/relays", out_of_live()),
+        ("status/relays-live", all_live(false)),
+        ("status/relays-first", all_live(true)),
         ("status/relays-largest", largest_relays()),
     ] {
-        all.push(Reference::new(
-            name,
-            "bigbrotr status relays",
-            &doc,
-            relays_part,
-        ));
+        all.push(Reference::new(name, part, &doc, relays_part));
     }
+    let part = "bigbrotr status backup";
     for (name, doc) in [
-        ("status/backup", failed_backup()),
+        ("status/backup", good_backup(false)),
+        ("status/backup-first", good_backup(true)),
+        ("status/backup-none", no_backup()),
+        ("status/backup-failed", failed_backup()),
         ("status/backup-largest", largest_backup()),
     ] {
-        all.push(Reference::new(
-            name,
-            "bigbrotr status backup",
-            &doc,
-            backup_part,
-        ));
+        all.push(Reference::new(name, part, &doc, backup_part));
     }
-    for (name, doc) in [
-        ("status/census", census_doc()),
-        ("status/census-largest", largest_census()),
+    for (name, typed, doc) in [
+        ("status/census", "", census_doc()),
+        ("status/census-first", "", census_now(true)),
+        ("status/census-stopped", "", census_now(false)),
+        ("status/census-largest", "", largest_census()),
+        ("status/census-detail", " -v", census_doc()),
+        ("status/census-detail-largest", " -v", largest_census()),
     ] {
-        all.push(Reference::new(
-            name,
-            "bigbrotr status census",
-            &doc,
-            census::status,
-        ));
+        let typed = format!("bigbrotr status census{typed}");
+        all.push(Reference::new(name, typed, &doc, census::status));
     }
     all
 }
 
 // render::status_first_start. Property: for the first 24 hours of the record, and while nothing is in it, the screen
-// has its own form: the verdict says it, `seen` its start, and `try` three commands; after them neither. Source of
+// has its own form: the verdict says it, `stored` its start, and `try` three commands; after them neither. Source of
 // truth: the rule in words of docs/spec/cli.md#status.
 #[test]
 fn status_first_start() {
@@ -362,7 +430,7 @@ fn status_first_start() {
     empty.seen = None;
     let text = status(&empty, &TTY);
     assert!(text.starts_with("verdict   ok · first start\n"), "{text}");
-    assert!(text.contains("\nseen      nothing yet\n"), "{text}");
+    assert!(text.contains("\nstored    nothing yet\n"), "{text}");
     assert!(text.contains("\ntry       bigbrotr relay list\n"), "{text}");
 }
 
@@ -372,7 +440,7 @@ fn status_first_start() {
 #[test]
 fn dedupe_map_line() {
     let of = |style: &Style| {
-        let text = collect(&stages(), style);
+        let text = collect(&stages(), &detailed(*style));
         let rest = text.split_once("\ndedupe").unwrap().1;
         rest.split_once("\nwriter").unwrap().0.to_owned()
     };
@@ -381,6 +449,14 @@ fn dedupe_map_line() {
     let pipe = of(&PIPE);
     assert!(pipe.ends_with("\tmap 6120334 ids"), "{pipe}");
     assert!(!pipe.contains('\n'), "{pipe}");
+}
+
+/// `style` with `-v`.
+fn detailed(style: Style) -> Style {
+    Style {
+        detail: true,
+        ..style
+    }
 }
 
 /// The largest count of 13 digits: more than a record of every event of Nostr has.
@@ -548,12 +624,10 @@ fn largest_disk() -> DiskDoc {
     doc
 }
 
-fn largest_relay() -> RelayDoc {
-    let mut far = one_relay();
-    far.url = format!("wss://relay.example.org/{}", "a".repeat(176));
-    far.socket = "backoff".to_owned();
-    (far.attempts, far.relay, far.wanted) = (i32::MAX, i32::MAX, Some(i32::MAX));
-    far.last_error = Some("a cause of many words ".repeat(12));
+pub(in crate::render) fn largest_relay_now() -> RelayNow {
+    let mut far = relay_now();
+    (far.attempts, far.wanted) = (i32::MAX, Some(i32::MAX));
+    far.last_error = Some(many_words());
     far.invalid =
         Some(json!({ "id": LARGEST, "signature": LARGEST, "filter": LARGEST, "size": LARGEST }));
     let h = &mut far.host;
@@ -565,16 +639,21 @@ fn largest_relay() -> RelayDoc {
     far
 }
 
+fn many_words() -> String {
+    "a cause of many words ".repeat(12)
+}
+
 fn largest_relays() -> RelaysDoc {
-    let (mut doc, far) = (out_of_live(), largest_relay());
+    let mut doc = out_of_live();
+    let far = format!("wss://relay.example.org/{}", "a".repeat(176));
     (doc.collect, doc.heartbeat_age_s) = (Some(RoleState::Stale), Some(LARGEST));
-    doc.revisit[0].url.clone_from(&far.url);
+    doc.revisit[0].url.clone_from(&far);
     let paused = &mut doc.paused[0];
     paused.host = "h".repeat(253);
     paused.reasons = vec!["rate-limited".to_owned(); 8];
     let backoff = &mut doc.backoff[0];
-    backoff.url = far.url;
-    (backoff.reason, backoff.attempts) = (far.last_error, i32::MAX);
+    backoff.url = far;
+    (backoff.reason, backoff.attempts) = (Some(many_words()), i32::MAX);
     doc
 }
 
@@ -593,7 +672,7 @@ fn largest_backup() -> BackupDoc {
         partition: "p".repeat(200),
         backup: "2027-05-12T0140Z".to_owned(),
         at_ms: NOW,
-        detail: largest_relay().last_error,
+        detail: Some(many_words()),
     }];
     doc
 }
@@ -610,14 +689,14 @@ fn long_groups_are_cut() {
         doc.backoff = vec![one.clone(); n];
         let tty = relays_part(&doc, &TTY);
         assert!(
-            tty.starts_with("revisit   none\npaused    none\nbackoff   1"),
+            tty.contains("\ndaily     none\nwaiting   none\ndown      1"),
             "{tty}"
         );
         assert_eq!(tty.matches(&one.url).count(), 10);
         let rest = "\n  1,001 more: bigbrotr status relays --json\n";
         assert_eq!(tty.contains(rest), more, "{tty}");
         let pipe = relays_part(&doc, &PIPE);
-        assert_eq!(pipe.matches("\nbackoff\twss://").count(), n);
+        assert_eq!(pipe.matches("\ndown\twss://").count(), n);
     }
 }
 
@@ -626,11 +705,12 @@ fn long_groups_are_cut() {
 // columns of the header line.
 #[test]
 fn stage_cells_never_touch() {
-    let normal = collect(&stages(), &TTY);
+    let tty = detailed(TTY);
+    let normal = collect(&stages(), &tty);
     let header = normal.lines().find(|l| l.starts_with("STAGE")).unwrap();
     let columns = ["IN FLIGHT", "OLDEST", "RATE", "USE"].map(|c| header.find(c).unwrap());
     for doc in [stages(), largest_stages()] {
-        let text = collect(&doc, &TTY);
+        let text = collect(&doc, &tty);
         let table: Vec<&str> = text
             .lines()
             .skip_while(|l| !l.starts_with("STAGE"))
@@ -647,7 +727,7 @@ fn stage_cells_never_touch() {
             }
         }
     }
-    let four = collect(&largest_stages(), &TTY);
+    let four = collect(&largest_stages(), &tty);
     for table in ["id_index", "tags", "by_time", "by_author"] {
         assert!(four.contains(table), "{table}: {four}");
     }
@@ -665,7 +745,7 @@ fn status_texts_say_received() {
             }
         }
     }
-    let text = collect(&stages(), &PIPE);
+    let text = collect(&stages(), &detailed(PIPE));
     assert!(text.contains("\t27970 events received/s\t"), "{text}");
     assert!(
         text.contains("\tanswered by the dedupe map 99.6 %\t"),
@@ -715,10 +795,10 @@ fn marks_three_ways() {
         (304_000_000, "██████████ 200 %"),
     ] {
         doc.stages.as_mut().unwrap().permits.live_bytes = used;
-        let text = collect(&doc, &TTY);
+        let text = collect(&doc, &detailed(TTY));
         let row = text.lines().find(|l| l.starts_with("permits")).unwrap();
         assert!(row.contains(bar), "{used}: {row}");
-        assert!(!collect(&doc, &PIPE).contains(['█', '▁']));
+        assert!(!collect(&doc, &detailed(PIPE)).contains(['█', '▁']));
     }
 }
 
@@ -811,8 +891,8 @@ fn a_record_of_one_relay() {
     (seen.events, seen.sightings, seen.relays) = (1, 1, 1);
     let text = status(&doc, &TTY);
     for line in [
-        "\ncollect   ● running   1 of 1 relay live\n",
-        "\nseen      1 event · 1 sighting · on 1 relay\n",
+        "\ncollect   ● running   1 of 1 relay answer\n",
+        "\nstored    1 event · 1 sighting · on 1 relay\n",
         "\nhistory   0 of 1 relay done\n",
     ] {
         assert!(text.contains(line), "{line:?}: {text}");
@@ -821,7 +901,7 @@ fn a_record_of_one_relay() {
     (r.live, r.history) = (0, 0);
     let text = status(&doc, &TTY);
     assert!(
-        text.contains("\ncollect   ● running   0 of 0 relays live\n"),
+        text.contains("\ncollect   ● running   0 of 0 relays answer\n"),
         "{text}"
     );
     assert!(text.contains("\nhistory   no relay to ask\n"), "{text}");
@@ -833,7 +913,7 @@ fn a_record_of_one_relay() {
     none.round = None;
     none.last_check_ms = None;
     none.checks.canary_now.clear();
-    let text = census::status(&none, &TTY);
+    let text = census::status(&none, &detailed(TTY));
     for line in [
         "\nregistry  0 relays · 1 candidate waiting · 0 expired · 1 alias\n",
         "· no check yet\n                      no round has ended yet · ",
@@ -844,9 +924,9 @@ fn a_record_of_one_relay() {
     }
 }
 
-// Property: what a person can do about each input that holds history is a command, and no input that was not read is
-// marked ok. Source of truth: docs/spec/flow.md#governor (the inputs), the one way to apply a configuration change of
-// docs/spec/config.md#reload.
+// Property: what a person can do about each input that holds history is a command, but for the traffic, which is a
+// decision, and for the ids to fetch, which do not hold the speed; no input that was not read is marked ok. Source of
+// truth: docs/spec/flow.md#governor (the inputs).
 #[test]
 fn each_hold_has_its_fix() {
     let mut doc = slow_history();
@@ -858,41 +938,73 @@ fn each_hold_has_its_fix() {
         next_quota_ms: Some(NOW + 86_400_000),
     });
     for (input, fix) in [
-        (Input::Parts, "bigbrotr config check"),
-        (Input::Merges, "bigbrotr config check"),
-        (Input::Delayed, "bigbrotr config check"),
-        (Input::Chain, "bigbrotr status collect"),
-        (Input::Wanted, "bigbrotr status collect"),
-        (Input::Disk, "bigbrotr status disk"),
-        (Input::Cold, "bigbrotr config check"),
-        (
-            Input::Transfer,
-            "bigbrotr config env && docker compose up -d",
-        ),
+        (Input::Parts, Some("bigbrotr config check")),
+        (Input::Merges, Some("bigbrotr config check")),
+        (Input::Delayed, Some("bigbrotr config check")),
+        (Input::Chain, Some("bigbrotr status collect -v")),
+        (Input::Wanted, None),
+        (Input::Disk, Some("bigbrotr status disk")),
+        (Input::Cold, Some("bigbrotr config check")),
+        (Input::Transfer, None),
     ] {
         doc.held_by = vec![input];
         let text = history(&doc, &PIPE);
-        assert_eq!(
-            lines_of(&text, "fix\t"),
-            [format!("fix\t{fix}")],
-            "{input:?}: {text}"
-        );
+        let fix: Vec<String> = fix.iter().map(|fix| format!("fix\t{fix}")).collect();
+        assert_eq!(lines_of(&text, "fix\t"), fix, "{input:?}: {text}");
         let marked = text.lines().filter(|l| l.ends_with("\twarning:")).count();
         assert_eq!(marked, 1, "{input:?}: {text}");
     }
     let transfer = history(&doc, &TTY);
     assert!(
-        transfer.contains("  transfer    80 GB today (history waits at 80 GB) !\n"),
+        transfer.contains("  traffic     80 GB today (history waits at 80 GB) !\n"),
         "{transfer}"
     );
     doc.held_by.clear();
     (doc.parts_max, doc.merge_pool_share, doc.cold_bytes) = (None, None, None);
     let text = history(&doc, &PIPE);
-    for input in ["parts max", "merges", "cold rows"] {
+    for input in ["parts", "merges", "old months"] {
         let row = lines_of(&text, &format!("{input}\t"));
         assert!(
             row[0].contains("\tnot read\t") && !row[0].ends_with("ok"),
             "{row:?}"
         );
+    }
+}
+
+// Property: `status collect` says what limits collect in the words of a person: for each stage that the rule can name, a
+// sentence while live keeps up, with nothing to do, and another one with a command while a new event waits over 5 s.
+// Source of truth: the stages of docs/spec/flow.md#status, and the target of the live lag of docs/spec/flow.md#alerts.
+#[test]
+fn collect_says_what_limits_it() {
+    let mut doc = stages();
+    // History is far from the bandwidth.
+    doc.limits.bandwidth_bytes_per_s = None;
+    for stage in [
+        "sockets",
+        "hosts",
+        "permits",
+        "admission",
+        "dedupe",
+        "writer",
+        "chain",
+        "engine",
+        "wanted",
+        "none",
+    ] {
+        doc.collect.as_mut().unwrap().bottleneck = stage.to_owned();
+        for (lag, starts, does) in [
+            (
+                5.0,
+                "answer\tCollect keeps up: ",
+                " Nothing to do.\ncollect\t",
+            ),
+            (5.1, "answer\tCollect is behind: ", ".\nfix\tbigbrotr "),
+        ] {
+            doc.lag.live_p95_s = Some(lag);
+            let text = collect(&doc, &PIPE);
+            assert!(text.starts_with(starts), "{stage}: {text}");
+            assert!(text.contains(does), "{stage}: {text}");
+            assert!(!text.contains(&format!("{stage}\t")), "{stage}: {text}");
+        }
     }
 }

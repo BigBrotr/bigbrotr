@@ -1,0 +1,44 @@
+$ bigbrotr doctor
+1 of 13 checks found a problem, with 1 warning.
+
+✗ backup verify: d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d
+  d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d
+  d d d d d d d d d d d d d d d d d d d
+  ways forward, none deletes anything:
+    bigbrotr backup run
+                      e e e e e e e e e e e e e e e e e e e e e e e e e e e e e
+                      e e e e e e e e e e e e e e e e e e e e e e e e e e e e e
+                      e e
+
+✗ parts uncovered: d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d
+  d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d d
+  d d d d d d d d d d d d d d d d d d d d
+  ways forward, none deletes anything:
+    rsync -aHAXn --itemize-changes
+    /fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    fffffffffffffffffffffffffffffffffffffffffffff
+✓ engines     clickhouse 26.8.59.11 · postgres 18.1
+✗ schema      clickhouse 0013, and this release has 0014
+              postgres 0008, and this release has 0009
+              hashes differ in clickhouse and postgres
+  data        9,999,999,999,999 events · 9,999,999,999,999 sightings
+              9,999,999,999,999 relays
+              received 2020-01-01 00:00 → 2039-12-31 23:59 UTC, in 7305 d
+✗ invariants  checked to insert day 2027-05-17, and the open days now
+              sightings without event 9,999,999,999,999 (prune in progress)
+              events without sighting 9,999,999,999,999 (prune in progress)
+              sessions beyond data 9,999,999,999,999
+              cursors beyond acknowledged 9,999,999,999,999
+              relays missing in clickhouse 9,999,999,999,999
+              identity sequences behind data 9,999,999,999,999
+              events kept by prune 9,999,999,999,999 (with no sighting, not
+              counted)
+✗ detached    broken or unexpected parts of record tables 9,999,999,999,999
+✗ parts       snapshot of 2027-05-18 03:00 UTC
+              block ranges in no part 9,999,999,999,999
+  disk        10 TB free · 100.0 % of the volume
+              history stops at 10 TB · live stops at 10 TB
+              inserts refused at 10 TB
+✗ backup      file · last 2027-05-18 07:10 UTC
+              verified 4,000 of 4,000 partitions
+              last failed proof 2027-05-18 07:10 UTC

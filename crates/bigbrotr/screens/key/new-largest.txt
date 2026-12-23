@@ -1,0 +1,14 @@
+$ bigbrotr key new identity --confirm=identity
+✓ new identity key
+  npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+file      /fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+          fffffffffffffffffffffffffffffffffffffffffffffffffff/identity_key, mode
+          0600
+old file  /fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+          fffffffffffffffffffffffffffffffffffffffffffffffffff/identity_key.old-2
+          027-05-18
+wrote     deploy/compose.yaml, deploy/clickhouse/users.d/bigbrotr.xml, .env
+          relays that allow-listed the old key (paid or member relays) must be
+          told the new npub
+          keep a copy off this host: it is never in a backup
+          then: docker compose up -d --force-recreate collect census

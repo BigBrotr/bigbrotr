@@ -8,14 +8,13 @@
 //! rebuild ends. A restore does not continue: the table `restore_mark` names one that stopped.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::future::{Future, pending};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::target::{Target, failed, safe_segment};
@@ -27,7 +26,7 @@ use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
 use super::{
-    Begin, Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, Plan, REBUILT, doctor, sighted, thousands,
+    Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, Plan, REBUILT, doctor, sighted, thousands,
 };
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
@@ -158,7 +157,7 @@ pub enum PlanFormat {
 }
 
 /// `bigbrotr.restore/1`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RestoreDoc {
     pub format: RestoreFormat,
     /// The sample check found no bad row.
@@ -189,13 +188,13 @@ pub struct RestoreDoc {
     pub config: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum RestoreFormat {
     #[serde(rename = "bigbrotr.restore/1")]
     V1,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TableRestored {
     pub table: String,
     pub partitions: u64,
@@ -489,8 +488,8 @@ fn confirmed(r: &Restore<'_>, m: &Manifest) -> Result<(), Error> {
     })
 }
 
-const NOT_EMPTY_FIX: &str = "on a new host: docs/spec/deploy.md#restore; to roll back here: a new data folder \
-                            (BIGBROTR_DATA), then restore again";
+const NOT_EMPTY_FIX: &str = "on a new host: restore before the first start of the roles; to roll back here: a new data folder \
+                            (BIGBROTR_DATA in .env), then restore again";
 
 /// The refusal of engines that are not empty, for `what` they hold: rows of a restore that stopped, or with `runs` of
 /// the one that runs now, or a record.
@@ -866,87 +865,5 @@ impl PlanDoc {
             postgres_tables: count(m.postgres.len()),
             engines: doctor::engines(store).await?,
         })
-    }
-}
-
-impl RestoreDoc {
-    /// The text of docs/spec/cli.md#backup, from this document alone: no password is in it.
-    pub fn render(&self, marks: Marks) -> String {
-        let mut s = String::new();
-        let _ = writeln!(
-            s,
-            "schema     backup ch {:04} · pg {:04}; migrate brings it to this binary at start {}",
-            self.schema_clickhouse, self.schema_postgres, marks.ok
-        );
-        let _ = writeln!(
-            s,
-            "postgres   {} tables loaded · {} rows",
-            self.postgres_tables,
-            thousands(self.postgres_rows)
-        );
-        for t in &self.tables {
-            let _ = writeln!(
-                s,
-                "{:<10} {} partitions, each from its piece and chain · {} rows",
-                t.table,
-                t.partitions,
-                thousands(t.rows)
-            );
-        }
-        s.push_str(&self.reconcile.text());
-        let _ = writeln!(
-            s,
-            "scrub      sample of {} events: bad id {} · bad signature {} {}",
-            thousands(self.scrub.checked),
-            thousands(self.scrub.bad_id),
-            thousands(self.scrub.bad_sig),
-            marks.of(self.scrub.ok)
-        );
-        let _ = writeln!(
-            s,
-            "orphans    {} events without a restored sighting removed (written after sightings was copied); collect \
-             fetches them again · {} insert days marked for the locators",
-            thousands(self.orphans_removed),
-            self.days_marked
-        );
-        match &self.config {
-            Some(path) => {
-                let _ = writeln!(
-                    s,
-                    "config     wrote {path} (the file of the backup); compare, then: mv {path} bigbrotr.toml"
-                );
-            }
-            None => s.push_str(
-                "config     no bigbrotr.toml of this backup at the target: write bigbrotr.toml by hand before bigbrotr \
-                 config env\n",
-            ),
-        }
-        s.push_str(
-            "derived    no backup holds the locators: maintain rebuilds each one whole,\n           id_index first and \
-             by_arrival last; until then a search that\n           misses and a walk by arrival answer \"index \
-             incomplete\", never\n           \"not found\"\n           to rebuild one now: bigbrotr rebuild <locator>\n",
-        );
-        if !self.statistics_queued.is_empty() {
-            s.push_str("           statistics: maintain rebuilds them after start\n");
-        }
-        if !self.statistics_unknown.is_empty() {
-            let names: Vec<String> = self
-                .statistics_unknown
-                .iter()
-                .map(|name| name.escape_debug().to_string())
-                .collect();
-            let _ = writeln!(
-                s,
-                "           not rebuilt: the schema has no table {}",
-                names.join(", ")
-            );
-        }
-        let _ = writeln!(
-            s,
-            "{} restored {} · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor",
-            marks.of(self.ok),
-            self.id
-        );
-        s
     }
 }

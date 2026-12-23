@@ -591,7 +591,7 @@ async fn not_applied_in_this_build() {
         }
         let shown = String::from_utf8(
             bin()
-                .args(["config", "check"])
+                .args(["config", "check", "-v"])
                 .arg(&path)
                 .output()
                 .unwrap()

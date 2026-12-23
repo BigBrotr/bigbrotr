@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use bigbrotr_core::policy::KindClass;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{RelayUrl, typed};
 use bigbrotr_core::{Kind, Level, shell_word};
 
 use crate::cli::Failure;
@@ -68,7 +68,7 @@ pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
         return Ok(Which::Discovered);
     }
     let Some(n) = text.strip_prefix("seeds:") else {
-        let url = canonical(text).ok().filter(|url| !url.secret_path());
+        let url = typed(text).ok().filter(|url| !url.secret_path());
         let url = url.as_ref().map_or("wss://x", RelayUrl::as_str);
         return Err(format!(
             "--relays takes discovered or seeds:N; for a URL write --relay {url}"
@@ -98,12 +98,7 @@ pub(super) fn since(text: &str) -> Result<Since, String> {
     if let Some(day) = Date::parse_day(text).or_else(|| Date::parse_month(text)) {
         return Ok(Since::Day(day));
     }
-    match duration(text) {
-        Ok(since) => Ok(since),
-        Err(Some(long)) => duration(&long).map_err(|_| long),
-        Err(None) => Err(String::new()),
-    }
-    .map_err(|_| {
+    duration(text).ok_or_else(|| {
         "write all, a duration such as 180d, a month such as 2025-01, a date such as 2025-01-01, or none"
             .to_owned()
     })

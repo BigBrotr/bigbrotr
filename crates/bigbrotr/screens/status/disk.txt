@@ -1,4 +1,6 @@
 $ bigbrotr status disk
+The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
+stored was lost. Make room: the ways are below.
 disk      41 GB free of 466 GB ✗
 used by   clickhouse 412 GB (88 %) · other files 13 GB (3 %)
 growth    clickhouse +1.4 GB/day over 7 days
@@ -28,4 +30,3 @@ ways forward
                       keep less from now on
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move
-Nothing was deleted. No acknowledged epoch was lost.

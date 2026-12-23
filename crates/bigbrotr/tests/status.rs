@@ -23,6 +23,8 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 mod common;
+#[path = "common/record.rs"]
+mod record;
 
 fn example() -> String {
     format!("{}/../../config/example.toml", env!("CARGO_MANIFEST_DIR"))
@@ -387,9 +389,9 @@ async fn relays_and_backup_parts() {
     assert_eq!(doc["backoff"][0]["attempts"], 4);
     let text = stdout(&with_file(&discovered, &["status", "relays"], &env));
     for line in [
-        "revisit\twss://small.example.net\tbeyond the live budget or the per-address cap\n",
-        "paused\tpaused.example.net\tpaused (rate limit)\t429\tends in ",
-        "backoff\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
+        "daily\twss://small.example.net\tover the limit of live relays, or of live relays at one address\n",
+        "waiting\tpaused.example.net\twaits (rate limit)\t429\tends in ",
+        "down\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
@@ -397,7 +399,7 @@ async fn relays_and_backup_parts() {
 
     let text = stdout(&with_file(&listed, &["status", "relays"], &env));
     assert!(
-        text.starts_with("revisit\tnone\npaused\tnone\nbackoff\twss://down.example.net\t"),
+        text.contains("\ndaily\tnone\nwaiting\tnone\ndown\twss://down.example.net\t"),
         "{text}"
     );
 
@@ -465,8 +467,6 @@ async fn parts_print_their_documents() {
     assert_eq!(disk["free_bytes"], 212_118_002_176u64);
     assert_eq!(disk["used_bytes"], 312_004_118u64);
     assert_eq!(disk["disk_free_min"]["setting"], "auto");
-    let relay = part(&["status", "relay", "wss://relay.example.org"]);
-    assert_eq!(relay["socket"], "connected");
     let census = part(&["status", "census"]);
     assert_eq!(
         (&census["ok"], &census["round"]),
@@ -475,7 +475,7 @@ async fn parts_print_their_documents() {
 }
 
 // Property: `status` reads PostgreSQL alone: with the ClickHouse address at a closed port, or not set, every variant
-// exits 0 and prints the last state of a collect that died (stale), and `status relay` its row; only `status census`,
+// exits 0 and prints the last state of a collect that died (stale); only `status census`,
 // whose counts are in ClickHouse, exits 1 with `store-unavailable`. It runs in a
 // read-only session (`default_transaction_read_only`), so it writes nothing, and the rows are as written after it.
 // Source of truth: docs/spec/cli.md#status ("it works when ClickHouse is down") and docs/spec/flow.md#status ("shows
@@ -508,15 +508,18 @@ async fn works_without_clickhouse() {
         assert!(text.contains("\ncollect\tstale\t"), "{text}");
         // Each line of the table but those of a condition: no cap, no memory at its limit, no migration.
         for line in [
-            "setup", "bigbrotr", "census", "maintain", "seen", "history", "disk", "backup",
+            "setup", "bigbrotr", "census", "maintain", "stored", "history", "disk", "backup",
             "alerts", "notify",
         ] {
             let head = |l: &str| l.split(['\t', ' ']).next() == Some(line);
             assert!(text.lines().any(head), "{line}: {text}");
         }
         // 18 live, 1 connecting, 1 in backoff.
-        assert!(text.contains("\t18 of 20 relays live\t"), "{text}");
-        assert!(text.contains("\nhistory\t0 of 19 relays done\n"), "{text}");
+        assert!(text.contains("\t18 of 20 relays answer\t"), "{text}");
+        assert!(
+            text.contains("\nhistory\t0 of 19 relays done\t1 not asked\n"),
+            "{text}"
+        );
         let json: Value =
             serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
         assert_eq!(json["roles"]["collect"]["state"], "stale");
@@ -527,38 +530,13 @@ async fn works_without_clickhouse() {
             ("disk", "disk\t212 GB free of 500 GB"),
         ] {
             let text = stdout(&bigbrotr(&["status", part], &env));
-            assert!(text.starts_with(first), "{part}: {text}");
+            assert!(text.contains(&format!("\n{first}")), "{part}: {text}");
+            assert!(text.starts_with("answer\t"), "{part}: {text}");
+            assert!(
+                text.contains("\nfix\tdocker compose up -d collect\n"),
+                "{part}: {text}"
+            );
         }
-        let relay = stdout(&bigbrotr(
-            &["status", "relay", "wss://RELAY.example.org/"],
-            &env,
-        ));
-        assert!(
-            relay.starts_with("wss://relay.example.org\trelay "),
-            "{relay}"
-        );
-        assert!(
-            relay.contains("no other\t31.0 % of the bodies that live made new"),
-            "{relay}"
-        );
-        let doc: Value = serde_json::from_str(&stdout(&bigbrotr(
-            &["status", "relay", "wss://relay.example.org", "--json"],
-            &env,
-        )))
-        .unwrap();
-        assert_eq!(
-            (
-                doc["format"].as_str(),
-                doc["ok"].as_bool(),
-                doc["socket"].as_str()
-            ),
-            (
-                Some("bigbrotr.status.relay/1"),
-                Some(true),
-                Some("connected")
-            )
-        );
-        assert_eq!(doc["seen_on_no_other"], json!(0.31), "{doc}");
     }
     // The counts of the census checks are in ClickHouse: that part alone says that the engine does not answer.
     let env = [
@@ -596,10 +574,8 @@ fn problem(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, Value) 
 }
 
 // Property: when the rows cannot answer, `status` prints a problem and no state: no governor row yet (exit 1), a part
-// of collect that no collect writes (exit 1, its cause named), a URL of no relay (exit 4), a relay of the registry
-// with no `relay_status` row yet (exit 1, by every spelling of its URL; exit 0 once collect writes the row), a URL
-// that the URL rules refuse (exit 2), PostgreSQL that takes no connection (exit 1), no PostgreSQL address (exit 2).
-// Source of truth: docs/spec/cli.md#exit-codes.
+// of collect that no collect writes (exit 1, its cause named), PostgreSQL that takes no connection (exit 1), no
+// PostgreSQL address (exit 2). Source of truth: docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn problems_when_rows_cannot_answer() {
     let db = TempDb::postgres_only().await;
@@ -639,41 +615,6 @@ async fn problems_when_rows_cannot_answer() {
         "{doc}"
     );
 
-    let (code, kind, _) = problem(&["status", "relay", "wss://no.such.example.org"], &env);
-    assert_eq!((code, kind.as_str()), (Some(4), "/docs/problems#not-found"));
-
-    // A relay enters the registry (as collect enters a seed) between two calls; collect writes its row later. Each
-    // spelling of its URL finds the one relay.
-    let added = canonical("wss://added.example.org/a").unwrap();
-    let (code, kind, _) = problem(&["status", "relay", added.as_str()], &env);
-    assert_eq!((code, kind.as_str()), (Some(4), "/docs/problems#not-found"));
-    let id = db.store().relay_id(&added, "operator").await.unwrap().0;
-    for spelling in [added.as_str(), "WSS://Added.Example.ORG:443/a"] {
-        let (code, kind, doc) = problem(&["status", "relay", spelling], &env);
-        assert_eq!(
-            (code, kind.as_str()),
-            (Some(1), "/docs/problems#no-status"),
-            "{spelling}: {doc}"
-        );
-        assert!(
-            doc["detail"].as_str().unwrap().contains("in the registry"),
-            "{doc}"
-        );
-    }
-    let tick = Tick::new(i32::try_from(id).unwrap());
-    relay_status::upsert_changed(db.postgres(), SystemTime::now(), &[tick])
-        .await
-        .unwrap();
-    let out = bigbrotr(&["status", "relay", added.as_str(), "--json"], &env);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let (code, kind, _) = problem(&["status", "relay", "https://x\u{202e}.org"], &env);
-    assert_eq!((code, kind.as_str()), (Some(2), "/docs/problems#relay-url"));
-
     db.allow_connections(false).await;
     let (code, kind, _) = problem(&["status"], &env);
     assert_eq!(
@@ -686,6 +627,25 @@ async fn problems_when_rows_cannot_answer() {
         (code, kind.as_str()),
         (Some(2), "/docs/problems#engine-url")
     );
+}
+
+// status::no_engine_address_text. Property: with no address of an engine a command exits 2 and says that it needs a
+// running installation, and the command to run there; no text says how to set a variable. Source of truth: the text of
+// docs/spec/cli.md#errors, written here.
+#[test]
+fn no_engine_address_text() {
+    let out = bigbrotr(&["status"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: this command needs a running installation\nBIGBROTR_POSTGRES_URL is not set; ./bigbrotr sets it\n  \
+         in the install folder: ./bigbrotr status\n"
+    );
+    let pg = closed_postgres();
+    let out = bigbrotr(&["event", "17"], &[("BIGBROTR_POSTGRES_URL", &pg)]);
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{text}");
 }
 
 // Property: a collect whose ticks are older than 30 s is `stale`, the verdict fails with `RoleDown`, and the command that
@@ -760,16 +720,19 @@ fn closed_postgres() -> String {
     )
 }
 
-// Property: a relay URL that breaks the URL rules is the failure `relay-url` of `status relay`, exit 2, before anything
+// Property: a relay URL that breaks the URL rules is the failure `relay-url` of `relay show`, exit 2, before anything
 // is read (PostgreSQL is at a closed port); the text, which prints no type, is the title, the detail and the fix of the
-// same document. With no PostgreSQL address, that failure comes first. Source of truth: docs/spec/api.md#errors
-// (`relay-url`, `engine-url`: 400, exit 2).
+// same document. Source of truth: docs/spec/api.md#errors (`relay-url`: 400, exit 2).
 #[test]
 fn relay_url_type() {
     let pg = closed_postgres();
-    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    let ch = format!("http://bigbrotr:bigbrotr@127.0.0.1:{}", closed_port());
+    let env = [
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+    ];
     for url in ["https://x\u{202e}.org", "ws://abc.onion"] {
-        let args = ["status", "relay", url];
+        let args = ["relay", "show", url];
         let (code, kind, doc) = problem(&args, &env);
         assert_eq!(
             (code, kind.as_str()),
@@ -785,16 +748,12 @@ fn relay_url_type() {
             assert!(stderr.contains(part.as_str().unwrap()), "{part}: {stderr}");
         }
 
-        let (code, kind, doc) = problem(&args, &[]);
-        assert_eq!(
-            (code, kind.as_str()),
-            (Some(2), "/docs/problems#engine-url"),
-            "{doc}"
-        );
+        // With no address of an engine the same: nothing was read.
+        assert_eq!(problem(&args, &[]).2, doc);
     }
 }
 
-// Property: `status relay`, `relay check` and `relay show` give one document and exit code for the same bad relay URL;
+// Property: `relay check` and `relay show` give one document and exit code for the same bad relay URL;
 // the document names the rule, and neither it nor the text on stderr holds the input. Source of truth: the two `relay`
 // commands, and the rules of docs/spec/census.md#url-rules.
 #[test]
@@ -824,35 +783,15 @@ fn relay_url_same_as_relay_commands() {
             let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
             (out.status.code(), doc)
         };
-        let status = run(["status", "relay"]);
-        assert_eq!(status.0, Some(2), "{}", status.1);
+        let show = run(["relay", "show"]);
+        assert_eq!(show.0, Some(2), "{}", show.1);
         assert!(
-            status.1["detail"].as_str().unwrap().contains(rule),
+            show.1["detail"].as_str().unwrap().contains(rule),
             "{}",
-            status.1
+            show.1
         );
-        assert_eq!(status, run(["relay", "check"]));
-        assert_eq!(status, run(["relay", "show"]));
+        assert_eq!(show, run(["relay", "check"]));
     }
-}
-
-// Property: `status relay` of a valid URL exits 0 with its document for a relay of the registry, and 4 with `not-found`
-// for another. Source of truth: docs/spec/api.md#errors (`not-found` exits 4) and the registry written here.
-#[tokio::test]
-async fn relay_url_valid_unchanged() {
-    let db = TempDb::postgres_only().await;
-    let now = SystemTime::now();
-    rows(&db, now, ms(now)).await;
-    let pg = db.postgres_url();
-    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
-    let out = bigbrotr(
-        &["status", "relay", "wss://relay.example.org", "--json"],
-        &env,
-    );
-    let doc: Value = serde_json::from_str(&stdout(&out)).unwrap();
-    assert_eq!(doc["url"], "wss://relay.example.org", "{doc}");
-    let (code, kind, _) = problem(&["status", "relay", "wss://other.example.org"], &env);
-    assert_eq!((code, kind.as_str()), (Some(4), "/docs/problems#not-found"));
 }
 
 /// A governor row at `at` that read nothing of the engine (`p`, `m` and `l` NULL) with a history cap of 0, and
@@ -959,7 +898,7 @@ async fn not_read_is_null() {
     assert_eq!(doc["lag"]["live_p95_s"], 1.8);
     assert_eq!(doc["memory"]["collect"]["used_bytes"], 402_653_184u64);
     let text = history(&with_part);
-    for input in ["parts max", "merges", "chain", "delayed"] {
+    for input in ["parts", "merges", "writes", "slowed"] {
         let line = text.lines().find(|l| l.starts_with(input)).unwrap();
         assert!(line.contains("\tnot read\t"), "{input}: {text}");
     }
@@ -997,7 +936,9 @@ async fn not_read_is_null() {
         assert!(!schema_errors(&without).is_empty(), "{path}");
     }
     assert_eq!(doc["lag"]["epoch_s"], 2.0);
-    assert!(history(&no_part).starts_with("history\tcollect has not given a first tick yet\n"));
+    let text = history(&no_part);
+    let line = "\nhistory\tcollect has not given a first tick yet\n";
+    assert!(text.contains(line), "{text}");
 
     for key in ["tables_bytes", "volume_bytes", "disk_free_min_bytes"] {
         let db = TempDb::postgres_only().await;
@@ -1234,37 +1175,46 @@ async fn delayed_inserts_not_read_without_key() {
 
     for value in [None, Some("\"3\""), Some("-1")] {
         set(value).await;
-        let engine = line(&["status", "collect"], "engine");
+        let engine = line(&["status", "collect", "-v"], "engine");
         assert!(engine.ends_with("delayed inserts —"), "{value:?}: {engine}");
-        let delayed = line(&["status", "history"], "delayed");
+        let delayed = line(&["status", "history"], "slowed");
         assert!(delayed.contains("\tnot read\t"), "{value:?}: {delayed}");
         assert_eq!(json(), (json!("sockets"), Value::Null), "{value:?}");
     }
 
     set(Some("0")).await;
-    assert!(line(&["status", "collect"], "engine").ends_with("delayed inserts 0"));
-    assert!(line(&["status", "history"], "delayed").contains("0 inserts in the last tick"));
+    assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 0"));
+    assert!(line(&["status", "history"], "slowed").contains("0 writes in the last tick"));
     assert_eq!(json(), (json!("sockets"), json!(0)));
 
     set(Some("3")).await;
-    assert!(line(&["status", "collect"], "engine").ends_with("delayed inserts 3"));
-    assert!(line(&["status", "history"], "delayed").contains("3 inserts in the last tick"));
+    assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 3"));
+    assert!(line(&["status", "history"], "slowed").contains("3 writes in the last tick"));
     assert_eq!(json(), (json!("engine"), json!(3)));
 }
 
-// Property: `status collect` shows the global pace of new connections of the file (20 by default, 7 when the
-// file says 7), and `status relay` the cold quota of one relay that `config check` derives from the same file: 1/8 of
+// Property: `status collect -v` shows the global pace of new connections of the file (20 by default, 7 when the
+// file says 7), and `relay show` the cold quota of one relay that `config check` derives from the same file: 1/8 of
 // the cold total, below it; a file whose pace breaks its rule is a problem of exit 2 for both. Source of truth:
 // docs/spec/flow.md#permits (row "cold per relay"), docs/spec/config.md#resources (the key and its default), the
 // `config check --json` of the same file.
 #[tokio::test]
 async fn shows_pace_and_relay_quota() {
-    let db = TempDb::postgres_only().await;
+    let db = record::database().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
     let pg = db.postgres_url();
-    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
-    let text = std::fs::read_to_string(example()).unwrap();
+    let ch = common::role::clickhouse_admin_url(&db);
+    let env = [
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+    ];
+    let listed = r#"relays = ["wss://relay.damus.io", "wss://nos.lol"]"#;
+    let text = std::fs::read_to_string(example())
+        .unwrap()
+        .replace(listed, "relays = [\"wss://relay.example.org\"]");
+    let default = format!("{}/pace-20.toml", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(&default, &text).unwrap();
     let paced = format!("{}/pace-7.toml", env!("CARGO_TARGET_TMPDIR"));
     std::fs::write(
         &paced,
@@ -1283,8 +1233,8 @@ async fn shows_pace_and_relay_quota() {
         ),
     )
     .unwrap();
-    for (config, pace) in [(example(), 20), (paced.clone(), 7)] {
-        let stages = stdout(&with_file(&config, &["status", "collect"], &env));
+    for (config, pace) in [(default, 20), (paced, 7)] {
+        let stages = stdout(&with_file(&config, &["status", "collect", "-v"], &env));
         let hosts = stages.lines().find(|l| l.starts_with("hosts")).unwrap();
         assert!(
             hosts.ends_with(&format!("at most {pace} connections/s")),
@@ -1302,15 +1252,18 @@ async fn shows_pace_and_relay_quota() {
         assert_eq!(per_relay, total / 8);
         let relay: Value = serde_json::from_str(&stdout(&with_file(
             &config,
-            &["status", "relay", "wss://relay.example.org", "--json"],
+            &["relay", "show", "wss://relay.example.org", "--json"],
             &env,
         )))
         .unwrap();
-        assert_eq!(relay["cold_per_relay_bytes"].as_u64(), Some(per_relay));
+        assert_eq!(
+            relay["now"]["cold_per_relay_bytes"].as_u64(),
+            Some(per_relay)
+        );
     }
     for args in [
         &["status", "collect"][..],
-        &["status", "relay", "wss://relay.example.org"],
+        &["relay", "show", "wss://relay.example.org"],
     ] {
         let out = with_file(&broken, args, &env);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -1433,7 +1386,7 @@ async fn seen_survives_restart() {
         assert_eq!(*since.get_or_insert(first), first);
         let pg = db.postgres_url();
         let text = stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
-        let line = format!("\nseen\t{all} events\t{sightings} sightings\ton 2 relays\t");
+        let line = format!("\nstored\t{all} events\t{sightings} sightings\ton 2 relays\t");
         assert!(text.contains(&line), "{text}");
     }
 }
@@ -1451,7 +1404,7 @@ async fn seen_nothing_yet_and_no_import() {
     let text = || stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
     assert_eq!(seen(&db), Value::Null);
     let first = text();
-    assert!(first.contains("\nseen\tnothing yet\n"), "{first}");
+    assert!(first.contains("\nstored\tnothing yet\n"), "{first}");
     assert_eq!(first.matches("\ntry\t").count(), 3, "{first}");
 
     let home =

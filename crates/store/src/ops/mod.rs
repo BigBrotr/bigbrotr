@@ -140,8 +140,7 @@ impl Facts {
             None if url.starts_with("file://") => Err(refused(
                 "--from takes an s3:// target: a file:// target is the folder that bigbrotr config env mounts at \
                  /backups from BIGBROTR_BACKUP_URL",
-                "set BIGBROTR_BACKUP_URL to the file:// target in .env, then bigbrotr config env \
-                 (docs/spec/deploy.md#backup)",
+                "set BIGBROTR_BACKUP_URL to the file:// target in .env, then bigbrotr config env",
             )),
             // A refusal names the flag that gave the URL.
             None => {
@@ -178,7 +177,7 @@ pub enum OpsCmd {
     /// The backups of this installation
     #[command(subcommand)]
     Backup(backup::BackupCmd),
-    /// Check engines, schema, data, disk, clock, backup, keys, alerts
+    /// The record: a full check that it is whole and backed up
     Doctor {
         /// Read every insert day of the record again, in place of the stored checks of the closed days
         #[arg(long)]
@@ -448,27 +447,6 @@ impl<'a, P> Hooks<'a, P> {
         {
             then.await;
         }
-    }
-}
-
-/// The two marks of a report line (docs/spec/cli.md#output): `✓` and `✗` on a terminal, `ok` and `error:` in a
-/// pipe. The binary knows the terminal and the color, so it gives them.
-#[derive(Clone, Copy, Debug)]
-pub struct Marks<'a> {
-    pub ok: &'a str,
-    pub error: &'a str,
-}
-
-impl Marks<'static> {
-    pub const PIPE: Self = Marks {
-        ok: "ok",
-        error: "error:",
-    };
-}
-
-impl Marks<'_> {
-    fn of(&self, good: bool) -> &str {
-        if good { self.ok } else { self.error }
     }
 }
 

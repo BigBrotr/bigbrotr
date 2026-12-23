@@ -1,5 +1,5 @@
 $ bigbrotr rebuild relay_day
-relay_day · epoch 3 → 4 · up to insert day 2027-05-11 · 41 months
+relay_day · version 3 → 4 · up to insert day 2027-05-11 · 41 months
 stop     safe: the old table answers until the last step; the same command
          starts the table again
   ✓ 2023-01      1.2 s

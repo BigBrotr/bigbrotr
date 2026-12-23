@@ -76,7 +76,7 @@ pub(super) fn backup_list() -> Value {
 }
 
 /// The document of api.md kept as `crates/core/tests/golden/<name>-1.json`.
-pub(super) fn golden<T: DeserializeOwned>(name: &str) -> T {
+pub(crate) fn golden<T: DeserializeOwned>(name: &str) -> T {
     let path = format!(
         "{}/../core/tests/golden/{name}-1.json",
         env!("CARGO_MANIFEST_DIR")

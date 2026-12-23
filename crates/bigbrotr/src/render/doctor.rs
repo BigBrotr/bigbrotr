@@ -1,0 +1,444 @@
+//! `bigbrotr doctor` (docs/spec/cli.md#doctor): whether the record is whole, then each finding with its ways forward,
+//! then one line for each group of checks, with the mark of the group first. In a pipe each check is a record of its
+//! own: the word of its mark, the group, the check and its value.
+
+use bigbrotr_store::ops::doctor::{Data, DoctorDoc, Finding, Severity};
+
+use super::form::{count, disk_size, minute, span, thousands};
+use super::inert::inert;
+use super::mark::Mark;
+use super::screen::Screen;
+use super::status::setup_facts;
+use crate::cli::Style;
+
+/// The column of the values, after the mark and the name of the group.
+const AT: usize = 14;
+/// The column of what a way forward does.
+const EFFECT: usize = 22;
+/// The two invariants of the write chain: a prune between its steps raises them, so while one is `running` they are
+/// shown with their note and no mark (docs/spec/data.md#prune-restart).
+const WRITE_CHAIN: [&str; 2] = ["sightings_without_event", "events_without_sighting"];
+
+/// `-q`: the answer and the findings.
+pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
+    let mut s = Screen::new(style, AT);
+    let none: [&str; 0] = [];
+    s.answer(&answer(doc), &none);
+    for finding in &doc.findings {
+        found(&mut s, finding, style);
+    }
+    s.answered();
+    for group in groups(doc, style) {
+        draw(&mut s, &group, doc, style);
+    }
+    // A gap is a choice of the user: no warning, and in no count.
+    let gaps = setup_facts(
+        doc.setup.as_deref().unwrap_or_default(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    if !gaps.is_empty() {
+        s.checked(None, "setup", &[gaps]);
+    }
+    s.end()
+}
+
+/// What the checks say together.
+fn answer(doc: &DoctorDoc) -> String {
+    let of = &doc.summary;
+    let checks = of.ok + of.fail;
+    let warnings = match of.warn {
+        1 => "1 warning".to_owned(),
+        n => format!("{n} warnings"),
+    };
+    match (of.fail, of.warn) {
+        (0, 0) => format!("The record is whole: {checks} checks passed. Nothing to do."),
+        (0, _) => format!("No check found a problem: {checks} passed, with {warnings}."),
+        (1, 0) => format!("1 of {checks} checks found a problem."),
+        (n, 0) => format!("{n} of {checks} checks found a problem."),
+        (n, _) => format!("{n} of {checks} checks found a problem, with {warnings}."),
+    }
+}
+
+/// `invariants.cursors_beyond_acknowledged` as `cursors beyond acknowledged`.
+fn name(key: &str) -> String {
+    key.trim_start_matches("invariants.")
+        .replace(['.', '_'], " ")
+}
+
+/// A finding: what it is, then its ways forward, each a whole command with what it does, or a sentence.
+fn found(s: &mut Screen<'_>, f: &Finding, style: &Style) {
+    let mark = match f.severity {
+        Severity::Problem => Mark::Refused,
+        Severity::Warning => Mark::Attention,
+    };
+    let mark = mark.show(style);
+    let detail = inert(&f.detail);
+    if !style.tty {
+        s.line(&format!("{mark}\t{}\t{detail}", inert(&f.key)));
+        for fix in &f.fix {
+            s.line(&format!("fix\t{}\t{}", inert(&f.key), inert(fix)));
+        }
+        return;
+    }
+    s.gap();
+    s.text(
+        &format!("{mark} "),
+        &format!("{}: {detail}", name(&inert(&f.key))),
+    );
+    s.line(match f.severity {
+        Severity::Problem => "  ways forward, none deletes anything:",
+        Severity::Warning => "  ways forward:",
+    });
+    for fix in &f.fix {
+        let fix = inert(fix);
+        match fix.split_once(": ") {
+            Some((command, effect)) if of_a_shell(command) => {
+                s.line(&format!("    {command}"));
+                s.text(&" ".repeat(EFFECT), effect);
+            }
+            _ => s.text("    ", &fix),
+        }
+    }
+}
+
+fn of_a_shell(text: &str) -> bool {
+    ["bigbrotr ", "docker "].iter().any(|c| text.starts_with(c))
+}
+
+/// One line of the screen: its name, the first parts of the keys of its findings, and its checks or facts.
+struct Group {
+    name: &'static str,
+    keys: &'static [&'static str],
+    lines: Vec<Vec<Item>>,
+}
+
+/// One check or fact.
+struct Item {
+    key: &'static str,
+    /// On a terminal.
+    text: String,
+    /// The fields of the record in a pipe, after the key.
+    bare: String,
+    /// `None` for a fact.
+    good: Option<bool>,
+}
+
+impl Item {
+    fn check(key: &'static str, text: String, bare: String, good: bool) -> Item {
+        Item {
+            key,
+            text,
+            bare,
+            good: Some(good),
+        }
+    }
+
+    fn fact(key: &'static str, text: String, bare: String) -> Item {
+        Item {
+            key,
+            text,
+            bare,
+            good: None,
+        }
+    }
+}
+
+fn draw(s: &mut Screen<'_>, group: &Group, doc: &DoctorDoc, style: &Style) {
+    let show = |good| if good { Mark::Done } else { Mark::Refused }.show(style);
+    if !style.tty {
+        for item in group.lines.iter().flatten() {
+            let mark = item.good.map_or_else(String::new, |good| show(good) + "\t");
+            s.line(&format!(
+                "{mark}{}\t{}\t{}",
+                group.name, item.key, item.bare
+            ));
+        }
+        return;
+    }
+    let of_group = |f: &&Finding| {
+        let first = f.key.split('.').next().unwrap_or_default();
+        group.keys.contains(&first)
+    };
+    let findings = || doc.findings.iter().filter(of_group);
+    let bad = |item: &Item| item.good == Some(false);
+    let mut items = group.lines.iter().flatten();
+    let mark = if findings().any(|f| f.severity == Severity::Problem) || items.clone().any(bad) {
+        Some(show(false))
+    } else if findings().next().is_some() {
+        Some(Mark::Attention.show(style))
+    } else {
+        items.any(|item| item.good.is_some()).then(|| show(true))
+    };
+    let lines: Vec<Vec<String>> = group
+        .lines
+        .iter()
+        .map(|line| line.iter().map(|item| item.text.clone()).collect())
+        .collect();
+    s.checked(mark.as_deref(), group.name, &lines);
+}
+
+fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
+    let mut groups = vec![engines(doc), schema(doc)];
+    groups.extend(doc.data.as_ref().map(data));
+    groups.extend(invariants(doc));
+    groups.extend(doc.detached_parts.map(|n| Group {
+        name: "detached",
+        keys: &["detached_parts"],
+        lines: vec![vec![Item::check(
+            "detached_parts",
+            format!(
+                "broken or unexpected parts of record tables {}",
+                thousands(n)
+            ),
+            n.to_string(),
+            n == 0,
+        )]],
+    }));
+    groups.extend(doc.parts.as_ref().map(|p| Group {
+        name: "parts",
+        keys: &["parts"],
+        lines: vec![vec![
+            Item::fact(
+                "snapshot",
+                format!("snapshot of {} UTC", minute(p.snapshot_ms)),
+                p.snapshot_ms.to_string(),
+            ),
+            Item::check(
+                "uncovered",
+                format!("block ranges in no part {}", thousands(p.uncovered)),
+                p.uncovered.to_string(),
+                p.uncovered == 0,
+            ),
+        ]],
+    }));
+    groups.push(disk(doc));
+    groups.extend(backup(doc, style));
+    groups
+}
+
+fn engines(doc: &DoctorDoc) -> Group {
+    let e = &doc.engines;
+    let item = |key, of: &bigbrotr_store::ops::doctor::EngineState| {
+        let version = inert(&of.version);
+        let text = match of.reachable {
+            true => format!("{key} {version}"),
+            false => format!("{key} {version} does not answer"),
+        };
+        Item::check(key, text, version, of.reachable)
+    };
+    Group {
+        name: "engines",
+        keys: &["engines"],
+        lines: vec![vec![
+            item("clickhouse", &e.clickhouse),
+            item("postgres", &e.postgres),
+        ]],
+    }
+}
+
+/// A version of the schema is `0014` for people and `14` in a pipe.
+fn schema(doc: &DoctorDoc) -> Group {
+    let (ch, pg) = (doc.schema.clickhouse, doc.schema.postgres);
+    let item = |key, of: bigbrotr_store::ops::doctor::SchemaState| {
+        let good = of.applied == of.expected;
+        let text = match good {
+            true => format!("{key} {:04}", of.applied),
+            false => format!(
+                "{key} {:04}, and this release has {:04}",
+                of.applied, of.expected
+            ),
+        };
+        Item::check(key, text, format!("{}\t{}", of.applied, of.expected), good)
+    };
+    let of = |engine, matches| match matches {
+        true => None,
+        false => Some(engine),
+    };
+    let differ: Vec<&str> = [
+        of("clickhouse", ch.hashes_match),
+        of("postgres", pg.hashes_match),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let hashes = match differ.is_empty() {
+        true => "hashes match".to_owned(),
+        false => format!("hashes differ in {}", differ.join(" and ")),
+    };
+    Group {
+        name: "schema",
+        keys: &["schema"],
+        lines: vec![vec![
+            item("clickhouse", ch),
+            item("postgres", pg),
+            Item::check(
+                "hashes_match",
+                hashes,
+                match differ.is_empty() {
+                    true => "true".to_owned(),
+                    false => format!("false\t{}", differ.join(" ")),
+                },
+                differ.is_empty(),
+            ),
+        ]],
+    }
+}
+
+fn data(d: &Data) -> Group {
+    let n = |key, n: u64, noun| Item::fact(key, format!("{} {noun}", thousands(n)), n.to_string());
+    let mut lines = vec![vec![
+        n("events", d.events, "events"),
+        n("sightings", d.sightings, "sightings"),
+        n("relays_with_sightings", d.relays_with_sightings, "relays"),
+    ]];
+    if let (Some(min), Some(max), Some(span_s)) = (&d.first_seen_min, &d.first_seen_max, d.span_s) {
+        // `2027-05-12T09:11:41Z` to the minute.
+        let at = |text: &str| inert(text.get(..16).unwrap_or(text)).replace('T', " ");
+        let long = span(span_s.saturating_mul(1000));
+        lines.push(vec![Item::fact(
+            "first_seen",
+            format!("received {} → {} UTC, in {long}", at(min), at(max)),
+            format!("{}\t{}\t{span_s}", inert(min), inert(max)),
+        )]);
+    }
+    Group {
+        name: "data",
+        keys: &["data"],
+        lines,
+    }
+}
+
+fn invariants(doc: &DoctorDoc) -> Option<Group> {
+    let inv = doc.invariants.as_ref()?;
+    let to = doc.invariants_checked_to.as_deref().map(inert);
+    let mut items = vec![match &to {
+        Some(day) => Item::fact(
+            "checked_to",
+            format!("checked to insert day {day}, and the open days now"),
+            day.clone(),
+        ),
+        None => Item::fact(
+            "checked_to",
+            "every insert day checked now".to_owned(),
+            "now".to_owned(),
+        ),
+    }];
+    items.extend(inv.list().into_iter().map(|(key, n)| {
+        let text = format!("{} {}", name(key), thousands(n));
+        if doc.prune.is_some() && WRITE_CHAIN.contains(&key) {
+            let note = "prune in progress";
+            Item::fact(key, format!("{text} ({note})"), format!("{n}\t{note}"))
+        } else {
+            Item::check(key, text, n.to_string(), n == 0)
+        }
+    }));
+    items.extend(doc.events_kept_by_prune.map(|n| {
+        let note = "with no sighting, not counted";
+        Item::fact(
+            "events_kept_by_prune",
+            format!("events kept by prune {} ({note})", thousands(n)),
+            format!("{n}\t{note}"),
+        )
+    }));
+    // The first two and the last two stand alone; the others are short.
+    let mut lines: Vec<Vec<Item>> = Vec::new();
+    for item in items {
+        match lines.last_mut() {
+            Some(line) if item.key == "cursors_beyond_acknowledged" => line.push(item),
+            _ => lines.push(vec![item]),
+        }
+    }
+    Some(Group {
+        name: "invariants",
+        keys: &["invariants", "invariants_checked_to"],
+        lines,
+    })
+}
+
+/// The free space, then what stops at which free space.
+fn disk(doc: &DoctorDoc) -> Group {
+    let d = &doc.disk;
+    let percent = format!("{:.1}", d.free_ratio * 100.0);
+    let mut lines = vec![vec![
+        Item::fact(
+            "free_bytes",
+            format!("{} free", disk_size(d.free_bytes)),
+            d.free_bytes.to_string(),
+        ),
+        Item::fact(
+            "free_ratio",
+            format!("{percent} % of the volume"),
+            d.free_ratio.to_string(),
+        ),
+    ]];
+    let guard = |key, what: &str, bytes: Option<u64>| {
+        bytes.map(|b| {
+            let text = format!("{what} at {}", disk_size(b));
+            Item::fact(key, text, b.to_string())
+        })
+    };
+    let guards: Vec<Item> = [
+        guard(
+            "history_guard_bytes",
+            "history stops",
+            d.history_guard_bytes,
+        ),
+        guard(
+            "collection_guard_bytes",
+            "live stops",
+            d.collection_guard_bytes,
+        ),
+        guard("refuse_bytes", "inserts refused", d.refuse_bytes),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !guards.is_empty() {
+        lines.push(guards);
+    }
+    Group {
+        name: "disk",
+        keys: &["disk"],
+        lines,
+    }
+}
+
+fn backup(doc: &DoctorDoc, style: &Style) -> Option<Group> {
+    let b = doc.backup.as_ref()?;
+    let v = &b.verify;
+    let failed = doc.findings.iter().any(|f| f.key.starts_with("backup"));
+    let last = b.last_ok_ms.map_or_else(
+        || "none is complete".to_owned(),
+        |ms| format!("last {} UTC", minute(ms)),
+    );
+    let mut items = vec![
+        Item::check("target", inert(&b.target), inert(&b.target), !failed),
+        Item::fact(
+            "last_ok",
+            last,
+            b.last_ok_ms
+                .map_or_else(|| "none".to_owned(), |ms| ms.to_string()),
+        ),
+        Item::fact(
+            "verified",
+            format!(
+                "verified {} of {} partitions",
+                count(style, v.cycle_done),
+                count(style, v.cycle_total)
+            ),
+            format!("{}\t{}", v.cycle_done, v.cycle_total),
+        ),
+    ];
+    items.extend(v.last_failure_ms.map(|ms| {
+        Item::fact(
+            "last_failure",
+            format!("last failed proof {} UTC", minute(ms)),
+            ms.to_string(),
+        )
+    }));
+    Some(Group {
+        name: "backup",
+        keys: &["backup"],
+        lines: vec![items],
+    })
+}

@@ -221,9 +221,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Err(Ended::SchemaLost(why)) => Failure::unavailable(
             ProblemType::SchemaLost,
             "collect lost its schema lock and ended with no clean stop".into(),
-            format!(
-                "{why}; its last epoch would be written with no hold of the schema lock (docs/spec/deploy.md#upgrade)"
-            ),
+            format!("{why}; its last epoch would be written with no hold of the schema lock"),
             vec!["docker compose ps collect migrate".into()],
         )
         .print(out),

@@ -1,5 +1,6 @@
-//! The text of `bigbrotr.config.check/1` (docs/spec/config.md#config-check): on a terminal the values under the tables
-//! of the file, then what they give, in 80 columns; in a pipe one tab-separated row per value, never cut.
+//! The text of `bigbrotr.config.check/1` (docs/spec/config.md#config-check): the count of errors and warnings, then
+//! them, then what the file gives and its values under their tables, in 80 columns; in a pipe one tab-separated row per
+//! value, never cut.
 
 use std::fmt::Write;
 
@@ -9,14 +10,14 @@ use super::form::{
     Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, runway, table,
     thousands,
 };
-use super::inert::wide;
-use super::plural;
-use super::screen::{WIDTH, words};
+use super::inert::{inert, wide};
+use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, Threshold};
+use crate::site::here;
 
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
 const VALUE: usize = 16;
@@ -26,18 +27,13 @@ const SUMMARY: usize = 12;
 /// The most characters of an origin in the table of `--kinds`: `bigbrotr.toml:999`.
 const KIND_ORIGIN: usize = 17;
 
-/// A file that is refused prints its findings and their count, and nothing that it would have decided.
+/// A file that is refused prints the count of its findings and them, and nothing that it would have decided.
 pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
     let mut s = String::new();
-    let refused = !doc.errors.is_empty();
-    if !style.quiet && !refused {
-        header(&mut s, doc, style);
-        if doc.kinds.is_empty() {
-            values(&mut s, doc, style);
-            effects(&mut s, doc, style);
-        } else {
-            kind_table(&mut s, doc, style);
-        }
+    if !style.quiet && !doc.errors.iter().any(|f| f.rule == NO_FILE) {
+        let mut answer_of = Screen::new(style, SUMMARY);
+        answer_of.answer::<&str>(&answer(doc, style), &[]);
+        s = answer_of.end();
     }
     for f in &doc.errors {
         finding(&mut s, style, &style.error(), "error:", doc, f);
@@ -45,27 +41,43 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
     for f in &doc.warnings {
         finding(&mut s, style, &style.warning(), "warning:", doc, f);
     }
-    if !style.quiet && !doc.errors.iter().any(|f| f.rule == NO_FILE) {
-        let mut count = format!(
-            "{}, {}",
-            plural(doc.errors.len(), "error"),
-            plural(doc.warnings.len(), "warning")
-        );
-        if refused {
-            let _ = write!(count, " in {}.", file(doc, style));
+    if style.quiet || !doc.errors.is_empty() {
+        return s;
+    }
+    header(&mut s, doc, style);
+    if doc.kinds.is_empty() {
+        effects(&mut s, doc, style);
+        values(&mut s, doc, style);
+    } else {
+        kind_table(&mut s, doc, style);
+    }
+    s
+}
+
+/// `0 errors, 1 warning in bigbrotr.toml. The roles run with it.`
+fn answer(doc: &ConfigCheckDoc, style: &Style) -> String {
+    let mut text = format!(
+        "{}, {} in {}.",
+        plural(doc.errors.len(), "error"),
+        plural(doc.warnings.len(), "warning"),
+        inert(file(doc, style))
+    );
+    let next = match (doc.errors.is_empty(), doc.warnings.is_empty()) {
+        (true, true) => " Nothing to do.",
+        (true, false) => " The roles run with it.",
+        (false, _) => {
             // The checks across keys give `collect-share`; `secret-file` and the rules of the install folder are no
             // errors of the file: with these alone they ran.
             let ran = |rule| {
                 ["collect-share", "secret-file"].contains(&rule) || deploy::RULES.contains(&rule)
             };
             if doc.errors.iter().any(|f| !ran(f.rule.as_str())) {
-                count.push_str(" Checks across keys did not run.");
+                text.push_str(" Checks across keys did not run.");
             }
-            count.push_str(" Nothing was started.");
+            " Nothing was started."
         }
-        paragraph(&mut s, style, "", 0, &count);
-    }
-    s
+    };
+    text + next
 }
 
 /// The file as its origins name it on a terminal, as the command line names it in a pipe.
@@ -77,42 +89,24 @@ fn file<'a>(doc: &'a ConfigCheckDoc, style: &Style) -> &'a str {
     name.and_then(|n| n.to_str()).unwrap_or(&doc.file)
 }
 
-/// `text` after `head`: on a terminal in lines of 80 columns, the ones after the first at `indent`; in a pipe one line.
-fn paragraph(s: &mut String, style: &Style, head: &str, indent: usize, text: &str) {
-    if !style.tty {
-        let _ = writeln!(s, "{head}{text}");
-        return;
-    }
-    for (i, line) in words(text, WIDTH - indent).iter().enumerate() {
-        let _ = match i {
-            0 => writeln!(s, "{head}{line}"),
-            _ => writeln!(s, "{:indent$}{line}", ""),
-        };
-    }
-}
-
 fn header(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     let set = doc.values.iter().filter(|v| v.set).count();
     let hash = doc.hash.as_deref().unwrap_or_default();
+    let set = plural(set, "key");
     if style.tty {
-        let text = format!(
-            "{}{DOT}hash {hash}{DOT}{} set, every other one a default",
-            file(doc, style),
-            plural(set, "key"),
-        );
-        paragraph(s, style, &format!("{} ", style.ok()), 2, &text);
+        let mut lines = vec![format!(
+            "hash {hash}{DOT}{set} set, every other one a default"
+        )];
+        if !style.detail && doc.kinds.is_empty() {
+            lines.push("bigbrotr config check -v has them all".to_owned());
+        }
+        summary(s, style, "file", &lines);
     } else {
-        let _ = writeln!(
-            s,
-            "{}\t{}\thash {hash}\t{} set",
-            style.ok(),
-            doc.file,
-            plural(set, "key")
-        );
+        let _ = writeln!(s, "file\t{}\thash {hash}\t{set} set", inert(&doc.file));
     }
 }
 
-/// Every value under the table that holds its key.
+/// The values that the file sets under the table that holds the key of each; with `-v` every value.
 fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     let relays = match (doc.registry_relays, &doc.collect) {
         (Some(active), _) => format!("{} active relays", thousands(active)),
@@ -121,6 +115,9 @@ fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     };
     let mut table = "";
     for v in &doc.values {
+        if !style.detail && !v.set {
+            continue;
+        }
         let (value, below) = value_text(v, &relays, style);
         if !style.tty {
             let value = std::iter::once(value).chain(below).collect::<Vec<_>>();
@@ -245,7 +242,7 @@ fn texts(list: &[Value]) -> Vec<&str> {
 
 /// What the values give: the filters, what relays see, the shares, then the notes and the open setup gaps.
 fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
-    if !style.tty {
+    if !style.tty && style.detail {
         computed(s, doc);
     }
     if let Some(f) = &doc.filters {
@@ -272,7 +269,7 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         summary(s, style, "alerts", &[text]);
     }
     if !doc.setup.is_empty() {
-        let how = format!("how: https://bigbrotr.com/docs/{}/setup", release());
+        let how = format!("how: {}", here("setup"));
         let gaps = doc.setup.join(DOT);
         if style.tty {
             summary(s, style, "setup", &[gaps, how]);
@@ -315,12 +312,6 @@ fn file_lines(files: &FilesPlan) -> Vec<String> {
 
 fn lines(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
-}
-
-/// `<major>.<minor>` of this binary, the version of its documentation.
-fn release() -> &'static str {
-    let version = env!("CARGO_PKG_VERSION");
-    version.rsplit_once('.').map_or(version, |(minor, _)| minor)
 }
 
 /// A label and its lines, which start in one column; in a pipe one row.
@@ -421,8 +412,12 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             thousands(n)
         ),
     };
-    let collect = [
-        format!("needs {} of its {} GB", gb(needs), gb(m.collect_bytes)),
+    let mut collect = vec![format!(
+        "needs {} of its {} GB",
+        gb(needs),
+        gb(m.collect_bytes)
+    )];
+    let of_needs = [
         format!(
             "sockets {} × 576 KiB = {} GB{DOT}message pool {}",
             thousands(c.sockets),
@@ -436,13 +431,16 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             gb(c.working_memory_bytes)
         ),
         format!("pool floor {}", gb(c.pool_floor_bytes)),
+    ];
+    collect.extend(of_needs.into_iter().filter(|_| style.detail));
+    collect.extend([
         live,
         format!(
             "history pool {} (room for {} sockets)",
             thousands(c.history_pool),
             thousands(c.socket_room)
         ),
-    ];
+    ]);
     summary(s, style, "collect", &collect);
 
     let mut disk = vec![
@@ -752,4 +750,10 @@ fn free(t: &Threshold) -> String {
         Threshold::Bytes(b) => format!("{} GB", gb1(*b)),
         Threshold::Percent(p) => format!("{p:.2}% of the volume"),
     }
+}
+
+/// `1 error`, `2 errors`.
+fn plural(n: usize, word: &str) -> String {
+    let end = if n == 1 { "" } else { "s" };
+    format!("{n} {word}{end}")
 }

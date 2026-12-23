@@ -14,7 +14,7 @@ mod url {
 
     use bigbrotr_core::url::{
         BLOCKS, BY_IPV4, Block, HostError, Network, RelayUrl, Special, UrlError, blocked,
-        canonical, reached,
+        canonical, reached, typed,
     };
     use proptest::prelude::*;
 
@@ -35,6 +35,34 @@ mod url {
             Err(UrlError::Special(Special::Address(b))) => b,
             other => panic!("{input}: {other:?}"),
         }
+    }
+
+    // Property: a person can leave out `wss://`: a host with a dot, with any port, path and case, is the relay of that
+    // `wss://` URL; a text with a scheme goes through the rules as it is, and a word with no dot is no URL. Source of
+    // truth: docs/spec/cli.md#grammar, the URLs written here.
+    #[test]
+    fn typed_with_no_scheme() {
+        for (input, want) in [
+            ("nos.lol", "wss://nos.lol"),
+            (" NOS.lol:443/ ", "wss://nos.lol"),
+            (
+                "nos.lol:8080/Inbox?next=https://x.example",
+                "wss://nos.lol:8080/Inbox",
+            ),
+            ("ws://nos.lol", "ws://nos.lol"),
+        ] {
+            assert_eq!(typed(input).unwrap().as_str(), want, "{input}");
+        }
+        for (input, want) in [
+            ("https://nos.lol", UrlError::Scheme),
+            ("discovered", UrlError::Scheme),
+            ("disk/a.b", UrlError::Scheme),
+            ("", UrlError::Scheme),
+            ("user:pw@nos.lol", UrlError::Userinfo),
+        ] {
+            assert_eq!(typed(input), Err(want), "{input}");
+        }
+        assert!(matches!(typed("127.0.0.1"), Err(UrlError::Special(_))));
     }
 
     // The vector table of census.md#url-rules, one test per row.

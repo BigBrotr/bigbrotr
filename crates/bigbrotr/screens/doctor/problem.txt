@@ -1,0 +1,33 @@
+$ bigbrotr doctor
+1 of 13 checks found a problem, with 1 warning.
+
+✗ cursors beyond acknowledged: 41 cursors claim history that the record does not
+  hold: the record lost rows after they were acknowledged, or a restore was
+  partial
+  ways forward, none deletes anything:
+    bigbrotr reconcile
+                      repairs this from the record and deletes nothing; then
+                      bigbrotr doctor shows 0
+    if it comes back after reconcile, open an issue and attach: bigbrotr doctor
+    --json
+
+! prune: prune in progress: months 2024-11 → 2024-12, step 2 of 3
+  ways forward:
+    the next start of maintain finishes it; bigbrotr prune finishes it before
+    its own action
+✓ engines     clickhouse 26.8.59.11 · postgres 18.1
+✓ schema      clickhouse 0014 · postgres 0009 · hashes match
+  data        857,204,118 events · 8,301,557,004 sightings · 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+✗ invariants  checked to insert day 2027-05-17, and the open days now
+              sightings without event 0 (prune in progress)
+              events without sighting 6 (prune in progress)
+              sessions beyond data 0 · cursors beyond acknowledged 41
+              relays missing in clickhouse 0
+              identity sequences behind data 0
+✓ detached    broken or unexpected parts of record tables 0
+✓ parts       snapshot of 2027-05-18 03:00 UTC · block ranges in no part 0
+  disk        3.19 TB free · 88.6 % of the volume
+              history stops at 52 GB · live stops at 41 GB
+              inserts refused at 31 GB
+✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions

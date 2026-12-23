@@ -297,26 +297,44 @@ mod tests {
         let mut tried = 0;
         for screen in all().iter().filter(|s| s.reads()) {
             // A long value goes on in its own column, 9 or more, so on a terminal the lines that start before it
-            // count; the detail under a row of a list goes on in column 2, where no row starts.
-            let list = ["event/relays", "relay/list"]
-                .iter()
-                .any(|n| screen.name.starts_with(n));
-            let column = " ".repeat(if list { 2 } else { 9 });
+            // count; the detail under a row of a list, and a sentence behind its mark, go on in column 2, where no row
+            // starts.
+            let marked = [
+                "event/relays",
+                "relay/list",
+                "doctor/",
+                "backup/",
+                "restore/",
+                "prune/",
+                "scrub/",
+                "key/",
+            ]
+            .iter()
+            .any(|n| screen.name.starts_with(n));
+            // The commands under an answer go on beside `fix: `.
+            let column = |path: &str| match marked {
+                true => 2,
+                false if path.starts_with("/fix/") => 5,
+                false => 9,
+            };
             let mut paths = Vec::new();
             strings(&screen.doc, String::new(), &mut paths);
             // `migrate` and `upgrade` print names and versions that this binary made or checked; the others are a folder
-            // at the backup target, a folder of `--from` and the images of a `compose.yaml`.
+            // at the backup target, a folder of `--from` and the images of a `compose.yaml`. The level of `prune --to`
+            // is one of two words of this binary.
             paths.retain(|p| match screen.name.split('/').next() {
                 Some("migrate") => p == "/backup/id",
                 Some("upgrade") => p == "/source" || p.starts_with("/images/"),
+                Some("prune") => p != "/to",
                 _ => true,
             });
             for style in [TTY, PIPE, quiet(TTY), quiet(PIPE)] {
-                let shape = |text: &str| {
-                    let own = |l: &&str| !style.tty || !l.starts_with(&column);
-                    (text.lines().filter(own).count(), text.matches('\t').count())
-                };
                 for path in &paths {
+                    let column = " ".repeat(column(path));
+                    let shape = |text: &str| {
+                        let own = |l: &&str| !style.tty || !l.starts_with(&column);
+                        (text.lines().filter(own).count(), text.matches('\t').count())
+                    };
                     let with = |value: String| {
                         let mut doc = screen.doc.clone();
                         *doc.pointer_mut(path).unwrap() = value.into();

@@ -1,15 +1,14 @@
 $ bigbrotr status history
+History waits: the database cannot keep up with the writes, mostly because of a
+slow disk or too little memory.
+fix: bigbrotr config check
 history   1,211 of 1,812 relays done
-          since all · open windows 2026-11 → 2027-05
-governor  credit 0 % for 41 min
-  parts max   412 in sightings/202705 (halves above 300, zero above 600) !
-  merges      94 % of the pool (halves above 90 %) !
-  chain       0.72 s of 2 s, 36 % (halves above 50 %) ✓
-  delayed     0 inserts in the last tick (halves above 0) ✓
-  wanted      38,104 (no new NIP-77 session above 2,308,752) ✓
+          since all · open months 2026-11 → 2027-05
+speed     0 % for 41 min
+  parts       412 in sightings/202705 (half speed above 300, none above 600) !
+  merges      94 % of their threads busy (half speed above 90 %) !
+  writes      0.72 s of each 2 s, 36 % (half speed above 50 %) ✓
+  slowed      0 writes in the last tick (half speed above 0) ✓
+  to fetch    38,104 known ids (no new NIP-77 list above 2,308,752) ✓
   disk        3.1 TB free (history stops below 52 GB) ✓
-  cold rows   41 MB (history waits at 512 MB) ✓
-→ merges are behind the inserts.
-  Credit comes back when parts < 150 and merges < 70 %.
-  Usual cause: an HDD under ClickHouse, or memory below the computed need.
-  fix: bigbrotr config check
+  old months  41 MB not yet written (history waits at 512 MB) ✓

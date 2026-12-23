@@ -120,11 +120,6 @@ pub(crate) fn documents() -> Vec<Document> {
             major: 1,
             schema: || schemars::schema_for!(crate::status::backup::BackupDoc),
         },
-        Document {
-            name: "status.relay",
-            major: 1,
-            schema: || schemars::schema_for!(crate::status::RelayDoc),
-        },
     ];
     core_doc::DOCUMENTS
         .iter()

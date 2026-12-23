@@ -1,52 +1,51 @@
 $ bigbrotr doctor
-{b}bigbrotr 0.5.0{/} {dim}·{/} config 5e1d07c2 {dim}·{/} 2027-05-18 07:40:12 UTC
+The record is whole: 13 checks passed. Nothing to do.
 {ok}✓{/} engines     clickhouse 26.8.59.11 {dim}·{/} postgres 18.1
-              users collect, census, reader, admin, canon_loader
 {ok}✓{/} schema      clickhouse 0014 {dim}·{/} postgres 0009 {dim}·{/} hashes match
-{ok}✓{/} config      valid {dim}·{/} applied to every role {dim}·{/} generated files current
-              bind folders owned by uid 1000
-  data        events 857,204,118 {dim}·{/} sightings 8,301,557,004
-              relays with sightings 1,688 {dim}·{/} in ./data
-{ok}✓{/} invariants  checked to insert day 2027-05-17, open day now
+  data        857,204,118 events {dim}·{/} 8,301,557,004 sightings {dim}·{/} 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+{ok}✓{/} invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
-              events without sighting (provenance all) 0
+              events without sighting 0
               sessions beyond data 0 {dim}·{/} cursors beyond acknowledged 0
               relays missing in clickhouse 0
               identity sequences behind data 0
 {ok}✓{/} detached    broken or unexpected parts of record tables 0
-{ok}✓{/} parts       snapshot of 2027-05-18 03:00 UTC {dim}·{/} uncovered block ranges 0
-{ok}✓{/} derived     locators complete to 07:40:06 (lag 6 s)
-              statistics complete to insert day 2027-05-17
-{ok}✓{/} compaction  partitions waiting 2 {dim}·{/} oldest 3 h
-{ok}✓{/} disk        3.19 TB free {dim}·{/} history stops at 52 GB, live at 41 GB,
+{ok}✓{/} parts       snapshot of 2027-05-18 03:00 UTC {dim}·{/} block ranges in no part 0
+  disk        3.19 TB free {dim}·{/} 88.6 % of the volume
+              history stops at 52 GB {dim}·{/} live stops at 41 GB
               inserts refused at 31 GB
-{ok}✓{/} memory      every role under its limit {dim}·{/} oom kills since start 0
-{ok}✓{/} clock       offset 4 ms
-{ok}✓{/} census      last check 12 min ago {dim}·{/} canary 3 of 3
-{ok}✓{/} backup      s3 {dim}·{/} last ok 07:10 {dim}·{/} verified 41 of 112 partitions
-              last failure none
-  keys        identity npub1q8u0…k2xd {dim}·{/} used from v0.5 (NIP-66, AUTH)
-              keep a copy off this host
-{ok}✓{/} alerts      notify on {dim}·{/} heartbeat on, last sent 2 min ago
-{ok}✓{/} 19 ok {dim}·{/} 0 warnings {dim}·{/} 0 problems
-$ echo $?
-0
+{ok}✓{/} backup      s3 {dim}·{/} last 2027-05-18 07:10 UTC {dim}·{/} verified 41 of 112 partitions
 $ bigbrotr doctor
-…
-{err}✗{/} invariants  cursors beyond acknowledged 41
-{err}✗{/} 17 ok {dim}·{/} 0 warnings {dim}·{/} 1 problem
+1 of 13 checks found a problem, with 1 warning.
 
-{err}✗{/} cursors beyond acknowledged: 41 cursors claim history that the record
-  does not hold.
-  collect repairs this at start after an unclean stop; it is still here,
-  so the record lost rows after they were acknowledged (a disk that does
-  not keep its fsync promise), or a restore was partial.
+{err}✗{/} cursors beyond acknowledged: 41 cursors claim history that the record does not
+  hold: the record lost rows after they were acknowledged, or a restore was
+  partial
   ways forward, none deletes anything:
     bigbrotr reconcile
-                      rebuilds cursors from sessions: 41 move back,
-                      the gap is fetched again
-    bigbrotr doctor   should then show 0
-  If it comes back after reconcile, open an issue and attach:
-    bigbrotr doctor --json
-$ echo $?
-3
+                      repairs this from the record and deletes nothing; then
+                      bigbrotr doctor shows 0
+    if it comes back after reconcile, open an issue and attach: bigbrotr doctor
+    --json
+
+{warn}!{/} prune: prune in progress: months 2024-11 → 2024-12, step 2 of 3
+  ways forward:
+    the next start of maintain finishes it; bigbrotr prune finishes it before
+    its own action
+{ok}✓{/} engines     clickhouse 26.8.59.11 {dim}·{/} postgres 18.1
+{ok}✓{/} schema      clickhouse 0014 {dim}·{/} postgres 0009 {dim}·{/} hashes match
+  data        857,204,118 events {dim}·{/} 8,301,557,004 sightings {dim}·{/} 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+{err}✗{/} invariants  checked to insert day 2027-05-17, and the open days now
+              sightings without event 0 (prune in progress)
+              events without sighting 6 (prune in progress)
+              sessions beyond data 0 {dim}·{/} cursors beyond acknowledged 41
+              relays missing in clickhouse 0
+              identity sequences behind data 0
+{ok}✓{/} detached    broken or unexpected parts of record tables 0
+{ok}✓{/} parts       snapshot of 2027-05-18 03:00 UTC {dim}·{/} block ranges in no part 0
+  disk        3.19 TB free {dim}·{/} 88.6 % of the volume
+              history stops at 52 GB {dim}·{/} live stops at 41 GB
+              inserts refused at 31 GB
+{ok}✓{/} backup      s3 {dim}·{/} last 2027-05-18 07:10 UTC {dim}·{/} verified 41 of 112 partitions

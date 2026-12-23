@@ -5,41 +5,37 @@ on your own machine.
 Usage: bigbrotr [OPTIONS] <COMMAND>
 
 Start:
-  init         Ask four questions, then write the install folder
-  status       The verdict, then roles, record, history, disk, backup, alerts
-               collect | history | relays | relay | census | disk | backup
-  doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
-  health       Exit 0 when a role is ready: the Compose healthcheck
+  init          Ask four questions, then write the install folder
+  status        Now: what each role does, and whether something is wrong
+                collect | history | relays | census | disk | backup
+  doctor        The record: a full check that it is whole and backed up
+  config check  The file: what is wrong in it, then each value and its effects
 Configure:
-  config       check | env
-  key          show | new | import
-  notify       test
-  completions  Print shell completions (bash, zsh, fish)
+  config env    Write deploy/ and the marked block of .env from bigbrotr.toml
+  key           show | new | import
+  notify        test
+  completions   Print shell completions (bash, zsh, fish)
 Relays:
-  relay        list | show | add | block | unblock | check | normalize
+  relay         list | show | add | block | unblock | normalize
 Read (read-only ClickHouse user):
-  event        One event with its provenance (hex, note, nevent, naddr)
-  query        Run a NIP-01 filter through the query core
-  sql          Run SQL, or open the ClickHouse client, as the reader user
+  event         One event with its provenance (hex, note, nevent, naddr)
+  query         Run a NIP-01 filter through the query core
+  sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
-  export       Write Parquet or JSONL into a folder, with a manifest
-  import       Import an export folder, or a JSONL file with --source
+  export        Write Parquet or JSONL into a folder, with a manifest
+  import        Import an export folder, or a JSONL file with --source
 Care:
-  backup       run | list | verify
-  restore      Restore a backup into empty engines
-  upgrade      Show the next release, or move this installation to it
-  migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data by month, import, provenance, kinds, author, id
-  refetch      Fetch richer bodies of kinds after a level raise
-  rebuild      Rebuild one derived table from the record
-  reconcile    Rebuild cursors and identities from the record
-  scrub        Compute ids and verify signatures of stored events again
+  backup        run | list | verify
+  restore       Restore a backup into empty engines
+  upgrade       Show the next release, or move this installation to it
+  prune         Delete data by month, import, provenance, kinds, author, id
+  scrub         Compute ids and verify signatures of stored events again
 Reference:
-  schema       json | metrics | docs
+  schema        json | metrics | docs
 Roles (Compose runs them, one per service):
-  collect      Read the relays and write the record
-  census       Keep the relay registry: checks, health, discovery, NIP-66
-  maintain     Compaction, backups, verify, alerts, statistics, repairs
+  collect       Read the relays and write the record
+  census        Keep the relay registry: checks, health, discovery, NIP-66
+  maintain      Compaction, backups, verify, alerts, statistics, repairs
 
 Global options:
   -c, --config <FILE>  The configuration file [env: BIGBROTR_CONFIG]

@@ -191,7 +191,7 @@ pub(super) async fn beyond(
 }
 
 /// The relay rows copied between the engines.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Copied {
     /// Registry rows of PostgreSQL that had no copy in the ClickHouse table `relays`.
     pub to_clickhouse: u64,
@@ -353,7 +353,7 @@ async fn host_row(store: &Store, c: &RelayCopy) -> Result<Option<i32>, Error> {
 }
 
 /// A PostgreSQL sequence moved: the next value it gives, before and after.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SequenceMove {
     /// `relay`, `host`, `session` or `import`.
     pub name: String,
@@ -446,7 +446,7 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
 }
 
 /// `bigbrotr.reconcile/1`: what one `reconcile` changed (docs/spec/cli.md#short-commands).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReconcileDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: ReconcileFormat,
@@ -458,49 +458,16 @@ pub struct ReconcileDoc {
     pub sequences: Vec<SequenceMove>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ReconcileFormat {
     #[serde(rename = "bigbrotr.reconcile/1")]
     V1,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CursorsDone {
     /// The cursors with a position.
     pub checked: u64,
     /// The cursors moved back to what the sessions and W prove.
     pub moved_back: u64,
-}
-
-impl ReconcileDoc {
-    /// One line per step.
-    pub fn text(&self) -> String {
-        let c = &self.cursors;
-        let r = &self.relays;
-        let mut relays = format!(
-            "{} copied to clickhouse · {} copied to postgres",
-            r.to_clickhouse, r.to_postgres
-        );
-        if !r.conflicts.is_empty() {
-            let ids: Vec<String> = r.conflicts.iter().map(u32::to_string).collect();
-            relays.push_str(&format!(
-                " · not copied, the URL or host has another id in postgres: relay {}",
-                ids.join(", ")
-            ));
-        }
-        let sequences = if self.sequences.is_empty() {
-            "each above the record".to_owned()
-        } else {
-            let moves: Vec<String> = self
-                .sequences
-                .iter()
-                .map(|s| format!("{} next {} → {}", s.name, s.from, s.to))
-                .collect();
-            format!("moved above the record: {}", moves.join(" · "))
-        };
-        format!(
-            "cursors    {} of {} moved back to what the sessions prove\nrelays     {relays}\nsequences  {sequences}\n",
-            c.moved_back, c.checked
-        )
-    }
 }

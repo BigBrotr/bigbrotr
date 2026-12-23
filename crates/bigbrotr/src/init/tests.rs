@@ -115,6 +115,8 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[2],
     files::TABLES[3],
     files::TABLES[4],
+    files::ADVANCED[0],
+    files::ADVANCED[1],
 ];
 
 /// `init FLAGS --yes`, which asks nothing.
@@ -419,7 +421,7 @@ fn enter_at_every_question() {
 }
 
 /// Property: the default file has the lines of the example of the specification, without its version, its date and the
-/// keys of later releases, and each key of this release has its line. Source of truth: the example of
+/// keys of later releases, each key of this release has its line, and the keys that are rarely set stand last. Source of truth: the example of
 /// docs/spec/config.md#example-default, and the table of the keys that the parser reads.
 #[test]
 fn every_key_has_its_line() {
@@ -430,6 +432,11 @@ fn every_key_has_its_line() {
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
             .then(|| name.to_owned())
     };
+    // `[census]`, or `# [census]` in the last part of the file.
+    let table_of = |line: &str| {
+        let name = line.trim_start_matches("# ").strip_prefix('[')?;
+        name.strip_suffix(']').map(str::to_owned)
+    };
     let known: Vec<(&str, &str)> = TABLES_AND_KINDS
         .iter()
         .flat_map(|(table, names)| names.iter().map(move |name| (*table, *name)))
@@ -438,10 +445,12 @@ fn every_key_has_its_line() {
     let mut table = String::new();
     let mut tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut head = Vec::new();
+    let mut advanced = false;
     for line in example.lines().skip(1).filter(|l| !l.is_empty()) {
-        if line.starts_with('[') {
-            table = line.trim_matches(['[', ']']).to_owned();
-        } else if table.is_empty() {
+        advanced |= line.starts_with("# advanced: ");
+        if let Some(name) = table_of(line) {
+            table = name;
+        } else if table.is_empty() || line.starts_with("# advanced: ") {
             head.push(line.to_owned());
         } else if key(line).is_none_or(|key| known.contains(&(&table, &key))) {
             tables
@@ -450,16 +459,13 @@ fn every_key_has_its_line() {
                 .push(line.to_owned());
         }
     }
+    assert!(advanced);
     let file = golden("discovered.toml");
     let mut table = String::new();
     for line in file.lines().skip(1).filter(|l| !l.is_empty()) {
-        if line.starts_with('[') {
-            assert!(
-                tables.get(&table).is_none_or(Vec::is_empty),
-                "{table}: {tables:?}"
-            );
-            table = line.trim_matches(['[', ']']).to_owned();
-        } else if table.is_empty() {
+        if let Some(name) = table_of(line) {
+            table = name;
+        } else if table.is_empty() || line.starts_with("# advanced: ") {
             assert_eq!(line, head.remove(0));
         } else {
             assert_eq!(line, tables.get_mut(&table).unwrap().remove(0));
@@ -762,13 +768,12 @@ fn backup_flag_writes_env() {
 }
 
 /// Property: `init --yes --json` holds the download of history that question 3 and the summary print, and with no history
-/// neither the document nor the text has one. Source of truth: the first session of docs/spec/cli.md#init, read from
-/// the spec text.
+/// neither the document nor the text has one. Source of truth: the reference screen of the questions.
 #[test]
 fn history_download_lines() {
-    let cli = spec("cli.md");
-    let session = cli.split("? 3/4 How far back").nth(1).unwrap();
-    let session = session.split("\n```").next().unwrap();
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let screen = std::fs::read_to_string(format!("{folder}/screens/init/init.txt")).unwrap();
+    let (_, session) = screen.split_once("? 3/4 How far back").unwrap();
     let seeds = fixture(3_000_000);
     empty("download");
     let shown = yes(&[], &host(&seeds));

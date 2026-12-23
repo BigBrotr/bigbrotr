@@ -20,20 +20,11 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::render::form::size;
+use crate::site::here;
 use crate::status::stages::{CHAIN_HOT, MaintainSeen, PARTS_HOT};
 use crate::status::{self, Rows, STALE_MS, Unread};
 
 pub(crate) use eval::{Change, Evaluation, Previous, Starts, evaluate, verdict};
-
-/// The page of the alerts in the documentation of this release.
-const PAGE: &str = concat!(
-    bigbrotr_net::site!(),
-    "/docs/",
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR"),
-    "/alerts"
-);
 
 /// A day in ms: the day counters of `relay_status` and the time left to the history guard count in it.
 const DAY_MS: i64 = 86_400_000;
@@ -307,7 +298,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.repeated_bodies.is_some(),
         says: "the dedupe map leaks: memory or a bug",
-        fix: "`bigbrotr status collect` (dedupe line); report it with the output of `bigbrotr doctor`",
+        fix: "`bigbrotr status collect -v` (dedupe line); report it with the output of `bigbrotr doctor`",
     },
     Rule {
         name: "DiskLow",
@@ -369,7 +360,7 @@ pub(crate) const RULES: &[Rule] = &[
         },
         says: "past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the \
                person decides",
-        fix: "`bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so",
+        fix: "`bigbrotr relay show <url>` shows what it sends; `bigbrotr relay block <url>` if the person decides so",
     },
     Rule {
         name: "RefusedHigh",
@@ -468,8 +459,8 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.record_parts_broken.is_some(),
         says: "the engine set record rows aside; a record row cannot be rebuilt",
-        fix: "delete nothing; `bigbrotr doctor --json` into an issue; if the rows matter, restore into a new data folder \
-              ([deploy.md#restore](deploy.md#restore))",
+        fix: "delete nothing; `bigbrotr doctor --json` into an issue; if the rows matter, restore a backup \
+              into a new data folder",
     },
     Rule {
         name: "ScrubFailed",
@@ -501,7 +492,7 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.fresh,
         says: "epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each \
                one can now hold the chain up to the limit",
-        fix: "`bigbrotr status collect` (chain line); check the disk and the load of PostgreSQL",
+        fix: "`bigbrotr status collect -v` (chain line); check the disk and the load of PostgreSQL",
     },
     Rule {
         name: "PartsHigh",
@@ -515,7 +506,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.parts.is_some(),
         says: "merges fall behind the inserts: the parts of one partition pile up",
-        fix: "`bigbrotr status collect` (engine line); `bigbrotr status history`",
+        fix: "`bigbrotr status collect -v` (engine line); `bigbrotr status history`",
     },
     Rule {
         name: "ChainSlow",
@@ -529,7 +520,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.chain.is_some(),
         says: "the chain uses more than half of each epoch: the engine or the disk slows the writer",
-        fix: "`bigbrotr status collect` (chain line); with parts high, `bigbrotr status history`",
+        fix: "`bigbrotr status collect -v` (chain line); with parts high, `bigbrotr status history`",
     },
 ];
 
@@ -541,7 +532,7 @@ pub(crate) fn rule(name: &str) -> Option<&'static Rule> {
 /// The link to the section of the rule `name` on the alerts page: the name in lower case with a hyphen before each
 /// inner capital (`DiskLow` → `…/alerts#disk-low`).
 pub(crate) fn anchor(name: &str) -> String {
-    let mut s = format!("{PAGE}#");
+    let mut s = here("alerts") + "#";
     for (i, c) in name.chars().enumerate() {
         if c.is_ascii_uppercase() && i > 0 {
             s.push('-');

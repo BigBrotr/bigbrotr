@@ -29,6 +29,7 @@ mod record;
 mod relay;
 mod render;
 mod restore;
+mod site;
 mod status;
 mod transfer;
 #[cfg(test)]
@@ -478,13 +479,8 @@ fn schema_docs(out: &Out) -> u8 {
     }
 }
 
-/// What the file of `-c` gives, checked as `config check` checks it. `Err` is the exit code after the problem, whose
-/// title ends with `without`: what the command cannot do without the file.
-fn derived(global: &Global, out: &Out, without: &str) -> Result<config::Derived, u8> {
-    checked_file(global, out, without).map(|(_, derived)| derived)
-}
-
-/// `derived`, and the file itself.
+/// The file of `-c`, checked as `config check` checks it, and what it gives. `Err` is the exit code after the problem,
+/// whose title ends with `without`: what the command cannot do without the file.
 fn checked_file(
     global: &Global,
     out: &Out,
@@ -510,6 +506,17 @@ fn file_error(global: &Global, errors: &[config::Finding], without: &str) -> Fai
     )
 }
 
+/// What a command that reads the engines says with no address of them: it runs in no installation.
+fn no_installation(missing: &str) -> Failure {
+    Failure::new(
+        Class::Usage,
+        ProblemType::EngineUrl,
+        "this command needs a running installation".into(),
+        format!("{missing} is not set; ./bigbrotr sets it"),
+        vec!["in the install folder: ./bigbrotr status".into()],
+    )
+}
+
 /// The engine URLs from the environment; `Err` is the exit code after the problem is printed.
 fn engines(out: &Out) -> Result<(String, String), u8> {
     let urls = ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"]
@@ -522,32 +529,15 @@ fn engines(out: &Out) -> Result<(String, String), u8> {
                 .filter(|(_, v)| v.is_err())
                 .map(|(n, _)| *n)
                 .collect();
-            Err(Failure::new(
-                Class::Usage,
-                ProblemType::EngineUrl,
-                format!("{} not set", missing.join(" and ")),
-                "the engine addresses come from the environment, never from bigbrotr.toml".into(),
-                vec![
-                    "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
-                        .into(),
-                ],
-            )
-            .print(out))
+            Err(no_installation(&missing.join(" or ")).print(out))
         }
     }
 }
 
-/// `BIGBROTR_POSTGRES_URL`, for a command that reads PostgreSQL alone; `why` says what it reads there.
-fn postgres_url(why: &str) -> Result<String, Failure> {
-    std::env::var("BIGBROTR_POSTGRES_URL").map_err(|_| {
-        Failure::new(
-            Class::Usage,
-            ProblemType::EngineUrl,
-            "BIGBROTR_POSTGRES_URL not set".into(),
-            format!("{why}; the address comes from the environment"),
-            vec!["set BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
-        )
-    })
+/// `BIGBROTR_POSTGRES_URL`, for a command that reads PostgreSQL alone.
+fn postgres_url() -> Result<String, Failure> {
+    let name = "BIGBROTR_POSTGRES_URL";
+    std::env::var(name).map_err(|_| no_installation(name))
 }
 
 /// The async runtime of a command that talks to the engines or the relays.

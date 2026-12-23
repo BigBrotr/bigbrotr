@@ -161,7 +161,7 @@ async fn asks_on_terminal() {
     assert_eq!(code, Some(0), "{shown}");
     let (plan, result) = shown.split_once(QUESTION).unwrap();
     let head = format!(
-        "Restore backup {} ({TAG}, {} partitions, ",
+        "Restore backup {} ({TAG}, {} partition, ",
         hosts.id, hosts.plan["partitions"]
     );
     assert!(plan.contains(&head), "{shown}");
@@ -170,12 +170,9 @@ async fn asks_on_terminal() {
         "{shown}"
     );
     assert!(!result.contains("Restore backup"), "{shown}");
-    assert!(result.contains("sample of 0 events"), "{shown}");
-    let last = result.trim_end().lines().last().unwrap();
-    assert!(
-        last.contains(&format!("restored {} · next: ", hosts.id)),
-        "{shown}"
-    );
+    assert!(result.contains("no event to check"), "{shown}");
+    let done = format!(" backup {} ({TAG}) is restored; next:", hosts.id);
+    assert!(result.contains(&done), "{shown}");
     assert_ne!(hosts.tables().await, (0, 0));
 }
 

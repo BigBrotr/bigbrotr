@@ -1,6 +1,6 @@
-//! The progress bar of a long operations command on stderr (docs/spec/cli.md#output): one bar per phase with count,
-//! measured speed and elapsed time; time left only after 5 minutes, written "about"; the finished bar stays with its
-//! measured time.
+//! The progress bar of a long operations command on stderr (docs/spec/cli.md#output): one bar per phase, two lines of
+//! at most 80 columns: the bar, the count and the share, then the measured speed and the elapsed time; time left only
+//! after 5 minutes, written "about"; the finished bar stays, on one line with its measured time.
 
 use std::io::{IsTerminal, Write};
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ pub(crate) fn shown() -> bool {
             >= tracing::level_filters::LevelFilter::WARN
 }
 
-/// One phase of `total` items, drawn on `out` with `\r` over the line before.
+/// One phase of `total` items, drawn on `out` over its last frame.
 pub struct Bar<W: Write> {
     out: W,
     phase: &'static str,
@@ -33,6 +33,7 @@ pub struct Bar<W: Write> {
     done: u64,
     start: Instant,
     drawn: Option<Instant>,
+    frames: u32,
 }
 
 impl<W: Write> Bar<W> {
@@ -45,6 +46,7 @@ impl<W: Write> Bar<W> {
             done: 0,
             start: Instant::now(),
             drawn: None,
+            frames: 0,
         }
     }
 
@@ -63,7 +65,7 @@ impl<W: Write> Bar<W> {
     }
 
     fn draw(&mut self, finished: bool) {
-        let text = frame(
+        let [first, second] = frame(
             self.phase,
             self.unit,
             self.done,
@@ -71,14 +73,16 @@ impl<W: Write> Bar<W> {
             self.start.elapsed(),
             finished,
         );
-        let end = if finished { "\n" } else { "" };
+        // From the second line of the last frame to its first one.
+        let back = if self.frames > 0 { "\r\x1b[A" } else { "" };
+        self.frames += 1;
         // A bar that cannot be written changes nothing in the result, so the command goes on.
-        let _ = write!(self.out, "\r{text}\x1b[K{end}");
+        let _ = write!(self.out, "{back}{first}\x1b[K\n{second}\x1b[K");
         let _ = self.out.flush();
     }
 }
 
-/// One frame of the bar, as the examples of docs/spec/cli.md#output.
+/// One frame of the bar, as the examples of docs/spec/cli.md#output; a finished bar has no second line.
 fn frame(
     phase: &str,
     unit: &str,
@@ -86,7 +90,7 @@ fn frame(
     total: u64,
     elapsed: Duration,
     finished: bool,
-) -> String {
+) -> [String; 2] {
     let (d, t) = (u128::from(done), u128::from(total));
     let filled = if finished || total == 0 {
         WIDTH
@@ -94,16 +98,16 @@ fn frame(
         (d.min(t) * WIDTH + t / 2) / t
     };
     let bar = format!(
-        "{phase:<10}{}{}  ",
+        "{phase:<12}{}{}  ",
         "█".repeat(cells(filled)),
         "▁".repeat(cells(WIDTH - filled))
     );
     if finished {
-        return format!(
-            "{bar}{:<43}{}",
-            format!("{} {unit}", thousands(done)),
-            duration(elapsed)
-        );
+        let count = format!("{} {unit}", thousands(done));
+        return [
+            format!("{bar}{count} in {}", duration(elapsed)),
+            String::new(),
+        ];
     }
     let ms = elapsed.as_millis();
     let rate = (d * 1000 + ms / 2).checked_div(ms).unwrap_or(0);
@@ -111,13 +115,15 @@ fn frame(
         Some(left_ms) if elapsed >= LEFT_AFTER => format!("about {} left", minutes(left_ms)),
         _ => duration(elapsed),
     };
-    format!(
-        "{bar}{} / {} · {} % · {} {unit}/s · {tail}",
-        thousands(done),
-        thousands(total),
-        (d * 100).checked_div(t).unwrap_or(0),
-        thousands(u64::try_from(rate).unwrap_or(u64::MAX))
-    )
+    [
+        format!("{bar}{} of {} {unit}", thousands(done), thousands(total)),
+        format!(
+            "{:<12}{} % · {} {unit}/s · {tail}",
+            "",
+            (d * 100).checked_div(t).unwrap_or(0),
+            thousands(u64::try_from(rate).unwrap_or(u64::MAX))
+        ),
+    ]
 }
 
 fn cells(n: u128) -> usize {
@@ -154,36 +160,51 @@ fn minutes(ms: u128) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{duration, frame};
+    use super::{Bar, duration, frame};
 
-    // Property: a running and a finished bar are drawn as the two example lines. Source of truth: the lines of
-    // docs/spec/cli.md#output, with the elapsed time that gives their speed of 3,912 events/s.
+    // Property: a running bar is the two lines of the example, a finished one is one line, and each frame is drawn over
+    // the last one. Source of truth: the lines of docs/spec/cli.md#output, with the elapsed time that gives their speed
+    // of 3,912 events/s.
     #[test]
     fn frames_match_spec_examples() {
         let elapsed = Duration::from_secs_f64(71_204_118.0 / 3_912.0);
-        assert_eq!(
-            frame("events", "events", 71_204_118, 167_425_709, elapsed, false),
-            "events    ███████▁▁▁▁▁▁▁▁▁  71,204,118 / 167,425,709 · 42 % · 3,912 events/s · about 6 h 50 min left"
-        );
-        assert_eq!(
-            frame(
-                "relays",
-                "rows",
-                19_286,
-                19_286,
-                Duration::from_secs(3),
-                true
-            ),
-            "relays    ████████████████  19,286 rows                                3 s"
-        );
+        let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/cli.md");
+        let spec = std::fs::read_to_string(spec).unwrap();
+        let running = frame("events", "events", 71_204_118, 167_425_709, elapsed, false);
+        assert!(spec.contains(&running.join("\n")), "{running:?}");
+        let took = Duration::from_secs(3);
+        let [done, second] = frame("relays", "rows", 19_286, 19_286, took, true);
+        assert!(spec.contains(&format!("{done}\n")), "{done}");
+        assert_eq!(second, "");
+
+        let mut out = Vec::new();
+        let mut bar = Bar::new(&mut out, "relays", "rows", 2);
+        bar.add(1);
+        bar.finish();
+        let drawn = String::from_utf8(out).unwrap();
+        assert_eq!(drawn.matches('\n').count(), 2, "{drawn}");
+        assert_eq!(drawn.matches("\r\x1b[A").count(), 1, "{drawn}");
+    }
+
+    // Property: with the largest numbers a line has at most 80 columns. Source of truth: docs/spec/cli.md#first-screen,
+    // rule 1; a count of 13 digits and a time of a year.
+    #[test]
+    fn bar_fits_80_columns() {
+        let (most, year) = (9_999_999_999_999, Duration::from_secs(31_536_000));
+        for finished in [false, true] {
+            for line in frame("invariants", "partitions", most, most, year, finished) {
+                assert!(line.chars().count() <= 80, "{line}");
+            }
+        }
     }
 
     // Property: before 5 minutes the bar shows the elapsed time and no time left. Source of truth: "Time left appears
     // only after 5 minutes" of docs/spec/cli.md#output.
     #[test]
     fn no_time_left_before_five_minutes() {
-        let text = frame("events", "events", 10, 100, Duration::from_secs(41), false);
-        assert!(text.ends_with("· 10 % · 0 events/s · 41 s"), "{text}");
+        let elapsed = Duration::from_secs(41);
+        let [_, text] = frame("events", "events", 10, 100, elapsed, false);
+        assert_eq!(text.trim_start(), "10 % · 0 events/s · 41 s");
     }
 
     // Property: durations in the forms of docs/spec/cli.md#output ("2 h 21 min, 41 s, 1.8 s").

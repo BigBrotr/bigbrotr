@@ -23,9 +23,15 @@ pub(crate) const TTY: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: false,
     width: 80,
 };
 const WIDE: Style = Style { width: 120, ..TTY };
+/// With `-v`.
+const DETAIL: Style = Style {
+    detail: true,
+    ..TTY
+};
 pub(crate) const PIPE: Style = Style { tty: false, ..TTY };
 
 type Render = Box<dyn Fn(&Value, &Style) -> Result<String, String>>;
@@ -93,9 +99,10 @@ impl Reference {
         }
     }
 
-    /// The text of `doc`, or why it is no document of this screen.
+    /// The text of `doc`, or why it is no document of this screen. A command that is typed with `-v` has its detail.
     pub(crate) fn of(&self, doc: &Value, style: &Style) -> Result<String, String> {
-        (self.render)(doc, style)
+        let detail = style.detail || self.typed.ends_with(" -v");
+        (self.render)(doc, &Style { detail, ..*style })
     }
 
     pub(crate) fn text(&self, style: &Style) -> String {
@@ -118,8 +125,11 @@ pub(crate) fn all() -> Vec<Reference> {
     let mut all = super::status::tests::references();
     all.extend(super::golden_texts::references());
     all.extend(super::migrate::tests::references());
+    all.extend(super::ops::tests::references());
     all.extend(crate::cli::help::tests::references());
+    all.extend(crate::config::check_tests::references());
     all.extend(crate::init::tests::references());
+    all.extend(crate::key::tests::references());
     all.extend(crate::probe::tests::references());
     all.extend(crate::upgrade::tests::references());
     all
@@ -363,7 +373,9 @@ fn colour_is_on_the_mark_of_a_terminal() {
             } else {
                 part.split_once('m').unwrap()
             };
-            let marked = PLACED.iter().any(|m| rest == m.symbol().to_string());
+            // The words that start a finding are its mark.
+            let marked = ["error:", "warning:"].contains(&rest)
+                || PLACED.iter().any(|m| rest == m.symbol().to_string());
             assert!(
                 code.is_empty() || code == "0" || marked,
                 "{}: {rest}",
@@ -389,6 +401,74 @@ fn colour_is_on_the_mark_of_a_terminal() {
     assert!(coloured > 100, "{coloured} marks have a colour");
 }
 
+/// The words of the program for its own parts.
+const OF_THE_BUILDER: [&str; 10] = [
+    "bucket", "canary", "chain", "cold", "credit", "dedupe", "epoch", "governor", "permits",
+    "wanted",
+];
+
+// Property: a screen that is not asked with `-v` has no word for a part of the program. Source of truth:
+// docs/spec/cli.md#first-screen, rule 5.
+#[test]
+fn builder_words_are_under_v() {
+    let mut wrong = Vec::new();
+    let mut under_v: BTreeSet<&str> = BTreeSet::new();
+    for screen in all() {
+        for text in [screen.text(&TTY)].into_iter().chain(screen.in_a_pipe()) {
+            // The bucket of S3 is a word of its user.
+            let own = text.split_whitespace().filter(|w| !w.contains("s3://"));
+            let words = own.flat_map(|w| w.split(|c: char| !c.is_alphanumeric()));
+            let found = words.filter_map(|w| OF_THE_BUILDER.iter().find(|b| **b == w));
+            if screen.typed.ends_with(" -v") {
+                under_v.extend(found);
+            } else {
+                wrong.extend(found.map(|w| format!("{}: {w}", screen.name)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(under_v.len() > 7, "{under_v:?}");
+}
+
+/// The documents whose screen has rows of details under an answer.
+const ANSWERED: [&str; 7] = [
+    "bigbrotr.relay/1",
+    "bigbrotr.status.backup/1",
+    "bigbrotr.status.census/1",
+    "bigbrotr.status.collect/1",
+    "bigbrotr.status.disk/1",
+    "bigbrotr.status.history/1",
+    "bigbrotr.status.relays/1",
+];
+
+// Property: a screen of details starts with its answer: whole sentences, and then `Nothing to do.` or what to do, on
+// the next line as a command or in the sentence. `-q` prints the sentences alone. Source of truth:
+// docs/spec/cli.md#first-screen, rule 5.
+#[test]
+fn a_detail_screen_starts_with_its_answer() {
+    let mut found = BTreeSet::new();
+    for screen in all() {
+        let format = screen.doc["format"].as_str().unwrap_or_default().to_owned();
+        if !ANSWERED.contains(&&*format) {
+            continue;
+        }
+        let pipe = screen.text(&PIPE);
+        let (first, rest) = pipe.split_once('\n').unwrap();
+        let answer = first.strip_prefix("answer\t").unwrap_or("");
+        assert!(answer.ends_with('.'), "{}: {first}", screen.name);
+        let quiet = screen.text(&Style {
+            quiet: true,
+            ..PIPE
+        });
+        assert_eq!(quiet, format!("{first}\n"), "{}", screen.name);
+        if answer.ends_with("Nothing to do.") {
+            assert!(!rest.starts_with("fix\t"), "{}: {rest}", screen.name);
+        }
+        found.insert(format);
+    }
+    assert_eq!(found, ANSWERED.map(str::to_owned).into());
+}
+
 /// What no text shows: the `format` of the document (`""` for every one), why, and the keys, each with all below it.
 const SILENT: &[(&str, &str, &str)] = &[
     (
@@ -397,6 +477,31 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/format /ok /as_of_ms /plan /links /items/*/links /missing /items/*/missing",
     ),
     ("bigbrotr.backups/1", "the list has one page", "/next"),
+    (
+        "bigbrotr.backup.verify/1",
+        "a step that ended is past its stop",
+        "/stop",
+    ),
+    (
+        "bigbrotr.restore/1",
+        "the plan says how it stops; the documents of its steps have a frame of their own",
+        "/stop /reconcile/format /reconcile/ok /scrub/format",
+    ),
+    (
+        "bigbrotr.doctor/1",
+        "the finding `prune` says it, and the line `setup` has the page that says how",
+        "/prune /setup/*/fix",
+    ),
+    (
+        "bigbrotr.key.new/1",
+        "the key is made here, in the one form that is written",
+        "/form /source_mode",
+    ),
+    (
+        "bigbrotr.prune/1",
+        "the text has the sums and what maintain does next, `--json` the parts, the jobs and the ids of the log",
+        "/dry_run /id /kinds/*/id /kinds/*/bytes /kinds/*/months",
+    ),
     (
         "bigbrotr.relays/1",
         "`… N more` says that there is a next page",
@@ -574,7 +679,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.collect/1",
         "`status` and `status history` print it",
-        "/collect/ingest/events_per_s /collect/ingest/received_per_s /collect/relays /collect/history",
+        "/collect/history /collect/relays/history /collect/relays/history_done",
     ),
     (
         "bigbrotr.status.collect/1",
@@ -611,8 +716,7 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status.history/1",
         "a part prints the state of its role, `status` and `status collect` its work",
         "/collect/bottleneck /collect/governor /collect/history/days_left /collect/history/end \
-         /collect/ingest /collect/since_ms /collect/relays/backoff /collect/relays/beyond_live_budget \
-         /collect/relays/connecting /collect/relays/live /collect/relays/paused /collect/relays/refusing",
+         /collect/ingest /collect/since_ms",
     ),
     (
         "bigbrotr.status.census/1",
@@ -626,7 +730,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.status.relays/1",
-        "a name is enough for `status relay`, which prints the rest",
+        "a name is enough for `relay show`, which prints the rest",
         "/backoff/*/relay /paused/*/relays /revisit/*/relay",
     ),
 ];
@@ -714,13 +818,17 @@ fn stands_in(value: &Value, text: &str) -> bool {
         .any(|w| w.trim_matches(ends) == word)
 }
 
-// Property: another value of any key of a document gives another text, on a terminal of 80 or 120 columns or in a pipe,
+// Property: another value of any key of a document gives another text, on a terminal of 80 or 120 columns or in a pipe, with `-v` or with none,
 // in at least one screen of its document; a value that the parser takes only as it is (a count of a sum) stands in the
 // text itself. A key that no screen shows is in `SILENT`, and `SILENT` names no key that one shows. Source of truth:
 // docs/spec/cli.md#rules (the text is a rendering of the whole document), and the reasons of the list.
 #[test]
 fn no_value_is_lost() {
-    let styles = [TTY, WIDE, PIPE];
+    let detail = |style| Style {
+        detail: true,
+        ..style
+    };
+    let styles = [TTY, DETAIL, detail(WIDE), detail(PIPE)];
     let silent = SILENT
         .iter()
         .flat_map(|(format, _, paths)| paths.split_whitespace().map(move |p| (*format, p)));

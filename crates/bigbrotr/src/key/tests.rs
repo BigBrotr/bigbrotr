@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use super::*;
+use crate::render::screens::{PIPE, Reference};
 
 /// The NIP-19 test vector of a secret key, in both forms of a key file (NIP-19, "Examples").
 const NSEC: &str = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
@@ -219,51 +220,14 @@ fn random_keys_read_back() {
     }
 }
 
-/// The output that follows the line `command` in docs/spec/cli.md#key: up to the next command line or the end of
-/// the code block.
-fn example(command: &str) -> String {
-    let spec = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/spec/cli.md"
-    ))
-    .unwrap();
-    let section = &spec[spec.find("<a id=\"key\"></a>").unwrap()..];
-    let start = section.find(&format!("{command}\n")).unwrap() + command.len() + 1;
-    section[start..]
-        .lines()
-        .take_while(|l| !l.starts_with("```") && !l.starts_with("$ "))
-        .map(|l| format!("{l}\n"))
-        .collect()
-}
-
-/// The npub that an example of docs/spec/cli.md#key shows on the first line of `text`, shortened.
-fn shown_npub(text: &str) -> &str {
-    let start = text.find("npub1").unwrap();
-    let end = text[start..]
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '…')
-        .map_or(text.len(), |n| start + n);
-    &text[start..end]
-}
-
-// Property: on a terminal `key show`, `key new identity` and `key import identity` print the lines of their v0.3
-// examples, the npub in full where the example shortens it; in a pipe one tab-separated row. Source of truth: the
-// examples of docs/spec/cli.md#key, read at test time.
-#[test]
-fn texts_follow_the_spec_examples() {
-    let tty = Style {
-        tty: true,
-        color: false,
-        quiet: false,
-        width: 80,
-    };
-    let key = parse_key(NSEC.as_bytes()).unwrap().0;
-    let npub = npub(&key);
-    let show = ShowDoc {
+/// The document of `key show` on a new installation.
+fn shown_key() -> ShowDoc {
+    ShowDoc {
         format: ShowFormat::V1,
         ok: true,
         keys: vec![KeyLine {
             name: "identity".into(),
-            npub: npub.clone(),
+            npub: npub(&parse_key(NSEC.as_bytes()).unwrap().0),
             file: "secrets/identity_key".into(),
             mode: "0600".into(),
             written_ms: 1_810_631_460_000,
@@ -272,65 +236,84 @@ fn texts_follow_the_spec_examples() {
             used_from: Some(USED_FROM.into()),
         }],
         notes: vec![OFF_HOST.into()],
-    };
-    let want = example("$ ./bigbrotr key show                     # v0.3 and v0.4");
-    assert_eq!(
-        show_text(&show, &tty).replace(&npub, shown_npub(&want)),
-        want
-    );
-    let pipe = Style { tty: false, ..tty };
-    assert_eq!(
-        show_text(&show, &pipe),
-        format!("identity\t{npub}\tsecrets/identity_key\t0600\tused from v0.5 (AUTH, NIP-66)\n")
-    );
+    }
+}
 
-    let import = WrittenDoc {
-        format: ImportFormat::V1,
+fn written<F>(format: F, source_mode: Option<&str>, notes: &[&str]) -> WrittenDoc<F> {
+    WrittenDoc {
+        format,
         ok: true,
         name: "identity".into(),
-        npub: npub.clone(),
+        npub: npub(&parse_key(NSEC.as_bytes()).unwrap().0),
         file: "secrets/identity_key".into(),
         mode: "0600".into(),
         form: "nsec".into(),
-        source_mode: Some("0600".into()),
+        source_mode: source_mode.map(str::to_owned),
         old_file: Some("secrets/identity_key.old-2027-05-18".into()),
         generated: vec![".env".into()],
-        notes: Vec::new(),
-    };
-    let want = example("$ ./bigbrotr key import identity /tmp/registered.nsec");
-    assert_eq!(
-        written_text(&import, &tty).replace(&npub, shown_npub(&want)),
-        want
-    );
+        notes: notes.iter().map(|n| (*n).to_owned()).collect(),
+    }
+}
 
-    let new = WrittenDoc {
-        format: NewFormat::V1,
-        ok: true,
-        name: import.name,
-        npub: import.npub,
-        file: import.file,
-        mode: import.mode,
-        form: "nsec".into(),
-        source_mode: None,
-        old_file: import.old_file,
-        generated: import.generated,
-        notes: NEW_NOTES.map(str::to_owned).to_vec(),
-    };
-    let asked = example("$ ./bigbrotr key new identity");
-    let want: String = asked
-        .lines()
-        .skip_while(|l| !l.starts_with('✓'))
-        .map(|l| format!("{l}\n"))
-        .collect();
+pub(crate) fn references() -> Vec<Reference> {
+    let show = "bigbrotr key show";
+    // From v0.5, with every note and a path of its own.
+    let mut used = shown_key();
+    used.keys[0].file = format!("/{}/identity_key", "f".repeat(120));
+    used.keys[0].used_by = ["collect", "census"].map(str::to_owned).to_vec();
+    used.keys[0].used_from = None;
+    let mut largest = written(NewFormat::V1, None, &[ALLOW_LISTED, OFF_HOST, RESTART]);
+    largest.file.clone_from(&used.keys[0].file);
+    largest.old_file = Some(format!("{}.old-2027-05-18", largest.file));
+    largest.generated = vec![
+        "deploy/compose.yaml".into(),
+        "deploy/clickhouse/users.d/bigbrotr.xml".into(),
+        ".env".into(),
+    ];
+    vec![
+        Reference::new("key/show", show, &shown_key(), show_text),
+        Reference::new("key/show-largest", show, &used, show_text),
+        Reference::new(
+            "key/new",
+            "bigbrotr key new identity --confirm=identity",
+            &written(NewFormat::V1, None, &[ALLOW_LISTED, OFF_HOST, RESTART]),
+            written_text,
+        ),
+        Reference::new(
+            "key/new-largest",
+            "bigbrotr key new identity --confirm=identity",
+            &largest,
+            written_text,
+        ),
+        Reference::new(
+            "key/import",
+            "bigbrotr key import identity ./registered.nsec",
+            &written(ImportFormat::V1, Some("0600"), &[RESTART]),
+            written_text,
+        ),
+    ]
+}
+
+// Property: in a pipe `key show` is one tab-separated row with the npub first after its name, and so is a key that is
+// written, with the old file last; neither has a note. Source of truth: docs/spec/cli.md#output ("Pipe or file").
+#[test]
+fn rows_in_a_pipe() {
+    let npub = npub(&parse_key(NSEC.as_bytes()).unwrap().0);
     assert_eq!(
-        written_text(&new, &tty).replace(&npub, shown_npub(&want)),
-        want
+        show_text(&shown_key(), &PIPE),
+        format!("identity\t{npub}\tsecrets/identity_key\t0600\tused from v0.5 (AUTH, NIP-66)\n")
+    );
+    assert_eq!(
+        written_text(&written(NewFormat::V1, None, &[RESTART]), &PIPE),
+        format!(
+            "identity\t{npub}\tsecrets/identity_key\t0600\tsecrets/identity_key.old-2027-05-18\n"
+        )
     );
 }
 
 // Property: the question of `key new identity` on a terminal names the key it replaces by its npub, never its bytes,
 // and the old file it keeps; with no key file it asks to make one; a key file that breaks a rule is named with the
-// rule. Source of truth: the `key new identity` example of docs/spec/cli.md#key, read at test time.
+// rule; no line is wider than 80 columns. Source of truth: docs/spec/cli.md#key and #first-screen.
 #[test]
 fn question_names_the_old_key() {
     let dir = folder("question");
@@ -339,29 +322,35 @@ fn question_names_the_old_key() {
     let file = path.display();
     assert_eq!(
         question(&path, day),
-        format!("Make the identity key of this installation as {file}?\n")
+        format!("Make the identity key of this installation?\n  {file}\n")
     );
     std::fs::write(&path, format!("{HEX}\n")).unwrap();
     std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(
-        question(&path, day).lines().next().unwrap(),
-        format!(
-            "Replace the key file {file} (mode 0644: a secret file has mode 0400 or 0600, readable by its owner only)?"
-        )
+    let asked = question(&path, day).replace("\n  ", " ");
+    let rule = "mode 0644: a secret file has mode 0400 or 0600, readable by its owner only";
+    assert!(
+        asked.contains(&format!("installation? {file}: {rule}\n")),
+        "{asked}"
     );
     std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
     let npub = npub(&parse_key(HEX.as_bytes()).unwrap().0);
     let asked = question(&path, day);
-    let want: String = example("$ ./bigbrotr key new identity")
-        .lines()
-        .take_while(|l| !l.starts_with("Type"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    assert_eq!(
+    // The path is of this test, and never cut.
+    let of_its_own = |l: &&str| !l.contains(&file.to_string());
+    assert!(
         asked
-            .replace(&npub, shown_npub(&want))
-            .replace(&file.to_string(), "secrets/identity_key"),
-        want
+            .lines()
+            .filter(of_its_own)
+            .all(|l| l.chars().count() <= 80),
+        "{asked}"
+    );
+    assert_eq!(
+        asked,
+        format!(
+            "Replace the identity key of this installation?\n  {npub}\n\
+             Relays that allow-listed it (paid or member relays) must be told the new npub.\n\
+             NIP-66 events then come from a new author. The old file stays as\n  {file}.old-2027-05-18\n"
+        )
     );
     assert!(!asked.contains(HEX) && !asked.contains(NSEC));
     std::fs::remove_dir_all(&dir).unwrap();

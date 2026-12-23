@@ -1,8 +1,10 @@
 $ bigbrotr status disk
+The disk is almost full. Nothing was deleted, and nothing stored was lost. Make
+room: the ways are below. Collect does not run: nothing new is stored.
+fix: docker compose up -d collect
 disk      41 GB free of 466 GB ✗
           read 20950 d 8 h ago
 collect   ○ stale     last tick 115740740 d 17 h ago
-          fix: docker compose up -d collect
 used by   clickhouse 412 GB (88 %) · other files 13 GB (3 %)
 growth    clickhouse +1.4 GB/day over 7 days · about 11,758,980 years left
 guard     disk_free_min = auto: 1.2 × the largest record partition
@@ -31,4 +33,3 @@ ways forward
                       keep less from now on
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move
-Nothing was deleted. No acknowledged epoch was lost.

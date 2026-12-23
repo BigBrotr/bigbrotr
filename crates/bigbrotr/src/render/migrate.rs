@@ -157,7 +157,7 @@ fn rewrite(s: &mut String, r: &Rewrite) {
     let next = match r.state.as_str() {
         "waiting" => format!("\n  bigbrotr migrate --confirm={}", r.name),
         "queued" => {
-            format!("{DOT}maintain rewrites it under the governor\n  progress: bigbrotr status")
+            format!("{DOT}maintain rewrites it in the background\n  progress: bigbrotr status")
         }
         "running" => "\n  progress: bigbrotr status".to_owned(),
         _ => String::new(),

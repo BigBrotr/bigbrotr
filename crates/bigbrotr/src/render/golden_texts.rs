@@ -25,6 +25,7 @@ use super::examples::{
     sockets, spec,
 };
 use super::form::Listing;
+use super::prune::prune as prune_text;
 use super::relay::relay;
 use super::screens::{PIPE, Reference, TTY};
 use super::status::{backup_part, relays_part, tests as of_status};
@@ -34,6 +35,7 @@ use crate::rebuild::{
     Dropped, Month, RebuildDoc, RebuildFormat, Statistics, Table, first_line, month_line,
     plan_text, rebuilt_text,
 };
+use crate::relay::RelayShown;
 
 /// Each line with its spaces at the ends taken off and each run of spaces inside as one.
 fn content(text: &str) -> Vec<String> {
@@ -61,13 +63,15 @@ fn relay_references() -> Vec<Reference> {
     (largest_list.matching, largest_list.counts.collected) = (u64::MAX, u64::MAX);
     largest_list.items[0].url.clone_from(&far);
     largest_list.items[0].open_p50_ms = Some(u64::MAX);
-    let mut largest: RelayDoc = golden("relay");
-    largest.url.clone_from(&far);
-    largest.aliases = vec![far.clone(); 5];
-    largest.twin = Some(far.clone());
-    (largest.received.last_24h, largest.received.total) = (u64::MAX, u64::MAX);
-    largest.latest.open.as_mut().unwrap().reason_text = Some(words.clone());
-    largest.latest.open.as_mut().unwrap().reason = Some("timeout".to_owned());
+    let mut largest = shown(golden("relay"));
+    largest.now = Some(of_status::largest_relay_now());
+    let largest_doc = &mut largest.relay;
+    largest_doc.url.clone_from(&far);
+    largest_doc.aliases = vec![far.clone(); 5];
+    largest_doc.twin = Some(far.clone());
+    (largest_doc.received.last_24h, largest_doc.received.total) = (u64::MAX, u64::MAX);
+    let open = largest_doc.latest.open.as_mut().unwrap();
+    (open.reason_text, open.reason) = (Some(words.clone()), Some("timeout".to_owned()));
     let mut largest_sessions: SessionsDoc = golden("sessions");
     // A window to the second, and the longest status.
     largest_sessions.items[0].t_from += 1;
@@ -107,8 +111,16 @@ fn relay_references() -> Vec<Reference> {
             &candidates_page(),
             candidates,
         ),
-        Reference::new("relay/show", show, &golden::<RelayDoc>("relay"), relay),
-        Reference::new("relay/show-largest", &*show_far, &largest, relay),
+        Reference::new("relay/show", show, &shown(golden("relay")), relay),
+        Reference::new(
+            "relay/show-detail",
+            format!("{show} -v"),
+            &shown(golden("relay")),
+            relay,
+        ),
+        Reference::new("relay/show-largest", show_far, &largest, relay),
+        Reference::new("relay/show-new", show, &new_relay(), relay),
+        Reference::new("relay/show-down", show, &down_relay(), relay),
         Reference::new("relay/show-paused", show, &refused_relay("paused"), relay),
         Reference::new(
             "relay/show-blocked",
@@ -170,7 +182,7 @@ fn empty_page() -> RelaysDoc {
 }
 
 /// A relay that refuses this installation, with a failed check, an alert and the answer of its refusal.
-fn refused_relay(words: &str) -> RelayDoc {
+fn refused_relay(words: &str) -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["alerts"] =
         json!([{ "name": "CertExpiry", "since_ms": 1_796_400_000_000_i64, "value": "in 9 days" }]);
@@ -186,11 +198,63 @@ fn refused_relay(words: &str) -> RelayDoc {
         "answer": { "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
                     "via": "1.1 proxy" }
     });
-    serde_json::from_value(relay).unwrap()
+    relay["live"]["socket"] = "refused".into();
+    shown(serde_json::from_value(relay).unwrap())
+}
+
+/// `relay` with what collect does with it now.
+fn shown(relay: RelayDoc) -> RelayShown {
+    let now = relay.live.as_ref().map(|_| of_status::relay_now());
+    RelayShown { relay, now }
+}
+
+/// The first hour of a relay: no check, no session and no row of collect.
+fn new_relay() -> RelayShown {
+    let mut doc: RelayDoc = golden("relay");
+    doc.health = Health::Unknown;
+    doc.class = None;
+    doc.aliases.clear();
+    doc.twin = None;
+    let live = doc.live.as_mut().unwrap();
+    "probe".clone_into(&mut live.socket);
+    (live.sockets.live, live.sockets.history) = (0, 0);
+    (live.session, live.since_ms) = (None, None);
+    let r = &mut doc.received;
+    (r.last_24h, r.total) = (0, 0);
+    (r.announced.last_24h, r.announced.total) = (0, 0);
+    (doc.latest.open, doc.latest.read) = (None, None);
+    let l = &mut doc.latency;
+    (l.checks, l.open_p50_ms, l.read_p50_ms) = (0, None, None);
+    let o = &mut doc.open_success;
+    (o.ok, o.limited, o.refused, o.unknown, o.attempted) = (0, 0, 0, 0, 0);
+    doc.collection = None;
+    RelayShown {
+        relay: doc,
+        now: None,
+    }
+}
+
+/// A relay that gives no connection.
+fn down_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["health"] = "down".into();
+    relay["latest"]["open"]["status"] = "fail".into();
+    relay["latest"]["open"]["reason"] = "timeout".into();
+    relay["latest"]["open"]["reason_text"] = "no TCP connect in 10 s".into();
+    relay["latest"]["read"] = Value::Null;
+    relay["live"] = json!({
+        "socket": "backoff", "sockets": { "live": 0, "history": 0 }, "session": null, "since_ms": null
+    });
+    let mut doc = shown(serde_json::from_value(relay).unwrap());
+    let now = doc.now.as_mut().unwrap();
+    (now.attempts, now.live_rate) = (4, None);
+    now.next_attempt_ms = Some(READ_AT + 3 * MINUTE);
+    now.last_error = Some("timeout: no TCP connect in 10 s".to_owned());
+    doc
 }
 
 /// Another address of a relay.
-fn alias() -> RelayDoc {
+fn alias() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
     doc.url = "wss://relay.example.com/inbox".to_owned();
     (doc.state, doc.alias_of) = (
@@ -199,11 +263,11 @@ fn alias() -> RelayDoc {
     );
     (doc.class, doc.live, doc.pace) = (None, None, None);
     doc.aliases.clear();
-    doc
+    shown(doc)
 }
 
 /// A relay on a host with many, some of whose rounds the host answered with a limit.
-fn limited_relay() -> RelayDoc {
+fn limited_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["limited"] = json!({
         "last": "24h", "count": 12, "answer": { "reason": "http", "http_status": 503, "retry_after": "120" }
@@ -212,18 +276,19 @@ fn limited_relay() -> RelayDoc {
         "interval_s": 3600, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
         "host_active_relays": 40, "host_ceiling_per_h": 60
     });
-    serde_json::from_value(relay).unwrap()
+    shown(serde_json::from_value(relay).unwrap())
 }
 
 /// A relay that refused every address for 30 days.
-fn dormant_relay() -> RelayDoc {
+fn dormant_relay() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
     doc.url = "wss://gone.example.com".to_owned();
     (doc.health, doc.state) = (Health::Down, RelayState::Dormant);
     doc.refused.words = Some(Words::Refuses);
     doc.state_reason = "refused-30d".to_owned();
     doc.refused.since_ms = Some(1_790_899_200_000);
-    doc
+    doc.live = None;
+    shown(doc)
 }
 
 fn event_references() -> Vec<Reference> {
@@ -359,6 +424,18 @@ fn ops_references() -> Vec<Reference> {
             "bigbrotr prune --import 2",
             "Type the import number to confirm: 2\n",
             pruned_import(),
+        ),
+        Reference::new(
+            "prune/kinds-confirmed",
+            "bigbrotr prune --kinds 4,1059 --to lean --confirm=4,1059",
+            &pruned_kinds("lean"),
+            prune_text,
+        ),
+        Reference::new(
+            "prune/import-kept",
+            "bigbrotr prune --import 2 --confirm=2",
+            &pruned_import_kept(),
+            prune_text,
         ),
     ];
     for (name, doc) in [
@@ -800,24 +877,21 @@ fn relay_list_pipe_has_every_field() {
 /// docs/spec/cli.md#relay.
 #[test]
 fn state_line_of_a_relay() {
-    let mut doc: RelayDoc = golden("relay");
-    let state = |doc: &RelayDoc| {
-        let text = relay(doc, &TTY);
-        let lines: Vec<&str> = text.lines().skip(1).collect();
-        let end = lines
-            .iter()
-            .position(|l| l.starts_with("discovered"))
-            .unwrap();
-        lines[..end].join("\n")
+    let mut shown = shown(golden("relay"));
+    let state = |shown: &RelayShown| {
+        let text = relay(shown, &TTY);
+        let from = text.find("state ").unwrap();
+        let end = text.find("\ndiscovered").unwrap();
+        text[from..end].to_owned()
     };
-    doc.health = Health::Down;
+    shown.relay.health = Health::Down;
     assert_eq!(
-        state(&doc),
+        state(&shown),
         "state       ○ active    unreachable from this installation"
     );
-    doc.refused.words = Some(Words::Refuses);
+    shown.relay.refused.words = Some(Words::Refuses);
     assert_eq!(
-        state(&doc),
+        state(&shown),
         "state       ◌ active    refuses this installation"
     );
     assert_eq!(
@@ -1282,6 +1356,16 @@ fn pruned_import() -> PruneDoc {
         rebuilds: tables.map(|table| format!("rebuild:{table}")).collect(),
         free_bytes: Some(2_300_000_000_000),
     }
+}
+
+/// The same import, of a time in which provenance was off, while another import waits.
+fn pruned_import_kept() -> PruneDoc {
+    let mut doc = pruned_import();
+    if let Some(import) = &mut doc.import {
+        import.events_kept = 41_204;
+        import.start_over = vec![3];
+    }
+    doc
 }
 
 /// The document of `restore pre-0.5.0 --dry-run`.

@@ -128,7 +128,7 @@ pub(crate) enum Command {
         #[arg(value_enum)]
         shell: Shell,
     },
-    /// The verdict, then roles, record, history, disk, backup, alerts
+    /// Now: what each role does, and whether something is wrong
     Status(StatusArgs),
     /// Exit 0 when a role is ready: the Compose healthcheck
     Health {
@@ -209,22 +209,17 @@ pub(crate) struct StatusArgs {
 /// The parts of `status` (docs/spec/cli.md#status, "Parts").
 #[derive(Subcommand, Debug)]
 pub(crate) enum StatusPart {
-    /// Each stage of the flow, the bottleneck, and the memory of each service
+    /// Whether collect keeps up, and what limits it
     Collect,
-    /// How far history is, and what holds its credit
+    /// How far history is, and why it is slow
     History,
-    /// The relays without a live socket, the paused hosts and the relays in backoff, each with its reason
+    /// The relays that are not read live now, each with its reason
     Relays,
-    /// What collect does now with one relay
-    Relay {
-        /// A URL, a host (read as wss://) or a relay number
-        relay: String,
-    },
-    /// The census loop, the relays by state and health, the vantage and the canary
+    /// How many relays are up, and what the census does
     Census,
-    /// The free space, what stops at which free space, and ways forward
+    /// The free space, what stops when it is low, and how to get more
     Disk,
-    /// The target, the last backup and its error, the verify cycle, and the commands to go on
+    /// The last good backup, and what went wrong with a failed one
     Backup,
 }
 
@@ -268,7 +263,7 @@ pub(crate) enum RelayCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum ConfigCmd {
-    /// Check the file and print each value, its origin and its effects
+    /// The file: what is wrong in it, then each value and its effects
     Check {
         /// The file to check; default: the one of -c
         file: Option<PathBuf>,
@@ -302,6 +297,8 @@ pub(crate) struct Style {
     pub(crate) tty: bool,
     pub(crate) color: bool,
     pub(crate) quiet: bool,
+    /// `-v`: the parts of a screen that name what is inside the program (docs/spec/cli.md#first-screen, rule 5).
+    pub(crate) detail: bool,
     /// The columns of the terminal. Only a table takes more than 80 of them (docs/spec/cli.md#first-screen, rule 1).
     pub(crate) width: usize,
 }
@@ -375,12 +372,14 @@ impl Out {
                 tty: out_tty,
                 color: colored(out_tty),
                 quiet: global.quiet,
+                detail: global.verbose > 0,
                 width,
             },
             stderr_style: Style {
                 tty: err_tty,
                 color: colored(err_tty),
                 quiet: global.quiet,
+                detail: global.verbose > 0,
                 width,
             },
         }

@@ -803,16 +803,20 @@ async fn exit_codes() {
         assert_eq!(doc["type"], "/docs/problems#usage", "{args:?}");
     }
     let db = TempDb::new().await;
+    let clickhouse = common::role::clickhouse_admin_url(&db);
     let out = bigbrotr(
         &[
             "-c",
             &example,
-            "status",
             "relay",
+            "show",
             "wss://no.such.example.org",
             "--json",
         ],
-        &[("BIGBROTR_POSTGRES_URL", db.postgres_url().as_str())],
+        &[
+            ("BIGBROTR_POSTGRES_URL", db.postgres_url().as_str()),
+            ("BIGBROTR_CLICKHOUSE_URL", clickhouse.as_str()),
+        ],
     );
     assert_eq!(out.status.code(), Some(4));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -1305,9 +1309,14 @@ fn v04_tree() {
     for name in ["query"]
         .into_iter()
         .chain(jobs.get_subcommands().map(clap::Command::get_name))
+        .filter(|name| *name != "refetch")
     {
         assert!(help.iter().any(|h| h == name), "no {name} in {help:?}");
     }
+    // The way forward of a raised level: it parses, and the first help does not have it.
+    assert!(!help.iter().any(|h| h == "refetch"), "{help:?}");
+    let refetch = bigbrotr(&["refetch", "--help"], &[]);
+    assert_eq!(refetch.status.code(), Some(0));
     for name in ["author", "coverage", "stats"] {
         assert!(!help.iter().any(|h| h == name), "{name} in {help:?}");
     }
@@ -1693,7 +1702,7 @@ async fn reconcile_and_the_engines_that_answer() {
         .lines()
         .map(|l| l.split_whitespace().next().unwrap())
         .collect();
-    assert_eq!(labels, ["cursors", "relays", "sequences"], "{text}");
+    assert_eq!(labels, ["ok", "cursors", "relays", "numbers"], "{text}");
     let (code, doc) = run(&["reconcile", "--json"], &ch);
     let doc: Value = serde_json::from_str(&doc).unwrap();
     assert_eq!(
@@ -1798,9 +1807,9 @@ fn v02_commands_print_their_flags() {
     for (args, words) in [
         (
             &["status", "--help"][..],
-            &["--watch", "collect", "history", "relay", "census", "disk"][..],
+            &["--watch", "collect", "history", "relays", "census", "disk"][..],
         ),
-        (&["status", "relay", "--help"][..], &["<RELAY>"][..]),
+        (&["relay", "show", "--help"][..], &["<RELAY>"][..]),
         (&["relay", "check", "--help"][..], &["<RELAY>"][..]),
         (
             &["relay", "sync", "--help"][..],
@@ -1852,8 +1861,8 @@ fn v02_commands_print_their_flags() {
 }
 
 /// Property: `status` and each of its parts parse, with `--watch` before and after the part: the run goes on to its
-/// first need, the address of PostgreSQL, which is not set here (`engine-url`). A part takes no second word, `relay`
-/// needs its relay, and each earlier form is a usage error that names no new meaning: a flag for a part, and a
+/// first need, the address of PostgreSQL, which is not set here (`engine-url`). A part takes no second word, and
+/// each earlier form is a usage error that names no new meaning: a flag for a part, and a
 /// `status` below `census`. Source of truth: the parts of docs/spec/cli.md#status and docs/spec/cli.md#rules ("no name
 /// has a second, hidden one").
 #[test]
@@ -1869,8 +1878,6 @@ fn status_parts_parse() {
         "status collect",
         "status history",
         "status disk",
-        "status relay wss://relay.example.com",
-        "status relay 17",
         "status census",
         "status --watch disk",
         "status disk --watch",
@@ -1949,7 +1956,7 @@ fn relay_check_refuses_before_any_dial() {
 }
 
 /// Property: in a pipe `doctor` and `scrub` print tab-separated rows with words for marks and bare numbers, each
-/// value equal to the one of their `--json` document, and `-q` prints only the count of `doctor` and the result of
+/// value equal to the one of their `--json` document, and `-q` prints only the answer of `doctor` and the result of
 /// `scrub`. Source of truth: the "Pipe or file" and `-q` rows of docs/spec/cli.md#output, and the `--json` document
 /// of the same database.
 #[tokio::test]
@@ -1972,12 +1979,15 @@ async fn doctor_and_scrub_in_a_pipe() {
     };
     let doc: Value = serde_json::from_str(&run(&["doctor", "--json"])).unwrap();
     let text = run(&["doctor"]);
-    let summary = format!(
-        "ok\t{}\t{}\t{}",
-        doc["summary"]["ok"], doc["summary"]["warn"], doc["summary"]["fail"]
+    let answer = format!(
+        "answer\tThe record is whole: {} checks passed. Nothing to do.\n",
+        doc["summary"]["ok"]
     );
-    for line in text.lines() {
-        let cells: Vec<&str> = line.split('\t').collect();
+    let rows = text
+        .strip_prefix(&answer)
+        .unwrap_or_else(|| panic!("{text}"));
+    for line in rows.lines() {
+        let cells: Vec<&str> = line.split('\t').filter(|cell| *cell != "ok").collect();
         assert!(cells.len() >= 3, "{line}");
         // The free disk moves between the two runs.
         if let [section, key, value, ..] = cells[..]
@@ -1988,12 +1998,11 @@ async fn doctor_and_scrub_in_a_pipe() {
         }
     }
     assert!(
-        text.contains("invariants\tsightings_without_event\t0\tok\n"),
+        text.contains("\nok\tinvariants\tsightings_without_event\t0\n"),
         "{text}"
     );
-    assert_eq!(text.lines().last(), Some(summary.as_str()), "{text}");
     assert!(!text.contains('✓'), "{text}");
-    assert_eq!(run(&["doctor", "-q"]), format!("{summary}\n"));
+    assert_eq!(run(&["doctor", "-q"]), answer);
 
     let scrub: Value = serde_json::from_str(&run(&["scrub", "--json"])).unwrap();
     let line = format!(

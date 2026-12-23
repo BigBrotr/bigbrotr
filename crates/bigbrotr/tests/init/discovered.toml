@@ -2,7 +2,7 @@
 # this machine: 16 cores · 64.0 GB RAM (58.2 GB available) · 3.6 TB free on ./data (NVMe)
 # answers: relays discovered · store full · since all · memory 11GB
 # same file: bigbrotr init --yes
-# A line that starts with "#" shows the default and why. Every key: docs/config.md
+# A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v
 # Check a change before a restart: bigbrotr config check
 
 [collect]
@@ -27,12 +27,9 @@ relays = "discovered"                # every active relay; the census adds new o
 # licence = ""                       # SPDX licence of your observations in an export folder ("CC0-1.0"); empty: none stated
 
 [census]
-# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
 # write_probe = false                # test writes with the probe key; first: bigbrotr key new probe
-# directories = []                   # external relay lists as a discovery source
 # geo_database = ""                  # your own MaxMind country file; empty: no geo check
 # asn_database = ""                  # your own MaxMind ASN file; empty: no net check
-# geohash_precision = 4              # a cell of about 39 × 20 km
 
 [census.publish]
 # enabled = false                    # publish NIP-66 with the identity key; pushed to relays below
@@ -46,5 +43,12 @@ memory = "11GB"                      # the whole installation; computed need for
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
+
+# advanced: rarely set; to set one, write its line in its table above
+# [census]
+# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
+# directories = []                   # external relay lists as a discovery source
+# geohash_precision = 4              # a cell of about 39 × 20 km
+# [resources]
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms

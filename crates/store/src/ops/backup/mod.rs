@@ -391,64 +391,6 @@ pub struct TableDone {
     pub increments: Vec<String>,
 }
 
-impl RunDoc {
-    /// The text of docs/spec/cli.md#backup.
-    pub fn render(&self, marks: super::Marks) -> String {
-        let mut out = format!(
-            "backup {} -> {} · job lock backup held\n",
-            self.id, self.target
-        );
-        out.push_str(&expiry_line("before", self.expiry_before));
-        out.push_str(&format!(
-            "postgres     {} tables copied in one transaction (COPY text, zstd) · {} rows · {} bytes\n",
-            self.postgres.tables,
-            super::thousands(self.postgres.rows),
-            super::thousands(self.postgres.bytes)
-        ));
-        for t in &self.tables {
-            let changed = t.bases.len() + t.increments.len();
-            let mut kinds: Vec<String> = t.bases.iter().map(|p| format!("{p} base")).collect();
-            kinds.extend(t.increments.iter().map(|p| format!("{p} increment")));
-            out.push_str(&format!(
-                "{:<12} {} partitions · {changed} changed{}{} · {} unchanged\n",
-                t.table,
-                t.partitions,
-                if kinds.is_empty() { "" } else { ": " },
-                kinds.join(", "),
-                t.partitions
-                    .saturating_sub(u64::try_from(changed).unwrap_or(u64::MAX))
-            ));
-        }
-        out.push_str(&format!(
-            "config       {} (no secrets)\n",
-            if self.config.is_empty() {
-                "none found".to_owned()
-            } else {
-                self.config.join(", ")
-            }
-        ));
-        out.push_str("derived      locators skipped: rebuilt after a restore\n");
-        out.push_str(&format!(
-            "manifest     {} BACKUP.json · {} pieces named, {} of them from earlier backups\n",
-            marks.ok, self.pieces, self.pieces_shared
-        ));
-        out.push_str(&expiry_line("after", self.expiry_after));
-        out.push_str(&format!(
-            "{} backup {} · {} s\n",
-            marks.ok, self.id, self.elapsed_s
-        ));
-        out
-    }
-}
-
-fn expiry_line(when: &str, e: Expired) -> String {
-    format!(
-        "expiry       {when}: {} backups outside the kept set, {} incomplete backups, {} pieces that no kept backup \
-         names removed\n",
-        e.backups, e.incomplete, e.pieces
-    )
-}
-
 /// One backup to `target`. A `file://` target on the file system of the ClickHouse data is refused before the lock.
 pub async fn run(store: &Store, target: &Target, run: Run) -> Result<RunDoc, Error> {
     act(store, target, run, Hooks::default()).await

@@ -1,4 +1,4 @@
-//! How the `relay` commands and `status relay` name a relay, what a command that changes one asks, and every page of
+//! How the `relay` commands name a relay, what a command that changes one asks, and every page of
 //! its lists (docs/spec/cli.md#grammar, #relay, #output).
 
 use std::io::{BufRead, BufReader, Read};
@@ -54,7 +54,7 @@ fn document(args: &[&str], env: &[(&str, String)]) -> Value {
 // its number, and each form gives the document of the same relay: another port or path is another relay, never a guess
 // among the relays of a host. A number of no relay, one with more digits than a number can have, and the number of the
 // pseudo relay of an import exit 4 as a URL of no relay does; a text of no form exits 2, and `://` in a path makes no
-// scheme. `relay add` judges a URL, so it refuses the bare host. Source of truth: docs/spec/cli.md#grammar and
+// scheme. `relay add` takes the bare host too. Source of truth: docs/spec/cli.md#grammar and
 // #exit-codes, docs/spec/census.md#url-rules, and the rows written here.
 #[tokio::test]
 async fn reference_forms() {
@@ -101,7 +101,7 @@ async fn reference_forms() {
         "nos.lol:8081",
         "ws://nos.lol",
     ] {
-        for command in [["relay", "show"], ["status", "relay"], ["relay", "unblock"]] {
+        for command in [["relay", "show"], ["relay", "unblock"]] {
             let out = bigbrotr(&[command[0], command[1], name, "--json"], &env, "");
             assert_eq!(out.status.code(), Some(4), "{command:?} {name}");
             assert_eq!(
@@ -134,19 +134,24 @@ async fn reference_forms() {
     );
     assert_eq!(doc["relay_id"], 19);
 
-    let out = bigbrotr(&["relay", "add", "nos.lol", "--json"], &env, "");
-    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    let out = bigbrotr(
+        &["relay", "normalize", "nos.lol/Inbox/", "--json"],
+        &env,
+        "",
+    );
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["items"][0]["result"], "rejected", "{doc}");
+    assert_eq!(doc["items"][0]["url"], "wss://nos.lol/Inbox", "{doc}");
 }
 
-// Property: the first line of the answer of `relay show`, of `status relay`, of `relay block`, of `relay unblock` and
-// of the question of `relay block` holds the canonical URL and `relay <number>`, for each way to name the relay.
-// `status relay` needs PostgreSQL alone, also to look a number up. Source of truth: docs/spec/cli.md#grammar ("the
-// first line of the answer prints the canonical URL and the number") and the rows written here.
+// Property: `relay show`, `relay block`, `relay unblock` and the question of `relay block` print the canonical URL and
+// the number of the relay, for each way to name it, and `relay show` prints what collect does with the relay now.
+// Source of truth: docs/spec/cli.md#grammar ("the answer prints the canonical URL and the number") and the rows written
+// here.
 #[tokio::test]
 async fn header_names_url_and_number() {
-    let (db, env) = installed().await;
+    let (db, _) = installed().await;
+    let file = config(&db, "relay-header", &["wss://nos.lol:8080"], None);
+    let env = env(&db, &file).await;
     record::status(&db, 18, ("connected", record::now_ms()), None, None).await;
     let first = |out: String| out.lines().next().unwrap_or_default().to_owned();
     let run = |args: &[&str], env: &[(&str, String)]| {
@@ -157,21 +162,21 @@ async fn header_names_url_and_number() {
             "{args:?}: {}",
             text(&out.stderr)
         );
-        first(text(&out.stdout))
+        text(&out.stdout)
     };
-    let no_clickhouse: Vec<(&str, String)> = env
-        .iter()
-        .filter(|(name, _)| *name != "BIGBROTR_CLICKHOUSE_URL")
-        .cloned()
-        .collect();
     for name in ["NOS.lol:8080/", "18"] {
         let show = run(&["relay", "show", name], &env);
-        assert!(show.starts_with("wss://nos.lol:8080\trelay 18\t"), "{show}");
-        let status = run(&["status", "relay", name], &no_clickhouse);
         assert!(
-            status.starts_with("wss://nos.lol:8080\trelay 18\t"),
-            "{status}"
+            show.starts_with(
+                "answer\tThis relay was not checked yet, and is read live. Nothing to do.\n"
+            ),
+            "{show}"
         );
+        assert!(
+            show.contains("\nrelay\twss://nos.lol:8080\t18\tclearnet"),
+            "{show}"
+        );
+        assert!(show.contains("\nlive\tsocket connected\t"), "{show}");
         let (code, question) = terminal::run(&["relay", "block", name], "", |script| {
             script.envs(env.iter().map(|(k, v)| (*k, v)));
         });
@@ -181,12 +186,12 @@ async fn header_names_url_and_number() {
             "Block wss://nos.lol:8080 (relay 18, active, unknown)?"
         );
     }
-    let block = run(&["relay", "block", "18", "--confirm=nos.lol"], &env);
+    let block = first(run(&["relay", "block", "18", "--confirm=nos.lol"], &env));
     assert_eq!(
         block,
         "ok wss://nos.lol:8080 · relay 18 · blocked (was active)"
     );
-    let unblock = run(&["relay", "unblock", "18"], &env);
+    let unblock = first(run(&["relay", "unblock", "18"], &env));
     assert!(
         unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · dormant"),
         "{unblock}"

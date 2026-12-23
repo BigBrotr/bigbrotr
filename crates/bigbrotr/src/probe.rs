@@ -700,9 +700,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             Exit::Usage,
             ProblemType::BlockedAddress,
             format!("{url} resolves to an address that is never dialled"),
-            format!(
-                "{ip} is private, reserved or an engine address (docs/spec/census.md#dial-guard); {nothing}"
-            ),
+            format!("{ip} is private, reserved or an engine address; {nothing}"),
             vec!["check the DNS records of the relay host".into()],
         ),
         NoClass::Dns(e) => Failure::new(
@@ -736,8 +734,8 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             ProblemType::HostPaused,
             format!("the host of {url} is paused until {}", utc(until)),
             format!(
-                "a refused answer paused every new connection of collect, the census and the CLI to this host \
-                 (docs/spec/collect.md#backoff); no socket was opened; {nothing}"
+                "a refused answer paused every new connection of collect, the census and the CLI to this host; no \
+                 socket was opened; {nothing}"
             ),
             vec![format!("after {}: {again}", utc(until))],
         ),
@@ -752,7 +750,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
                 ProblemType::ProbeLimit,
                 format!("{who} had its {n} new connections of this hour"),
                 format!(
-                    "collect, the census and the CLI share them in each UTC hour (docs/spec/collect.md#limits); the \
+                    "collect, the census and the CLI share them in each UTC hour; the \
                      next hour starts at {}; no socket was opened; {nothing}",
                     utc(until)
                 ),
@@ -1042,6 +1040,7 @@ pub(crate) mod tests {
                 tty: false,
                 color: false,
                 quiet: false,
+                detail: false,
                 width: 80,
             },
         )

@@ -17,6 +17,8 @@ pub(crate) struct Screen<'a> {
     /// The column where the text starts, after the label.
     at: usize,
     out: String,
+    /// The end of the answer.
+    answer: Option<usize>,
 }
 
 impl<'a> Screen<'a> {
@@ -25,27 +27,75 @@ impl<'a> Screen<'a> {
             style,
             at,
             out: String::new(),
+            answer: None,
         }
     }
 
-    /// The text; with `-q` its first line alone.
+    /// The text; with `-q` its answer, or its first line, alone.
     pub(crate) fn end(mut self) -> String {
+        let line = || self.out.find('\n').map(|end| end + 1);
         if self.style.quiet
-            && let Some(end) = self.out.find('\n')
+            && let Some(end) = self.answer.or_else(line)
         {
-            self.out.truncate(end + 1);
+            self.out.truncate(end);
         }
         self.out
     }
 
+    /// The first line of a screen of details (docs/spec/cli.md#first-screen, rule 5): what holds now in plain words,
+    /// then the ways forward.
+    pub(crate) fn answer<T: AsRef<str>>(&mut self, sentences: &str, fix: &[T]) {
+        let head = if self.style.tty { "" } else { "answer" };
+        self.text(head, sentences);
+        self.answered();
+        self.fix(0, fix);
+    }
+
+    /// What stands so far is the answer: `-q` keeps it.
+    pub(crate) fn answered(&mut self) {
+        self.answer = Some(self.out.len());
+    }
+
+    /// The first line of a command that did something: its mark, then what is done, or what is not.
+    pub(crate) fn done(&mut self, good: bool, sentence: &str) {
+        let mark = if good { Mark::Done } else { Mark::Refused };
+        self.text(&format!("{} ", mark.show(self.style)), sentence);
+        self.answered();
+    }
+
     /// `label`, then the facts. On a terminal each group starts a line of its own.
     pub(crate) fn row(&mut self, label: &str, groups: &[Vec<String>]) {
-        let head = if self.style.tty {
-            pad(label, self.at)
-        } else {
-            label.to_owned()
+        let head = self.label(label);
+        self.facts(head, self.at, groups);
+    }
+
+    /// `row` with the mark of a check before the label; a line of facts has the columns of it.
+    pub(crate) fn checked(&mut self, mark: Option<&str>, label: &str, groups: &[Vec<String>]) {
+        let head = match (mark, self.style.tty) {
+            (Some(mark), true) => pad(&format!("{mark} {label}"), self.at),
+            (None, true) => pad(&format!("  {label}"), self.at),
+            (Some(mark), false) => format!("{mark}\t{label}"),
+            (None, false) => label.to_owned(),
         };
         self.facts(head, self.at, groups);
+    }
+
+    /// `label`, then a text that is never cut: a path or a URL.
+    pub(crate) fn whole(&mut self, label: &str, text: &str) {
+        let head = self.label(label);
+        self.text(&head, text);
+    }
+
+    /// A label in its column; a longer one has a line of its own.
+    fn label(&mut self, label: &str) -> String {
+        if !self.style.tty {
+            return label.to_owned();
+        }
+        if width(label) < self.at {
+            return pad(label, self.at);
+        }
+        self.line(&cut(label, WIDTH));
+        " ".repeat(self.at)
     }
 
     /// A name with no column of its own, then the facts beside it; those that its line does not hold stand under the
@@ -262,6 +312,7 @@ mod tests {
         tty: true,
         color: true,
         quiet: false,
+        detail: false,
         width: 80,
     };
 
