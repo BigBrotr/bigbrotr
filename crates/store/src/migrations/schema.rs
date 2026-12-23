@@ -465,8 +465,8 @@ mod tests {
         }
     }
 
-    // Property: the views that the files make are the base and lookup views of v0.3. Source of truth: the list of
-    // docs/spec/data.md#views for v0.3, written by hand.
+    // Property: the views that the files make are the base and lookup views of v0.3 and bb.relay_health_day of v0.5.
+    // Source of truth: the list of docs/spec/data.md#views, written by hand.
     #[test]
     fn made_names_the_views_of_the_files() {
         assert_eq!(
@@ -483,6 +483,7 @@ mod tests {
                 "presence_of",
                 "relay",
                 "relay_check_latest",
+                "relay_health_day",
                 "session",
                 "sighting",
                 "sightings_of",

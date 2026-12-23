@@ -1098,6 +1098,107 @@ const ARGS: [(&str, &str); 8] = [
     ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
 ];
 
+// Property: a row of relay_health_day reads under the relay that the loaded map gives its address: its own URL before
+// the map has the alias, the canonical URL after, and another one after a later version moves it. A canonical relay
+// has one row per day: that of its own address, also when its alias has more rounds; with none of its own, that of
+// the alias with the most rounds, and of two equal ones the lower address. A step that wrote a day twice reads once.
+// State, health and document are NULL when the day has none, never an empty word. The reader of the test selects it,
+// and cannot insert into the table nor into the view. Source of truth: the rows and map versions written here, and
+// docs/spec/data.md#canonical.
+#[tokio::test]
+async fn relay_health_day_canonical() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    crate::canon_loader(&db).await;
+    let run = async |sql: &str| ch.query_raw(sql).execute().await.unwrap();
+    let map = async |rows: &str| {
+        run(&format!("INSERT INTO relay_canon VALUES {rows}")).await;
+        run(&format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name())).await;
+    };
+    run(
+        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
+         (2, 'ws://a.example', 'clearnet', 1), (3, 'wss://a.example/x', 'clearnet', 1), \
+         (4, 'wss://b.example', 'clearnet', 2)",
+    )
+    .await;
+    let days = "INSERT INTO relay_health_day (relay, day, rounds, answered, open_p50_ms, state, health, doc) VALUES \
+        (2, '2026-12-01', 24, 20, 100, 'active', 'up', unhex(repeat('0a', 32))), \
+        (1, '2026-12-02', 3, 3, 70, 'active', 'up', NULL), \
+        (2, '2026-12-02', 24, 21, 90, 'alias', 'up', NULL), \
+        (2, '2026-12-03', 4, 1, NULL, 'alias', 'down', NULL), \
+        (3, '2026-12-03', 5, 2, NULL, 'alias', 'flaky', NULL), \
+        (2, '2026-12-04', 5, 3, NULL, 'alias', 'up', NULL), \
+        (3, '2026-12-04', 5, 4, NULL, 'alias', 'up', NULL), \
+        (4, '2026-12-04', 0, 0, NULL, '', '', NULL)";
+    run(days).await;
+    let read = async || {
+        fixture::rows(
+            &db,
+            "SELECT concat(relay, ' ', toString(day), ' ', toString(rounds), ' ', toString(answered), ' ', \
+                      ifNull(toString(open_p50_ms), 'NULL'), ' ', ifNull(toString(state), 'NULL'), ' ', \
+                      ifNull(toString(health), 'NULL'), ' ', ifNull(substring(doc, 1, 4), 'NULL')) \
+             FROM bb.relay_health_day ORDER BY relay, day",
+        )
+        .await
+    };
+    let b = "wss://b.example 2026-12-04 0 0 NULL NULL NULL NULL";
+    assert_eq!(
+        read().await,
+        [
+            "ws://a.example 2026-12-01 24 20 100 active up 0a0a",
+            "ws://a.example 2026-12-02 24 21 90 alias up NULL",
+            "ws://a.example 2026-12-03 4 1 NULL alias down NULL",
+            "ws://a.example 2026-12-04 5 3 NULL alias up NULL",
+            "wss://a.example 2026-12-02 3 3 70 active up NULL",
+            "wss://a.example/x 2026-12-03 5 2 NULL alias flaky NULL",
+            "wss://a.example/x 2026-12-04 5 4 NULL alias up NULL",
+            b,
+        ]
+    );
+    map("(2, 1, 1, now64(3), 'alias-test'), (3, 1, 1, now64(3), 'alias-test')").await;
+    let mapped = [
+        "wss://a.example 2026-12-01 24 20 100 active up 0a0a",
+        "wss://a.example 2026-12-02 3 3 70 active up NULL",
+        "wss://a.example 2026-12-03 5 2 NULL alias flaky NULL",
+        "wss://a.example 2026-12-04 5 3 NULL alias up NULL",
+        b,
+    ];
+    assert_eq!(read().await, mapped);
+    run("SYSTEM STOP MERGES relay_health_day").await;
+    run(days).await;
+    assert_eq!(read().await, mapped, "a day written twice");
+    map("(2, 4, 2, now64(3), 'operator')").await;
+    assert_eq!(
+        read().await,
+        [
+            "wss://a.example 2026-12-02 3 3 70 active up NULL",
+            "wss://a.example 2026-12-03 5 2 NULL alias flaky NULL",
+            "wss://a.example 2026-12-04 5 4 NULL alias up NULL",
+            "wss://b.example 2026-12-01 24 20 100 active up 0a0a",
+            "wss://b.example 2026-12-02 24 21 90 alias up NULL",
+            "wss://b.example 2026-12-03 4 1 NULL alias down NULL",
+            b,
+        ]
+    );
+
+    let reader = db.clickhouse_as(&db.reader().await);
+    for sql in [
+        "INSERT INTO bigbrotr.relay_health_day (relay, day) VALUES (1, '2026-12-05')",
+        "INSERT INTO bb.relay_health_day (relay, day) VALUES ('x', '2026-12-05')",
+    ] {
+        let e = reader
+            .query_raw(&fixture::views(&db, sql))
+            .execute()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("READONLY") || e.contains("ACCESS_DENIED"),
+            "{sql}: {e}"
+        );
+    }
+}
+
 /// The column list of a `CREATE VIEW` text: name, type and comment of each column, in order.
 fn declared(create: &str) -> Vec<(String, String, String)> {
     let open = create.find(" (").unwrap() + 2;
@@ -1138,9 +1239,9 @@ fn declared(create: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-// Property: the views of v0.3 are exactly the base and lookup views of the issue, each with a comment and a comment on
-// every column, and each column a reader gets has the name and type that the view declares. Source of truth: the
-// list of views of docs/spec/data.md#views for v0.3, and the result columns that the engine gives the reader
+// Property: the views are exactly the base and lookup views of v0.3 and bb.relay_health_day of v0.5, each with a
+// comment and a comment on every column, and each column a reader gets has the name and type that the view declares.
+// Source of truth: the list of views of docs/spec/data.md#views, and the result columns that the engine gives the reader
 // (DESCRIBE of a SELECT * through the view), against the column list of its CREATE text.
 #[tokio::test]
 async fn views_declare_their_columns() {
@@ -1170,6 +1271,7 @@ async fn views_declare_their_columns() {
             "presence_of",
             "relay",
             "relay_check_latest",
+            "relay_health_day",
             "session",
             "sighting",
             "sightings_of",
