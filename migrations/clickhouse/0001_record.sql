@@ -1570,7 +1570,7 @@ SELECT multiIf(t.month = 0, toDate('1970-01-01'), t.month = 1, toDate('2040-01-0
 FROM bigbrotr.arrival_spread AS t FINAL
 WHERE t.ins <= done
 GROUP BY t.month, t.kind, t.kb, t.b
-COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. Relays do not pass events to each other: clients send to several relays.';
+COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.';
 
 CREATE OR REPLACE VIEW bb.id_checks (
   relay                        String            COMMENT 'The canonical relay (relay map).',
