@@ -7,8 +7,9 @@ use crate::stats::run::{self, Job};
 
 /// The statistics tables that the job of an insert day fills (docs/spec/statistics.md). Not among them: a locator,
 /// whose rebuild writes the day 0, `relay_health_day`, whose days are those of the checks, and a table of months.
-const DAY_TABLES: [&str; 21] = [
+const DAY_TABLES: [&str; 22] = [
     "active_authors",
+    "author_counts",
     "author_day",
     "author_kind",
     "author_relay",

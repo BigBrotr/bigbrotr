@@ -312,6 +312,15 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         place: Place::Attach,
         fill: Fill::Facets(&["facet_day"]),
     },
+    Step {
+        table: "author_counts",
+        pass: &[NEW, FACETS],
+        relays: false,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("author_counts"),
+    },
 ];
 
 /// Runs `step` for the insert day `day` and writes its checkpoint with `done`, the last insert day that the table then
@@ -632,10 +641,13 @@ mod tests {
                 "current" => &[PAIRS, EVENTS, NEW],
                 "replication" => &[PAIRS, EVENTS],
                 "facet_month" | "facet_day" => &[NEW, FACETS, TAGS],
+                "author_counts" => &[NEW, FACETS],
                 _ => &read,
             };
             assert_eq!(step.pass, expected, "{}", step.table);
             assert!(read.iter().all(|t| step.pass.contains(t)), "{}", step.table);
+            let facets = code.iter().any(|line| line.contains("facets")) || read.contains(&TAGS);
+            assert_eq!(step.pass.contains(&FACETS), facets, "{}", step.table);
         }
     }
 }

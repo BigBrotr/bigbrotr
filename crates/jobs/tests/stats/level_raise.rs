@@ -189,3 +189,33 @@ async fn facet_tables_marked() {
         [mark("facet_day", 30_023, T + 1)]
     );
 }
+
+// Property: a raise of kind 1, 7 or 1984 from `meta` marks `author_counts`, whose counts read their tags; a raise of
+// kind 3 from `meta`, or of kind 7 from `lean`, does not. Source of truth: docs/spec/statistics.md#level-raise, and the
+// rows of `config_log` written here.
+#[tokio::test]
+async fn marks_author_counts() {
+    let rig = Rig::new().await;
+    levels(&rig, T, r#"{"3":"meta","7":"lean","default":"full"}"#).await;
+    levels(&rig, T + 1, r#"{"default":"full"}"#).await;
+    rig.run(D).await;
+    assert_eq!(marks(&rig, "author_counts").await, [""; 0]);
+    levels(&rig, T + 2, r#"{"7":"meta","default":"full"}"#).await;
+    levels(&rig, T + 3, r#"{"default":"full"}"#).await;
+    rig.run(D).await;
+    let raised = format!("author_counts 7 waiting 0 {} false", T + 3);
+    assert_eq!(marks(&rig, "author_counts").await, [raised.as_str()]);
+    levels(
+        &rig,
+        T + 4,
+        r#"{"1":"meta","1984":"meta","1111":"meta","default":"full"}"#,
+    )
+    .await;
+    levels(&rig, T + 5, r#"{"1111":"meta","default":"lean"}"#).await;
+    rig.run(D).await;
+    let mark = |kind: u16| format!("author_counts {kind} waiting 0 {} false", T + 5);
+    assert_eq!(
+        marks(&rig, "author_counts").await,
+        [mark(1), raised, mark(1984)]
+    );
+}

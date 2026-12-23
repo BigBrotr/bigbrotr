@@ -1014,5 +1014,9 @@ fn insert_day(day: Day) -> Result<u16, Error> {
 /// The key of a table of which two months of `created_at` can write the same key, while its engine keeps one row of a key:
 /// its months go into `<table>_part`, and `<table>_sum.sql` sums them.
 fn summed(table: &str) -> Option<&'static str> {
-    (table == "author_relay").then_some("pk8, relay, ins")
+    match table {
+        "author_relay" => Some("pk8, relay, ins"),
+        "author_counts" => Some("pubkey, ins"),
+        _ => None,
+    }
 }

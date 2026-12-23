@@ -1,6 +1,9 @@
-//! The tables that read authors: `author_kind`, `author_day`, `active_authors`, `follows`, `relay_list`, `author_relay`.
+//! The tables that read authors: `author_kind`, `author_day`, `active_authors`, `follows`, `relay_list`, `author_relay`,
+//! `author_counts`.
 
-use crate::rig::{A, ALIAS, B, D, DAY, Ev, Rig, T, hex32};
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
+
+use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 const AUTHOR_KIND: &str = "SELECT lower(hex(pubkey)), kind, sum(n), min(first_ca), max(last_ca), min(first_ins) \
                            FROM author_kind GROUP BY pubkey, kind ORDER BY pubkey, kind";
@@ -293,4 +296,114 @@ async fn follows_in_chunks() {
         kinds,
         [("follows".to_owned(), 6), ("relay_list".to_owned(), 6)]
     );
+}
+
+/// The counts of each key at the cut `{x}`, by the direct query over `events`: the first event that is no gift wrap, the
+/// kind 1 events without and with an `e` tag that is no mention, the reactions of others whose last `p` tag with a key is
+/// the key, the reports of others that name it, and its own. A kind at `meta` has no tag to say so. The events of May
+/// 2026, that came again after their month was removed, count in nothing.
+const AUTHOR_COUNTS_DIRECT: &str = "\
+WITH e AS (SELECT kind, pubkey, created_at, level, tags,
+                  arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'p' AND match(t[2], '^[0-9a-f]{64}$'), tags)) AS keys,
+                  arrayCount(t -> t[1] = 'e' AND t[4] != 'mention', tags) > 0 AS replies
+           FROM events FINAL
+           WHERE ins <= {x} AND kind != 1059 AND level != 'meta'
+             AND toYYYYMM(toDateTime(least(created_at, 4294967295))) != 202605)
+SELECT key, min(first), sum(a), sum(b), sum(c), sum(d), sum(s) FROM (
+  SELECT lower(hex(pubkey)) AS key, created_at AS first, 0 AS a, 0 AS b, 0 AS c, 0 AS d, 0 AS s
+  FROM events FINAL WHERE ins <= {x} AND kind != 1059 AND toYYYYMM(toDateTime(least(created_at, 4294967295))) != 202605
+  UNION ALL SELECT lower(hex(pubkey)), 18446744073709551615, NOT replies, replies, 0, 0, 0 FROM e WHERE kind = 1
+  UNION ALL SELECT keys[-1], 18446744073709551615, 0, 0, 1, 0, 0 FROM e
+            WHERE kind = 7 AND notEmpty(keys) AND keys[-1] != lower(hex(pubkey))
+  UNION ALL SELECT arrayJoin(arrayDistinct(keys)) AS k, 18446744073709551615, 0, 0, 0, 1, 0 FROM e
+            WHERE kind = 1984 AND k != lower(hex(pubkey))
+  UNION ALL SELECT lower(hex(pubkey)), 18446744073709551615, 0, 0, 0, 0, 1 FROM e WHERE kind = 1984)
+GROUP BY key ORDER BY key";
+
+const AUTHOR_COUNTS: &str = "\
+SELECT lower(hex(pubkey)), min(first_ca), sum(posts), sum(replies), sum(reactions_recd), sum(reports_recd), sum(reports_sent)
+FROM author_counts FINAL WHERE ins <= {x} GROUP BY pubkey ORDER BY pubkey";
+
+// Property: at each cut the counts of a key are those of the events stored up to it: a note whose only `e` tag is a
+// mention, and a quote, are posts; a marked and a positional reply are replies; a reaction counts once, for the last
+// key that it names, whatever its content; a report counts once for each key that it names, and two reports of one
+// author against one key count twice; nobody reacts to or reports himself; a gift wrap and an event of a removed month
+// that came again count in nothing, and a key that only others name has no first time. A rebuild gives the same rows,
+// one per key and insert day though the events of a key lie in several months. Source of truth: the direct query over
+// `events`, and the rows written here.
+#[tokio::test]
+async fn author_counts_equals_direct() {
+    let rig = Rig::new().await;
+    rig.ch(
+        "INSERT INTO prune_log VALUES (1, now64(3), 'keep', '[202605]', ['events', 'sightings'], 'done', 1, 1, now64(3))",
+    )
+    .await;
+    let [a, b, c, named] = [1_u8, 2, 3, 0xab].map(|n| hex32(n, u64::from(n)));
+    let id = hex32(4, 4);
+    let mut events: Vec<Ev> = Vec::new();
+    let mut add = |ev: Ev| {
+        let n = u64::try_from(events.len()).unwrap();
+        events.push(Ev {
+            id: hex32(0xe0, n),
+            ..ev
+        });
+    };
+    for (ins, at) in [(D, T), (D + 1, T - 40 * DAY), (D + 1, T + DAY), (D + 2, 5)] {
+        let ev = |kind: u16, by: &str| Ev::new(kind, by, at + 7, "", ins);
+        add(ev(1, &a).tag(&["e", &id, "", "root"]));
+        add(ev(1, &a).tag(&["e", &id]).tag(&["p", &b]));
+        add(ev(1, &a).tag(&["e", &id, "", "mention"]));
+        add(ev(1, &a).tag(&["q", &id]));
+        add(ev(1, &c).tag(&["e", &id]).level("meta"));
+        add(ev(7, &a).tag(&["p", &c]).tag(&["p", &b]).text("-"));
+        add(ev(7, &a).tag(&["p", &named]).tag(&["p", "npub1"]));
+        add(ev(7, &a).tag(&["p", &b]).tag(&["p", &a]));
+        add(ev(7, &a));
+        add(ev(1984, &b)
+            .tag(&["p", &a, "spam"])
+            .tag(&["p", &a])
+            .tag(&["p", &b]));
+        add(ev(1984, &b).tag(&["p", &a, "spam"]).tag(&["p", &named]));
+        add(ev(1984, &c).tag(&["p", &a]).level("meta"));
+        add(ev(1059, &hex32(9, ins.unsigned_abs().into())).tag(&["p", &b]));
+    }
+    // its first event is a gift wrap, which gives it no first time
+    add(Ev::new(1059, &a, 1, "", D));
+    // the month of these was removed
+    for by in [&a, &hex32(8, 8)] {
+        add(Ev::new(1, by, T - 200 * DAY, "", D + 1));
+        add(Ev::new(7, by, T - 200 * DAY, "", D + 1).tag(&["p", &b]));
+    }
+    rig.write(&events).await;
+    rig.run(D + 2).await;
+
+    let at = |sql: &str, cut: i32| sql.replace("{x}", &cut.to_string());
+    let mut cuts = Vec::new();
+    for cut in [D, D + 1, D + 2] {
+        let direct = rig.read(&at(AUTHOR_COUNTS_DIRECT, cut)).await;
+        assert_eq!(rig.read(&at(AUTHOR_COUNTS, cut)).await, direct, "{cut}");
+        cuts.push(direct);
+    }
+    let of_the_first = [
+        format!("{a} {} 2 2 0 2 0", T + 7),
+        format!("{b} {} 0 0 1 0 2", T + 7),
+        format!("{c} {} 0 0 0 0 0", T + 7),
+        format!("{named} {} 0 0 1 1 0", u64::MAX),
+    ];
+    assert_eq!(cuts[0], of_the_first);
+
+    let every = "SELECT hex(pubkey), * EXCEPT pubkey FROM author_counts FINAL ORDER BY ALL";
+    let of_the_job = rig.read(every).await;
+    let ran = rebuild::run(
+        rig.job(),
+        &["author_counts"],
+        Removed::Keep,
+        after(D + 2),
+        ONE,
+    )
+    .await;
+    assert!(ran.unwrap().unwrap().failed.is_empty());
+    assert_eq!(rig.read(every).await, of_the_job);
+    let rows = "SELECT count() = uniqExact(pubkey, ins) FROM author_counts";
+    assert_eq!(rig.read(rows).await, ["1"]);
 }

@@ -508,6 +508,7 @@ async fn leaving_is_what_goes() {
         "current",
         "deletion",
         "author_relay",
+        "author_counts",
     ];
     let mut of_months = Vec::new();
     let mut plans = BTreeMap::new();
