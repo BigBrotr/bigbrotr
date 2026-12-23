@@ -532,7 +532,7 @@ mod nip11 {
         assert_eq!(rows.len(), 2);
     }
 
-    // Property: `docs.facts` holds the fields that the document states and no other key, and reads into the type of
+    // Property: `docs.facts` holds the fields of the relay document that the NIP-11 document states and no other key, and reads into the type of
     // `latest.nip11`: every field as stated; a string `max_limit` absent and the limit beside it kept; a retention `time`
     // that is `null` kept as `null`. A second check of one body writes no `docs` row. Two relays that give one new body in
     // one round give one row (race), and a relay that gives it an hour later names it: `first_at` stays the time of the
@@ -542,8 +542,16 @@ mod nip11 {
     async fn facts_with_document() {
         let net = replay(5, Vec::new()).await;
         let every = json!({
-            "name": "n", "pubkey": "ab".repeat(32), "supported_nips": [1, 11], "software": "https://a.test/r",
-            "version": "2", "limitation": {"max_limit": 500, "auth_required": false, "created_at_upper_limit": 900},
+            "name": "n", "description": "d", "banner": "https://a.test/b", "icon": "https://a.test/i",
+            "pubkey": "ab".repeat(32), "self": "cd".repeat(32), "contact": "mailto:a@a.test",
+            "supported_nips": [1, 11], "software": "https://a.test/r", "version": "2",
+            "terms_of_service": "https://a.test/t", "payments_url": "https://a.test/p", "fees": {"admission": []},
+            "limitation": {
+                "max_message_length": 1, "max_subscriptions": 2, "max_limit": 500, "max_subid_length": 3,
+                "max_event_tags": 4, "max_content_length": 5, "min_pow_difficulty": 6, "auth_required": false,
+                "payment_required": true, "restricted_writes": false, "created_at_lower_limit": 7,
+                "created_at_upper_limit": 900, "default_limit": 8
+            },
             "retention": [{"kinds": [0, [5, 7]], "time": 3600, "count": 10}], "x-own": 1
         });
         let text = json!({"limitation": {"max_limit": "500", "max_subscriptions": 20}});
@@ -590,9 +598,16 @@ mod nip11 {
             c.limitation,
             Some(Limitation {
                 max_limit: Some(500),
+                max_message_length: Some(1),
+                max_subscriptions: Some(2),
+                max_event_tags: Some(4),
+                max_content_length: Some(5),
+                min_pow_difficulty: Some(6),
                 auth_required: Some(false),
+                payment_required: Some(true),
+                restricted_writes: Some(false),
+                created_at_lower_limit: Some(7),
                 created_at_upper_limit: Some(900),
-                ..Limitation::default()
             })
         );
         assert_eq!(
@@ -604,6 +619,9 @@ mod nip11 {
             }])
         );
 
+        for id in &ids[3..] {
+            assert_eq!(w.doc(&rows[id]).await.rule_version, 1);
+        }
         let stored = w.doc(&rows[&ids[3]]).await;
         assert_eq!(stored.facts, r#"{"limitation":{"max_subscriptions":20}}"#);
         assert_eq!(stored.check().limitation.unwrap().max_limit, None);
