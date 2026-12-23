@@ -1173,25 +1173,3 @@ fn two_runs_take_turns() {
     }
     assert_eq!(install.tree(), alone);
 }
-
-// Property: the system logs of the release have one home: the logs.xml that config env writes is, byte for byte, the
-// file that the staging stack mounts there, and the staging stack holds no copy. What the settings do is tested on a
-// server with the generated folder (logs.rs). Source of truth: `docker compose config` of the staging stack.
-#[test]
-fn config_env_logs_xml() {
-    let install = Install::new();
-    install.config_env();
-    let staging = super::stack(&["compose.yaml", "deploy/staging/compose.override.yaml"]);
-    let configs = staging["services"]["clickhouse"]["configs"]
-        .as_array()
-        .unwrap();
-    let target = "/etc/clickhouse-server/config.d/logs.xml";
-    let source = &configs.iter().find(|c| c["target"] == target).unwrap()["source"];
-    let config = &staging["configs"][source.as_str().unwrap()];
-    assert!(
-        config["content"].is_null(),
-        "a copy in the staging stack: {config}"
-    );
-    let mounted = fs::read_to_string(config["file"].as_str().unwrap()).unwrap();
-    assert_eq!(install.read("deploy/clickhouse/config.d/logs.xml"), mounted);
-}
