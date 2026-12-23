@@ -91,6 +91,9 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) ok: bool,
     /// The file as named on the command line or by `-c`.
     pub(crate) file: String,
+    /// The first 8 hex digits of the SHA-256 of the file, the name that `status` and `init` give it; `null` when it
+    /// was not read.
+    pub(crate) hash: Option<String>,
     /// Empty when the file has an error, but for a file that only this build refuses (`this-build`).
     pub(crate) values: Vec<Setting>,
     /// `null` when the file has an error, but for a file that only this build refuses.
@@ -104,7 +107,7 @@ pub(crate) struct ConfigCheckDoc {
     /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error, but for a file that only this
     /// build refuses.
     pub(crate) filters: Option<FilterPlan>,
-    /// The level of each kind of `--kind`, and the rule that decides it; empty without `--kind`.
+    /// The level of each kind of `--kinds`, and the rule that decides it; empty without `--kinds`.
     pub(crate) kinds: Vec<KindLine>,
     /// The `User-Agent` that relays see, and whether it names an operator contact.
     pub(crate) relays_see: String,
@@ -116,7 +119,7 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) notes: Vec<String>,
 }
 
-/// One kind of `--kind` (docs/spec/config.md#filters).
+/// One kind of `--kinds` (docs/spec/config.md#filters).
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct KindLine {
     pub(crate) kind: u16,
@@ -251,7 +254,7 @@ pub(crate) struct TrafficPlan {
 }
 
 impl ConfigCheckDoc {
-    /// `asked`: the kinds of `--kind`; `setup`: the open gaps (`config::setup_gaps`).
+    /// `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`).
     pub(crate) fn new(
         file: String,
         checked: Checked,
@@ -294,7 +297,7 @@ impl ConfigCheckDoc {
             let k = &d.collect;
             (
                 MemorySplit {
-                    memory_bytes: c.memory,
+                    memory_bytes: d.memory,
                     fixed_bytes: d.split.fixed,
                     clickhouse_bytes: d.split.clickhouse,
                     collect_bytes: d.split.collect,
@@ -340,6 +343,7 @@ impl ConfigCheckDoc {
             format: ConfigCheckFormat::V1,
             ok: checked.errors.is_empty() && !(strict && !checked.warnings.is_empty()),
             file,
+            hash: checked.hash,
             values: checked.values,
             memory,
             collect,

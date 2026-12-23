@@ -261,6 +261,70 @@ fn check_and_collect_agree() {
     }
 }
 
+/// Property: a role with no file at its path exits 2 and logs the path and the one way to a file; one with an error in a
+/// key that it reads exits 2 and logs the count, the path and each message, and names `config check`; no line holds the
+/// login of a relay URL. Neither run asks an engine: none is set. Source of truth: the log lines of
+/// docs/spec/config.md#errors ("A role reads a file that `config env` checked"), by hand.
+#[test]
+fn role_with_no_valid_file_says_what_to_run() {
+    let missing = "/nonexistent/bigbrotr.toml";
+    let wrong = named(
+        "role-start",
+        "[collect]\nrelays = [\"wss://user:hunter2@relay.example.com\"]\n[resources]\nmemory = 6\n",
+    );
+    let wrong = wrong.to_str().unwrap();
+    for (role, errors) in [("collect", 2), ("census", 1), ("maintain", 2)] {
+        let start = |path: &str| -> Vec<Value> {
+            let out = bin()
+                .args(["-c", path, role])
+                .env("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0")
+                .env_remove("BIGBROTR_CLICKHOUSE_URL")
+                .env_remove("BIGBROTR_POSTGRES_URL")
+                .output()
+                .unwrap();
+            let log = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(out.status.code(), Some(2), "{role}: {log}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{role}");
+            assert!(!log.contains("hunter2"), "{role}: {log}");
+            // collect serves its metrics before it reads its file.
+            log.lines()
+                .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{role}: {e}: {l}")))
+                .filter(|l: &Value| l["msg"] != "metrics endpoints listen")
+                .collect()
+        };
+        let said = |log: &[Value]| -> Vec<(String, String)> {
+            let text = |v: &Value| v.as_str().unwrap().to_owned();
+            log.iter()
+                .map(|l| (text(&l["level"]), text(&l["msg"])))
+                .collect()
+        };
+        let line = |level: &str, msg: &str| (level.to_owned(), msg.to_owned());
+        assert_eq!(
+            said(&start(missing)),
+            [
+                line("error", &format!("no configuration file at {missing}")),
+                line(
+                    "info",
+                    "not started; run: bigbrotr config env && docker compose up -d"
+                ),
+            ],
+            "{role}"
+        );
+        let log = start(wrong);
+        assert_eq!(log[0]["errors"], errors, "{role}: {log:?}");
+        assert_eq!(log[0]["file"], wrong, "{role}: {log:?}");
+        let said = said(&log);
+        assert_eq!(said[0], line("error", "configuration invalid"), "{role}");
+        assert!(said[1].1.contains("credentials in a relay URL"), "{said:?}");
+        assert_eq!(said.len(), 2 + errors, "{role}: {said:?}");
+        assert_eq!(
+            said[1 + errors],
+            line("info", "not started; run: bigbrotr config check"),
+            "{role}"
+        );
+    }
+}
+
 // key_file_rules (#622): the start of maintain. Property: an alert target file that its variable names and that is
 // group-readable, a FIFO, larger than 4 KiB, or holds no single http:// or https:// URL stops `bigbrotr maintain` with
 // exit 2, before it reads `bigbrotr.toml` or asks an engine (none is set here), with a reason that names the variable
@@ -347,7 +411,7 @@ fn row<'a>(doc: &'a Value, key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no row {key}: {doc}"))
 }
 
-/// The level that `--kind` gives `kind` in `doc`.
+/// The level that `--kinds` gives `kind` in `doc`.
 fn kind_level(doc: &Value, kind: u16) -> &str {
     doc["kinds"]
         .as_array()
@@ -476,7 +540,7 @@ async fn collect_with(
 }
 
 // Property: `config check`, in `--json` and in the text, marks a row "not applied in this build" exactly when collect
-// of this build does not do what the row says, and `--kind` names the level at which collect stores each kind; with
+// of this build does not do what the row says, and `--kinds` names the level at which collect stores each kind; with
 // `encrypted` below `full` the note "encrypted content is not stored" prints. Two files: every key at its default (the
 // relays and `memory` aside), and other values of `since`, `provenance`, `default`, `encrypted`, two kind rules (one of
 // an ephemeral kind), `disk_free_min`, `bandwidth` and `transfer_per_month`. The table of the test is what a collect
@@ -507,14 +571,10 @@ async fn not_applied_in_this_build() {
             ),
         ),
     ];
-    let asked: Vec<String> = SENT
-        .iter()
-        .flat_map(|k| ["--kind".to_owned(), k.to_string()])
-        .collect();
-    let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+    let asked = SENT.map(|k| k.to_string()).join(",");
     for (round, (name, text)) in files.iter().enumerate() {
         let path = named(&format!("applied-{name}"), text);
-        let (out, doc) = check(&path, &asked);
+        let (out, doc) = check(&path, &["--kinds", &asked]);
         assert_eq!(out.status.code(), Some(0), "{name}: {doc}");
         let value = |key: &str| row(&doc, key)["value"].clone();
         let limit = value("resources.transfer_per_month") != 0;
@@ -581,7 +641,7 @@ async fn not_applied_in_this_build() {
             );
         }
         for k in SENT {
-            assert_eq!(kind_level(&doc, k), level(k), "{name}: --kind {k}: {doc}");
+            assert_eq!(kind_level(&doc, k), level(k), "{name}: --kinds {k}: {doc}");
         }
         for key in ["collect.since", "resources.bandwidth"] {
             assert!(row(&doc, key)["not_applied"].is_null(), "{name}: {key}");
