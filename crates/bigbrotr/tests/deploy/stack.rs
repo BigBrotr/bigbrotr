@@ -691,8 +691,16 @@ fn secrets_readable_under_compose() {
             );
         }
         let id = "0".repeat(64);
-        let unknown = release.command("./bigbrotr", &["event", &id]).output();
-        assert_eq!(unknown.unwrap().status.code(), Some(4));
+        // Exit 1 up to the first rebuild of the id index by maintain (docs/spec/cli.md, "retry later").
+        until("the id index is built", || {
+            let out = release.command("./bigbrotr", &["event", &id]).output();
+            let out = out.unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            let rebuilt = !said.contains("the id index is being rebuilt");
+            let code = if rebuilt { 4 } else { 1 };
+            assert_eq!(out.status.code(), Some(code), "{said}");
+            rebuilt
+        });
         let users = release.admin(
             "SYSTEM FLUSH LOGS query_log; SELECT DISTINCT user FROM system.query_log \
              WHERE user = 'reader' OR position(query, 'bb.events') > 0 AND user != 'admin'",
