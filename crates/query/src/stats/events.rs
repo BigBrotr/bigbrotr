@@ -170,7 +170,8 @@ impl Whole {
         let is_of_kinds = f.authors.is_empty() && f.tags.is_empty() && f.relay.is_none();
         let since = f.since.unwrap_or(0);
         let end = f.until.map(|until| until.saturating_add(1));
-        let is_whole = since % 86_400 == 0 && end.is_none_or(|end| end % 86_400 == 0);
+        let is_whole =
+            since.is_multiple_of(86_400) && end.is_none_or(|end| end.is_multiple_of(86_400));
         let (from, to) = (
             since / 86_400,
             end.map(|end| (end / 86_400).saturating_sub(1)),

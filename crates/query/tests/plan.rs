@@ -18,7 +18,7 @@ use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events, tag};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, bodies, by, counted, database, direct, filter, ids_of,
-    next_of, query, rebuild, rows, run, too_broad, with_limit,
+    next_of, now, query, rebuild, rows, run, too_broad, with_limit,
 };
 
 /// The author of the 1,000 addresses of `limits_run`.
@@ -317,14 +317,15 @@ async fn paths_equal_direct() {
     }
 }
 
-/// 100,000 events of 30 days: 500 authors, the first with a tenth of them; kind 1 for most, 30023 for 100; the tag `t`
+/// 100,000 events of the last 30 days: 500 authors, the first with a tenth of them; kind 1 for most, 30023 for 100; the tag `t`
 /// is `many` on a third and `few` on 40, `p` is `many` on another third; relay 1 has every event, relay 2 one of 100.
 async fn mixed() -> TempDb {
     let db = database().await;
+    let at = format!("{} + intDiv(number * 2592, 100)", now() - 30 * 86_400);
     let row = [
         "multiIf(number % 1000 = 7, 30023, number % 5 = 0, 7, 1)",
         "if(number % 10 = 0, unhex(repeat('11', 32)), SHA256(toString(number % 499)))",
-        "1793491200 + intDiv(number * 2592, 100)",
+        &at,
         "arrayConcat(if(number % 3 = 0, [['t', 'many']], []), if(number % 2500 = 9, [['t', 'few']], []), \
          if(number % 3 = 1, [['p', 'many']], []))",
     ];
@@ -348,12 +349,21 @@ async fn mixed() -> TempDb {
 
 // Property: for filters of one to four fields the core takes a path whose page reads at most twice the rows of the best
 // path of the filter, a rare field after a popular one, two popular fields and a quiet relay among them, and the page is
-// the same. Source of truth: `system.query_log` of the engine for the rows of each path, read one by one, and a direct
-// query over `events`.
+// the same. Source of truth: `system.query_log` of the engine for the rows of each path, read one by one. A path stops at
+// 300,000 rows: what it read is then less than its page costs, so it hides no better path.
 #[tokio::test]
 async fn cheapest_path() {
     let db = mixed().await;
     let q = query(&db).await;
+    // the engine remembers the granules with no match, so the same read a second time counts fewer rows
+    let reader = db.reader().await;
+    run(
+        &db,
+        &format!(
+            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', use_query_condition_cache = 0"
+        ),
+    )
+    .await;
     let few = r##""#t": ["few"]"##;
     let many = r##""#t": ["many"]"##;
     let cited = r##""#p": ["many"]"##;
@@ -368,8 +378,8 @@ async fn cheapest_path() {
     let quiet = r#""relay": "wss://r2.example.com""#;
     let loud = r#""relay": "wss://r1.example.com""#;
     let (one, rare) = (r#""kinds": [1]"#, r#""kinds": [30023]"#);
-    let time = r#""since": 1794000000"#;
-    let mut table = Vec::new();
+    let time = &format!(r#""since": {}"#, now() - 20 * 86_400);
+    let (mut starts, mut asked) = (Vec::new(), Vec::new());
     for fields in [
         &[one][..],
         &[&author],
@@ -392,26 +402,40 @@ async fn cheapest_path() {
         &[&author, rare, cited, time],
     ] {
         let f = filter(&format!(r#"{{{}, "limit": 20}}"#, fields.join(", ")));
-        let mut costs = Vec::new();
         let mut pages = Vec::new();
-        for path in plan::paths(&f).into_iter().map(Some).chain([None]) {
-            let name = path
-                .as_ref()
-                .map_or("chosen".to_owned(), ToString::to_string);
-            let reads = Reads::from_now(&db).await;
-            pages.push(ids_of(&q.events_by(&f, None, path, ANSWER).await.unwrap()));
-            costs.push((name, rows(&reads.so_far(&db).await)));
+        let paths = plan::paths(&f);
+        let mut names: Vec<String> = paths.iter().map(ToString::to_string).collect();
+        names.push("chosen".to_owned());
+        for path in paths.into_iter().map(Some).chain([None]) {
+            starts.push(Reads::from_now(&db).await);
+            let budget = Budget {
+                max_rows_to_read: path.as_ref().map_or(ANSWER.max_rows_to_read, |_| 300_000),
+                ..ANSWER
+            };
+            let page = q.events_by(&f, None, path, budget).await.unwrap();
+            pages.push((ids_of(&page), page.read_to.is_none()));
         }
-        let (_, chosen) = costs.pop().unwrap();
-        let best = costs.iter().map(|(_, rows)| *rows).min().unwrap();
-        table.push(format!(
-            "{chosen} of {best}: {costs:?}: {}",
-            fields.join(", ").chars().take(80).collect::<String>()
-        ));
-        assert!(pages.iter().all(|page| *page == pages[0]), "{table:#?}");
-        assert!(chosen <= 2 * best, "{table:#?}");
+        let fields = fields.join(", ");
+        let (chosen, _) = pages.last().unwrap();
+        for (page, is_end) in &pages {
+            let is_whole = page.len() == 20 || *is_end;
+            assert!(chosen.starts_with(page), "{fields}: {pages:?}");
+            assert!(!is_whole || page == chosen, "{fields}: {pages:?}");
+        }
+        asked.push((fields.chars().take(80).collect::<String>(), names));
     }
-    eprintln!("{table:#?}");
+    let reads = starts[0].of_each(&db, &starts).await;
+    let mut reads = reads.iter().map(|reads| rows(reads));
+    let mut table = Vec::new();
+    let mut is_cheap = true;
+    for (fields, names) in asked {
+        let costs: Vec<(String, u64)> = names.into_iter().zip(&mut reads).collect();
+        let (chosen, paths) = costs.split_last().unwrap();
+        let best = paths.iter().map(|(_, rows)| *rows).min().unwrap();
+        is_cheap &= chosen.1 <= 2 * best;
+        table.push(format!("{} of {best}: {paths:?}: {fields}", chosen.1));
+    }
+    assert!(is_cheap, "{table:#?}");
 }
 
 // Property: the filter `coordinates` finds an addressable event stored at `meta` by its address, as one stored at `full`:
@@ -942,18 +966,27 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            97,
+            133,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
     // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range, then
-    // the hour and its 12 halves down to one second. A count: the whole range, 1970 to `until`, then
-    // its halves for the `since` that fits: 31 down to one second of `by_time`, whose granule never does, and 21 to the
-    // last granule of `events`, of 904 rows. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows
+    // the hour and its 12 halves down to one second. An author with a kind has three paths, each estimated every time, and
+    // `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to `until`, by each path,
+    // then by the best one, with its halves for the `since` that fits: 31 down to one second of `by_time`, whose granule
+    // never does, and 21 to the last granule of `events`, of 904 rows. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows
     // and the body of its id, and ended at the estimate of the versions; then the page inside the budget: the estimate of
     // the range of `by_time`, its batch, then the bodies and their marks, each estimated and read
     let mut expected = vec!["query by_time estimate"; 1 + 13 + 1 + 31];
-    expected.extend(["query events_key estimate"; 1 + 13 + 1 + 21]);
+    let paths = [
+        "query events_key estimate",
+        "query by_author estimate",
+        "query by_time estimate",
+    ];
+    expected.extend(paths);
+    expected.extend([paths[0]; 5]);
+    expected.extend(paths.repeat(13 + 1));
+    expected.extend([paths[0]; 1 + 21]);
     expected.extend(["query address estimate"; 4]);
     expected.extend([
         "query id_index estimate",

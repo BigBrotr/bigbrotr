@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{CountBasis, CountGroup, Cut, DayCount, GroupBy, KindCount};
 
-use super::{Id, Reads, SET, Source, Start, between, fix, now};
+use super::{Id, Reads, SET, Source, Start, fix, now};
 use crate::error::date;
 use crate::filter::Filter;
 use crate::plan::{self, Path, Table};
@@ -127,16 +127,16 @@ impl Reads<'_> {
         if f.relay.is_some() {
             self.relay = self.relay_addresses(f).await?;
         }
-        let path = match path {
-            Some(path) => path.of_count(f),
-            None => self.cheapest(f, None, None).await?,
-        };
+        let paths = path.map_or_else(|| plan::paths(f), |path| vec![path]);
+        let paths = paths.into_iter().map(|path| path.of_count(f)).collect();
+        let (ways, looks) = self.ways(f, paths).await?;
+        let paths = ways.into_iter().map(|way| way.path).collect();
+        let path = self.cheapest(f, paths).await?;
         self.plan = path.main.plan();
         let source = Source::of(&path, f, &self.relay);
         if !path.holds_all() || self.q.has_removed(&source.locators).await? {
             return self.of_bodies(f, Some(path), groups).await;
         }
-        let before = self.looks(&source).await?;
         let mut slicer = Slicer::of_count(f.since, now(), self.budget.max_rows_to_read);
         let whole = slicer.whole(f.until);
         let rows = self.rows_of(&source, f, &whole).await?;
@@ -180,7 +180,7 @@ impl Reads<'_> {
                 None => None,
             };
         }
-        self.missed(&before).await?;
+        self.missed(&looks, &source.locators).await?;
         let is_whole = matches!(path.main, Table::Events | Table::Sightings);
         Ok(Counted {
             count: groups.count(),
@@ -329,18 +329,15 @@ fn keys(path: &Path, source: &Source, groups: &Groups, slice: &Slice) -> String 
     };
     // two versions of one body can hold other tags: the one that stays decides
     let is_merged = path.main == Table::Events && main.from.contains("arrayExists");
+    let from = source.rows(slice, &Start::at(slice.to));
     let from = if is_merged {
-        main.from.replacen(" WHERE ", " FINAL WHERE ", 1)
+        from.replacen(" WHERE ", " FINAL WHERE ", 1)
     } else {
-        main.from.clone()
+        from
     };
-    let range = between(slice.from, slice.to);
-    let sets = source.sets.iter();
-    let sets = sets.map(|(key, set)| format!(" AND {key} IN ({set}{range})"));
     format!(
-        "SELECT {} AS g, uniqExact({key}) {from}{range}{} GROUP BY g ORDER BY g LIMIT {}",
+        "SELECT {} AS g, uniqExact({key}) {from} GROUP BY g ORDER BY g LIMIT {}",
         groups.sql(),
-        sets.collect::<String>(),
         groups.keys()
     )
 }

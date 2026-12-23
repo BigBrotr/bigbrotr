@@ -10,8 +10,8 @@ use bigbrotr_query::plan::Table;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{
-    Reads, bodies, budget, database, direct, estimated, filter, ids_of, now, path_of, query, quiet,
-    rebuild, relay_month, rows, run, too_broad,
+    ALL, Reads, bodies, budget, database, direct, estimated, filter, ids_of, now, path_of, query,
+    quiet, rebuild, relay_month, rows, run, too_broad,
 };
 
 fn quoted(authors: &[String]) -> String {
@@ -139,7 +139,7 @@ async fn rare_match_small_page() {
     }
 
     let db = relay_month().await;
-    rebuild(&db, &[Locator::IdIndex, Locator::ByAuthor]).await;
+    rebuild(&db, &ALL).await;
     let q = query(&db).await;
     let author = quiet(0);
     let expected = direct(

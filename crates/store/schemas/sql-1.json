@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.sql/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SqlDoc",
   "description": "`bigbrotr.sql/1`: the rows of one statement, one item per row, its keys the columns in the order of the statement\n(docs/spec/cli.md#sql). The list form of a command document, whose `next` is always `null`. The items are printed as\nthe rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of `--out`\nand of `--dry-run`, which have no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.",
@@ -52,6 +53,7 @@
     "format",
     "ok",
     "items",
+    "next",
     "next"
   ],
   "$defs": {

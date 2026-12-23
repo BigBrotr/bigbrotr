@@ -5,6 +5,7 @@
 use std::fmt;
 
 use crate::filter::{EventSort, Filter};
+use crate::walk::TERMS;
 
 /// A read path. `as_str` is the informative `plan` of every page: a client must not branch on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,27 +138,26 @@ impl Path {
         std::iter::once(self.main).chain(self.sets.iter().copied())
     }
 
-    /// The rows that the whole range of the filter costs by this path, from the rows of each table in it: every page
-    /// covers the same part of the range on each path, so the cheapest whole is the cheapest page. `items`: the bodies of
-    /// a page, none for a count.
-    fn cost(&self, items: u64, rows: &impl Fn(Table) -> u64) -> u64 {
-        let sets = self.sets.iter().map(|t| rows(*t).saturating_mul(HASHED));
-        let read = sets.fold(rows(self.main), u64::saturating_add);
-        // no more events than the smallest of its tables has rows
-        let events = self.tables().map(rows).min().unwrap_or(0);
-        let mut each = 0;
-        if self.has_open_tags || (self.has_open_relay && items > 0) {
-            each += BODY;
+    /// What the tables of a path cost in a range of `created_at`, from their rows there, the main one first.
+    pub(crate) fn read(rows: &[u64]) -> u64 {
+        let sets = rows.iter().skip(1);
+        let sets = sets.fold(0, |sum: u64, rows| sum.saturating_add(*rows));
+        let main = rows.first().copied().unwrap_or(0);
+        main.saturating_add(sets.saturating_mul(HASHED))
+    }
+
+    /// What the open conditions of `events` events cost. The bodies of the events of the filter are the same on each
+    /// path, so they are none of it. `kin`: the rows of `events` of the kinds of the filter. The bodies of a rare kind
+    /// are neighbours there, so a statement of them reads no more than all of it.
+    pub(crate) fn follow(&self, events: u64, kin: u64) -> u64 {
+        if self.holds_all() {
+            return 0;
         }
-        if self.has_open_relay {
-            each += SEEN;
-        }
-        let of_events = if each == 0 {
-            events.min(items).saturating_mul(BODY)
-        } else {
-            events.saturating_mul(each)
-        };
-        read.saturating_add(of_events)
+        let statements = events.div_ceil(u64::from(TERMS));
+        let bodies = events.saturating_mul(BODY);
+        let bodies = bodies.min(statements.saturating_mul(kin));
+        let seen = if self.has_open_relay { SEEN } else { 0 };
+        bodies.saturating_add(events.saturating_mul(seen))
     }
 }
 
@@ -190,12 +190,10 @@ pub fn fixed(f: &Filter) -> Option<Plan> {
 pub fn paths(f: &Filter) -> Vec<Path> {
     let path = |main| Path::new(main, f);
     let mut paths = Vec::new();
-    // one key range of `events` holds one author and one kind, and nothing else: no other table of these two is less
-    let is_one = f.authors.len() == 1 && f.kinds.len() == 1;
     if !f.authors.is_empty() && !f.kinds.is_empty() {
         paths.push(path(Table::Events));
     }
-    if !f.authors.is_empty() && !is_one {
+    if !f.authors.is_empty() {
         paths.push(path(Table::ByAuthor));
     }
     for letter in f.tags.keys() {
@@ -205,7 +203,7 @@ pub fn paths(f: &Filter) -> Vec<Path> {
         }
         paths.push(tags);
     }
-    if !f.kinds.is_empty() && !is_one {
+    if !f.kinds.is_empty() {
         paths.push(path(Table::ByTime));
     }
     if f.relay.is_some() {
@@ -222,9 +220,14 @@ pub fn paths(f: &Filter) -> Vec<Path> {
     paths
 }
 
-/// The path of `paths` that costs the fewest rows for a page of `items`, or for a count (0); the first of equal ones.
-pub(crate) fn cheapest(paths: Vec<Path>, items: u64, rows: impl Fn(Table) -> u64) -> Option<Path> {
-    paths.into_iter().min_by_key(|p| p.cost(items, &rows))
+/// The path of `paths` that costs the least, from the rows of each table; the first of equal ones.
+pub(crate) fn cheapest(paths: Vec<Path>, rows: impl Fn(Table) -> u64) -> Option<Path> {
+    let cost = |p: &Path| {
+        let rows: Vec<u64> = p.tables().map(&rows).collect();
+        let events = rows.iter().copied().min().unwrap_or(0);
+        Path::read(&rows).saturating_add(p.follow(events, u64::MAX))
+    };
+    paths.into_iter().min_by_key(cost)
 }
 
 #[cfg(test)]
@@ -286,8 +289,7 @@ mod tests {
             (&[r#""since": 1"#], &["ByTime"]),
             (&[kinds], &["ByTime"]),
             (&[A], &["ByAuthor"]),
-            // one range of one key: no other table has fewer rows
-            (&[A, kinds], &["Events"]),
+            (&[A, kinds], &["Events", "ByAuthor", "ByTime"]),
             (&[two, kinds], &["Events", "ByAuthor", "ByTime"]),
             (&[t], &["Tags('t')"]),
             (&[t, kinds], &["Tags('t')", "ByTime, then tags"]),
@@ -300,7 +302,15 @@ mod tests {
                     "Tags('t'), then tags",
                 ],
             ),
-            (&[A, kinds, t], &["Events", "Tags('t')"]),
+            (
+                &[A, kinds, t],
+                &[
+                    "Events",
+                    "ByAuthor, then tags",
+                    "Tags('t')",
+                    "ByTime, then tags",
+                ],
+            ),
             (&[RELAY], &["Sightings"]),
             (&[RELAY, kinds], &["ByTime, then relay", "Sightings"]),
             (
@@ -325,43 +335,43 @@ mod tests {
     // relay; of equal ones the first. Source of truth: the rows of each path, by hand.
     #[test]
     fn cheapest_of_the_estimates() {
-        let of = |json: &str, items: u64, rows: &[(Table, u64)]| {
+        let of = |json: &str, rows: &[(Table, u64)]| {
             let rows: HashMap<Table, u64> = rows.iter().copied().collect();
-            let path = cheapest(paths(&filter(json)), items, |table| rows[&table]);
+            let path = cheapest(paths(&filter(json)), |table| rows[&table]);
             path.unwrap().to_string()
         };
         let (t, p) = (Table::Tags('t'), Table::Tags('p'));
         let tags = r##"{"#t": ["x"], "#p": ["y"]}"##;
         let popular = 3_000_000;
         assert_eq!(
-            of(tags, 101, &[(t, popular), (p, popular)]),
+            of(tags, &[(t, popular), (p, popular)]),
             "Tags('p') with Tags('t')"
         );
         assert_eq!(
-            of(tags, 101, &[(t, 8_192), (p, popular)]),
+            of(tags, &[(t, 8_192), (p, popular)]),
             "Tags('p') with Tags('t')"
         );
         assert_eq!(
-            of(tags, 101, &[(t, popular), (p, 8_192)]),
+            of(tags, &[(t, popular), (p, 8_192)]),
             "Tags('t') with Tags('p')"
         );
         // the bodies of a few rows cost less than a table of 200 M
-        assert_eq!(of(tags, 101, &[(t, 8_192), (p, 200_000_000)]), "Tags('t')");
+        assert_eq!(of(tags, &[(t, 8_192), (p, 200_000_000)]), "Tags('t')");
         let kinds = r##"{"kinds": [1], "#t": ["x"]}"##;
         assert_eq!(
-            of(kinds, 101, &[(Table::ByTime, popular), (t, 8_192)]),
+            of(kinds, &[(Table::ByTime, popular), (t, 8_192)]),
             "Tags('t')"
         );
         let relay = format!(r##"{{"#t": ["x"], {RELAY}}}"##);
         let seen = (Table::Sightings, 1_000_000_000);
-        assert_eq!(of(&relay, 101, &[(t, 8_192), seen]), "Tags('t')");
+        assert_eq!(of(&relay, &[(t, 8_192), seen]), "Tags('t')");
         let seen = (Table::Sightings, 8_192);
         assert_eq!(
-            of(&relay, 101, &[(t, popular), seen]),
+            of(&relay, &[(t, popular), seen]),
             "Sightings with Tags('t')"
         );
         // an estimate that the engine refused is the largest, and no sum of two passes it
         let refused = (t, u64::MAX);
-        assert_eq!(of(kinds, 0, &[(Table::ByTime, 1), refused]), "ByTime");
+        assert_eq!(of(kinds, &[(Table::ByTime, 1), refused]), "ByTime");
     }
 }

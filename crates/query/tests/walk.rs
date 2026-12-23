@@ -173,13 +173,12 @@ async fn short_page_goes_on() {
 
     let f = filter(r##"{"#t": ["x"], "#p": ["y"], "limit": 5}"##);
     let small = budget(40_000);
+    let mut starts = Vec::new();
     let (mut ids, mut after, mut empty) = (Vec::new(), None, 0);
     let mut read_to = u64::MAX;
     loop {
-        let log = Reads::from_now(&db).await;
+        starts.push(Reads::from_now(&db).await);
         let page = q.events(&f, after.as_ref(), small).await.unwrap();
-        let read = rows(&log.so_far(&db).await);
-        assert!(read <= small.max_rows_to_read, "a page read {read} rows");
         let of_page = ids_of(&page);
         after = next_of(&page);
         empty += usize::from(of_page.is_empty());
@@ -197,6 +196,13 @@ async fn short_page_goes_on() {
             assert_eq!(at, last.event.created_at);
         }
         assert!(ids.len() <= expected.len());
+    }
+    for reads in starts[0].of_each(&db, &starts).await {
+        let read = rows(&reads);
+        assert!(
+            read <= small.max_rows_to_read,
+            "a page read {read} rows: {reads:?}"
+        );
     }
     assert_eq!(ids, expected);
     assert!(empty >= 1, "no page ended early");
