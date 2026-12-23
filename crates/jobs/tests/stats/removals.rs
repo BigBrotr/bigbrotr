@@ -57,7 +57,8 @@ async fn rebuild(rig: &Rig, day: i32) {
 }
 
 /// bb.presence says the rule for one event in its own words: each copy, which its relay gave once before the audit, is
-/// absent with the cause of the table. One is below the horizon of its relay, and that cause comes before any other.
+/// absent with the cause of the table. One is below the horizon of its relay, and that cause comes before any other. The
+/// one of a restricted kind has no removal, so its relay served it.
 async fn presence_says_the_same(rig: &Rig, dropped: &[(Ev, u32, &str)], audited: u64) {
     rig.ch(
         "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
@@ -69,29 +70,29 @@ async fn presence_says_the_same(rig: &Rig, dropped: &[(Ev, u32, &str)], audited:
          FROM transitions AS t WHERE t.state = 'gone'"
     ))
     .await;
+    let (mut reads, mut expected) = (Vec::new(), Vec::new());
     for (e, address, cause) in dropped {
         let url = [A, B, ALIAS][usize::try_from(*address).unwrap() - 1];
-        let answer = format!(
-            "SELECT presence, ifNull(cause, '') FROM bb_presence(relay = '{url}', id = '{}', at = toDateTime64({audited}, 3))",
+        reads.push(format!(
+            "SELECT id, presence, ifNull(cause, '') \
+             FROM bb_presence(relay = '{url}', id = '{}', at = toDateTime64({audited}, 3))",
             e.id
-        );
+        ));
         let cause = if *address != 2 && e.at < T {
             "retention"
         } else {
             cause
         };
-        let presence = if cause.is_empty() {
-            "unknown"
-        } else {
-            "absent"
-        };
-        assert_eq!(
-            rig.read(&answer).await,
-            [format!("{presence} {cause}")],
-            "{}",
-            e.id
-        );
+        let presence = if cause.is_empty() { "served" } else { "absent" };
+        expected.push(format!("{} {presence} {cause}", e.id));
     }
+    let mut found = Vec::new();
+    for reads in reads.chunks(7) {
+        found.extend(rig.read(&reads.join(" UNION ALL ")).await);
+    }
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
 }
 
 // Property: each event that an audit found gone counts once under the first cause that holds, on the canonical relay,
@@ -113,7 +114,8 @@ async fn removal_causes_equal_direct() {
     let author = |n: u64| hex32(u8::try_from(n).unwrap(), n);
     let (a, other, gone_here, gone_there, gone_alias) =
         (author(1), author(2), author(3), author(4), author(5));
-    let id = |n: u64| hex32(0x70, n);
+    // No two begin with the same 8 bytes, as with real ids: a read by id looks at 8 locators of one prefix.
+    let id = |n: u64| format!("{:04x}{}", 0x7000 + n, "11".repeat(30));
     let november = T - 20 * DAY;
     let audited = T + DAY + DAY / 2;
     let past = (T + HOUR).to_string();
