@@ -13,8 +13,8 @@ use crate::census_reads::{reason, word};
 use crate::coverage::unix_ms;
 use crate::governor::ROW_FRESH;
 use crate::pg::Again;
-use crate::pg::rows::own_events::{self, OwnEvent, Send, Try};
 use crate::pg::rows::governor;
+use crate::pg::rows::own_events::{self, OwnEvent, Send, Try};
 use crate::writer::{COLLECT_METHOD, CertRow, CheckKind, CheckRow, DocRow, IpInfoRow, Verify};
 use crate::{Error, Store, ch_error};
 

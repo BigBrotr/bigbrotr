@@ -496,7 +496,10 @@ mod publish {
         let mut conn = relay.accept().await;
         conn.send(&frame(true, 9, b"a")).await;
         let pong = conn.next().await;
-        assert!(matches!(&pong, Some(Message::Pong(p)) if p[..] == *b"a"), "{pong:?}");
+        assert!(
+            matches!(&pong, Some(Message::Pong(p)) if p[..] == *b"a"),
+            "{pong:?}"
+        );
         assert!(!line.is_finished());
         drop(conn);
         line.await.unwrap();

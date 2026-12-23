@@ -1992,7 +1992,10 @@ async fn own_events_after_a_kill() {
     net.restart(0).await.unwrap();
     // The time of the next try has come.
     db.postgres()
-        .execute("UPDATE own_event_send SET next_try_at = now() WHERE attempts > 0", &[])
+        .execute(
+            "UPDATE own_event_send SET next_try_at = now() WHERE attempts > 0",
+            &[],
+        )
         .await
         .unwrap();
     let second = role("identity", true, "");

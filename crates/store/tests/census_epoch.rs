@@ -1446,20 +1446,15 @@ async fn published_facts_read_back() {
         e.push_ip_info(i.clone());
     }
     let one = Round::open(7, 1);
-    let mut want = vec![
-        first,
-        second,
-        ssl,
-        open,
-        read,
-        http,
-        dns,
-        retained,
-    ];
+    let mut want = vec![first, second, ssl, open, read, http, dns, retained];
     for row in want.iter().chain([&geo, &of_another, &before, &elsewhere]) {
         e.push_check(&one, row.clone()).unwrap();
     }
-    db.census_writer().await.commit_census(&mut e).await.unwrap();
+    db.census_writer()
+        .await
+        .commit_census(&mut e)
+        .await
+        .unwrap();
 
     let store = db.store_as("census").await;
     let from = std::time::UNIX_EPOCH + std::time::Duration::from_millis(T0.cast_unsigned());

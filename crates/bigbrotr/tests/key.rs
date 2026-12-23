@@ -577,6 +577,34 @@ fn probe_key_stops_the_census() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Property (`own_events::enable_rule`): with `[census.publish] enabled = true` a missing key file stops the census with
+// exit 2, the `identity_key` with the command that makes it and the one of `key_file` with its path; with the
+// publication off the census asks for neither. Source of truth: docs/spec/nip66.md#enable, docs/spec/security.md#secrets ("File rules").
+#[test]
+fn publish_key_stops_the_census() {
+    let dir = install("publish-rules");
+    let relays = "relays = [\"wss://out.example.com\"]\n";
+    let own = dir.join("secrets/monitor_key");
+    let key_file = format!("key_file = {:?}\n", own.to_str().unwrap());
+    for (line, names) in [
+        ("", "bigbrotr key new identity"),
+        (key_file.as_str(), "monitor_key"),
+    ] {
+        for enabled in [true, false] {
+            let table = format!("[census.publish]\nenabled = {enabled}\n{relays}{line}");
+            config(&dir, "off", &table);
+            let out = role(&dir, "census");
+            let refused = text(&out).contains("configuration invalid");
+            assert_eq!(refused, enabled, "{names}: {}", text(&out));
+            if enabled {
+                assert_eq!(out.status.code(), Some(2), "{names}: {}", text(&out));
+                assert!(text(&out).contains(names), "{names}: {}", text(&out));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The seed of the first vector of docs/spec/nip85.md#service-key.
 const SEED: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
 

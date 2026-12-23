@@ -590,7 +590,11 @@ async fn stretch<R: Resolve + Sync>(
         // It never ends, so its branch below only drives it.
         let (ticked, to_discovery) = watch::channel(());
         let mut discovering = Box::pin(discoverer.run(to_discovery));
-        let routes: Vec<own::Route> = net.monitor.iter().map(|m| m.route(net.probe_key())).collect();
+        let routes: Vec<own::Route> = net
+            .monitor
+            .iter()
+            .map(|m| m.route(net.probe_key()))
+            .collect();
         // It never ends, as the one above, and with no publication it does nothing.
         let mut delivering = Box::pin(own::deliver(net, store, clock, &routes));
         tokio::pin!(read, pass);

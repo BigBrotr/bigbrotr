@@ -84,7 +84,10 @@ pub fn signed(signer: &Signer, event: Template, addr: String, life_s: Option<i64
 
 /// The address `kind:d` of a replaceable or an addressable event (docs/spec/data.md#postgresql, `own_events.addr`).
 fn address(event: &Template) -> String {
-    let d = event.tags.iter().find(|t| t.first().is_some_and(|n| n == "d"));
+    let d = event
+        .tags
+        .iter()
+        .find(|t| t.first().is_some_and(|n| n == "d"));
     let d = d.and_then(|t| t.get(1)).map_or("", String::as_str);
     format!("{}:{d}", event.kind.0)
 }
@@ -119,7 +122,12 @@ impl Monitor {
         let own = std::iter::once(&self.signer);
         Route {
             keys: own.chain(probe).map(Signer::public_key).collect(),
-            relays: self.publish.relays.iter().map(|(url, _)| url.clone()).collect(),
+            relays: self
+                .publish
+                .relays
+                .iter()
+                .map(|(url, _)| url.clone())
+                .collect(),
         }
     }
 
@@ -358,7 +366,9 @@ async fn declared<R: Resolve + Sync>(
             Step::Redirect { to, .. } => get = to,
             Step::Done(got) => {
                 let (_, body) = document(Ok(got)).ok()?;
-                return Some(Limits::of(&nip11::extract(nip11::parse(&body).ok()?).json()));
+                return Some(Limits::of(
+                    &nip11::extract(nip11::parse(&body).ok()?).json(),
+                ));
             }
         }
     }
@@ -567,5 +577,9 @@ impl<R: Resolve + Sync> Line<'_, R> {
 /// The wait after a try that has `before` tries before it.
 fn step_ms(before: impl TryInto<usize>) -> i64 {
     let step = before.try_into().unwrap_or(usize::MAX);
-    STEPS_MS.get(step).or(STEPS_MS.last()).copied().unwrap_or(LATE_MS)
+    STEPS_MS
+        .get(step)
+        .or(STEPS_MS.last())
+        .copied()
+        .unwrap_or(LATE_MS)
 }

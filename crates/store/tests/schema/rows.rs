@@ -879,7 +879,10 @@ async fn own_event_sends_are_due() {
         for relay in ["x", "y"] {
             let url = format!("wss://{relay}/");
             let due = own_events::due(pg, t(at), &url, &of, limit).await.unwrap();
-            out.extend(due.iter().map(|s| format!("{} {relay} {}", s.id[0], s.attempts)));
+            out.extend(
+                due.iter()
+                    .map(|s| format!("{} {relay} {}", s.id[0], s.attempts)),
+            );
         }
         out
     };
@@ -891,7 +894,10 @@ async fn own_event_sends_are_due() {
         );
     };
     let now = DAY_START;
-    assert_eq!(due(now, 9).await, ["1 x 0", "3 x 0", "2 x 0", "1 y 0", "2 y 0"]);
+    assert_eq!(
+        due(now, 9).await,
+        ["1 x 0", "3 x 0", "2 x 0", "1 y 0", "2 y 0"]
+    );
     assert_eq!(due(now, 1).await, ["1 x 0", "1 y 0"]);
     assert_eq!(due(now, 0).await, Vec::<String>::new());
     let keys = [id(0xaa), id(0xbb)];

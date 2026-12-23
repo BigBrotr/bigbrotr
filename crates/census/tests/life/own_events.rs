@@ -43,7 +43,10 @@ fn publish_relay(w: &World, net: &Handle, i: usize, host: &str) -> RelayUrl {
 
 fn settings(relays: &[&RelayUrl]) -> Publish {
     Publish {
-        relays: relays.iter().map(|r| ((*r).clone(), Limits::default())).collect(),
+        relays: relays
+            .iter()
+            .map(|r| ((*r).clone(), Limits::default()))
+            .collect(),
         geohash_precision: 4,
         ..Publish::default()
     }
@@ -79,12 +82,14 @@ async fn put(store: &Store, kind: u16, d: &str, created_s: i64, relays: &[&Relay
 
 /// The stored events of `key` by address.
 async fn stored(w: &World, of: PubKey) -> BTreeMap<String, Event> {
-    let rows = w
-        .db
-        .postgres()
-        .query("SELECT addr, event FROM own_events WHERE pubkey = $1", &[&&of.0[..]])
-        .await
-        .unwrap();
+    let rows =
+        w.db.postgres()
+            .query(
+                "SELECT addr, event FROM own_events WHERE pubkey = $1",
+                &[&&of.0[..]],
+            )
+            .await
+            .unwrap();
     rows.iter()
         .map(|r| {
             let event = bigbrotr_core::parse(r.get(1)).unwrap().event;
@@ -122,11 +127,19 @@ async fn until(what: &str, done: impl AsyncFn() -> bool) {
 async fn rests_until(clock: &Manual, at: i64) {
     let mut asked = clock.deadline();
     let rests = tokio::time::timeout(DEADLINE, asked.wait_for(|d| *d == Some(at))).await;
-    assert!(rests.is_ok(), "the line does not rest until {at}: {:?}", *clock.deadline().borrow());
+    assert!(
+        rests.is_ok(),
+        "the line does not rest until {at}: {:?}",
+        *clock.deadline().borrow()
+    );
 }
 
 fn received(net: &Handle, relay: usize) -> Vec<Vec<u8>> {
-    net.counters(relay).events.iter().map(Event::to_json).collect()
+    net.counters(relay)
+        .events
+        .iter()
+        .map(Event::to_json)
+        .collect()
 }
 
 // Property: a judged round signs one 30166 of the relay that is up, from the rows that the census stored, with the 10166,
@@ -139,13 +152,19 @@ fn received(net: &Handle, relay: usize) -> Vec<Vec<u8>> {
 async fn one_per_address() {
     let mut w = World::new().await;
     let net = Server::spawn(replay(2, Vec::new())).await.unwrap();
-    net.set_nip11(0, Some(serde_json::json!({"supported_nips": [1, 77], "name": "up"})));
+    net.set_nip11(
+        0,
+        Some(serde_json::json!({"supported_nips": [1, 77], "name": "up"})),
+    );
     let up = w.relay(&url(&net, 0, "up.test"), 0, T0 - MIN).await;
     let out = publish_relay(&w, &net, 1, "out.test");
     w.publish = Some((KEY, settings(&[&out])));
     w.probe = Some(PROBE);
     w.start().await;
-    assert!(stored(&w, key(KEY)).await.is_empty(), "nothing is judged yet");
+    assert!(
+        stored(&w, key(KEY)).await.is_empty(),
+        "nothing is judged yet"
+    );
     w.judge(T0 + SLICE_MS).await;
 
     let report = format!("30166:{}/", up.url);
@@ -154,7 +173,8 @@ async fn one_per_address() {
     assert_eq!(addrs, ["0:", "10002:", "10166:", report.as_str()]);
     let event = &first[&report];
     let has = |tag: &[&str]| {
-        let starts = |t: &Vec<String>| t.len() >= tag.len() && t.iter().zip(tag).all(|(a, b)| a == b);
+        let starts =
+            |t: &Vec<String>| t.len() >= tag.len() && t.iter().zip(tag).all(|(a, b)| a == b);
         event.tags.iter().any(starts)
     };
     assert!(has(&["d", &format!("{}/", up.url)]) && has(&["N", "77"]));
@@ -222,7 +242,10 @@ async fn retry_same_bytes() {
     net.kill(0).await;
     let run = deliver(&w, &clock, &[KEY], &[&out]).await;
     rests_until(&clock, T0 + MIN).await;
-    assert_eq!(sends(&w).await, [(1, Some("port-closed".to_owned()), false)]);
+    assert_eq!(
+        sends(&w).await,
+        [(1, Some("port-closed".to_owned()), false)]
+    );
     run.abort();
     net.restart(0).await.unwrap();
 
@@ -234,7 +257,10 @@ async fn retry_same_bytes() {
     until("the event is sent", async || sends(&w).await[0].2).await;
     let second = put(&store, 0, "", T0 / 1_000, &[&out]).await;
     clock.set(T0 + HOUR);
-    until("the next event is sent", async || received(&net, 0).len() > 1).await;
+    until("the next event is sent", async || {
+        received(&net, 0).len() > 1
+    })
+    .await;
     assert_eq!(received(&net, 0), [bytes, second]);
     run.abort();
 
@@ -288,7 +314,10 @@ async fn ten_a_second() {
     clock.set(T0 + SLICE_MS);
     let last = put(&store, 0, "", now, &[&out]).await;
     clock.set(T0 + 2 * SLICE_MS);
-    until("the next event is sent", async || received(&net, 0).len() > 50).await;
+    until("the next event is sent", async || {
+        received(&net, 0).len() > 50
+    })
+    .await;
     assert_eq!(received(&net, 0)[50], last);
     assert_eq!(net.counters(0).upgrades.len(), 1);
     assert_eq!(net.counters(1).upgrades.len(), 0);
@@ -309,7 +338,10 @@ async fn send_gives_up_event_stays() {
     let profile = put(&store, 0, "", made, &[&out]).await;
     let clock = Manual::new(T0 + SEND_LIFE_S * 1_000);
     let run = deliver(&w, &clock, &[KEY], &[&out]).await;
-    until("the two events are sent", async || received(&net, 0).len() == 2).await;
+    until("the two events are sent", async || {
+        received(&net, 0).len() == 2
+    })
+    .await;
     assert_eq!(received(&net, 0), [profile, younger]);
     until("their answers are written", async || {
         sends(&w).await.iter().filter(|s| s.2).count() == 2
@@ -380,7 +412,10 @@ async fn no_send_until_on() {
     assert!(newer.created_at > restored[&address].created_at);
     w.stop().await;
     let run = deliver(&w, &Manual::new(slice + SLICE_MS), &[KEY], &[&out]).await;
-    until("the four events are sent", async || received(&net, 1).len() == 4).await;
+    until("the four events are sent", async || {
+        received(&net, 1).len() == 4
+    })
+    .await;
     let sent = received(&net, 1);
     assert!(sent.contains(&newer.to_json()));
     assert!(!sent.contains(&restored[&address].to_json()));

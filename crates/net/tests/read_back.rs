@@ -70,7 +70,14 @@ mod read_back {
     ) -> (ReadBack, Duration) {
         let url = canonical(&format!("ws://relay.test:{}", at.port())).unwrap();
         let table = Table::new(Arc::new(TokioClock::default()), &NetMetrics::default());
-        let opened = publish::open(&url, addr::Kind::Other, &Guard::default(), &At(LOOPBACK), &table).await;
+        let opened = publish::open(
+            &url,
+            addr::Kind::Other,
+            &Guard::default(),
+            &At(LOOPBACK),
+            &table,
+        )
+        .await;
         let ask = Ask {
             id,
             kind: Kind(30078),

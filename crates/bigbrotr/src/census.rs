@@ -174,7 +174,11 @@ fn monitor(config: &Config, keys: &mut Keys) -> Option<Monitor> {
     let (identity, census) = (&config.identity, &config.census);
     let publish = Publish {
         // The limits of each relay come with the rounds.
-        relays: publish.relays.iter().map(|url| (url.clone(), Limits::default())).collect(),
+        relays: publish
+            .relays
+            .iter()
+            .map(|url| (url.clone(), Limits::default()))
+            .collect(),
         extended: publish.extended,
         geohash_precision: census.geohash_precision.into(),
         write_probe: census.write_probe,
