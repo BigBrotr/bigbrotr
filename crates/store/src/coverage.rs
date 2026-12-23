@@ -124,8 +124,9 @@ pub struct Revisited {
     /// `[since, until + 1)` of its `filter`, also when it covered a part of it.
     pub asked: Window,
     pub written: Window,
-    /// Unix seconds.
+    /// Unix seconds, as `ended`.
     pub started: u64,
+    pub ended: u64,
 }
 
 impl Store {
@@ -355,14 +356,14 @@ impl Store {
     /// Per relay, its newest closed revisit that ended at or after `since`. One whose filter names no window below its
     /// `t_to` is not in it.
     pub async fn revisits(&self, since: SystemTime) -> Result<BTreeMap<RelayId, Revisited>, Error> {
-        type Raw = (u32, u8, u64, u64, u64, i64);
+        type Raw = (u32, u8, u64, u64, u64, i64, i64);
         let rows: Vec<Raw> = self
             .clickhouse()
             .query(&format!(
                 "SELECT relay, toUInt8(status), JSONExtractUInt(filter, 'since') AS since, t_from, t_to, \
-                   toUnixTimestamp64Milli(started) AS started_ms \
+                   toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms \
                  FROM sessions FINAL \
-                 WHERE {HISTORY} AND {REVISIT} AND status != 'open' AND toUnixTimestamp64Milli(ended) >= ? \
+                 WHERE {HISTORY} AND {REVISIT} AND status != 'open' AND ended_ms >= ? \
                    AND JSONHas(filter, 'since') AND since < t_to \
                  ORDER BY relay, started_ms DESC, id DESC LIMIT 1 BY relay"
             ))
@@ -370,7 +371,8 @@ impl Store {
             .fetch_all()
             .await
             .map_err(ch_error("read the last revisits"))?;
-        let row = |(relay, status, since, t_from, t_to, started_ms): Raw| {
+        let second = |ms: i64| u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
+        let row = |(relay, status, since, t_from, t_to, started_ms, ended_ms): Raw| {
             Some((
                 RelayId(relay),
                 Revisited {
@@ -380,7 +382,8 @@ impl Store {
                         t_to,
                     },
                     written: Window { t_from, t_to },
-                    started: u64::try_from(started_ms.div_euclid(1000)).unwrap_or(0),
+                    started: second(started_ms),
+                    ended: second(ended_ms),
                 },
             ))
         };

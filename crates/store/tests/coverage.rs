@@ -1509,6 +1509,7 @@ async fn revisits_apart() {
             t_to: hour(to),
         },
         started: hour(to),
+        ended: hour(to) + 60,
     };
     assert_eq!(
         collect.revisits(since).await.unwrap(),

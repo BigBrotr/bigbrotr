@@ -22,7 +22,7 @@ use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
-use bigbrotr_replay::tap::{Play, Tap, Up};
+use bigbrotr_replay::tap::{Play, Tap, Up, lower_limit};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
 use bigbrotr_store::chain::{self, Item};
 use bigbrotr_store::coordination::Coordination;

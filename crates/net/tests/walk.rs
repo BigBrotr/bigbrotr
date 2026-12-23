@@ -1712,7 +1712,20 @@ async fn recent_walk_stops_at_its_pages() {
             assert_eq!(end.window.is_empty(), pages == 0);
             assert!(end.window.t_from > w.t_from);
         }
+        // The row says that it is a revisit; one that its pages cut asks no more than it covers.
+        let since = if pages == 3 {
+            end.window.t_from
+        } else {
+            w.t_from
+        };
+        let asked = format!(r#""since":{since},"until":{}"#, w.t_to - 1);
+        assert!(end.filter.contains(&asked), "{pages}: {}", end.filter);
+        assert!(end.filter.contains(r#""revisit":true"#), "{}", end.filter);
     }
+    run.actor.history(w, Class::Paged, SessionId(104), None);
+    let (_, _, end) = walk_to_end(&mut run, SessionId(104), &[]).await;
+    assert_eq!(end.status, Status::Ok);
+    assert!(!end.filter.contains("revisit"), "{}", end.filter);
 }
 
 /// The `COUNT` of a daily walk (docs/spec/collect.md#recent-walk) gives the number of the relay, also one that lies, and

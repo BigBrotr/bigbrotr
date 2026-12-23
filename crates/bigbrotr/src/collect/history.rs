@@ -1901,7 +1901,7 @@ impl Runner {
             .filter(|r| left.get(&r.id).is_none_or(|gap| gap.t_to < clock))
             .filter_map(|r| {
                 let revisited = self.revisited.as_ref().and_then(|all| all.get(&r.id));
-                let last = revisit::Last::of(r, revisited);
+                let last = revisit::Last::of(r, revisited, left.contains_key(&r.id));
                 let window = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock)?;
                 Some((r, window))
             })
@@ -2038,6 +2038,7 @@ impl Runner {
             asked: revisit.window,
             written,
             started: revisit.at,
+            ended: unix_s(self.now),
         };
         self.revisited.get_or_insert_default().insert(relay, last);
     }

@@ -1195,6 +1195,63 @@ async fn three_in_a_row_move_down() {
     role.stop().await;
 }
 
+// Property: an `ok` revisit between them ends no run of failed months: a NIP-77 relay that hides an event of each month
+// from 2023-08 to 2023-11, and nothing of its last 48 h, fails each month once, with an `ok` revisit after each failure,
+// as a step of the plan is 30 min; the third failure moves it to `paged`. Hostile: the relay lies about ids of the old months
+// only. Oracles: `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("3 in a row").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_months_beside_ok_revisits() {
+    let db = TempDb::new().await;
+    let events = [AUG_1, SEP_1, OCT_1, NOV_1].map(|month| hidden_at(month + 10 * 86_400));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.to_vec(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::HideFromSet { broad_req: true }],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let h = relays[0].0;
+    write_class(&db, h, Class::Nip77).await;
+    let own: Vec<(&Event, RelayId)> = events.iter().map(|e| (e, h)).collect();
+    sightings_by_writer_as(&db, &own, Method::Live).await;
+    let wiring = Wiring {
+        step_s: 1_800,
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, AUG_1, wiring).await;
+    let board = role.board.clone();
+    role.until("the relay is paged", || async {
+        board.judged_of(h).is_some_and(|a| a.class == Class::Paged)
+    })
+    .await;
+    role.stop().await;
+    let rows: Vec<(bool, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT JSONExtractBool(filter, 'revisit'), toString(status) FROM sessions FINAL \
+             WHERE relay = ? AND method = 'neg' AND status IN ('ok', 'inconsistent') ORDER BY id",
+        )
+        .bind(h.0)
+        .fetch_all()
+        .await
+        .unwrap();
+    let failed: Vec<usize> = (0..rows.len())
+        .filter(|&n| rows[n].1 == "inconsistent")
+        .collect();
+    // The third one is judged once its row is in the record: another month can fail before.
+    assert!(failed.len() >= 3, "{rows:?}");
+    for pair in failed.windows(2) {
+        let between = &rows[pair[0] + 1..pair[1]];
+        assert!(!between.is_empty(), "{rows:?}");
+        assert!(between.iter().all(|r| *r == (true, "ok".to_owned())));
+    }
+}
+
 // spot::depth_limit_keeps_class. Property: a relay that answers a broad filter for its last 30 days only, and serves
 // older events by id, keeps its class: its recent windows end `ok`, the first window below them that fails gives its
 // depth limit, and history asks nothing below that again. D (`Hostile::DepthLimit`, paged) holds events of 2023-11-14
