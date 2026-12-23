@@ -215,8 +215,8 @@ LAST_TRY = re.compile(r" *(?:TRY 2 )?(?!TRY |SLOW|PASS|SKIP|FLAKY)[A-Z][A-Z+-]*(
 COUNTS = r" in \d+s, (\d+) tests(?:, (\d+) test-s)?(?:, (\d+) flaky)?"  # the last line of tools/gate: the tests that passed, the test seconds, the flaky tests
 CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; not /tmp, which is RAM on this host
 BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
-POLL, START, LIMIT = 20, 180, 1800  # seconds: between two reads of a run; for a run to appear; for a run to end (its
-                                    # jobs stop themselves after 28 minutes: .github/workflows/ci.yml)
+POLL, START, LIMIT = 20, 180, 4500  # seconds: between two reads of a run; for a run to appear; for a run to end (its
+                                    # jobs stop themselves only when they hang: .github/workflows/ci.yml)
 STUCK = 300               # seconds that a run may have no job. A run starts its first job (changed) 8 to 10 s after its
                           # start, also when every runner is taken: that job waits as a job. On 2026-12-20 the run
                           # 50659327882 had no job for 21 min 42 s (17:52:04Z to 18:13:46Z) with runners free, and then ran
@@ -2037,9 +2037,9 @@ def self_test():
                 dev["jobs"]["900"] = [dict(j, conclusion=None if j["name"] == "release-build" else "success") for j in shape("success", ())]
             os.environ["FAKE_DEV"] = json.dumps(dev)
             to_come(*["image"] * 6)
-            LIMIT = 1800 if over else -1
+            LIMIT = 4500 if over else -1
             code, text, made = far("im1", "im2")
-            LIMIT = 1800
+            LIMIT = 4500
             assert code == 0 and not re.search("merged|dropped", text) and " (dev alone again), run" in text, text
             assert re.search(r"gate: red in \d+s \(dev alone, its push run\), run 900\n" if over else "dev alone: the push run 900 did not end in -1 s; a run of its own\n", text), text
         print("--- dev has a broken image; a train of a PR with a red test and a sound one: only the run of the sound PR names release-build; no PR is dropped")
@@ -2079,13 +2079,13 @@ def self_test():
         pushed_dev("success", status="in_progress")  # it still runs: read, not cancelled; with no end in LIMIT seconds, a run of its own
         LIMIT = -1
         code, text, made = far("v8")
-        LIMIT = 1800
+        LIMIT = 4500
         assert code == 0 and "dev alone: the push run 900 did not end in -1 s; a run of its own\n" in text and "dropped v8" in text and runs(made) == 2 and not cancels(made), text
         code, text, made = far("v7")
         assert code == 0 and "dev alone" not in text and "merged: v7;" in text and runs(made) == 1, "a green train asks nothing of dev alone\n%s" % text
         os.environ.pop("FAKE_DEV")
         print("--- 24. a run with no job after STUCK seconds is cancelled and started again at once")
-        assert (STUCK, LIMIT) == (300, 1800), "the waits of the owner"
+        assert (STUCK, LIMIT) == (300, 4500), "the waits of the owner"
         branches(("w3", "w3.txt"),)
         STUCK = -1
         to_come("stuck")
