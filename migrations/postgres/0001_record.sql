@@ -194,7 +194,7 @@ CREATE TABLE relay_state_log (           -- every change of state, health or rou
 CREATE TABLE derived (                   -- one row per derived table: the checkpoint
   tbl      text PRIMARY KEY,
   done_ins integer NOT NULL,             -- last insert day done
-  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; nothing reads it
+  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; a run of a whole table reads it before and after (statistics.md#monthly-whole)
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
@@ -257,6 +257,27 @@ CREATE TABLE level_raise (               -- a derived table to rebuild after a l
   late       bigint NOT NULL DEFAULT 0,  -- richer rows of the kind written after the last rebuild (import, refetch)
   rebuilt_at timestamptz,
   PRIMARY KEY (tbl, kind)
+);
+
+CREATE TABLE own_events (                -- events this installation signs for the network, exact bytes
+  pubkey     bytea NOT NULL,             -- the signing key: identity or key_file (NIP-66), a service key (NIP-85)
+  addr       text NOT NULL,              -- 'kind:d' of the address; a NIP-85 kind 5 holds the address it deletes
+  id         bytea NOT NULL UNIQUE,      -- event id
+  kind       integer NOT NULL,
+  created_at bigint NOT NULL,            -- a 30166 is removed 3 × frequency after it (nip66.md#expiration); no other row expires but those of an ended NIP-85 view (nip85.md#signing)
+  event      bytea NOT NULL,             -- the exact signed JSON; a retry and a REQ send the same bytes
+  send_until timestamptz,                -- NIP-66: created + 28,800 s, then undelivered sends give up; NULL: no limit
+  PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
+);
+
+CREATE TABLE own_event_send (            -- one row per (event, listed relay)
+  event       bytea REFERENCES own_events(id) ON DELETE CASCADE,
+  relay_url   text NOT NULL,
+  sent_at     timestamptz,
+  answer      text,                      -- last OK or CLOSED answer, or 'timeout'
+  attempts    smallint NOT NULL DEFAULT 0,
+  next_try_at timestamptz,               -- retries at 1, 5 and 30 min
+  PRIMARY KEY (event, relay_url)
 );
 
 CREATE TABLE alert_state (               -- one row per alert rule, written by maintain at each tick (flow.md#alerts)

@@ -23,6 +23,7 @@ const TYPES: &[(&str, &str)] = &[
     ("absent_as_of", "Nullable(DateTime64(3))"),
     ("access", "String"),
     ("alias_of", "Nullable(String)"),
+    ("answered", "UInt16"),
     ("answers", "String"),
     ("as_of", "Nullable(Date)"),
     ("asked_at", "DateTime64(3)"),
@@ -35,11 +36,15 @@ const TYPES: &[(&str, &str)] = &[
     ("content_bytes", "UInt32"),
     ("cost", "String"),
     ("created_at", "UInt64"),
+    ("day", "Date"),
     ("delay_ms", "Nullable(Int64)"),
     ("discovered_at", "DateTime64(3)"),
     ("discovered_source", "String"),
+    ("doc", "Nullable(String)"),
+    ("doc_norm", "Nullable(String)"),
     ("epoch", "UInt32"),
     ("example", "String"),
+    ("failed", "UInt16"),
     ("family", "Enum8"),
     ("first_seen", "DateTime64(3)"),
     ("health", "Nullable(Enum8)"),
@@ -49,18 +54,25 @@ const TYPES: &[(&str, &str)] = &[
     ("kept_months", "Array(Date)"),
     ("kind", "UInt16"),
     ("level", "Enum8"),
+    ("limited", "UInt16"),
     ("method", "String"),
     ("ms", "Nullable(UInt32)"),
     ("network", "Enum8"),
+    ("open_ok", "UInt16"),
+    ("open_p50_ms", "Nullable(UInt32)"),
     ("outcome", "Enum8"),
     ("parameters", "Nullable(String)"),
     ("presence", "String"),
     ("proof", "String"),
     ("pubkey", "String"),
+    ("read_ok", "UInt16"),
+    ("read_p50_ms", "Nullable(UInt32)"),
     ("reason", "Nullable(String)"),
+    ("refused", "UInt16"),
     ("relay", "String"),
     ("relay_id", "UInt32"),
     ("round_outcome", "Nullable(Enum8)"),
+    ("rounds", "UInt16"),
     ("session", "UInt64"),
     ("sessions", "UInt64"),
     ("sig", "Nullable(String)"),
@@ -72,9 +84,11 @@ const TYPES: &[(&str, &str)] = &[
     ("table_name", "String"),
     ("tags", "Array(Array(String))"),
     ("type", "Enum8"),
+    ("unknown", "UInt16"),
     ("updated", "DateTime64(3)"),
     ("url", "String"),
     ("view", "String"),
+    ("write_ok", "UInt16"),
 ];
 
 /// The columns of a view whose type is not the one of `TYPES`: the state of a derived table is never missing, the id of
@@ -248,11 +262,12 @@ async fn views_have_vocabulary_names() {
 }
 
 // Property: a view gives NULL where a value is missing, never 0, '' or the year 1970: `ended` and `remote_ids` of an
-// open `req` session, `state`, `health`, `state_reason` and `alias_of` of a URL with no log row, `import_id` of a
-// sighting of this installation, `reason` of a check that is ok, `canon_removed` with no removed month and `as_of` of
-// a table with no day; the value stands where there is one. `insert_day <= '2026-12-01'` selects by date with no
-// cast, on both sides of the day. Source of truth: the fixture (sessions 25 and 71 are open, relay 2 has no log row,
-// one import sighting; 20,788 is 2026-12-01) and the rule "No sentinel" of docs/spec/data.md#views.
+// open `req` session, `compared` of a session that is no audit, `state`, `health`, `state_reason` and `alias_of` of a
+// URL with no log row, `import_id` of a sighting of this installation, `reason` of a check that is ok, `canon_removed`
+// with no removed month and `as_of` of a table with no day; the value stands where there is one. `insert_day <=
+// '2026-12-01'` selects by date with no cast, on both sides of the day. Source of truth: the fixture (sessions 25 and
+// 71 are open, relay 2 has no log row, one import sighting; 20,788 is 2026-12-01) and the rule "No sentinel" of
+// docs/spec/data.md#views.
 #[tokio::test]
 async fn no_sentinel() {
     let db = TempDb::new().await;
@@ -279,6 +294,16 @@ async fn no_sentinel() {
     assert_eq!(
         null("SELECT DISTINCT toString(method) FROM bb.session WHERE remote_ids IS NOT NULL").await,
         text(&["neg"])
+    );
+    db.clickhouse()
+        .query("INSERT INTO sessions (id, relay, method, status, compared) VALUES (900, 1, 'neg', 'ok', 5)")
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(
+        null("SELECT concat(toString(id), ' ', toString(assumeNotNull(compared))) FROM bb.session WHERE compared IS NOT NULL").await,
+        text(&["900 5"]),
+        "the audits"
     );
     assert_eq!(
         null(
