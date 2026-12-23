@@ -27,6 +27,8 @@ mod evidence;
 mod flow;
 #[path = "collect/history.rs"]
 mod history;
+#[path = "collect/memory.rs"]
+mod memory;
 #[path = "collect/pause.rs"]
 mod pause;
 #[path = "collect/relays.rs"]

@@ -179,15 +179,17 @@ fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
     Some((low, high))
 }
 
-/// Whether the engine refused the statement its memory: `MEMORY_LIMIT_EXCEEDED`. The text of the engine can quote the
-/// bytes of an id, and of a text that is not UTF-8 the client keeps the code alone, with no full stop after it.
+/// Whether the engine refused the statement its memory: `MEMORY_LIMIT_EXCEEDED`, or `CANNOT_WRITE_AFTER_BUFFER_CANCELED`,
+/// with which the same refusal answers when another thread of the statement was writing at that moment
+/// (docs/spec/statistics.md#slice-cut). The text of the engine can quote the bytes of an id, and of a text that is not
+/// UTF-8 the client keeps the code alone, with no full stop after it.
 fn over_memory(error: &Error) -> bool {
     matches!(
         error,
         Error::Store(bigbrotr_store::Error::ClickHouse {
             source: clickhouse::error::Error::BadResponse(text),
             ..
-        }) if text.split('.').next() == Some("Code: 241")
+        }) if matches!(text.split('.').next(), Some("Code: 241" | "Code: 734"))
     )
 }
 
@@ -198,8 +200,9 @@ mod tests {
     use super::{between, over_memory};
     use crate::Error;
 
-    // Property: a refusal of memory is known by its code, with the text of the engine and without it, and no other code
-    // is one. Source of truth: the two forms that the client gave for one statement on ClickHouse 26.8.73.10.
+    // Property: a refusal of memory is known by its two codes, with the text of the engine and without it, and no other
+    // code is one. Source of truth: the forms that the client gave for one statement on ClickHouse 26.8.73.10, and the
+    // two texts of code 734 that a fill at a memory limit gave there.
     #[test]
     fn over_memory_by_its_code() {
         let refused = |text: &str| {
@@ -212,10 +215,19 @@ mod tests {
             "Code: 241. DB::Exception: Query memory limit exceeded: would use 38.15 MiB"
         ));
         assert!(refused("Code: 241"));
+        for place in ["JoiningTransform", "FillingRightJoinSide"] {
+            assert!(refused(&format!(
+                "Code: 734. DB::Exception: Cannot write to canceled buffer: While executing {place}. \
+                 (CANNOT_WRITE_AFTER_BUFFER_CANCELED)"
+            )));
+        }
         for other in [
             "Code: 24",
             "Code: 2410",
+            "Code: 73",
+            "Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space",
             "Code: 60. DB::Exception: Code: 241.",
+            "Code: 60. DB::Exception: Code: 734.",
             "",
         ] {
             assert!(!refused(other), "{other}");

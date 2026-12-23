@@ -48,7 +48,12 @@ async fn upgrades(key: usize) -> Vec<i64> {
         ),
         admit::fingerprints(&admit::SharedMap::default()),
         // No bandwidth budget: its refill would sleep on this clock beside the dials.
-        (None, derived.collect_gap, true),
+        (
+            None,
+            derived.collect_gap,
+            true,
+            bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
+        ),
         (turns.clone(), &NetMetrics::default()),
     );
     // Only the dials wait on the clock of the table: the actors keep their timers on a clock of their own, and with no

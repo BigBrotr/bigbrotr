@@ -287,3 +287,50 @@ async fn once_and_again_after_a_failure() {
         Some((t(DAY_START + 9), Some("new".to_owned())))
     );
 }
+
+// Property: `run` makes the row `running` and keeps its first start; `save` writes the checkpoint of its row alone; a
+// new row of `queue_once` after a failure starts with the checkpoint of the row that failed, and one with no row before
+// it has none; `newest` gives the last row of each name, whatever its state, and nothing for a name with no row. Source
+// of truth: docs/spec/cli.md#migrate ("`--confirm` … goes on after its checkpoint") and the rows planted here.
+#[tokio::test]
+async fn once_goes_on_from_the_checkpoint() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let names = ["migrate:clickhouse/0002_x", "migrate:clickhouse/0003_y"].map(str::to_owned);
+    let ask = [
+        names[0].clone(),
+        names[1].clone(),
+        "migrate:clickhouse/0004_z".to_owned(),
+    ];
+    let newest = async || job::newest(pg, &ask).await.unwrap();
+    assert_eq!(newest().await, []);
+    for name in &names {
+        assert!(job::queue_once(pg, name, &json!({})).await.unwrap());
+    }
+    let first = newest().await;
+    let states = |rows: &[job::Newest]| -> Vec<_> {
+        let rows = rows.iter();
+        rows.map(|r| (r.name.clone(), r.state, r.checkpoint.clone()))
+            .collect()
+    };
+    let queued = |i: usize| (names[i].clone(), State::Queued, None);
+    assert_eq!(states(&first), [queued(0), queued(1)]);
+
+    let id = first[0].id;
+    for at in [10, 20] {
+        job::run(pg, id, t(DAY_START + at)).await.unwrap();
+    }
+    let done =
+        json!({"done": {"table": "events", "partition": "202501", "end_s": 7}, "error": null});
+    job::save(pg, id, &done).await.unwrap();
+    let running = (names[0].clone(), State::Running, Some(done.clone()));
+    assert_eq!(states(&newest().await), [running, queued(1)]);
+    assert_eq!(rows(pg).await[0].3, Some(t(DAY_START + 10)));
+
+    job::end(pg, &[id], false, t(DAY_START + 30)).await.unwrap();
+    assert!(job::queue_once(pg, &names[0], &json!({})).await.unwrap());
+    let again = newest().await;
+    assert!(again[0].id > id);
+    let goes_on = (names[0].clone(), State::Queued, Some(done));
+    assert_eq!(states(&again), [goes_on, queued(1)]);
+}

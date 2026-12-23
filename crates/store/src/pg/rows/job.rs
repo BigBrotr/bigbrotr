@@ -55,7 +55,7 @@ pub async fn queue(
 }
 
 /// Queues a row of `name` with `args` when its newest row is `failed` or it has none: a job that runs once, and again
-/// after a failure only. Returns whether it wrote the row.
+/// after a failure only, from the checkpoint of the failed row. Returns whether it wrote the row.
 pub async fn queue_once(
     c: &impl GenericClient,
     name: &str,
@@ -63,8 +63,10 @@ pub async fn queue_once(
 ) -> Result<bool, Error> {
     let written = c
         .execute(
-            "INSERT INTO job (name, args, state) SELECT $1, $2::text::jsonb, 'queued' \
-             WHERE coalesce((SELECT state FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1), 'failed') = 'failed' \
+            "INSERT INTO job (name, args, state, checkpoint) SELECT $1, $2::text::jsonb, 'queued', last.checkpoint \
+             FROM (SELECT 1) AS one LEFT JOIN \
+               (SELECT state, checkpoint FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1) AS last ON true \
+             WHERE coalesce(last.state, 'failed') = 'failed' \
              ON CONFLICT (name) WHERE state = 'queued' DO NOTHING",
             &[&name, &args.to_string()],
         )
@@ -189,6 +191,62 @@ pub async fn forget_import(c: &impl GenericClient, run: NonZeroU16) -> Result<()
     )
     .await
     .map_err(pg_error("delete the job row of an import"))?;
+    Ok(())
+}
+
+/// The newest row of one name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Newest {
+    pub id: i64,
+    pub name: String,
+    pub state: State,
+    pub checkpoint: Option<serde_json::Value>,
+}
+
+/// The newest row of each name of `names`; a name with no row is not in the answer.
+pub async fn newest(c: &impl GenericClient, names: &[String]) -> Result<Vec<Newest>, Error> {
+    let at = "read the newest rows of the jobs";
+    c.query(
+        "SELECT DISTINCT ON (name) id, name, state, checkpoint FROM job WHERE name = ANY($1) ORDER BY name, id DESC",
+        &[&names],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        Ok(Newest {
+            id: get(r, 0, at)?,
+            name: get(r, 1, at)?,
+            state: get(r, 2, at)?,
+            checkpoint: json(r, 3, at)?,
+        })
+    })
+    .collect()
+}
+
+/// The row `id` runs: `running`, since `at` when it did not run before.
+pub async fn run(c: &impl GenericClient, id: i64, at: SystemTime) -> Result<(), Error> {
+    c.execute(
+        "UPDATE job SET state = 'running', started = coalesce(started, $2) WHERE id = $1",
+        &[&id, &at],
+    )
+    .await
+    .map_err(pg_error("start a queued job"))?;
+    Ok(())
+}
+
+/// Writes `checkpoint` into the row `id`.
+pub async fn save(
+    c: &impl GenericClient,
+    id: i64,
+    checkpoint: &serde_json::Value,
+) -> Result<(), Error> {
+    c.execute(
+        "UPDATE job SET checkpoint = $2::text::jsonb WHERE id = $1",
+        &[&id, &checkpoint.to_string()],
+    )
+    .await
+    .map_err(pg_error("write the checkpoint of a job"))?;
     Ok(())
 }
 

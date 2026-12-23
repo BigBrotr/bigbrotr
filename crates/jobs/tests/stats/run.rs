@@ -57,6 +57,13 @@ pub(crate) struct Sent {
     pub(crate) query: String,
 }
 
+impl Sent {
+    /// It ended well, or the engine refused it its memory: one of the two codes of docs/spec/statistics.md#slice-cut.
+    pub(crate) fn whole_or_cut(&self) -> bool {
+        matches!(self.code, 0 | 241 | 734)
+    }
+}
+
 /// The statements of the kind `kind`, in the order in which they ended, once `n` of them are in the log.
 pub(crate) async fn sent(rig: &Rig, kind: &str, n: usize) -> Vec<Sent> {
     let sql = format!(
@@ -111,6 +118,10 @@ async fn sums(rig: &Rig) -> Vec<String> {
             format!("SELECT '{table}', count(), sum(cityHash64(toString(tuple(*)))) FROM {table}");
         out.extend(rig.read(&sum).await);
     }
+    // A slice that is cut can give two rows of one key.
+    let sum = "SELECT 'day_tags', count(), sum(cityHash64(toString(tuple(*)))) FROM \
+               (SELECT facet, value, pk8, day, kind, fi, sum(n) FROM day_tags GROUP BY ALL)";
+    out.extend(rig.read(sum).await);
     out
 }
 
@@ -155,22 +166,26 @@ async fn slice_over_the_limit_is_cut() {
     .await;
     pass(&rig, rig.db.store()).await.unwrap();
     let whole = sums(&rig).await;
-    let uncut = sent(&rig, "day_new", 1).await.len();
-    assert_eq!(uncut, 1);
+    let uncut = sent(&rig, "day_new", 2).await.len();
+    assert_eq!(uncut, 2);
 
     let store = limited(&rig, &memory(40_000_000)).await;
     pass(&rig, &store).await.unwrap();
     assert_eq!(sums(&rig).await, whole);
 
-    let sent = sent(&rig, "day_new", uncut + 4).await;
-    let (first, rest) = sent[uncut..].split_first().unwrap();
+    let sent = sent(&rig, "day_new", uncut + 5).await;
+    // The last send of a pass is that of the kinds whose content is not read, and no event here has one.
+    let ([.., others], [first, rest @ .., last]) = sent.split_at(uncut) else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        [(others.code, others.rows), (last.code, last.rows)],
+        [(0, 0); 2]
+    );
     assert_eq!(first.code, 241);
     assert_eq!(slice(&first.query), Slice::new(T, T + 3 * 3_600 - 1));
     let done: Vec<&Sent> = rest.iter().filter(|s| s.code == 0).collect();
-    assert!(
-        rest.iter().all(|s| s.code == 0 || s.code == 241),
-        "{rest:?}"
-    );
+    assert!(rest.iter().all(Sent::whole_or_cut), "{rest:?}");
     assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 6_000);
     let slices: Vec<Slice> = done.iter().map(|s| slice(&s.query)).collect();
     apart(&slices);
@@ -194,9 +209,16 @@ async fn one_second_is_cut_by_id() {
     pass(&rig, &store).await.unwrap();
     assert_eq!(sums(&rig).await, whole);
 
-    let sent = sent(&rig, "day_new", 4).await;
-    assert_eq!(sent[1].code, 241);
-    let done = sent[1..].iter().filter(|s| s.code == 0);
+    let sent = sent(&rig, "day_new", 6).await;
+    let [_, others, first, rest @ .., last] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        [(others.code, others.rows), (last.code, last.rows)],
+        [(0, 0); 2]
+    );
+    assert_eq!(first.code, 241);
+    let done = rest.iter().filter(|s| s.code == 0);
     assert_eq!(done.clone().map(|s| s.rows).sum::<u64>(), 5_000);
     let slices: Vec<Slice> = done.map(|s| slice(&s.query)).collect();
     apart(&slices);
@@ -256,12 +278,16 @@ async fn parts_of_a_second_make_it_whole() {
     let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let events: Vec<Ev> = [LOWEST, cut(0), cut(1), HIGHEST]
         .iter()
-        .map(|id| Ev::new(3, &hex32(1, 1), u64::MAX, &hex(*id), D).seen(2, "req", T + 9, D))
+        .map(|id| {
+            Ev::new(3, &hex32(1, 1), u64::MAX, &hex(*id), D)
+                .seen(2, "req", T + 9, D)
+                .tag(&["p"])
+        })
         .collect();
     rig.write(&events).await;
     pass(&rig, rig.db.store()).await.unwrap();
     let whole = working(&rig).await;
-    assert_eq!([8, 4, 4], [0, 1, 2].map(|t: usize| whole[t].len()));
+    assert_eq!([8, 4, 4, 1], [0, 1, 2, 3].map(|t: usize| whole[t].len()));
 
     let session = Session::open(rig.job()).await.unwrap();
     let day = u16::try_from(D).unwrap();
@@ -271,8 +297,10 @@ async fn parts_of_a_second_make_it_whole() {
         ("every", false.into()),
         ("removed_ev", Vec::<u32>::new().into()),
         ("removed_sg", Vec::<u32>::new().into()),
+        ("facets", true.into()),
+        ("content", false.into()),
     ];
-    for table in ["day_pairs", "day_events", "day_new"] {
+    for table in ["day_pairs", "day_events", "day_new", "day_tags"] {
         place::renew(rig.db.store(), table).await.unwrap();
         let sql =
             std::fs::read_to_string(format!("{}/sql/{table}.sql", env!("CARGO_MANIFEST_DIR")));

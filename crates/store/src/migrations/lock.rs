@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio_postgres::Client;
 
-use super::LOCK;
+use super::{Files, LOCK, On, Step};
 use crate::chain::Clock;
 use crate::pg::Ended;
 use crate::pg::rows::migration_announce::{self, Announce};
@@ -71,6 +71,13 @@ impl SchemaLock {
     /// holds the lock before it deletes that row (`clear`).
     pub async fn announced(&self) -> Result<Option<Announce>, Error> {
         live(&self.client).await
+    }
+
+    /// The migrations that are pending, as `Mode::Check`, with the PostgreSQL ledger read on the connection of the lock:
+    /// so the read proves the hold, and it waits for no other call on `store`.
+    pub async fn pending(&self, store: &Store) -> Result<Vec<Step>, Error> {
+        let pending = super::pending(store, Files::BINARY, On::Lock(&self.client)).await?;
+        Ok(super::steps(&pending.todo))
     }
 
     /// Releases the lock now; the connection closes.

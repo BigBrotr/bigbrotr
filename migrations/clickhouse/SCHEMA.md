@@ -47,6 +47,28 @@ SELECT k_band, from_ms, to_ms, sum(events) AS events FROM bb.arrival_spread WHER
 | events | UInt64 | Events of the bucket. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |
 
+## bb.author_cohort
+
+Statistics view.
+
+What the authors of each ended month did before and after it. An author whose relays were not covered in a month reads as left: compare a month with bb.coverage_month.
+
+Answers: How many authors were new, stayed, returned or left in a month?
+
+Cost: ms: some thousand rows.
+
+```sql
+SELECT month, key, authors FROM bb.author_cohort WHERE class = 'flow' ORDER BY month DESC, key LIMIT 48
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| class | Enum8('cohort' = 1, 'flow' = 2, 'days' = 3, 'first_month' = 4) | What key says of the authors of the month: their first active month, their change since the month before, their active days in it, or, for those whose first month it is, what followed. |
+| month | Date | Month of created_at, UTC, as its first day, from 2020. |
+| key | String | cohort: YYYY-MM. flow: new, stayed, returned or left. days: 1, 2-3, 4-7, 8-15 or 16+. first_month: one_day, one_month or more. |
+| authors | UInt64 | Authors, by the first 8 bytes of the key. |
+| as_of | Nullable(Date) | The insert day of the run that counted the table, UTC. |
+
 ## bb.author_counts
 
 Statistics view.
@@ -92,6 +114,29 @@ SELECT count(DISTINCT pubkey_prefix) AS authors FROM bb.author_day WHERE day >= 
 | pubkey_prefix | String | The first 8 bytes of the key of an author with an event of the day, lower-case hex. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
+## bb.author_dist
+
+Statistics view.
+
+How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays. The authors in all are the sum of one of the first four. A removed month leaves it at the next run.
+
+Answers: How many authors are there in all, and how many events, kinds and relays does each have?
+
+Cost: ms: some hundred rows.
+
+```sql
+SELECT value_min, value_max, authors FROM bb.author_dist WHERE metric = 'events' ORDER BY value_min
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| metric | String | What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on. gift_wrap_keys: the keys with kind 1059 only, in no other row. |
+| value_min | Nullable(UInt64) | The row counts the authors whose metric has this value or more; NULL for first_ins and gift_wrap_keys. |
+| value_max | Nullable(UInt64) | And this value or less; NULL: no upper bound, and for first_ins and gift_wrap_keys. |
+| insert_month | Nullable(Date) | Metric first_ins: the month of the insert day, as its first day; else NULL. |
+| authors | UInt64 | Authors; keys in the row gift_wrap_keys. |
+| as_of | Nullable(Date) | The insert day of the run that counted the table, UTC. |
+
 ## bb.author_kind
 
 Statistics view.
@@ -135,7 +180,39 @@ SELECT relay, events FROM bb.author_relay WHERE pubkey_prefix = '74b5e5ee60b911b
 | pubkey_prefix | String | The first 8 bytes of the key of the author, lower-case hex. |
 | relay | String | The canonical relay (relay map). |
 | events | UInt64 | Distinct events of the author seen on the relay, no kind 1059. |
+| first_insert_day | Date | The insert day on which the first of them was known on the relay. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
+
+## bb.author_volume_month
+
+Statistics view.
+
+How many authors signed an event of a kind, a NIP or a family in each month of created_at, and how the events are spread over them. The share of the most active authors is top10 / events.
+
+Answers: How many authors signed an event of a kind, a NIP or a family in a month, and how many events did the most active ones sign?
+
+Cost: ms: some thousand rows per month.
+
+```sql
+SELECT family, authors, events, top10 / events AS top10_share FROM bb.author_volume_month WHERE month = '2026-11-01' AND scope = 'family' AND events_min IS NULL ORDER BY authors DESC
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day, from 2020 to 2039. |
+| scope | Enum8('all' = 1, 'family' = 2, 'nip' = 3, 'kind' = 4) | What makes the group: every kind, the kinds of a family or of a NIP, or one kind. An author counts once in each group: never add two groups. |
+| kind | Nullable(UInt16) | Scope kind: the kind; else NULL. |
+| nip | Nullable(String) | Scope nip: the NIP, NULL for the kinds that no NIP defines; else NULL. |
+| family | Nullable(String) | Scope family: the family; else NULL. |
+| events_min | Nullable(UInt64) | The row counts the authors with this number of events of the group or more; NULL: every author of the group. |
+| events_max | Nullable(UInt64) | And with this number or fewer; NULL: every author of the group. |
+| authors | UInt64 | Authors with an event of the group in the month; no kind 1059. |
+| events | UInt64 | Their events of the group. |
+| in_no_other | UInt64 | Of the authors, those whose every event of the month is in the group. |
+| top10 | Nullable(UInt64) | In the row of every author: the events of the 10 authors with the most events of the group; else NULL. |
+| top100 | Nullable(UInt64) | The same of the 100 authors. |
+| top1000 | Nullable(UInt64) | The same of the 1,000 authors. |
+| as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.coverage
 
@@ -441,6 +518,58 @@ SELECT kind, count() AS events FROM bb.events_of(author = '74b5e5ee60b911b3e732c
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
 | vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
 
+## bb.facet_day
+
+Statistics view.
+
+The hashtags, clients, bridges and kinds of note of each UTC day of created_at, with two bounds of the keys that used them. Order a list by keys_min.
+
+Answers: Which hashtags and clients did the most keys use on a day?
+
+Cost: ms with a facet and a day: one row per facet, day and value.
+
+```sql
+SELECT value, events, keys_min, keys_max FROM bb.facet_day WHERE facet = 'hashtag' AND day = today() - 1 AND value IS NOT NULL ORDER BY keys_min DESC, value LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| facet | String | What value says of an event: hashtag (kind 1), client, bridge, or note (kind 1: reply, quote or note). |
+| day | Date | Day of created_at, UTC. |
+| value | Nullable(String) | The value of the facet, as the publisher states it; NULL: the values left out, which fewer than 3 keys used or which are not among the 1,000 with the most keys. |
+| events | Nullable(UInt64) | Distinct events seen with the value; NULL in the row of the values left out. |
+| uses | UInt64 | The same number, also of the values left out, where one event counts once for each of its values. |
+| keys_min | Nullable(UInt64) | At least so many keys signed them: the most keys of one insert day; NULL in the row of the values left out. |
+| keys_max | Nullable(UInt64) | At most so many: the sum over the insert days, where a key can count once in each. |
+| insert_days | UInt64 | Insert days that brought events of the row; with 1 the two numbers of keys are equal. |
+| as_of | Nullable(Date) | The last insert day in the count, UTC. |
+
+## bb.facet_month
+
+Statistics view.
+
+The events of each month of created_at and kind by a property of the event itself. Compare a facet of tags with the events at the levels lean and full, and one of content with those at full: the rows of the facet level.
+
+Answers: How large are the events, at which hour of the week are they dated, and which tag names, clients and media hosts do they state?
+
+Cost: ms with a facet and a month: one row per facet, month, kind and value.
+
+```sql
+SELECT value, sum(events) AS events FROM bb.facet_month WHERE facet = 'client' AND month = '2026-11-01' AND value IS NOT NULL GROUP BY value ORDER BY events DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| facet | String | What value says of an event. Of every event: size, hour (of the week of created_at, UTC, 0 = Monday 00:00) and level. Of those stored at lean or full: tag (a tag name), client, bridge, media_host, report_type and note. Of those at full: reaction and nsec. |
+| month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
+| kind | UInt16 | Event kind. |
+| value | Nullable(String) | The value of the facet, as the publisher states it; for size the number of its bucket; NULL: the values left out, which fewer than 3 keys used or which are not among the 1,000 with the most keys. |
+| content_bytes_min | Nullable(UInt64) | Facet size: the smallest number of content bytes of the bucket; else NULL. |
+| content_bytes_max | Nullable(UInt64) | Facet size: the largest number of content bytes of the bucket; else NULL. |
+| events | Nullable(UInt64) | Distinct events seen of the kind with the value; NULL in the row of the values left out. |
+| uses | UInt64 | The same number, also of the values left out, where one event counts once for each of its values. |
+| as_of | Nullable(Date) | The last insert day in the count, UTC. |
+
 ## bb.feed
 
 Lookup view. Parameters: kind UInt16.
@@ -516,6 +645,31 @@ SELECT followed, count() AS followers FROM bb.follows GROUP BY followed ORDER BY
 | follower | String | The author of the current kind 3 that names it, lower-case hex. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
+## bb.headline_log
+
+Statistics view.
+
+The headline numbers as this installation showed them after each closed insert day. Two rows of one name and start are the revision of a past period; a later count never changes a row.
+
+Answers: Which headline numbers did this installation show, on which day?
+
+Cost: ms: some rows per insert day.
+
+```sql
+SELECT insert_day, start, value FROM bb.headline_log WHERE name = 'events_month' ORDER BY start DESC, insert_day DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| insert_day | Date | The cut: the closed insert day whose numbers were shown, UTC. |
+| name | String | The headline. |
+| start | Nullable(Date) | First day of the period of the value, UTC; NULL: all time. |
+| value | Float64 | The value as shown. |
+| relays_covered | Nullable(UInt64) | Relays whose sessions covered the period at the cut; NULL when the value has no coverage. |
+| relays_collected | Nullable(UInt64) | Denominator: relays that collect read in the period; NULL when the value has no coverage. |
+| low_coverage | Nullable(Bool) | The value was shown with the mark of low coverage; NULL when it has no coverage. |
+| written_at | DateTime64(3) | When the row was written, UTC milliseconds. |
+
 ## bb.help
 
 Scan view.
@@ -538,6 +692,35 @@ SELECT view, parameters, answers, cost FROM bb.help
 | answers | String | The question that the view answers. |
 | cost | String | What a read costs; slow: with the columns to filter by. |
 | example | String | A query that runs. |
+
+## bb.holder_month
+
+Statistics view.
+
+Who holds the events of each month of created_at, by relay and by group of relays, with the coverage of the month. It says what this installation saw: another relay can hold the event.
+
+Answers: Which relays, hosts and networks hold the events of a month, and which events are on one of them only?
+
+Cost: under 1 s: some thousand rows per month, with the relays that covered the month.
+
+```sql
+SELECT key, events, notes, on_one_relay FROM bb.holder_month WHERE month = '2026-11-01' AND dim = 'no_other_network' ORDER BY events DESC
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day, from 2020 to 2039. |
+| dim | String | What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network: the events seen on relays of one host or network only. |
+| key | String | rank, cover: the canonical relay (relay map). no_other_host: the host. no_other_network: the network. |
+| position | Nullable(UInt32) | rank, cover: place of the relay by its events of the month, 1: the most; else NULL. |
+| events | UInt64 | Distinct events seen; none of a restricted kind, but in the rank rows. |
+| notes | Nullable(UInt64) | Of them, the events of kind 1; NULL in the rank rows. |
+| on_one_relay | Nullable(UInt64) | Of them, the events seen on exactly one relay; NULL in the rank rows. |
+| relays_collected | Nullable(UInt64) | Denominator: relays that collect read since the start of the month; NULL for a month that history does not ask for. |
+| relays_covered | Nullable(UInt64) | Those of them whose sessions covered the month for every kind that history asks for. |
+| weighted_share | Nullable(Float64) | The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none. |
+| low_coverage | Nullable(Bool) | The share of the relays or the weighted share is below 0.8: do not compare this month with another. |
+| as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.id_checks
 
@@ -571,9 +754,9 @@ SELECT relay, announced_not_served_share, announced_served + announced_not_serve
 
 Statistics view.
 
-Distinct events seen per UTC day of created_at and kind.
+Distinct events seen per UTC day of created_at and kind, with the name, the NIP and the family of the kind.
 
-Answers: How many events have a created_at on this day, per kind?
+Answers: How many events have a created_at on this day, per kind, NIP or family?
 
 Cost: ms: one row per day and kind.
 
@@ -585,6 +768,9 @@ SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GRO
 |---|---|---|
 | day | Date | Day of created_at, UTC. |
 | kind | UInt16 | Event kind. |
+| name | Nullable(String) | Name of the kind in its NIP; NULL for a kind that the registry does not name. |
+| nip | Nullable(String) | The NIP that defines the kind, such as 01 or B0; NULL: none. |
+| family | String | Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name. |
 | events | UInt64 | Distinct events seen. |
 | content_bytes | UInt64 | Bytes of their content as received. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
@@ -658,6 +844,8 @@ SELECT relay_b, shared, jaccard, a_in_b FROM bb.overlap WHERE month = '2026-11-0
 | jaccard | Float64 | shared / (events_a + events_b - shared). |
 | a_in_b | Float64 | shared / events_a: the share of relay_a that relay_b has too. |
 | b_in_a | Float64 | shared / events_b: the share of relay_b that relay_a has too. |
+| covered_share_a | Nullable(Float64) | The share of the month that the sessions covered on relay_a, by its best access and method; NULL when no session asked the month, or history does not ask for it. |
+| covered_share_b | Nullable(Float64) | The same for relay_b. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.presence
@@ -841,6 +1029,32 @@ SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay =
 | ms | Nullable(UInt32) | Time of the check in milliseconds; NULL when not measured. |
 | health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health of the relay after its latest check; NULL when only its host was checked. |
 
+## bb.relay_cover
+
+Statistics view.
+
+How many events of a month a reader of the largest relays sees, relay by relay in the order of their events: the smallest position with share_cum >= 0.5 is how many relays show half. The order is by size, not the smallest set of relays.
+
+Answers: How many of the largest relays show half of the events of a month?
+
+Cost: ms: one row per month and relay.
+
+```sql
+SELECT month, min(position) AS relays FROM bb.relay_cover WHERE share_cum >= 0.5 GROUP BY month ORDER BY month DESC LIMIT 12
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day, from 2020 to 2039. |
+| position | UInt32 | Place of the relay by its events of the month, 1: the most. A relay that adds no event has no row. |
+| relay | String | The canonical relay (relay map). |
+| relay_events | UInt64 | Distinct events of the month seen on the relay. |
+| events | UInt64 | Those that it adds: seen on it and on no relay before it; none of a restricted kind. |
+| notes | UInt64 | Of them, the events of kind 1. |
+| events_cum | UInt64 | What it adds together with every relay before it. |
+| share_cum | Float64 | events_cum over the events of the month on any relay: 1 in the last row. |
+| as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
+
 ## bb.relay_day
 
 Statistics view.
@@ -964,6 +1178,30 @@ SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.relay_list GROUP BY rela
 | marker | Nullable(String) | read or write; NULL for a relay with no marker, which is for both. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
+## bb.relay_list_stats
+
+Statistics view.
+
+What the current relay lists of all authors say (NIP-65): the relays that they name, how long and how old they are, and how many name a relay that is not known or does not answer.
+
+Answers: Which relays do the authors declare, and how long and how old are their lists?
+
+Cost: ms: one row per declared relay, and some more.
+
+```sql
+SELECT key AS relay, authors, write_authors, read_authors FROM bb.relay_list_stats WHERE class = 'relay' ORDER BY authors DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| class | Enum8('relay' = 1, 'size' = 2, 'age' = 3, 'known' = 4, 'active' = 5) | What key says of the current relay lists (kind 10002). |
+| key | String | relay: the canonical relay (relay map). size: relays that a list names; 20: 20 or more. age: the age of the list in whole years. known: not_known, else the state or the health of the listed relay. active: listed or not_listed. |
+| authors | UInt64 | Authors with such a list; for not_listed, those with none. |
+| declarations | Nullable(UInt64) | Classes relay and known: pairs of an author and a listed relay; else NULL. |
+| write_authors | Nullable(UInt64) | Class relay: authors that list it for writing (no marker, or write); else NULL. |
+| read_authors | Nullable(UInt64) | Class relay: authors that list it for reading (no marker, or read); else NULL. |
+| as_of | Nullable(Date) | The insert day of the run that counted the table, UTC. |
+
 ## bb.relay_span
 
 Statistics view.
@@ -1039,6 +1277,59 @@ SELECT relays, events FROM bb.replication_month WHERE month = '2026-11-01' AND k
 | weighted_share | Nullable(Float64) | The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none. |
 | low_coverage | Nullable(Bool) | The share of the relays or the weighted share is below 0.8: do not compare this month with another. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
+
+## bb.replication_summary
+
+Statistics view.
+
+The events of each month of created_at and kind on relays in one row: how many relays an event was seen on, and how many events on one relay only. The whole histogram: bb.replication.
+
+Answers: On how many relays was a typical event of a month seen, and how many events on one relay only?
+
+Cost: under 1 s: one row per month and kind, with the relays that covered the month.
+
+```sql
+SELECT month, events, relays_mean, relays_p50, relays_p90, one_relay_share FROM bb.replication_summary WHERE kind = 1 ORDER BY month DESC LIMIT 12
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| month | Date | Month of created_at, UTC, as its first day. |
+| kind | UInt16 | Event kind. |
+| events | UInt64 | Events of the month and kind seen on a relay. |
+| relays_mean | Float64 | Mean of the canonical relays that were seen holding an event at any time. |
+| relays_p50 | UInt32 | Their median (nearest rank). |
+| relays_p90 | UInt32 | Their 90th percentile (nearest rank). |
+| one_relay | UInt64 | Events seen on one relay only. |
+| one_relay_share | Float64 | one_relay / events. |
+| relays_collected | Nullable(UInt64) | Denominator: relays that collect read since the start of the month; NULL for a month that history does not ask for. |
+| relays_covered | Nullable(UInt64) | Those of them whose sessions covered the month for the kind. |
+| weighted_share | Nullable(Float64) | The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none. |
+| low_coverage | Nullable(Bool) | The share of the relays or the weighted share is below 0.8: do not compare this month with another. |
+| as_of | Nullable(Date) | The last insert day in the count, UTC. |
+
+## bb.seen_day
+
+Statistics view.
+
+What each insert day brought, per month of created_at. The sums over all days are the totals of this installation: events, their content bytes and events on relays.
+
+Answers: How many events, bytes and events on relays does this installation hold, and what did each day of collection bring?
+
+Cost: ms: a few rows per insert day.
+
+```sql
+SELECT sum(events) AS events, sum(content_bytes) AS content_bytes, sum(events_on_relays) AS events_on_relays FROM bb.seen_day
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| insert_day | Date | The day on which this installation stored the events, UTC. |
+| month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
+| events | UInt64 | Events first stored on the insert day. |
+| content_bytes | UInt64 | Bytes of their content as received. |
+| events_on_relays | UInt64 | Pairs of an event and a canonical relay first known on the insert day. |
+| as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
 ## bb.seen_on_no_other
 

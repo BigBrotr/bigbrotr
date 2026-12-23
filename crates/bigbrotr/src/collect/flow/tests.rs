@@ -119,7 +119,12 @@ fn shared(ids: Arc<dyn Ids>, net: &NetMetrics, map: &admit::SharedMap) -> Shared
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(map),
-        (None, Duration::ZERO, true),
+        (
+            None,
+            Duration::ZERO,
+            true,
+            bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
+        ),
         (Arc::new(TokioClock::default()), net),
     )
 }
@@ -1019,9 +1024,23 @@ impl Role {
         limits: governor::Limits,
         wiring: Wiring,
     ) -> Role {
+        Role::start_on(db, &db.postgres_url(), DEADLINE, ids, limits, wiring).await
+    }
+
+    /// `pg`: the URL of every PostgreSQL connection of the role; `away`: the longest time without its schema lock.
+    async fn start_on(
+        db: &TempDb,
+        pg: &str,
+        away: Duration,
+        ids: Arc<dyn Ids>,
+        limits: governor::Limits,
+        wiring: Wiring,
+    ) -> Role {
         // The epoch length of the governor goes to the chain, as in the role.
         let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
-        let writer = db.writer().await.with_inputs(store_chain::Inputs {
+        let store = Arc::new(db.store_on("collect", pg).await);
+        let writer = store.writer().await.unwrap();
+        let writer = writer.with_inputs(store_chain::Inputs {
             epoch: epoch_rx,
             hot: watch::channel(wiring.hot).1,
             cold_quota: wiring.cold_quota,
@@ -1038,7 +1057,6 @@ impl Role {
             cold_per_relay: wiring.cold_per_relay,
         };
         let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
-        let store = Arc::new(db.store_as("collect").await);
         let map = admit::SharedMap::default();
         let shares = Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
@@ -1050,7 +1068,7 @@ impl Role {
         if let Some((table, clock)) = wiring.table {
             (shared.table, shared.clock) = (table, clock);
         }
-        let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
+        let (want, announcers) = admit::wanted_of(db.store_on("collect", pg).await);
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want,
@@ -1086,13 +1104,15 @@ impl Role {
         let stage_in = stage_tx.downgrade();
         let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
         let pool = Pool::new(64 << 20, limits.max, 64 << 20);
-        let schema = SchemaLock::shared(db.store(), super::ROLE)
+        let lock = SchemaLock::shared(&store, super::ROLE)
             .await
             .unwrap()
             .unwrap();
         let (ask, asked) = oneshot::channel();
+        let mut schema = Schema::new(lock, ask);
+        schema.away = away;
         let rows = Rows::start(
-            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Coordination::connect(pg).await.unwrap(),
             shared.table.clone(),
             board.clone(),
             Arc::clone(&actors),
@@ -1108,20 +1128,22 @@ impl Role {
             Arc::clone(&actors),
             shares,
             (out, epoch, neg_tx),
-            (rows, refused_rx, Schema::new(schema, ask)),
+            (rows, refused_rx),
             &store_metrics,
             Summary {
                 tally: tally.clone(),
                 pool: pool.clone(),
                 net: net.clone(),
                 map: Arc::clone(&map),
+                account: Account::default(),
                 gauges: gauges.clone(),
             },
         );
         let (times, times_rx) = mpsc::channel(1);
         let (done, ticked) = mpsc::unbounded_channel();
         let flow = tokio::spawn(flow.run(
-            db.store_as("collect").await,
+            db.store_on("collect", pg).await,
+            schema,
             Steps {
                 times: times_rx,
                 done,
@@ -1392,13 +1414,12 @@ fn from_row(t: &relay_status::Tick) -> Vec<String> {
 // the SQL user `collect`; after PostgreSQL ends its connections and takes no new one for two ticks, the first tick
 // after writes the row again. The history runner gets the governor's `neg` of each tick: `hold` before the first,
 // `may_start` with no `wanted` row, `hold` at a tick that cannot read PostgreSQL, `may_start` again after it. The
-// connection of the schema lock ends with the others and no new one is taken, so the flow asks the role to end, with
-// the error of the take as its cause (#2164: the problem `schema-lost` named none). Source of truth:
-// docs/spec/flow.md#governor (the collection guard closes every live subscription; the row every tick),
-// docs/spec/flow.md#neg (`hold` after a start until the first read and after a tick that cannot read the engines),
-// docs/spec/deploy.md#upgrade (a hold that cannot be taken again ends the role); the guard of a free space below
-// `disk_free_min` = 1 EiB by hand; the text of PostgreSQL for a database that takes no connection. Hostile: PostgreSQL
-// ends the connections of the governor; restricted: the user `collect`.
+// connection of the schema lock ends with the others: the ticks go on while the lock is taken again, and nothing asks
+// the role to end. Source of truth: docs/spec/flow.md#governor (the collection guard closes every live
+// subscription; the row every tick), docs/spec/flow.md#neg (`hold` after a start until the first read and after a tick
+// that cannot read the engines), docs/spec/deploy.md#upgrade (a hold lost by a restart is taken again); the guard of a
+// free space below `disk_free_min` = 1 EiB by hand; pg_locks. Hostile: PostgreSQL ends the connections of the
+// governor; restricted: the user `collect`.
 #[tokio::test]
 async fn governor_row_after_a_postgres_restart() {
     let db = TempDb::new().await;
@@ -1454,14 +1475,6 @@ async fn governor_row_after_a_postgres_restart() {
         .unwrap();
     role.tick(at(10)).await;
     assert_eq!(*role.neg.borrow(), governor::Neg::Hold, "no read of wanted");
-    match (&mut role.asked).await.unwrap() {
-        Asked::Lost(why) => assert!(
-            why.starts_with("the schema lock cannot be taken again: ")
-                && why.contains("is not currently accepting connections"),
-            "{why}"
-        ),
-        asked => panic!("{asked:?}"),
-    }
     role.tick(at(20)).await;
     db.allow_connections(true).await;
     assert_eq!(
@@ -1469,7 +1482,12 @@ async fn governor_row_after_a_postgres_restart() {
         Some((at(0), Live::Closed)),
         "no row while PostgreSQL takes no connection"
     );
+    reached("the lock taken again", || async {
+        shared_holders(&db).await.len() == 1
+    })
+    .await;
     role.tick(at(30)).await;
+    assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(row_at().await, Some((at(30), Live::Closed)));
     assert_eq!(*role.neg.borrow(), governor::Neg::MayStart);
     role.stop().await;
@@ -1532,6 +1550,15 @@ async fn terminate(db: &TempDb, pid: i32) {
         .unwrap();
     reached("the backend ended", || async {
         !shared_holders(db).await.iter().any(|(p, _)| *p == pid)
+    })
+    .await;
+}
+
+/// Waits until the role holds the lock again on a new connection, after the end of its backend `before`.
+async fn taken_again(db: &TempDb, before: i32) {
+    reached("the lock taken again", || async {
+        let now = shared_holders(db).await;
+        now.len() == 1 && now[0].0 != before && now[0].1 == "bigbrotr collect"
     })
     .await;
 }
@@ -1659,9 +1686,7 @@ const SCHEMA_KEY: i64 = 0x6262_7363_6865_6d61;
 /// Takes the schema lock in exclusive mode on the session of the test, as a `migrate` that applies, at the end of the
 /// backend of the role that holds it. The session asks for the lock first, and the session of `other`, a database that
 /// the test has for this, ends the backend while it waits: so PostgreSQL gives it the lock before any take of the role
-/// that sees the end. The role is between two reads of its hold (a tick has ended): a take ended in its middle ends the
-/// role for another cause ("the schema lock is lost again"), and `pg_stat_activity` does not show that middle: a read
-/// that is prepared and not yet executed has the state and the text of one that is over.
+/// that sees the end.
 async fn exclusive_after_end(db: &TempDb, other: &TempDb) {
     let pid: i32 = db
         .postgres()
@@ -1745,13 +1770,7 @@ async fn lost_schema_lock_seen_at_once() {
         let before = shared_holders(&db).await;
         assert_eq!(before.len(), 1, "{before:?}");
         tokio::join!(terminate(&db, before[0].0), role.tick(at(10 * n)));
-        reached("the lock taken again", || async {
-            let now = shared_holders(&db).await;
-            now.len() == 1 && now[0].0 != before[0].0 && now[0].1 == "bigbrotr collect"
-        })
-        .await;
-        // The hold is there before the take is over: the ledgers and the announcement are read under it. A tick goes in
-        // after them, so neither this read of `asked` nor the next end comes in the middle of the take.
+        taken_again(&db, before[0].0).await;
         role.tick(at(10 * n + 5)).await;
         assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty), "end {n}");
     }
@@ -1819,12 +1838,9 @@ async fn lost_schema_lock_taken_again() {
     role.tick(at(0)).await;
     let first = shared_holders(&db).await;
     terminate(&db, first[0].0).await;
+    taken_again(&db, first[0].0).await;
     role.tick(at(10)).await;
     assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty));
-    let again = shared_holders(&db).await;
-    assert_eq!(again.len(), 1, "{again:?}");
-    assert_ne!(again[0].0, first[0].0);
-    assert_eq!(again[0].1, "bigbrotr collect");
 
     // (1) The apply in the gap: the role waits to take the lock again behind the exclusive hold of the test, which
     // writes the ledger row of a later migration as a `migrate` of a newer binary leaves it, then lets go. A whole
@@ -1893,8 +1909,11 @@ async fn lost_schema_lock_taken_again() {
         () = announced(&clock) => {}
     }
     terminate(&db, first[0].0).await;
-    role.tick(at(10)).await;
-    assert_eq!(role.asked.try_recv(), Ok(Asked::Pause(Pause::Migration)));
+    let asked = tokio::time::timeout(DEADLINE, &mut role.asked).await;
+    assert_eq!(
+        asked.expect("no ask in time"),
+        Ok(Asked::Pause(Pause::Migration))
+    );
     let names: Vec<String> = shared_holders(&db)
         .await
         .into_iter()
@@ -2880,7 +2899,12 @@ async fn bandwidth_caps_history() {
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(&map),
-        (derived.bandwidth, Duration::ZERO, true),
+        (
+            derived.bandwidth,
+            Duration::ZERO,
+            true,
+            bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
+        ),
         (Arc::new(TokioClock::default()), &net_metrics),
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
@@ -3093,6 +3117,7 @@ mod alerts;
 mod chain;
 mod dedupe;
 mod evidence;
+mod hold;
 mod pace;
 mod stages;
 mod transfer;
