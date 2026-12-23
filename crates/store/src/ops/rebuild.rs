@@ -8,7 +8,7 @@ use serde::Serialize;
 use tokio_postgres::Client;
 
 use super::bulk::Ids;
-use super::{Hooks, LOCATORS, open_postgres};
+use super::{Hooks, open_postgres};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::pg::rows::derived::{self, Derived, State};
@@ -58,21 +58,6 @@ pub(super) fn insert(tbl: Locator, filter: &str) -> String {
         "INSERT INTO {} ({columns}) SELECT {select} FROM {from} WHERE ({filter}){tags_only}",
         tbl.as_str()
     )
-}
-
-/// The locator that `rebuild <name>` rebuilds, or the reason it refuses the name: no other table is a locator,
-/// a record table is never rebuilt (its rows come from relays), and the statistics tables come at v0.4. The binary
-/// prints the reason as a usage error (docs/spec/cli.md#rebuild: a record table exits 2).
-pub fn locator(name: &str) -> Result<Locator, String> {
-    LOCATORS
-        .into_iter()
-        .find(|l| l.as_str() == name)
-        .ok_or_else(|| {
-            format!(
-                "{name} is no locator: this build rebuilds id_index, tags, by_time and by_author, and never \
-                 a record table such as events, whose rows only relays give"
-            )
-        })
 }
 
 /// A point of a rebuild where a test acts (`Hooks`).
@@ -309,33 +294,7 @@ impl Lock {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCATORS, locator, shown};
-
-    // Property: the names of the four locators are rebuilt and every other name is refused with a reason that names the
-    // locators and the record. Source of truth: the locator list of docs/spec/data.md#locators and the refusal of a
-    // record table in docs/spec/cli.md#rebuild.
-    #[test]
-    fn only_locators_are_rebuilt() {
-        for l in LOCATORS {
-            assert_eq!(locator(l.as_str()), Ok(l));
-        }
-        for name in [
-            "events",
-            "sightings",
-            "sessions",
-            "relay_day",
-            "by_arrival",
-            "",
-            "ID_INDEX",
-        ] {
-            let reason = locator(name).unwrap_err();
-            assert!(
-                reason.contains("id_index, tags, by_time and by_author"),
-                "{reason}"
-            );
-            assert!(reason.contains("record table"), "{reason}");
-        }
-    }
+    use super::shown;
 
     // Property: a partition id reads as its month, and the overflow partitions by their range. Source of truth: the
     // partition expression of docs/spec/data.md#events (0 before 2020, 1 from 2040).
