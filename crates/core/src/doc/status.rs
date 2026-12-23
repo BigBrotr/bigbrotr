@@ -53,6 +53,9 @@ pub struct StatusDoc {
     /// No input of `config env` changed after its last run.
     pub generated_current: Option<bool>,
     pub schema: SchemaVersions,
+    /// The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is
+    /// null because none is to run.
+    pub collects: bool,
     pub roles: Roles,
     /// What collect has written since the first start; null before the first acknowledged epoch.
     pub seen: Option<Seen>,

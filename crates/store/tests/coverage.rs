@@ -12,7 +12,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::{HistorySum, Refused};
+use bigbrotr_store::coverage::{Cut, HistorySum, Refused};
 use bigbrotr_store::testkit::TempDb;
 
 /// The time of the reads: 2026-12-09 00:00:00 UTC, in ms.
@@ -2207,4 +2207,55 @@ async fn deletion_targets_many() {
     );
     let cut = read_targets(&store, ASKED, (FROM, TO), 20, 5).await;
     assert_eq!(cut, whole[..20]);
+}
+
+// Property: `cuts` gives the NIP-77 sessions of one relay that the room of `wanted` cut (`neg`, `no_credit`, a window
+// with a length), from a second on, by `t_from` and then by end: none that covers nothing (the credit stopped it), none
+// that ended in another way, no walk, no live recovery and no row of another relay, and of two rows of one session the
+// later. Restricted: read as the ClickHouse user `collect`. Source of truth: the rows, and docs/spec/collect.md#nip77,
+// "Unserved ids", by hand.
+#[tokio::test]
+async fn cuts_of_one_relay() {
+    let db = TempDb::without_fsync().await;
+    let ch = db.clickhouse();
+    let rows = [
+        // (id, relay, method, status, t_from, t_to, missing, remote_ids, ended)
+        (1, 7, "neg", "no_credit", 500, 900, 3, 600, 2_000_000),
+        (2, 7, "neg", "no_credit", 300, 500, 4, 700, 3_000_000),
+        (3, 7, "neg", "no_credit", 300, 600, 5, 800, 4_000_000),
+        (4, 7, "neg", "no_credit", 100, 300, 6, 900, 5_000_000),
+        (5, 7, "neg", "no_credit", 400, 400, 9, 100, 5_000_000),
+        (6, 7, "neg", "ok", 500, 900, 9, 100, 5_000_000),
+        (7, 7, "req", "no_credit", 500, 900, 9, 100, 5_000_000),
+        (8, 8, "neg", "no_credit", 500, 900, 9, 100, 5_000_000),
+        (9, 7, "neg", "open", 500, 900, 0, 0, 1_000_000),
+        (9, 7, "neg", "no_credit", 700, 900, 1, 200, 6_000_000),
+    ];
+    for (id, relay, method, status, t_from, t_to, missing, remote_ids, ended) in rows {
+        ch.query(&format!(
+            "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, missing, remote_ids, tls, \
+             status) SELECT {id}, {relay}, 'anon', '{method}', {t_from}, {t_to}, fromUnixTimestamp64Milli(1000000), \
+             fromUnixTimestamp64Milli({ended}), {missing}, {remote_ids}, 'none', '{status}'"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    }
+    let cut = |t_from, t_to, missing, remote_ids, ended_ms| Cut {
+        window: Window { t_from, t_to },
+        missing,
+        remote_ids,
+        ended_ms,
+    };
+    let store = db.store_as("collect").await;
+    assert_eq!(
+        store.cuts(RelayId(7), 300).await.unwrap(),
+        [
+            cut(300, 500, 4, 700, 3_000_000),
+            cut(300, 600, 5, 800, 4_000_000),
+            cut(500, 900, 3, 600, 2_000_000),
+            cut(700, 900, 1, 200, 6_000_000),
+        ]
+    );
+    assert_eq!(store.cuts(RelayId(9), 0).await.unwrap(), []);
 }

@@ -474,7 +474,7 @@ fn verdict_and_a_rule_that_goes() {
         (
             VerdictState::Fail,
             Some("RecordPartBroken"),
-            vec!["bigbrotr doctor --json".to_owned()]
+            vec!["bigbrotr doctor --report".to_owned()]
         )
     );
     i.backup = None;
@@ -733,13 +733,18 @@ const INPUTS: [(&str, Edit, Edit, Edit); 16] = [
 // alerts::a_reading_that_fails_ends_no_alert. Property: while a rule fires, a tick that did not read its input leaves
 // its row as it was, `since` and value included, with no change to post and the verdict as it was, also when that tick
 // is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
-// fire starts at no such tick. Every rule is in the table but three: the rows of `RefusedHigh` and `ListedRelayDown`
-// always hold a value, and `RoleDown` has `a_restart_of_maintain_ends_no_restarts_alert`. Source of truth:
-// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
+// fire starts at no such tick. Every rule is in the table but four: the rows of `RefusedHigh`, `ListedRelayDown` and
+// `RelayMapCycle` always hold a value, and `RoleDown` has `a_restart_of_maintain_ends_no_restarts_alert`. Source of
+// truth: docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
 #[test]
 fn a_reading_that_fails_ends_no_alert() {
     let mut names: Vec<&str> = INPUTS.iter().map(|r| r.0).collect();
-    names.extend(["RefusedHigh", "ListedRelayDown", "RoleDown"]);
+    names.extend([
+        "RefusedHigh",
+        "ListedRelayDown",
+        "RelayMapCycle",
+        "RoleDown",
+    ]);
     names.sort_unstable();
     names.dedup();
     let mut all: Vec<&str> = RULES.iter().map(|r| r.name).collect();

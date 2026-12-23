@@ -42,15 +42,16 @@ impl Stopped {
     }
 }
 
-/// The start of `role`, before it reads its file or its secrets: its time, and the row of the last clean stop says
-/// `running` again (docs/spec/data.md#postgresql, `role_status`). A start that fails after this leaves a row that grows
-/// old. With no PostgreSQL to write into, the start goes on: it ends with the words of that failure.
+/// The start of `role`, before it reads its file or any secret but the password of PostgreSQL: its time, and the row of
+/// the last clean stop says `running` again (docs/spec/data.md#postgresql, `role_status`). A start that fails after this
+/// leaves a row that grows old. With no PostgreSQL to write into, the start goes on: it ends with the words of that
+/// failure.
 pub(crate) fn starts(role: Role) -> SystemTime {
     let since = SystemTime::now();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
-    if let (Ok(pg), Ok(runtime)) = (std::env::var("BIGBROTR_POSTGRES_URL"), runtime) {
+    if let (Ok(Some(pg)), Ok(runtime)) = (crate::login::postgres(&crate::env), runtime) {
         let written = runtime.block_on(async {
             Coordination::connect(&pg)
                 .await?

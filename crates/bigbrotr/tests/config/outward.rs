@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::role::for_role;
-use crate::config::{Service, identity};
+use crate::config::{Service, Setting, identity};
 
 const RELAYS: &str = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
 const MEMORY: &str = "[resources]\nmemory = \"11GB\"\n";
@@ -407,6 +407,36 @@ fn probe_key_files() {
     }
 }
 
+/// Property: the row of a boolean shows its value, the one of the file as the default, on a terminal and in a pipe; a
+/// `false` that the file writes is what this build does, so it has no "not applied in this build". Source of truth: the
+/// values written here and docs/spec/config.md#config-check.
+#[test]
+fn boolean_rows() {
+    let tables =
+        "[census]\nwrite_probe = false\n[census.publish]\nenabled = false\nextended = true\n";
+    let path = whole("booleans", "", tables);
+    let rows = [
+        ("census.write_probe", "false", "bigbrotr.toml:6", true),
+        ("census.publish.enabled", "false", "bigbrotr.toml:8", true),
+        ("census.publish.extended", "true", "bigbrotr.toml:9", false),
+        ("rank.publish.enabled", "false", "default", true),
+    ];
+    let (_, text) = run(&path, &[], false, &PLAIN);
+    let (doc, terminal) = on_terminal(&path, &[]);
+    for (key, shown, origin, applied) in rows {
+        let of = |v: &&Setting| v.key == key;
+        let row = doc.values.iter().find(of).unwrap();
+        assert_eq!(row.value.to_string(), shown, "{key}");
+        assert_eq!(row.not_applied.is_none(), applied, "{key}");
+        let line = format!("{key}\t{shown}\t{origin}");
+        assert!(text.lines().any(|l| l.starts_with(&line)), "{line}: {text}");
+        let (_, name) = key.rsplit_once('.').unwrap();
+        let words = [name, shown, origin];
+        let same = |l: &str| l.split_whitespace().eq(words);
+        assert!(terminal.lines().any(same), "{words:?}: {terminal}");
+    }
+}
+
 /// Property: one key as the probe key and the identity key, or as the probe key and the key of `key_file`, also once in
 /// the `nsec` and once in the hex form, is an error with its npub, whether a value uses the keys or not; three keys
 /// pass. Source of truth: "One separation rule" of docs/spec/security.md#secrets and the vector test of NIP-19.
@@ -574,20 +604,60 @@ fn tor_fixed_part() {
     assert!(plain["collect"]["need_bytes"].as_u64() < doc["collect"]["need_bytes"].as_u64());
 }
 
-/// Property: a file in which every kind is `skip` passes, also with `--strict`, and says that collect does not run;
-/// `provenance = "off"` still warns. Source of truth: docs/spec/config.md#questions (the answer `nothing`).
+/// Property: a file in which every kind is `skip` passes, also with `--strict`, and says that collect does not run, and
+/// no number of it speaks of an event, a live socket or a need of collect. Keys of collect that an edit left there
+/// change nothing of that; `provenance = "off"` still warns, and one rule that keeps a kind starts collect again. Source
+/// of truth: docs/spec/config.md#questions (the answer `nothing`) and #shares (the fixed part, 2 GiB).
 #[test]
-fn every_kind_skip_measures_only() {
+fn monitor_only_check() {
     let skip = "default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n";
-    let path = whole("measure", skip, "");
-    let (code, doc) = check(&path, &["--strict"]);
-    assert_eq!(code, 0, "{doc}");
     let line =
         "collect does not run: every kind is skip; census measures the relays of [collect] relays";
-    assert_eq!(doc["notes"], serde_json::json!([line]));
-    let (_, text) = shown(&path, &[]);
-    assert!(text.contains(&format!("note\t{line}\n")), "{text}");
-    on_terminal(&path, &[]);
+    let left = "since = \"2 years\"\nkeep = \"6 months\"\nmax_event_size = \"200KB\"\n";
+    let connections = "connections = 40\ntransfer_per_month = \"1GB\"\n";
+    for (name, collect, tables) in [
+        ("measure", skip.to_owned(), ""),
+        (
+            "measure-left",
+            format!("{left}{skip}\"0\" = \"skip\"\n"),
+            connections,
+        ),
+    ] {
+        let path = whole(name, &collect, tables);
+        let (code, doc) = check(&path, &["--strict"]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["notes"], serde_json::json!([line]));
+        assert_eq!(doc["estimate"]["collects"], false);
+        for (part, key, number) in [
+            ("collect", "need_bytes", 2 * 1_073_741_824_u64),
+            ("collect", "sockets", 0),
+            ("estimate", "events_per_day", 0),
+            ("estimate", "history_bytes", 0),
+            ("traffic", "live_month_bytes", 0),
+        ] {
+            assert_eq!(doc[part][key], number, "{name}: {part}.{key}");
+        }
+        assert_eq!(doc["estimate"]["months_to_history_guard"], Value::Null);
+        let (_, text) = shown(&path, &[]);
+        assert!(text.contains(&format!("note\t{line}\n")), "{text}");
+        let (_, text) = on_terminal(&path, &[]);
+        for part in ["\ncollect ", "\ntraffic ", "\nestimate "] {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
+        let filters = text.lines().filter(|l| l.starts_with("filters "));
+        let filters: Vec<&str> = filters.map(|l| l["filters ".len()..].trim()).collect();
+        assert_eq!(filters, ["no kind: collect does not run"], "{text}");
+    }
     let off = whole("measure-off", &format!("provenance = \"off\"\n{skip}"), "");
     assert_eq!(check(&off, &["--strict"]).0, 3);
+
+    let one = whole("measure-one", &format!("{skip}\"1\" = \"meta\"\n"), "");
+    let (code, doc) = check(&one, &["--strict"]);
+    assert_eq!(
+        (code, &doc["estimate"]["collects"]),
+        (0, &Value::Bool(true))
+    );
+    assert!(!doc["notes"].to_string().contains("collect does not run"));
+    let (_, text) = on_terminal(&one, &[]);
+    assert!(text.contains("\ncollect "), "{text}");
 }

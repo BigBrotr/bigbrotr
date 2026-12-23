@@ -150,11 +150,13 @@ pub fn band_lines(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Ba
     }
 }
 
-/// The form of a result. A `neg` session is all or nothing (docs/spec/data.md#sessions).
+/// The form of a result. A `neg` session covers its window when it ends `ok` or when the room of `wanted` cut it: its
+/// row then holds the stretch that it covers (docs/spec/data.md#sessions).
 fn form(method: Method, status: Status) -> Form {
     match status {
         Status::Ok => COVERED,
         Status::Open => RUNNING,
+        Status::NoCredit => PARTLY,
         status if status.covers_nothing() || method == Method::Neg => NOTHING,
         _ => PARTLY,
     }

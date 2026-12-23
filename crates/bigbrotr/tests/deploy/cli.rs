@@ -1,8 +1,7 @@
 //! The `cli` service of an install folder (docs/spec/deploy.md#compose-yaml, #cli-secrets): `./bigbrotr restore` in
-//! it finds the secret file of each SQL user, so restore passes its user step on empty engines. Until the release
-//! compose.yaml exists (#564), the `cli` service is the one of the spec: its block in docs/spec/deploy.md, as
-//! `docker compose config` resolves it. The test runs that service beside the engines and the S3 server of the dev
-//! compose.yaml. The truths: the login of ClickHouse with the password of each file, the grants it enforces, and the
+//! it finds the secret file of each SQL user, so restore passes its user step on empty engines. The `cli` service is the
+//! one of the release compose.yaml, as `docker compose config` resolves it. The test runs that service beside the
+//! engines and the S3 server of the dev compose.yaml. The truths: the login of ClickHouse with the password of each file, the grants it enforces, and the
 //! exit code and the text of the binary.
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -12,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 use bigbrotr_store::migrations::users::USERS;
 use serde_json::{Value, json};
 
+use super::stack::release_compose;
 use super::{Project, read, root};
 
 /// The bucket of this test on its own S3 server, and the one key of that server (compose.yaml, `s3-identities`).
@@ -32,22 +32,11 @@ const BINARY: &str = "/usr/local/bin/bigbrotr";
 /// Where the `cli` of the test finds the seed list, beside the configuration file.
 const SEEDS: &str = "/etc/bigbrotr/seeds.txt";
 
-/// The block of the release compose.yaml in docs/spec/deploy.md#compose-yaml.
-pub(super) fn spec_compose() -> String {
-    let text = read("docs/spec/deploy.md");
-    let start = text
-        .find("```yaml\n# compose.yaml ·")
-        .expect("docs/spec/deploy.md has the block of the release compose.yaml")
-        + "```yaml\n".len();
-    let end = start + text[start..].find("\n```").unwrap() + 1;
-    text[start..end].to_owned()
-}
-
-/// The `cli` service of the spec as Compose resolves it for the install folder `dir`, run as the uid and gid of this
+/// The `cli` service of the release as Compose resolves it for the install folder `dir`, run as the uid and gid of this
 /// process: the owner of the secret files that the test writes, as `init` makes it (docs/spec/deploy.md#secrets).
-fn spec_cli(dir: &Path) -> Value {
+fn release_cli(dir: &Path) -> Value {
     let file = dir.with_extension("yaml");
-    std::fs::write(&file, spec_compose()).unwrap();
+    std::fs::write(&file, release_compose()).unwrap();
     let me = std::fs::metadata("/proc/self").unwrap();
     let mut cmd = Command::new("docker");
     cmd.args(["compose", "-f"])
@@ -75,7 +64,7 @@ fn spec_cli(dir: &Path) -> Value {
     let out = cmd.output().unwrap();
     assert!(
         out.status.success(),
-        "docker compose config of the spec: {}",
+        "docker compose config of the release: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -176,13 +165,14 @@ fn logged_in(project: &Project, passwords: &[(&str, String)]) -> Vec<String> {
         .collect()
 }
 
-// Property: in an install folder whose `cli` service is the one of docs/spec/deploy.md#compose-yaml, after a backup and
+// Property: in an install folder with the `cli` service of the release compose.yaml, after a backup and
 // new empty engines with new passwords in secrets/, `./bigbrotr restore <id> --confirm=<id>` passes its user step:
 // `collect`, `census` and `reader` (USERS) each log in with the password of its file and not with the one the
 // migration files give, and each has its own grants (census and reader read the restored row and may not insert,
 // collect reads it). Hostile: with `ch_census` missing, and then with `ch_reader` unreadable, restore exits 2, names the
-// file by its path in the `cli` container, and sets no password; `backup run` with `bigbrotr.toml` missing, and then
-// unreadable, exits 2 (it has no `disk_free_min`) and leaves the target empty. Race: two restores at once in the
+// file by its path in the `cli` container, and sets no password; `backup run` with `bigbrotr.toml` missing starts
+// no container and makes no folder of that name, with one that it cannot read it exits 2 (it has no `disk_free_min`),
+// and both leave the target empty. Race: two restores at once in the
 // folder, after the two failed ones, and beside them a `backup run` whose `-c` names no file; one restore ends 0, the
 // other is refused (the job lock, then the record it restored), the backup is refused and the target keeps exactly
 // the files of the one backup. Restricted: the `cli` runs with the user, the read-only root and the dropped
@@ -206,7 +196,7 @@ fn restore_sets_each_user_from_its_file() {
     let toml = read("config/tracer.toml");
     std::fs::write(dir.join("bigbrotr.toml"), &toml).unwrap();
 
-    let mut cli = spec_cli(&dir);
+    let mut cli = release_cli(&dir);
     // The binary of this build over the entry point of the release image.
     cli["image"] = json!(BASE);
     cli["entrypoint"] = json!([BINARY]);
@@ -291,9 +281,8 @@ fn restore_sets_each_user_from_its_file() {
          VALUES (now64(3) - 86400 * 400, '', 'all', '{}')",
     );
 
-    // Hostile: backup run with no configuration that it can read. A file that is missing in the folder (Docker then
-    // makes the source of the mount, an empty folder), then a file of mode 000: each is refused, and the target stays
-    // empty.
+    // Hostile: backup run with no configuration that it can read. A file that is missing in the folder: Docker starts
+    // no container and makes no folder in its place. Then a file of mode 000. The target stays empty.
     let config = dir.join("bigbrotr.toml");
     let backup = |global: &[&str]| bb(&dir, &[global, &["backup", "run", "--json"]].concat());
     let refused = |case: &str, (code, text): (Option<i32>, String)| {
@@ -307,11 +296,11 @@ fn restore_sets_each_user_from_its_file() {
         );
     };
     std::fs::remove_file(&config).unwrap();
-    let out = backup(&[]).output().unwrap();
-    std::fs::remove_dir(&config)
-        .expect("Docker made the missing source of the mount, an empty folder");
+    let (code, text) = ended(&backup(&[]).output().unwrap());
+    assert_ne!(code, Some(0), "backup run with no bigbrotr.toml: {text}");
+    assert!(text.contains("bind source path does not exist"), "{text}");
+    std::fs::symlink_metadata(&config).expect_err("a folder in the place of bigbrotr.toml");
     std::fs::write(&config, &toml).unwrap();
-    refused("bigbrotr.toml missing", ended(&out));
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000)).unwrap();
     let out = backup(&[]).output().unwrap();
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();

@@ -33,8 +33,8 @@ const TABLES: Tables = Tables {
 /// The recipe of docs/spec/api.md#sql-recipes that counts one pair from the record.
 const RECIPE: u32 = 13;
 
-/// The content groups of a month take most of the time of an answer, whatever the items of the page: up to 1.05 s for
-/// 1,000 relays with this many months at once, measured.
+/// The content groups of a month take most of the time of an answer, whatever the items of the page. A page of `MONTHS`
+/// months of 1,000 relays with 2 CPU slots, measured: 0.3 to 1.8 s with this many at once, 0.6 to 3.6 s one by one.
 const MONTHS_AT_ONCE: usize = 4;
 /// The months of a page at most, so that its groups fit the time of a request. A start value: one year.
 const MONTHS: usize = 12;

@@ -38,6 +38,8 @@ pub(crate) fn for_role(
         let derived = file.derived(&config, seeds);
         (config, derived)
     });
+    // Serve reads the values that need a key, to show them, and signs with none.
+    file.needs.all.retain(|need| need.role == service.name());
     match start {
         Some((config, derived)) if file.errors.is_empty() => Ok(Start {
             config,
@@ -90,7 +92,7 @@ pub(crate) fn role_file(config: &Config, service: Service) -> String {
     let default = Config::default();
     let mut text = String::new();
     let mut table = "";
-    for key in KEYS.iter().filter(|k| k.readers.contains(&service)) {
+    for key in KEYS.iter().filter(|k| k.read_by(service)) {
         let value = (key.write)(config);
         let Some(written) = value.as_ref().filter(|_| value != (key.write)(&default)) else {
             continue;
@@ -127,7 +129,7 @@ pub(crate) struct Given<'a> {
 )]
 pub(crate) fn role_hash(config: &Config, service: Service, given: &Given<'_>) -> String {
     let (backup, instance, secrets): (bool, bool, &[&str]) = match service {
-        Service::Collect | Service::Census => (false, false, &[]),
+        Service::Collect | Service::Census | Service::Serve => (false, false, &[]),
         Service::Migrate => (true, false, &[]),
         Service::Maintain => (
             true,

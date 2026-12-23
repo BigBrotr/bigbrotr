@@ -32,6 +32,7 @@ use bigbrotr_core::doc::{
     every_key_required,
 };
 use bigbrotr_core::pace::HOST_PER_HOUR;
+use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
 use bigbrotr_store::Error;
@@ -54,6 +55,7 @@ use crate::alerts;
 use crate::cli::{Class, Failure, Global, Out, StatusArgs, StatusPart, Style};
 use crate::config::{Config, Derived, Relays};
 use crate::date::{Date, unix_ms};
+use crate::login::User;
 use crate::render::form::{float, whole};
 use crate::render::status as text;
 use parts::{MonthsRow, PartitionBytes, PartitionName};
@@ -141,6 +143,8 @@ pub(crate) const SETUP: &str = "setup";
 pub(crate) const BACKUP_TARGET: &str = "backup_target";
 /// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
 pub(crate) const MIGRATION: &str = "migration";
+/// The key of the removal that `keep` has announced, in the same `fields`.
+pub(crate) const KEEP: &str = "keep";
 /// The `alert_state` row of the last heartbeat request.
 pub(crate) const HEARTBEAT: &str = "heartbeat";
 
@@ -194,7 +198,7 @@ fn role_state(row: &RoleStatus, now_ms: i64) -> (RoleState, u64) {
     (state, unsigned(age_ms / 1000))
 }
 
-fn census(row: &RoleStatus, now_ms: i64) -> CensusStatus {
+pub(crate) fn census(row: &RoleStatus, now_ms: i64) -> CensusStatus {
     let (state, heartbeat_age_s) = role_state(row, now_ms);
     CensusStatus {
         state,
@@ -213,7 +217,7 @@ fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
         since_ms: unix_ms(row.since),
         heartbeat_age_s,
         next: field(row, "next").unwrap_or_default(),
-        keep: None,
+        keep: field(row, KEEP),
         text_index: None,
         rank: None,
         migration: field(row, MIGRATION),
@@ -437,7 +441,9 @@ fn chain_p95(epochs: &[Batch]) -> Option<f64> {
 /// The document and the view of `rows` at `now_ms`, with the limits of `derived`.
 pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View, Unread> {
     let g = rows.governor.as_ref().ok_or(Unread::NoRow)?;
-    let collect = match g.stages.get("collect") {
+    // Where collect does not run, a part in the row is of a collect that an earlier file ran.
+    let part = g.stages.get("collect").filter(|_| derived.collects);
+    let collect = match part {
         None => None,
         Some(part) => {
             let c: Collect =
@@ -582,6 +588,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             clickhouse: None,
             postgres: rows.postgres_schema.and_then(|v| u32::try_from(v).ok()),
         },
+        collects: derived.collects,
         roles,
         seen: rows.seen.as_ref().map(|s| seen_doc(s, now_ms)),
         traffic: limits
@@ -880,12 +887,16 @@ impl RelayDoc {
 /// Why `status` printed no state.
 pub(crate) enum Failed {
     Store(Error),
-    Unread(Unread),
+    /// The reason, and the role that writes the `governor` row: collect, or maintain where the file runs no collect.
+    Unread(Unread, &'static str),
     /// The views gave no counts of the census.
     Counts(LookupError),
     NoRelay(String),
-    /// A relay of the registry with no `relay_status` row: collect has not written it yet.
-    NoRelayRow(String),
+    /// A relay of the registry with no `relay_status` row of now: collect has not written it yet, or none is to run.
+    NoRelayRow {
+        url: String,
+        collects: bool,
+    },
 }
 
 /// The view of the database of `postgres_url` at `now_ms`.
@@ -898,21 +909,28 @@ pub(crate) async fn view(
         .await
         .map_err(Failed::Store)?;
     let rows = read(&mut c, instant(now_ms)).await.map_err(Failed::Store)?;
-    build(&rows, derived, now_ms).map_err(Failed::Unread)
+    let writer = if derived.collects {
+        "collect"
+    } else {
+        "maintain"
+    };
+    build(&rows, derived, now_ms).map_err(|why| Failed::Unread(why, writer))
 }
 
-/// The row of the relay of `url`. Only a URL of no relay is "not found": a relay with no row yet cannot answer.
+/// The row of the relay of `url`. Only a URL of no relay is "not found": a relay with no row yet cannot answer, and
+/// neither can one whose row an earlier file's collect left where none runs (`collects`).
 async fn relay(
     postgres_url: &str,
     url: &RelayUrl,
     cold_per_relay: u64,
+    collects: bool,
 ) -> Result<RelayDoc, Failed> {
     let c = Coordination::connect(postgres_url)
         .await
         .map_err(Failed::Store)?;
     let now_ms = crate::date::now_ms();
     match c.relay(url).await.map_err(Failed::Store)? {
-        RelayLookup::Row(r) => {
+        RelayLookup::Row(r) if collects => {
             let host = c.url_host(url, instant(now_ms)).await;
             // `None` is a host with no relay: this one left the registry between the two reads.
             let Some((counts, host)) = host.map_err(Failed::Store)? else {
@@ -922,7 +940,10 @@ async fn relay(
             Ok(RelayDoc::of(url.as_str(), &r, cold_per_relay, host))
         }
         RelayLookup::NoRelay => Err(Failed::NoRelay(url.as_str().to_owned())),
-        RelayLookup::NoRow => Err(Failed::NoRelayRow(url.as_str().to_owned())),
+        RelayLookup::Row(_) | RelayLookup::NoRow => {
+            let url = url.as_str().to_owned();
+            Err(Failed::NoRelayRow { url, collects })
+        }
     }
 }
 
@@ -942,7 +963,8 @@ async fn out_of_live(
         .map_err(Failed::Store)?;
     let collect = v.doc.roles.collect.as_ref();
     let collect = collect.map(|c| (c.state, c.heartbeat_age_s));
-    Ok(relays::document(&rows, only, collect, now_ms))
+    let collects = v.doc.collects;
+    Ok(relays::document(&rows, only, collects, collect, now_ms))
 }
 
 /// The time between two screens of `--watch`.
@@ -958,6 +980,7 @@ enum Source {
     Relay {
         url: RelayUrl,
         cold_per_relay: u64,
+        collects: bool,
     },
     /// The census counts, from both engines, with the canary pool of the file and what it turns on.
     Census {
@@ -1010,7 +1033,7 @@ impl Source {
             Some(StatusPart::Census) => {
                 let (config, _) =
                     crate::checked_file(global, out, "status census has no canary pool to show")?;
-                let (clickhouse, _) = crate::engines(out)?;
+                let (clickhouse, _) = crate::engines(User::Reader, out)?;
                 Ok(Source::Census {
                     clickhouse,
                     pools: crate::census::pools(&config),
@@ -1028,6 +1051,7 @@ impl Source {
                 Ok(Source::Relay {
                     url,
                     cold_per_relay: derived.collect.cold_per_relay,
+                    collects: derived.collects,
                 })
             }
         }
@@ -1060,7 +1084,8 @@ impl Source {
             Source::Relay {
                 url,
                 cold_per_relay,
-            } => relay(postgres_url, url, *cold_per_relay)
+                collects,
+            } => relay(postgres_url, url, *cold_per_relay, *collects)
                 .await
                 .map(|doc| Reading::Relay(Box::new(doc))),
             Source::Census {
@@ -1150,21 +1175,24 @@ impl Failed {
             Failed::Counts(e) => {
                 Failure::internal("status census has no document".into(), e.to_string()).print(out)
             }
-            Failed::Unread(Unread::NoRow) => Failure::unavailable(
+            Failed::Unread(Unread::NoRow, writer) => Failure::unavailable(
                 ProblemType::NoStatus,
-                "collect has written no status row yet".into(),
-                "the governor row appears at the first governor tick of collect, 10 s after its start"
-                    .into(),
-                vec!["docker compose up -d collect".into()],
+                format!("{writer} has written no status row yet"),
+                format!(
+                    "the governor row appears at the first governor tick of {writer}, about 10 s after its start"
+                ),
+                text::start(writer).to_vec(),
             )
             .print(out),
-            Failed::Unread(Unread::Store(key)) => status_row(
+            Failed::Unread(Unread::Store(key), writer) => status_row(
                 "the store",
+                writer,
                 format!("stages.store has no {key}: the governor writes it with each row"),
             )
             .print(out),
-            Failed::Unread(Unread::Collect(why)) => status_row(
+            Failed::Unread(Unread::Collect(why), writer) => status_row(
                 "collect",
+                writer,
                 format!("stages.collect: {}", crate::render::inert(why)),
             )
             .print(out),
@@ -1178,7 +1206,23 @@ impl Failed {
                 vec!["bigbrotr relay list".into()],
             )
             .print(out),
-            Failed::NoRelayRow(url) => Failure::unavailable(
+            Failed::NoRelayRow {
+                url,
+                collects: false,
+            } => Failure::unavailable(
+                ProblemType::NoStatus,
+                "no collect runs, so this relay has no status".into(),
+                format!(
+                    "{}: every kind of the configuration is skip; the census measures the relay",
+                    crate::render::inert(url)
+                ),
+                vec![format!(
+                    "bigbrotr relay show {}",
+                    shell_word(&crate::render::inert(url))
+                )],
+            )
+            .print(out),
+            Failed::NoRelayRow { url, .. } => Failure::unavailable(
                 ProblemType::NoStatus,
                 "collect has not written the status row of this relay yet".into(),
                 format!(
@@ -1193,14 +1237,14 @@ impl Failed {
 }
 
 /// A part of the governor row that no governor of this build writes: an older build, a crashed or foreign writer.
-/// `part` as the title names it: `the store` or `collect`.
-fn status_row(part: &str, detail: String) -> Failure {
+/// `part` as the title names it: `the store` or `collect`; `writer` is the role that writes the row.
+fn status_row(part: &str, writer: &str, detail: String) -> Failure {
     Failure::new(
         Class::Runtime,
         ProblemType::StatusRow,
         format!("the part of {part} in the governor row cannot be read"),
         detail,
-        vec!["docker compose logs collect --tail 50".into()],
+        vec![format!("docker compose logs {writer} --tail 50")],
     )
 }
 

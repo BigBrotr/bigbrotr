@@ -47,6 +47,6 @@ $ bigbrotr doctor
                       the gap is fetched again
     bigbrotr doctor   should then show 0
   If it comes back after reconcile, open an issue and attach:
-    bigbrotr doctor --json
+    bigbrotr doctor --report > report.json
 $ echo $?
 3

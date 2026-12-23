@@ -25,6 +25,12 @@ pub const BACKUP: &str = "backup";
 /// `args.by` of the row of a backup run. `backup verify` writes a row `backup` too, and its end is no backup.
 pub const BACKUP_RUN: &str = "backup run";
 
+/// The job of the compaction (`ops::compact`), which keeps one row.
+pub(crate) const COMPACT: &str = "compact";
+/// The key of its checkpoint with the end, Unix ms, of the first of the last runs that each left a partition; absent
+/// when the last run left none.
+pub(crate) const WAITS_SINCE: &str = "waits_since";
+
 /// The job of `restore`: its row, `done` with `args.id` = the backup, is the mark that `migrate` reads
 /// (docs/spec/deploy.md#upgrade).
 pub const RESTORE: &str = "restore";
@@ -103,6 +109,23 @@ pub async fn states(
     .iter()
     .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
     .collect()
+}
+
+/// The `args` of the `queued` row of the job `name`, such as the announcement of `keep`; `None` with no such row and
+/// with one that has none.
+pub async fn queued_args(
+    c: &impl GenericClient,
+    name: &str,
+) -> Result<Option<serde_json::Value>, Error> {
+    let at = "read the queued row of a job";
+    let row = c
+        .query_opt(
+            "SELECT args FROM job WHERE name = $1 AND state = 'queued'",
+            &[&name],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map_or(Ok(None), |row| json(&row, 0, at))
 }
 
 /// Whether a job waits or runs whose name starts with `prefix`, which holds no `%` and no `_`.
@@ -672,6 +695,42 @@ async fn raises(c: &impl GenericClient, kinds: &[u16], imports: &[u16]) -> Resul
     Ok(raises)
 }
 
+/// How far the jobs of maintain are (docs/spec/flow.md#metrics), from one committed state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JobsDone {
+    /// The lowest `done_ins` of the tables of the day job that hold a day; `None`: none of them does.
+    pub day: Option<i32>,
+    /// The end, Unix ms, of the first daily compaction that left a partition; `None`: the last one left none.
+    pub waits_since: Option<i64>,
+    /// The start of the newest backup run that is `done`, of those that ended by the time of the read, as for
+    /// `BackupFacts::done_at`.
+    pub backup: Option<SystemTime>,
+}
+
+/// The facts of `Coordination::jobs_done`, in one statement.
+async fn jobs_done(
+    c: &impl GenericClient,
+    tables: &[&str],
+    now: SystemTime,
+) -> Result<JobsDone, Error> {
+    let at = "read how far the jobs are";
+    let row = c
+        .query_one(
+            "SELECT (SELECT min(done_ins) FROM derived WHERE tbl = ANY($1) AND done_ins > 0), \
+                    (SELECT checkpoint -> $3 FROM job WHERE name = $2 ORDER BY id DESC LIMIT 1), \
+                    (SELECT max(started) FROM job \
+                     WHERE name = $4 AND state = 'done' AND args ->> 'by' = $5 AND ended <= $6)",
+            &[&tables, &COMPACT, &WAITS_SINCE, &BACKUP, &BACKUP_RUN, &now],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    Ok(JobsDone {
+        day: get(&row, 0, at)?,
+        waits_since: json(&row, 1, at)?.and_then(|v| v.as_i64()),
+        backup: get(&row, 2, at)?,
+    })
+}
+
 /// One run of a command that holds the job lock `backup`, from its row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupRun {
@@ -791,6 +850,26 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
 }
 
 impl Coordination {
+    /// How far the jobs of maintain are at `now`; `tables`: those of the day job of this build. A row of another table
+    /// does not count.
+    pub async fn jobs_done(&self, tables: &[&str], now: SystemTime) -> Result<JobsDone, Error> {
+        self.run(Again::Always, |c| async move {
+            let done = jobs_done(&c, tables, now).await;
+            (c, done)
+        })
+        .await
+    }
+
+    /// The `args` of the `queued` row of the job `name` (`queued_args`): maintain reads the announcement of `keep` at
+    /// each tick.
+    pub async fn queued_args(&self, name: &str) -> Result<Option<serde_json::Value>, Error> {
+        self.run(Again::Always, |c| async move {
+            let args = queued_args(&c, name).await;
+            (c, args)
+        })
+        .await
+    }
+
     /// What `status` shows of the backups at `now`.
     pub async fn backup_status(&self, now: SystemTime) -> Result<BackupStatus, Error> {
         self.run(Again::Always, |mut c| async move {

@@ -38,6 +38,7 @@ use crate::host::{
     Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts, tor_proxy,
 };
 use crate::key::{KeyFile, Keys};
+use crate::login::User;
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
@@ -74,7 +75,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(tor) => tor,
         Err(failure) => return failure.print(out),
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Census, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -303,4 +304,4 @@ pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

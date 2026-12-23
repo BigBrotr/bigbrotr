@@ -314,7 +314,7 @@
           "format": "int64"
         },
         "name": {
-          "description": "`relay`, `host`, `session` or `import`.",
+          "description": "`relay`, `host`, `session`, `import` or `rank`.",
           "type": "string"
         },
         "to": {

@@ -1539,6 +1539,7 @@ fn status_keeps_the_keys_of_v02() {
         "setup[].id",
         "config_applied",
         "generated_current",
+        "collects",
         "roles.collect.bottleneck",
         "roles.census.relays.addresses_cdn",
         "roles.serve.access_mode",

@@ -204,7 +204,11 @@ impl Previous {
             _ => None,
         };
         next.rejected = i.rejected_total.or(self.rejected);
-        let others = counted.roles.iter_mut().filter(|r| r.role != MAINTAIN);
+        // The first row of a role is no restart.
+        let others = counted
+            .roles
+            .iter_mut()
+            .filter(|r| r.role != MAINTAIN && r.age_ms.is_some());
         next.starts.count(others, now_ms);
         (counted, next)
     }
@@ -271,7 +275,7 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
                 });
                 Some(row)
             }
-            (None, Some(w)) if firing && (r.read)(&i, &w) => {
+            (None, Some(w)) if firing && (!exists || (r.read)(&i, &w)) => {
                 let row = Alert {
                     state: State::Resolved,
                     resolved_at: Some(at(now_ms)),

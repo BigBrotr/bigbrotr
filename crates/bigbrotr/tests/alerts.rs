@@ -19,6 +19,8 @@ use serde_json::json;
 #[path = "alerts/clock.rs"]
 mod clock;
 mod common;
+#[path = "alerts/doctor.rs"]
+mod doctor;
 #[path = "../../census/tests/common/clock.rs"]
 mod hosts_clock;
 #[path = "alerts/notify.rs"]

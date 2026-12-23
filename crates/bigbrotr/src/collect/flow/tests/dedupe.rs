@@ -4,7 +4,7 @@
 //! each id enters the map through the admission stage, as in the role.
 
 use bigbrotr_core::Event;
-use bigbrotr_store::dedupe::Window as MapWindow;
+use bigbrotr_store::dedupe::open_window;
 
 use super::*;
 
@@ -13,7 +13,7 @@ const N: usize = 24;
 const HOUR_MS: i64 = 3_600_000;
 
 /// A role whose admission stage runs on `stage`, with the actor of one replay relay reading live.
-async fn live_role(
+pub(super) async fn live_role(
     db: &TempDb,
     stage: Arc<dyn store_chain::Clock>,
 ) -> (Role, bigbrotr_replay::Handle) {
@@ -142,10 +142,9 @@ async fn entries_gauge_falls_at_expiry() {
         ids == u64::try_from(N).unwrap()
     })
     .await;
-    let read = MapWindow::read(&db.store_as("collect").await, from, to, &[], true)
-        .await
-        .unwrap();
-    let window = admit::write_map(&role.map).load_window(read);
+    let store = db.store_as("collect").await;
+    let opened = open_window(&store, &role.map, (from, to), &[], true, u64::MAX).await;
+    let window = opened.unwrap().window;
 
     // Every copy arrived before this instant: 48 h on, no live hold is left.
     let past_hold = now_ms() + 48 * HOUR_MS;

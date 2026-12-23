@@ -21,6 +21,7 @@ use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays};
 use crate::doc::{KeepPlan, RankPlan, RankPublishPlan};
 use crate::init::answers::shown;
 use crate::key::{identity, npub_text, secret_mode};
+use crate::login::{self, User};
 use crate::render::form::{disk_size, gb1, thousands};
 
 /// What the engines say to a valid file.
@@ -43,9 +44,14 @@ pub(crate) fn compare(
     env: impl Fn(&str) -> Option<String>,
     root: &Path,
 ) -> Around {
-    let postgres = env("BIGBROTR_POSTGRES_URL");
-    let relays = postgres.as_deref().and_then(|url| relays(checked, url));
-    let urls = env("BIGBROTR_CLICKHOUSE_URL").zip(postgres);
+    let postgres = login::postgres(&env).map_err(|refused| refused.to_string());
+    let relays = match &postgres {
+        Ok(url) => url.as_deref().and_then(|url| relays(checked, url)),
+        Err(why) => registry_not_read(checked, why),
+    };
+    // The disk and the parts of the record are in system tables that `reader` has no grant for.
+    let clickhouse = login::clickhouse(User::Admin, &env).map_err(|refused| refused.to_string());
+    let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
     let keep = keep(checked, urls.clone());
     let rank = rank(checked, urls, env);
     memory(checked, root);
@@ -64,12 +70,7 @@ fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
     });
     let registry = match read {
         Ok(registry) => registry,
-        Err(why) => {
-            checked.notes.push(format!(
-                "the registry is not read: {why}; the relays are those of the seed list"
-            ));
-            return None;
-        }
+        Err(why) => return registry_not_read(checked, &why),
     };
     let (count, warnings) = read_by(config, &registry);
     for message in warnings {
@@ -113,6 +114,13 @@ fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
     (u64::try_from(count).unwrap_or(u64::MAX), warnings)
 }
 
+fn registry_not_read(checked: &mut Checked, why: &str) -> Option<u64> {
+    checked.notes.push(format!(
+        "the registry is not read: {why}; the relays are those of the seed list"
+    ));
+    None
+}
+
 fn read<T>(from: impl Future<Output = Result<T, String>>) -> Result<T, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -121,9 +129,9 @@ fn read<T>(from: impl Future<Output = Result<T, String>>) -> Result<T, String> {
         .block_on(from)
 }
 
-/// What `keep` takes from the record of the engines at `urls`, ClickHouse then PostgreSQL. `None`: it is `"off"`, or the
-/// file has an error. A record that was not read is a note.
-fn keep(checked: &mut Checked, urls: Option<(String, String)>) -> Option<KeepPlan> {
+/// What `keep` takes from the record of the engines at `urls`, ClickHouse then PostgreSQL, or why they cannot be read.
+/// `None`: it is `"off"`, or the file has an error. A record that was not read is a note.
+fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -> Option<KeepPlan> {
     let (config, derived) = checked.valid.as_ref()?;
     if config.keep.limit == Limit::Off {
         return None;
@@ -132,7 +140,8 @@ fn keep(checked: &mut Checked, urls: Option<(String, String)>) -> Option<KeepPla
         (DiskFreeMin::Percent(_), _) | (_, Err(_)) => None,
         (_, Ok(estimate)) => estimate.disk.as_ref().map(|disk| disk.guard),
     };
-    let of_record = urls.map(|(clickhouse, postgres)| {
+    let of_record = urls.transpose().map(|urls| {
+        let (clickhouse, postgres) = urls?;
         read(async {
             let store = Store::connect(&clickhouse, &postgres).await;
             let store = store.map_err(|e| crate::store_problem(&e).title)?;
@@ -231,14 +240,15 @@ impl KeepPlan {
 /// ClickHouse then PostgreSQL (docs/spec/nip85.md#enable). Runs that were not read are a note.
 fn rank(
     checked: &mut Checked,
-    urls: Option<(String, String)>,
+    urls: Result<Option<(String, String)>, String>,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<RankPlan> {
     let (config, derived) = checked.valid.as_ref()?;
     let rank = &config.rank;
     let view = rank.view()?;
     let publish = &rank.publish;
-    let of_engines = urls.map(|(clickhouse, postgres)| {
+    let of_engines = urls.transpose().map(|urls| {
+        let (clickhouse, postgres) = urls?;
         read(async {
             let store = Store::connect(&clickhouse, &postgres).await;
             let of_store = async {

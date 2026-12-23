@@ -1,0 +1,208 @@
+//! The scripts of the builds that hosted CI makes (docs/spec/code.md#artefacts, #ci): the source of the `-next` build,
+//! the two files of a candidate as the acceptance scripts read them, and what holds before a release is built.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use bigbrotr_store::testkit::fresh_name;
+use serde_json::Value;
+
+use super::stack::{PINNED, VERSION, release_files, text};
+use super::{Removed, read, root};
+
+/// A new folder of the test, removed at its end.
+fn folder() -> (PathBuf, Removed) {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+    fs::create_dir_all(&dir).unwrap();
+    (dir.clone(), Removed(dir))
+}
+
+/// The names of the ClickHouse migration files under `root`, in order.
+fn migrations(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root.join("migrations/clickhouse"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(|c: char| c.is_ascii_digit()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Property: `tests/upgrade/next DIR` ends `migrations/clickhouse/` and the list `CLICKHOUSE` with the probe, one number
+/// above the last file, and gives every package of the workspace the version of the next stage, in the manifests and in
+/// the lock; a folder that is there stays as it is. Sources of truth: the files of this checkout, and Cargo, which
+/// refuses with `--locked` a lock that does not fit the manifests.
+#[test]
+fn next_context() {
+    let (at, _removed) = folder();
+    let dir = at.join("next");
+    let next = |dir: &Path| {
+        Command::new(root().join("tests/upgrade/next"))
+            .arg(dir)
+            .output()
+            .unwrap()
+    };
+    let printed = text(&next(&dir), "next");
+    let version = printed.trim_end();
+
+    let mut want = migrations(&root());
+    let last: u32 = want.last().unwrap()[..4].parse().unwrap();
+    let probe = format!("{:04}_probe.sql", last + 1);
+    want.push(probe.clone());
+    assert_eq!(migrations(&dir), want);
+    assert_eq!(
+        fs::read_to_string(dir.join("migrations/clickhouse").join(&probe)).unwrap(),
+        read("tests/upgrade/probe.sql")
+    );
+    let source = fs::read_to_string(dir.join("crates/store/src/migrations/mod.rs")).unwrap();
+    let list = source.split("pub const CLICKHOUSE: ").nth(1).unwrap();
+    let list = &list[..list.find("];").unwrap()];
+    let entry = list.rsplit("Migration {").next().unwrap();
+    for part in [
+        format!("version: {},", last + 1),
+        "name: \"probe\"".to_owned(),
+        format!("migrations/clickhouse/{probe}\""),
+    ] {
+        assert!(entry.contains(&part), "{part}: {entry}");
+    }
+
+    let metadata = Command::new(env!("CARGO"))
+        .args(["metadata", "--locked", "--offline", "--no-deps"])
+        .args(["--format-version", "1"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let metadata: Value = serde_json::from_str(&text(&metadata, "cargo metadata")).unwrap();
+    let packages = metadata["packages"].as_array().unwrap();
+    assert!(packages.len() > 1);
+    for package in packages {
+        assert_eq!(package["version"], version, "{}", package["name"]);
+    }
+    let own: toml::Table = read("Cargo.toml").parse().unwrap();
+    let own = own["workspace"]["package"]["version"].as_str().unwrap();
+    let parts: Vec<u32> = own.split('.').map(|n| n.parse().unwrap()).collect();
+    assert_eq!(version, format!("{}.{}.0-next", parts[0], parts[1] + 1));
+
+    fs::write(dir.join("Cargo.toml"), "mine").unwrap();
+    assert_eq!(next(&dir).status.code(), Some(1));
+    assert_eq!(fs::read_to_string(dir.join("Cargo.toml")).unwrap(), "mine");
+}
+
+/// Property: the folder that `release-files` writes is a candidate for the acceptance scripts, with a version of a stage
+/// and with one that ends in `-next`: they find the image with its digest and the version. One changed byte fails it.
+/// Source of truth: `candidate` of tests/acceptance/lib.sh, which this test runs as those scripts do.
+#[test]
+fn candidate_files() {
+    let candidate = |dir: &Path| {
+        let read = ". \"$1\"; candidate \"$2\"; printf '%s\\n' \"$IMAGE\" \"$VERSION\"";
+        Command::new("sh")
+            .args(["-euc", read, "sh"])
+            .arg(root().join("tests/acceptance/lib.sh"))
+            .arg(dir)
+            .env("ACC_NAME", "candidate_files")
+            .output()
+            .unwrap()
+    };
+    for version in [VERSION, "0.4.0-next"] {
+        let (dir, _removed) = folder();
+        text(&release_files(&dir, PINNED, version), "release-files");
+        let said = text(&candidate(&dir), "candidate");
+        assert_eq!(said, format!("{PINNED}\n{version}\n"));
+
+        let file = dir.join("compose.yaml");
+        let changed = fs::read_to_string(&file).unwrap().replacen("bb", "bc", 1);
+        fs::write(&file, changed).unwrap();
+        let out = candidate(&dir);
+        assert_eq!(out.status.code(), Some(1), "{version}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("SHA256SUMS"), "{error}");
+    }
+}
+
+/// The date `days` days before today (UTC), as the header of a list has it.
+fn days_ago(days: u32) -> String {
+    let out = Command::new("date")
+        .args(["-u", "-d", &format!("-{days} days"), "+%F"])
+        .output()
+        .unwrap();
+    text(&out, "date").trim_end().to_owned()
+}
+
+/// Property: `release-check` passes for a commit with a green push run and two lists of at most 60 days with one URL per
+/// host, and names each rule that does not hold: a commit that is not green, no answer of GitHub, a list that is missing,
+/// has no date, a date after today or is 61 days old, and a second URL on one host in each form that is the same host.
+/// Sources of truth: docs/spec/config.md#init-tests (60 days) and docs/spec/census.md#seeds (one URL per host). GitHub is
+/// a program of the test, `gh` on the PATH of the script, which answers with the commit that has a green run.
+#[test]
+fn release_check_names_each_rule() {
+    const GREEN: &str = "8ecf9941e561488f8b8ace105184317f44249643";
+    let (at, _removed) = folder();
+    let bin = at.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let gh = bin.join("gh");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let check = |answer: &str, sha: &str, seeds: Option<&str>, ranges: Option<&str>| -> Output {
+        fs::write(&gh, format!("#!/bin/sh\n{answer}\n")).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let config = at.join(fresh_name());
+        fs::create_dir(&config).unwrap();
+        for (name, content) in [("seeds.txt", seeds), ("cdn-ranges.txt", ranges)] {
+            if let Some(content) = content {
+                fs::write(config.join(name), content).unwrap();
+            }
+        }
+        Command::new(root().join("crates/bigbrotr/src/deploy/release-check"))
+            .arg(sha)
+            .arg(&config)
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    let green = format!("case \"$*\" in *'--commit {GREEN} '*) echo {GREEN} ;; esac");
+    let list = |days: u32, rows: &str| format!("# date: {}\n{rows}", days_ago(days));
+    let two = "wss://a.example.com  # 0.1 1\nwss://b.example.com/path  # 0.1 1\n";
+    let (seeds, ranges) = (list(0, two), list(60, "192.0.2.0/24\n"));
+    let passes = check(&green, GREEN, Some(&seeds), Some(&ranges));
+    text(&passes, "a green commit with two lists of now");
+
+    let other = GREEN.replace('8', "9");
+    let old = list(61, two);
+    let after = format!("# date: 2999-01-01\n{two}");
+    let loose = format!("# date: yesterday\n{two}");
+    let host = "more than one URL on a host";
+    let twice = |second: &str| list(0, &format!("wss://a.example.com\n{second}\n"));
+    let same = [
+        twice("wss://a.example.com/inbox"),
+        twice("ws://a.example.com"),
+        twice("wss://A.Example.com:444"),
+        twice("wss://a.example.com.?x=1"),
+    ];
+    let mut cases = vec![
+        (
+            &green[..],
+            &other[..],
+            Some(&seeds[..]),
+            "no green push run",
+        ),
+        ("exit 1", GREEN, Some(&seeds), "no green push run"),
+        (&green, GREEN, None, "seeds.txt is missing"),
+        (&green, GREEN, Some(""), "seeds.txt is missing"),
+        (&green, GREEN, Some(two), "has no line"),
+        (&green, GREEN, Some(&loose), "has no line"),
+        (&green, GREEN, Some(&after), "a date after today"),
+        (&green, GREEN, Some(&old), "is 61 days old"),
+    ];
+    cases.extend(same.iter().map(|s| (&green[..], GREEN, Some(&s[..]), host)));
+    for (answer, sha, seeds, says) in cases {
+        let out = check(answer, sha, seeds, Some(&ranges));
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{says}: {error}");
+        assert_eq!(error.lines().count(), 1, "one rule: {error}");
+        assert!(error.contains(says), "{says}: {error}");
+    }
+    let out = check(&green, GREEN, Some(&seeds), Some(&old));
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("cdn-ranges.txt is 61 days old"), "{error}");
+}

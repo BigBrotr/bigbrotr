@@ -18,6 +18,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::cli::{Class, Failure, Out, Role};
+use crate::login::{self, User};
 
 use super::Handles;
 
@@ -25,6 +26,7 @@ use super::Handles;
 /// capability.
 pub(crate) const COLLECT_PORT: u16 = 9464;
 pub(crate) const CENSUS_PORT: u16 = 9465;
+pub(crate) const SERVE_PORT: u16 = 9466;
 pub(crate) const MAINTAIN_PORT: u16 = 9467;
 const LISTEN: &str = "BIGBROTR_METRICS_LISTEN";
 /// A request head over this many bytes gets 431 and the connection ends.
@@ -117,7 +119,7 @@ fn beside(
 /// `bigbrotr health <role>`: exit 0 when ready; 1 with one line on stderr when not ready or an engine does not answer.
 /// One try: Compose runs the check again.
 pub(crate) fn health(role: Role, out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(user(role), out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -130,12 +132,23 @@ pub(crate) fn health(role: Role, out: &Out) -> u8 {
     }
 }
 
+/// The ClickHouse user of `role`.
+const fn user(role: Role) -> User {
+    match role {
+        Role::Collect => User::Collect,
+        Role::Census => User::Census,
+        Role::Maintain => User::Admin,
+        Role::Serve => User::Reader,
+    }
+}
+
 /// Why `role` is not ready, by the engines at these URLs: the one check of `/readyz` and `bigbrotr health <role>`.
 async fn readiness(role: Role, ch: &str, pg: &str) -> Result<(), String> {
     match role {
         Role::Collect => crate::collect::readiness(ch, pg).await,
         Role::Census => crate::census::readiness(ch, pg).await,
         Role::Maintain => crate::maintain::readiness(ch, pg).await,
+        Role::Serve => crate::serve::readiness(ch, pg).await,
     }
 }
 
@@ -145,6 +158,7 @@ fn port(role: Role) -> u16 {
         Role::Collect => COLLECT_PORT,
         Role::Census => CENSUS_PORT,
         Role::Maintain => MAINTAIN_PORT,
+        Role::Serve => SERVE_PORT,
     }
 }
 
@@ -329,7 +343,7 @@ impl Answer {
 /// The readiness of a role, by the check of `bigbrotr health <role>` with its text (`readiness`).
 struct Readiness {
     role: Role,
-    /// The engine URLs, or the line that says which is not set.
+    /// The engine URLs, or the line that says which is not set or has no password.
     urls: Result<(String, String), String>,
     /// One check at a time: a flood of requests opens no more than one pair of engine connections.
     one: Mutex<()>,
@@ -337,11 +351,20 @@ struct Readiness {
 
 impl Readiness {
     fn from_env(role: Role) -> Readiness {
-        let get = |name: &str| std::env::var(name).map_err(|_| format!("{name} not set"));
-        Readiness::new(
-            role,
-            get("BIGBROTR_CLICKHOUSE_URL").and_then(|ch| Ok((ch, get("BIGBROTR_POSTGRES_URL")?))),
-        )
+        let set = |name: &str, url: Result<Option<String>, login::Refused>| {
+            url.map_err(|refused| refused.to_string())?
+                .ok_or_else(|| format!("{name} not set"))
+        };
+        let urls = || {
+            Ok((
+                set(
+                    "BIGBROTR_CLICKHOUSE_URL",
+                    login::clickhouse(user(role), &crate::env),
+                )?,
+                set("BIGBROTR_POSTGRES_URL", login::postgres(&crate::env))?,
+            ))
+        };
+        Readiness::new(role, urls())
     }
 
     fn new(role: Role, urls: Result<(String, String), String>) -> Readiness {

@@ -12,7 +12,7 @@ use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::disk::{DiskFreeMin, apply_engine_setting};
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Migration, Mode, Options, POSTGRES, migrate,
@@ -131,8 +131,8 @@ fn rand_hex() -> String {
 }
 
 /// A, with a record of 20 signed events in each of 2024-11 and 2024-12, a `config_log` row with provenance `all`, a
-/// `prune_log` row `done`, an import with id 3, two `samples` rows and 3 random rows in each table of `RANDOM`: every
-/// record table holds rows.
+/// `prune_log` row `done`, an import with id 3, two `samples` rows, a run of the ranking and 3 random rows in each table
+/// of `RANDOM`: every record table holds rows.
 async fn seeded() -> TempDb {
     let a = TempDb::new().await;
     let mut events = synthetic_at(20, NOV + 1_000);
@@ -161,6 +161,7 @@ async fn seeded() -> TempDb {
     for table in RANDOM {
         random_rows(&a, table).await;
     }
+    super::backup::ranking_run(&a, 1, true).await;
     a
 }
 
@@ -237,7 +238,7 @@ pub(crate) async fn on_a_new_host(target: &Target, id: &str) -> RestoreDoc {
 }
 
 /// The restore of the backup `id` at `target` into the pair of `b`, as `on_a_new_host` runs it.
-async fn onto(b: &TempDb, target: &Target, id: &str) -> Result<RestoreDoc, Error> {
+pub(crate) async fn onto(b: &TempDb, target: &Target, id: &str) -> Result<RestoreDoc, Error> {
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
         Folder::new(&format!("{}_out", b.name())),
@@ -398,8 +399,8 @@ async fn backup_of_other_schema_files_is_refused() {
 }
 
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
-// table, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
-// each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
+// table, whose settings are no more those of the schema files because maintain wrote `disk_free_min` into them, restored
+// into an empty B whose SQL user takes a new password from its secret file: each partition of each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
 // every invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no
 // backup before the next migration, the user logs in with the new password only, and neither the document, its text nor
 // the query log of the server holds the password. The log is read once it holds the two statements that set the
@@ -408,6 +409,8 @@ async fn backup_of_other_schema_files_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
+    let set = apply_engine_setting(a.store(), DiskFreeMin::Bytes(1)).await;
+    assert!(set.unwrap().contains(&"sessions".to_owned()));
     let target = target(&a).await;
     let since: u32 = a
         .clickhouse()
@@ -2296,6 +2299,49 @@ async fn interrupted_restore_says_what_it_left() {
         e.exit_code() == 2 && e.to_string().starts_with(&stopped),
         "{e}"
     );
+    clean(&target).await;
+}
+
+// Property (docs/spec/data.md#write-chain, "never reused"; docs/spec/statistics.md#rank): the number of a ranking run
+// after a restore is above every restored one, also when PostgreSQL is of an earlier moment than ClickHouse. While the
+// sequence is behind, `doctor` counts it in `identity_sequences_behind_data` and names the repair by its exit code, and
+// `reconcile` moves it; a second run moves nothing. Source of truth: the runs written here and nextval of the sequence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rank_run_goes_on() {
+    use bigbrotr_store::pg::rows::rank_run;
+    let a = TempDb::new().await;
+    let target = target(&a).await;
+    for n in 1..=3 {
+        let number = rank_run::next(a.postgres()).await.unwrap();
+        assert_eq!(number, n);
+        super::backup::ranking_run(&a, number, n != 2).await;
+    }
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    assert!(doc.ok, "{doc:?}");
+    assert_eq!(rank_run::next(b.postgres()).await.unwrap(), 4);
+
+    let behind = async || {
+        let doc = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
+            .await
+            .unwrap();
+        let n = doc.invariants.unwrap().identity_sequences_behind_data;
+        (n, OpsReport::Doctor(Box::new(doc)).exit_code())
+    };
+    assert_eq!(behind().await, (0, 0));
+    super::backup::ranking_run(&b, 9, true).await;
+    assert_eq!(behind().await, (1, 3));
+    let moved: Vec<(String, i64, i64)> = reconcile::sequences(b.store())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.name, m.from, m.to))
+        .collect();
+    assert_eq!(moved, [("rank".to_owned(), 5, 10)]);
+    assert_eq!(behind().await, (0, 0));
+    assert_eq!(rank_run::next(b.postgres()).await.unwrap(), 10);
+    assert_eq!(reconcile::sequences(b.store()).await.unwrap(), []);
     clean(&target).await;
 }
 

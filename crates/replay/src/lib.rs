@@ -90,6 +90,8 @@ pub struct Nip77 {
     /// The largest negentropy message the relay sends, in bytes before hex; at least 4,096, the smallest the
     /// `negentropy` crate takes.
     pub frame_max: u64,
+    /// It answers `COUNT`; else `CLOSED`, as a relay of `Class::Paged`.
+    pub count: bool,
 }
 
 impl Default for Nip77 {
@@ -97,6 +99,7 @@ impl Default for Nip77 {
         Self {
             max_sync: 1_000_000,
             frame_max: 500_000,
+            count: true,
         }
     }
 }
@@ -1323,7 +1326,12 @@ impl Relay {
                         c.send_text(&wire::event_msg(&sub, &hostile::forged(e)));
                     }
                 }
-                if mode != Some(Hostile::NoEose) {
+                let no_eose = match &mode {
+                    Some(Hostile::NoEose) => true,
+                    Some(Hostile::NoEoseOf { sub: of }) => sub.starts_with(of),
+                    _ => false,
+                };
+                if !no_eose {
                     c.send_text(&wire::eose_msg(&sub));
                     self.counters.eoses += 1;
                 }
@@ -1338,7 +1346,7 @@ impl Relay {
                 self.counters.closes += 1;
             }
             Ok(wire::ClientMsg::Count { sub, filters }) => match self.class {
-                Class::Nip77(_) => {
+                Class::Nip77(Nip77 { count: true, .. }) => {
                     // Every stored event that matches a filter, once; `limit` does not cut a count.
                     let n = self
                         .stored
@@ -1347,7 +1355,9 @@ impl Relay {
                         .count();
                     c.send_text(&wire::count_msg(&sub, n));
                 }
-                Class::Paged => c.send_text(&wire::closed_msg(&sub, "unsupported: COUNT")),
+                Class::Nip77(_) | Class::Paged => {
+                    c.send_text(&wire::closed_msg(&sub, "unsupported: COUNT"));
+                }
             },
             Ok(wire::ClientMsg::NegOpen { sub, filter, msg }) => {
                 // A new NEG-OPEN on an open subscription id replaces its session (NIP-77).
@@ -1934,7 +1944,7 @@ impl Relay {
                 Read::Req { sub, filters }
             }
             Ok(wire::ClientMsg::Count { sub, filters })
-                if matches!(self.class, Class::Nip77(_)) =>
+                if matches!(self.class, Class::Nip77(Nip77 { count: true, .. })) =>
             {
                 self.refusal(None, &sub, false);
                 Read::Count { sub, filters }

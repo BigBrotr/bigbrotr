@@ -4,6 +4,7 @@
 
 mod health;
 mod jobs;
+pub(crate) mod lag;
 mod tick;
 
 use std::time::{Duration, SystemTime};
@@ -19,7 +20,9 @@ use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Failure, Global, Out, Role as Served};
 use crate::config;
 use crate::host::{Signals, Stopped, starts};
+use crate::login::User;
 use jobs::Jobs;
+use lag::Lag;
 use tick::Maintain;
 
 pub(crate) use health::readiness;
@@ -41,8 +44,7 @@ pub(crate) fn instance(config: &config::Config, folder: Option<String>) -> Strin
 /// maintain, so `RoleDown` does not judge it (docs/spec/flow.md#alerts).
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(Role::Maintain);
-    let env = |name: &str| std::env::var(name).ok();
-    let targets = match Targets::load(env) {
+    let targets = match Targets::load(crate::env) {
         Ok(targets) => targets,
         Err(why) => {
             return Failure::config(
@@ -64,12 +66,12 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let Some(derived) = derived else {
         return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     crate::metrics::serving(Served::Maintain, out, |handles| {
-        let instance = instance(&config, env("BIGBROTR_INSTANCE"));
+        let instance = instance(&config, crate::env("BIGBROTR_INSTANCE"));
         let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN, handles.alerts) {
             Ok(c) => c,
             Err(why) => {
@@ -80,7 +82,15 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        match runtime.block_on(run(global, &config, derived, (&ch, &pg), courier, since)) {
+        let lag = handles.lag;
+        match runtime.block_on(run(
+            global,
+            &config,
+            derived,
+            (&ch, &pg),
+            (courier, lag),
+            since,
+        )) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(Ended::Store(e)) => Failure::store(&e).print(out),
@@ -110,7 +120,7 @@ async fn run(
     config: &config::Config,
     derived: config::Derived,
     (ch, pg): (&str, &str),
-    courier: Courier,
+    (courier, lag): (Courier, Lag),
     since: SystemTime,
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;
@@ -154,6 +164,7 @@ async fn run(
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
         answered_ms: None,
+        lag,
         jobs: Jobs::new(
             &jobs::TABLE,
             own,

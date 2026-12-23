@@ -65,8 +65,7 @@ impl Table {
     }
 
     /// The entry of `id`, with `new` inserted when there is none. `None` only when the table holds 2^32 − 1 ids
-    /// (240 GB, beyond any collector share): the id does not enter, so the map calls its next copy `Unsure` and the
-    /// fallback read decides.
+    /// (240 GB, beyond any collector share): the id does not enter.
     pub(super) fn get_or_insert(&mut self, id: EventId, new: Entry) -> Option<&mut Entry> {
         let pos = match self.find(&id) {
             Ok(slot) => self.position(slot),
@@ -108,6 +107,10 @@ impl Table {
         if let Ok(slot) = self.find(id) {
             self.remove_slot(slot);
         }
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &(EventId, Entry)> {
+        self.chunks.iter().flatten()
     }
 
     /// Keeps the entries for which `keep` is true. A removed entry takes the place of the last one, so the same
