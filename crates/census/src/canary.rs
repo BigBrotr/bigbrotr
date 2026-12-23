@@ -25,7 +25,6 @@ use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_net::addr::CONNECTIONS_PER_HOST;
 use bigbrotr_net::dial::{Dns, OPEN_TIMEOUT, Resolve, Tcp as Dialed};
 use bigbrotr_store::Store;
 use bigbrotr_store::census_reads::{CanaryCount, CensusRelay};
@@ -602,8 +601,7 @@ async fn allowed<R>(
     };
     // `budget` counts the dial, and does not know the ceiling of the relay.
     if full(status.as_deref(), at_ms, 0)
-        || validate::budget(net, url, system_time(at_ms), CONNECTIONS_PER_HOST).await
-            != Budget::Dial
+        || validate::budget(net, url, system_time(at_ms)).await != Budget::Dial
     {
         return Ok(None);
     }

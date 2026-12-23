@@ -67,7 +67,7 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
     let turn = net.turn(url).await;
     // The dial counts in the hour that it starts in, which a wait for the turn can have reached after `at_ms`.
     let at = system_time(net.clock.unix_ms());
-    match budget(net, url, at, CONNECTIONS_PER_HOST).await {
+    match budget(net, url, at).await {
         Budget::Dial => {}
         Budget::Paused(until) => return Outcome::Later(until),
         Budget::Late => return Outcome::Late,
@@ -91,7 +91,7 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
 }
 
 /// What the budget allows for one dial to a URL: a candidate, the random path of step 1 of the alias test (`catch_all`),
-/// a relay of the canary, or a redirect of a NIP-11 `GET`.
+/// or a relay of the canary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Budget {
     /// The dial is counted, or its host has no relay yet: nothing counts its connections.
@@ -103,9 +103,8 @@ pub(crate) enum Budget {
 }
 
 /// The budget of one dial to `url` at `at`: the pause of its host in the table of the process and in PostgreSQL, the
-/// counts of the host (`Coordination::url_host`), which has room below `most` connections in the hour, then the count of
-/// the dial (`Coordination::count_url`).
-pub(crate) async fn budget<R>(net: &Net<R>, url: &RelayUrl, at: SystemTime, most: usize) -> Budget {
+/// counts of the host (`Coordination::url_host`), then the count of the dial (`Coordination::count_url`).
+pub(crate) async fn budget<R>(net: &Net<R>, url: &RelayUrl, at: SystemTime) -> Budget {
     if let Some(pause) = net.table.paused(url) {
         return Budget::Paused(system_time(pause.until_ms));
     }
@@ -121,7 +120,7 @@ pub(crate) async fn budget<R>(net: &Net<R>, url: &RelayUrl, at: SystemTime, most
     if let Some(until) = host.refused_until.filter(|u| *u > at) {
         return Budget::Paused(until);
     }
-    if usize::try_from(host.conns_hour).unwrap_or(usize::MAX) >= most {
+    if usize::try_from(host.conns_hour).unwrap_or(usize::MAX) >= CONNECTIONS_PER_HOST {
         return Budget::Late;
     }
     match coordination.count_url(url, at).await {

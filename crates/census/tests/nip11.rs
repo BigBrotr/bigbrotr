@@ -6,11 +6,14 @@
 #[path = "common/clock.rs"]
 mod clock;
 mod common;
+#[allow(dead_code, reason = "the tests of `net` use the rest of it")]
+#[path = "../../net/tests/common/log.rs"]
+mod log;
 
 mod nip11 {
     use std::cell::Cell;
-    use std::collections::HashMap;
-    use std::fmt::{Debug, Write as _};
+    use std::collections::{HashMap, HashSet};
+    use std::fmt::Write as _;
     use std::future::Future;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::pin::Pin;
@@ -44,6 +47,7 @@ mod nip11 {
 
     use crate::clock::{Going, STILL, Virtual};
     use crate::common::Canaries;
+    use crate::log::Lines;
 
     /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
     const T0: i64 = 1_796_853_600_000;
@@ -106,6 +110,19 @@ mod nip11 {
         /// Registers `name`, a relay on `addr`, with this state and health.
         async fn relay(&self, name: &str, addr: SocketAddr, state: &str, health: &str) -> RelayId {
             register(&self.db, &self.hosts, name, addr, state, health).await
+        }
+
+        /// Registers the relay at `path` of `relay`, a root, on the same host and port.
+        async fn beside(&self, relay: RelayId, path: &str, state: &str, health: &str) -> RelayId {
+            let sql = format!(
+                "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                   discovered_source) \
+                 SELECT url || '{path}', 1, host, network, '{state}', '{health}', now(), now(), 'seed' \
+                 FROM relay WHERE id = {} RETURNING id",
+                relay.0
+            );
+            let row = self.db.postgres().query_one(&sql, &[]).await.unwrap();
+            RelayId(row.get::<_, i32>(0).cast_unsigned())
         }
 
         /// Gives `host`, a host of no relay, the address of `addr`.
@@ -855,12 +872,13 @@ mod nip11 {
     }
 
     // Property: the round ends with 13 relays whose `GET` is redirected to one URL (hostile), and no dial of it waits for
-    // the next hour: the URL gets its 12 connections, 12 checks give the document, and the 13th gives no row and goes
-    // again with the next check of its relay, the only `GET` of that round. Source of truth: docs/spec/collect.md#limits
-    // (12 an hour) and docs/spec/census.md#pace, rule 2 ("late"), and #cadence (every second check); the connections
-    // that the servers counted, on a clock that fails the test at a wait for the hour.
+    // the next hour: the URL gets its 12 connections, 12 checks give the document, and the 13th gives no row but a line
+    // of the log, and goes again with the next check of its relay, the only `GET` of that round. Source of truth:
+    // docs/spec/collect.md#limits (12 an hour) and docs/spec/census.md#pace, rule 2 ("late"), and #cadence (every
+    // second check); the connections that the servers counted, on a clock that fails the test at a wait for the hour.
     #[tokio::test]
     async fn redirects_to_one_url_end_the_round() {
+        let log = Lines::everything();
         let w = World::new().await;
         let (landing, landed) = site(|_| answer(OK, r#"{"version":"1"}"#), false).await;
         w.name("landing.test", landing);
@@ -883,6 +901,8 @@ mod nip11 {
             "{rows:?}"
         );
         assert_eq!((gets(), landed.lock().unwrap().len()), (13, 12));
+        let late = r#""its connection would wait for the next hour""#;
+        assert_eq!(log.text().matches(late).count(), 1);
         let (rows, _) = w.round(&mut checks, T0 + HOUR).await;
         assert_eq!(rows.len(), 1);
         assert_eq!((gets(), landed.lock().unwrap().len()), (14, 13));
@@ -891,13 +911,15 @@ mod nip11 {
     // Property: each redirect of a `GET` is a connection of the shared budget and a turn of its own. On the host of the
     // relay: `conns_hour` is the connections that the server got, each `GET` 20 s after the one before; the 12th
     // connection of the hour is the last one, so the redirect after it gives no row; a redirect to another relay of the
-    // host counts in the row of that one. On another host: it goes out while the host has had fewer than 6 connections
-    // in the hour, on that of a canary relay also only while its probes keep theirs (at the start of an hour, 4 turns
-    // over 2 families: 8 of the 12), and in no pause (`skip` `monitor`). Restricted: the four last. Source of truth:
-    // docs/spec/census.md#pace, rule 2, and #canary; docs/spec/collect.md#limits; `relay_status` read with SQL; the
-    // connections that the servers counted.
+    // host counts in the row of that one. On another host: it goes out while the row that counts it, that of the relay
+    // with the URL or else of the first relay of the host, has fewer than 6 connections in the hour, and its host fewer
+    // than 30; to a canary relay only while its probes keep theirs (at the start of an hour, 4 turns over 2 families: 8
+    // of the 12); and in no pause (`skip` `monitor`). Each `GET` with no row has a line of the log. Restricted: the
+    // cases with no connection. Source of truth: docs/spec/census.md#pace, rule 2, and #canary;
+    // docs/spec/collect.md#limits; `relay_status` read with SQL; the connections that the servers counted.
     #[tokio::test]
     async fn redirects_in_the_budget() {
+        let log = Lines::everything();
         // Each checked relay is new, so its check is due at once: at the start of the hour.
         let w = World::new().await;
         let doc = || answer(OK, r#"{"version":"1"}"#);
@@ -945,40 +967,47 @@ mod nip11 {
         )
         .await;
         let home = w.relay("home", addr, "dormant", "down").await;
-        let sql = "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
-                     discovered_source) \
-                   SELECT url || '/a', 1, host, network, 'active', 'unknown', now(), now(), 'seed' FROM relay WHERE id = $1 \
-                   RETURNING id";
-        let path =
-            w.db.postgres()
-                .query_one(sql, &[&home.0.cast_signed()])
-                .await;
-        let path = RelayId(path.unwrap().get::<_, i32>(0).cast_unsigned());
+        let path = w.beside(home, "/a", "active", "unknown").await;
 
         let mut away = Vec::new();
-        for (name, counted) in [("five", 5), ("six", 6), ("probed", 4), ("paused", 0)] {
+        for (name, path, counted, beside) in [
+            ("five", "/", 5, 0),
+            ("six", "/", 6, 0),
+            ("document", "/doc", 5, 0),
+            ("documents", "/doc", 6, 0),
+            ("quiet", "/", 0, 29),
+            ("crowd", "/", 0, 30),
+            ("probed", "/", 4, 0),
+            ("paused", "/", 0, 0),
+        ] {
             let (addr, opened) = site(move |_| doc(), false).await;
             let target = w.relay(name, addr, "dormant", "down").await;
             before(target, counted).await;
-            let url = format!("http://{name}.test:{}/", addr.port());
-            let from = fixed(to("302 Found", &url)).await;
+            let other = w.beside(target, "/other", "dormant", "down").await;
+            before(other, beside).await;
+            let url = format!("http://{name}.test:{}", addr.port());
+            let from = fixed(to("302 Found", &format!("{url}{path}"))).await;
             let from = w
                 .relay(&format!("to-{name}"), from, "active", "unknown")
                 .await;
-            away.push((target, from, opened));
+            away.push((name, target, from, opened, url));
         }
         let rest = "UPDATE relay SET recheck_at = to_timestamp(1796940000) WHERE state = 'dormant'; \
              UPDATE relay SET state = 'blocked' WHERE url LIKE '%whole%'";
         w.db.postgres().batch_execute(rest).await.unwrap();
         let hour = Duration::from_secs(3_600);
-        let paused = away[3].0;
+        let [.., probed, paused] = away.as_slice() else {
+            panic!("{away:?}");
+        };
         others
-            .pause_host(paused, now, now + hour, 3_600)
+            .pause_host(paused.1, now, now + hour, 3_600)
             .await
             .unwrap();
         let mut checks = w.checks();
-        // Another relay of the host is in the pool.
-        checks.pool(&vec![canonical("wss://probed.test/b").unwrap(); 9]);
+        checks.pool(&vec![
+            canonical(&probed.4.replace("http", "ws")).unwrap();
+            9
+        ]);
         let (rows, _) = w.round(&mut checks, T0).await;
 
         assert_eq!(full.lock().unwrap().clone(), ["upgrade", "/", "/n1"]);
@@ -987,29 +1016,197 @@ mod nip11 {
         assert_eq!(root.lock().unwrap().clone(), ["upgrade", "/a", "/"]);
         assert_eq!((w.conns(path).await, w.conns(home).await), (2, 1));
         assert_eq!(rows[&path.0].status, CheckStatus::Ok);
-        let got = away.iter().map(|(_, from, opened)| {
+        let ok = Some((CheckStatus::Ok, None));
+        let got = away.iter().map(|(name, _, from, opened, _)| {
             let row = rows.get(&from.0).map(|r| (r.status, r.reason));
-            (opened.lock().unwrap().len(), row)
+            (*name, opened.lock().unwrap().len(), row)
         });
+        let skip = Some((CheckStatus::Skip, Some(CheckReason::Monitor)));
         assert_eq!(
             got.collect::<Vec<_>>(),
             [
-                (1, Some((CheckStatus::Ok, None))),
-                (0, None),
-                (0, None),
-                (0, Some((CheckStatus::Skip, Some(CheckReason::Monitor)))),
+                ("five", 1, ok),
+                ("six", 0, None),
+                ("document", 1, ok),
+                ("documents", 0, None),
+                ("quiet", 1, ok),
+                ("crowd", 0, None),
+                ("probed", 0, None),
+                ("paused", 0, skip),
             ]
         );
-        assert_eq!(w.conns(away[0].0).await, 6);
+        for (i, conns) in [(0, 6), (2, 6), (4, 1)] {
+            assert_eq!(w.conns(away[i].1).await, conns, "{}", away[i].0);
+        }
+        let text = log.text();
+        for from in [near, away[1].2, away[3].2, away[5].2, away[6].2] {
+            let line = format!(
+                r#""relay": "{}", "why": "the shared budget let no connection of it go""#,
+                from.0
+            );
+            assert_eq!(text.matches(&line).count(), 1, "{line} in {text}");
+        }
+    }
+
+    // Property: a redirect to the URL of a relay that is `blocked` or an alias makes no connection, on another host, in
+    // a pause of that host and on the host of the check: the row of the check is `fail` `http` with the status of the
+    // redirect, and the check was made, so the next one has no `GET`. The URL of an `expired` candidate is followed.
+    // Source of truth: docs/spec/census.md#dial-guard, step 5, #scope and #cadence (every second check); the connections
+    // that the servers counted.
+    #[tokio::test]
+    async fn no_redirect_to_a_blocked_relay() {
+        let w = World::new().await;
+        let pg = w.db.postgres();
+        let others = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+        let now = UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
+        let gets = Arc::new(AtomicI64::new(0));
+        let source = |status: u16, url: String| {
+            let gets = Arc::clone(&gets);
+            let reply = move |_: &str| {
+                gets.fetch_add(1, Ordering::SeqCst);
+                to(&format!("{status} Moved"), &url)
+            };
+            site(reply, false)
+        };
+        let mut barred = Vec::new();
+        for (state, pause) in [("blocked", false), ("blocked", true), ("alias", false)] {
+            let name = format!("{state}-{pause}");
+            let (addr, opened) = site(|_| answer(OK, "{}"), false).await;
+            let there = w.relay(&name, addr, "dormant", "down").await;
+            let sql = format!("UPDATE relay SET state = '{state}' WHERE id = {}", there.0);
+            pg.batch_execute(&sql).await.unwrap();
+            if pause {
+                let hour = Duration::from_secs(3_600);
+                let paused = others.pause_host(there, now, now + hour, 3_600).await;
+                paused.unwrap();
+            }
+            let url = format!("http://{name}.test:{}/", addr.port());
+            let (addr, _) = source(302, url).await;
+            let far = w.relay(&format!("far-{name}"), addr, "active", "up").await;
+            barred.push((far, 302, opened, 0));
+
+            let (addr, opened) = source(301, "/there".to_owned()).await;
+            let near = w.relay(&format!("near-{name}"), addr, "active", "up").await;
+            w.beside(near, "/there", state, "unknown").await;
+            // The `open` and the `GET` of the relay itself.
+            barred.push((near, 301, opened, 2));
+        }
+        let (addr, opened) = site(|_| answer(OK, "{}"), false).await;
+        w.name("expired.test", addr);
+        let expired = format!("//expired.test:{}/", addr.port());
+        let candidate = format!(
+            "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, attempts, \
+               status) \
+             VALUES ('ws:{expired}', 'clearnet', now(), 'seed', now(), 5, 'expired')"
+        );
+        pg.batch_execute(&candidate).await.unwrap();
+        let from = fixed(to("302 Found", &format!("http:{expired}"))).await;
+        let followed = w.relay("to-expired", from, "active", "up").await;
+
+        let mut checks = w.checks();
+        let (rows, _) = w.round(&mut checks, T0).await;
+        assert_eq!(rows.len(), barred.len() + 1);
+        for (from, status, opened, conns) in &barred {
+            let row = &rows[&from.0];
+            assert_eq!(
+                (row.status, row.reason, row.http_status),
+                (CheckStatus::Fail, Some(CheckReason::Http), Some(*status))
+            );
+            let text = &row.reason_text;
+            assert!(text.contains("blocked or an alias"), "{text}");
+            assert_eq!(opened.lock().unwrap().len(), *conns, "{from:?}");
+        }
+        assert_eq!(rows[&followed.0].status, CheckStatus::Ok);
+        assert_eq!(opened.lock().unwrap().clone(), ["/"]);
+        let made = i64::try_from(barred.len()).unwrap();
+        assert_eq!(gets.load(Ordering::SeqCst), made);
+        let (rows, _) = w.round(&mut checks, T0 + HALF).await;
+        assert!(rows.is_empty(), "{rows:?}");
+        assert_eq!(gets.load(Ordering::SeqCst), made);
+    }
+
+    // Property: a relay that redirects to a relay of a busy host has its document within two checks, wherever its check
+    // point is in the hour: 12 of them, each with a host of its own that has 3, 6 or 10 `active` relays. Source of
+    // truth: docs/spec/census.md#pace, rule 2 (fewer than 6 to the relay, fewer than 30 to its host) and #cadence (a
+    // check in 30 min); the documents of an hour of rounds.
+    #[tokio::test]
+    async fn a_redirect_to_a_busy_host() {
+        const SLICE: i64 = 300_000;
+        for active in [3, 6, 10] {
+            let w = World::new().await;
+            let mut sources = Vec::new();
+            for i in 0..12 {
+                let (addr, _) = site(|_| answer(OK, "{}"), false).await;
+                let first = w.relay(&format!("busy{i}"), addr, "active", "up").await;
+                for k in 1..active {
+                    w.beside(first, &format!("/{k}"), "active", "up").await;
+                }
+                let url = format!("http://busy{i}.test:{}/", addr.port());
+                let from = fixed(to("302 Found", &url)).await;
+                sources.push(w.relay(&format!("from{i}"), from, "active", "up").await);
+            }
+            let mut checks = w.checks();
+            let mut have = HashSet::new();
+            for from in (0..HOUR / SLICE).map(|k| T0 + k * SLICE) {
+                w.clock.set(from);
+                let going = Going(&w.clock);
+                let round = checks.round(&w.store, &going, from, from + SLICE);
+                let checked = round.await.unwrap();
+                have.extend(checked.documents.iter().map(|d| d.row().relay));
+                checks.stored(checked.seen);
+            }
+            let without = sources.iter().filter(|r| !have.contains(&r.0)).count();
+            assert_eq!(without, 0, "{active} relays on the host");
+        }
+    }
+
+    // Property: in 10 s, the time between two reads of the shared budget by collect, the census can open two connections
+    // to one relay, a redirect to it and its own `open` in the next turn of the host; its `GET` comes later. Source of
+    // truth: docs/spec/collect.md#limits ("read + 2 to a relay") and docs/spec/census.md#pace, rule 2 (a `GET` comes 20 s
+    // after the `open` before it, so the `open` is at least that long before the time that the server has for the `GET`).
+    #[tokio::test]
+    async fn two_connections_between_two_reads() {
+        let w = World::new().await;
+        let time = w.time.clone();
+        let gets = Arc::new(Mutex::new(Vec::new()));
+        let got = Arc::clone(&gets);
+        let reply = move |path: &str| {
+            if path == "/" {
+                got.lock().unwrap().push(time.unix_ms());
+                return answer(OK, "{}");
+            }
+            to("302 Found", "/")
+        };
+        let (addr, _) = site(reply, false).await;
+        // The check of the lower relay id goes first: that of `/a`.
+        let path = w.relay("home", addr, "active", "unknown").await;
+        let root = w.beside(path, "/b", "active", "unknown").await;
+        let sql = format!(
+            "UPDATE relay SET url = url || '/a' WHERE id = {}; \
+             UPDATE relay SET url = replace(url, '/b', '') WHERE id = {}",
+            path.0, root.0
+        );
+        w.db.postgres().batch_execute(&sql).await.unwrap();
+
+        let (rows, _) = w.round(&mut w.checks(), T0).await;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(w.conns(root).await, 3);
+        let gets = gets.lock().unwrap().clone();
+        let [redirect, own] = gets[..] else {
+            panic!("{gets:?}");
+        };
+        let open = own - 20_000;
+        assert!((redirect..redirect + 10_000).contains(&open), "{gets:?}");
     }
 
     // Property: a redirect goes out until 2 min after the end of the round of its check, and not at that time or later,
     // so a host with a queue of them holds no round: here the time passes while the relay answers its `GET`. The late
-    // one gives no row. Source of truth: docs/spec/census.md#pace, rule 2 (2 min); the connections that the target
+    // one gives no row but a line of the log. Source of truth: docs/spec/census.md#pace, rule 2 (2 min); the connections that the target
     // counted.
     #[tokio::test]
     async fn a_redirect_after_its_round() {
         for (past, followed) in [(119_999, 1), (120_000, 0)] {
+            let log = Lines::everything();
             let w = World::new().await;
             let (target, opened) = site(|_| answer(OK, "{}"), false).await;
             w.name("landing.test", target);
@@ -1024,43 +1221,9 @@ mod nip11 {
             let (rows, _) = w.round(&mut w.checks(), T0).await;
             let got = (rows.len(), opened.lock().unwrap().len());
             assert_eq!(got, (followed, followed), "{past}");
+            let late = r#""the turn of its redirect came too long after the round""#;
+            assert_eq!(log.text().matches(late).count(), 1 - followed, "{past}");
         }
-    }
-
-    /// Every event and span of every level, one a line, with the values of its fields.
-    #[derive(Clone, Default)]
-    struct Everything(Arc<Mutex<String>>);
-
-    impl tracing::field::Visit for Everything {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
-            write!(self.0.lock().unwrap(), "{}={value:?} ", field.name()).unwrap();
-        }
-    }
-
-    impl tracing::Subscriber for Everything {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            span.record(&mut self.clone());
-            tracing::span::Id::from_u64(1)
-        }
-
-        fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-            values.record(&mut self.clone());
-        }
-
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            event.record(&mut self.clone());
-            self.0.lock().unwrap().push('\n');
-        }
-
-        fn enter(&self, _: &tracing::span::Id) {}
-
-        fn exit(&self, _: &tracing::span::Id) {}
     }
 
     /// The clock of a census run that is at each time it is asked to wait for.
@@ -1083,8 +1246,7 @@ mod nip11 {
     // docs/spec/code.md#logs and docs/spec/security.md#logs; the markers made here; SQL.
     #[tokio::test]
     async fn logs_hold_no_relay_bytes() {
-        let log = Everything::default();
-        let _on = tracing::subscriber::set_default(log.clone());
+        let log = Lines::everything();
         let mut fields = serde_json::Map::new();
         for field in [
             "name",
@@ -1189,7 +1351,7 @@ mod nip11 {
         let none = "SELECT state, health FROM relay WHERE url LIKE '%none%'";
         let none = db.postgres().query_one(none, &[]).await.unwrap();
         assert_eq!((none.get(0), none.get(1)), ("active", "up"));
-        let text = log.0.lock().unwrap().clone();
+        let text = log.text();
         assert!(text.contains("census epoch acknowledged"), "{text}");
         assert!(!text.contains("mark"), "{text}");
     }

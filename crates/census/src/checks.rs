@@ -45,16 +45,17 @@ use bigbrotr_core::retry;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_net::addr::{
-    CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_PER_RELAY, Part, Table,
+    CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Part,
+    Table,
 };
 use bigbrotr_net::dial::{self, DialError, Guard, Resolve, Socket};
-use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, Step};
+use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step};
 use bigbrotr_net::msg::{ClientMsg, Filter};
 use bigbrotr_net::validate::READ_TIMEOUT;
 use bigbrotr_store::Store;
 use bigbrotr_store::census_reads::{CensusRelay, Check as StoredCheck, DocVersion};
 use bigbrotr_store::chain;
-use bigbrotr_store::coordination::{Coordination, RelayLookup};
+use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
 use bigbrotr_store::pg::rows::relay_status::{
     Outcome as Last, Refusal as Counted, RelayStatus, Socket as SocketState,
 };
@@ -71,7 +72,6 @@ use crate::documents::{Documents, Found, Settled};
 use crate::installation::Installation;
 use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Reader, Subject};
 use crate::nip11::{self, Bad};
-use crate::validate;
 
 /// A `dormant` relay with no `recheck_at`: once a day (docs/spec/census.md#cadence).
 pub const DORMANT_MS: i64 = 86_400_000;
@@ -748,42 +748,71 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         })
     }
 
-    /// The shared budget of one connection of the `GET` of `r` to `url` at `at_ms`, read in the turn of its host, and its
-    /// count. On the host of `r` it counts in the row of the relay with that URL, else in that of `r`. A redirect to
-    /// another host leaves each relay there the part of live and the probes of the canary: hostile relays that redirect
-    /// to one must not take from it the connections of its live socket.
-    async fn get_budget(&self, r: &CensusRelay, url: &RelayUrl, at_ms: i64) -> Result<(), Held> {
-        let kept = |canary| match canary {
+    /// The shared budget of a redirect of the `GET` of `r` to `url` at `at_ms`, read in the turn of its host, and its
+    /// count. On the host of `r` a URL that is no relay counts in the row of `r`, every other one in the row that
+    /// `Coordination::url_host` gives. On another host that row keeps the part of live, and so does the host: hostile
+    /// relays that redirect to a relay must not take from it the connections of its live socket. `Err`: the redirect is
+    /// not followed, whatever the budget.
+    async fn redirect_budget(
+        &self,
+        r: &CensusRelay,
+        url: &RelayUrl,
+        at_ms: i64,
+    ) -> Result<Result<(), Held>, NotFollowed> {
+        let near = url.host() == r.url.host();
+        let at = system_time(at_ms);
+        let coordination = &self.net.coordination;
+        let found = match coordination.url_host(url, at).await {
+            Ok(found) => found,
+            Err(e) => {
+                tracing::warn!(relay = r.id.0, error = %e, "the budget of a redirect is not read: the check waits");
+                return Ok(Err(Held::Late));
+            }
+        };
+        let own = |row: &UrlRow| row.url == url.as_str();
+        match &found {
+            Some((row, _)) if near && (*url == r.url || !own(row)) => {
+                return Ok(self
+                    .budget(r, at_ms, self.kept(r.url.as_str(), at_ms))
+                    .await
+                    .map(|_| ()));
+            }
+            Some((row, _))
+                if own(row) && !matches!(row.state, RelayState::Active | RelayState::Dormant) =>
+            {
+                return Err(NotFollowed::Barred);
+            }
+            _ => {}
+        }
+        let refused = found.as_ref().and_then(|(_, host)| host.refused_until);
+        if refused.is_some_and(|u| u > at) || self.net.table.paused(url).is_some() {
+            return Ok(Err(Held::Paused));
+        }
+        let Some((row, host)) = found else {
+            return Ok(Ok(()));
+        };
+        let kept = self.kept(&row.url, at_ms);
+        let (of_relay, of_host) = match near {
+            true => (kept, 0),
+            false => (kept.max(LIVE_PER_RELAY), LIVE_PER_HOST),
+        };
+        let conns = |n: Result<usize, _>| n.unwrap_or(usize::MAX);
+        if conns(row.conns_hour.try_into()).saturating_add(of_relay) >= CONNECTIONS_PER_RELAY
+            || conns(host.conns_hour.try_into()).saturating_add(of_host) >= CONNECTIONS_PER_HOST
+        {
+            return Ok(Err(Held::Late));
+        }
+        Ok(coordination.count_url(url, at).await.map(|_| ()).map_err(|e| {
+            tracing::warn!(relay = r.id.0, error = %e, "a connection is not counted: the check waits");
+            Held::Late
+        }))
+    }
+
+    /// The connections of its hour that a `GET` at `at_ms` leaves the relay `url` for the probes of the canary.
+    fn kept(&self, url: &str, at_ms: i64) -> usize {
+        match self.pool.iter().any(|p| p.as_str() == url) {
             true => canary::kept(self.pool.len(), at_ms),
             false => 0,
-        };
-        let mut most = CONNECTIONS_PER_HOST;
-        if url.host() != r.url.host() {
-            let canary = self.pool.iter().any(|p| p.host() == url.host());
-            most = CONNECTIONS_PER_RELAY.saturating_sub(kept(canary).max(LIVE_PER_RELAY));
-        } else {
-            let found = match *url == r.url {
-                true => RelayLookup::NoRelay,
-                false => self.net.coordination.relay(url).await.map_err(|e| {
-                    tracing::warn!(relay = r.id.0, error = %e, "the budget of a redirect is not read: the check waits");
-                    Held::Late
-                })?,
-            };
-            match found {
-                RelayLookup::NoRelay => {
-                    let kept = kept(self.pool.contains(&r.url));
-                    return self.budget(r, at_ms, kept).await.map(|_| ());
-                }
-                RelayLookup::Row(s) if full(Some(&s), at_ms, kept(self.pool.contains(url))) => {
-                    return Err(Held::Late);
-                }
-                RelayLookup::Row(_) | RelayLookup::NoRow => {}
-            }
-        }
-        match validate::budget(self.net, url, system_time(at_ms), most).await {
-            validate::Budget::Dial => Ok(()),
-            validate::Budget::Paused(_) => Err(Held::Paused),
-            validate::Budget::Late => Err(Held::Late),
         }
     }
 
@@ -840,8 +869,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// The `GET` of the NIP-11 document of `r` in the round that ends at `finished`, in a turn of its host `GET_GAP`
     /// after the open before (docs/spec/census.md#pace, rule 2), and each redirect of it in a turn of the host that it
     /// leads to: collect counts on one connection a turn. An answer pauses no host: the `refused` class is of an upgrade
-    /// and of a request (docs/spec/census.md#refused). `None`: the budget holds a connection of it to the next check of
-    /// the relay, a redirect is past `REDIRECT_MS`, or the relay left.
+    /// and of a request (docs/spec/census.md#refused). `None`: a connection of it was late, or the relay left, and the
+    /// log says which; the next check of the relay makes the `GET` again.
     async fn nip11(
         &self,
         r: &CensusRelay,
@@ -849,34 +878,59 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         finished: i64,
         places: &[Semaphore; 2],
     ) -> Option<Got> {
+        let none = |why: &'static str| {
+            tracing::debug!(
+                relay = r.id.0,
+                why,
+                "a relay has no NIP-11 row in this check"
+            );
+            None
+        };
         let mut get = Fetch::new(HttpUrl::nip11(&r.url), NIP11, DOCUMENT_MAX);
         let mut start = None;
+        // The status of the redirect that leads to the next connection.
+        let mut redirect = None;
         let (s, fetched) = loop {
             let url = get.url().relay().clone();
             let turn = self.net.host_turn(&url, GET_GAP).await;
             let _get = places[1].acquire().await;
             let _place = places[0].acquire().await;
             let now = clock.now_ms();
-            if start.is_some() && now >= finished.saturating_add(REDIRECT_MS) {
-                return None;
-            }
             let s = Subject {
                 relay: r.id,
                 host: r.host,
                 at_ms: *start.get_or_insert(now),
             };
-            match self.get_budget(r, &url, now).await {
+            let budget = match redirect {
+                None => self
+                    .budget(r, now, self.kept(r.url.as_str(), now))
+                    .await
+                    .map(|_| ()),
+                Some(_) if now >= finished.saturating_add(REDIRECT_MS) => {
+                    return none("the turn of its redirect came too long after the round");
+                }
+                Some(status) => match self.redirect_budget(r, &url, now).await {
+                    Ok(budget) => budget,
+                    Err(why) => break (s, Err(Fail::Redirect { status, why })),
+                },
+            };
+            match budget {
                 Ok(()) => {}
                 Err(Held::Paused) => {
                     return Some(Got::Row(Check::Paused(CheckKind::Nip11).row(s)));
                 }
-                Err(Held::Late | Held::Left) => return None,
+                Err(Held::Late) => return none("the shared budget let no connection of it go"),
+                Err(Held::Left) => return none("it is an alias or blocked now"),
             }
             let step = get.step(&self.net.guard, &self.net.resolver, &self.net.table);
-            match turn.open(step).await? {
-                Ok(Step::Redirect(next)) => get = next,
-                Ok(Step::Done(got)) => break (s, Ok(got)),
-                Err(e) => break (s, Err(e)),
+            match turn.open(step).await {
+                Some(Ok(Step::Redirect { status, to })) => {
+                    redirect = Some(status);
+                    get = to;
+                }
+                Some(Ok(Step::Done(got))) => break (s, Ok(got)),
+                Some(Err(e)) => break (s, Err(e)),
+                None => return none("its connection would wait for the next hour"),
             }
         };
         Some(match document(fetched) {

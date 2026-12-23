@@ -3,8 +3,8 @@
 //! checked, TCP only to a checked address, TLS with the host name; then one HTTP/1.1 GET over it with the
 //! `User-Agent` of the guard. The client never resolves by itself. At most `MAX_REDIRECTS` redirects (step 5): each
 //! target passes the URL rules with `http` and `https` and then steps 1 to 4 at its own connection, and no redirect
-//! goes from `https` to `http`. One call makes one connection, so the caller asks the budget of the target before it
-//! follows a redirect. The body is read in chunks and dropped past the limit, so nothing past it is kept
+//! goes from `https` to `http`. One call makes one connection, so the caller asks the registry and the budget about the
+//! target before it follows a redirect. The body is read in chunks and dropped past the limit, so nothing past it is kept
 //! (docs/spec/security.md#input-limits). Nothing of an answer is logged.
 
 use std::fmt;
@@ -177,6 +177,9 @@ pub enum NotFollowed {
     TooMany,
     /// The target fails the URL rules; `UrlError::Special` is a literal blocked address or `localhost`.
     Url(UrlError),
+    /// The target is the URL of a relay that gets no connection, an alias or one that the user blocked. The caller of
+    /// `Fetch::step` finds it in the registry.
+    Barred,
 }
 
 /// Why a fetch failed. `reason` and `http_status` give the reason and the status of its row
@@ -230,6 +233,7 @@ impl fmt::Display for Fail {
                     NotFollowed::Downgrade => f.write_str("https to http"),
                     NotFollowed::TooMany => write!(f, "more than {MAX_REDIRECTS}"),
                     NotFollowed::Url(e) => e.fmt(f),
+                    NotFollowed::Barred => f.write_str("the relay there is blocked or an alias"),
                 }
             }
             Fail::TooLarge => f.write_str("body over the limit"),
@@ -266,8 +270,12 @@ pub struct Fetch {
 #[derive(Debug)]
 pub enum Step {
     Done(Fetched),
-    /// The answer is a redirect that is followed: the step to its target.
-    Redirect(Fetch),
+    /// The answer is a redirect with this `status` that the rules of a URL let through; `to` is the step to its
+    /// target.
+    Redirect {
+        status: u16,
+        to: Fetch,
+    },
 }
 
 impl Fetch {
@@ -339,12 +347,13 @@ impl Fetch {
                     return Err(Fail::Http(status));
                 }
                 let location = location.as_ref().map(HeaderValue::as_bytes);
-                Ok(Step::Redirect(Self {
+                let to = Self {
                     url: self.url.redirect(status, location, self.followed)?,
                     left,
                     followed: self.followed + 1,
                     ..self
-                }))
+                };
+                Ok(Step::Redirect { status, to })
             }
         }
     }

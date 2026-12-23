@@ -105,7 +105,7 @@ mod fetch {
         loop {
             match get.step(guard, resolver, table).await? {
                 Step::Done(got) => return Ok(got),
-                Step::Redirect(next) => get = next,
+                Step::Redirect { to, .. } => get = to,
             }
         }
     }
