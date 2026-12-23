@@ -186,7 +186,7 @@ pub struct HistoryLeft {
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Seen {
-    /// The new events: a repeated body counts until a merge removes it.
+    /// The new events: an event that the record held already is not one.
     pub events: u64,
     pub sightings: u64,
     /// The relays that gave a sighting.

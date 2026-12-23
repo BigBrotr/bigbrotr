@@ -1,0 +1,248 @@
+//! What the roles, and the commands that dial, take from their host: the signals that end them, the name lookups, and
+//! the addresses of the engines that no relay may have.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_core::doc::ProblemType;
+use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
+use bigbrotr_store::Error;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::role_status::Role;
+use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::time::Instant;
+
+use crate::cli::Failure;
+
+/// The wait before an engine that does not answer, or whose host has no address, is asked again.
+pub(crate) const ENGINES_RETRY: Duration = Duration::from_secs(2);
+
+/// How the role ended after a signal: SIGTERM is the clean stop of Compose (exit 0), SIGINT a Ctrl-C (exit 130,
+/// docs/spec/cli.md#exit-codes). Both stop the same way.
+pub(crate) enum Stopped {
+    Term,
+    Interrupt,
+}
+
+/// The start of `role`, before it reads its file or its secrets: its time, and the row of the last clean stop says
+/// `running` again (docs/spec/data.md#postgresql, `role_status`). A start that fails after this leaves a row that grows
+/// old. With no PostgreSQL to write into, the start goes on: it ends with the words of that failure.
+pub(crate) fn starts(role: Role) -> SystemTime {
+    let since = SystemTime::now();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    if let (Ok(pg), Ok(runtime)) = (std::env::var("BIGBROTR_POSTGRES_URL"), runtime) {
+        let written = runtime.block_on(async {
+            Coordination::connect(&pg)
+                .await?
+                .start_role(role, since)
+                .await
+        });
+        if let Err(e) = written {
+            tracing::debug!(error = %cause(&e), "the status row does not say this start");
+        }
+    }
+    since
+}
+
+/// SIGTERM and SIGINT of a role, from the start of its runtime on.
+pub(crate) struct Signals {
+    term: Signal,
+    interrupt: Signal,
+}
+
+impl Signals {
+    pub(crate) fn new() -> std::io::Result<Signals> {
+        Ok(Signals {
+            term: signal(SignalKind::terminate())?,
+            interrupt: signal(SignalKind::interrupt())?,
+        })
+    }
+
+    pub(crate) async fn next(&mut self) -> Stopped {
+        tokio::select! {
+            _ = self.term.recv() => Stopped::Term,
+            _ = self.interrupt.recv() => Stopped::Interrupt,
+        }
+    }
+}
+
+/// A build of `net` with the feature `test-dial`: its guard dials loopback (docs/spec/code.md#replay).
+pub(crate) fn test_build() -> bool {
+    Guard::default()
+        .check(SocketAddr::from((Ipv4Addr::LOCALHOST, 1)))
+        .is_ok()
+}
+
+/// The resolver of the host's. A test build (`test_build`) also answers the names of `BB_TEST_HOSTS`,
+/// `name=ip,…` (a name given twice has both answers), for the relays and for the engine hosts: the process tests reach
+/// their replay relays by names that the URL rules accept, while the URL rules refuse a loopback address in every
+/// build.
+pub(crate) struct Resolver {
+    host: HostResolver,
+    fixed: HashMap<String, Vec<IpAddr>>,
+}
+
+impl Resolver {
+    pub(crate) fn new() -> std::io::Result<Resolver> {
+        Ok(Resolver {
+            host: HostResolver::from_host()?,
+            fixed: fixed(test_build(), std::env::var("BB_TEST_HOSTS").ok().as_deref()),
+        })
+    }
+
+    /// The resolver of a test build with `list` as its `BB_TEST_HOSTS`.
+    #[cfg(test)]
+    pub(crate) fn of_test(list: &str) -> std::io::Result<Resolver> {
+        Ok(Resolver {
+            host: HostResolver::from_host()?,
+            fixed: fixed(true, Some(list)),
+        })
+    }
+
+    /// The addresses of an engine host as its client reaches them: `tokio::net::lookup_host`, the lookup of
+    /// tokio-postgres and, through `std`, of the HTTP client of ClickHouse. An IP literal is its own answer; any other
+    /// text goes to the system resolver (`getaddrinfo`), never to `hickory`: a legacy number form (`2130706433`), a
+    /// scope id (`fe80::1%eth0`) or a name of the search domains (a Compose service) has an address only by its rules.
+    /// `None`: no address.
+    async fn engine(&self, host: &str) -> Option<Vec<IpAddr>> {
+        if let Some(ips) = self.fixed.get(host) {
+            return Some(ips.clone());
+        }
+        let ips: Vec<IpAddr> = tokio::net::lookup_host((host, 0))
+            .await
+            .ok()?
+            .map(|a| a.ip())
+            .collect();
+        (!ips.is_empty()).then_some(ips)
+    }
+}
+
+/// The table of `BB_TEST_HOSTS`; empty but in a test build.
+fn fixed(test_build: bool, list: Option<&str>) -> HashMap<String, Vec<IpAddr>> {
+    let mut table: HashMap<String, Vec<IpAddr>> = HashMap::new();
+    let pairs = list
+        .filter(|_| test_build)
+        .into_iter()
+        .flat_map(|l| l.split(','))
+        .filter_map(|pair| pair.split_once('='))
+        .filter_map(|(name, ip)| Some((name, ip.parse::<IpAddr>().ok()?)));
+    for (name, ip) in pairs {
+        table.entry(name.to_owned()).or_default().push(ip);
+    }
+    table
+}
+
+impl Resolve for Resolver {
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        match self.fixed.get(host) {
+            Some(ips) => Ok(ips.clone()),
+            None => self.host.lookup(host).await,
+        }
+    }
+}
+
+/// Step 8 of the dial guard: every address of every engine host (docs/spec/collect.md#dial-guard). A host with no
+/// address is tried again until `wait` has passed since the first lookup, then is the `Err`: the guard never runs
+/// without an engine address that a client can reach.
+pub(crate) async fn engine_addresses(
+    hosts: &[String],
+    resolver: &Resolver,
+    wait: Duration,
+) -> Result<Vec<IpAddr>, String> {
+    let first = Instant::now();
+    let mut addresses = Vec::new();
+    for host in hosts {
+        loop {
+            match resolver.engine(host).await {
+                Some(ips) => {
+                    addresses.extend(ips);
+                    break;
+                }
+                None if first.elapsed() >= wait => return Err(host.clone()),
+                None => {
+                    tracing::warn!(host, "an engine host has no address; it is looked up again");
+                    tokio::time::sleep(ENGINES_RETRY).await;
+                }
+            }
+        }
+    }
+    Ok(addresses)
+}
+
+/// The problem of an engine host with no address, for `who`, the command that dials no relay without it.
+pub(crate) fn no_address(host: &str, who: &str) -> Failure {
+    Failure::unavailable(
+        ProblemType::StoreUnavailable,
+        format!("the engine host {host} has no address"),
+        format!(
+            "{who} dials no relay before it knows every address of the engines (docs/spec/collect.md#dial-guard)"
+        ),
+        vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
+    )
+}
+
+/// The error and each cause under it whose last part its text does not hold yet, on one line: "error connecting to
+/// server" alone does not say that the port is closed.
+pub(crate) fn cause(e: &Error) -> String {
+    let mut text = e.to_string();
+    let mut next = std::error::Error::source(e);
+    while let Some(source) = next {
+        let more = source.to_string();
+        if !text.contains(more.rsplit(": ").next().unwrap_or(&more)) {
+            text = format!("{text}: {more}");
+        }
+        next = source.source();
+    }
+    text.replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+
+    // Property: an engine host has the addresses that its client reaches, also in the forms that only getaddrinfo
+    // reads. Source of truth, by hand: inet_aton(3) (one number is the whole 32-bit address, 2130706433 = 0x7f000001;
+    // `127.1` is 127.0.0.1), RFC 4007 11.2 (the zone of `fe80::1%lo` is no part of the address), and an IP literal is
+    // its own answer. No lookup leaves the host: each form is read by the C library itself.
+    #[tokio::test]
+    async fn engine_host_as_its_client_reads_it() {
+        let r = Resolver::of_test("").unwrap();
+        for (host, want) in [
+            ("2130706433", "127.0.0.1"),
+            ("127.1", "127.0.0.1"),
+            ("fe80::1%lo", "fe80::1"),
+            ("::ffff:127.0.0.1", "::ffff:127.0.0.1"),
+            ("93.184.215.14", "93.184.215.14"),
+            ("2a01:4f8::1", "2a01:4f8::1"),
+        ] {
+            assert_eq!(
+                r.engine(host).await,
+                Some(vec![want.parse().unwrap()]),
+                "{host}"
+            );
+        }
+        // An interface that does not exist: no address, and no name lookup of the text.
+        assert_eq!(r.engine("fe80::1%bb-no-such-if").await, None);
+    }
+
+    // Property: `BB_TEST_HOSTS` names hosts only in a test build, a name given twice has both answers, and a pair that
+    // cannot be read is skipped. Source of truth: docs/spec/code.md#replay (the release binary has no switch); the
+    // text of the variable.
+    #[test]
+    fn test_hosts_only_in_a_test_build() {
+        let list = "engine.test=127.0.0.3,engine.test=::1,bad.test=1.2.3,nothing";
+        assert!(fixed(false, Some(list)).is_empty());
+        assert!(fixed(true, None).is_empty());
+        let table = fixed(true, Some(list));
+        assert_eq!(table.len(), 1);
+        assert_eq!(
+            table["engine.test"],
+            ["127.0.0.3", "::1"].map(|ip| ip.parse::<IpAddr>().unwrap())
+        );
+    }
+}

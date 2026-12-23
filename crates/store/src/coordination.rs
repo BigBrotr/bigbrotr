@@ -29,7 +29,8 @@ use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, Refusal, RelayStatus, Tick};
-use crate::pg::rows::role_status::{self, RoleStatus};
+use crate::pg::rows::role_status::{self, Role, RoleStatus};
+use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::{Error, pg, pg_error};
 
@@ -52,6 +53,8 @@ pub struct Snapshot {
     pub marked_days: Vec<Mark>,
     /// The `role_status` row of each role but collect that ever ran, in role order.
     pub roles: Vec<RoleStatus>,
+    /// What collect has written since its first epoch, or `None` before it.
+    pub seen: Option<Seen>,
 }
 
 /// The relay row that counts the dials to a URL: that of the relay with the URL when the registry has it, else that of
@@ -107,8 +110,8 @@ impl Coordination {
         Ok(Coordination { pg: Slot::new(pg) })
     }
 
-    /// The governor row, the newest `n` epochs of collect, the marked days and the role rows, from one snapshot: a
-    /// tick that commits while the read runs is in all four or in none (docs/spec/data.md#postgresql, `role_status`).
+    /// The governor row, the newest `n` epochs of collect, the marked days, the role rows and what collect has
+    /// seen, from one snapshot: a tick that commits while the read runs is in all or in none (docs/spec/data.md#postgresql, `role_status`).
     pub async fn snapshot(&mut self, n: u32) -> Result<Snapshot, Error> {
         self.run(Again::Always, |mut c| async move {
             let snapshot = snapshot(&mut c, n).await;
@@ -236,6 +239,16 @@ impl Coordination {
     pub async fn upsert_role_status(&self, row: &RoleStatus) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
             let written = role_status::upsert(&c, row).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// The start of `role` at `at`, in a row that says `stopped` (`role_status::start`). The same call again finds the
+    /// row `running` and changes nothing.
+    pub async fn start_role(&self, role: Role, at: SystemTime) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = role_status::start(&c, role, at).await;
             (c, written)
         })
         .await
@@ -383,6 +396,7 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
         epochs: batch::newest(&tx, COLLECT, n).await?,
         marked_days: marked_day::list(&tx).await?,
         roles: role_status::list(&tx).await?,
+        seen: seen::read(&tx).await?,
     };
     end(tx).await?;
     Ok(snapshot)

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{ProblemDoc, ProblemType};
+use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -39,9 +39,10 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::cli::{Class as Exit, Failure, Global, Out, Style};
-use crate::collect::{Resolver, engine_addresses, no_address, samples};
+use crate::collect::samples;
 use crate::config::{self, MESSAGE_POOL, Relays};
 use crate::date::{unix_ms, unix_s};
+use crate::host::{Resolver, engine_addresses, no_address};
 use crate::render::form::{count, counted, day, second, secs_ms, span, word};
 use crate::render::inert::inert_line;
 use crate::render::mark::Mark;
@@ -286,7 +287,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
     };
     let hosts = match engine_hosts(&ch, &pg) {
         Ok(hosts) => hosts,
-        Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(e) => return Failure::store(&e).print(out),
     };
     let result = runtime.block_on(async {
         // The resolver of collect: the same lookup of the engine hosts and of the relays.
@@ -360,12 +361,12 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
     });
     match result {
         Ok((Ok(doc), _)) => out.document(&doc, |style| text(&doc, style)),
-        Ok((Err(no), counted)) => out.problem(&problem(&url, &no, counted), exit(&no)),
+        Ok((Err(no), counted)) => failure(&url, &no, counted).print(out),
         Err(Fail::Engine(host)) => no_address(&host, "the probe").print(out),
         Err(Fail::Host(e)) => {
             Failure::internal("the DNS resolver does not start".into(), e.to_string()).print(out)
         }
-        Err(Fail::Store(e)) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(Fail::Store(e)) => Failure::store(&e).print(out),
     }
 }
 
@@ -663,23 +664,9 @@ impl Ids for LocalIds {
     }
 }
 
-/// docs/spec/cli.md#exit-codes: a refused address fails again without a change (2); the rest can pass later (1).
-fn exit(no: &NoClass) -> u8 {
-    match no {
-        NoClass::Blocked(_) => 2,
-        NoClass::Interrupted => 130,
-        NoClass::Dns(_)
-        | NoClass::Refused { .. }
-        | NoClass::Nothing
-        | NoClass::Paused(_)
-        | NoClass::Spent { .. }
-        | NoClass::Deadline => 1,
-    }
-}
-
-/// The problem document of a probe with no class; `counted`: `admitted` counted its dials. No byte of it comes from
+/// The failure of a probe with no class: a refused address fails again without a change, the rest can pass later; `counted`: `admitted` counted its dials. No byte of it comes from
 /// the relay: the refusal is its class and its wait, never its text.
-fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
+fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
     let nothing = "nothing was written".to_owned();
     // After a dial: its counts in the shared budget, when its host has a row to count in.
     let after = if counted {
@@ -690,7 +677,8 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
     let again = format!("bigbrotr relay check {}", shell_word(url.as_str()));
     let utc = |t: &SystemTime| format!("{} UTC", second(unix_ms(*t)));
     match no {
-        NoClass::Blocked(ip) => ProblemDoc::new(
+        NoClass::Blocked(ip) => Failure::new(
+            Exit::Usage,
             ProblemType::BlockedAddress,
             format!("{url} resolves to an address that is never dialled"),
             format!(
@@ -698,7 +686,8 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
             ),
             vec!["check the DNS records of the relay host".into()],
         ),
-        NoClass::Dns(e) => ProblemDoc::new(
+        NoClass::Dns(e) => Failure::new(
+            Exit::Runtime,
             ProblemType::RelayUnreachable,
             format!("the host of {url} has no address"),
             format!("{e}; {nothing}"),
@@ -715,14 +704,16 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
             };
             let wait =
                 retry_after_s.map_or(String::new(), |s| format!(", and asked to wait {s} s"));
-            ProblemDoc::new(
+            Failure::new(
+                Exit::Runtime,
                 ProblemType::RelayRefused,
                 format!("{url} refused this installation"),
                 format!("the relay answered {answer}{wait}; a refusal is no class; {after}"),
                 vec![format!("try again later: {again}")],
             )
         }
-        NoClass::Paused(until) => ProblemDoc::new(
+        NoClass::Paused(until) => Failure::new(
+            Exit::Runtime,
             ProblemType::HostPaused,
             format!("the host of {url} is paused until {}", utc(until)),
             format!(
@@ -737,7 +728,8 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
             } else {
                 (url.to_string(), CONNECTIONS_PER_RELAY)
             };
-            ProblemDoc::new(
+            Failure::new(
+                Exit::Runtime,
                 ProblemType::ProbeLimit,
                 format!("{who} had its {n} new connections of this hour"),
                 format!(
@@ -748,19 +740,22 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
                 vec![format!("after {}: {again}", utc(until))],
             )
         }
-        NoClass::Nothing => ProblemDoc::new(
+        NoClass::Nothing => Failure::new(
+            Exit::Runtime,
             ProblemType::RelayUnreachable,
             format!("{url} gave no answer to measure"),
             format!("the connection failed or closed before a step of the probe was read; {after}"),
             vec![format!("{again} -v")],
         ),
-        NoClass::Deadline => ProblemDoc::new(
+        NoClass::Deadline => Failure::new(
+            Exit::Runtime,
             ProblemType::RelayTimeout,
             format!("{url} gave no class in {} s", DEADLINE.as_secs()),
             format!("a step of the probe stayed open without its end; {after}"),
             vec![again],
         ),
-        NoClass::Interrupted => ProblemDoc::new(
+        NoClass::Interrupted => Failure::new(
+            Exit::Interrupted,
             ProblemType::Interrupted,
             "the probe was interrupted".into(),
             format!("Ctrl-C stopped the probe before it gave a class; {after}"),
@@ -1013,7 +1008,8 @@ mod tests {
     /// The `type` of the problem document of `no`, and the exit code of the command.
     fn outcome(no: &NoClass) -> (String, u8) {
         let url = canonical("wss://relay.test").unwrap();
-        (super::problem(&url, no, true).kind, super::exit(no))
+        let failure = super::failure(&url, no, true);
+        (failure.problem.kind, crate::exit_code(failure.class))
     }
 
     /// The text of `doc` in a pipe.
@@ -1731,8 +1727,8 @@ mod tests {
             NoClass::Interrupted,
         ] {
             let (counted, not) = (
-                super::problem(&url, &no, true).detail,
-                super::problem(&url, &no, false).detail,
+                super::failure(&url, &no, true).problem.detail,
+                super::failure(&url, &no, false).problem.detail,
             );
             assert!(
                 counted.ends_with(

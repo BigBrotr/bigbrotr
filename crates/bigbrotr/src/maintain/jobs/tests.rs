@@ -478,6 +478,21 @@ async fn no_heavy_step_without_go_ahead() {
     }
     let ids = s3.target.children("backups").await.unwrap();
     assert_eq!(ids.len(), 1, "{ids:?}");
+    // The rows of maintain are `daily`, by which a busy command names it; `by` stays the command.
+    let by: Vec<(String, bool)> = db
+        .postgres()
+        .query(
+            "SELECT args ->> 'by', (args ->> 'daily')::boolean FROM job \
+             WHERE name = 'backup' AND args IS NOT NULL ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let daily = |by: &str| (by.to_owned(), true);
+    assert_eq!(by, [daily("backup run"), daily("backup verify")]);
     let manifest = format!("backups/{}/BACKUP.json", ids[0]);
     let manifest = s3.target.get(&manifest).await.unwrap().unwrap();
     let manifest: Value = serde_json::from_slice(&manifest).unwrap();

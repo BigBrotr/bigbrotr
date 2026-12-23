@@ -791,7 +791,7 @@ fn judge(t: &mut Cases, planted: &[Planted], mut found: Vec<String>) {
 
 /// The PostgreSQL tables of v0.3, the two `relay_status` columns that v0.3 reads and the samples columns of
 /// `epoch_journal`. Source of truth: the release line of docs/spec/data.md#postgresql.
-const V03_PG: [&str; 20] = [
+const V03_PG: [&str; 21] = [
     "alert_state",
     "backup_proof",
     "candidate",
@@ -812,6 +812,7 @@ const V03_PG: [&str; 20] = [
     "relay_status.refused_since",
     "repeats",
     "role_status",
+    "seen",
 ];
 
 /// One table of the schema `public` as the PostgreSQL catalog gives it.

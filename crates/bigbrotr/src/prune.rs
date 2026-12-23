@@ -61,7 +61,7 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
             }
         }
         Ok(Err(failure)) => crate::ended(Err(failure), out),
-        Err(e) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(e) => Failure::store(&e).print(out),
     }
 }
 

@@ -582,7 +582,7 @@ async fn add_block_unblock() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["items"][0]["result"], "known", "{doc}");
-    assert_eq!(doc["items"][0]["relay"], id, "{doc}");
+    assert_eq!(doc["items"][0]["relay_id"], id, "{doc}");
     assert_eq!(
         net.counters(0).upgrades.len(),
         1,
@@ -600,7 +600,7 @@ async fn add_block_unblock() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
-        (doc["state"].clone(), doc["relay"].clone()),
+        (doc["state"].clone(), doc["relay_id"].clone()),
         (Value::from("dormant"), Value::from(id))
     );
     let row = db

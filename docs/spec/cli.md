@@ -362,7 +362,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                     per event   a month
     1 full: every field (encrypted content not stored)    481 B      44 GB
     2 lean: no content; tags and signature stay           368 B      34 GB
-    3 meta: id, author, kind, time                        204 B      19 GB
+    3 meta: id, author, kind, time, tags d and expiration 204 B      19 GB
     4 nothing: measure relays only                            —          —  [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
@@ -520,7 +520,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
-# default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
+# default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 

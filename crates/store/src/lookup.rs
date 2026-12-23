@@ -42,6 +42,7 @@ pub use evidence::{LimitedCount, limited_rounds};
 pub use page::Word;
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays};
+pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 pub use relays::{RelayFilter, Requires, Scope, Sort};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.

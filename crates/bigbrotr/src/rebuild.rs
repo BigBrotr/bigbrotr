@@ -200,7 +200,7 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
     };
     let store = match runtime.block_on(Store::connect(&ch, &pg)) {
         Ok(store) => store,
-        Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(e) => return Failure::store(&e).print(out),
     };
     let run = Run {
         table,
@@ -465,8 +465,7 @@ impl Run<'_> {
     }
 
     fn store_failed(&self, e: &Error) -> u8 {
-        self.out
-            .problem(&crate::store_problem(e), crate::store_exit(e))
+        Failure::store(e).print(self.out)
     }
 
     fn failed(&self, e: &bigbrotr_jobs::Error) -> u8 {

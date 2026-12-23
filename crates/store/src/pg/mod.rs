@@ -27,7 +27,7 @@ use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::marked_day::{self, Locator};
 use rows::open_epoch::BodyWriter;
 use rows::{
-    batch, collect_fence, collect_stop, epoch_journal, open_epoch, relay_status, repeats,
+    batch, collect_fence, collect_stop, epoch_journal, open_epoch, relay_status, repeats, seen,
     text_enum, wanted,
 };
 
@@ -1144,7 +1144,7 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
 /// times that moved, the first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert
-/// day of each locator in `skipped`, marked since the seal of the epoch, and the deletes of the `epoch_journal` and
+/// day of each locator in `skipped`, marked since the seal of the epoch, the counts of `seen`, and the deletes of the `epoch_journal` and
 /// `open_epoch` rows of the epoch. Returns how many keys of `wanted` it deleted: in statements of
 /// `WANTED_STATEMENT_KEYS`, the first one always and the next ones while the transaction is younger than
 /// `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the
@@ -1163,6 +1163,7 @@ pub(crate) async fn commit_epoch(
     wanted: &[wanted::Key],
     skipped: &[Locator],
     repeated: &[(repeats::Table, i32, u64)],
+    added: &seen::Added,
     sent: &mut Option<Sent>,
 ) -> Result<usize, Error> {
     let at = "epoch transaction";
@@ -1250,6 +1251,7 @@ pub(crate) async fn commit_epoch(
     for &(tbl, part, rows) in repeated {
         repeats::add(pg, tbl, part, rows).await?;
     }
+    seen::add(pg, added).await?;
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;
     open_epoch::acknowledged(pg, ack.epoch).await?;

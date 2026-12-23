@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::Health;
 use bigbrotr_core::url::canonical;
+use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
@@ -275,7 +276,8 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         read: |i, _| i.credit.is_some(),
-        says: "the engine has been saturated for half an hour: parts, merges or disk",
+        says: "history has had no credit for half an hour: the engine is saturated (parts, merges or disk) or cannot be \
+               read, or the day's share of the monthly transfer limit is spent",
         fix: "`bigbrotr status history`",
     },
     Rule {
@@ -348,7 +350,9 @@ pub(crate) const RULES: &[Rule] = &[
             let (relay, share) = i
                 .shares
                 .iter()
-                .filter_map(|(relay, share)| Some((relay, share.filter(|s| *s > 0.25)?)))
+                .filter_map(|(relay, share)| {
+                    Some((relay, share.filter(|s| *s > SEEN_ON_NO_OTHER_HIGH)?))
+                })
                 .max_by(|a, b| a.1.total_cmp(&b.1))?;
             Some(format!(
                 "relay {relay}: seen on no other {:.1}%",
@@ -428,7 +432,7 @@ pub(crate) const RULES: &[Rule] = &[
                 .collect();
             (!down.is_empty()).then(|| down.join(", "))
         },
-        hold_s: 5 * 60,
+        hold_s: LISTED_DOWN_HOLD_S,
         at_once: None,
         exists: always,
         read: in_rows,

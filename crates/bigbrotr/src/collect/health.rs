@@ -4,10 +4,11 @@
 //! moves W to 1 s before its clock every 500 ms, also with no event, while no report waits (`admit`). W is a time of
 //! collect's clock, and the check runs in its container.
 
-use bigbrotr_store::{Error, Store};
+use bigbrotr_store::Store;
 
 use crate::cli::Out;
 use crate::date::now_ms;
+use crate::host::cause;
 use crate::render::form::thousands;
 
 /// The oldest W that is still ready, as an age in milliseconds.
@@ -61,21 +62,6 @@ fn ready(w_ms: Option<i64>, now_ms: i64) -> Result<(), String> {
         thousands(age.unsigned_abs()),
         thousands(READY_MS.unsigned_abs())
     ))
-}
-
-/// The error and each cause under it whose last part its text does not hold yet, on one line: "error connecting to
-/// server" alone does not say that the port is closed. The readiness of the census says its causes the same way.
-pub(crate) fn cause(e: &Error) -> String {
-    let mut text = e.to_string();
-    let mut next = std::error::Error::source(e);
-    while let Some(source) = next {
-        let more = source.to_string();
-        if !text.contains(more.rsplit(": ").next().unwrap_or(&more)) {
-            text = format!("{text}: {more}");
-        }
-        next = source.source();
-    }
-    text.replace('\n', " ")
 }
 
 #[cfg(test)]

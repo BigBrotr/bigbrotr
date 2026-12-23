@@ -9,13 +9,14 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
+use bigbrotr_store::pg::rows::role_status::Role;
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::Previous;
 use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Failure, Global, Out};
-use crate::collect::{Signals, Stopped};
 use crate::config;
+use crate::host::{Signals, Stopped, starts};
 use jobs::Jobs;
 use tick::Maintain;
 
@@ -31,10 +32,11 @@ pub(crate) fn instance(config: &config::Config, folder: Option<String>) -> Strin
 }
 
 /// The role: the targets of the alerts and the configuration first, so a broken secret file or `bigbrotr.toml`
-/// stops it with exit 2 before any engine is asked (docs/spec/security.md#secrets); then the start, and one tick
-/// every 10 s until a signal. A clean stop writes the status row `stopped`: the operator stopped maintain, so
+/// stops it with exit 2 before a statement but the one of `host::starts` (docs/spec/security.md#secrets); then the
+/// start, and one tick every 10 s until a signal. A clean stop writes the status row `stopped`: the operator stopped maintain, so
 /// `RoleDown` does not judge it (docs/spec/flow.md#alerts).
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
+    let since = starts(Role::Maintain);
     let env = |name: &str| std::env::var(name).ok();
     let targets = match Targets::load(env) {
         Ok(targets) => targets,
@@ -77,7 +79,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     });
     let (store, coordination, own) = match started {
         Ok(s) => s,
-        Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(e) => return Failure::store(&e).print(out),
     };
     let listed = match &config.relays {
         config::Relays::Discovered => None,
@@ -105,7 +107,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         target: facts.backup_url.is_some(),
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
-        since: SystemTime::now(),
+        since,
         previous: Previous::default(),
         courier,
         loaded: false,
