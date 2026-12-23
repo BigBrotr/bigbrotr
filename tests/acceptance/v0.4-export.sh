@@ -13,7 +13,7 @@
 #   hive column month: for events, sightings and relays they are the columns of bb.event, bb.sighting and bb.relay
 #   in the table of docs/spec/data.md#views plus the exceptions of docs/spec/data.md#export (events: sig; the
 #   sightings and relays exceptions are columns of those views already); for another table <t>s, the columns of the
-#   view bb.<t> on A (system.columns, own SQL), when A has that view. Text: ids in hex (id, pubkey, sig of events and
+#   view bb.<t> on A (samples: bb.spot_check; system.columns, own SQL), when A has that view. Text: ids in hex (id, pubkey, sig of events and
 #   sightings), level, method and access are VARCHAR in the file, and so is every column that is a String in the
 #   view on A; an Enum column of a view other than level, method and access may be a number in the file
 #   (docs/spec/data.md#export names text only for those three); DuckDB counts each file's rows as its `files` entry
@@ -57,7 +57,7 @@ rc=0; bb "$a" export --out exports/early > "$a/export-early.out" 2>&1 || rc=$?
 grep -qF "$as_of" "$a/export-early.out" || acc_fail "the refused export does not name $as_of, the first day that can be exported"
 [ ! -e "$a/exports/early" ] || acc_fail "the refused export left the folder exports/early"
 echo "$ACC_NAME: export before the closed day: exit 2, names $as_of, no folder"
-closed_day "$a" "$day"
+closed_day "$a" "$day" 4
 bb "$a" export --out exports/one > "$a/export-one.out" || acc_fail "export --out exports/one exited $?"
 bb "$a" export --out exports/two > "$a/export-two.out" || acc_fail "export --out exports/two exited $?"
 e1="$a/exports/one"; e2="$a/exports/two"
@@ -84,6 +84,7 @@ for t in $(jq -r '.tables | keys[]' "$e1/MANIFEST.json"); do
     events) v=event; spec="id pubkey kind created_at tags content sig level content_bytes insert_day deletion_requested expired vanish_requested" ;;
     sightings) v=sighting; spec="id created_at kind url relay method access import_id first_seen insert_day" ;;
     relays) v=relay; spec="relay_id url relay network state state_reason health round_outcome alias_of discovered_at discovered_source" ;;
+    samples) v=spot_check; spec="" ;;
     *) v=${t%s}; spec="" ;;
   esac
   ch "$a" "SELECT name, if(match(type, '^(LowCardinality\\\\()?(Nullable\\\\()?String'), 'VARCHAR', '-')
@@ -107,7 +108,7 @@ for t in $(jq -r '.tables | keys[]' "$e1/MANIFEST.json"); do
   [ -z "$bad" ] || acc_fail "$t: columns that must be text (ids in hex, level, method, access, a String of bb.$v) are not VARCHAR in the files: $bad"
   echo "$ACC_NAME: $t: $rows rows in $files files, as the manifest says; the columns of $from"
 done
-jq -r '.files[] | "\(.path) \(.rows)"' "$e1/MANIFEST.json" | while read -r p r; do
+jq -r '.files[] | select(.rows != null) | "\(.path) \(.rows)"' "$e1/MANIFEST.json" | while read -r p r; do
   got=$(dq -c "SELECT count(*) FROM read_parquet('$e1/$p')")
   [ "$got" -eq "$r" ] || acc_fail "$p: DuckDB counts $got rows, the manifest says $r"
 done

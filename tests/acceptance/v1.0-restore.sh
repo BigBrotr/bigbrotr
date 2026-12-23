@@ -9,7 +9,7 @@
 #   PARTITION BY) of every bigbrotr table of staging, listed before the backup, less the tables a backup does not copy
 #   (the locators `id_index`, `tags`, `by_time`, `by_author`, `by_arrival`; `relay_latest`, `relay_health_day`,
 #   `derived_state`: neither record nor statistics tables; the working tables `prune_keys`, `day_pairs`, `day_events`,
-#   `day_new`, `absence_pairs`, `follows_next`: not copied, docs/spec/deploy.md#backup; the ClickHouse ledger
+#   `day_new`, `absence_pairs`, `follows_next`, `day_tags`, `author_month_work`, `holder_groups`: not copied, docs/spec/deploy.md#backup; the ClickHouse ledger
 #   `schema_migrations` is copied as a piece), and every PostgreSQL table of the user schemas, its ledger included;
 # - `restore --json` exits 0 and prints bigbrotr.restore/1 with `orphans_removed` (docs/spec/cli.md#backup);
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
@@ -118,7 +118,8 @@ masked "before the backup"
 # the working tables; the ClickHouse ledger schema_migrations is copied as a piece, so it stays), and every PostgreSQL
 # table of the user schemas, its ledger included. Listed before the backup: a 7-day run prunes nothing.
 NOT_COPIED="'id_index', 'tags', 'by_time', 'by_author', 'by_arrival', 'relay_latest', 'relay_health_day', 'derived_state',
-            'prune_keys', 'day_pairs', 'day_events', 'day_new', 'absence_pairs', 'follows_next'"
+            'prune_keys', 'day_pairs', 'day_events', 'day_new', 'absence_pairs', 'follows_next',
+            'day_tags', 'author_month_work', 'holder_groups'"
 mkdir -p "$ACC_WORK"
 need_parts="$ACC_WORK/restore-v1.0.need-parts"; need_pg="$ACC_WORK/restore-v1.0.need-pg"
 ch "$STAGING" "SELECT DISTINCT table, partition_id FROM system.parts WHERE database = 'bigbrotr' AND active
@@ -156,7 +157,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cd "$dir"
-for s in ch_admin ch_collect ch_census ch_reader pg_bigbrotr; do
+for s in ch_admin ch_collect ch_census ch_reader ch_reader_public pg_bigbrotr; do
   [ -f "secrets/$s" ] || fail "init wrote no secrets/$s"
   ! cmp -s "$STAGING/secrets/$s" "secrets/$s" || fail "secrets/$s equals staging's: not a new engine password"
 done

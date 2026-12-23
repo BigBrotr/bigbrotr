@@ -85,7 +85,7 @@
 #   run with an older first_seen, such as a copy of A's rows under B, shows; the months that prune_log shows removed
 #   as a whole since RUN_START are left out; A is a relay with rows before the day of RUN_START), the same holds for ins up to the old done_ins before and after
 #   the rebuild, and no mutation of bigbrotr.sightings (ALTER UPDATE or DELETE, lightweight DELETE) was created since
-#   RUN_START (a prune with --kind, --author, --id or --import during the run also fails here: run again);
+#   RUN_START (a prune with --kinds, --author, --id or --import during the run also fails here: run again);
 # - at least 5 Tor relays with an `open` check `ok` or `fail` since RUN_START, by census or collect; a Tor relay is a
 #   relay whose URL host ends in .onion (the script's own test, not the product's `network`).
 # Tools: docker compose, docker, git, python3 with the module websockets (13 or later; Debian: python3-websockets),

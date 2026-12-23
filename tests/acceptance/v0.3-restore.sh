@@ -14,7 +14,8 @@
 #   deploy.md#backup does not back up: the locators `id_index`, `tags`, `by_time`, `by_author`, `by_arrival`
 #   ("not copied; rebuilt from the record"), and the derived tables that are neither record nor statistics tables
 #   (docs/spec/data.md#tables): `relay_latest`, `relay_health_day`, `derived_state`, and the working tables
-#   `prune_keys`, `day_pairs`, `day_events`, `day_new`, `absence_pairs`, `follows_next`. The ClickHouse ledger
+#   `prune_keys`, `day_pairs`, `day_events`, `day_new`, `absence_pairs`, `follows_next`,
+#   `day_tags`, `author_month_work`, `holder_groups`. The ClickHouse ledger
 #   `schema_migrations` is copied as a piece, so it is not left out. Every table of the user schemas of A's
 #   PostgreSQL, its ledger included, is in `postgres[]` ("the binary copies every table");
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
@@ -68,7 +69,7 @@ parts() {
   ch "$a" "SELECT DISTINCT table, partition_id FROM system.parts WHERE database = 'bigbrotr' AND active
              AND table NOT IN ('id_index', 'tags', 'by_time', 'by_author', 'by_arrival', 'relay_latest', 'relay_health_day',
                                'derived_state', 'prune_keys', 'day_pairs', 'day_events', 'day_new', 'absence_pairs',
-                               'follows_next')
+                               'follows_next', 'day_tags', 'author_month_work', 'holder_groups')
              AND NOT startsWith(table, '.inner') FORMAT TSV" > "$1.tsv" || acc_fail "system.parts of the old host cannot be read"
   tr '\t' ' ' < "$1.tsv" | LC_ALL=C sort -u > "$1"
   # A masked row is on disk and in the backup but not in count(): the events counts of B need none on A.
@@ -116,7 +117,7 @@ cut=$(($(date -u -d "$cut" +%s) / 86400))  # the raw tables hold the day as a nu
 (cd "$a" && docker compose down > /dev/null 2>&1)
 
 install restore-b; b=$DIR
-for s in ch_admin ch_collect ch_census ch_reader pg_bigbrotr; do
+for s in ch_admin ch_collect ch_census ch_reader ch_reader_public pg_bigbrotr; do
   { test -s "$a/secrets/$s" && test -s "$b/secrets/$s"; } || acc_fail "secrets/$s is missing or empty on the old or the new host"
   cmp -s "$a/secrets/$s" "$b/secrets/$s" && acc_fail "secrets/$s of the new host equals the old one"
 done

@@ -181,16 +181,20 @@ day_window() {
   { [ "$hm" -ge 2220 ] && [ "$hm" -lt 2315 ]; } || acc_fail "starts only between 22:20 and 23:15 UTC (now $(date -u +%H:%M)): it exports the insert day of its collect after the job of 00:15 UTC"
 }
 
-# closed_day DIR DAY: wait until maintain of that installation has run its job for the insert day DAY (days since
-# 1970-01-01): every `derived` row has state ok and `done_ins` at least DAY, less the locators, whose row holds only a
-# state, and relay_health_day, which follows the census checks. At most until 02:00 UTC of the next day.
+# closed_day DIR DAY HOURS [TABLE]: wait until maintain of that installation has run its job for the insert day DAY (days
+# since 1970-01-01): the `derived` row of each table that the job of an insert day fills (docs/spec/statistics.md; not a
+# locator, relay_health_day or a table of months), or of TABLE alone, has state ok and `done_ins` at least DAY. A table
+# with no row yet is not waited for, but `current` is. It fails HOURS hours after the call.
 closed_day() {
-  while :; do
-    [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR (done_ins < $2 AND tbl NOT IN
-                    ('id_index', 'tags', 'by_time', 'by_author', 'by_arrival', 'relay_health_day'))),
-                  count(*) FILTER (WHERE tbl = 'current') FROM derived")" != "0 1" ] || return 0
-    [ "$(date -u +%s)" -lt $((($2 + 1) * 86400 + 7200)) ] \
-      || acc_fail "maintain has not closed the insert day $(date -u -d "@$(($2 * 86400))" +%F) on $(basename "$1") at $(date -u '+%F %R') UTC (a derived row not ok or behind)"
+  stop=$(($(date -u +%s) + $3 * 3600))
+  tables="'active_authors', 'author_day', 'author_kind', 'author_relay', 'coverage_month', 'coverage_span', 'current',
+    'deletion', 'facet_month', 'follows', 'kind_day', 'relay_day', 'relay_declared', 'relay_kind_month', 'relay_list',
+    'relay_list_stats', 'relay_span', 'replication', 'seen_day', 'write_relay_span'"
+  [ -z "${4:-}" ] || tables="'$4'"
+  until [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR done_ins < $2), count(*) FILTER (WHERE tbl = '${4:-current}')
+                      FROM derived WHERE tbl IN ($tables)")" = "0 1" ]; do
+    [ "$(date -u +%s)" -lt "$stop" ] \
+      || acc_fail "maintain has not closed the insert day $(date -u -d "@$(($2 * 86400))" +%F) on $(basename "$1") after $3 h (a derived row not ok or behind)"
     sleep 30
   done
 }

@@ -12,21 +12,19 @@
 # 3. Installation A: init --yes, the replay relay added, and before the collect a path address wss://<host>/acceptance-alias
 #    added for active root relays of A, so these addresses collect sightings; 10 minutes of collect; then each path
 #    address with sightings is made an alias of its root with `relay alias <url> --of <url> --confirm=<url>` (at least
-#    3); then collect and census stop before 00:00 UTC, and the script waits until maintain has run its job for that insert
-#    day (00:15 UTC), so the export holds every row of A; `export --out`.
+#    3); then collect and census stop before 00:00 UTC. The script waits until maintain has run its job for that insert
+#    day (00:15 UTC), so the export holds every row of A. Then `rebuild relay_day`: it first reloads the relay map with
+#    the alias decisions, and the reload rebuilds every relay table (docs/spec/cli.md#rebuild, trigger 3 of
+#    docs/spec/data.md#canonical), so the map does not wait for the hour of heavy jobs. When every `derived` row of a
+#    relay table has state ok and canon = the loaded map version (max(version) of relay_canon, above 0): `export --out`.
 # 4. Installation B: collect and census never start (a Compose profile never turned on), so B has no record rows; the
 #    import runs without collect (docs/spec/flow.md#governor); its registry holds two active addresses of A, one of
 #    them blocked with `relay block <url> --confirm=<host>` (another state, not an alias decision); both must be
 #    relays of B before the import. Then `import` of A's folder into B: exit 0.
-# 5. The relay map: after the alias decisions on A, and after the import on B, `rebuild relay_day` on each
-#    (exit 0). A rebuild of a relay table first reloads the relay map when changes wait, and the reload rebuilds every
-#    relay table (docs/spec/cli.md#rebuild, trigger 3 of docs/spec/data.md#canonical). So the map never waits for the
-#    hour of heavy jobs. A rebuild ends at step 7 of docs/spec/statistics.md#rebuild: its `derived` row has
-#    state ok and canon = the loaded map version. The script waits, at most 60 min after B's rebuild, until on A and
-#    on B the map has a version (max(version) of relay_canon, above 0: both hold aliases) and every `derived` row of a
-#    relay table (the list of statistics.md#rebuild) has state ok and canon equal to it, relay_day among them.
-# 6. A and B map every address of the folder to the same canonical URL through the loaded relay map
-#    (dictGetOrDefault('bigbrotr.canon', ...)), with each alias address of A mapped to its root.
+# 5. The script waits, at most 60 min, until A and B map every address of the folder to the same canonical URL through
+#    the loaded relay map (dictGetOrDefault('bigbrotr.canon', ...)), with each alias address of A mapped to its root: an
+#    import that changed the map reloads it at its end (docs/spec/data.md#import). No analysis below reads a
+#    statistics table on B, so B needs no rebuild and no closed day.
 # Pass:
 # - A holds every made event at level full (the script's own SQL), so the replay relay was collected; at least 3
 #   alias addresses have sightings on A before their alias decision;
@@ -110,13 +108,29 @@ done < "$a/aliases.txt"
 n=$(grep -c . "$a/aliased.txt") || true
 [ "$n" -ge 3 ] || acc_fail "only $n path addresses have sightings on A to make an alias of (want at least 3)"
 [ "$(pg "$a" "SELECT count(*) FROM relay WHERE state = 'alias' AND alias_method = 'operator'")" -ge 3 ] || acc_fail "A holds fewer than 3 operator aliases"
-bb "$a" rebuild relay_day < /dev/null > "$a/rebuild.out" 2>&1 \
-  || { tail -n 20 "$a/rebuild.out" >&2; acc_fail "rebuild relay_day on A after the alias decisions exited non-zero"; }
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1) || acc_fail "docker compose stop collect census failed on A"
 day=$(($(date -u +%s) / 86400)); as_of=$(date -u -d "@$((day * 86400))" +%F)
 [ "$(ch "$a" "SELECT min(ins), max(ins) FROM bigbrotr.events" | tr '\t' ' ')" = "$day $day" ] || acc_fail "the events of A are not all of the insert day $as_of"
-closed_day "$a" "$day"
+closed_day "$a" "$day" 4
 echo "$ACC_NAME: maintain closed the insert day $as_of on A"
+# A rebuild needs a closed insert day. It first reloads the relay map with the alias decisions.
+bb "$a" rebuild relay_day < /dev/null > "$a/rebuild.out" 2>&1 \
+  || { tail -n 20 "$a/rebuild.out" >&2; acc_fail "rebuild relay_day on A after the alias decisions exited non-zero"; }
+relay_tables="'relay_day', 'relay_kind_month', 'relay_span', 'replication', 'seen_only_here', 'replication_month',
+  'author_relay', 'relay_declared', 'relay_lag', 'overlap', 'coverage_span', 'coverage_month', 'relay_removal_month',
+  'arrival_spread', 'id_checks', 'deletion_compliance', 'no_holder_left', 'selective_absence', 'selective_absence_author'"
+rebuilt() {  # rebuilt DIR: the map has a version V > 0; every derived row of a relay table is ok with canon = V
+  v=$(ch "$1" "SELECT max(version) FROM bigbrotr.relay_canon") || return 1
+  [ "$v" -gt 0 ] || return 1
+  [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR canon != $v), count(*) FILTER (WHERE tbl = 'relay_day')
+                FROM derived WHERE tbl IN ($relay_tables)")" = "0 1" ]
+}
+end=$(($(date -u +%s) + 3600))
+until rebuilt "$a"; do
+  [ "$(date -u +%s)" -lt "$end" ] || acc_fail "60 min after the rebuild, A has no relay map version above 0, or a relay table is not ok at that version (derived.canon)"
+  sleep 30
+done
+echo "$ACC_NAME: the relay map reloaded on A; every relay table rebuilt with it"
 bb "$a" export --out exports/a > "$a/export.out" || acc_fail "export exited $?"
 ex="$a/exports/a"
 jq -e '.format == "bigbrotr.export/1"' "$ex/MANIFEST.json" > /dev/null || acc_fail "no bigbrotr.export/1 manifest"
@@ -162,29 +176,9 @@ rep=""
 for f in "$b"/imports/*.json; do [ -f "$f" ] && rep=$f; done
 test -n "$rep" || acc_fail "the import wrote no report imports/<N>.json in $b"
 jq -e '.format == "bigbrotr.import/1"' "$rep" > /dev/null || acc_fail "$rep is not bigbrotr.import/1"
-bb "$b" rebuild relay_day < /dev/null > "$b/rebuild.out" 2>&1 \
-  || { tail -n 20 "$b/rebuild.out" >&2; acc_fail "rebuild relay_day on B after the import exited non-zero"; }
 
-# 5. Wait until the map reloads have ended on A and B: every relay table rebuilt with the loaded map version.
-relay_tables="'relay_day', 'relay_kind_month', 'relay_span', 'replication', 'seen_only_here', 'replication_month',
-  'author_relay', 'relay_declared', 'relay_lag', 'overlap', 'coverage_span', 'coverage_month', 'relay_removal_month',
-  'arrival_spread', 'id_checks', 'deletion_compliance', 'no_holder_left', 'selective_absence', 'selective_absence_author'"
-rebuilt() {  # rebuilt DIR: the map has a version V > 0; every derived row of a relay table is ok with canon = V
-  v=$(ch "$1" "SELECT max(version) FROM bigbrotr.relay_canon") || return 1
-  [ "$v" -gt 0 ] || return 1
-  [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR canon != $v), count(*) FILTER (WHERE tbl = 'relay_day')
-                FROM derived WHERE tbl IN ($relay_tables)")" = "0 1" ]
-}
-end=$(( $(date -u +%s) + 3600 ))
-for x in "$a" "$b"; do
-  until rebuilt "$x"; do
-    [ "$(date -u +%s)" -lt "$end" ] || acc_fail "60 min after the rebuild on B, $(basename "$x") has no relay map version above 0, or a relay table is not ok at that version (derived.canon)"
-    sleep 30
-  done
-done
-echo "$ACC_NAME: the relay map reloaded on A and B; every relay table rebuilt with it"
-
-# 6. The same relay map on A and B.
+# 5. The same relay map on A and B: an import that changed the map reloads it at its end.
+end=$(($(date -u +%s) + 3600))
 canon_q="SELECT r.url, c.url FROM (SELECT id, argMax(url, discovered_at) AS url,
                                           dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS cid
                                    FROM bigbrotr.relays GROUP BY id) AS r
@@ -199,7 +193,7 @@ same_map() {  # same_map: A and B map each folder address to the same canonical 
   while read -r au u; do grep -qxF "$(printf '%s\t%s' "$au" "$u")" "$a/canon.tsv" || return 1; done < "$a/aliased.txt"
 }
 until same_map; do
-  [ "$(date -u +%s)" -lt "$end" ] || acc_fail "the relay maps of A and B differ on the folder addresses, or A does not map its aliases to their roots, 60 min after the rebuild on B"
+  [ "$(date -u +%s)" -lt "$end" ] || acc_fail "the relay maps of A and B differ on the folder addresses, or A does not map its aliases to their roots, 60 min after the import"
   sleep 30
 done
 

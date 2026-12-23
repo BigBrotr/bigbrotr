@@ -109,7 +109,7 @@ check "$(jq -r '.events.new' "$rep_f")" == "$(jq -r '.manifest.events' "$rep_f")
 check "$(jq -r '.sightings.written' "$rep_f")" == "$(jq -r '.manifest.sightings' "$rep_f")" "sightings.written of $rep_f against its manifest.sightings"
 
 # `current` holds the import when maintain has run its job for the insert day of the end of the import (A06, A07).
-closed_day "$INSTALL" "$(($(cat "$RUN_LOG/import.end") / 86400))"
+closed_day "$INSTALL" "$(($(cat "$RUN_LOG/import.end") / 86400))" 36 current
 
 # A01 to A08: one line per analysis, "<name><TAB><engine: both, ch or duckdb><TAB><SQL>", the SQL of
 # api.md#reference-analyses on one line.
