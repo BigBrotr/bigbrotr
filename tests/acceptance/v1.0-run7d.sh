@@ -19,7 +19,7 @@
 #                                             host (disk.tsv, df), one status/1 sample (shares.tsv: the two ingest
 #                                             shares; status.tsv: free disk, history guard, history work left,
 #                                             bottleneck; alerts.tsv: the open alerts with their fix), the text of
-#                                             `status --why credit` when HistoryCreditZero starts to fire (credit.txt);
+#                                             `status history` when HistoryCreditZero starts to fire (credit.txt);
 #                                             every 10 minutes the counter bb_net_connections_opened_total of collect
 #                                             and census (metrics.tsv); and for the last 24 h the live oracle on the
 #                                             first 5 tracer relays
@@ -45,7 +45,7 @@
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3, and mean of day 7 <= 1.1 x mean of day 2;
 # - the live oracle on 5 relays (done.relays holds 5) for the last 24 h as v0.1 row 2: its log started at or after
 #   RUN_START + 6 days, ran >= 86340 s, 0 missing, 0 found only by another method, covered >= 90%;
-# - each HistoryCreditZero printed with the `status --why credit` text (the text must exist when alert_state shows that
+# - each HistoryCreditZero printed with the `status history` text (the text must exist when alert_state shows that
 #   it fired since RUN_START); each fired alert printed with its `fix` from the minute samples, and each alert that
 #   alert_state shows as fired since RUN_START but no sample caught, with its documentation anchor (its cause goes into
 #   the Close comment). Limit: alert_state keeps one row per alert, so a script cannot count firings; once credit.txt
@@ -60,7 +60,7 @@
 #   of the end, and no two ticks seen are more than 60 s apart (a late tick or a short stop of the sampler is no
 #   failure of the row; the check prints the first 20 gaps over 15 s, holes over 60 s marked);
 # - free disk above the history guard: in every minute sample, disk.free_bytes of status/1 and the free bytes that the
-#   host gives for the file system of BIGBROTR_DATA/clickhouse (disk.tsv, df) are both above disk.history_stop_bytes;
+#   host gives for the file system of BIGBROTR_DATA/clickhouse (disk.tsv, df) are both above disk.history_guard_bytes;
 # - history at least 90% of `bandwidth` while work is left, else `roles.collect.bottleneck` names a stage
 #   (docs/spec/flow.md#status): every status sample has the fields relays.history, relays.history_done,
 #   governor.wanted and bottleneck. A sample has work left when relays.history_done is below relays.history or
@@ -121,7 +121,7 @@ ORACLE=tests/acceptance/oracle/oracle.py
 DAY=86400
 RUN_S=$((7 * DAY))
 # The paths that go into the image or its deployment: "the final build" of docs/EXIT.md#early-proofs for row 2.
-IMAGE_PATHS="crates migrations Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy config compose.yaml"
+IMAGE_PATHS="crates design/study/system migrations Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy config compose.yaml"
 fail() { acc_fail "$@"; }
 
 # stack_dir: the install folder of the project $P; `docker compose` in it must reach the same project.
@@ -212,13 +212,13 @@ if [ "${1:-}" = start ]; then
     echo "$t $(rx_now)" >> "$RUN_LOG/rx.tsv"
     echo "$t $(df -B1 --output=avail "$data" 2> /dev/null | tail -n 1 | tr -d ' ' | grep -xE '[0-9]+' || echo x)" >> "$RUN_LOG/disk.tsv"
     st=$(status_json)
-    echo "$st" | jq -r --arg t "$t" '"\($t) \(.roles.collect.ingest.dedupe_hit_ratio // "null") \(.roles.collect.ingest.repeated_bodies_ratio // "null")"' \
+    echo "$st" | jq -r --arg t "$t" '"\($t) \(.roles.collect.ingest.dedupe_hit_share // "null") \(.roles.collect.ingest.repeated_bodies_share // "null")"' \
       2> /dev/null | grep . >> "$RUN_LOG/shares.tsv" || echo "$t null null" >> "$RUN_LOG/shares.tsv"
-    echo "$st" | jq -r --arg t "$t" '"\($t) \(.disk.free_bytes // "null") \(.disk.history_stop_bytes // "null") \(.roles.collect.relays.history // "null") \(.roles.collect.relays.history_done // "null") \(.roles.collect.governor.wanted // "null") \(.roles.collect.bottleneck // "null")"' \
+    echo "$st" | jq -r --arg t "$t" '"\($t) \(.disk.free_bytes // "null") \(.disk.history_guard_bytes // "null") \(.roles.collect.relays.history // "null") \(.roles.collect.relays.history_done // "null") \(.roles.collect.governor.wanted // "null") \(.roles.collect.bottleneck // "null")"' \
       2> /dev/null | grep . >> "$RUN_LOG/status.tsv" || echo "$t null null null null null null" >> "$RUN_LOG/status.tsv"
     echo "$st" | jq -r --arg t "$t" '.alerts[]? | "\($t)\t\(.name)\t\(.fix // [] | join(" ; "))"' >> "$RUN_LOG/alerts.tsv" 2> /dev/null || true
     if echo "$st" | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
-      if [ "$credit_was" = 0 ]; then { echo "--- $t"; bb "$DIR" status --why credit 2>&1 || true; } >> "$RUN_LOG/credit.txt"; fi
+      if [ "$credit_was" = 0 ]; then { echo "--- $t"; bb "$DIR" status history 2>&1 || true; } >> "$RUN_LOG/credit.txt"; fi
       credit_was=1
     else
       credit_was=0
@@ -310,7 +310,7 @@ fired=$(pg "$DIR" "SELECT alert FROM alert_state WHERE alert != 'heartbeat'
 if [ -s "$RUN_LOG/credit.txt" ]; then
   echo "HistoryCreditZero fired; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
 elif echo "$fired" | grep -qx HistoryCreditZero; then
-  fail "HistoryCreditZero fired since RUN_START (alert_state), but no sample took its status --why credit text"
+  fail "HistoryCreditZero fired since RUN_START (alert_state), but no sample took its status history text"
 fi
 if [ -s "$RUN_LOG/alerts.tsv" ] || [ -n "$fired" ]; then
   echo "alerts that fired since RUN_START, each with its fix; name the cause of each in the Close comment:"
@@ -365,7 +365,7 @@ print("credit: %d windows of 3,600 s, %d ticks, largest |tick - median| / median
 sys.exit(0 if worst <= 0.25 else 1)
 EOF
 
-# status.tsv: "<t> <free_bytes> <history_stop_bytes> ..."; disk.tsv: "<t> <avail bytes from the host>", the same t.
+# status.tsv: "<t> <free_bytes> <history_guard_bytes> ..."; disk.tsv: "<t> <avail bytes from the host>", the same t.
 awk 'FNR == NR { h[$1] = $2; next }
   { n++; if ($2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ || !(($1) in h) || h[$1] !~ /^[0-9]+$/) { miss++; next }
     if ($2 + 0 <= $3 + 0) low++; if (h[$1] + 0 <= $3 + 0) { hlow++; if (!f1) f1 = $1 } }

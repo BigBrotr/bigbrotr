@@ -7,7 +7,7 @@
 #   from the commit under test), by the rule of docs/spec/api.md#relay-equals-http: for each filter (one NIP-01 filter
 #   object per line, `limit` at most 500, default 100), the events the relay sends up to EOSE equal, field by field and
 #   in order, the first `limit` servable items of POST /v1/events/query with the same filter: the items whose event
-#   document (GET /v1/events/{id}) has a `level` other than `full`, or marks.deleted, .vanished, .expired or .replaced
+#   document (GET /v1/events/{id}) has a `level` other than `full`, or `marks.replaced`
 #   true, are taken out, and the next pages are read by the cursor until `limit` items remain or the pages end;
 # - own events are the events whose id is a row of PostgreSQL own_events, read by the script's own SQL: the rows of the
 #   filter's `authors` before the REQ, and the rows of the answer's ids after it (census can replace or remove a row,
@@ -21,7 +21,7 @@
 #   `limit`, and the relay's whole answer must equal it in order. A stored servable copy of an older version at the
 #   address of an own event in the answer is not served (docs/spec/data.md#current-state), so it is taken out of HTTP's
 #   items. Any other event, also a stored copy signed by the installation's key, is compared as it is. Event documents
-#   are read once per filter (marks.expired is computed at read time);
+#   are read once per filter (a newer version can replace an event during the run);
 # - the relay's CLOSED answers a filter that HTTP refuses: 400 with the prefix `invalid:`, 422 with `blocked:`; a 503
 #   is asked again (Retry-After); any other status fails. No event comes before that CLOSED;
 # - a filter with `kinds`, each of them stored `lean` or `meta` by [collect.kinds] of the staging bigbrotr.toml (an
@@ -286,7 +286,7 @@ def http(method, url, body=None):
             time.sleep(min(max(wait, 1), 30))
     return 503, None
 
-docs = {}   # the event documents of one filter: judge() empties it (marks.expired is computed at read time)
+docs = {}   # the event documents of one filter: judge() empties it (a newer version can replace an event during the run)
 
 def doc(i):
     if i not in docs:
@@ -301,11 +301,7 @@ def unservable(i):
         return None
     if d.get("level") != "full":
         return "level " + str(d.get("level"))
-    marks = d.get("marks") or {}
-    for k in ("deleted", "vanished", "expired", "replaced"):
-        if marks.get(k):
-            return k
-    return False
+    return "replaced" if (d.get("marks") or {}).get("replaced") else False
 
 def judge(n, f, stats):
     """None when the relay equals HTTP on filter f (docs/spec/api.md#relay-equals-http), else the reason."""
