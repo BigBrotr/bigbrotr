@@ -1327,6 +1327,7 @@ Each dependency is other people's code in the hot path, and a shared lockfile is
 |---|---|---|---|---|
 | HTTP client of notify and the heartbeat | `hyper` (client, http1), `hyper-util`, `hyper-rustls` (webpki roots) | v0.3 | 13 | MIT; Apache-2.0 OR ISC OR MIT |
 | Shell completions | `clap_complete` | v0.3 | 1 | MIT OR Apache-2.0 |
+| Free space of a folder, the mount that a path is on and the uid of the process, for `config check` and `config env` | `rustix` (no default features: `fs`, `process`, `std`) | v0.3 | 3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | Object-store client of backup | `rusty-s3` (signs requests; the bytes go through the `hyper` client) | v0.3 | about 12 over `hyper` | BSD-2-Clause |
 | Compression of the backup files | `zstd` (vendored libzstd) | v0.3 | 3 | BSD-3-Clause |
 | Unicode normalization (NFKC) of the search analyzer | `icu_normalizer` | v0.9 | 0: `idna` already pulls it in | Unicode-3.0 |

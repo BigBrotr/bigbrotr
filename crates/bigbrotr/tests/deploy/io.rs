@@ -1,27 +1,42 @@
 //! `import` and `export` in the `cli` service of an install folder (docs/spec/cli.md#import, "Which path"): a container
 //! that ends with the command and sees the install folder alone.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Output};
 
 use bigbrotr_core::Kind;
 use bigbrotr_core::sign::{Signer, Template};
-use bigbrotr_store::migrations::users::USERS;
 use serde_json::Value;
 
-use super::cli::{bb, ended, password, secret, test_cli, write_wrapper};
-use super::{Project, read, root};
+use super::generated::{BASE, PASSWORD, Stack};
+use super::{Removed, read, root};
 
-/// A folder of the host outside the install folder, as a second disk of a person; removed at the end.
-struct OtherDisk(PathBuf);
-
-impl Drop for OtherDisk {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// The install folder of `Stack` with its Compose in one file, so `compose.override.yaml` is free for the person of the
+/// test. The `cli` has the users of the engines in its URLs: this binary takes the password from there.
+fn install() -> Stack {
+    let stack = Stack::new();
+    let whole = stack.compose(&["--profile", "*", "config", "--format", "json"]);
+    let mut whole: Value = serde_json::from_slice(&whole.stdout).unwrap();
+    whole["services"]["postgres"]["image"] = BASE.into();
+    let env = &mut whole["services"]["cli"]["environment"];
+    let password = PASSWORD.replace(' ', "%20");
+    env["BIGBROTR_CLICKHOUSE_URL"] =
+        format!("http://admin:{password}@clickhouse:8123/bigbrotr").into();
+    env["BIGBROTR_POSTGRES_URL"] =
+        format!("postgres://bigbrotr:{password}@postgres:5432/bigbrotr").into();
+    stack.install.write("compose.yaml", &whole.to_string());
+    std::fs::remove_file(stack.install.dir.join("compose.override.yaml")).unwrap();
+    stack.install.config_env();
+    stack
 }
 
-/// Every path below `dir` but the files of the test itself.
+/// The exit code and the text (stdout, then stderr) of a run.
+fn ended(out: &Output) -> (Option<i32>, String) {
+    let [stdout, stderr] = [&out.stdout, &out.stderr].map(|text| String::from_utf8_lossy(text));
+    (out.status.code(), format!("{stdout}{stderr}"))
+}
+
+/// Every path below `dir`, sorted.
 fn listed(dir: &Path) -> Vec<String> {
     let out = Command::new("find").arg(dir).output().unwrap();
     let mut paths: Vec<String> = String::from_utf8(out.stdout)
@@ -41,31 +56,19 @@ fn listed(dir: &Path) -> Vec<String> {
 // Sources of truth: the block of cli.md, the listing of both folders, and the rows of ClickHouse.
 #[test]
 fn path_that_ends_with_the_container() {
-    let project = Project::new("services: {}\n");
-    let dir = project.overrides.with_file_name("install");
-    std::fs::create_dir_all(dir.join("inside")).unwrap();
-    std::fs::create_dir(dir.join("secrets")).unwrap();
-    for user in USERS {
-        secret(&dir, &format!("ch_{user}"), &format!("{}\n", password()));
-    }
-    std::fs::write(dir.join("bigbrotr.toml"), read("config/tracer.toml")).unwrap();
+    let stack = install();
+    let dir = stack.install.dir.clone();
+    std::fs::create_dir(dir.join("inside")).unwrap();
     // The path of a disk must be free in the container too: this folder is not below /work, where the service has the
     // install folder, and not below /tmp.
-    let other = OtherDisk(Path::new("/var/tmp").join(&project.name));
+    let other = Removed(Path::new("/var/tmp").join(&stack.project));
     std::fs::create_dir(&other.0).unwrap();
     let disk = other.0.to_str().unwrap();
     std::os::unix::fs::symlink("/mnt/other", dir.join("link")).unwrap();
     std::os::unix::fs::symlink("inside", dir.join("june")).unwrap();
-    project.set_overrides(&format!(
-        "services:
-  clickhouse: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/clickhouse:size=64g]}}
-  postgres: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/postgresql]}}
-  cli: {}
-",
-        test_cli(&dir)
-    ));
-    write_wrapper(&project, &dir);
-    let run = |args: &[&str]| ended(&bb(&dir, args).output().unwrap());
+    // The line of `./bigbrotr`, the wrapper of `init`.
+    let run =
+        |args: &[&str]| ended(&stack.compose(&[&["run", "--rm", "-T", "cli"][..], args].concat()));
 
     let before = listed(&dir);
     let spec = read("docs/spec/cli.md");
@@ -116,7 +119,9 @@ fn path_that_ends_with_the_container() {
     assert_eq!(listed(&dir), before);
 
     // The engines, and an event to import, on the other disk.
-    project.up(&["clickhouse", "postgres"]);
+    let (code, text) = ended(&stack.compose(&["up", "-d", "--wait", "clickhouse", "postgres"]));
+    assert_eq!(code, Some(0), "{text}");
+    stack.admin("CREATE DATABASE IF NOT EXISTS bigbrotr");
     let (code, text) = run(&["migrate"]);
     assert_eq!(code, Some(0), "{text}");
     let event = Signer::from_secret([7; 32]).unwrap().sign(
@@ -135,26 +140,18 @@ fn path_that_ends_with_the_container() {
     let command = format!("bigbrotr import {dump} --source disk");
     assert!(text.contains(&steps(disk, &dump, &command)), "{text}");
 
-    // The steps as they are printed. `config env` is not in this build, and its part is to name the file in `.env`
-    // (docs/spec/deploy.md#compose-override).
-    // Some releases of Compose (5.1.3) end a run that failed with an empty line of their own.
+    // The steps as they are printed. Some releases of Compose (5.1.3) end a run that failed with an empty line of their
+    // own.
     let printed: Vec<&str> = text
         .lines()
         .skip_while(|l| !l.contains("compose.override.yaml"))
         .skip(1)
         .filter(|l| !l.is_empty())
         .collect();
-    let [volume, "then:", "  bigbrotr config env", again] = printed[..] else {
+    let [volume, "then:", env, again] = printed[..] else {
         panic!("{text}")
     };
     std::fs::write(dir.join("compose.override.yaml"), volume.trim()).unwrap();
-    let env = std::fs::read_to_string(dir.join(".env")).unwrap();
-    let file = dir.join("compose.override.yaml");
-    std::fs::write(
-        dir.join(".env"),
-        format!("{}:{}\n", env.trim_end(), file.display()),
-    )
-    .unwrap();
     // The shell splits the line as it does for a person.
     let typed = |line: &str| {
         let script = format!("bigbrotr() {{ printf '%s\\n' \"$@\"; }}\n{line}");
@@ -162,20 +159,17 @@ fn path_that_ends_with_the_container() {
         let words = String::from_utf8(words.stdout).unwrap();
         run(&words.lines().collect::<Vec<_>>())
     };
-    let (code, text) = typed(again);
-    assert_eq!(code, Some(0), "{text}");
+    for step in [env, again] {
+        let (code, text) = typed(step);
+        assert_eq!(code, Some(0), "{step}: {text}");
+    }
     let stored = "SELECT lower(hex(id)) FROM bigbrotr.events";
     let id = format!("{}\n", hex::encode(event.id.0));
-    assert_eq!(project.query(stored), id);
+    assert_eq!(stack.admin(stored), id);
     let report: Value =
         serde_json::from_slice(&std::fs::read(dir.join("imports/1.json")).unwrap()).unwrap();
     assert_eq!(report["events"]["new"], 1);
 
-    // The release compose file defines the user of the relay map, and the dev one does not.
-    project.query(
-        "CREATE USER canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'; \
-         GRANT SELECT ON bigbrotr.relay_canon TO canon_loader",
-    );
     // The statistics job closes an insert day; here its marks are written.
     for table in [
         "kind_day",
@@ -184,10 +178,12 @@ fn path_that_ends_with_the_container() {
         "tags",
         "relay_health_day",
     ] {
-        project.query(&format!(
+        stack.admin(&format!(
             "INSERT INTO bigbrotr.derived_state SELECT '{table}', toUInt16(toDate(now(), 'UTC')) + 1, 1, 1, NULL, [], 'ok', now64(3)"
         ));
-        let done = project.exec(&[
+        let done = stack.compose(&[
+            "exec",
+            "-T",
             "postgres",
             "psql",
             "-U",

@@ -991,9 +991,6 @@ fn v03_tree() {
         &["upgrade", "0.5.0", "--confirm=0.5.0"],
         &["upgrade", "--from", &file],
         &["config", "env"],
-        &["completions", "bash"],
-        &["completions", "zsh"],
-        &["completions", "fish"],
     ] {
         reads_its_arguments(args);
     }

@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::config::{self, Checked, DiskFreeMin, Finding, Relays, Setting, kinds};
+use crate::deploy::FilesPlan;
 
 /// Every document type of the binary, by the name that `schema json` takes.
 pub(crate) fn documents() -> Vec<Document> {
@@ -15,6 +16,11 @@ pub(crate) fn documents() -> Vec<Document> {
             name: "config.check",
             major: 1,
             schema: || schemars::schema_for!(ConfigCheckDoc),
+        },
+        Document {
+            name: "config.env",
+            major: 1,
+            schema: || schemars::schema_for!(crate::deploy::ConfigEnvDoc),
         },
         Document {
             name: "relay.probe",
@@ -128,6 +134,9 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) relays_see: String,
     /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
     pub(crate) setup: Vec<String>,
+    /// The install folder around the file; `null` when the working folder is not the one of this file, or when the file
+    /// or the folder has an error.
+    pub(crate) files: Option<FilesPlan>,
     pub(crate) errors: Vec<Finding>,
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code.
@@ -269,13 +278,14 @@ pub(crate) struct TrafficPlan {
 }
 
 impl ConfigCheckDoc {
-    /// `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`).
+    /// `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`); `files`: `deploy::check`.
     pub(crate) fn new(
         file: String,
         checked: Checked,
         strict: bool,
         asked: &[u16],
         setup: Vec<String>,
+        files: Option<FilesPlan>,
     ) -> ConfigCheckDoc {
         let name = std::path::Path::new(&file)
             .file_name()
@@ -367,6 +377,7 @@ impl ConfigCheckDoc {
             kinds,
             relays_see: config::relays_see(),
             setup,
+            files,
             errors: checked.errors,
             warnings: checked.warnings,
             notes: checked.notes,

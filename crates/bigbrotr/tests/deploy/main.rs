@@ -6,7 +6,9 @@
 //! in a container reads no stdin. Each file is read as text here; the sources of truth are the spec rules each test
 //! names. The image and the static binary that the Dockerfile builds: image.rs; the guard of its release tests:
 //! release.rs; the system logs of the release ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs; the
-//! `cli` service of an install folder: cli.rs, and the paths that `import` and `export` take in it: io.rs.
+//! `cli` service of an install folder: cli.rs, and the paths that `import` and `export` take in it: io.rs; the files
+//! that `config env` generates: config_env.rs, and on real containers: generated.rs; the completion scripts:
+//! completions.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -17,8 +19,10 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
 
 mod cli;
+mod completions;
 mod config_env;
 mod example;
+mod generated;
 mod image;
 mod install;
 mod io;
