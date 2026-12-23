@@ -31,8 +31,8 @@ pub async fn lock(c: &impl GenericClient, url: &RelayUrl) -> Result<(), Error> {
     Ok(())
 }
 
-/// Takes the URL locks of `urls` in one statement, in key order. Only the seed holds more than one URL lock at a
-/// time, under the census lock, so no two such writers run at once; the order is a guard only.
+/// Takes the URL locks of `urls` in one statement, in key order. Only the seed and discovery hold more than
+/// one URL lock at a time: in one order, so neither waits for a lock while the other waits for one of its own.
 pub async fn lock_all(c: &impl GenericClient, urls: &[&str]) -> Result<(), Error> {
     c.execute(
         "SELECT count(pg_advisory_xact_lock($1, h)) FROM \
@@ -40,7 +40,7 @@ pub async fn lock_all(c: &impl GenericClient, urls: &[&str]) -> Result<(), Error
         &[&URL_LOCK, &urls],
     )
     .await
-    .map_err(pg_error("take the URL locks of a seed"))?;
+    .map_err(pg_error("take the URL locks"))?;
     Ok(())
 }
 
@@ -261,7 +261,7 @@ pub async fn refused(
     Ok(changed == 1)
 }
 
-/// Inserts a row for each URL of `cands` that has none in `relay` or `candidate`, in one statement: a seed URL that is
+/// Inserts a row for each URL of `cands` that has none in `relay` or `candidate`, in one statement: a URL that is
 /// already a relay or a candidate is skipped (docs/spec/census.md#sources). Returns the rows inserted.
 pub async fn insert_new(c: &impl GenericClient, cands: &[Candidate]) -> Result<u64, Error> {
     let urls: Vec<&str> = cands.iter().map(|k| k.url.as_str()).collect();
@@ -299,7 +299,7 @@ pub async fn insert_new(c: &impl GenericClient, cands: &[Candidate]) -> Result<u
         ],
     )
     .await
-    .map_err(pg_error("insert the new URLs of a seed"))
+    .map_err(pg_error("insert the new candidates"))
 }
 
 /// A `relay` row as its `relays` copy needs it.

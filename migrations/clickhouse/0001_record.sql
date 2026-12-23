@@ -1540,8 +1540,14 @@ FROM (SELECT relay, type, at, status, reason, ms FROM bigbrotr.relay_latest FINA
       UNION ALL
       SELECT x.id AS relay, l.type, l.at, l.status, l.reason, l.ms
       FROM bigbrotr.relay_latest AS l FINAL
-      INNER JOIN (SELECT id, any(host) AS host FROM bigbrotr.relays GROUP BY id) AS x ON x.host = l.host
-      WHERE l.relay = 0) AS l
+      -- an ssl row is of the wss relays of its port; the one of port 0 of the relays with no public certificate. The
+      -- port is the digits before the path or the end: the last group of an IPv6 host has a bracket after it
+      INNER JOIN (SELECT id, any(host) AS host, argMax(url, discovered_at) AS address,
+                         if(any(network) = 'clearnet' AND startsWith(address, 'wss://'),
+                            toUInt16OrDefault(extract(address, '^wss://[^/]*:([0-9]+)(?:/|$)'), toUInt16(443)),
+                            toUInt16(0)) AS tls_port
+                  FROM bigbrotr.relays GROUP BY id) AS x ON x.host = l.host
+      WHERE l.relay = 0 AND (l.type != 'ssl' OR l.port = x.tls_port)) AS l
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(l.relay), l.relay)
 LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,

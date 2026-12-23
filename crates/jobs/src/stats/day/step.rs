@@ -675,7 +675,7 @@ async fn vanish(job: Job<'_>, session: &Session) -> Result<(), Error> {
 
 /// Sends `rows` inline to `file`, an `INSERT … SELECT … FROM input(…)`. Such a statement takes no parameter: with one,
 /// the client sends the text as a form field, which the engine cuts at 128 KiB (`http_max_field_value_size`).
-async fn insert<T: Serialize>(
+pub(in crate::stats) async fn insert<T: Serialize>(
     job: Job<'_>,
     session: &Session,
     file: &'static str,

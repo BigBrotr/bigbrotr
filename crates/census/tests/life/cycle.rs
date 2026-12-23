@@ -289,7 +289,7 @@ async fn epoch_tokens() {
             .round(&store, &w.clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS)
             .await
             .unwrap();
-        assert_eq!(found.rows.len(), 3);
+        assert_eq!(found.rows.len(), 6);
         let mut round = epochs.open().await.unwrap();
         round.checks(held.lock(), found.rows).await.unwrap();
         // The second one is dropped.
@@ -313,16 +313,30 @@ async fn epoch_tokens() {
         .fetch_all()
         .await
         .unwrap();
-    let check = |kind: &str, at, round| (kind.to_owned(), r.id.0, at, round);
+    // The checks of the host name no relay.
+    let check = |kind: &str, at, round| {
+        let relay = if matches!(kind, "dns" | "ssl") {
+            0
+        } else {
+            r.id.0
+        };
+        (kind.to_owned(), relay, at, round)
+    };
     assert_eq!(
         stored,
         [
             check("open", T0, 1),
             check("read", T0, 1),
             check("nip11", T0, 1),
+            check("http", T0, 1),
+            check("dns", T0, 1),
+            check("ssl", T0, 1),
             check("open", T0 + 2 * SLICE_MS, 2),
             check("read", T0 + 2 * SLICE_MS, 2),
             check("nip11", T0 + 2 * SLICE_MS, 2),
+            check("http", T0 + 2 * SLICE_MS, 2),
+            check("dns", T0 + 2 * SLICE_MS, 2),
+            check("ssl", T0 + 2 * SLICE_MS, 2),
         ]
     );
     let latest: Vec<(String, u32, i64)> = ch

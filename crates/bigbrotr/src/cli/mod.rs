@@ -24,7 +24,8 @@ mod reference;
 
 pub(crate) use args::{
     EventArgs, InitArgs, KeyCmd, NewKey, PresenceWord, RebuildArgs, RelayAddArgs, RelayAliasArgs,
-    RelayBlockArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, UpgradeArgs,
+    RelayBlockArgs, RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell,
+    UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
@@ -250,6 +251,8 @@ pub(crate) enum RelayCmd {
     },
     /// Queue one history window of one relay as a job that collect runs (docs/spec/collect.md#nip77)
     Sync(RelaySyncArgs),
+    /// Find the relay URLs of the stored events and add the new ones as candidates (docs/spec/census.md#sources)
+    Discover(RelayDiscoverArgs),
 }
 
 #[derive(Subcommand, Debug)]

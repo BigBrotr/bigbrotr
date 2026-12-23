@@ -4,6 +4,7 @@
 //! (docs/spec/census.md#registry-writes); `relay normalize` writes nothing.
 
 mod add;
+mod discover;
 mod normalize;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 pub(crate) use add::{AddDoc, command as add};
+pub(crate) use discover::{DiscoverDoc, command as discover};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
 use crate::cli::args::{CheckType, Health, Network, Requires, Scope, Socket, Sort, State};
