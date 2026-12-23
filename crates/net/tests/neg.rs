@@ -1802,7 +1802,7 @@ async fn dial_with_the_room_in_hand_ends() {
 /// Property: a session that waits for the room of its lists holds no byte of the history pool after a frame that its
 /// relay sends meanwhile, whatever the frame. So two that wait both cover their windows with a credit for one answer and
 /// one reservation of samples: if each kept a reservation, the one that gets the room would wait for the bytes of the
-/// other for ever. Race: the frames come between the `COUNT` of a session and its room. Source of truth: the pool, read
+/// other for ever. After the wait each has its reservation again and asks its samples. Race: the frames come between the `COUNT` of a session and its room. Source of truth: the pool, read
 /// after each frame; the taps' logs.
 #[tokio::test(start_paused = true)]
 async fn frame_in_the_wait_for_the_room_holds_no_byte() {
@@ -1828,12 +1828,22 @@ async fn frame_in_the_wait_for_the_room_holds_no_byte() {
     }
     assert_eq!(first.run.until_end().await.1.status, Status::Ok);
     // The lists of a session drop with its reports, so the other gets the room.
-    let end = async |mut one: Beside| unsampled(&mut one.run).await.1;
+    let end = async |mut one: Beside| {
+        let mut sampled = false;
+        loop {
+            match one.run.next().await {
+                Report::SessionEnd(e) => return (e, sampled),
+                Report::Samples { .. } => sampled = true,
+                _ => {}
+            }
+        }
+    };
     let both = async { tokio::join!(end(second), end(third)) };
     let ends = tokio::time::timeout(Duration::from_secs(DAY), both).await;
     let ends = ends.expect("the sessions wait for each other");
-    for end in [ends.0, ends.1] {
+    for (end, sampled) in [ends.0, ends.1] {
         assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert!(sampled, "the reservation of the samples is lost");
     }
     assert_eq!(rooms.0.in_use(PoolKind::History), 0);
     assert_eq!(rooms.1.in_use(), 0);
