@@ -140,17 +140,16 @@ impl Rest {
         }
     }
 
-    /// What `lookup` gives, or `Limit::Time` at the end of the time; with none left it does not start. For the reads of
-    /// the store that take no `Door` (the finding on #2113): the rows of their statements have only the limits of the
-    /// ClickHouse user.
+    /// What `reads` gives, or `Limit::Time` at the end of the time, also for its reads of PostgreSQL; with none left it
+    /// does not start.
     pub(crate) async fn within<T>(
         self,
-        lookup: impl Future<Output = Result<T, LookupError>>,
+        reads: impl Future<Output = Result<T, LookupError>>,
     ) -> Result<T, LookupError> {
         if self.ends <= Instant::now() {
             return Err(late("the time of the request"));
         }
-        tokio::time::timeout_at(self.ends.into(), lookup)
+        tokio::time::timeout_at(self.ends.into(), reads)
             .await
             .unwrap_or_else(|_| Err(late("the time of the request")))
     }

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_store::coverage::Denominators;
+use bigbrotr_store::coverage::{Denominators, denominators};
 
 use crate::rig::{D, DAY, Ev, Rig, Seen, T, hex32};
 
@@ -266,7 +266,7 @@ async fn coverage_tables_equal_sessions() {
 
     let reader = rig.db.store_as(&rig.db.reader().await).await;
     let cut = u16::try_from(D + 1).unwrap();
-    let of = async |kind| reader.denominators(202_509, kind, cut).await.unwrap();
+    let of = async |kind| denominators(&reader, 202_509, kind, cut).await.unwrap();
     // Collected: 1, 2, 5, 6, 10 to 14 and the 40 small ones. Covered: 1 and the small ones, 100 but for its kinds. The
     // plain ratio is 0.8 or more with 40 of 49. The weights: 100 of the relay 10, and 1 of each of 43 others.
     let want = |covered: u32, weight: f64| {
@@ -698,7 +698,7 @@ async fn denominators_at_cut() {
     let reader = &rig.db.store_as(&rig.db.reader().await).await;
     let at = |month: u32, kind: Option<u16>, cut: i32| async move {
         let cut = u16::try_from(cut).unwrap();
-        reader.denominators(month, kind, cut).await.unwrap()
+        denominators(reader, month, kind, cut).await.unwrap()
     };
     let all = |cut: i32| async move {
         let mut got = Vec::new();
@@ -804,7 +804,7 @@ async fn denominators_at_cut() {
 
     let collect = rig.db.store_as("collect").await;
     let cut = u16::try_from(D).unwrap();
-    let refused = collect.denominators(202_503, None, cut).await;
+    let refused = denominators(&collect, 202_503, None, cut).await;
     let text = refused.unwrap_err().to_string();
     assert!(text.contains("ACCESS_DENIED"), "{text}");
 }

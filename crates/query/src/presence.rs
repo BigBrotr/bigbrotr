@@ -68,9 +68,8 @@ impl Query {
         budget: Budget,
     ) -> Result<SightingsDoc, ReadError> {
         let limit = rows(limit)?;
-        let page = lookup::sightings(&self.store, id, at_ms, Wall.now_ms(), word, limit, after);
-        Rest::of(budget)
-            .within(page)
+        let (door, now_ms) = (self.door(budget), Wall.now_ms());
+        lookup::sightings(door, id, at_ms, now_ms, word, limit, after)
             .await
             .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
     }

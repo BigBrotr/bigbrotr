@@ -1,10 +1,10 @@
-//! The denominators of the counts by month (docs/spec/api.md#denominators). `Store::denominators` computes them; the
-//! functions here give them as the documents print them. Every count of a month has those of its month and kind, or,
-//! when it has no kind, those of its month, `low_coverage` with them, so no reader takes a month in which many relays
-//! gave no history for a month with fewer events.
+//! The denominators of the counts by month (docs/spec/api.md#denominators). `coverage::denominators` of the store
+//! computes them; the functions here give them as the documents print them. Every count of a month has those of its
+//! month and kind, or, when it has no kind, those of its month, `low_coverage` with them, so no reader takes a month in
+//! which many relays gave no history for a month with fewer events.
 
 use bigbrotr_core::doc::{MonthCoverage, MonthKindCoverage, Sought};
-use bigbrotr_store::coverage::Denominators;
+use bigbrotr_store::coverage::{self, Denominators};
 
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
@@ -61,22 +61,23 @@ async fn read(
     let Some(name) = name(month, cut) else {
         return Ok(None);
     };
-    let rest = Rest::of(budget);
-    let read = async {
-        let done =
-            "SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'coverage_month'";
-        let done: Vec<u16> = q.read(done, "last day of coverage_month", rest).await?;
-        // With no closed day the table is empty, and the store reads the sessions up to any cut.
-        let cut = match done.first() {
-            Some(&done) if done > 0 => cut.min(done),
-            _ => cut,
-        };
-        let found = q.store.denominators(month, kind, cut).await?;
-        Ok(found.map(|d| (name, d)))
-    };
-    rest.within(read)
+    let (door, rest) = (q.door(budget), Rest::of(budget));
+    let refused = |e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]);
+    let done =
+        "SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'coverage_month'";
+    let done: Vec<u16> = rest
+        .within(q.read(done, "last day of coverage_month", rest))
         .await
-        .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
+        .map_err(refused)?;
+    // With no closed day the table is empty, and the store reads the sessions up to any cut.
+    let cut = match done.first() {
+        Some(&done) if done > 0 => cut.min(done),
+        _ => cut,
+    };
+    let found = coverage::denominators(door, month, kind, cut)
+        .await
+        .map_err(refused)?;
+    Ok(found.map(|d| (name, d)))
 }
 
 /// `YYYY-MM` of the month YYYYMM; `None` for a number that names no month from 1970 on, and for a month after the

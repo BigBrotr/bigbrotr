@@ -4,7 +4,8 @@
 use clickhouse::Row;
 use serde::Deserialize;
 
-use crate::{Error, Store, ch_error};
+use crate::lookup::{Door, LookupError};
+use crate::{ch_error, config_log};
 
 /// What a count of one `created_at` month was counted among.
 #[derive(Clone, Copy, Debug, PartialEq, Row, Deserialize)]
@@ -18,20 +19,23 @@ pub struct Denominators {
     pub low_coverage: bool,
 }
 
-impl Store {
-    /// The denominators of the month `month` (YYYYMM) for one kind, `None` for a count with no kind, at the cut `cut`:
-    /// an insert day that `coverage_month` holds, or an earlier one, computed from the sessions again. `None`: the
-    /// month is outside the time window that the configuration asked for at the cut.
-    pub async fn denominators(
-        &self,
-        month: u32,
-        kind: Option<u16>,
-        cut: u16,
-    ) -> Result<Option<Denominators>, Error> {
-        let Some(asked) = self.asked_at(cut).await? else {
+/// The denominators of the month `month` (YYYYMM) for one kind, `None` for a count with no kind, at the cut `cut`: an
+/// insert day that `coverage_month` holds, or an earlier one, computed from the sessions again. `None`: the month is
+/// outside the time window that the configuration asked for at the cut.
+pub async fn denominators(
+    door: impl Into<Door<'_>>,
+    month: u32,
+    kind: Option<u16>,
+    cut: u16,
+) -> Result<Option<Denominators>, LookupError> {
+    let door = door.into();
+    door.within(async {
+        let asked = config_log::asked_at(&door.clickhouse(), cut).await?;
+        let Some(asked) = asked else {
             return Ok(None);
         };
-        self.clickhouse()
+        let found = door
+            .clickhouse()
             .query(include_str!("../../sql/denominators.sql"))
             .param("M", month)
             .param("any", kind.is_none())
@@ -41,6 +45,8 @@ impl Store {
             .param("cfg_skipped", asked.skipped)
             .fetch_optional()
             .await
-            .map_err(ch_error("read the denominators of a month"))
-    }
+            .map_err(ch_error("read the denominators of a month"))?;
+        Ok(found)
+    })
+    .await
 }
