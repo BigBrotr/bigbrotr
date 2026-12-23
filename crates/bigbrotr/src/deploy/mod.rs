@@ -46,7 +46,7 @@ fn checked(file: &Path) -> Checked {
 
 /// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.
 pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
-    let written = env::write(|| {
+    let written = env::write(env::Run::Again, || {
         let file = &global.config;
         let checked = checked(file);
         match (checked.hash, checked.valid) {

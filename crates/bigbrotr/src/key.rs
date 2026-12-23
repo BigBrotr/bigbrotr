@@ -143,7 +143,7 @@ fn nibble(b: u8) -> u8 {
 }
 
 /// `N` bytes of the kernel's random source.
-fn random<const N: usize>() -> std::io::Result<[u8; N]> {
+pub(crate) fn random<const N: usize>() -> std::io::Result<[u8; N]> {
     let mut bytes = [0u8; N];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes)
@@ -156,6 +156,17 @@ fn random_key() -> std::io::Result<SecretKey> {
             return Ok(key);
         }
     }
+}
+
+/// The bytes of a key file with a new key, in the form that `key new` writes.
+pub(crate) fn new_file() -> std::io::Result<Vec<u8>> {
+    random_key().map(|key| file_of(&key).into_bytes())
+}
+
+fn file_of(key: &SecretKey) -> String {
+    let mut text = nsec::encode(key);
+    text.push('\n');
+    text
 }
 
 /// Why a key file was not written. Each case changed nothing.
@@ -371,9 +382,7 @@ fn new(path: &Path, given: Option<&str>, out: &Out) -> Result<u8, Failure> {
             format!("/dev/urandom: {e}; nothing was changed"),
         )
     })?;
-    let mut text = nsec::encode(&key);
-    text.push('\n');
-    let old = install(path, text.as_bytes(), today).map_err(|e| not_written(path, e))?;
+    let old = install(path, file_of(&key).as_bytes(), today).map_err(|e| not_written(path, e))?;
     let mut notes = Vec::new();
     if given.is_some() && old.is_some() {
         // No question said it (docs/spec/security.md#secrets: `key new` warns of the relays to tell).

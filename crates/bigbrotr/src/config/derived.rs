@@ -215,6 +215,9 @@ pub(crate) struct Load {
     pub(crate) events_per_day: u64,
     /// Copies a day over all relays: live traffic.
     pub(crate) copies_per_day: u64,
+    /// The seed list gives the rate of these relays. `false`: a URL counts at an upper bound, which is right for the
+    /// memory and says nothing about the disk.
+    pub(crate) known: bool,
 }
 
 impl Load {
@@ -224,6 +227,7 @@ impl Load {
             relays: len(seeds.lines.len()),
             events_per_day: seeds.network_rate,
             copies_per_day: seeds::mul_ppm(seeds.network_rate, seeds.relays_per_event),
+            known: true,
         }
     }
 
@@ -238,6 +242,7 @@ impl Load {
             relays: len(n),
             events_per_day: rate,
             copies_per_day: seeds::mul_ppm(rate, mean),
+            known: true,
         }
     }
 
@@ -279,6 +284,7 @@ impl Load {
             events_per_day: (first.events_per_day + others.events_per_day).min(seeds.network_rate),
             copies_per_day: (first.copies_per_day + others.copies_per_day)
                 .min(Load::discovered(seeds).copies_per_day),
+            known: on_list == relays,
         }
     }
 
@@ -290,6 +296,7 @@ impl Load {
             relays: len(n),
             events_per_day: all.min(seeds.network_rate),
             copies_per_day: all,
+            known: false,
         }
     }
 
@@ -367,8 +374,21 @@ pub(crate) fn sockets_of_need(relays: u64, bandwidth: Option<u64>) -> u64 {
     relays.saturating_add(relays.min(history_wanted(bandwidth)))
 }
 
+/// The most lines of the seed list whose computed need fits in `memory`, with that need.
+pub(crate) fn best_list(
+    seeds: &Seeds,
+    bandwidth: Option<u64>,
+    memory: u64,
+) -> Option<(usize, u64)> {
+    (1..=seeds.lines.len()).rev().find_map(|n| {
+        let load = Load::first_lines(seeds, n);
+        let need = need(sockets_of_need(load.relays, bandwidth), load.events_per_day);
+        (need <= memory).then_some((n, need))
+    })
+}
+
 /// `value × num ÷ den` without overflow: u128 holds the product.
-fn mul_div(value: u64, num: u64, den: u64) -> u64 {
+pub(super) fn mul_div(value: u64, num: u64, den: u64) -> u64 {
     u64::try_from(u128::from(value) * u128::from(num) / u128::from(den)).unwrap_or(u64::MAX)
 }
 

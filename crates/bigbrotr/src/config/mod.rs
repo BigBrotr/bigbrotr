@@ -5,6 +5,7 @@
 
 pub(crate) mod build;
 mod derived;
+pub(crate) mod estimate;
 pub(crate) mod filters;
 mod keys;
 pub(crate) mod kinds;
@@ -35,8 +36,9 @@ use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
     CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR,
-    SOCKET, Split, WORKING_MEMORY, census_gap,
+    SOCKET, Split, WORKING_MEMORY, best_list, census_gap,
 };
+use estimate::Estimate;
 use filters::Filters;
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
@@ -48,7 +50,7 @@ use size::{KIB, SizeError};
 /// The last release whose every key this binary reads; `[identity]` is read ahead of the rest of v0.4.
 const RELEASE: &str = "v0.3";
 
-const SMALLEST_MEMORY: u64 = 6 * GB;
+pub(crate) const SMALLEST_MEMORY: u64 = 6 * GB;
 const MIN_EVENT_SIZE: u64 = KIB;
 const MAX_EVENT_SIZE: u64 = 512 * KIB;
 /// The WebSocket message limit is `max_event_size` plus this (docs/spec/config.md#event-size).
@@ -138,6 +140,17 @@ pub(crate) enum Unit {
     Years,
 }
 
+impl Unit {
+    /// As a flag takes it: `180d`, `12mo`, `2y`.
+    pub(crate) fn short(self) -> &'static str {
+        match self {
+            Unit::Days => "d",
+            Unit::Months => "mo",
+            Unit::Years => "y",
+        }
+    }
+}
+
 /// `since` resolved to a date when the role starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Window {
@@ -200,6 +213,8 @@ pub(crate) struct Derived {
     pub(crate) census_gap: Duration,
     pub(crate) since: Window,
     pub(crate) filters: Filters,
+    /// What the record takes on the disk; `Err` names the line of the seed list that does not give it.
+    pub(crate) estimate: Result<Estimate, String>,
     /// The `# date:` of the seed list the estimates read.
     pub(crate) seeds_date: String,
 }
@@ -234,6 +249,7 @@ impl Derived {
             census_gap: derived::census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
             filters: Filters::of(&config.kinds),
+            estimate: estimate::estimate(config, &load, today, seeds),
             seeds_date: seeds.date.clone(),
         }
     }
@@ -289,11 +305,33 @@ pub(crate) struct Checked {
 /// The rule of the error of a path with no file.
 pub(crate) const NO_FILE: &str = "no-file";
 
+/// The value of the key at `path` as the file writes it, in `config`; `None` for a text that is not set.
+pub(crate) fn written_value(path: &str, config: &Config) -> Option<String> {
+    keys::value(path, config)
+}
+
+/// The path of every key of the parser.
+#[cfg(test)]
+pub(crate) fn key_paths() -> Vec<String> {
+    keys::KEYS.iter().map(keys::Key::path).collect()
+}
+
 /// Reads and checks the file at `path` on the day `today` (UTC), with the seed list `seeds` (`Seeds::load`): phase
 /// two runs only when phase one found no error, and all errors of a phase come out together
 /// (docs/spec/config.md#errors).
 pub(crate) fn check(path: &Path, today: Date, seeds: Option<Result<Seeds, String>>) -> Checked {
-    let mut file = File::read(path, today, None);
+    checked(File::read(path, today, None), seeds)
+}
+
+/// `check` of the `bigbrotr.toml` that `init` writes with `text`.
+pub(crate) fn check_text(text: String, today: Date, seeds: &Seeds) -> Checked {
+    let mut file = File::new("bigbrotr.toml".into(), today, None);
+    file.hash = Some(hash(text.as_bytes()));
+    file.text = text;
+    checked(file, Some(Ok(seeds.clone())))
+}
+
+fn checked(mut file: File, seeds: Option<Result<Seeds, String>>) -> Checked {
     let valid = file.config().and_then(|config| {
         let derived = file.derived(&config, seeds)?;
         file.errors.is_empty().then_some((config, derived))
@@ -418,13 +456,10 @@ fn holds_alert_target(value: &DeValue<'_>) -> bool {
 }
 
 impl File {
-    /// The file at `path` for `service`. One that cannot be read is its one error.
-    fn read(path: &Path, today: Date, service: Option<Service>) -> File {
-        let mut file = File {
-            name: path.file_name().map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            ),
+    /// An empty file.
+    fn new(name: String, today: Date, service: Option<Service>) -> File {
+        File {
+            name,
             text: String::new(),
             hash: None,
             errors: Vec::new(),
@@ -433,7 +468,16 @@ impl File {
             origins: HashMap::new(),
             today,
             service,
-        };
+        }
+    }
+
+    /// The file at `path` for `service`. One that cannot be read is its one error.
+    fn read(path: &Path, today: Date, service: Option<Service>) -> File {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let mut file = File::new(name, today, service);
         match std::fs::read_to_string(path) {
             Ok(text) => {
                 file.hash = Some(hash(text.as_bytes()));
@@ -1423,7 +1467,7 @@ fn quoted(name: &str) -> String {
 }
 
 /// `"7"` or `"30000-30099"`: whole numbers from 0 to 65535, no leading zero, a range low to high.
-fn kind_left(name: &str) -> Result<Left, String> {
+pub(crate) fn kind_left(name: &str) -> Result<Left, String> {
     let number = |s: &str| -> Result<u16, String> {
         if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
             return Err(format!(
@@ -1469,7 +1513,7 @@ enum Quantity {
 
 /// A duration in the long form of the file: `"180 days"`, `"1 month"`, `"2 years"`. On a short or a misspelt form,
 /// `Err` with the long form to propose, when one is clear.
-fn duration(text: &str) -> Result<Since, Option<String>> {
+pub(crate) fn duration(text: &str) -> Result<Since, Option<String>> {
     let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
     let n: u32 = digits.parse().map_err(|_| None)?;
     let word = text[digits.len()..].trim_start();
@@ -1511,7 +1555,7 @@ fn distance(a: &str, b: &str) -> usize {
 // `config check` on files, in process: a file of `tests/` beside the process tests of the command line.
 #[cfg(test)]
 #[path = "../../tests/config/check.rs"]
-mod check_tests;
+pub(crate) mod check_tests;
 
 #[cfg(test)]
 #[path = "../../tests/config/role.rs"]

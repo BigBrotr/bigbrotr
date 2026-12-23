@@ -22,8 +22,8 @@ pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
-    EventArgs, KeyCmd, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
-    RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
+    EventArgs, InitArgs, KeyCmd, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
+    RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
@@ -92,6 +92,8 @@ pub(crate) enum Command {
     Collect,
     /// Run the role of compaction, backups, verify, alerts and repairs, until SIGTERM
     Maintain,
+    /// Make this empty folder an installation: four questions, then its files (docs/spec/cli.md#init)
+    Init(InitArgs),
     /// Rebuild one derived table from the record now
     Rebuild(RebuildArgs),
     /// check | env

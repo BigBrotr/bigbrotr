@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use bigbrotr_core::url;
+use bigbrotr_core::kinds::ENCRYPTED;
+use bigbrotr_core::{Kind, url};
 
 /// The list this binary ships: `config/seeds.txt` of the build, copied by `build.rs`; empty when the build had none.
 const SHIPPED: &str = include_str!(concat!(env!("OUT_DIR"), "/seeds.txt"));
@@ -14,7 +15,51 @@ const SHIPPED: &str = include_str!(concat!(env!("OUT_DIR"), "/seeds.txt"));
 pub(crate) const ENV: &str = "BIGBROTR_SEEDS";
 
 /// Shares and means are written with at most this many decimals: parts per million.
-const PPM: u64 = 1_000_000;
+pub(crate) const PPM: u64 = 1_000_000;
+
+/// The kind groups of docs/spec/data.md#kind-group-ids: every kind that is not ephemeral is in one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Group {
+    Encrypted,
+    App,
+    Social,
+    Other,
+}
+
+impl Group {
+    /// In the order of the header, by which the arrays of `Bytes` are read.
+    pub(crate) const ALL: [Group; 4] = [Group::Encrypted, Group::App, Group::Social, Group::Other];
+
+    fn name(self) -> &'static str {
+        match self {
+            Group::Encrypted => "encrypted",
+            Group::App => "app",
+            Group::Social => "social",
+            Group::Other => "other",
+        }
+    }
+
+    pub(crate) fn of(kind: u16) -> Option<Group> {
+        match kind {
+            _ if ENCRYPTED.contains(&Kind(kind)) => Some(Group::Encrypted),
+            334 | 1000 | 30078 => Some(Group::App),
+            0 | 1 | 3 | 5 | 6 | 7 | 9735 | 10002 => Some(Group::Social),
+            20_000..=29_999 => None,
+            _ => Some(Group::Other),
+        }
+    }
+}
+
+/// The `bytes` lines of the header: what a stored event takes at the default levels, by kind group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Bytes {
+    /// The share of each group in the stored events, in millionths.
+    pub(crate) share: [u64; 4],
+    /// The bytes of the `events` rows of each group, per event of the group.
+    pub(crate) events: [u64; 4],
+    /// The bytes of the whole record, per event.
+    pub(crate) total: u64,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Seeds {
@@ -24,6 +69,9 @@ pub(crate) struct Seeds {
     pub(crate) network_rate: u64,
     /// `# relays_per_event:` over the whole staging registry, in millionths.
     pub(crate) relays_per_event: u64,
+    /// `# bytes:`. `Err` names the line that is missing or wrong: the estimates of the disk are not known then, and
+    /// no other number depends on it.
+    pub(crate) bytes: Result<Bytes, String>,
     pub(crate) lines: Vec<Line>,
     /// The 1-based line of each URL: a list of thousands of relays is matched against the seed list at once.
     index: HashMap<String, usize>,
@@ -90,11 +138,63 @@ pub(crate) fn mul_ppm(value: u64, ppm: u64) -> u64 {
     u64::try_from(u128::from(value) * u128::from(ppm) / u128::from(PPM)).unwrap_or(u64::MAX)
 }
 
+/// The five `bytes` lines, each `<group> <share> <bytes>` with its line number.
+fn bytes(lines: &[(usize, &str)]) -> Result<Bytes, String> {
+    let read = |name: &str| -> Result<(usize, u64, u64), String> {
+        let mut named = lines
+            .iter()
+            .filter(|(_, l)| l.split_whitespace().next() == Some(name));
+        let (Some((n, line)), None) = (named.next(), named.next()) else {
+            return Err(format!(
+                "the header has no single \"# bytes: {name} …\" line"
+            ));
+        };
+        let mut words = line.split_whitespace().skip(1);
+        let (share, bytes) = (words.next().and_then(decimal), words.next());
+        match (share, bytes.and_then(|b| b.parse().ok()), words.next()) {
+            (Some(share), Some(bytes), None) if share <= PPM => Ok((*n, share, bytes)),
+            _ => Err(format!(
+                "line {n}: write \"# bytes: {name} <share> <bytes>\", the share at most 1"
+            )),
+        }
+    };
+    let (mut share, mut events) = ([0; 4], [0; 4]);
+    for (i, group) in Group::ALL.into_iter().enumerate() {
+        (_, share[i], events[i]) = read(group.name())?;
+    }
+    let (n, _, total) = read("total")?;
+    // The shares are written with three decimals each, so their sum can miss 1 by a little.
+    let sum: u64 = share.iter().sum();
+    if !(PPM - PPM / 100..=PPM + PPM / 100).contains(&sum) {
+        return Err("the shares of the four \"# bytes:\" groups do not add up to 1".into());
+    }
+    let bytes = Bytes {
+        share,
+        events,
+        total,
+    };
+    if bytes.of_events() > total {
+        return Err(format!(
+            "line {n}: the total is below the bytes of its four groups"
+        ));
+    }
+    Ok(bytes)
+}
+
+impl Bytes {
+    /// The bytes of the `events` rows per stored event.
+    pub(crate) fn of_events(&self) -> u64 {
+        let groups = self.share.iter().zip(self.events);
+        groups.map(|(share, bytes)| mul_ppm(bytes, *share)).sum()
+    }
+}
+
 /// The header and the URL lines; a line that is neither a comment nor a URL with its two numbers is an error.
 pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
     let mut date = None;
     let mut network_rate = None;
     let mut relays_per_event = None;
+    let mut bytes_lines = Vec::new();
     let mut lines = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let n = i + 1;
@@ -120,6 +220,7 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
                             format!("line {n}: relays_per_event \"{value}\" is not a number")
                         })?);
                     }
+                    "bytes" => bytes_lines.push((n, value)),
                     _ => {}
                 }
             }
@@ -162,6 +263,7 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
         date: date.ok_or_else(|| missing("date"))?,
         network_rate: network_rate.ok_or_else(|| missing("network_rate"))?,
         relays_per_event: relays_per_event.ok_or_else(|| missing("relays_per_event"))?,
+        bytes: bytes(&bytes_lines),
         lines,
     })
 }
@@ -202,6 +304,29 @@ mod tests {
         assert_eq!(seeds.rate(3), 0);
         assert_eq!(seeds.line_of("wss://b.example.com"), Some(2));
         assert_eq!(seeds.lines[1].relays_per_event, 1_560_000);
+
+        // Only the disk estimates need the bytes, so a header without all of them still reads.
+        assert!(seeds.bytes.unwrap_err().contains("encrypted"));
+        let with = |total: &str| {
+            let lines = "# bytes: encrypted 0.098 169\n# bytes: app 0.026 600\n# bytes: social 0.764 245\n\
+                         # bytes: other 0.112 559\n";
+            let text = text.replace("# bytes: total 1 478\n", &format!("{lines}{total}"));
+            parse(&text).unwrap().bytes
+        };
+        let bytes = with("# bytes: total 1 481\n").unwrap();
+        assert_eq!(bytes.share, [98_000, 26_000, 764_000, 112_000]);
+        assert_eq!(bytes.events, [169, 600, 245, 559]);
+        assert_eq!(bytes.total, 481);
+        for (total, why) in [
+            ("# bytes: total 1 x\n", "line 9"),
+            ("# bytes: total 1.1 481\n", "line 9"),
+            ("# bytes: total 1 481 9\n", "line 9"),
+            ("# bytes: total 1 200\n", "below the bytes"),
+            ("# bytes: total 1 481\n# bytes: total 1 481\n", "no single"),
+        ] {
+            let e = with(total).unwrap_err();
+            assert!(e.contains(why), "{total}: {e}");
+        }
 
         // A share that falls, a line without its numbers, a header without the rate.
         assert!(parse("# date: d\n# network_rate: 1\n# relays_per_event: 1\nwss://a.example.com # 0.5 1\nwss://b.example.com # 0.4 1\n").is_err());

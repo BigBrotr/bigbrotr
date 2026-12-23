@@ -1,0 +1,9 @@
+# .env · BigBrotr install folder · written by bigbrotr init 0.3.0 on 2027-05-12
+# Lines outside the marked block are yours; no command changes them.
+BIGBROTR_DATA=./data
+BIGBROTR_UID=1000
+BIGBROTR_GID=1000
+BIGBROTR_INSTANCE=bigbrotr                  # the name in notifications; [identity] name wins when set
+BIGBROTR_BACKUP_URL=
+COMPOSE_PROFILES=
+# BIGBROTR_DOMAIN=bigbrotr.example.org      # the public name, for the proxy profile (v0.6)

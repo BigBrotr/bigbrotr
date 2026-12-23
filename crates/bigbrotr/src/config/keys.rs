@@ -280,9 +280,14 @@ pub(super) fn names(table: &str) -> Vec<&'static str> {
 /// The default of the key at `path` as the file writes it, with no quotes; `None` for a path that is no key of `KEYS`
 /// and for `memory`, which has no default.
 pub(super) fn default_text(path: &str) -> Option<String> {
-    let key = KEYS.iter().find(|k| k.path() == path)?;
-    let text = (key.write)(&Config::default())?;
+    let text = value(path, &Config::default())?;
     Some(text.trim_matches('"').to_owned())
+}
+
+/// The value of the key at `path` in `config`, as the file writes it.
+pub(super) fn value(path: &str, config: &Config) -> Option<String> {
+    let key = KEYS.iter().find(|k| k.path() == path)?;
+    (key.write)(config)
 }
 
 /// Whether the service `service` reads the key at `path`; the whole file (`None`) reads every key.

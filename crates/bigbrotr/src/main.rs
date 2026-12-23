@@ -9,8 +9,10 @@ mod date;
 mod deploy;
 mod doc;
 mod event;
+mod init;
 mod key;
 mod logs;
+mod machine;
 mod maintain;
 mod metrics;
 mod probe;
@@ -121,6 +123,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
                 failed => failed,
             }
         }
+        Command::Init(args) => ended(init::command(&args, out), out),
         Command::Schema(SchemaCmd::Json { name }) => schema_json(name.as_deref(), out),
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
             &metrics::reference_registry(),

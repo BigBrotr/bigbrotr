@@ -150,7 +150,7 @@ Release: v0.3; `--store nothing` v0.5
 - A commented example of a kind list in `[collect.kinds]`.
 - With `seeds:N`: the URLs in coverage order, with the date of the seed list and the share of events they covered as a comment.
 
-The estimates that `init` prints (disk per month, history once, live traffic per month, the memory need, months until the history guard) read the header of the seed list that ships with the release (`config/seeds.txt`, [census.md#seeds](census.md#seeds)), never a constant of the code: the network rate, the bytes per kind, the NIP-77 share `f` (the range of the bytes of the history download, by the model of [collect.md#traffic](collect.md#traffic); a seed list with no `nip77_share` line gives those bytes as `null`), and for each line the cumulative event share and the mean relays per event of the first N lines. For `seeds:N` the rate is the network rate × the share of the first N lines, and r is the mean relays per event of those lines; for `"discovered"` the rate is the network rate and r is the relays per event that the staging instance measured over its whole registry (a header line too). For a listed URL that is not in the seed list the disk and traffic estimates say `unknown until 24 h of collection`, and `status` prints them then; the memory need uses the rate of the first line ([Shares](#shares)).
+The estimates that `init` prints (disk per month, history once, live traffic per month, the memory need, months until the history guard) read the header of the seed list that ships with the release (`config/seeds.txt`, [census.md#seeds](census.md#seeds)), never a constant of the code: the network rate, the bytes per kind, the NIP-77 share `f` (the range of the bytes of the history download, by the model of [collect.md#traffic](collect.md#traffic); a seed list with no `nip77_share` line gives those bytes as `null`), and for each line the cumulative event share and the mean relays per event of the first N lines. For `seeds:N` the rate is the network rate × the share of the first N lines, and r is the mean relays per event of those lines; for `"discovered"` the rate is the network rate and r is the relays per event that the staging instance measured over its whole registry (a header line too). For a listed URL that is not in the seed list, and for a list that is not the first lines of it (the header has the share of the first N lines only), the disk and traffic estimates say `unknown until 24 h of collection`, and `status` prints them then; the memory need uses the rate of the first line ([Shares](#shares)).
 
 Months until the history guard use one rule: (free space − history once − the history guard) ÷ disk per month, where the history guard is the one of the steady partition size: 5/3 × max(10 GB, 1.2 × one month of `events` at the answers' rate) ([resources](#resources)). At 3 M events a day a month of `events` is 25.7 GB, so `disk_free_min` is about 31 GB and the history guard about 52 GB (estimate). When the result is below 3 months, the summary says so and writes a proposed `keep` as a commented line: free space − 2 × that history guard, rounded down to 10 GB ([keep](#keep)). At v0.3, which has no `keep`, the summary names `prune --before` in its place.
 
@@ -1366,7 +1366,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # name = ""                          # who runs this installation; nobody is named unless you write it
 # contact = ""                       # https:, mailto: or nostr:npub1…; added to the User-Agent relays see
 # nip05 = ""
-# licence = ""                      # SPDX licence of your observations in an export folder ("CC0-1.0"); empty: none stated
+# licence = ""                       # SPDX licence of your observations in an export folder ("CC0-1.0"); empty: none stated
 
 [census]
 # canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
@@ -1441,7 +1441,7 @@ A service that needs profiles, follow lists and relay lists of the whole network
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
 # this machine: 8 cores · 32.0 GB RAM (29.1 GB available) · 1.8 TB free on ./data (NVMe)
-# answers: relays discovered · store full · kinds 0,3,10002,10050 · since all · memory 10GB
+# answers: relays discovered · store full · kinds 0,3,10002,10050 · since all · memory 11GB
 # same file: bigbrotr init --yes --kinds 0,3,10002,10050
 
 [collect]
@@ -1450,17 +1450,18 @@ default = "skip"                     # only the kinds below; relays are asked on
 
 [collect.kinds]
 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
-"0" = "full"                         # profiles
-"3" = "full"                         # follow lists
+"0" = "full"                         # user metadata
+"3" = "full"                         # follow list
 "5" = "lean"                         # deletion requests: keep current state honest
 "62" = "lean"                        # vanish requests: keep current state honest
-"10002" = "full"                     # relay lists (NIP-65)
-"10050" = "full"                     # DM relay lists
-# these six kinds are 14.9 % of events (measured, test corpus buckets 00 and 01)
+"10002" = "full"                     # relay list metadata
+"10050" = "full"                     # direct message relay list
 
 [resources]
-memory = "10GB"                      # fewer events, the same sockets: the need is mostly sockets (9.8 GB)
+memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
 ```
+
+These six kinds are 14.9% of the events (measured, test corpus buckets 00 and 01). The header of the seed list has the shares of the kind groups and of no single kind, so the need counts every event: it is mostly sockets, and with 14.9% of the events it would be 9.8 GB. For the same reason the estimates of the disk say `at most` with a list: each group that holds a kind of the list counts whole.
 
 Release: v0.3
 
@@ -1476,14 +1477,14 @@ A strong machine that runs other services, with a small footprint: `bigbrotr ini
 # same file: bigbrotr init --yes --relays seeds:100
 
 [collect]
-relays = [                           # the best 100 of seeds.txt (2027-10-01), in coverage order
-  "wss://relay.damus.io",            # the 100 best hosts gave 83.6 % of distinct events (measured, test corpus)
+relays = [                           # the best 100 of seeds.txt (2027-01-20), in coverage order: 83.6 % of events
+  "wss://relay.damus.io",
   "wss://nos.lol",
   # … 98 more URLs, one per line
 ]
 
 [resources]
-memory = "7GB"                       # computed need for these answers: 6.5 GB
+memory = "7GB"                       # the whole installation; computed need for these answers: 6.5 GB
 ```
 
 Release: v0.3
@@ -1500,13 +1501,13 @@ A relay operator who watches one relay from outside and keeps a safe copy of all
 # same file: bigbrotr init --yes --relay wss://relay.example.org --encrypted full
 
 [collect]
-relays = ["wss://relay.example.org"]
+relays = ["wss://relay.example.org"] # your relay
 
 [collect.kinds]
 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 
 [resources]
-memory = "6GB"                       # computed need for one relay: 5.1 GB; the smallest supported memory
+memory = "6GB"                       # the whole installation; computed need for these answers: 5.1 GB; the smallest supported memory
 ```
 
 A relay that serves direct messages only to the involved key keeps them from every installation, with or without AUTH ([AUTH](#auth)); the copy then holds what the relay gives to an anonymous reader. The `restricted` kinds of such a relay never count as absent ([collect.md#restricted](collect.md#restricted)).

@@ -93,7 +93,7 @@ fn on_terminal(path: &Path, kinds: &[u16]) -> (ConfigCheckDoc, String) {
 }
 
 /// The seed list fixture at `rate` events a day, parsed once per rate.
-fn fixture(rate: u64) -> Seeds {
+pub(crate) fn fixture(rate: u64) -> Seeds {
     static PARSED: Mutex<BTreeMap<u64, Seeds>> = Mutex::new(BTreeMap::new());
     let mut parsed = PARSED.lock().unwrap_or_else(PoisonError::into_inner);
     let seeds = parsed
@@ -127,7 +127,7 @@ fn shown(path: &Path, extra: &[&str]) -> (u8, String) {
     run(path, extra, false, &PLAIN)
 }
 
-fn spec(file: &str) -> String {
+pub(crate) fn spec(file: &str) -> String {
     std::fs::read_to_string(format!(
         "{}/../../docs/spec/{file}",
         env!("CARGO_MANIFEST_DIR")
@@ -996,7 +996,7 @@ fn named(case: &str, text: &str) -> PathBuf {
 }
 
 /// The lines of the first fenced block after `anchor` whose fence opens with `fence`.
-fn block(text: &str, anchor: &str, fence: &str) -> String {
+pub(crate) fn block(text: &str, anchor: &str, fence: &str) -> String {
     let part = text
         .split(&format!("<a id=\"{anchor}\"></a>"))
         .nth(1)

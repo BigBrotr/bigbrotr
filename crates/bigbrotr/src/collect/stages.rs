@@ -643,34 +643,13 @@ fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
 /// (cgroup v2); with no limit (`max`) the collect `share`. Where the cgroup has no reading (a host with cgroup v1), the
 /// resident memory of the process.
 pub(super) fn memory(share: u64) -> (u64, u64) {
-    let dir = cgroup_dir(std::fs::read_to_string("/proc/self/cgroup").ok().as_deref());
-    let read = |name: &str| {
-        number(
-            std::fs::read_to_string(format!("{dir}/{name}"))
-                .ok()
-                .as_deref(),
-        )
-    };
+    let read = |name: &str| crate::machine::cgroup(std::path::Path::new("/"), name);
     let used = read("memory.current").or_else(|| {
         std::fs::read_to_string("/proc/self/status")
             .ok()
             .and_then(|s| resident(&s))
     });
     (used.unwrap_or(0), read("memory.max").unwrap_or(share))
-}
-
-/// A cgroup file of one number; `max`, no limit, is none.
-fn number(text: Option<&str>) -> Option<u64> {
-    text?.trim().parse().ok()
-}
-
-/// The folder of the cgroup v2 of a process whose `/proc/self/cgroup` is `cgroup`: `/sys/fs/cgroup` and the path of
-/// its `0::` line; inside a container with its own cgroup namespace that path is `/`.
-fn cgroup_dir(cgroup: Option<&str>) -> String {
-    let path = cgroup
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("0::")))
-        .unwrap_or("/");
-    format!("/sys/fs/cgroup{}", path.trim_end_matches('/'))
 }
 
 /// `VmRSS` of `/proc/self/status`, in bytes.
@@ -1096,31 +1075,14 @@ mod tests {
         }
     }
 
-    // Property: the cgroup folder is the path of the `0::` line (cgroup v2) under `/sys/fs/cgroup`, the root with no such
-    // line (cgroup v1, or no file); a limit of `max` is none, so the collect share stands in. Source of truth: the
-    // cgroup v2 file formats of the Linux kernel documentation (`/proc/self/cgroup`, `memory.max`), written by hand.
+    // Property: the memory of this process is above 0, and with no limit of its cgroup the collect share is the limit.
+    // Source of truth: `memory.max` of the root cgroup, which has none.
     #[test]
-    fn cgroup_files() {
-        assert_eq!(
-            cgroup_dir(Some("0::/system.slice/docker-1.scope\n")),
-            "/sys/fs/cgroup/system.slice/docker-1.scope"
-        );
-        assert_eq!(cgroup_dir(Some("0::/\n")), "/sys/fs/cgroup");
-        assert_eq!(cgroup_dir(Some("12:memory:/docker/1\n")), "/sys/fs/cgroup");
-        assert_eq!(cgroup_dir(None), "/sys/fs/cgroup");
-        assert_eq!(number(Some("1073741824\n")), Some(1 << 30));
-        assert_eq!(number(Some("max\n")), None);
-        assert_eq!(number(None), None);
+    fn memory_of_this_process() {
         let (used, limit) = memory(7);
         assert!(used > 0);
-        let max = std::fs::read_to_string(format!(
-            "{}/memory.max",
-            cgroup_dir(std::fs::read_to_string("/proc/self/cgroup").ok().as_deref())
-        ));
-        assert_eq!(
-            limit,
-            max.ok().and_then(|m| m.trim().parse().ok()).unwrap_or(7)
-        );
+        let own = crate::machine::cgroup(std::path::Path::new("/"), "memory.max");
+        assert_eq!(limit, own.unwrap_or(7));
     }
 
     // Property: the resident memory is read from `VmRSS` in kB. Source of truth: a status file written by hand.

@@ -213,13 +213,13 @@ fn compare(plan: &Plan) -> Result<Installed, Refusal> {
 
 /// The bytes that a user of the host can still write on the file system of `path`, or of its nearest folder that is
 /// there.
-fn free(path: &Path) -> Option<u64> {
+pub(crate) fn free(path: &Path) -> Option<u64> {
     let stat = rustix::fs::statvfs(nearest(path)?).ok()?;
     stat.f_bavail.checked_mul(stat.f_frsize)
 }
 
 /// `path`, or the nearest folder above it that is there.
-fn nearest(path: &Path) -> Option<&Path> {
+pub(crate) fn nearest(path: &Path) -> Option<&Path> {
     path.ancestors()
         .map(|p| {
             if p.as_os_str().is_empty() {
@@ -234,7 +234,7 @@ fn nearest(path: &Path) -> Option<&Path> {
 /// Whether `path` is the folder of the host with that name here. In a container that is a path inside the install folder,
 /// or one with a mount of its own: the container's own folders go with it, and what is below the mounts of the install
 /// folder and of the backup target has another name on the host.
-fn seen(path: &Path) -> bool {
+pub(crate) fn seen(path: &Path) -> bool {
     if !Path::new("/.dockerenv").exists() {
         return true;
     }
@@ -251,7 +251,7 @@ fn seen(path: &Path) -> bool {
 }
 
 /// The number that Linux gives the mount on which `path` is.
-fn mount_of(path: &Path) -> Option<u64> {
+pub(crate) fn mount_of(path: &Path) -> Option<u64> {
     let stat = rustix::fs::statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID);
     stat.ok().map(|s| s.stx_mnt_id)
 }
@@ -807,22 +807,33 @@ impl Plan {
     }
 }
 
-/// A file or a folder that could not be written: the roles run on, on the files they have (docs/spec/deploy.md#one-run).
+/// What a run that could not end leaves (docs/spec/deploy.md#one-run).
+pub(crate) const KEPT: &str = "the running roles keep their files, and the generated files are stale until a run of config env ends";
+
+/// A file or a folder that could not be written: the roles run on, on the files they have.
 fn not_written(what: &str, e: &io::Error, fix: String) -> Failure {
     Failure::new(
         Class::Runtime,
         ProblemType::Config,
         format!("{what} was not written"),
-        format!(
-            "{e}; the running roles keep their files, and the generated files are stale until a run of config env ends"
-        ),
+        format!("{e}; {KEPT}"),
         vec![fix],
     )
 }
 
+/// Who runs it: an installation, or `init`, whose backup target may still wait for its credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Run {
+    First,
+    Again,
+}
+
 /// `config env`: every check first, then the folders, the files of `deploy/`, and the block of `.env` last. `file` reads
 /// and checks `bigbrotr.toml` and gives its hash and its `memory`: under the lock, as every other read.
-pub(crate) fn write(file: impl Fn() -> Result<(String, u64), Failure>) -> Result<Written, Failure> {
+pub(crate) fn write(
+    run: Run,
+    file: impl Fn() -> Result<(String, u64), Failure>,
+) -> Result<Written, Failure> {
     let ready = || -> Result<(Plan, PathBuf, Written), Failure> {
         let (toml, memory) = file()?;
         if !of_this_folder(&toml) {
@@ -832,7 +843,9 @@ pub(crate) fn write(file: impl Fn() -> Result<(String, u64), Failure>) -> Result
             )
             .into());
         }
-        let plan = plan(read(&toml, memory)?)?;
+        let mut input = read(&toml, memory)?;
+        input.backup_credentials |= run == Run::First;
+        let plan = plan(input)?;
         let (env, folders) = plan.check()?;
         Ok((plan, env, folders))
     };

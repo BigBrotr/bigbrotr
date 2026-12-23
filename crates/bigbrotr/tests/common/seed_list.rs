@@ -2,7 +2,8 @@
 //! the shipped list. Its numbers are those of the worked cases of docs/spec/config.md#shares: 1,812 relays, the share
 //! of the first line 0.178 and of the first 20, 50, 100 and 300 lines 0.648, 0.754, 0.836 and 0.957 (the test corpus
 //! curve, measured on bucket 00). The curve has points at those lines only, so a line between two points carries the
-//! share of the next point: an upper bound, as the worked cases read it ("so the example names seeds:20").
+//! share of the next point: an upper bound, as the worked cases read it ("so the example names seeds:20"). The bytes
+//! are those of the default levels in the table of docs/spec/deploy.md#sizing.
 //! A file of the process tests (`super::seeds`) and of the unit tests of `config check` (`tests/config/check.rs`).
 
 /// The relays of `"discovered"` in the worked cases.
@@ -29,8 +30,8 @@ fn numbers(n: usize) -> (&'static str, &'static str) {
 pub(crate) fn text(rate: u64) -> String {
     let mut text = format!(
         "# date: 2027-01-20\n# staging: fixture\n# criteria: fixture\n# window: 2027-01-19T12:00Z/2027-01-19T18:30Z\n\
-         # network_rate: {rate}\n# relays_per_event: 9.69\n# bytes: encrypted 0.099 120\n# bytes: app 0.026 600\n\
-         # bytes: social 0.764 245\n# bytes: other 0.111 600\n# bytes: total 1 478\n"
+         # network_rate: {rate}\n# relays_per_event: 9.69\n# bytes: encrypted 0.098 169\n# bytes: app 0.026 600\n\
+         # bytes: social 0.764 245\n# bytes: other 0.112 559\n# bytes: total 1 481\n"
     );
     for n in 1..=RELAYS {
         let (share, mean) = numbers(n);

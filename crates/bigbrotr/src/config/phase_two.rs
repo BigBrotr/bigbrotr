@@ -216,14 +216,7 @@ impl File {
             config.connections,
         )
         .live;
-        let fits = (1..=seeds.lines.len()).rev().find_map(|n| {
-            let l = Load::first_lines(seeds, n);
-            let need = derived::need(
-                derived::sockets_of_need(l.relays, config.bandwidth),
-                l.events_per_day,
-            );
-            (need <= derived.memory).then_some((n, need))
-        });
+        let fits = derived::best_list(seeds, config.bandwidth, derived.memory);
         let mut fixes = vec![
             format!(
                 "memory >= \"{smallest}GB\" ({} of {} relays live)",

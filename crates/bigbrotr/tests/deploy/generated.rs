@@ -24,16 +24,36 @@ pub(super) const PASSWORD: &str = "the first password";
 /// The image that runs the binary of this build, and where that binary and its seed list are in it: only a release binary
 /// has the list inside.
 pub(super) const BASE: &str = "postgres:18";
-const BIN: &str = "/usr/local/bin/bigbrotr";
-const SEEDS: &str = "/etc/bigbrotr/seeds.txt";
+pub(super) const BIN: &str = "/usr/local/bin/bigbrotr";
+pub(super) const SEEDS: &str = "/etc/bigbrotr/seeds.txt";
 
 /// The two mounts, each as the short form that Compose and `docker run -v` read.
-fn mounts() -> [String; 2] {
+pub(super) fn mounts() -> [String; 2] {
     let seeds = root().join("config/tracer-seeds.txt");
     [
         format!("{}:{BIN}:ro", env!("CARGO_BIN_EXE_bigbrotr")),
         format!("{}:{SEEDS}:ro", seeds.display()),
     ]
+}
+
+/// The operator's additions that run this build in the install folder: the images of this host, and no address of the
+/// host.
+pub(super) fn this_build() -> String {
+    let mounts = mounts();
+    format!(
+        "services:
+  clickhouse: {{image: \"clickhouse/clickhouse-server:26.8\", ports: !override []}}
+  migrate: {{image: \"{BASE}\"}}
+  maintain: {{image: \"{BASE}\"}}
+  cli:
+    image: \"{BASE}\"
+    entrypoint: [{BIN}]
+    environment: {{BIGBROTR_SEEDS: {SEEDS}}}
+    volumes: {mounts:?}
+networks:
+  default: !override {{}}
+"
+    )
 }
 
 /// An install folder whose Compose project is its own, taken down with its networks at the end, also of a failed test.
@@ -46,25 +66,7 @@ impl Stack {
     pub(super) fn new() -> Stack {
         let install = Install::new();
         install.write("compose.yaml", &spec_compose());
-        // The images of this host, and no address of the host.
-        let mounts = mounts();
-        install.write(
-            "compose.override.yaml",
-            &format!(
-                "services:
-  clickhouse: {{image: \"clickhouse/clickhouse-server:26.8\", ports: !override []}}
-  migrate: {{image: \"{BASE}\"}}
-  maintain: {{image: \"{BASE}\"}}
-  cli:
-    image: \"{BASE}\"
-    entrypoint: [{BIN}]
-    environment: {{BIGBROTR_SEEDS: {SEEDS}}}
-    volumes: {mounts:?}
-networks:
-  default: !override {{}}
-"
-            ),
-        );
+        install.write("compose.override.yaml", &this_build());
         install.secret("ch_admin", PASSWORD);
         // The other files that Compose mounts into migrate and maintain.
         for user in USERS {
