@@ -6,6 +6,7 @@
 # (CPUS of tools/longrun): the containers of a job are children of dockerd, so taskset does not reach them. The
 # memory of ClickHouse is its share on the load test machine, (24 GB - 2.15 GB) x 62% (docs/spec/config.md#shares);
 # with the 2 GB of PostgreSQL in the root file it is STACK_KB of the job.
+# The data is on the disk, not in memory as in the root file: the measurement is about the disk.
 # The measurement keeps the server defaults of the system logs and a durable PostgreSQL, not the test-server settings of
 # the root file (#1695): its reads of system.query_log span days, and its PostgreSQL step is part of what it measures.
 services:
@@ -13,12 +14,20 @@ services:
     ports: !override ["127.0.0.1:18323:8123"]
     cpuset: "16-23"
     mem_limit: 13500m
+    tmpfs: !override []
+    volumes: ["clickhouse:/var/lib/clickhouse"]
     configs: [{source: write-path-logs, target: /etc/clickhouse-server/config.d/logs.xml}]
 
   postgres:
     ports: !override ["127.0.0.1:15532:5432"]
     command: !override ["postgres", "-c", "max_connections=500"]
+    tmpfs: !override []
+    volumes: ["postgres:/var/lib/postgresql"]
     cpuset: "16-23"
+
+volumes:
+  clickhouse:
+  postgres:
 
 configs:
   write-path-logs:
