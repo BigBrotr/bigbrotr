@@ -2,6 +2,8 @@
 //! checks and the sessions of a relay. Each is a lookup of the store, which holds its statements and its cursor: a
 //! method here gives it the limits of the request and turns its refusal into an error of the core.
 
+use std::time::{Duration, Instant};
+
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, ProblemField, RelayDoc, RelaysDoc, SessionsDoc, Sought,
@@ -18,22 +20,37 @@ use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 /// What a client changes in every lookup that does not fit its budget.
 pub(crate) const USE_SQL: &str = "use SQL for scans";
 
+/// The limits of SQL, those of the profile `bb_reader`: no row limit, and its `max_execution_time`.
+const SQL: Budget = Budget {
+    max_rows_to_read: u64::MAX,
+    max_time: Duration::from_secs(600),
+};
+
 impl Query {
     /// The event `id` from a read of `events` by `created_at` from `since` (Unix seconds): the way to an event while
     /// `id_index` is rebuilt (`event --scan`, docs/spec/api.md#res-event). It reads whole months, so it has no budget:
     /// the limits are those of SQL (docs/spec/api.md#budget).
     pub async fn event_scan(&self, id: &EventId, since: u64) -> Result<EventDoc, ReadError> {
-        lookup::event_scan(&self.store, id, since, None, Wall.now_ms())
+        let refused = |e| refused(e, Sought::Event, None, vec!["a later since".to_owned()]);
+        let mut doc = lookup::event_scan(&self.store, id, since, None, Wall.now_ms())
             .await
-            .map(|found| found.doc)
-            .map_err(|e| refused(e, Sought::Event, None, vec!["a later since".to_owned()]))
+            .map_err(refused)?
+            .doc;
+        let whole = self.complete(&mut doc, true, Rest::of(SQL)).await;
+        whole.map_err(refused)?;
+        Ok(doc)
     }
 
     /// The relay of `url`, any address of it (docs/spec/api.md#res-relay).
     pub async fn relay(&self, url: &RelayUrl, budget: Budget) -> Result<RelayDoc, ReadError> {
-        lookup::relay(self.door(budget), url, &self.collect, Wall.now_ms())
-            .await
-            .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
+        lookup::relay(
+            self.door(Rest::of(budget)),
+            url,
+            &self.collect,
+            Wall.now_ms(),
+        )
+        .await
+        .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
     }
 
     /// The page of the relays of `filter` after the cursor `after`, a `next` of this list
@@ -46,7 +63,7 @@ impl Query {
         budget: Budget,
     ) -> Result<RelaysDoc, ReadError> {
         let limit = rows(limit)?;
-        let door = self.door(budget);
+        let door = self.door(Rest::of(budget));
         lookup::relays(door, &self.collect, filter, limit, after, Wall.now_ms())
             .await
             .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
@@ -62,7 +79,7 @@ impl Query {
         budget: Budget,
     ) -> Result<ChecksDoc, ReadError> {
         let limit = rows(limit)?;
-        lookup::checks(self.door(budget), url, filter, limit, after)
+        lookup::checks(self.door(Rest::of(budget)), url, filter, limit, after)
             .await
             .map_err(|e| {
                 let add = filter.kind.is_none().then_some("add type");
@@ -81,7 +98,7 @@ impl Query {
         budget: Budget,
     ) -> Result<SessionsDoc, ReadError> {
         let limit = rows(limit)?;
-        lookup::sessions(self.door(budget), url, filter, limit, after)
+        lookup::sessions(self.door(Rest::of(budget)), url, filter, limit, after)
             .await
             .map_err(|e| {
                 // `started` is no column of the key of `sessions`
@@ -91,20 +108,144 @@ impl Query {
             })
     }
 
-    /// The store of a lookup under `budget`, whose time runs from now.
-    pub(crate) fn door(&self, budget: Budget) -> Door<'_> {
+    /// The rows of `sql`, the read of `what`, inside `rest`; with no time left it is not sent.
+    pub(crate) async fn read<T: clickhouse::RowOwned + clickhouse::RowRead>(
+        &self,
+        sql: &str,
+        what: &str,
+        rest: Rest,
+    ) -> Result<Vec<T>, LookupError> {
+        self.read_with(sql, &[], what, rest).await
+    }
+
+    /// `read` of a statement with parameters, each its name and its value as text.
+    pub(crate) async fn read_with<T: clickhouse::RowOwned + clickhouse::RowRead>(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+        what: &str,
+        rest: Rest,
+    ) -> Result<Vec<T>, LookupError> {
+        let left = rest.ends.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(late(what));
+        }
+        let log = format!("query {what}");
+        let query = self.statement(sql, left, Some(rest.budget.max_rows_to_read), log);
+        params
+            .iter()
+            .fold(query, |query, (name, value)| query.param(name, value))
+            .fetch_all()
+            .await
+            .map_err(|source| unread(what, source))
+    }
+
+    /// The last insert day that the statistics job has ended for each of `tables`, or the first of them that has none.
+    pub(crate) async fn last_day(
+        &self,
+        tables: &[&'static str],
+        rest: Rest,
+    ) -> Result<Result<u16, &'static str>, LookupError> {
+        let sql = format!(
+            "SELECT toString(tbl), done_ins FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
+            tables.join("', '")
+        );
+        let done: Vec<(String, u16)> = self.read(&sql, "last day of the tables", rest).await?;
+        let day = |table: &&'static str| {
+            let of = done.iter().find(|(name, day)| name == table && *day > 0);
+            of.map(|(_, day)| *day).ok_or(*table)
+        };
+        Ok(tables
+            .iter()
+            .map(day)
+            .try_fold(u16::MAX, |last, day| Ok(last.min(day?))))
+    }
+
+    /// The registry number and the URL of the canonical relay of `url`, any address of it; `NoRelay` for one that the
+    /// registry does not hold.
+    pub(crate) async fn canonical(
+        &self,
+        url: &RelayUrl,
+        rest: Rest,
+    ) -> Result<(u32, String), LookupError> {
+        let sql = "SELECT id, argMax(url, discovered_at) FROM bigbrotr.relays WHERE id IN (\
+                   SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays \
+                   WHERE url = {relay:String}) GROUP BY id";
+        let params = [("relay", url.as_str())];
+        let found = self
+            .read_with(sql, &params, "canonical relay", rest)
+            .await?;
+        found.into_iter().next().ok_or(LookupError::NoRelay)
+    }
+
+    /// The store of a lookup inside `rest`.
+    pub(crate) fn door(&self, rest: Rest) -> Door<'_> {
         Door::limited(
             &self.store,
             Limits {
-                max_rows_to_read: budget.max_rows_to_read,
-                max_time: budget.max_time,
+                max_rows_to_read: rest.budget.max_rows_to_read,
+                max_time: rest.ends.saturating_duration_since(Instant::now()),
             },
         )
     }
 }
 
+/// What is left of one request: each of its statements may read the rows of the budget, all of them together take its
+/// time.
+#[derive(Clone, Copy, Debug)]
+pub struct Rest {
+    pub(crate) budget: Budget,
+    ends: Instant,
+}
+
+impl Rest {
+    /// The time of `budget` runs from now.
+    pub fn of(budget: Budget) -> Rest {
+        Rest {
+            budget,
+            ends: Instant::now() + budget.max_time,
+        }
+    }
+
+    /// The first half of the time that is left, for reads that an answer can do without.
+    pub(crate) fn half(self) -> Rest {
+        let now = Instant::now();
+        let left = self.ends.saturating_duration_since(now);
+        Rest {
+            budget: self.budget,
+            ends: now + left / 2,
+        }
+    }
+
+    /// What `reads` gives, or `Limit::Time` at the end of the time, also for its reads of PostgreSQL; with none left it
+    /// does not start.
+    pub(crate) async fn within<T>(
+        self,
+        reads: impl Future<Output = Result<T, LookupError>>,
+    ) -> Result<T, LookupError> {
+        if self.ends <= Instant::now() {
+            return Err(late("the time of the request"));
+        }
+        tokio::time::timeout_at(self.ends.into(), reads)
+            .await
+            .unwrap_or_else(|_| Err(late("the time of the request")))
+    }
+}
+
+/// The error of a read that the time of its request ended.
+fn late(what: &str) -> LookupError {
+    unread(what, clickhouse::error::Error::TimedOut)
+}
+
+fn unread(what: &str, source: clickhouse::error::Error) -> LookupError {
+    LookupError::Store(bigbrotr_store::Error::ClickHouse {
+        at: format!("read {what}"),
+        source,
+    })
+}
+
 /// The page size of a relay list. A page of these lists holds at least one row, so its cursor always moves.
-fn rows(limit: u16) -> Result<usize, ReadError> {
+pub(crate) fn rows(limit: u16) -> Result<usize, ReadError> {
     if (1..=MAX_LIMIT).contains(&limit) {
         Ok(usize::from(limit))
     } else {
@@ -116,7 +257,12 @@ fn rows(limit: u16) -> Result<usize, ReadError> {
 }
 
 /// `refused` for a read under the relay of `url`.
-fn of_relay(e: LookupError, url: &RelayUrl, budget: Budget, fix: Vec<String>) -> ReadError {
+pub(crate) fn of_relay(
+    e: LookupError,
+    url: &RelayUrl,
+    budget: Budget,
+    fix: Vec<String>,
+) -> ReadError {
     match e {
         LookupError::NoRelay => ReadError::NoRelay { url: url.clone() },
         e => refused(e, Sought::Relay, Some(budget), fix),

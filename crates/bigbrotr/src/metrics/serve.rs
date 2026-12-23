@@ -21,10 +21,11 @@ use crate::cli::{Class, Failure, Out, Role};
 
 use super::Handles;
 
-/// The metrics ports of collect and census (docs/spec/deploy.md, the table of services). Above 1023: a role binds
-/// them with no capability.
+/// The metrics ports of the roles (docs/spec/deploy.md, the table of services). Above 1023: a role binds them with no
+/// capability.
 pub(crate) const COLLECT_PORT: u16 = 9464;
 pub(crate) const CENSUS_PORT: u16 = 9465;
+pub(crate) const MAINTAIN_PORT: u16 = 9467;
 const LISTEN: &str = "BIGBROTR_METRICS_LISTEN";
 /// A request head over this many bytes gets 431 and the connection ends.
 const HEAD_MAX: usize = 8 * 1024;
@@ -113,11 +114,37 @@ fn beside(
     code
 }
 
+/// `bigbrotr health <role>`: exit 0 when ready; 1 with one line on stderr when not ready or an engine does not answer.
+/// One try: Compose runs the check again.
+pub(crate) fn health(role: Role, out: &Out) -> u8 {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    match runtime.block_on(readiness(role, &ch, &pg)) {
+        Ok(()) => 0,
+        Err(line) => {
+            out.line(&line);
+            1
+        }
+    }
+}
+
+/// Why `role` is not ready, by the engines at these URLs: the one check of `/readyz` and `bigbrotr health <role>`.
+async fn readiness(role: Role, ch: &str, pg: &str) -> Result<(), String> {
+    match role {
+        Role::Collect => crate::collect::readiness(ch, pg).await,
+        Role::Census => crate::census::readiness(ch, pg).await,
+        Role::Maintain => crate::maintain::readiness(ch, pg).await,
+    }
+}
+
 /// The metrics port of a role.
 fn port(role: Role) -> u16 {
     match role {
         Role::Collect => COLLECT_PORT,
         Role::Census => CENSUS_PORT,
+        Role::Maintain => MAINTAIN_PORT,
     }
 }
 
@@ -299,8 +326,7 @@ impl Answer {
     }
 }
 
-/// The readiness of a role, by the check of `bigbrotr health <role>` with its text (`collect::readiness`,
-/// `census::readiness`).
+/// The readiness of a role, by the check of `bigbrotr health <role>` with its text (`readiness`).
 struct Readiness {
     role: Role,
     /// The engine URLs, or the line that says which is not set.
@@ -329,19 +355,11 @@ impl Readiness {
     async fn check(&self) -> Result<(), String> {
         let (ch, pg) = self.urls.as_ref().map_err(Clone::clone)?;
         let _one = self.one.lock().await;
-        let (checked, name) = match self.role {
-            Role::Collect => (
-                timeout(CHECK_WAIT, crate::collect::readiness(ch, pg)).await,
-                "collect",
-            ),
-            Role::Census => (
-                timeout(CHECK_WAIT, crate::census::readiness(ch, pg)).await,
-                "census",
-            ),
-        };
+        let checked = timeout(CHECK_WAIT, readiness(self.role, ch, pg)).await;
         checked.unwrap_or_else(|_| {
             Err(format!(
-                "{name} is not ready: an engine does not answer within {} s",
+                "{} is not ready: an engine does not answer within {} s",
+                self.role.name(),
                 CHECK_WAIT.as_secs()
             ))
         })

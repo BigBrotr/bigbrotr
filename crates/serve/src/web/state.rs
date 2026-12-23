@@ -14,6 +14,7 @@ pub fn label(word: MissingWord) -> &'static str {
         MissingWord::NotAudited => "not audited",
         MissingWord::NotMeasured => "not measured by this installation",
         MissingWord::NotKeptPerInsertDay => "not kept per insert day",
+        MissingWord::OverBudget => "over budget",
     }
 }
 
@@ -36,6 +37,7 @@ fn because(word: MissingWord) -> &'static str {
         MissingWord::NotKeptPerInsertDay => {
             "Only its last state is kept: the same page without as_of has it."
         }
+        MissingWord::OverBudget => "The count does not fit the budget of one request.",
     }
 }
 

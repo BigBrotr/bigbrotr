@@ -22,9 +22,11 @@
     ]
   },
   "not_stored": [],
+  "not_recorded": [],
   "items": [
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay_a": "wss://relay.example.com",
       "relay_b": "wss://relay.example.net",
       "shared": 30881204,
@@ -39,6 +41,7 @@
   "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
+  "kept": [],
   "cut": {
     "as_of": "2026-12-09",
     "source": {
@@ -55,6 +58,6 @@
     "software": "0.4.0"
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · overlap 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats overlap --month 2026-11",
-  "next": "eyJrIjpbIjIwMjYtMTEiLCJ3c3M6Ly9yZWxheS5leGFtcGxlLmNvbSIsIndzczovL3JlbGF5LmV4YW1wbGUubmV0Il0sImYiOiI1YTBlOWMyN2QxYjRmNjM4In0",
+  "next": "eyJrIjpbMjAyNjExLDE3LDQyXSwiZiI6IjVhMGU5YzI3ZDFiNGY2MzgiLCJjIjoiMjAyNi0xMi0wOSJ9",
   "plan": "stats.overlap"
 }

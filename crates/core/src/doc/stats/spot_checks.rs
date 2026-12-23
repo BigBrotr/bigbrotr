@@ -7,15 +7,10 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AnalyticsError, Items, PageItem, same_share, share};
+use super::{AnalyticsError, Items, PageItem, SpotChecksMeaning, same_share, share};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(SpotChecksFormat, "bigbrotr.stats.spot_checks/1");
-
-sentence!(
-    SpotChecksMeaning,
-    "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id."
-);
 
 /// A page of the answers to id checks per relay and month, as given; `SpotChecksDoc::try_from` checks each rate
 /// against its counts and `params.min_answers`.

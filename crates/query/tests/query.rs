@@ -18,14 +18,17 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
 use bigbrotr_query::{
-    Budget, CheckFilter, Collect, ReadError, RelayFilter, Relays, Scope, SessionFilter, Sort,
+    Budget, CheckFilter, Collect, ReadError, RelayFilter, Relays, Rest, Scope, SessionFilter, Sort,
+    Word, denominator,
 };
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup;
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
 
-use common::{A1, ANSWER, T0, bodies, budget, database, filter, query, query_of, run, too_broad};
+use common::{
+    A1, ANSWER, T0, bodies, budget, database, done, filter, query, query_of, run, too_broad,
+};
 use world::{Chk, DAY, HOUR, MIN, R, Ses, url};
 
 /// An URL that no registry of these tests holds.
@@ -460,8 +463,8 @@ async fn statements(db: &TempDb, reader: &str, n: usize) -> Vec<(String, String,
 }
 
 // Property: `event_scan` finds an event of a month of 50,000 whatever the budget of a request, and `checks` of a relay
-// with more rows than its budget is `422 query-too-broad` with the budget, no estimate and what to change; of their
-// statements only those of `checks` carry `max_rows_to_read`. An unknown id is `404 not-found`. Source of truth:
+// with more rows than its budget is `422 query-too-broad` with the budget, no estimate and what to change; the statement
+// of `checks` carries `max_rows_to_read` and those of the scan none. An unknown id is `404 not-found`. Source of truth:
 // docs/spec/api.md#budget ("the one read of the core under the limits of SQL") and `system.query_log`.
 #[tokio::test]
 async fn scan_under_sql_limits() {
@@ -553,17 +556,32 @@ async fn doors_have_the_budget() {
         .fetch_one()
         .await
         .unwrap();
-    let id = Input::Hex(event_id(&id));
+    // the month and the day of the event, for the denominators of a count
+    run(
+        &db,
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)",
+    )
+    .await;
+    let (month, cut) = (202_611, 20_787);
+    done(&db, "relay_day", cut, "ok").await;
+    let event = event_id(&id);
+    let id = Input::Hex(event);
     let u = &urls[0];
-    let doors = async |b: Budget| -> [Option<ReadError>; 5] {
+    let doors = async |b: Budget| -> [Option<ReadError>; 7] {
         [
-            q.event(&id, b).await.err(),
+            q.event(&id, None, b).await.err(),
             q.relay(u, b).await.err(),
             q.relays(&RelayFilter::default(), 500, None, b).await.err(),
             q.checks(u, &CheckFilter::default(), 500, None, b)
                 .await
                 .err(),
             q.sessions(u, &SessionFilter::default(), 500, None, b)
+                .await
+                .err(),
+            q.sightings(&event, None, Word::Seen, 500, None, b)
+                .await
+                .err(),
+            denominator::month(&q, &[(month, 1)], cut, Rest::of(b))
                 .await
                 .err(),
         ]
@@ -598,6 +616,8 @@ async fn doors_have_the_budget() {
         "bb_session",
         "bb_relay",
         "FROM rounds",
+        "FROM config_log",
+        "relays_collected",
     ] {
         assert!(
             sent.iter().any(|s| s.0.contains(table)),
@@ -617,6 +637,8 @@ async fn doors_have_the_budget() {
         &["use SQL for scans"],
         &["add type", "narrow since/until", "use SQL for scans"],
         &["add method", "use SQL for scans"],
+        &["use SQL for scans"],
+        &["use SQL for scans"],
     ];
     for (e, want) in doors(budget(1)).await.into_iter().zip(fixes) {
         let e = e.unwrap();
