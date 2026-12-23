@@ -168,6 +168,7 @@ x-bigbrotr: &bb
 services:
   clickhouse:                       # v0.1
     image: clickhouse/clickhouse-server:26.8.73.10@sha256:9c1e…07b2
+    hostname: clickhouse   # a name of the container itself, so a change of the network keeps it
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: ${BIGBROTR_MEM_CLICKHOUSE:?run bigbrotr config env}
     ulimits: {nofile: {soft: 262144, hard: 262144}}
@@ -181,6 +182,7 @@ services:
     restart: unless-stopped
   postgres:                         # v0.1
     image: postgres:18.7@sha256:41d7…c90e
+    hostname: postgres
     command: [postgres, -c, shared_buffers=32MB]   # the default, 128 MB, is more than the share of memory = "6GB", 115 MB
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: ${BIGBROTR_MEM_POSTGRES:?run bigbrotr config env}
@@ -198,6 +200,7 @@ services:
     depends_on: {clickhouse: {condition: service_healthy}, postgres: {condition: service_healthy}}
   collect:                          # v0.1
     <<: *bb
+    hostname: collect
     command: collect
     mem_limit: ${BIGBROTR_MEM_COLLECT:?run bigbrotr config env}
     secrets: [ch_collect, pg_bigbrotr]
@@ -205,18 +208,21 @@ services:
     healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 15s, timeout: 10s}   # health waits on an engine that hangs; the timeout ends the try
   census:                           # v0.3
     <<: *bb
+    hostname: census
     command: census
     mem_limit: ${BIGBROTR_MEM_CENSUS:?run bigbrotr config env}
     secrets: [ch_census, pg_bigbrotr]
     healthcheck: {test: ["CMD", "bigbrotr", "health", "census"], interval: 30s, start_period: 6m}   # ready after its first round, 5 minutes at most
   maintain:                         # v0.3
     <<: *bb
+    hostname: maintain
     command: maintain
     mem_limit: ${BIGBROTR_MEM_MAINTAIN:?run bigbrotr config env}
     secrets: [ch_admin, pg_bigbrotr]
     healthcheck: {test: ["CMD", "bigbrotr", "health", "maintain"], interval: 60s}
   serve:                            # v0.6
     <<: *bb
+    hostname: serve
     command: serve
     mem_limit: ${BIGBROTR_MEM_SERVE:?run bigbrotr config env}
     secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
@@ -227,6 +233,7 @@ services:
     healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
   tor:                              # v0.5
     image: dockurr/tor:0.4.9.18@sha256:71fee4a190be2506c81c43c756b1dadc4c8c33c02966685486532b37c6c23c16
+    hostname: tor
     entrypoint: [tor, --allow-missing-torrc, --defaults-torrc, /nonexistent, -f, /nonexistent,
                  --SocksPort, "0.0.0.0:9050", --DataDirectory, /var/lib/tor, --Log, "notice stdout"]
     scale: 0                        # deploy/compose.yaml sets 1 when networks holds "tor"
@@ -341,7 +348,7 @@ Compose merges the files of `COMPOSE_FILE` deeply: a later file adds `environmen
 
 The ClickHouse health check calls `/ping`, which needs no user, because `deploy/clickhouse/users.d` removes the passwordless `default` user. The one user without a password that remains, `canon_loader`, is accepted only from inside the ClickHouse container (its `networks` are `127.0.0.1` and `::1`): a login from the host port or from another container fails with `AUTHENTICATION_FAILED` ([Secrets](#secrets)). So the HTTP port can be published on `127.0.0.1`: every user reachable through it needs its password, and the port is a second wall, not the boundary ([security.md#public-mode](security.md#public-mode)). `bigbrotr sql` needs no published port (the `cli` service is on the Compose network); the port is for BI tools and the ClickHouse MCP server on the host ([api.md#mcp](api.md#mcp)). PostgreSQL publishes no port. The `edge` subnet is declared, not guessed; if it collides with a network of the host, the operator sets another one in `compose.override.yaml`. Which addresses of it serve trusts is one rule in [security.md#public-mode](security.md#public-mode).
 
-<a id="network"></a>**The network.** collect and census dial both address families ([collect.md#dial-guard](collect.md#dial-guard)), so the `default` network has IPv6: with no subnet in the file, Docker 27 or newer takes a ULA `/64` from its own pool, which no other network of the host has, and NATs it to the address of the host (`ip6tables`, on by default from Docker 27). The engines get an address of that range too; the dial guard refuses every ULA address ([security.md#dial-guard](security.md#dial-guard)), so no relay URL reaches them over IPv6. Its MTU is 1280, the smallest MTU that IPv6 allows, so the packets of a container fit a host path below 1500 (a tunnel, PPPoE, a cloud network of 1460) with no setting. Two lines of `.env`, facts of the machine that `init` does not write, change the two keys: `BIGBROTR_MTU=1500` on a host whose whole path to the internet carries 1500, and `BIGBROTR_IPV6=false` on a host whose kernel or Docker has no IPv6. An empty line takes the default. Compose reads `BIGBROTR_IPV6` as a boolean (`true`, `false`, `yes`, `no`) at every command and refuses another word (`BIGBROTR_IPV6=0`: "invalid boolean"). It passes `BIGBROTR_MTU` as text, and Docker refuses at `docker compose up` an MTU that is not a number (`BIGBROTR_MTU=abc`: "failed to parse com.docker.network.driver.mtu value") and an MTU below 1280 on a network with IPv6 ("Cannot read IPv6 setup for bridge"). A new, changed or removed line is a change of your lines of `.env`, so it takes the steps of [config.md#reload](config.md#reload): `bigbrotr config check`, `bigbrotr config env`, then `docker compose up -d`, which makes the network again and restarts every container of the stack, so live sockets close for a few seconds. On a host with no IPv6 route the network keeps IPv6: the IPv6 attempt of a dial fails in about 1 s with `ENETUNREACH`, the IPv4 attempt starts after the 250 ms of RFC 8305, and the census counts those failures as a local fault ([census.md#canary](census.md#canary)); `BIGBROTR_IPV6=false` removes the 250 ms.
+<a id="network"></a>**The network.** collect and census dial both address families ([collect.md#dial-guard](collect.md#dial-guard)), so the `default` network has IPv6: with no subnet in the file, Docker 27 or newer takes a ULA `/64` from its own pool, which no other network of the host has, and NATs it to the address of the host (`ip6tables`, on by default from Docker 27). The engines get an address of that range too; the dial guard refuses every ULA address ([security.md#dial-guard](security.md#dial-guard)), so no relay URL reaches them over IPv6. Its MTU is 1280, the smallest MTU that IPv6 allows, so the packets of a container fit a host path below 1500 (a tunnel, PPPoE, a cloud network of 1460) with no setting. Two lines of `.env`, facts of the machine that `init` does not write, change the two keys: `BIGBROTR_MTU=1500` on a host whose whole path to the internet carries 1500, and `BIGBROTR_IPV6=false` on a host whose kernel or Docker has no IPv6. An empty line takes the default. Compose reads `BIGBROTR_IPV6` as a boolean (`true`, `false`, `yes`, `no`) at every command and refuses another word (`BIGBROTR_IPV6=0`: "invalid boolean"). It passes `BIGBROTR_MTU` as text, and Docker refuses at `docker compose up` an MTU that is not a number (`BIGBROTR_MTU=abc`: "failed to parse com.docker.network.driver.mtu value") and an MTU below 1280 on a network with IPv6 ("Cannot read IPv6 setup for bridge"). A new, changed or removed line is a change of your lines of `.env`, so it takes the steps of [config.md#reload](config.md#reload): `bigbrotr config check`, `bigbrotr config env`, then `docker compose up -d`, which makes the network again and restarts every container of the stack, so live sockets close for a few seconds. Compose v5.8.1 then connects the stopped containers without their service names (measured), so each service that another one calls has its name also as `hostname`, which Docker answers for as well. On a host with no IPv6 route the network keeps IPv6: the IPv6 attempt of a dial fails in about 1 s with `ENETUNREACH`, the IPv4 attempt starts after the 250 ms of RFC 8305, and the census counts those failures as a local fault ([census.md#canary](census.md#canary)); `BIGBROTR_IPV6=false` removes the 250 ms.
 
 Measured on Docker 29.10.1 with Compose v5.8.1, on the development host, whose route to the internet is a tunnel of MTU 1280 (2026-12-22): on a network of MTU 1500, 6 of 6 relays that send full-size packets and do no path-MTU discovery never ended the TLS handshake (8 s timeout; the 6 relays of PR #2059); on a network of MTU 1280 each ended it in under 0.27 s, with a segment size of 1,228 bytes; the one address of an IPv6-only relay answered over the network with IPv6, and TLS ended in 0.49 s. The cost of 1280 on a path of 1500 is 0.6% to 1.3% more bytes on the wire (computed: IPv4 segments of 1,228 bytes in place of 1,448, +0.62% at the IP layer and +1.05% with the Ethernet frame; IPv6 segments of 1,208 in place of 1,428, +0.87% and +1.30%) and about 18% more packets. Traffic between two containers stays the same (4 GB in a median 1.36 s at MTU 1280 and 1.38 s at 1500, 8 and 9 runs), because the bridge passes large segments. In a Docker-in-Docker container, Docker 26.1.4 refuses the network ("could not find an available, non-overlapping IPv6 address pool among the defaults to assign to the network"), and with a fixed ULA subnet it writes no IPv6 NAT rule, so its containers reach no IPv6 address outside the host. With IPv6 turned off by `sysctl` there (a host with no IPv6 route), Docker 29.10.2 still makes the network, its container starts, and a TCP connect to an IPv6 address fails in 1.0 s with `ENETUNREACH` (4 of 4); a kernel started with `ipv6.disable=1` is not measured.
 

@@ -61,7 +61,7 @@ fn spec_compose() -> String {
 }
 
 /// The stdout of a command that has to end well.
-fn text(out: &Output, what: &str) -> String {
+pub(super) fn text(out: &Output, what: &str) -> String {
     assert!(
         out.status.success(),
         "{what}: {}{}",
@@ -71,7 +71,7 @@ fn text(out: &Output, what: &str) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
 }
 
-fn docker(args: &[&str]) -> String {
+pub(super) fn docker(args: &[&str]) -> String {
     text(
         &Command::new("docker").args(args).output().unwrap(),
         args[0],
@@ -79,9 +79,9 @@ fn docker(args: &[&str]) -> String {
 }
 
 /// An installation of the release Compose in a project of its own, made by `init --yes`; taken down when it goes.
-struct Release {
+pub(super) struct Release {
     dir: PathBuf,
-    project: String,
+    pub(super) project: String,
     _removed: Removed,
 }
 
@@ -92,7 +92,7 @@ fn released() -> bool {
 
 impl Release {
     /// `init --yes FLAGS` in the container of the install command; `relays`: names of relays on this host, for the roles.
-    fn new(flags: &[&str], relays: &[String]) -> Release {
+    pub(super) fn new(flags: &[&str], relays: &[String]) -> Release {
         let project = fresh_name();
         let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
         let dir = at.join("install");
@@ -205,24 +205,26 @@ impl Release {
         cmd
     }
 
-    fn compose(&self, args: &[&str]) -> Output {
+    pub(super) fn compose(&self, args: &[&str]) -> Output {
         self.command("docker", &[&["compose"], args].concat())
             .output()
             .unwrap()
     }
 
-    /// `docker compose up -d --wait`, which has to end well; else the state and the log of every container. The census
-    /// is healthy after its first round, which takes up to 5 minutes: only the run on a release image waits for it.
+    /// `docker compose up -d --wait`. The census is healthy after its first round, which takes up to 5 minutes: only the
+    /// run on a release image waits for it.
     fn up(&self) {
-        let mut out = self.compose(&["up", "-d", "--wait", "collect", "maintain"]);
-        if out.status.success() {
-            let all: &[&str] = if released() {
-                &["up", "-d", "--wait"]
-            } else {
-                &["up", "-d"]
-            };
-            out = self.compose(all);
+        self.wait_for(&["collect", "maintain"]);
+        if released() {
+            self.wait_for(&[]);
+        } else {
+            text(&self.compose(&["up", "-d"]), "up");
         }
+    }
+
+    /// `docker compose up -d --wait SERVICES`, which has to end well; else the state and the log of every container.
+    pub(super) fn wait_for(&self, services: &[&str]) {
+        let out = self.compose(&[&["up", "-d", "--wait"], services].concat());
         assert!(
             out.status.success(),
             "up: {}\n{}",
@@ -239,9 +241,8 @@ impl Release {
         )
     }
 
-    /// `KEY=VALUE` lines in place of those of the operator that name a key of `keys`, then `config env`, as
-    /// docs/spec/config.md#reload says.
-    fn set_env(&self, keys: &[&str], lines: &str) {
+    /// `lines` (`KEY=VALUE`) in place of the operator's lines of `.env` that name a key of `keys`.
+    pub(super) fn write_env(&self, keys: &[&str], lines: &str) {
         let env = fs::read_to_string(self.dir.join(".env")).unwrap();
         let (own, block) = env.split_at(env.find("# >>> bigbrotr").unwrap());
         let kept: Vec<&str> = own
@@ -253,6 +254,11 @@ impl Release {
             format!("{}\n{lines}{block}", kept.join("\n")),
         )
         .unwrap();
+    }
+
+    /// `write_env`, then `config env`, as docs/spec/config.md#reload says.
+    fn set_env(&self, keys: &[&str], lines: &str) {
+        self.write_env(keys, lines);
         self.bigbrotr(&["config", "env"]);
     }
 
@@ -271,7 +277,7 @@ impl Release {
     }
 
     /// What a shell of `BASE` prints in the network namespace of `service`: the image of the roles has no shell.
-    fn beside(&self, service: &str, script: &str) -> String {
+    pub(super) fn beside(&self, service: &str, script: &str) -> String {
         let net = format!("container:{}", self.container(service));
         docker(&["run", "--rm", "--network", &net, BASE, "bash", "-c", script])
     }

@@ -3,6 +3,7 @@
 # /healthz and /readyz listen on port 9464 of the internal network; nothing is published on the host.
 collect:                          # v0.1
   <<: *bb
+  hostname: collect
   command: collect
   mem_limit: ${BIGBROTR_MEM_COLLECT:?run bigbrotr config env}
   secrets: [ch_collect, pg_bigbrotr]

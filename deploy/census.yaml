@@ -3,6 +3,7 @@
 # /healthz and /readyz listen on port 9465 of the internal network; nothing is published on the host.
 census:                           # v0.3
   <<: *bb
+  hostname: census
   command: census
   mem_limit: ${BIGBROTR_MEM_CENSUS:?run bigbrotr config env}
   secrets: [ch_census, pg_bigbrotr]

@@ -29,6 +29,7 @@ mod init;
 mod install;
 mod io;
 mod logs;
+mod network;
 mod postgres;
 mod release;
 mod stack;

@@ -3,6 +3,7 @@
 # /healthz and /readyz listen on port 9467 of the internal network; nothing is published on the host.
 maintain:                         # v0.3
   <<: *bb
+  hostname: maintain
   command: maintain
   mem_limit: ${BIGBROTR_MEM_MAINTAIN:?run bigbrotr config env}
   secrets: [ch_admin, pg_bigbrotr]
