@@ -1518,6 +1518,51 @@ fn text_fits_80_columns() {
     }
 }
 
+/// Property: a name in any script that fits its column stands on one line, a longer one breaks between its words, and the
+/// origin starts at its own column. Source of truth: rule 1 of docs/spec/cli.md#first-screen; the columns are counted by
+/// hand: a value has 40, two spaces come before the origin, a character of a wide script and a wide picture
+/// have two.
+#[test]
+fn names_in_any_script_break_between_words() {
+    let ideographs = "観".repeat(20);
+    for (name, columns, lines) in [
+        ("Обсерватория Nostr", 18, vec!["Обсерватория Nostr"]),
+        (
+            "Nœud d'observation Nostr de Genève",
+            34,
+            vec!["Nœud d'observation Nostr de Genève"],
+        ),
+        ("日本のノストル観測所", 20, vec!["日本のノストル観測所"]),
+        ("⚡ Nostr ☕", 11, vec!["⚡ Nostr ☕"]),
+        (
+            "Независимая обсерватория ретрансляторов Nostr",
+            39,
+            vec!["Независимая обсерватория ретрансляторов", "Nostr"],
+        ),
+        (&"観".repeat(41), 40, vec![&ideographs, &ideographs, "観"]),
+    ] {
+        let path = named(
+            "script",
+            &format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[identity]\nname = \"{name}\"\n\
+                 [resources]\nmemory = \"6GB\"\n"
+            ),
+        );
+        let (_, shown) = on_terminal(&path, &[]);
+        let mut rows = shown
+            .lines()
+            .skip_while(|line| !line.starts_with("  name  "));
+        let gap = " ".repeat(42 - columns);
+        assert_eq!(
+            rows.next().unwrap(),
+            format!("  name          {}{gap}bigbrotr.toml:4", lines[0])
+        );
+        for line in &lines[1..] {
+            assert_eq!(rows.next(), Some(&*format!("{:16}{line}", "")), "{shown}");
+        }
+    }
+}
+
 /// Property: a refused file prints its findings and their count and nothing that the file would have decided, exit 2.
 /// Source of truth: the first example of docs/spec/config.md#errors, whose file is written here so that each key sits
 /// on the line and column of its message; the messages of this build differ in words, so the places, the rules and the

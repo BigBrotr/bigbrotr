@@ -4,6 +4,8 @@
 
 use std::fmt::Write;
 
+use super::mark::Mark;
+
 /// The longest line of stranger text that a view prints: content, tags and URLs are cut to it, with `…`.
 pub(crate) const LINE_CHARS: usize = 200;
 
@@ -70,42 +72,101 @@ pub(crate) fn inert_cut(text: &str, max: usize) -> String {
     out
 }
 
-/// The ASCII form of a text for people: each symbol of docs/spec/cli.md#output becomes its ASCII word, and every
-/// other character outside ASCII a visible escape. Applied to the whole text when the terminal wants ASCII, so no
-/// renderer has an ASCII path of its own.
+/// The ASCII form of a text for people: each mark becomes its ASCII form (`Mark`), and every other character outside
+/// ASCII a visible escape, but for the few signs that a sentence uses. Applied to the whole text when the terminal
+/// wants ASCII, so no renderer has an ASCII path of its own.
 pub(crate) fn ascii(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        let word = match c {
-            '✓' => "ok",
-            '✗' => "error:",
-            '·' | '—' | '░' | '▯' | '–' => "-",
-            '→' => "->",
-            '←' => "<-",
-            '…' => "...",
-            '█' | '▮' => "#",
-            '×' => "x",
-            '≥' => ">=",
-            '≤' => "<=",
-            _ if c.is_ascii() => {
-                out.push(c);
-                continue;
-            }
-            _ => {
+        if c.is_ascii() {
+            out.push(c);
+            continue;
+        }
+        match sign(c) {
+            Some(word) => out.push_str(word),
+            None => {
                 let _ = write!(out, "\\u{{{:04x}}}", u32::from(c));
-                continue;
             }
-        };
-        out.push_str(word);
+        }
     }
     out
+}
+
+/// The ASCII form of a mark or of a sign that a sentence uses.
+fn sign(c: char) -> Option<&'static str> {
+    Mark::ascii(c).or(match c {
+        '–' => Some("-"),
+        '←' => Some("<-"),
+        '×' => Some("x"),
+        '≥' => Some(">="),
+        '≤' => Some("<="),
+        _ => None,
+    })
+}
+
+/// The columns of `c` on a terminal. A mark or a sign has those of its ASCII form, the widest that a terminal shows for
+/// it; a character of a wide script and a wide picture have two, any other one.
+pub(crate) fn columns(c: char) -> usize {
+    sign(c).map_or(1 + usize::from(wide(c)), str::len)
+}
+
+/// A character that a terminal shows in two columns: the wide blocks of Unicode UAX #11, and its wide signs of U+2300
+/// to U+2BFF.
+pub(crate) fn wide(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x1100..=0x115f
+            | 0x231a..=0x231b
+            | 0x2329..=0x232a
+            | 0x23e9..=0x23ec
+            | 0x23f0
+            | 0x23f3
+            | 0x25fd..=0x25fe
+            | 0x2614..=0x2615
+            | 0x2648..=0x2653
+            | 0x267f
+            | 0x2693
+            | 0x26a1
+            | 0x26aa..=0x26ab
+            | 0x26bd..=0x26be
+            | 0x26c4..=0x26c5
+            | 0x26ce
+            | 0x26d4
+            | 0x26ea
+            | 0x26f2..=0x26f3
+            | 0x26f5
+            | 0x26fa
+            | 0x26fd
+            | 0x2705
+            | 0x270a..=0x270b
+            | 0x2728
+            | 0x274c
+            | 0x274e
+            | 0x2753..=0x2755
+            | 0x2757
+            | 0x2795..=0x2797
+            | 0x27b0
+            | 0x27bf
+            | 0x2b1b..=0x2b1c
+            | 0x2b50
+            | 0x2b55
+            | 0x2e80..=0xa4cf
+            | 0xa960..=0xa97f
+            | 0xac00..=0xd7a3
+            | 0xf900..=0xfaff
+            | 0xfe30..=0xfe6f
+            | 0xff01..=0xff60
+            | 0xffe0..=0xffe6
+            | 0x1f300..=0x1faff
+            | 0x20000..=0x3fffd
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
-    use super::{LINE_CHARS, ascii, inert, inert_cut};
+    use super::{LINE_CHARS, ascii, inert, inert_cut, wide};
 
     /// The code points that docs/spec/security.md#output lists, each of which must come out as a visible escape.
     fn listed() -> Vec<char> {
@@ -157,15 +218,23 @@ mod tests {
         assert_eq!(inert_cut(&controls, LINE_CHARS).chars().count(), LINE_CHARS);
     }
 
-    // Property: the ASCII form holds only ASCII bytes, the symbols become the words of docs/spec/cli.md#output, and
-    // other characters their escapes. Source of truth: the symbol list of docs/spec/cli.md#output.
+    // Property: the ASCII form holds only ASCII bytes, the marks take the forms of docs/spec/cli.md#first-screen, and
+    // other characters their escapes. Source of truth: the list of marks of docs/spec/cli.md#first-screen.
     #[test]
     fn ascii_words() {
         assert_eq!(
-            ascii("✓ 10 ok · 0 warnings → … — █░ ✗"),
-            "ok 10 ok - 0 warnings -> ... - #- error:"
+            ascii("✓ 10 ok · 0 warnings → … — █▁ ✗ ≥ 2"),
+            "+ 10 ok | 0 warnings -> ... - #. x >= 2"
         );
         assert_eq!(ascii("日本"), "\\u{65e5}\\u{672c}");
+    }
+
+    // Property: a character of a wide script and a wide picture have two columns, a letter and a sign of one column
+    // beside them one. Source of truth: `East_Asian_Width` (W, F) of each character in the Unicode character database.
+    #[test]
+    fn wide_characters() {
+        assert!("日本한ア⌚⏰♈⚡☕⛔✨❌➕⭐🚀".chars().all(wide));
+        assert!(!"aéЖאع☀☎⚠⚢✂❤➡⬝".chars().any(wide));
     }
 
     /// A string that a hostile relay or author writes: colour, cursor and screen sequences, an OSC title and link, a
@@ -230,7 +299,14 @@ mod tests {
             absence, absent_items, backup_list, backups, checks, cli_status, golden, relays,
             sessions,
         };
+        use crate::render::status::tests as screens;
         use crate::render::{event, relay, status};
+        use crate::status::RelayDoc as StatusRelayDoc;
+        use crate::status::parts::{CollectDoc, DiskDoc, HistoryDoc};
+
+        fn json(doc: impl serde::Serialize) -> Value {
+            serde_json::to_value(doc).unwrap()
+        }
 
         let styles = [true, false].map(|tty| Style {
             tty,
@@ -269,11 +345,33 @@ mod tests {
         }
         each!("status", golden("status"), StatusDoc, status::status);
         each!("status of cli.md", cli_status(), StatusDoc, status::status);
+        each!(
+            "status collect",
+            json(screens::stages()),
+            CollectDoc,
+            status::collect
+        );
+        each!(
+            "status history",
+            json(screens::slow_history()),
+            HistoryDoc,
+            status::history
+        );
+        each!(
+            "status disk",
+            json(screens::full_disk()),
+            DiskDoc,
+            status::disk
+        );
+        let mut far = screens::one_relay();
+        far.last_error = Some("closed".to_owned());
+        far.invalid = Some(serde_json::json!({ "id": "2" }));
+        each!("status relay", json(far), StatusRelayDoc, status::relay);
         // The optional strings that the examples leave null or empty, filled: a delivery error, a warning, a job
         // name, an alert of a relay, a failed check with its reason, and the answer of each kind of refusal.
         let mut filled: Value = golden("status");
         filled["notify"]["last_error"] = "connection refused".into();
-        filled["warnings"] = cli_status()["alerts"].clone();
+        filled["warnings"] = golden::<Value>("status")["alerts"].clone();
         filled["roles"]["maintain"]["next"][0]["job"] = "day_job".into();
         each!("status filled", filled, StatusDoc, status::status);
         for (name, words) in [
@@ -333,8 +431,13 @@ mod tests {
             "relay/state_reason",
             "relay/latest/nip11/software",
             "checks/items/1/reason_text",
-            "status of cli.md/alerts/0/value",
-            "status of cli.md/verdict/fix/0",
+            "status/alerts/0/value",
+            "status/verdict/fix/0",
+            "status collect/stages/derived/tables/0",
+            "status history/most_parts/partition",
+            "status disk/months/oldest/0/month",
+            "status relay/last_error",
+            "status relay/url",
             "status filled/notify/last_error",
             "status filled/warnings/0/value",
             "status filled/roles/maintain/next/0/job",
@@ -345,7 +448,12 @@ mod tests {
         ] {
             assert!(names.contains(&field), "{field} not among {names:?}");
         }
-        let shape = |text: &str| (text.lines().count(), text.matches('\t').count());
+        // A long value of a screen of `status` goes on in its own column, so there the lines that start before it
+        // count.
+        let shape = |doc: &str, tty: bool, text: &str| {
+            let own = |l: &&str| !tty || !doc.starts_with("status") || !l.starts_with("          ");
+            (text.lines().filter(own).count(), text.matches('\t').count())
+        };
         let mut own = std::collections::BTreeMap::new();
         for (name, render) in &renders {
             for style in styles.iter().chain(&quiet) {
@@ -355,7 +463,7 @@ mod tests {
                     .map_or(name.trim_end_matches(" (own strings)"), |(d, _)| d);
                 let key = (doc.to_owned(), style.tty, style.quiet);
                 if name.ends_with("(own strings)") {
-                    own.insert(key, shape(&text));
+                    own.insert(key, shape(doc, style.tty, &text));
                     continue;
                 }
                 assert!(
@@ -364,7 +472,7 @@ mod tests {
                 );
                 assert!(!text.chars().any(|c| listed().contains(&c)), "{name}");
                 assert_eq!(
-                    Some(&shape(&text)),
+                    Some(&shape(doc, style.tty, &text)),
                     own.get(&key),
                     "{name} tty={} quiet={}: {text}",
                     style.tty,

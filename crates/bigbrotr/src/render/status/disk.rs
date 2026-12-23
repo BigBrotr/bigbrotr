@@ -1,0 +1,264 @@
+//! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): the free space, what stops at which free
+//! space, what a prune can drop now, and the ways forward.
+
+use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
+use super::super::inert::{inert, inert_line};
+use super::super::screen::Screen;
+use super::{LABEL, NOTHING_LOST, days_words, docs, last_tick, no_state, runs, start, state_mark};
+use crate::cli::Style;
+use crate::status::STALE_MS;
+use crate::status::parts::{DiskDoc, Months};
+
+/// The columns of the table of thresholds, after an indent of two spaces.
+const WHEN: usize = 21;
+const WHAT: usize = 37;
+/// The column of what a way forward does.
+const EFFECT: usize = 22;
+
+pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
+    let mut s = Screen::new(style, LABEL);
+    let mark = if doc.free_bytes < doc.collection_guard_bytes {
+        format!(" {}", style.fail())
+    } else if doc.free_bytes < doc.alert_bytes {
+        format!(" {}", style.attention())
+    } else {
+        String::new()
+    };
+    let mut free = vec![vec![format!(
+        "{} free of {}{mark}",
+        disk_size(doc.free_bytes),
+        disk_size(doc.volume_bytes)
+    )]];
+    if old(doc) {
+        let age = age_between(doc.governor_tick_ms, doc.as_of_ms);
+        free.push(vec![format!("read {age} ago")]);
+    }
+    s.row("disk", &free);
+    match &doc.collect {
+        None => no_state(&mut s),
+        Some(c) if !runs(c.state) => {
+            let tick = vec![last_tick(c.heartbeat_age_s)];
+            s.state("collect", state_mark(c.state), &word(&c.state), &[tick]);
+            s.fix(LABEL, &start("collect"));
+        }
+        Some(_) => {}
+    }
+    let of_volume = |bytes: u64| {
+        format!(
+            "{} ({})",
+            disk_size(bytes),
+            percent_whole(ratio(bytes, doc.volume_bytes))
+        )
+    };
+    s.row(
+        "used by",
+        &[vec![
+            format!("clickhouse {}", of_volume(doc.used_bytes)),
+            format!("other files {}", of_volume(doc.other_bytes)),
+        ]],
+    );
+    s.row("growth", &[growth(doc)]);
+    s.text(&label(style, "guard"), &setting(doc));
+    s.gap();
+    thresholds(&mut s, style, doc);
+    s.gap();
+    months(&mut s, style, doc.months.as_ref());
+    s.gap();
+    ways(&mut s, style, doc);
+    if doc.guard != "none" {
+        s.line(NOTHING_LOST);
+    }
+    s.end()
+}
+
+/// The reading is of a governor that ticks no more, so it is not the state of now.
+fn old(doc: &DiskDoc) -> bool {
+    doc.as_of_ms.saturating_sub(doc.governor_tick_ms) > STALE_MS
+}
+
+fn label(style: &Style, name: &str) -> String {
+    if style.tty {
+        format!("{name:<LABEL$}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// `clickhouse +1.4 GB/day over 7 days · about 6 years left`.
+fn growth(doc: &DiskDoc) -> Vec<String> {
+    let Some(per_day) = doc.growth_bytes_per_day else {
+        return vec!["not known yet".to_owned()];
+    };
+    let sign = if per_day < 0 { "-" } else { "+" };
+    let mut facts = vec![format!(
+        "clickhouse {sign}{}/day over 7 days",
+        disk_size(per_day.unsigned_abs())
+    )];
+    facts.extend(
+        doc.days_to_history_guard
+            .filter(|days| *days > 0)
+            .map(|days| format!("about {} left", days_words(days))),
+    );
+    facts
+}
+
+/// `disk_free_min = auto: 1.2 × the largest record partition (events/202705, 26 GB) = 31 GB`.
+fn setting(doc: &DiskDoc) -> String {
+    let min = &doc.disk_free_min;
+    let bytes = disk_size(min.bytes);
+    let why = match (&min.largest_partition, min.setting.as_str()) {
+        (Some(p), "auto") => format!(
+            "auto: 1.2 × the largest record partition ({}/{}, {}), 10 GB at least = {bytes}",
+            inert(&p.table),
+            inert(&p.partition),
+            disk_size(p.bytes)
+        ),
+        (None, "auto") => format!("auto = {bytes}"),
+        (_, size) => format!("{} = {bytes}", inert(size)),
+    };
+    format!("disk_free_min = {why}")
+}
+
+/// One row for each threshold, the highest first: what stops there, and what holds now.
+fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
+    let room = |at: u64, reached: bool, word: &str| {
+        if reached {
+            word.to_owned()
+        } else {
+            format!("{} above it", disk_size(doc.free_bytes.saturating_sub(at)))
+        }
+    };
+    // A guard holds until the free space is above its margin (docs/spec/flow.md#disk), so the governor says it.
+    let history = doc.guard != "none" || doc.free_bytes < doc.history_guard_bytes;
+    let collection = doc.guard == "collection" || doc.free_bytes < doc.collection_guard_bytes;
+    let rows = [
+        (
+            doc.alert_bytes,
+            "alert DiskLow",
+            room(doc.alert_bytes, doc.free_bytes < doc.alert_bytes, "firing"),
+        ),
+        (
+            doc.history_guard_bytes,
+            "history, audit, rebuild, compaction",
+            room(doc.history_guard_bytes, history, "stopped"),
+        ),
+        (
+            doc.collection_guard_bytes,
+            "every live subscription",
+            room(doc.collection_guard_bytes, collection, "stopped"),
+        ),
+        (
+            doc.refuse_bytes,
+            "ClickHouse refuses inserts",
+            room(
+                doc.refuse_bytes,
+                doc.free_bytes < doc.refuse_bytes,
+                "refused",
+            ),
+        ),
+    ];
+    if style.tty {
+        s.line(&format!(
+            "  {:<WHEN$}{:<WHAT$}{}",
+            "when free space is",
+            "what stops",
+            if old(doc) { "then" } else { "now" }
+        ));
+    }
+    for (at, what, now) in rows {
+        if style.tty {
+            let when = format!("  below {}", disk_size(at));
+            s.line(&format!("  {when:<WHEN$}{what:<WHAT$}{now}"));
+        } else {
+            s.line(&format!("below\t{at}\t{what}\t{now}"));
+        }
+    }
+}
+
+/// The whole months that go at once, the oldest first, then the sum of the rest.
+fn months(s: &mut Screen<'_>, style: &Style, months: Option<&Months>) {
+    let title = "whole months that prune --before can drop at once";
+    let Some(m) = months.filter(|m| m.count > 0) else {
+        let none = if months.is_some() {
+            "no whole month before this one"
+        } else {
+            "whole months to drop: not read"
+        };
+        s.line(none);
+        return;
+    };
+    if style.tty {
+        s.line(title);
+    }
+    let mut row = |name: &str, events: u64, sightings: u64| {
+        let facts = [
+            format!("events {}", disk_size(events)),
+            format!("sightings {}", disk_size(sightings)),
+        ];
+        if style.tty {
+            s.line(&format!("  {name:<13}{}", facts.join(DOT)));
+        } else {
+            s.line(&format!("month\t{name}\t{}", facts.join("\t")));
+        }
+    };
+    let (mut events, mut sightings) = (m.events_bytes, m.sightings_bytes);
+    for month in &m.oldest {
+        row(
+            &inert_line(&month.month),
+            month.events_bytes,
+            month.sightings_bytes,
+        );
+        events = events.saturating_sub(month.events_bytes);
+        sightings = sightings.saturating_sub(month.sightings_bytes);
+    }
+    let named = u64::try_from(m.oldest.len()).unwrap_or(u64::MAX);
+    if m.count > named {
+        let more = format!("{} more", count(style, m.count - named));
+        row(&more, events, sightings);
+    }
+}
+
+/// What a person can do, the most likely first: each a whole command or act, and what it does under it.
+fn ways(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
+    let resumes = match (doc.guard.as_str(), &doc.collect) {
+        ("none", _) => "more room before each threshold",
+        ("collection", Some(c)) if runs(c.state) => {
+            "collection resumes within 60 s; nothing to restart"
+        }
+        (_, Some(c)) if runs(c.state) => "history resumes within 60 s; nothing to restart",
+        _ => "nothing resumes until collect runs again",
+    };
+    let mut ways = vec![(
+        "free space on this file system, or grow it".to_owned(),
+        resumes.to_owned(),
+    )];
+    if let Some(before) = doc.months.as_ref().and_then(|m| m.before.as_deref()) {
+        let before = inert_line(before);
+        ways.push((
+            format!("bigbrotr prune --before {before} --dry-run"),
+            format!(
+                "what dropping the months before {before} frees (move since forward first); the other prune forms \
+                 free space only above the history guard"
+            ),
+        ));
+    }
+    ways.push((
+        "a lower level in [collect.kinds], then bigbrotr config check".to_owned(),
+        "keep less from now on".to_owned(),
+    ));
+    ways.push((
+        "move the data to a bigger disk".to_owned(),
+        docs(&doc.bigbrotr, "disk#move"),
+    ));
+    if style.tty {
+        s.line("ways forward");
+    }
+    for (way, effect) in ways {
+        if style.tty {
+            s.line(&format!("    {way}"));
+            s.text(&" ".repeat(EFFECT), &effect);
+        } else {
+            s.line(&format!("way\t{way}\t{effect}"));
+        }
+    }
+}

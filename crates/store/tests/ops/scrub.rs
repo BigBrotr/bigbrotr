@@ -226,9 +226,9 @@ fn last_count(drawn: &[u8]) -> u64 {
         last.ends_with('\n'),
         "the last frame ends the line: {last:?}"
     );
-    let after = last.trim_start_matches(|c: char| c != '█' && c != '░');
+    let after = last.trim_start_matches(|c: char| c != '█' && c != '▁');
     let count = after
-        .trim_start_matches(['█', '░', ' '])
+        .trim_start_matches(['█', '▁', ' '])
         .split(' ')
         .next()
         .unwrap();
