@@ -13,7 +13,7 @@ use crate::render::status::{lines, status as text};
 #[path = "../../../../serve/tests/web/markup.rs"]
 mod markup;
 
-use markup::{Tag, tags};
+use markup::{Tag, said, tags, within};
 
 fn page(doc: &StatusDoc, refresh: bool) -> Vec<Tag> {
     let context = Context {
@@ -24,23 +24,6 @@ fn page(doc: &StatusDoc, refresh: bool) -> Vec<Tag> {
         ..Context::default()
     };
     tags(status::page(context, doc, &lines(doc), refresh).as_str())
-}
-
-/// `tags` from the element with `id` to its end.
-fn within<'a>(tags: &'a [Tag], id: &str) -> &'a [Tag] {
-    let from = tags.iter().position(|t| t.get("id") == Some(id)).unwrap();
-    let name = &tags[from].name;
-    let mut depth = 0;
-    let end = tags[from..].iter().position(|t| {
-        depth += i32::from(&t.name == name);
-        depth -= i32::from(t.name.strip_prefix('/') == Some(name));
-        depth == 0
-    });
-    &tags[from..from + end.unwrap()]
-}
-
-fn said(tags: &[Tag]) -> String {
-    tags.iter().map(|t| t.text.as_str()).collect()
 }
 
 /// `text` without its layout: spaces, the dot between two facts, the head `fix:`, the lens of a state. A sign that the

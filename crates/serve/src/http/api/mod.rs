@@ -3,7 +3,7 @@
 
 mod authors;
 mod coverage;
-mod events;
+pub(crate) mod events;
 mod installation;
 mod relays;
 mod stats;
@@ -34,10 +34,10 @@ fn clock(text: &str, end: End) -> Result<Time, String> {
 }
 
 /// The parameter `at`: one instant.
-fn instant(text: &str) -> Result<Time, String> {
+pub(crate) fn instant(text: &str) -> Result<Time, String> {
     clock(text, End::First)
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     unix_ms(SystemTime::now())
 }

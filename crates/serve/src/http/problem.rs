@@ -110,7 +110,7 @@ impl Problem {
     }
 
     /// `500 internal`: a fault of this process.
-    pub(super) fn internal() -> Problem {
+    pub(crate) fn internal() -> Problem {
         Problem::new(
             ProblemType::Internal,
             "An internal fault",

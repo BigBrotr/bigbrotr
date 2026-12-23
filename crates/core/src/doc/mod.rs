@@ -390,6 +390,15 @@ pub enum Provenance {
     Off,
 }
 
+impl Provenance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provenance::All => "all",
+            Provenance::Off => "off",
+        }
+    }
+}
+
 /// Who is contacted (docs/spec/api.md#conventions, "Relay words").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]

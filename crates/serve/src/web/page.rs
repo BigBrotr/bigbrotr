@@ -88,6 +88,8 @@ pub struct Page {
     pub own_box: bool,
     /// The documents that the page shows, as paths of the API.
     pub json: Vec<String>,
+    /// The address of the page with the data of this instant.
+    pub instant: Option<String>,
     /// The command that prints the same.
     pub cli: Option<String>,
 }

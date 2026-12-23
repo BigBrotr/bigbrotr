@@ -220,7 +220,15 @@ async fn statistics(db: &TempDb) {
 
 /// The whole installation.
 pub(crate) async fn world() -> TempDb {
+    world_with(&[]).await
+}
+
+/// `world` with the rows of `more`, written before every table that is made from the record.
+pub(crate) async fn world_with(more: &[String]) -> TempDb {
     let db = TempDb::new().await;
+    for sql in more {
+        run(&db, sql).await;
+    }
     events(&db, 40).await;
     relays(&db).await;
     statistics(&db).await;

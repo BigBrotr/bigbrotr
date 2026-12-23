@@ -83,6 +83,12 @@ macro_rules! whole {
 }
 whole!(u8, u16, u32, u64);
 
+impl Whole for usize {
+    fn whole(&self) -> u64 {
+        u64::try_from(*self).unwrap_or(u64::MAX)
+    }
+}
+
 /// `1,993,155` as a value.
 pub fn number(n: impl Whole) -> Html {
     let value = count(n.whole());
@@ -281,6 +287,21 @@ pub(super) fn civil(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// The day of an instant.
+pub fn day_of(ms: i64) -> String {
+    day(ms.div_euclid(DAY_MS))
+}
+
+/// The day of a `created_at`, as `created_at` writes the time.
+pub fn created_day(seconds: u64) -> String {
+    day_of(i64::try_from(seconds).map_or(i64::MAX, |s| s.saturating_mul(1000)))
+}
+
+/// `2026-12-02T10:42:17.412Z`, as a parameter of a URL takes an instant.
+pub(super) fn rfc3339(ms: i64) -> String {
+    format!("{}T{}Z", day_of(ms), clock(ms, To::Milli))
+}
+
 /// The days since 1970-01-01 of the first day of a month, the inverse of `civil`.
 pub(super) fn first_day(year: i64, month: i64) -> i64 {
     let year = year - i64::from(month <= 2);
@@ -401,6 +422,55 @@ struct ShortId<'a> {
     id: &'a str,
     head: &'a str,
     tail: &'a str,
+}
+
+/// An id that is the subject, in its two halves.
+pub fn whole_id(hex: &str) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r#"<span class="id64"><span>{{ head }}</span><span>{{ tail }}</span></span>"#,
+        ext = "html"
+    )]
+    struct Id<'a> {
+        head: &'a str,
+        tail: &'a str,
+    }
+    let (head, tail) = hex.split_at_checked(32).unwrap_or((hex, ""));
+    Html::of(&Id { head, tail })
+}
+
+/// `9d2d…f06b`, for a title: a text of a tab has no markup.
+pub fn cut_id(hex: &str) -> String {
+    match (hex.get(..4), hex.get(hex.len().saturating_sub(4)..)) {
+        (Some(head), Some(tail)) if hex.len() > 12 => format!("{head}…{tail}"),
+        _ => hex.to_owned(),
+    }
+}
+
+/// `note1n5ku2g4lx…p4sp9yzg7`, the whole in the title.
+pub fn short_note(note: &str) -> Html {
+    let ends = (note.get(..14), note.get(note.len().saturating_sub(9)..));
+    match ends {
+        (Some(head), Some(tail)) => Html::of(&ShortId {
+            id: note,
+            head,
+            tail,
+        }),
+        _ => Html::text(note),
+    }
+}
+
+/// `text` as a part of a path or of a query: every byte but those that RFC 3986 reserves for no use is `%XX`.
+pub fn encoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 /// An id where it is not the subject: `9d2d…f06b`, the full id in the title. A text of up to 12 characters stays whole.

@@ -47,6 +47,9 @@
   {%- for json in page.json %}
   <p class="twin">this page as JSON: <a href="{{ json }}"><code>{{ json }}</code></a></p>
   {%- endfor %}
+  {%- if let Some(instant) = page.instant %}
+  <p class="twin">this page at this instant: <a href="{{ instant }}"><code>{{ instant }}</code></a></p>
+  {%- endif %}
   {%- if let Some(cli) = page.cli %}
   <p class="twin">in a terminal: <code>{{ cli }}</code></p>
   {%- endif %}

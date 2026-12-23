@@ -98,6 +98,16 @@ pub enum Access {
     Auth,
 }
 
+impl Access {
+    /// The word of the documents.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Anon => "anon",
+            Access::Auth => "auth",
+        }
+    }
+}
+
 /// How history is asked from a relay (docs/spec/collect.md#class).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]

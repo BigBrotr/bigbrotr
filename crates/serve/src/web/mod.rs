@@ -11,11 +11,15 @@ pub mod blocks;
 pub mod chart;
 mod crawl;
 pub(crate) mod error;
+mod event;
+mod event_relays;
 pub mod fmt;
 mod head;
 mod html;
 mod login;
 mod page;
+mod person;
+mod relay;
 pub mod state;
 pub mod status;
 
@@ -37,6 +41,7 @@ pub fn pages() -> Pages {
         .public("/static/{build}/{*file}", get(assets::file))
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
+        .public(event::PATH, get(event::event))
         .ops(status::PATH, get(status::status))
         .public("/robots.txt", get(crawl::robots))
         .public("/sitemap.xml", get(crawl::sitemap))

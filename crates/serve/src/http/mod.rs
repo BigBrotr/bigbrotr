@@ -3,7 +3,7 @@
 //! path of a relay (`relay_path`), the document and its `etag` (`document`), the errors (`problem`), the headers and the
 //! log (`front`), the listener and its limits (`conn`).
 
-mod api;
+pub(crate) mod api;
 mod caller;
 mod conn;
 mod document;

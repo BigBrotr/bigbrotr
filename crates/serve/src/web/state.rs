@@ -21,10 +21,12 @@ pub fn label(word: MissingWord) -> &'static str {
 
 #[derive(Template)]
 #[template(
-    source = r##"<span class="state unknown w"><span class="nowrap"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>{{ first }}</span>{{ rest }}</span>"##,
+    source = r##"<span class="state {{ class }} w"><span class="nowrap"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-{{ form }}"/></svg>{{ first }}</span>{{ rest }}</span>"##,
     ext = "html"
 )]
-struct Unknown<'a> {
+struct Words<'a> {
+    class: &'static str,
+    form: &'static str,
     first: &'a str,
     rest: &'a str,
 }
@@ -88,10 +90,21 @@ pub fn verdict(state: VerdictState) -> Html {
     }
 }
 
-/// Words in the place of a number: the dotted lens, which holds to the first word, and the words.
-pub fn unknown(words: &str) -> Html {
+/// Words beside their lens, which holds to the first of them: `served by`.
+pub fn words(lens: Lens, words: &str) -> Html {
+    let (class, form) = lens.form();
     let (first, rest) = words.split_at(words.find(' ').unwrap_or(words.len()));
-    Html::of(&Unknown { first, rest })
+    Html::of(&Words {
+        class,
+        form,
+        first,
+        rest,
+    })
+}
+
+/// Words in the place of a number.
+pub fn unknown(text: &str) -> Html {
+    words(Lens::Unknown, text)
 }
 
 /// A field of a document in its place on a page: its value, else the label of the word that `missing` gives for `path`,

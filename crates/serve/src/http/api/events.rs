@@ -77,7 +77,7 @@ async fn count(caller: Caller, asked: Asked) -> Answer<CountDoc> {
 }
 
 /// An id or a coordinate, in any form of docs/spec/api.md#conventions.
-fn reference(text: &str) -> Result<Input, String> {
+pub(crate) fn reference(text: &str) -> Result<Input, String> {
     match decode(text) {
         Ok(Input::Author(_)) => Err("an author, not an event".to_owned()),
         Ok(input) => Ok(input),
