@@ -552,7 +552,7 @@ impl Inputs<'_> {
             joined(stage).await;
             last
         };
-        stop_end(how, stopped, chain, rows, schema.map(|s| (s, &*store))).await
+        stop_end(how, stopped, chain, rows, schema.map(|s| (s, &store))).await
     }
 }
 
@@ -569,7 +569,7 @@ async fn stop_end(
     stopped: impl Future<Output = Vec<(RelayId, net_status::Status)>>,
     mut chain: JoinHandle<Result<(), Error>>,
     rows: Option<rows::Rows>,
-    mut schema: Option<(flow::Schema, &Store)>,
+    mut schema: Option<(flow::Schema, &Arc<Store>)>,
 ) -> Result<Outcome, Ended> {
     let mut stopped = std::pin::pin!(stopped);
     // The hold stays proven until the chain has ended, after the last epoch: a connection of the lock that ends
