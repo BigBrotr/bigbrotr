@@ -828,8 +828,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// Reads what the checks of the runs before say of this one, from the 24 h before `started`. Into `answered` the
     /// newest census `read` row of each relay that says that the relay answered (`monitor::answered`): the success time
     /// of a relay survives a restart of the census (docs/spec/collect.md#limits, the refusal measure). collect's
-    /// answered connections are in its status row. Into `nip11_made` the relays whose last check made its `nip11`
-    /// check, and into `periodic` the checks of the interval of 6 h that is open.
+    /// answered connections are in its status row. Into `periodic` the last check of each relay, of the last `PAST_MS`, and
+    /// the checks of the interval of 6 h that is open.
     async fn read_before(&mut self, store: &Store, started: i64) -> Result<(), Error> {
         let from = system_time(started.saturating_sub(SUCCESS_MS));
         let past = system_time(started.saturating_sub(PAST_MS));

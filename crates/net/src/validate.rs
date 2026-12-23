@@ -49,7 +49,8 @@ pub enum Validation {
 
 /// Why an attempt failed: a reason of the closed list of docs/spec/census.md#check-result, with the status of an
 /// HTTP answer other than `101`. `not-applicable` (an overlay URL that the guard does not dial) and `monitor` (no
-/// route on this host, no proxy, no answer of its resolver) are not relay evidence: the caller does not count them as a failed attempt.
+/// route on this host, no proxy, no answer of its resolver) are not relay evidence: the caller does not count them as a
+/// failed attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub reason: CheckReason,

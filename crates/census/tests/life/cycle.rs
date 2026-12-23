@@ -536,8 +536,8 @@ async fn refusing_live_answers() {
     assert_eq!(w.collect.event(&r).await, id);
 }
 
-// Property: a relay that refuses this installation is never judged by it: HTTP 429, 403 and 503 with `Retry-After` on
-// the upgrade, `CLOSED rate-limited:` and a `NOTICE` about the rate leave the health `up` after 100 rounds, and no
+// Property: a relay that refuses this installation is never judged by it: HTTP 429, 401, 402, 403, 451 and 503 with
+// `Retry-After` on the upgrade, `CLOSED rate-limited:` and a `NOTICE` about the rate leave the health `up` after 100 rounds, and no
 // connection of the census comes in the pause of the host, which is in the rows that collect reads. The run reads
 // "paused (rate limit)" before 7 days and "refuses this installation" after them; after 30 days the relay is `dormant`
 // with the reason `refused-30d`, with one connection a day, and its first answered round makes it `active`. An HTTP 503
@@ -550,9 +550,9 @@ async fn refused_never_judges() {
     const HALF_DAY: i64 = 12 * HOUR;
     let mut w = World::new().await;
     w.load_map().await;
-    let net = Server::spawn(replay(6, Vec::new())).await.unwrap();
+    let net = Server::spawn(replay(9, Vec::new())).await.unwrap();
     let mut relays = Vec::new();
-    for i in 0..6 {
+    for i in 0..9 {
         let url = url(&net, i, &format!("refuses{i}.test"));
         relays.push(w.relay(&url, 0, T0 - MIN).await);
     }
@@ -560,7 +560,10 @@ async fn refused_never_judges() {
     w.judge(T0 + SLICE_MS).await;
     let modes = [
         http(429),
+        http(401),
+        http(402),
         http(403),
+        http(451),
         Hostile::Refuse(Refusal::Upgrade {
             status: 503,
             retry_after_s: Some(7_200),
@@ -573,7 +576,7 @@ async fn refused_never_judges() {
     for (i, mode) in modes.into_iter().enumerate() {
         net.set_hostile(i, Some(mode)).unwrap();
     }
-    let (refusing, failing) = (&relays[..5], &relays[5]);
+    let (refusing, failing) = (&relays[..8], &relays[8]);
     // Each pause of a host as a role reads it, with the time of the read.
     let mut pauses = Vec::new();
     for k in 2..=101 {
@@ -638,12 +641,12 @@ async fn refused_never_judges() {
     assert_eq!(w.health(failing).await, words("dormant", "unknown"));
     assert_eq!(reason(&w, failing).await, "down-7d");
 
-    let upgrades = || -> Vec<usize> { (0..5).map(|i| net.counters(i).upgrades.len()).collect() };
+    let upgrades = || -> Vec<usize> { (0..8).map(|i| net.counters(i).upgrades.len()).collect() };
     let before = upgrades();
     step(&mut w, 33..=36).await;
     let daily: Vec<usize> = upgrades().iter().zip(&before).map(|(n, b)| n - b).collect();
-    assert_eq!(daily, [4; 5]);
-    for i in 0..5 {
+    assert_eq!(daily, [4; 8]);
+    for i in 0..8 {
         net.set_hostile(i, None).unwrap();
     }
     step(&mut w, 37..=38).await;

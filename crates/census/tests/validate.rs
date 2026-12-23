@@ -44,7 +44,7 @@ const DEADLINE: Duration = Duration::from_secs(120);
 
 /// The resolver of the test: each host name to its loopback addresses. It gives no answer for `silent.test`, and an
 /// error for `servfail.test`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Fixed(HashMap<String, Vec<IpAddr>>);
 
 impl Resolve for Fixed {
@@ -279,17 +279,18 @@ mod candidate {
     // Property: a candidate whose host name does not exist gets two attempts, now and a day later, and is then `expired`
     // with the reason `no-name`; one for which the resolver gives no answer keeps its count and is asked again an hour
     // later, as often as that is so; an error of the resolver counts on the ladder of any failure, with the reason `dns`.
-    // Source of truth: docs/spec/census.md#validation ("Attempts"), the rows read here with SQL.
+    // Each URL that becomes `expired` counts once in the row of its day, network and reason, and in the sums from a day on
+    // that are not after it. Source of truth: docs/spec/census.md#validation ("Attempts"), the rows read here with SQL.
     #[tokio::test]
     async fn no_such_name() {
         const DAY: i64 = 1_440 * MIN;
         let db = TempDb::new().await;
         let census = Census::new(&db, Fixed::default()).await;
-        let [gone, silent, servfail] = ["gone", "silent", "servfail"]
+        let [gone, too, silent, servfail] = ["gone", "gone2", "silent", "servfail"]
             .map(|name| canonical(&format!("wss://{name}.test")).unwrap());
         census
             .candidates(
-                &[gone.clone(), silent.clone(), servfail.clone()],
+                &[gone.clone(), too.clone(), silent.clone(), servfail.clone()],
                 "test",
                 T0,
             )
@@ -327,6 +328,23 @@ mod candidate {
             candidate(&db, &silent).await,
             row(0, T0 + DAY - 1 + 60 * MIN, None, "waiting")
         );
+        let days = db
+            .postgres()
+            .query(
+                "SELECT (extract(epoch FROM day) * 1000)::bigint, network, reason, urls FROM candidate_day",
+                &[],
+            )
+            .await
+            .unwrap();
+        let days: Vec<(i64, String, String, i32)> = days
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+            .collect();
+        let day = (T0 + DAY).div_euclid(DAY) * DAY;
+        assert_eq!(days, [(day, "clearnet".into(), "no-name".into(), 2)]);
+        let since = async |ms| census.store.no_relay_since(at(ms)).await.unwrap();
+        assert_eq!(since(day + DAY - 1).await, [("no-name".to_owned(), 2)]);
+        assert_eq!(since(day + DAY).await, []);
     }
 }
 
@@ -1567,6 +1585,36 @@ const NOT_FOUND: validate::Outcome = validate::Outcome::Failed(bigbrotr_net::val
     reason: CheckReason::Http,
     http_status: Some(404),
 });
+
+// Property: where collect runs, an attempt on a URL that is no relay leaves the live socket of the relay whose row counts
+// it the 6 connections of the hour that are its own: with 5 in the row it dials, with 6 it is late and makes no
+// connection. In a census with no collect there is no such socket: with 6 it dials. Source of truth:
+// docs/spec/collect.md#limits (12 to a relay, 6 of them its live socket's); the upgrades that the replay relays counted.
+#[tokio::test]
+async fn an_attempt_leaves_a_live_socket_its_part() {
+    let db = TempDb::new().await;
+    let net = Server::spawn(config(0, vec![not_found(); 3]))
+        .await
+        .unwrap();
+    let mut hosts = Fixed::default();
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    for (i, (collects, counted, dials)) in [(true, 5, 1), (true, 6, 0), (false, 6, 1)]
+        .into_iter()
+        .enumerate()
+    {
+        let url = named(&net, i, "part", &mut hosts);
+        let known = format!("ws://{}:{}/known", url.host(), net.addr(i).port());
+        let known = register(&db, &known).await;
+        for _ in 0..counted {
+            let counts = coordination.count_connection(known, at(T0)).await;
+            counts.unwrap();
+        }
+        let (dialer, _) = strict(&db, hosts.clone(), &Manual::new(T0)).await;
+        let outcome = validate::attempt(&dialer.in_role(collects), &url, T0).await;
+        let want = [validate::Outcome::Late, NOT_FOUND][dials];
+        assert_eq!((outcome, net.counters(i).upgrades.len()), (want, dials));
+    }
+}
 
 // Property: a host with more due candidates than its hour has connections stops no pass. `one.test` has no relay and 70
 // due candidates: the first passes, each other is refused with HTTP 404. The validation pass ends after 60 connections:

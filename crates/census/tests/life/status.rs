@@ -203,8 +203,9 @@ async fn networks() {
 // health to `down` and `came_back` those from `down` to `up`: a relay that does both twice counts twice, one that was
 // down since before comes back with no new `down`, a row that changes the round outcome of a relay already `down` is
 // neither, nor is one that answers again after a failed round. A row at the edge counts, one before it does not. A database
-// with no relay has zeros. Source of truth: docs/spec/census.md#reading, the SQL of this test (`lag` over the whole
-// log), and the counts worked out here by hand.
+// with no relay has zeros. `no_relay_30d` sums the URLs that became `expired` on the 30 UTC days up to the one of the
+// read, over the networks, by reason, the most frequent first. Source of truth: docs/spec/census.md#reading, the SQL of
+// this test (`lag` over the whole log), and the counts worked out here by hand.
 #[tokio::test]
 async fn last_24h() {
     let db = TempDb::new().await;
@@ -213,6 +214,7 @@ async fn last_24h() {
         document(&db, off).await["last_24h"],
         json!({"discovered": 0, "validated": 0, "aliases_found": 0, "went_down": 0, "came_back": 0})
     );
+    assert_eq!(document(&db, off).await["no_relay_30d"], json!([]));
 
     let ago = |hours: i64| T0 - hours * HOUR;
     let mut sql = String::new();
@@ -277,7 +279,28 @@ async fn last_24h() {
             at(at_ms)
         );
     }
+    for (days_ago, network, reason, urls) in [
+        (0, "clearnet", "timeout", 2),
+        (29, "tor", "timeout", 3),
+        (3, "clearnet", "no-name", 7),
+        (3, "clearnet", "http 404", 5),
+        (30, "clearnet", "no-name", 100),
+    ] {
+        sql += &format!(
+            "INSERT INTO candidate_day VALUES (({} AT TIME ZONE 'UTC')::date - {days_ago}, '{network}', '{reason}', \
+               {urls});",
+            at(T0)
+        );
+    }
     pg(&db, &sql).await;
+    assert_eq!(
+        document(&db, off).await["no_relay_30d"],
+        json!([
+            {"reason": "no-name", "urls": 7},
+            {"reason": "http 404", "urls": 5},
+            {"reason": "timeout", "urls": 5},
+        ])
+    );
 
     let n = numbers(
         &db,

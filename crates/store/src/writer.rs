@@ -1926,7 +1926,7 @@ async fn registry_rows(
         let rows = pg
             .query(
                 "SELECT r.id, r.url, r.network, coalesce(r.host, 0), r.norm_version, r.secret_path, \
-                 (extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
+                 floor(extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
                  FROM relay r WHERE r.id = ANY($1) ORDER BY r.id",
                 &[&ids(&missing)],
             )
