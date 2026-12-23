@@ -2303,11 +2303,17 @@ impl Runner {
             return None;
         }
         let waiting = self.waiting();
-        let sessions = self.sweep.sessions.iter();
-        let open = sessions
-            .filter(|(r, _)| !waiting.contains(r))
-            .map(|(_, s)| self.fetch.open(*s))
-            .sum::<usize>();
+        // The open rows of the relays whose request waits, and those of the others.
+        let (mut held, mut open) = (0, 0);
+        for (relay, session) in &self.sweep.sessions {
+            let rows = self.fetch.open(*session);
+            let sum = if waiting.contains(relay) {
+                &mut held
+            } else {
+                &mut open
+            };
+            *sum += rows;
+        }
         if open >= SWEEP_PAGE {
             return None;
         }
@@ -2401,8 +2407,9 @@ impl Runner {
                 attempts: u8::try_from(attempts.clamp(0, i16::from(fetch::ATTEMPTS) - 1))
                     .unwrap_or(0),
             };
-            // A relay whose request waits has its rows of an earlier page.
-            let serves = |r: &RelayId| self.sweep.serves.contains_key(r) && !waiting.contains(r);
+            // The relays whose requests wait get no more once they have a page of rows: their wait can be long.
+            let full = |r: &RelayId| held >= SWEEP_PAGE && waiting.contains(r);
+            let serves = |r: &RelayId| self.sweep.serves.contains_key(r) && !full(r);
             let own: Vec<RelayId> = holders.into_iter().filter(serves).collect();
             given += usize::from(!own.is_empty());
             for relay in own {
