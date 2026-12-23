@@ -990,8 +990,8 @@ more: bigbrotr query '{"authors":["52f22665…39a1"]}' --limit 4 --cursor eyJrIj
 ```
 $ ./bigbrotr coverage --by month --since 2026-11
 month    collected  covered        partial  refused  paused  not asked  events
-2026-11  1,482      1,294  87.3 %  92       40       12      44         58.2 M
 2026-12  1,501      1,240  82.6 %  121      48       9       83         64.9 M
+2026-11  1,482      1,294  87.3 %  92       40       12      44         58.2 M
 covered    relays_covered: sessions cover at least 90 % of the month for every kind not skipped, and the relay
            could have held the month's events (statistics.md#coverage)
 refused    no covering session; a session over the month ended refused_auth, refused_size or refused_age

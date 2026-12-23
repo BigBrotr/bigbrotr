@@ -318,8 +318,8 @@ impl Query {
         Ok((items, next))
     }
 
-    /// The sessions of each of `relays` and each method that the relay refused for good reason of its own, up to the
-    /// insert day `day`.
+    /// The sessions of each of `relays` and each method that ended with a refusal of the document, up to the insert day
+    /// `day`.
     async fn refusals(
         &self,
         relays: impl Iterator<Item = u32>,

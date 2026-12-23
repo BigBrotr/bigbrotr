@@ -362,7 +362,7 @@ async fn found(db: &TempDb, rows: &[(u32, u64, u64)]) {
 // says why it expects none; a prune of the sightings of a month takes its events out of `expected`, with the same answer
 // before and after the job cuts the month out of the covered windows; a relay that holds 90 % of the events and whose
 // events seldom come from authors who declare it is not listed. Source of truth: the counts by hand from the rows of
-// `outbox_record`, by the five tests and the order of the reasons of docs/spec/api.md#res-author.
+// `outbox_record`, by the six tests and the order of the reasons of docs/spec/api.md#res-author.
 #[tokio::test]
 async fn outbox_share_direct() {
     let db = outbox_record().await;
@@ -420,12 +420,33 @@ async fn outbox_share_direct() {
     assert_eq!(outbox(&author(&q, b).await), ["r1 0/1 0"]);
     assert_eq!(outbox(&author(&q, c).await), ["r1 NoEvents"]);
 
+    // a prune by id takes the event 3, the one that r1 did not give, and has removed nothing yet
+    run(
+        &db,
+        &format!(
+            "INSERT INTO prune_keys VALUES (1, {}, unhex(repeat('03', 32)))",
+            ago(30)
+        ),
+    )
+    .await;
+    for (state, r1) in [("running", "r1 5/5 1"), ("done", "r1 5/6 0.8333")] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO prune_log VALUES (1, {}, 'id', '[]', ['events'], '{state}', 0, 0, now64(3))",
+                ago(0)
+            ),
+        )
+        .await;
+        assert_eq!(outbox(&author(&q, A).await)[0], r1, "{state}");
+    }
+
     // `prune --provenance --month 2026-10`, first still running
     for (state, step) in [("running", 0), ("done", 3)] {
         run(
             &db,
             &format!(
-                "INSERT INTO prune_log VALUES (1, {}, 'provenance', '[202610]', ['sightings'], '{state}', {step}, 4, \
+                "INSERT INTO prune_log VALUES (2, {}, 'provenance', '[202610]', ['sightings'], '{state}', {step}, 4, \
                  now64(3))",
                 ago(0)
             ),
