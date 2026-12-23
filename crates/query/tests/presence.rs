@@ -207,7 +207,8 @@ fn canonical(relay: u32, map: u32) -> u32 {
 }
 
 /// The rule of docs/spec/data.md#presence for the event `e` on the canonical relay `relay` at `t`, its rows in the
-/// order of that section, over the rows of `rec`; `None` when collect had not read the relay up to `t`.
+/// order of that section, over the rows of `rec`, which has no removal by a relay (`transitions`, `retention`); `None`
+/// when collect had not read the relay up to `t`.
 fn rule(rec: &Rec, e: &Ev, relay: u32, map: u32, t: i64) -> Option<Answer> {
     let is_here = |address: u32| canonical(address, map) == relay;
     let sessions: Vec<&Ss> = rec.sessions.iter().filter(|s| is_here(s.relay)).collect();
