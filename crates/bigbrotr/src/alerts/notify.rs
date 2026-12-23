@@ -111,8 +111,8 @@ impl Targets {
     }
 }
 
-/// `bigbrotr.notify/1`: one rule that started or ended, or a test by hand (docs/spec/deploy.md#monitoring). A relay appears by id and
-/// host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).
+/// `bigbrotr.notify/1`: one rule that started or ended, or a test by hand (docs/spec/deploy.md#monitoring). A relay
+/// appears by id and host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct NotifyDoc {
     pub(crate) format: NotifyFormat,
@@ -132,8 +132,8 @@ pub(crate) struct NotifyDoc {
     /// When the rule started firing, RFC 3339 in UTC; not in a test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) since: Option<String>,
-    /// When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`, now for a test. A receiver orders the
-    /// posts of one alert by it.
+    /// When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`, now for a test. A
+    /// receiver orders the posts of one alert by it.
     pub(crate) at: String,
     /// The value that fired it.
     pub(crate) value: String,

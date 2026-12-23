@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "NotifyDoc",
-  "description": "`bigbrotr.notify/1`: one rule that started or ended, or a test by hand (docs/spec/deploy.md#monitoring). A relay appears by id and\nhost only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).",
+  "description": "`bigbrotr.notify/1`: one rule that started or ended, or a test by hand (docs/spec/deploy.md#monitoring). A relay\nappears by id and host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).",
   "type": "object",
   "properties": {
     "alert": {
@@ -9,7 +9,7 @@
       "type": "string"
     },
     "at": {
-      "description": "When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`, now for a test. A receiver orders the\nposts of one alert by it.",
+      "description": "When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`, now for a test. A\nreceiver orders the posts of one alert by it.",
       "type": "string"
     },
     "bigbrotr": {
