@@ -958,6 +958,22 @@ CREATE TABLE IF NOT EXISTS facet_day (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
+-- The events that the most authors referred to on an insert day (docs/spec/statistics.md#cited-day): the 1,000 with the
+-- most of them, of each kind of reference and of all
+CREATE TABLE IF NOT EXISTS cited_day (
+  ins       UInt16          COMMENT 'Insert day of the references.',
+  ref       Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5) COMMENT 'The kind of reference that gives the event its place; any: all of them.',
+  target    FixedString(32) COMMENT 'The id that the references name; the event can be unknown here.',
+  authors   UInt64          COMMENT 'Different authors of the references of any kind or of the kind ref, the author of the event left out.',
+  replies   UInt64          COMMENT 'Different authors who replied to it.',
+  quotes    UInt64          COMMENT 'Different authors who quoted it.',
+  reactions UInt64          COMMENT 'Different authors who reacted to it.',
+  reposts   UInt64          COMMENT 'Different authors who reposted it.',
+  zaps      UInt64          COMMENT 'Different keys that signed a zap receipt for it: services, not payers.'
+) ENGINE = ReplacingMergeTree ORDER BY (ins, ref, target)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
 -- No event of one_time_kinds counts for an author
 CREATE TABLE IF NOT EXISTS author_volume_month (
   month   Date                   COMMENT 'Month of created_at, from 2020 to 2039.',
@@ -1375,6 +1391,7 @@ REVOKE INSERT ON headline_log FROM collect;
 REVOKE INSERT ON seen_day FROM collect;
 REVOKE INSERT ON facet_month FROM collect;
 REVOKE INSERT ON facet_day FROM collect;
+REVOKE INSERT ON cited_day FROM collect;
 REVOKE INSERT ON author_volume_month FROM collect;
 REVOKE INSERT ON author_month_work FROM collect;
 REVOKE INSERT ON author_cohort FROM collect;
@@ -2381,6 +2398,25 @@ FROM (SELECT facet, day, value, sum(events) AS n, max(keys) AS most, sum(keys) A
       FROM bigbrotr.facet_day FINAL WHERE ins <= done
       GROUP BY facet, day, value) AS t
 COMMENT 'The hashtags, clients, bridges and kinds of note of each UTC day of created_at, with two bounds of the keys that used them. Order a list by keys_min.';
+
+CREATE OR REPLACE VIEW bb.cited_day (
+  insert_day Date           COMMENT 'The UTC day the references reached this record, whatever their created_at.',
+  reference  Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5) COMMENT 'The kind of reference that authors counts; any: all of them, each author once.',
+  id         String         COMMENT 'The event that the references name, lower-case hex; it can be missing from this record.',
+  authors    UInt64         COMMENT 'Different authors of these references, the author of the event left out. Authors are keys: one person can hold many.',
+  replies    UInt64         COMMENT 'Different authors who replied to it (kinds 1 and 1111).',
+  quotes     UInt64         COMMENT 'Different authors who quoted it (a q tag in kinds 1 and 1111).',
+  reactions  UInt64         COMMENT 'Different authors who reacted to it (kind 7).',
+  reposts    UInt64         COMMENT 'Different authors who reposted it (kinds 6 and 16).',
+  zaps       UInt64         COMMENT 'Different keys that signed a zap receipt for it (kind 9735): the services, not the payers that a receipt names.',
+  as_of      Nullable(Date) COMMENT 'The last insert day in the table, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'cited_day') AS done
+SELECT toDate(t.ins) AS insert_day, t.ref AS reference, lower(hex(t.target)) AS id, t.authors AS authors,
+       t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions, t.reposts AS reposts, t.zaps AS zaps,
+       toDate(nullIf(done, 0)) AS as_of
+FROM bigbrotr.cited_day AS t FINAL WHERE t.ins <= done
+COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time.';
 
 CREATE OR REPLACE VIEW bb.author_volume_month (
   month       Date             COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
@@ -3974,6 +4010,10 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'Which hashtags and clients did the most keys use on a day?',
    'ms with a facet and a day: one row per facet, day and value',
    'SELECT value, events, keys_min, keys_max FROM bb.facet_day WHERE facet = ''hashtag'' AND day = today() - 1 AND value IS NOT NULL ORDER BY keys_min DESC, value LIMIT 20'),
+  ('bb.cited_day', 'statistics', NULL,
+   'Which events did the most different authors reply to, quote, react to, repost or zap on a day?',
+   'ms with a day and a reference: at most 1,000 rows',
+   'SELECT id, authors, replies, quotes, reactions, reposts, zaps FROM bb.cited_day WHERE insert_day = today() - 1 AND reference = ''any'' ORDER BY authors DESC, id LIMIT 20'),
   ('bb.author_volume_month', 'statistics', NULL,
    'How many authors signed an event of a kind, a NIP or a family in a month, and how many events did the most active ones sign?',
    'ms: some thousand rows per month',

@@ -47,6 +47,7 @@ pub(crate) const TABLES: [&str; 26] = [
     "seen_day",
     "facet_month",
     "facet_day",
+    "cited_day",
     "author_counts",
     "relay_list_stats",
     "relay_declared",

@@ -11,13 +11,17 @@ const D2: u16 = 20_761;
 const D3: u16 = 20_762;
 
 /// The views of this file, each with an order that no two of its rows share.
-const VIEWS: [(&str, &str); 14] = [
+const VIEWS: [(&str, &str); 15] = [
     ("author_cohort", "class, month, key"),
     ("author_dist", "metric, value_min, insert_month"),
     ("author_relay", "pubkey_prefix, relay"),
     (
         "author_volume_month",
         "month, scope, kind, nip, family, events_min NULLS FIRST",
+    ),
+    (
+        "cited_day",
+        "insert_day, reference, authors DESC, id",
     ),
     ("facet_day", "facet, day, value"),
     ("facet_month", "facet, month, kind, value"),
@@ -32,11 +36,12 @@ const VIEWS: [(&str, &str); 14] = [
 ];
 
 /// The tables that these views read, whose parts no merge of the test may join.
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 12] = [
     "author_cohort",
     "author_dist",
     "author_relay",
     "author_volume_month",
+    "cited_day",
     "facet_day",
     "facet_month",
     "headline_log",
@@ -485,6 +490,44 @@ async fn views_need_no_setting() {
     );
     let turned_on: Vec<String> = db.clickhouse().query_raw(&sql).fetch_all().await.unwrap();
     assert_eq!(turned_on, [""; 0]);
+}
+
+// Property: an event that was cited on an insert day has its id in hex, the authors of its reference and the five counts;
+// a row written twice is one, equal numbers go by id, and an insert day after as_of has none. Source of truth: the rows
+// written here, and docs/spec/statistics.md#cited-day.
+#[tokio::test]
+async fn cited_day_by_authors() {
+    let db = database().await;
+    let row = |ins: u16, reference: &str, id: &str, n: &str| {
+        format!("({ins}, '{reference}', unhex(repeat('{id}', 32)), {n})")
+    };
+    insert(
+        &db,
+        "cited_day",
+        &[
+            [
+                row(D1, "any", "cd", "3, 2, 0, 3, 0, 0"),
+                row(D1, "any", "ab", "3, 0, 0, 3, 1, 0"),
+                row(D1, "reply", "cd", "2, 2, 0, 3, 0, 0"),
+                row(D2, "zap", "00", "7, 0, 0, 0, 0, 7"),
+            ]
+            .join(", "),
+            row(D2, "zap", "00", "7, 0, 0, 0, 0, 7"),
+            row(D3, "any", "ab", "9, 9, 0, 0, 0, 0"),
+        ],
+    )
+    .await;
+    done(&db, "cited_day", D2).await;
+    let id = |byte: &str| byte.repeat(32);
+    assert_eq!(
+        read(&db, "cited_day").await,
+        [
+            format!("2026-11-03 any {} 3 0 0 3 1 0 2026-11-04", id("ab")),
+            format!("2026-11-03 any {} 3 2 0 3 0 0 2026-11-04", id("cd")),
+            format!("2026-11-03 reply {} 2 2 0 3 0 0 2026-11-04", id("cd")),
+            format!("2026-11-04 zap {} 7 0 0 0 0 7 2026-11-04", id("00")),
+        ]
+    );
 }
 
 // Property: the keys of a value on a day of created_at are given as two bounds over its insert days, because one key can

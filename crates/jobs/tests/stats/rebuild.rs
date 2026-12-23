@@ -625,6 +625,7 @@ async fn leaving_is_what_goes() {
         "current",
         "deletion",
         "author_relay",
+        "cited_day",
         "author_counts",
     ];
     let mut of_months = Vec::new();

@@ -77,11 +77,12 @@ pub(crate) const WORKING: [&str; 11] = [
 ];
 
 /// The statistics tables of the questions q-108 to q-145 at v0.4, v0.5 and v0.8. Source of truth: the release lines of
-/// docs/spec/statistics.md, `seen_day` to `relay_census_day`, and `facet_day`.
-pub(crate) const QUESTIONS: [&str; 12] = [
+/// docs/spec/statistics.md, `seen_day` to `relay_census_day`, `facet_day` and `cited_day`.
+pub(crate) const QUESTIONS: [&str; 13] = [
     "author_cohort",
     "author_dist",
     "author_volume_month",
+    "cited_day",
     "facet_day",
     "facet_month",
     "holder_month",

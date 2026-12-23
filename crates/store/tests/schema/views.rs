@@ -525,7 +525,7 @@ async fn read_cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64, u6
 
 /// A view whose help says that a filter makes the read fast: the insert of 400,000 rows into its table, the read with
 /// this filter, and the rows of the answer.
-const FAST: [(&str, &str, u64); 9] = [
+const FAST: [(&str, &str, u64); 10] = [
     (
         "relay_day (relay, day, ins, n) SELECT 10 + number % 200, toDate('2020-01-01') + intDiv(number, 200), 1, 1",
         "bb.relay_day(relay = 'wss://r17.example')",
@@ -562,6 +562,12 @@ const FAST: [(&str, &str, u64); 9] = [
                 toString(number), 1, 1, 1",
         "bb.facet_day WHERE facet = 'client' AND day = '2020-01-03'",
         10_000,
+    ),
+    (
+        "cited_day (ins, ref, target, authors, replies, quotes, reactions, reposts, zaps) \
+         SELECT 18262 + number % 100, intDiv(number, 100) % 6, reinterpretAsFixedString(toUInt256(number)), 1, 1, 0, 0, 0, 0",
+        "bb.cited_day WHERE insert_day = '2020-01-03' AND reference = 'any'",
+        667,
     ),
     (
         "relay_census_day (day, scope, dim, value, relays, counted) \
@@ -2038,6 +2044,7 @@ async fn views_declare_their_columns() {
             "author_kind",
             "author_relay",
             "author_volume_month",
+            "cited_day",
             "coverage",
             "coverage_month",
             "current",

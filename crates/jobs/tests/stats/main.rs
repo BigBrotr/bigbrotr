@@ -11,6 +11,7 @@ mod author_dist;
 mod author_volume;
 mod authors;
 mod checks;
+mod cited;
 mod coverage;
 mod current;
 mod day;
