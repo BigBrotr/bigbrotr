@@ -50,7 +50,6 @@ pub const REBUILT: [Locator; 5] = [
 /// of the process names another file when `-c` is given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
-    pub path: PathBuf,
     pub disk_free_min: DiskFreeMin,
     /// The ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares): `doctor` reads the record
     /// checks with half of it as their memory limit, at most 8 GB (docs/spec/data.md#write-chain).
@@ -76,6 +75,9 @@ pub struct Facts {
     pub backup_url: Option<String>,
     /// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, by default `/run/secrets/backup_credentials`.
     pub credentials: PathBuf,
+    /// The folder with the copies of the files of the installation, which a backup holds: that of the container of
+    /// maintain where it exists, else the one of the install folder (docs/spec/deploy.md#install-files).
+    pub copies: PathBuf,
     /// The folder of the secret files `ch_<user>`: `BIGBROTR_SECRETS_DIR`, by default `/run/secrets`
     /// (docs/spec/deploy.md#secrets).
     pub secrets: PathBuf,
@@ -95,6 +97,9 @@ impl Default for Facts {
             setup: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
+            copies: Some(PathBuf::from(backup::COPIES_MOUNTED))
+                .filter(|folder| folder.is_dir())
+                .unwrap_or_else(|| PathBuf::from(backup::COPIES)),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
                 .map_or_else(|| PathBuf::from("/run/secrets"), PathBuf::from),
             users: migrations::users::USERS.map(str::to_owned).to_vec(),

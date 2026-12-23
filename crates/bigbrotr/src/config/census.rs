@@ -14,7 +14,7 @@ const GEOHASH: &str = "0123456789bcdefghjkmnpqrstuvwxyz";
 /// The longest `name` of a directory: it is the `discovered_source` of every relay that comes from it.
 const NAME_MAX: usize = 32;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Census {
     /// Empty: the pool of the census (docs/spec/census.md#canary).
     pub(crate) canary: Vec<RelayUrl>,
@@ -37,7 +37,7 @@ pub(crate) struct Directory {
     pub(crate) path: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Publish {
     pub(crate) enabled: bool,
     pub(crate) relays: Vec<RelayUrl>,

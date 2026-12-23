@@ -22,10 +22,9 @@ use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, part};
 
 const HOUR: i64 = 3_600_000;
 
-/// The checked `config/example.toml` for the jobs of a test, with a guard that the disk of the test engine never meets.
+/// What the jobs of a test take from the configuration, with a guard that the disk of the test engine never meets.
 pub(in crate::maintain) fn checked() -> Checked {
     Checked {
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml").into(),
         disk_free_min: DiskFreeMin::Bytes(1),
         clickhouse_share: derived().split.clickhouse,
     }

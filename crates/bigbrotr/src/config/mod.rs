@@ -51,7 +51,7 @@ use filters::Filters;
 pub(crate) use identity::{Identity, identity};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
-pub(crate) use role::{Start, for_role, start};
+pub(crate) use role::{Given, Start, role_file, role_hash, start};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};
@@ -69,7 +69,7 @@ const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
 const BANDWIDTH: u64 = 5_000_000;
 
 /// `relays`: every relay that the registry holds, or a list (docs/spec/config.md#which-relays).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Relays {
     /// At v0.3 and v0.4 the relays of the seed list plus the relays the user adds.
     Discovered,
@@ -78,7 +78,7 @@ pub(crate) enum Relays {
 }
 
 /// The keys of the file, each with its value or its default. Every field is the value of a row of `keys::KEYS`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Config {
     pub(crate) relays: Relays,
     pub(crate) networks: Vec<Network>,
@@ -328,6 +328,8 @@ pub(crate) struct Checked {
     pub(crate) valid: Option<(Config, Derived)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
+    /// The file as it was read; empty when it was not.
+    pub(crate) text: String,
 }
 
 impl Checked {
@@ -608,6 +610,7 @@ impl File {
             .unwrap_or_default();
         Checked {
             hash: self.hash,
+            text: self.text,
             values,
             errors: File::sorted(self.errors),
             warnings: File::sorted(self.warnings),

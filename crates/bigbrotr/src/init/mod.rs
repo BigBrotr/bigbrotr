@@ -23,6 +23,7 @@ use crate::config::kinds::level_name;
 use crate::config::seeds::Seeds;
 use crate::config::{SMALLEST_MEMORY, best_list};
 use crate::date::Date;
+use crate::deploy::env::Toml;
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
 use crate::render::form::{gb_short, gb1};
@@ -226,13 +227,16 @@ fn run(
     let files = files::plan(&answers, &draft, host, args.backup.as_deref())?;
     // What the answers gave and what the file says are one: the file is read back as every role will.
     let checked = crate::config::check_text(files.toml.clone(), host.today, host.seeds);
-    if let Some(error) = checked.errors.first() {
-        return Err(Failure::internal(
+    let toml = Toml::of(&checked).ok_or_else(|| {
+        let error = checked.errors.first();
+        Failure::internal(
             "init made a file with an error".into(),
-            format!("line {}: {}", error.line.unwrap_or(0), error.rule),
-        ));
-    }
-    let installed = files::write(&files, compose, &draft)?;
+            error.map_or(String::new(), |e| {
+                format!("line {}: {}", e.line.unwrap_or(0), e.rule)
+            }),
+        )
+    })?;
+    let installed = files::write(&files, compose, &toml)?;
     Ok(document(args, host, &answers, &draft, backup, installed))
 }
 

@@ -416,12 +416,9 @@ fn enter_at_every_question() {
         text_of("bigbrotr")
     );
 
-    let hash = crate::config::hash(text_of("bigbrotr.toml").as_bytes());
+    let checked = crate::config::check_text(text_of("bigbrotr.toml"), host.today, host.seeds);
     let again = crate::deploy::env::write(crate::deploy::env::Run::Again, || {
-        Ok((
-            hash.clone(),
-            (11 * GB, crate::config::Split::of(11 * GB, false)),
-        ))
+        Ok(Toml::of(&checked).unwrap())
     });
     assert_eq!(again.unwrap().files, Vec::<String>::new());
 }

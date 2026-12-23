@@ -588,9 +588,9 @@ pub(super) struct Installed {
 /// Writes the install folder into the working folder: every file new, in an order in which `.env`, that makes the folder
 /// an installation, comes after what it names. A run that cannot end takes away what it made, so that the next one
 /// finds an empty folder.
-pub(super) fn write(files: &Files, compose: &[u8], draft: &Draft) -> Result<Installed, Failure> {
+pub(super) fn write(files: &Files, compose: &[u8], toml: &env::Toml) -> Result<Installed, Failure> {
     let mut made = Made::default();
-    let result = install(&mut made, files, compose, draft);
+    let result = install(&mut made, files, compose, toml);
     if result.is_err() {
         made.undo();
     }
@@ -601,7 +601,7 @@ fn install(
     made: &mut Made,
     files: &Files,
     compose: &[u8],
-    draft: &Draft,
+    toml: &env::Toml,
 ) -> Result<Installed, Failure> {
     made.folder(Path::new("secrets"), 0o700)?;
     for name in passwords().chain([IDENTITY.to_owned()]) {
@@ -609,7 +609,7 @@ fn install(
     }
     made.file(Path::new("compose.yaml"), compose, PUBLIC)?;
     // The list of relays can hold a secret path, for which its owner is the only reader.
-    let mode = match &draft.config.relays {
+    let mode = match &toml.config.relays {
         Relays::Listed(urls) if urls.iter().any(|u| u.secret_path()) => SECRET,
         _ => PUBLIC,
     };
@@ -619,14 +619,14 @@ fn install(
     made.file(Path::new(".env"), files.env.as_bytes(), PUBLIC)?;
     // `config env` makes it; it is the last step, so a folder that is not there now is of this run.
     made.tree(Path::new("deploy"));
-    let hash = config::hash(files.toml.as_bytes());
-    let shares = (draft.derived.memory, draft.derived.split);
-    let deployed =
-        env::write(env::Run::First, || Ok((hash.clone(), shares))).map_err(|mut f| {
-            f.problem.detail = f.problem.detail.replace(env::KEPT, TAKEN);
-            f
-        })?;
-    Ok(Installed { hash, deployed })
+    let deployed = env::write(env::Run::First, || Ok(toml.clone())).map_err(|mut f| {
+        f.problem.detail = f.problem.detail.replace(env::KEPT, TAKEN);
+        f
+    })?;
+    Ok(Installed {
+        hash: toml.hash(),
+        deployed,
+    })
 }
 
 /// The content of a new secret file: a password of 32 random bytes in hex, or a new key.

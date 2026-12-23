@@ -18,6 +18,26 @@ pub(crate) enum Service {
     Maintain,
 }
 
+impl Service {
+    /// Each service, in the order in which it starts.
+    pub(crate) const ALL: [Service; 4] = [
+        Service::Migrate,
+        Service::Collect,
+        Service::Census,
+        Service::Maintain,
+    ];
+
+    /// Its name in `compose.yaml` and in the name of its file.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Service::Migrate => "migrate",
+            Service::Collect => "collect",
+            Service::Census => "census",
+            Service::Maintain => "maintain",
+        }
+    }
+}
+
 /// One key of the file.
 pub(crate) struct Key {
     pub(super) table: &'static str,

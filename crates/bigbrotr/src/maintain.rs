@@ -79,7 +79,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        match runtime.block_on(run(global, &config, derived, (&ch, &pg), courier, since)) {
+        match runtime.block_on(run(&config, derived, (&ch, &pg), courier, since)) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(Ended::Store(e)) => Failure::store(&e).print(out),
@@ -105,7 +105,6 @@ impl From<Error> for Ended {
 
 /// The run that started at `since`, on the engines at the URLs `ch` and `pg`, to its clean stop.
 async fn run(
-    global: &Global,
     config: &config::Config,
     derived: config::Derived,
     (ch, pg): (&str, &str),
@@ -127,7 +126,6 @@ async fn run(
     let mut facts = Facts::default();
     facts.backup_url = facts.backup_url.filter(|v| !v.trim().is_empty());
     let checked = Checked {
-        path: global.config.clone(),
         disk_free_min: config.disk_free_min.of_store(),
         clickhouse_share: derived.split.clickhouse,
     };
