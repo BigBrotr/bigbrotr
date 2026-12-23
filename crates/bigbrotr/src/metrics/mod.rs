@@ -2,7 +2,7 @@
 //! (`bb_core`, `bb_net`, `bb_store`, `bb_census`, `bb_bigbrotr`), the `bb_bigbrotr_*` names of
 //! docs/spec/flow.md#metrics, and the metrics reference that `bigbrotr schema metrics` prints from the HELP lines.
 //! The endpoints are in `serve`. The names of the admission stage are registered by `collect/metrics.rs`, and those of
-//! the alerts (`bb_jobs`) by `alerts/metrics.rs`.
+//! the alerts and of the lag of the jobs (`bb_jobs`) by `alerts/metrics.rs` and `maintain/lag.rs`.
 //!
 //! No label value comes from a relay: each label of this crate is an enum of fixed words.
 
@@ -22,6 +22,7 @@ pub(crate) use serve::{health, serving};
 
 use crate::alerts::metrics::AlertMetrics;
 use crate::collect::metrics::AdmitMetrics;
+use crate::maintain::lag::Lag;
 
 /// The handles that the `register` of each crate returns. Clones count into the same series.
 #[derive(Clone, Debug)]
@@ -34,6 +35,7 @@ pub(crate) struct Handles {
     pub(crate) admission: AdmitMetrics,
     pub(crate) census: bigbrotr_census::metrics::CensusMetrics,
     pub(crate) alerts: AlertMetrics,
+    pub(crate) lag: Lag,
 }
 
 /// The registry of a role and the handles of each crate: the one place where the crates register, so the served
@@ -49,6 +51,7 @@ pub(crate) fn registry() -> (Registry, Handles) {
         admission: crate::collect::metrics::register(&mut registry),
         census: bigbrotr_census::metrics::register(&mut registry),
         alerts: crate::alerts::metrics::register(&mut registry),
+        lag: crate::maintain::lag::register(&mut registry),
     };
     (registry, handles)
 }
@@ -64,6 +67,7 @@ pub(crate) fn reference_registry() -> Registry {
             net,
             store,
             census,
+            lag,
             ..
         },
     ) = registry();
@@ -97,6 +101,7 @@ pub(crate) fn reference_registry() -> Registry {
     let _ = census
         .relays
         .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Up));
+    lag.set(crate::maintain::lag::STATS, Some(0));
     registry
 }
 

@@ -4,6 +4,7 @@
 
 mod health;
 mod jobs;
+pub(crate) mod lag;
 mod tick;
 
 use std::time::{Duration, SystemTime};
@@ -19,6 +20,7 @@ use crate::cli::{Failure, Global, Out, Role as Served};
 use crate::config;
 use crate::host::{Signals, Stopped, starts};
 use jobs::Jobs;
+use lag::Lag;
 use tick::Maintain;
 
 pub(crate) use health::readiness;
@@ -78,7 +80,15 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        match runtime.block_on(run(global, &config, derived, (&ch, &pg), courier, since)) {
+        let lag = handles.lag;
+        match runtime.block_on(run(
+            global,
+            &config,
+            derived,
+            (&ch, &pg),
+            (courier, lag),
+            since,
+        )) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(Ended::Store(e)) => Failure::store(&e).print(out),
@@ -108,7 +118,7 @@ async fn run(
     config: &config::Config,
     derived: config::Derived,
     (ch, pg): (&str, &str),
-    courier: Courier,
+    (courier, lag): (Courier, Lag),
     since: SystemTime,
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;
@@ -149,6 +159,7 @@ async fn run(
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
         answered_ms: None,
+        lag,
         jobs: Jobs::new(
             &jobs::TABLE,
             own,

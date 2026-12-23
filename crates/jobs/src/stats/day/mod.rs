@@ -24,7 +24,7 @@ pub use pass::pass;
 pub(super) const LOCK: &str = "day_pass";
 
 /// The tables that the job fills.
-pub(crate) fn tables() -> Vec<&'static str> {
+pub fn tables() -> Vec<&'static str> {
     STEPS.iter().map(|step| step.table).collect()
 }
 
@@ -91,8 +91,7 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let Some(last) = last_closed(job.store, &session, now).await? else {
         return Ok(false);
     };
-    Ok(Tables::read(&session).await?.next_day(last).is_some()
-        || Mark::read(&session).await?.open)
+    Ok(Tables::read(&session).await?.next_day(last).is_some() || Mark::read(&session).await?.open)
 }
 
 /// Brings each statistics table to the last closed insert day at `now`, within `limits`. `None`:

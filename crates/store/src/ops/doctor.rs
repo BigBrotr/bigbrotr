@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days};
-pub use day::{Day, check_day, closed_days};
+pub use day::{Day, check_day, closed_days, is_closed};
 pub use parts::{Parts, broken_parts};
 
 use super::progress::{self, Bar};
@@ -238,10 +238,9 @@ pub struct Summary {
 const STORED_DAYS_NAMED: usize = 5;
 /// The fix of the three invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
 pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
-const RECONCILE_AGAIN: &str =
-    "if it comes back after reconcile, open an issue and attach: bigbrotr doctor --json";
+const RECONCILE_AGAIN: &str = "if it comes back after reconcile, open an issue and attach: bigbrotr doctor --report > report.json";
 /// The fix of an invariant that no command repairs: the record lost rows that it acknowledged.
-const REPORT: &str = "open an issue and attach: bigbrotr doctor --json";
+const REPORT: &str = "open an issue and attach: bigbrotr doctor --report > report.json";
 
 /// What a run of doctor reads besides the engines: the bound of its wait for the epoch in flight, the insert day of
 /// today, `--full`, and the facts outside the store that the app gives (`Facts`).

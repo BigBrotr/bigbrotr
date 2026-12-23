@@ -24,6 +24,7 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::role_status::{RoleStatus, State};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
+use prometheus_client::registry::Registry;
 
 use super::*;
 use crate::alerts::notify::tests::courier;
@@ -2000,4 +2001,197 @@ async fn migration_stays_with_clickhouse_down() {
     assert_eq!(still, Some(waits));
     assert!(next(&db).await.iter().all(|(job, _)| job != "migration"));
     m.stop(at(NOW + 3 * MINUTE_MS)).await;
+}
+
+/// The value of `bb_jobs_lag_seconds{job}` as a scrape shows it; `None` with no such series.
+fn lag(registry: &Registry, job: &str) -> Option<f64> {
+    let mut text = String::new();
+    prometheus_client::encoding::text::encode(&mut text, registry).unwrap();
+    let series = format!("bb_jobs_lag_seconds{{job=\"{job}\"}} ");
+    let value = text.lines().find_map(|l| l.strip_prefix(&series))?;
+    Some(value.parse().unwrap())
+}
+
+/// `working` with the jobs of `table` only, and the registry of its lag.
+async fn lagging<'a>(db: &'a TempDb, table: &'static [Job]) -> (Maintain<'a>, Registry) {
+    let mut m = working(db, no_target()).await;
+    m.jobs.table = table;
+    let mut registry = Registry::default();
+    m.lag = crate::maintain::lag::register(&mut registry);
+    (m, registry)
+}
+
+/// The age `ms` as the metric shows it.
+#[allow(clippy::cast_precision_loss)]
+fn age(ms: i64) -> Option<f64> {
+    Some(ms as f64 / 1000.0)
+}
+
+// maintain::lag_stats. Property: with no statistics table in `derived`, but a name that this build does not know, there
+// is no series. With two closed insert days and the statistics done for the first, the lag is the time since the end of
+// the second; after the job it is 0, also for a clock that goes back before the days that are done. A table in
+// `rebuilding` whose `done_ins` is 3 days behind gives the time since the end of the first of those 3 days. Source of
+// truth: docs/spec/flow.md#metrics, the days written here: 2027-05-31, 2027-06-01, and the tick on 2027-06-02.
+#[tokio::test]
+async fn lag_stats() {
+    const JOBS: [Job; 2] = [
+        Job {
+            every: Every::Checks,
+            ..daily("statistics", Work::Statistics)
+        },
+        Job {
+            every: Every::Checks,
+            ..daily("rebuilds", Work::Rebuilds)
+        },
+    ];
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let may = u64::try_from(JUNE / 1000).unwrap() - 20 * 86_400;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let bring = async |from: u64, at_ms: i64| {
+        let events = synthetic_at(5, may + from);
+        Box::pin(import_at(&db, at_ms, [seen(&events, relay)])).await;
+    };
+    let pg = db.postgres();
+    pg.batch_execute(
+        "INSERT INTO derived (tbl, done_ins, epoch, canon, kept_months, rolled, state, updated) \
+         VALUES ('unknown_table', 7, 0, 0, '{}', 0, 'ok', now())",
+    )
+    .await
+    .unwrap();
+    bring(0, day(-1) + 12 * HOUR_MS).await;
+
+    let (mut m, registry) = lagging(&db, &JOBS).await;
+    assert_eq!(step(&mut m, day(0) + MINUTE_MS).await, None);
+    assert_eq!(lag(&registry, "stats"), None);
+    let (names, _) = until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
+    assert_eq!(names, ["rebuilds"]);
+    assert_eq!(lag(&registry, "stats"), Some(0.0));
+
+    bring(100, day(0) + 12 * HOUR_MS).await;
+    assert_eq!(step(&mut m, day(1) + MINUTE_MS).await, None);
+    assert_eq!(lag(&registry, "stats"), Some(60.0));
+    let (names, now) = until_idle(&mut m, day(1) + 15 * MINUTE_MS).await;
+    assert_eq!(names, ["statistics"]);
+    assert_eq!(lag(&registry, "stats"), Some(0.0));
+
+    let behind =
+        "UPDATE derived SET state = 'rebuilding', done_ins = done_ins - 3 WHERE tbl = 'kind_day'";
+    pg.batch_execute(behind).await.unwrap();
+    m.jobs.table = &[];
+    m.tick(at(now)).await;
+    assert_eq!(lag(&registry, "stats"), age(now - day(-1)));
+    m.tick(at(day(-3))).await;
+    assert_eq!(lag(&registry, "stats"), Some(0.0));
+}
+
+// maintain::lag_compact. Property: a job row of an earlier version, with no `waits_since`, gives 0. A run that the
+// governor pauses leaves the pruned partition: from then on the lag counts from the end of that run, also after a
+// second run that leaves it and after a restart of maintain. An end that a clock ahead wrote gives 0 and not less, and
+// the next run that leaves the partition counts from its own end. The run that rewrites the partition gives 0, and the
+// checkpoint names the rewrite. Source of truth: docs/spec/flow.md#metrics, docs/spec/data.md#compaction, the clock of
+// the host around each run.
+#[tokio::test]
+async fn lag_compact() {
+    const JOBS: [Job; 1] = [Job {
+        go_ahead: false,
+        ..daily("compaction", Work::Compaction)
+    }];
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    events(&db, JANUARY, 20).await;
+    repeats(&db).await;
+    let pg = db.postgres();
+    pg.batch_execute(
+        "UPDATE repeats SET rows = 0, pruned_at = now(); \
+         INSERT INTO job (name, state, checkpoint) \
+         VALUES ('compact', 'done', '{\"table\": \"events\", \"part\": 202412, \"end_s\": 1}')",
+    )
+    .await
+    .unwrap();
+    let since = async || -> Option<i64> {
+        let sql = "SELECT (checkpoint ->> 'waits_since')::int8 FROM job WHERE name = 'compact'";
+        pg.query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let _lock = db.store().collect_lock().await.unwrap();
+    // One paused run at `now`, then the tick after it: the time of that tick.
+    let paused = async |m: &mut Maintain<'_>, now: i64| {
+        collect(&db, 0, Bulk::Pause, now).await;
+        let (names, end) = until_idle(m, now).await;
+        assert_eq!(names, ["compaction"]);
+        end - TICK_MS
+    };
+    let again = HOUR_MS + MINUTE_MS;
+
+    let (mut m, registry) = lagging(&db, &JOBS).await;
+    let before = unix_ms(SystemTime::now());
+    let last = paused(&mut m, NOW).await;
+    let first = since().await.unwrap();
+    assert!((before..=unix_ms(SystemTime::now())).contains(&first));
+    assert_eq!(lag(&registry, "compact"), age(last - first));
+
+    let last = paused(&mut m, NOW + again).await;
+    assert_eq!(since().await, Some(first));
+    assert_eq!(lag(&registry, "compact"), age(last - first));
+    unlock(m).await;
+    let (mut m, registry) = lagging(&db, &JOBS).await;
+    assert_eq!(lag(&registry, "compact"), None);
+    // The row of the last run has the time of the host, months before `NOW`, so the job is due at once.
+    let last = paused(&mut m, last + TICK_MS).await;
+    assert_eq!(since().await, Some(first));
+    assert_eq!(lag(&registry, "compact"), age(last - first));
+
+    let ahead = "UPDATE job SET checkpoint = jsonb_set(checkpoint, '{waits_since}', to_jsonb($1::int8)) \
+                 WHERE name = 'compact'";
+    let year = 365 * DAY_MS;
+    pg.execute(ahead, &[&(NOW + year)]).await.unwrap();
+    m.tick(at(last + 2 * TICK_MS)).await;
+    assert_eq!(lag(&registry, "compact"), Some(0.0));
+    let before = unix_ms(SystemTime::now());
+    let last = paused(&mut m, NOW + 2 * again).await;
+    let own = since().await.unwrap();
+    assert!((before..=unix_ms(SystemTime::now())).contains(&own));
+    assert_eq!(lag(&registry, "compact"), age(last - own));
+
+    let (names, _) = with_go_ahead(&db, until_idle(&mut m, NOW + 3 * again)).await;
+    assert_eq!(names, ["compaction"]);
+    assert_eq!(since().await, None);
+    assert_eq!(lag(&registry, "compact"), Some(0.0));
+    let sql = "SELECT checkpoint ->> 'part' FROM job WHERE name = 'compact'";
+    let part: String = pg.query_one(sql, &[]).await.unwrap().get(0);
+    assert_eq!(part, "202501");
+}
+
+// maintain::lag_backup. Property: a backup that started 3 h ago gives 3 h, whatever it took; a run that failed since,
+// a verify, and a backup whose end is later than now by a clock that was ahead change nothing; without a target, and
+// with one but no backup yet, there is no series. Source of truth: docs/spec/flow.md#metrics, docs/spec/data.md#postgresql
+// ("Backup runs"), the rows planted here by SQL.
+#[tokio::test]
+async fn lag_backup() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let (mut m, registry) = lagging(&db, &[]).await;
+    m.target = true;
+    m.tick(at(NOW)).await;
+    assert_eq!(lag(&registry, "backup"), None);
+    let sql = "INSERT INTO job (name, args, state, started, ended) \
+               VALUES ('backup', jsonb_build_object('by', $1::text), $2, $3, $4)";
+    for (by, state, started, ended) in [
+        ("backup run", "done", NOW - 30 * HOUR_MS, NOW - 29 * HOUR_MS),
+        ("backup run", "done", NOW - 3 * HOUR_MS, NOW - 2 * HOUR_MS),
+        ("backup run", "failed", NOW - HOUR_MS, NOW - MINUTE_MS),
+        ("backup verify", "done", NOW - HOUR_MS, NOW - MINUTE_MS),
+        ("backup run", "done", NOW - MINUTE_MS, NOW + HOUR_MS),
+    ] {
+        let row = db.postgres();
+        row.execute(sql, &[&by, &state, &at(started), &at(ended)])
+            .await
+            .unwrap();
+    }
+    m.tick(at(NOW)).await;
+    assert_eq!(lag(&registry, "backup"), Some(10_800.0));
+    m.target = false;
+    m.tick(at(NOW)).await;
+    assert_eq!(lag(&registry, "backup"), None);
 }

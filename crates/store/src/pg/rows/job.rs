@@ -22,6 +22,12 @@ pub const BACKUP: &str = "backup";
 /// `args.by` of the row of a backup run. `backup verify` writes a row `backup` too, and its end is no backup.
 pub const BACKUP_RUN: &str = "backup run";
 
+/// The job of the compaction (`ops::compact`), which keeps one row.
+pub(crate) const COMPACT: &str = "compact";
+/// The key of its checkpoint with the end, Unix ms, of the first of the last runs that each left a partition; absent
+/// when the last run left none.
+pub(crate) const WAITS_SINCE: &str = "waits_since";
+
 /// The job of `restore`: its row, `done` with `args.id` = the backup, is the mark that `migrate` reads
 /// (docs/spec/deploy.md#upgrade).
 pub const RESTORE: &str = "restore";
@@ -504,7 +510,53 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
     })
 }
 
+/// How far the jobs of maintain are (docs/spec/flow.md#metrics), from one committed state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JobsDone {
+    /// The lowest `done_ins` of the tables of the day job; `None`: none of them has a row.
+    pub day: Option<i32>,
+    /// The end, Unix ms, of the first daily compaction that left a partition; `None`: the last one left none.
+    pub waits_since: Option<i64>,
+    /// The start of the newest backup run that is `done`, of those that ended by the time of the read, as for
+    /// `BackupFacts::done_at`.
+    pub backup: Option<SystemTime>,
+}
+
+/// The facts of `Coordination::jobs_done`, in one statement.
+async fn jobs_done(
+    c: &impl GenericClient,
+    tables: &[&str],
+    now: SystemTime,
+) -> Result<JobsDone, Error> {
+    let at = "read how far the jobs are";
+    let row = c
+        .query_one(
+            "SELECT (SELECT min(done_ins) FROM derived WHERE tbl = ANY($1)), \
+                    (SELECT checkpoint -> $3 FROM job WHERE name = $2 ORDER BY id DESC LIMIT 1), \
+                    (SELECT max(started) FROM job \
+                     WHERE name = $4 AND state = 'done' AND args ->> 'by' = $5 AND ended <= $6)",
+            &[&tables, &COMPACT, &WAITS_SINCE, &BACKUP, &BACKUP_RUN, &now],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    Ok(JobsDone {
+        day: get(&row, 0, at)?,
+        waits_since: json(&row, 1, at)?.and_then(|v| v.as_i64()),
+        backup: get(&row, 2, at)?,
+    })
+}
+
 impl Coordination {
+    /// How far the jobs of maintain are at `now`; `tables`: those of the day job of this build. A row of another table
+    /// does not count.
+    pub async fn jobs_done(&self, tables: &[&str], now: SystemTime) -> Result<JobsDone, Error> {
+        self.run(Again::Always, |c| async move {
+            let done = jobs_done(&c, tables, now).await;
+            (c, done)
+        })
+        .await
+    }
+
     /// The last insert day of the last run of `month` (YYYYMM) for the table `table`, also of a run that found nothing
     /// to write. `None` before the first one, and for a position that this binary cannot read.
     pub async fn month_run(&self, table: &str, month: u32) -> Result<Option<u16>, Error> {
