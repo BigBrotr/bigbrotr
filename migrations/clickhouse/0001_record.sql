@@ -370,7 +370,7 @@ CREATE TABLE IF NOT EXISTS checks (
                'duplicate' = 15, 'error' = 16, 'disabled' = 17, 'not-applicable' = 18,
                'no-database' = 19, 'dependency' = 20, 'monitor' = 21, 'missing' = 22,
                'replaced' = 23, 'after-auth' = 24, 'blocked-address' = 25, 'mute' = 26,
-               'unsupported' = 27) CODEC(LZ4), -- the closed list of census.md#check-result
+               'unsupported' = 27, 'no-name' = 28) CODEC(LZ4), -- the closed list of census.md#check-result
   reason_text LowCardinality(String) CODEC(LZ4), -- raw text, URL and IP replaced, at most 200 chars
   http_status Nullable(UInt16) CODEC(LZ4),
   ms          Nullable(UInt32) CODEC(LZ4),       -- the time of the check; open: TCP connect start to upgrade (no DNS)
@@ -408,7 +408,6 @@ CREATE TABLE IF NOT EXISTS checks (
   tls_version LowCardinality(Nullable(String)) CODEC(LZ4),
   ip_edition  LowCardinality(Nullable(String)) CODEC(LZ4), -- net, geo: edition of the address database -> ip_info
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
-  probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2) CODEC(LZ4),
   probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
   conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows

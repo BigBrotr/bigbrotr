@@ -37,8 +37,11 @@ use crate::part::{Share, Use};
 /// The attempts of a candidate, in ms after the first: +0, +10 min, +1 h, +1 day, +7 days (start values,
 /// docs/spec/census.md#validation). After the failure of the last one the candidate is `expired`.
 pub const LADDER_MS: [i64; 5] = [0, 600_000, 3_600_000, 86_400_000, 604_800_000];
-/// An attempt that found no route on this host, or no Tor proxy, is no evidence on the relay: it does not count, and it
-/// is made again this much later.
+/// The second attempt on a host name that does not exist comes this long after the first one, and is the last (start
+/// value, docs/spec/census.md#validation).
+pub const NO_NAME_MS: i64 = 86_400_000;
+/// An attempt that found no route on this host, no Tor proxy, or no answer of its resolver, is no evidence on the relay:
+/// it does not count, and it is made again this much later.
 pub const AGAIN_MS: i64 = 3_600_000;
 /// A discovery source that names an `expired` candidate this much after it expired makes it `waiting` again (start value,
 /// docs/spec/census.md#validation).
@@ -209,7 +212,15 @@ pub(crate) async fn write_pause<R>(
 /// so it does not count. The next attempt of an `expired` candidate is the time from which a mention makes it `waiting`
 /// again. The ladder starts again after each fifth: a mention then, or `relay add` at any time, makes it `waiting` with
 /// its count, and its next failure is the first of a new ladder.
-pub fn written(attempts: i16, outcome: &Outcome, at_ms: i64) -> Option<Validation> {
+///
+/// A host name that does not exist gets one more attempt, `NO_NAME_MS` later: `before` is the `last_reason` of the
+/// attempt before this one, `None` when the caller does not know it.
+pub fn written(
+    attempts: i16,
+    before: Option<&str>,
+    outcome: &Outcome,
+    at_ms: i64,
+) -> Option<Validation> {
     match outcome {
         Outcome::Passed => Some(Validation::Passed),
         Outcome::Later(until) => Some(Validation::Refused(*until)),
@@ -218,23 +229,18 @@ pub fn written(attempts: i16, outcome: &Outcome, at_ms: i64) -> Option<Validatio
             let steps = i16::try_from(LADDER_MS.len()).unwrap_or(i16::MAX);
             // The failures of this ladder with this one: 1 to 5.
             let failed = usize::try_from(attempts.rem_euclid(steps)).unwrap_or(0) + 1;
-            let (status, next) = match LADDER_MS.get(failed) {
-                Some(step) => (
-                    Status::Waiting,
-                    Some(system_time(
-                        at_ms.saturating_add(step - LADDER_MS[failed - 1]),
-                    )),
-                ),
-                None => (
-                    Status::Expired,
-                    Some(system_time(at_ms.saturating_add(MENTION_MS))),
-                ),
+            let reason = reason(failure);
+            let wait = match failure.reason {
+                CheckReason::NoName => (before != Some(reason.as_str())).then_some(NO_NAME_MS),
+                _ => LADDER_MS.get(failed).map(|s| s - LADDER_MS[failed - 1]),
             };
             Some(Validation::Failed(Attempt {
                 attempts: attempts.saturating_add(1),
-                next_attempt_at: next,
-                last_reason: Some(reason(failure)),
-                status,
+                next_attempt_at: Some(system_time(
+                    at_ms.saturating_add(wait.unwrap_or(MENTION_MS)),
+                )),
+                last_reason: Some(reason),
+                status: wait.map_or(Status::Expired, |_| Status::Waiting),
             }))
         }
     }
@@ -385,7 +391,7 @@ async fn host<A: Asks>(
                 }
             }
         }
-        let Some(v) = written(c.attempts, &outcome, at_ms) else {
+        let Some(v) = written(c.attempts, c.last_reason.as_deref(), &outcome, at_ms) else {
             tally.late += 1;
             continue;
         };
@@ -473,7 +479,7 @@ mod tests {
         let mut nexts = Vec::new();
         for attempts in 0..5i16 {
             let Some(Validation::Failed(a)) =
-                written(attempts, &failed(CheckReason::Timeout, None), at)
+                written(attempts, None, &failed(CheckReason::Timeout, None), at)
             else {
                 panic!("a failure writes an attempt");
             };
@@ -488,7 +494,8 @@ mod tests {
             at = next;
         }
         assert_eq!(nexts, [10, 60, 24 * 60, 7 * 24 * 60, 30 * 24 * 60]);
-        let Some(Validation::Failed(again)) = written(5, &failed(CheckReason::Http, Some(404)), T)
+        let Some(Validation::Failed(again)) =
+            written(5, None, &failed(CheckReason::Http, Some(404)), T)
         else {
             panic!("a failure writes an attempt");
         };
@@ -502,10 +509,37 @@ mod tests {
         );
         let until = system_time(T + 120_000);
         assert_eq!(
-            written(2, &Outcome::Later(until), T),
+            written(2, None, &Outcome::Later(until), T),
             Some(Validation::Refused(until))
         );
-        assert_eq!(written(2, &Outcome::Late, T), None);
-        assert_eq!(written(4, &Outcome::Passed, T), Some(Validation::Passed));
+        assert_eq!(written(2, None, &Outcome::Late, T), None);
+        assert_eq!(
+            written(4, None, &Outcome::Passed, T),
+            Some(Validation::Passed)
+        );
+    }
+
+    // Property: a failure on a host name that does not exist gives one more attempt, a day later; with the same reason
+    // before it the candidate is `expired`; another failure before or after it takes the ladder of its count. Source of
+    // truth: docs/spec/census.md#validation ("Attempts"), the times worked out here.
+    #[test]
+    fn two_attempts_on_no_name() {
+        let (no_name, timeout) = (CheckReason::NoName, CheckReason::Timeout);
+        let day = 86_400_000;
+        for (attempts, before, reason, status, wait) in [
+            (0, None, no_name, Status::Waiting, day),
+            (1, Some("no-name"), no_name, Status::Expired, 30 * day),
+            (1, Some("timeout"), no_name, Status::Waiting, day),
+            (4, Some("timeout"), no_name, Status::Waiting, day),
+            (1, Some("no-name"), timeout, Status::Waiting, 50 * 60_000),
+        ] {
+            let Some(Validation::Failed(a)) = written(attempts, before, &failed(reason, None), T)
+            else {
+                panic!("a failure writes an attempt");
+            };
+            let got = (a.attempts, a.status, a.next_attempt_at, a.last_reason);
+            let next = Some(system_time(T + wait));
+            assert_eq!(got, (attempts + 1, status, next, Some(word(reason))));
+        }
     }
 }

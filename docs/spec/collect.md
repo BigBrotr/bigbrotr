@@ -213,7 +213,7 @@ Two levels, never mixed:
 
 **collect's evidence for the census.** From v0.3 collect writes the outcome of each new connection it opens as rows of the census table `checks` ([data.md#census-tables](data.md#census-tables)), through its own writer, in its own epochs (chain step 3, [flow.md#epoch](flow.md#epoch)), with `method` = `collect-v1` (the check definition of collect's connections, [census.md#checks](census.md#checks)):
 
-- one `open` row for every new connection (live, history, audit, body fetch): `ok`, or `fail` with its reason (`timeout`, `dns`, `tls`, `http`, `blocked-address`, …), or the refused answer (`rate-limited`, `http` with its status), with `ms` and the phase times on the clock of [census.md#checks](census.md#checks), the address and family used, `cdn`, `host_sockets`, and the kept headers of an answer other than 101;
+- one `open` row for every new connection (live, history, audit, body fetch): `ok`, or `fail` with its reason (`timeout`, `no-name`, `dns`, `tls`, `http`, `blocked-address`, …), or the refused answer (`rate-limited`, `http` with its status), with `ms` and the phase times on the clock of [census.md#checks](census.md#checks), the address and family used, `cdn`, `host_sockets`, and the kept headers of an answer other than 101;
 - for a new live connection, one `read` row from the answer of its live `REQ`: `ok` on `EOSE` or an event, `CLOSED` with its prefix, or an `AUTH` challenge (an answer, [census.md#health-evidence](census.md#health-evidence)), with `auth_challenge`;
 - one `live` row per relay and 5-min UTC bucket in which a socket of collect to the relay (live, history or audit) received an `EVENT`, an `EOSE`, an `OK`, a `NEG-MSG` or a pong: `at` the first, `last_at` the last, `events` the `EVENT` count. It is written when the bucket ends, and at a clean stop for the bucket in progress. A plain restart inside a bucket adds no second row for it: what the new process receives in the rest of that bucket is in no row, at most the rest of one bucket per restart.
 
@@ -1049,7 +1049,7 @@ Permits protect the machine ([flow.md#permits](flow.md#permits)). These limits p
 | body fetch by id | collect | when the relay announced ids without a known body | `REQ` by ids with its `limit`, at most 500 ids each, inside the 18 a minute |
 | `open` + `read` | census | 12 (every 2 h while the socket delivers, else every 30 min), or none while collect's reconnects are the rounds ([census.md#cadence](census.md#cadence)) | 12 `REQ` |
 | NIP-11 document | census | 4 | — |
-| write probe (v0.5, only when turned on) | census | 4 | the `h` slot every 6 h, the `d` slot once a day in place of one `h` write; each written and read back ([census.md#write-probe](census.md#write-probe)) |
+| write probe (v0.5, only when turned on) | census | 1 | once a day: the event of the day before read again, the new one written and read back, on 3 connections ([census.md#write-probe](census.md#write-probe)) |
 
 A `paged` relay with a live socket gets no recent revisit; one without a live socket, or that ignores `limit:0`, gets one walk a day instead of 24 NEG sessions ([#recent-walk](#recent-walk)). A `down` relay gets only the failure ladder ([#backoff](#backoff)). A `dormant` relay gets one census check a day. A paused host gets nothing new until the pause ends.
 

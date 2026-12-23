@@ -182,6 +182,14 @@ CREATE TABLE candidate (                 -- URLs waiting for validation; no rela
   status            text NOT NULL CHECK (status IN ('waiting', 'expired'))
 );
 
+CREATE TABLE candidate_day (             -- the URLs found to be no relay: how many each UTC day, and why
+  day     date NOT NULL,                       -- of the last attempt
+  network text NOT NULL,
+  reason  text NOT NULL,                       -- candidate.last_reason of that attempt
+  urls    integer NOT NULL,                    -- the candidates that it made 'expired'
+  PRIMARY KEY (day, network, reason)
+);
+
 CREATE TABLE relay_state_log (           -- every change of state, health or round outcome
   relay      integer REFERENCES relay(id),
   at         timestamptz NOT NULL,

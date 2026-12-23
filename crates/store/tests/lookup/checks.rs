@@ -14,7 +14,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, CheckFilter, Collect, LookupError, Relays, SessionFilter};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{
-    CensusEpoch, CheckKind, CheckRow, HostCopy, ProbeSlot, RelayCopy, Round, Verify,
+    CensusEpoch, CheckKind, CheckRow, HostCopy, RelayCopy, Round, Verify,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -91,11 +91,10 @@ fn handshake(at: i64, port: u16, cert: u8, verify: Verify) -> CheckRow {
     }
 }
 
-fn probe(kind: CheckKind, at: i64, event: u8, slot: ProbeSlot) -> CheckRow {
+fn probe(kind: CheckKind, at: i64, event: u8) -> CheckRow {
     CheckRow {
         ms: Some(31),
         probe_event: Some([event; 32]),
-        probe_slot: Some(slot),
         ..row(kind, 1, at)
     }
 }
@@ -295,7 +294,6 @@ struct Own {
     prefix: String,
     country: String,
     probe_event: String,
-    probe_slot: String,
     probe_age_s: Option<u32>,
     conformance: Vec<String>,
     rule_version: u8,
@@ -315,7 +313,7 @@ async fn own(db: &TempDb, relay: u32, port: u16, ip: Ipv4Addr) -> BTreeMap<Strin
                CAST(certs.issuer_org AS String) AS issuer_org, ip_info.asn AS asn, \
                CAST(ip_info.as_org AS String) AS as_org, ip_info.prefix AS prefix, \
                toString(ip_info.country) AS country, lower(hex(assumeNotNull(c.probe_event))) AS probe_event, \
-               toString(c.probe_slot) AS probe_slot, c.probe_age_s AS probe_age_s, \
+               c.probe_age_s AS probe_age_s, \
                arrayMap(x -> CAST(x AS String), c.conformance) AS conformance, c.rule_version AS rule_version \
              FROM (SELECT * EXCEPT (ip), ip AS used, row_number() OVER (PARTITION BY type ORDER BY at DESC) AS n FROM checks \
                    WHERE method < 128 AND status IN ('ok', 'fail', 'unknown') \
@@ -336,7 +334,7 @@ fn entry(o: &Own) -> Value {
     let facts = match o.kind.as_str() {
         "read" => json!({ "ms": o.ms, "events": o.events }),
         "write" | "stored" | "retained" => json!({
-            "ms": o.ms, "probe_event": o.probe_event, "probe_slot": o.probe_slot, "probe_age_s": o.probe_age_s,
+            "ms": o.ms, "probe_event": o.probe_event, "probe_age_s": o.probe_age_s,
         }),
         "nip11" => json!({
             "software": null, "version": null, "declared_nips": null, "limitation": null, "retention": null,
@@ -397,11 +395,11 @@ async fn latest_every_type() {
                 events: Some(9),
                 ..row(CheckKind::Read, 2, at + 1)
             },
-            probe(CheckKind::Write, at, n, ProbeSlot::H),
-            probe(CheckKind::Stored, at + 5, n, ProbeSlot::H),
+            probe(CheckKind::Write, at, n),
+            probe(CheckKind::Stored, at + 5, n),
             CheckRow {
                 probe_age_s: Some(3600),
-                ..probe(CheckKind::Retained, at - 5, n, ProbeSlot::D)
+                ..probe(CheckKind::Retained, at - 5, n)
             },
             CheckRow {
                 conformance: vec!["cors".to_owned(), format!("rule-{n}")],
@@ -506,11 +504,11 @@ async fn checks_every_type() {
                 events: Some(1),
                 ..row(CheckKind::Read, 1, at)
             },
-            probe(CheckKind::Write, at, 1, ProbeSlot::H),
-            probe(CheckKind::Stored, at, 1, ProbeSlot::H),
+            probe(CheckKind::Write, at, 1),
+            probe(CheckKind::Stored, at, 1),
             CheckRow {
                 probe_age_s: Some(86_000),
-                ..probe(CheckKind::Retained, at, 2, ProbeSlot::D)
+                ..probe(CheckKind::Retained, at, 2)
             },
             CheckRow {
                 conformance: vec!["cors".to_owned()],
@@ -539,17 +537,11 @@ async fn checks_every_type() {
                     "phases_ms": { "dns": 18, "tcp": null, "tls": null, "upgrade": null } }),
         ),
         ("read", json!({ "events": 1 })),
-        (
-            "write",
-            json!({ "ms": 31, "probe_event": event(1), "probe_slot": "h" }),
-        ),
-        (
-            "stored",
-            json!({ "ms": 31, "probe_event": event(1), "probe_slot": "h" }),
-        ),
+        ("write", json!({ "ms": 31, "probe_event": event(1) })),
+        ("stored", json!({ "ms": 31, "probe_event": event(1) })),
         (
             "retained",
-            json!({ "ms": 31, "probe_event": event(2), "probe_slot": "d", "probe_age_s": 86_000 }),
+            json!({ "ms": 31, "probe_event": event(2), "probe_age_s": 86_000 }),
         ),
         (
             "nip11",
@@ -671,7 +663,7 @@ async fn latest_skips_and_cdn() {
     census(&db, pause).await;
     assert_eq!(latest(&store, PLAIN).await, before);
 
-    let mut answered = probe(CheckKind::Write, paused, 1, ProbeSlot::H);
+    let mut answered = probe(CheckKind::Write, paused, 1);
     answered.reason = Some(CheckReason::AfterAuth);
     let mut elsewhere = placed(CheckKind::Net, paused, SECOND);
     elsewhere.at_ms += 2;

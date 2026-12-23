@@ -27,7 +27,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Handle, Rate, Server, fixtures};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::discover::{Entered, candidate};
+use bigbrotr_store::discover::{Entered, Events, candidate};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use clock::{STILL, Virtual};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -109,7 +109,8 @@ impl Run {
         }
     }
 
-    /// Moves the clock to `ms` and sends a tick: the next pass is due from 10 minutes after the last one.
+    /// Moves the clock to `ms` and sends a tick: a pass is due 10 minutes after the first one, then an hour after
+    /// each.
     async fn tick_at(&self, ms: i64) {
         self.clock.set(ms);
         self.ticks.send(SystemTime::now()).await.unwrap();
@@ -280,12 +281,23 @@ async fn insert_day_position() {
     collected(&db, TODAY).await;
     let (old, link) = ("wss://old.example.com", "wss://link.example.com");
     let tags = format!("[['r', '{old}'], ['r', 'import:old']]");
-    event(&db, 0xa1, 10_002, TODAY, &tags, "").await;
+    // Two copies of it, not merged yet: it is one event.
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES events")
+        .execute()
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        event(&db, 0xa1, 10_002, TODAY, &tags, "").await;
+    }
     event(&db, 0xa2, 1, TODAY, &format!("[['r', '{link}']]"), "").await;
 
     let report = written(&store, T0).await;
     assert_eq!(report.new, BTreeMap::from([(Network::Clearnet, 1)]));
     assert_eq!(report.rejected, BTreeMap::from([(Rejection::BadScheme, 1)]));
+    let read = &report.read[0];
+    assert_eq!(read.source, Events::RelayLists);
+    assert_eq!((read.events, read.urls, read.distinct), (1, 2, 2));
     let (first, mentioned) = row(&db, old).await.unwrap();
     let json: serde_json::Value = serde_json::from_str(&first).unwrap();
     assert_eq!(

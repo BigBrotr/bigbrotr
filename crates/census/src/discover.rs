@@ -3,9 +3,9 @@
 //! The validation takes them from there.
 //!
 //! A pass (`pass`) reads each source by insert day from the position that its last pass left: every day that closed
-//! since once, then the open days again at each pass, as an event of today can still come. The census makes one every
-//! `EVERY_MS` (`Discoverer::run`), `bigbrotr relay discover` one when it is called; the job lock of
-//! `Store::discovery` lets one write at a time, and a pass with no `Queue` writes nothing and tells what it would.
+//! since once, then the open days again at each pass, as an event of today can still come. The census makes one an hour
+//! (`Discoverer::run`), `bigbrotr relay discover` one when it is called; the job lock of `Store::discovery` lets one
+//! write at a time, and a pass with no `Queue` writes nothing and tells what it would.
 //!
 //! The run reads two more sources, which `relay discover` does not: each directory once a day, one `GET` through the
 //! dial guard; and, when the file stores no event with relay URLs, a live subscription on `SUBSCRIPTIONS` relays, whose
@@ -50,8 +50,10 @@ use crate::validate::{self, Budget};
 
 /// At most this many new candidates per host name and UTC day (start value, docs/spec/census.md#sources).
 pub const HOST_URLS: u32 = 50;
-/// From the end of a pass of the census to the next one (docs/spec/census.md#sources).
-pub const EVERY_MS: i64 = 600_000;
+/// From the end of a pass of the census to the next one (docs/spec/census.md#sources): each reads the whole open day.
+pub const EVERY_MS: i64 = 3_600_000;
+/// The same after the first pass of a run: at the first start of an installation the events come after it.
+pub const FIRST_MS: i64 = 600_000;
 /// The URL texts of one transaction.
 const PART: usize = 1_000;
 const DAY_MS: i64 = 86_400_000;
@@ -75,6 +77,8 @@ const STORED_LIMIT: u32 = 500;
 const RANK_MS: i64 = 7 * DAY_MS;
 /// A relay whose subscription ended is not asked again for this long.
 const REST_MS: i64 = 3_600_000;
+/// The free places of the subscription are filled this long after the last time (start value).
+const FILL_MS: i64 = 600_000;
 /// A subscription with no message for this long is over: a socket that died tells nothing.
 const SILENCE: Duration = Duration::from_secs(1_800);
 /// The wait after each event of a subscription: at most 100 events a second of one relay are read and verified, and a
@@ -540,19 +544,21 @@ impl Counted {
 }
 
 impl<R: Resolve + Sync> Discoverer<'_, R> {
-    /// A pass at once, then one at the first of `ticks` that comes `EVERY_MS` after the last one, and the subscription
-    /// beside them. It never ends: the run drops it at its stop, at a lost lock and at a pause, and a transaction that
+    /// A pass at once, one at the first of `ticks` that comes `FIRST_MS` after it, then one `EVERY_MS` after each, and
+    /// the subscription beside them. It never ends: the run drops it at its stop, at a lost lock and at a pause, and a transaction that
     /// it cuts writes nothing.
     pub(crate) async fn run(&self, ticks: watch::Receiver<()>) {
         let heard = Mutex::new(Heard::default());
         let passes = async {
             let mut counted = Counted::default();
             let mut ticks = ticks.clone();
+            let mut wait = FIRST_MS;
             loop {
                 if let Err(e) = self.pass(&heard, &mut counted).await {
                     tracing::warn!(error = %e, "a discovery pass ended early: the next one goes on from its position");
                 }
-                self.wait(&mut ticks).await;
+                self.wait(&mut ticks, wait).await;
+                wait = EVERY_MS;
             }
         };
         if self.options.subscribe {
@@ -562,8 +568,8 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         }
     }
 
-    async fn wait(&self, ticks: &mut watch::Receiver<()>) {
-        let next = self.clock.now_ms().saturating_add(EVERY_MS);
+    async fn wait(&self, ticks: &mut watch::Receiver<()>, ms: i64) {
+        let next = self.clock.now_ms().saturating_add(ms);
         while self.clock.now_ms() < next {
             if ticks.changed().await.is_err() {
                 // The ticks of the run have ended, and the run with them.
@@ -711,7 +717,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         }
     }
 
-    /// Keeps the subscription on up to `SUBSCRIPTIONS` relays, chosen again at each pass time for the places that are
+    /// Keeps the subscription on up to `SUBSCRIPTIONS` relays, chosen again every `FILL_MS` for the places that are
     /// free.
     async fn subscription(&self, heard: &Mutex<Heard>, mut ticks: watch::Receiver<()>) {
         let mut open = FuturesUnordered::new();
@@ -743,7 +749,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                     }
                 }
             }
-            let next = self.wait(&mut ticks);
+            let next = self.wait(&mut ticks, FILL_MS);
             tokio::pin!(next);
             loop {
                 tokio::select! {

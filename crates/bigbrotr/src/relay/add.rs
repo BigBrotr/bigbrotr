@@ -351,7 +351,7 @@ async fn one<R: Resolve + Sync>(
     let at_ms = clock.now_ms();
     let outcome = validate::attempt(net, url, at_ms).await;
     let dialed = matches!(outcome, Outcome::Passed | Outcome::Failed(_));
-    let written = validate::written(attempts, &outcome, at_ms);
+    let written = validate::written(attempts, None, &outcome, at_ms);
     if let Some(v) = &written
         && !writes.relay_added(url, clock, v).await?
     {

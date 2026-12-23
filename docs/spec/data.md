@@ -83,7 +83,7 @@ Release: v0.1
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
 | `rank_runs`, `rank` | ClickHouse | record | one computation of the ranking; one key of one of the two newest converged runs ([statistics.md#rank](statistics.md#rank)): no rebuild gives them again, so a backup holds them | — | — | v0.10 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
-| `host`, `endpoint`, `relay`, `candidate` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
+| `host`, `endpoint`, `relay`, `candidate`, `candidate_day` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
 | `cursor`, `batch` | PostgreSQL | coordination | where one stream got to; one acknowledged epoch | — | — | v0.1 |
 | `wanted`, `wanted_count` | PostgreSQL | coordination | a NIP-77 id whose body is missing; the number of these ids by relay ([#wanted-count](#wanted-count)) | transient | — | v0.2 |
 | `epoch_journal`, `chain_token` | PostgreSQL | coordination | the sightings and, from v0.3, the samples of one epoch of collect that is not acknowledged ([flow.md#epoch](flow.md#epoch)); the token that ends every chain query id of collect ([#writer-stopped](#writer-stopped)) | transient; 1 row | — | v0.2 |
@@ -768,7 +768,7 @@ CREATE TABLE bigbrotr.checks (
                'duplicate' = 15, 'error' = 16, 'disabled' = 17, 'not-applicable' = 18,
                'no-database' = 19, 'dependency' = 20, 'monitor' = 21, 'missing' = 22,
                'replaced' = 23, 'after-auth' = 24, 'blocked-address' = 25, 'mute' = 26,
-               'unsupported' = 27) CODEC(LZ4), -- the closed list of census.md#check-result
+               'unsupported' = 27, 'no-name' = 28) CODEC(LZ4), -- the closed list of census.md#check-result
   reason_text LowCardinality(String) CODEC(LZ4), -- raw text, URL and IP replaced, at most 200 chars
   http_status Nullable(UInt16) CODEC(LZ4),
   ms          Nullable(UInt32) CODEC(LZ4),       -- open: TCP connect start to upgrade (no DNS); read: REQ to first
@@ -808,7 +808,6 @@ CREATE TABLE bigbrotr.checks (
   tls_version LowCardinality(Nullable(String)) CODEC(LZ4),
   ip_edition  LowCardinality(Nullable(String)) CODEC(LZ4), -- net, geo: edition of the address database -> ip_info
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
-  probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2) CODEC(LZ4),
   probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
   conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted (v0.5)
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows (v0.5)
@@ -882,7 +881,7 @@ Rules that the columns carry:
 - There is no boolean such as `ssl_valid`. TLS has one handshake with chain verification; `verify` is its result, and the certificate is read from the same handshake. Why: in the test corpus `ssl_valid` flips on 17,153 of 18,206 relays (measured), an error of measurement.
 - DNS answers are sorted and kept in typed arrays; the TTL is not stored. Why: 331,184 DNS documents in the test corpus become 6,972 without the TTL (measured).
 - NIP-11 change detection uses `doc_norm`, which drops `created_at_lower_limit` and `created_at_upper_limit`: 3,784 distinct documents in the test corpus become 2,230 (measured).
-- The write probe writes up to three rows per slot: `write` (the relay's answer), `stored` (read back on a second connection), and later `retained` (the event is still there, with `probe_age_s`). A `write` that is `ok` carries the reason `after-auth` when the write succeeded only after NIP-42 AUTH with the probe key ([census.md#write-probe](census.md#write-probe)).
+- The write probe writes up to three rows a day: `retained` (the event of the day before is still there, with `probe_age_s`), `write` (the relay's answer to the new one) and `stored` (that one read back on another connection). A `write` that is `ok` carries the reason `after-auth` when the write succeeded only after NIP-42 AUTH with the probe key ([census.md#write-probe](census.md#write-probe)).
 - **Rows of collect.** collect writes the outcome of each new connection it opens as a `checks` row through its writer, in its own epoch: type `open`, and `read` when it read, `method` = 128 (`collect-v1`), `round = 0`, the reason of [census.md#check-result](census.md#check-result) and `ms`; and one `live` row per relay and 5-min bucket in which its sockets delivered, with `at`, `last_at` and `events`. The census judges these rows by time, so a round that failed the canary discards the rows of its time ([census.md#health-evidence](census.md#health-evidence)). collect never writes relay state; `relay_status.failed_run` and `live_event_at` are only counters for `status`.
 - **The open clock.** `open.ms` starts at the TCP connect of the attempt that won and ends at the 101: `tcp_ms + tls_ms + upgrade_ms`. `dns_ms` is apart, so a cold or a cached resolution does not change a latency. `tcp_v4` and `tcp_v6` are written by the census only; collect writes `family` and leaves them `''`.
 - **Kept headers.** `retry_after`, `server`, `cf_mitigated` and `via` are kept only from an upgrade answer other than 101; they tell an nginx limit from an upstream that is gone, and a CDN bot challenge from an operator who refuses ([census.md#refusals](census.md#refusals)).
@@ -1082,6 +1081,14 @@ CREATE TABLE candidate (                 -- URLs waiting for validation; no rela
   next_attempt_at   timestamptz,
   last_reason       text,
   status            text NOT NULL CHECK (status IN ('waiting', 'expired'))
+);
+
+CREATE TABLE candidate_day (             -- the URLs found to be no relay: how many each UTC day, and why
+  day     date NOT NULL,                       -- of the last attempt
+  network text NOT NULL,
+  reason  text NOT NULL,                       -- candidate.last_reason of that attempt
+  urls    integer NOT NULL,                    -- the candidates that it made 'expired'
+  PRIMARY KEY (day, network, reason)
 );
 
 CREATE TABLE relay_state_log (           -- every change of state, health or round outcome
@@ -1434,7 +1441,7 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: the cursors stay behind and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `wanted_count`, `governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `disk_day`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, `seen`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, `open_epoch`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`own_events`, `own_event_send`)
+Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `wanted_count`, `governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `disk_day`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, `seen`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, `open_epoch`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`candidate_day`, `own_events`, `own_event_send`)
 
 `host` holds only its identity columns, and its key (`id`) and `name` are settled at the tag `0.1.0` and frozen at v1.0. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 

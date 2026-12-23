@@ -24,7 +24,7 @@ use crate::coverage::unix_ms;
 use crate::pg::Again;
 use crate::pg::rows::candidate::{self, Candidate};
 use crate::pg::rows::relay_state::Change;
-use crate::writer::{CheckKind, CheckRow, ProbeSlot};
+use crate::writer::{CheckKind, CheckRow};
 use crate::{Error, Store, ch_error, pg_error};
 
 type BoxError = Box<dyn std::error::Error + Sync + Send>;
@@ -166,7 +166,6 @@ pub struct ProbeRow {
     /// `write`: the answer came after the `AUTH` of the probe.
     pub authed: bool,
     pub event: Option<[u8; 32]>,
-    pub slot: Option<ProbeSlot>,
 }
 
 /// The newest rows of each check type that `Store::probe_rows` reads of a relay: the writes of two days.
@@ -720,7 +719,6 @@ impl Store {
             reason_word: String,
             authed: bool,
             probe_event: Option<[u8; 32]>,
-            slot_word: String,
         }
         let at = "read the rows of the write probe";
         let rows: Vec<R> = self
@@ -729,7 +727,7 @@ impl Store {
                 "SELECT * FROM ( \
                    SELECT relay, type = 'write' AS is_write, toUnixTimestamp64Milli(at) AS at_ms, \
                      toString(status) AS status_word, toString(reason) AS reason_word, auth_challenge = 1 AS authed, \
-                     probe_event, toString(probe_slot) AS slot_word \
+                     probe_event \
                    FROM checks \
                    WHERE type IN ('write', 'retained') AND at >= fromUnixTimestamp64Milli(?) \
                    ORDER BY relay, is_write, at_ms DESC LIMIT ? BY relay, is_write) \
@@ -753,11 +751,6 @@ impl Store {
                     reason: reason(&r.reason_word, at)?,
                     authed: r.authed,
                     event: r.probe_event,
-                    slot: match r.slot_word.as_str() {
-                        "h" => Some(ProbeSlot::H),
-                        "d" => Some(ProbeSlot::D),
-                        _ => None,
-                    },
                 })
             })
             .collect()

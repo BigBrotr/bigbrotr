@@ -11,7 +11,8 @@ mod nip66 {
 
     use bigbrotr_census::installation::Installation;
     use bigbrotr_census::nip66::{
-        self, AGE_MAX_S, FREQUENCY_S, LIFE_S, Limits, Observed, Publish, Report, announced,
+        self, AGE_MAX_S, FREQUENCY_S, LIFE_S, Limits, Observed, PROBE_AGE_MAX_S, Publish, Report,
+        announced,
     };
     use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
     use bigbrotr_core::relay_state::{CheckReason, Outcome, Round};
@@ -222,7 +223,8 @@ mod nip66 {
     }
 
     /// Reads a 30166 by the rules of docs/spec/nip66.md that hold for every one: a canonical `d` that is not secret, the
-    /// form of each `c` tag, no value without its `c … ok`, no value older than 28,800 s, no `expiration` tag.
+    /// form of each `c` tag, no value without its `c … ok`, no value older than 28,800 s (of the write probe 90,000 s), no
+    /// `expiration` tag.
     fn read(t: &Template) {
         message(t);
         assert_eq!(t.kind.0, 30_166);
@@ -241,8 +243,12 @@ mod nip66 {
         for c in named(t, "c") {
             assert!(told.insert(c[0].clone()), "two tags of one check: {c:?}");
             let time = c.get(2).map_or("", String::as_str);
+            let max = match &*c[0] {
+                "write" | "stored" | "retained" => 90_000,
+                _ => 28_800,
+            };
             assert!(
-                time.is_empty() || time.parse::<i64>().unwrap() >= created_at - 28_800,
+                time.is_empty() || time.parse::<i64>().unwrap() >= created_at - max,
                 "{c:?}"
             );
             match &*c[1] {
@@ -327,10 +333,10 @@ mod nip66 {
             ms: Some(198),
             ..ok(CheckKind::Write, 1_796_821_400)
         });
-        w.checks.push(ok(CheckKind::Stored, 1_796_821_400));
+        w.checks.push(ok(CheckKind::Stored, 1_796_821_401));
         w.checks.push(CheckRow {
-            probe_age_s: Some(3_594),
-            ..ok(CheckKind::Retained, 1_796_824_994)
+            probe_age_s: Some(86_390),
+            ..ok(CheckKind::Retained, 1_796_821_399)
         });
         w.document(1_796_824_803, content);
         w.checks.push(CheckRow {
@@ -602,7 +608,7 @@ mod nip66 {
             .iter()
             .position(|c| c.kind == CheckKind::Write)
             .unwrap();
-        w.checks[last].at_ms = (T - AGE_MAX_S) * 1_000;
+        w.checks[last].at_ms = (T - PROBE_AGE_MAX_S) * 1_000;
         assert_eq!(required(&w), "!auth !payment !writes pow 28");
         w.checks[last].at_ms -= 1;
         assert_eq!(required(&w), nip11);
@@ -1000,7 +1006,7 @@ mod nip66 {
     }
 
     // Property: a check whose newest row is `skip`, `unknown`, in an unknown round, a refusal of the dial guard, or older
-    // than 28,800 s has no `c` tag and gives no value, also when an older row of it was `ok`; each other check keeps
+    // than 28,800 s (25 h for the three of the write probe) has no `c` tag and gives no value, also when an older row of it was `ok`; each other check keeps
     // its tags. A row of another relay, of another host, of another port or of collect counts for nothing. A `fail`
     // carries its reason and no value; the reason of a certificate is its `verify`, and `tls` when the handshake
     // failed. Source of truth: the table of docs/spec/nip66.md#internal-model, #rules (G3, G4).
@@ -1062,7 +1068,11 @@ mod nip66 {
             }
             let mut old = w.clone();
             let i = old.checks.iter().position(|c| c.kind == kind).unwrap();
-            old.checks[i].at_ms = (T - AGE_MAX_S - 1) * 1_000;
+            let max = match kind {
+                Write | Stored | Retained => PROBE_AGE_MAX_S,
+                _ => AGE_MAX_S,
+            };
+            old.checks[i].at_ms = (T - max - 1) * 1_000;
             gone(&old.build(&p).unwrap().event, name);
             old.checks[i].at_ms += 1_000;
             assert_eq!(

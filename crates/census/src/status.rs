@@ -27,6 +27,8 @@ use crate::cycle::SLICE_MS;
 use crate::installation::Installation;
 
 const DAY: Duration = Duration::from_secs(86_400);
+/// The days of `no_relay_30d`, the day of the read included.
+const NO_RELAY_DAYS: u32 = 30;
 /// The networks in the order of the document (docs/spec/census.md#networks).
 const NETWORKS: [Network; 4] = [Network::Clearnet, Network::Tor, Network::I2p, Network::Loki];
 
@@ -59,6 +61,8 @@ pub struct Beside {
     /// The median open of 24 h of the `active` and `dormant` relays of each of `NETWORKS`; `None`: no `ok` open.
     pub open_p50: [Option<u32>; NETWORKS.len()],
     pub life: Life,
+    /// The URLs found to be no relay in 30 days, by reason.
+    pub no_relay: Vec<(String, u64)>,
     /// `None` when the probe is off, also with rows of a time when it was on.
     pub writes: Option<Writes>,
     /// `None` when publication is off, also with events of a time when it was on.
@@ -116,6 +120,9 @@ pub async fn beside(
         // One of each set.
         open_p50: open_p50.try_into().unwrap_or_default(),
         life: store.life_since(since).await?,
+        no_relay: store
+            .no_relay_since(now - DAY * (NO_RELAY_DAYS - 1))
+            .await?,
         writes,
         own_events,
     })
@@ -178,6 +185,7 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
         canary,
         open_p50,
         life,
+        no_relay,
         writes,
         own_events,
     } = beside;
@@ -315,6 +323,13 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
             went_down: life.went_down,
             came_back: life.came_back,
         },
+        no_relay_30d: no_relay
+            .iter()
+            .map(|(reason, urls)| NoRelay {
+                reason: reason.clone(),
+                urls: *urls,
+            })
+            .collect(),
         probe: Probe {
             on: writes.is_some(),
             relays_24h: writes.map(|w| w.relays),
@@ -387,6 +402,9 @@ pub struct CensusStatusDoc {
     pub vantage: Vantage,
     pub checks: Checks,
     pub last_24h: Last24h,
+    /// The URLs found to be no relay (`expired`) in the last 30 UTC days, today included, by the reason of the last attempt:
+    /// the most frequent first.
+    pub no_relay_30d: Vec<NoRelay>,
     pub probe: Probe,
     pub publish: Publish,
 }
@@ -451,6 +469,14 @@ pub struct Dormant {
     pub addresses_cdn: u64,
     /// Relays made `dormant` by 30 days of refusals (`refused-30d`).
     pub refused: u64,
+}
+
+/// The URLs of the network whose last attempt failed for one reason (docs/spec/census.md#validation).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NoRelay {
+    /// The word of docs/spec/census.md#check-result, with the HTTP status after it.
+    pub reason: String,
+    pub urls: u64,
 }
 
 /// The relays of one network. The first four are its `active` relays, each in one of them: a relay that refuses this

@@ -885,61 +885,61 @@ async fn show_every_check() {
             "read",
             17,
             0,
-            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, '', []",
+            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, []",
         ),
         (
             "write",
             17,
             0,
-            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'h', []"),
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, []"),
         ),
         (
             "stored",
             17,
             0,
-            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'h', []"),
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, []"),
         ),
         (
             "retained",
             17,
             0,
-            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'd', []"),
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, []"),
         ),
         (
             "nip11",
             17,
             0,
-            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, '', ['cors']",
+            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, ['cors']",
         ),
         (
             "http",
             17,
             0,
-            "101, 'nginx\\x1b[31m', [], NULL, '', NULL, NULL, NULL, '', []",
+            "101, 'nginx\\x1b[31m', [], NULL, '', NULL, NULL, NULL, []",
         ),
         (
             "dns",
             0,
             0,
-            "NULL, NULL, ['192.0.2.1'], NULL, '', NULL, NULL, NULL, '', []",
+            "NULL, NULL, ['192.0.2.1'], NULL, '', NULL, NULL, NULL, []",
         ),
         (
             "ssl",
             0,
             443,
-            &format!("NULL, NULL, [], {cert}, 'ok', NULL, NULL, NULL, '', []"),
+            &format!("NULL, NULL, [], {cert}, 'ok', NULL, NULL, NULL, []"),
         ),
         (
             "net",
             0,
             0,
-            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, '', []",
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, []",
         ),
         (
             "geo",
             0,
             0,
-            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, '', []",
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, []",
         ),
     ]
     .map(|(kind, relay, port, facts)| {
@@ -950,7 +950,7 @@ async fn show_every_check() {
     for sql in [
         format!(
             "INSERT INTO checks (type, host, relay, at, port, round, monitor, method, status, http_status, server, a, \
-               cert, verify, ip, ip_edition, probe_event, probe_slot, conformance) VALUES {}",
+               cert, verify, ip, ip_edition, probe_event, conformance) VALUES {}",
             rows.join(", ")
         ),
         format!(

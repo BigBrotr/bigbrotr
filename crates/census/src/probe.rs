@@ -2,13 +2,14 @@
 //! key that it does not know. It is on when the dialer of the run has the probe key (`Net::with_probe`), and it runs
 //! beside the checks of a round (`Checks::round`), whose rows it adds to.
 //!
-//! The day of a relay has four slots at fixed times of the installation, so a restart moves none: the first is `d`, the
-//! others are `h`. Each slot has at most one write, in its first hour (`LATE_MS`). A slot whose time came before the
-//! run began has none: the run cannot know whether the open round of the run before, which is not stored, had it.
+//! A relay gets one probe a day, on three connections: a read of the event of the day before, the write of the new one,
+//! which replaces it, and a read of that. Its time of the day is fixed by the installation, so a restart moves none, and
+//! the probe starts in the `LATE_MS` from there. A day whose time came before the run began has none: the run cannot
+//! know whether the open round of the run before, which is not stored, had it.
 //!
 //! What a probe has to know of the ones before it (`Past`) comes from their `checks` rows: the rows of the runs before,
 //! read at the first round, and then its own, taken in the same way. So a restart forgets neither the events to read
-//! again, nor a rate limit, nor a run of refusals.
+//! again nor a run of refusals.
 //!
 //! Every key byte stays in the `Signer`. The message of an `OK` is relay text: its prefix is the reason, and its text
 //! goes into `reason_text` as every relay text does (`monitor::clean`).
@@ -28,7 +29,7 @@ use bigbrotr_net::read_back::{Again, Ask, Found, ReadBack};
 use bigbrotr_store::Store;
 use bigbrotr_store::census_reads::{CensusRelay, ProbeRow};
 use bigbrotr_store::chain::Clock;
-use bigbrotr_store::writer::{CheckKind, CheckRow, ProbeSlot};
+use bigbrotr_store::writer::{CheckKind, CheckRow};
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
@@ -39,68 +40,33 @@ use crate::installation::Installation;
 use crate::monitor::{self, METHOD, NOTICE_TEXT};
 use crate::part::{Share, Use};
 
-/// NIP-78, addressable: a write replaces the event of its slot.
+/// NIP-78, addressable: a write replaces the event before it.
 pub const KIND: Kind = Kind(30078);
+/// The `d` tag of the event.
+pub const D: &str = "nip66-probe";
 /// What the event says to the operator who reads it.
-pub const CONTENT: &str = "BigBrotr write probe. One event per slot, replaced every 6 h (slot h) or every day (slot \
-     d). How BigBrotr reads relays: https://bigbrotr.com/operators";
+pub const CONTENT: &str = "BigBrotr write probe. One event, replaced every day. How BigBrotr reads relays: \
+     https://bigbrotr.com/operators";
+/// The life of the event in its `expiration` tag: longer than the time to its second read.
+const LIFE_S: u64 = 3 * 86_400;
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
-/// A write each this long: four a day (start value).
-const SLOT_MS: i64 = 6 * HOUR_MS;
-/// A write that has to wait (a pause of the host, its budget) goes out this long after the time of its slot at the
-/// latest: the read 1 h after it still comes before the next slot.
-const LATE_MS: i64 = HOUR_MS;
-/// The slots of a relay lie this long after its check points: the `open` and `read` of the relay do not wait for the
+/// A probe that has to wait (a pause of the host, its budget) starts this long after its time at the latest (start value).
+const LATE_MS: i64 = 6 * HOUR_MS;
+/// The time of a relay lies this long after a check point of it: the `open` and `read` of the relay do not wait for the
 /// requests of its probe.
 const SHIFT_MS: i64 = 15 * 60_000;
-/// The event of slot `h` is read again this long after its write.
-const H_READ_MS: i64 = HOUR_MS;
-/// No probe on a relay this long after a write that it answered with `rate-limited`.
-const RATE_LIMITED_MS: i64 = DAY_MS;
 /// After this many writes in a row that a relay refused with one fixed answer, a write each `WEEK_MS` (start values).
 const FIXED_RUN: u32 = 3;
 const WEEK_MS: i64 = 7 * DAY_MS;
 /// The rows of the runs before are read back this far: a run of three weekly refusals, and a week of a stopped census.
 const PAST_MS: i64 = 4 * WEEK_MS;
 
-/// The `d` tag of a slot.
-fn d(slot: ProbeSlot) -> &'static str {
-    match slot {
-        ProbeSlot::H => "nip66-probe:h",
-        ProbeSlot::D => "nip66-probe:d",
-    }
-}
-
-/// The life of the event of a slot in its `expiration` tag: longer than the time to its second read.
-fn life_s(slot: ProbeSlot) -> u64 {
-    match slot {
-        ProbeSlot::H => 3 * 3_600,
-        ProbeSlot::D => 3 * 86_400,
-    }
-}
-
-/// One slot of a relay: the time from which its write is due.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Slot {
-    start_ms: i64,
-    slot: ProbeSlot,
-}
-
-impl Slot {
-    /// The slot of `relay` that holds `at_ms`.
-    fn at(of: Installation, relay: RelayId, at_ms: i64) -> Slot {
-        let phase = of.offset(relay, DAY_MS) + SHIFT_MS;
-        let nth = (at_ms - phase).div_euclid(SLOT_MS);
-        Slot {
-            start_ms: phase + nth * SLOT_MS,
-            slot: match nth.rem_euclid(DAY_MS / SLOT_MS) {
-                0 => ProbeSlot::D,
-                _ => ProbeSlot::H,
-            },
-        }
-    }
+/// The time of the probe of `relay` in the day that holds `at_ms`: the last one up to it.
+fn time(of: Installation, relay: RelayId, at_ms: i64) -> i64 {
+    let phase = of.offset(relay, DAY_MS) + SHIFT_MS;
+    phase + (at_ms - phase).div_euclid(DAY_MS) * DAY_MS
 }
 
 /// An event that a relay took and that is not read a second time yet.
@@ -124,41 +90,27 @@ impl Taken {
 struct Past {
     /// The start of the last write.
     written_ms: Option<i64>,
-    /// No probe before this time.
-    quiet_until_ms: i64,
-    h: Option<Taken>,
-    d: Option<Taken>,
+    taken: Option<Taken>,
     /// The writes at the end that the relay refused with one fixed answer, and their number.
     refused: Option<(CheckReason, u32)>,
-    /// The slot of a write of this run whose `stored` read did not come yet.
-    unread: Option<ProbeSlot>,
+    /// A write of this run whose `stored` read did not come yet.
+    unread: bool,
 }
 
 /// What a round does on a relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     /// The `stored` read that a round before left.
-    Stored(ProbeSlot),
-    /// The `retained` read of slot `h`.
-    Retained,
-    /// The write of a slot: the `retained` read of the event that it replaces before it, `stored` after it.
-    Write(ProbeSlot),
+    Stored,
+    /// The probe of a day: the `retained` read of the event that it replaces, the write, then `stored`.
+    Write,
 }
 
 impl Past {
-    fn taken(&mut self, slot: ProbeSlot) -> &mut Option<Taken> {
-        match slot {
-            ProbeSlot::H => &mut self.h,
-            ProbeSlot::D => &mut self.d,
-        }
-    }
-
     /// Takes a `write` or a `retained` row, in the order of their times.
     fn take(&mut self, row: &ProbeRow) {
-        let Some(slot) = row.slot else { return };
         if row.kind == CheckKind::Retained {
-            let read = |e: &Taken| Some(e.id) == row.event;
-            self.taken(slot).take_if(|e| read(e));
+            self.taken.take_if(|e| Some(e.id) == row.event);
             return;
         }
         self.written_ms = Some(row.at_ms);
@@ -167,17 +119,14 @@ impl Past {
             (CheckStatus::Skip | CheckStatus::Unknown, _) => {}
             (CheckStatus::Ok, reason) => {
                 self.refused = None;
-                *self.taken(slot) = row.event.map(|id| Taken {
+                self.taken = row.event.map(|id| Taken {
                     id,
                     at_ms: row.at_ms,
                     after_auth: reason == Some(CheckReason::AfterAuth),
                 });
             }
             (CheckStatus::Fail, reason) => {
-                *self.taken(slot) = None;
-                if reason == Some(CheckReason::RateLimited) {
-                    self.quiet_until_ms = row.at_ms.saturating_add(RATE_LIMITED_MS);
-                }
+                self.taken = None;
                 self.refused = reason.filter(|r| fixed(*r, row.authed)).map(|r| {
                     let before = self.refused.filter(|(b, _)| *b == r).map_or(0, |(_, n)| n);
                     (r, before.saturating_add(1))
@@ -186,18 +135,18 @@ impl Past {
         }
     }
 
-    /// The start of the first slot after the last write that has a write.
+    /// The time of the first probe after the last write.
     fn next_ms(&self, of: Installation, relay: RelayId) -> i64 {
         let Some(at) = self.written_ms else {
             return i64::MIN;
         };
         let weekly = self.refused.is_some_and(|(_, n)| n >= FIXED_RUN);
-        Slot::at(of, relay, at).start_ms + if weekly { WEEK_MS } else { SLOT_MS }
+        time(of, relay, at) + if weekly { WEEK_MS } else { DAY_MS }
     }
 
-    /// The step of `relay` in the round that goes on from `begins` to `finished`, and its time. `from_ms`: a slot
-    /// before it has no write. `signs`: whether the probe key may sign (`may_sign`); while it may not, the read-backs
-    /// wait and hold up no slot.
+    /// The step of `relay` in the round that goes on from `begins` to `finished`, and its time. `from_ms`: a time before
+    /// it has no probe. `signs`: whether the probe key may sign (`may_sign`); while it may not, the read-back waits and
+    /// holds up no probe.
     fn due(
         &self,
         of: Installation,
@@ -206,22 +155,13 @@ impl Past {
         (begins, finished): (i64, i64),
         signs: bool,
     ) -> Option<(i64, Step)> {
-        if begins < self.quiet_until_ms {
-            return None;
+        if self.unread && signs {
+            return Some((begins, Step::Stored));
         }
-        if let Some(slot) = self.unread.filter(|_| signs) {
-            return Some((begins, Step::Stored(slot)));
-        }
-        if let Some(event) = self.h.filter(|_| signs) {
-            let at = event.at_ms.saturating_add(H_READ_MS);
-            if at < finished {
-                return Some((at.max(begins), Step::Retained));
-            }
-        }
-        let Slot { start_ms, slot } = Slot::at(of, relay, finished - 1);
+        let start_ms = time(of, relay, finished - 1);
         let due = start_ms >= self.next_ms(of, relay).max(from_ms)
             && begins < start_ms.saturating_add(LATE_MS);
-        due.then(|| (start_ms.max(begins), Step::Write(slot)))
+        due.then(|| (start_ms.max(begins), Step::Write))
     }
 }
 
@@ -261,10 +201,10 @@ impl Declared {
         }
     }
 
-    /// Whether the event `e` of `slot` is past its `expiration` at `now_ms`.
-    fn expired(&self, slot: ProbeSlot, e: &Taken, now_ms: i64) -> bool {
+    /// Whether the event `e` is past its `expiration` at `now_ms`.
+    fn expired(&self, e: &Taken, now_ms: i64) -> bool {
         let now_s = u64::try_from(now_ms.div_euclid(1000)).unwrap_or(0);
-        self.expiration && now_s >= e.created_s() + life_s(slot)
+        self.expiration && now_s >= e.created_s() + LIFE_S
     }
 }
 
@@ -379,7 +319,7 @@ impl Probes {
         }
     }
 
-    /// The time from which a slot has a write, once the rows of the runs before are taken: the start of the first
+    /// The time from which a relay has a probe, once the rows of the runs before are taken: the start of the first
     /// round of this run.
     async fn before(&self, store: &Store, started: i64) -> Result<i64, bigbrotr_store::Error> {
         let known = self
@@ -400,15 +340,15 @@ impl Probes {
 
     /// The rows of one step. A step that has to wait gives none, and the next round takes it again.
     ///
-    /// While the clock of this host is wrong the probe key signs nothing: a slot has a `write` row that says so, and a
+    /// While the clock of this host is wrong the probe key signs nothing: a probe has a `write` row that says so, and a
     /// read-back waits, as the AUTH that it may need states the time too and the refusal of it would be no fact of the
     /// relay (docs/spec/nip66.md#enable, "The clock").
     async fn step<R: Resolve + Sync>(&self, w: Work<'_, R>, step: Step) -> Vec<CheckRow> {
         if !may_sign(w.net.clock_offset_s()) {
-            let Step::Write(slot) = step else {
+            if step == Step::Stored {
                 return Vec::new();
-            };
-            let mut row = w.row(CheckKind::Write, w.clock.now_ms(), slot, None);
+            }
+            let mut row = w.row(CheckKind::Write, w.clock.now_ms(), None);
             (row.status, row.reason) = (CheckStatus::Skip, Some(CheckReason::Monitor));
             self.past(w.relay.id, |p| p.take(&fact(&row)));
             return vec![row];
@@ -417,34 +357,30 @@ impl Probes {
         let Some(_unit) = w.net.parts.unit(host, Use::Probe, now_ms) else {
             return Vec::new();
         };
-        match step {
-            Step::Stored(slot) => self.stored(&w, slot).await.into_iter().collect(),
-            Step::Retained => self.retained(&w, ProbeSlot::H).await.into_iter().collect(),
-            Step::Write(slot) => {
-                let mut rows = Vec::new();
-                if self.past(w.relay.id, |p| p.taken(slot).is_some()) {
-                    match self.retained(&w, slot).await {
-                        Some(row) => rows.push(row),
-                        // Its event is replaced only once it was read.
-                        None => return rows,
-                    }
+        let mut rows = Vec::new();
+        if step == Step::Write {
+            if self.past(w.relay.id, |p| p.taken.is_some()) {
+                match self.retained(&w).await {
+                    Some(row) => rows.push(row),
+                    // Its event is replaced only once it was read.
+                    None => return rows,
                 }
-                rows.extend(self.write(&w, slot).await);
-                if self.past(w.relay.id, |p| p.unread == Some(slot)) {
-                    rows.extend(self.stored(&w, slot).await);
-                }
-                rows
             }
+            rows.extend(self.write(&w).await);
         }
+        if self.past(w.relay.id, |p| p.unread) {
+            rows.extend(self.stored(&w).await);
+        }
+        rows
     }
 
-    /// `write`: the new event of `slot`, and the answer of the relay. `None`: it has to wait.
-    async fn write<R: Resolve + Sync>(&self, w: &Work<'_, R>, slot: ProbeSlot) -> Option<CheckRow> {
+    /// `write`: the new event, and the answer of the relay. `None`: it has to wait.
+    async fn write<R: Resolve + Sync>(&self, w: &Work<'_, R>) -> Option<CheckRow> {
         // An `EVENT` is no request of docs/spec/collect.md#limits: its turn asks for no room.
         let turn = w.net.host_turn(&w.relay.url).await;
         let (at_ms, opened, _place) = w.open(turn).await?;
-        let event = event(w.signer, slot, at_ms, w.declared.expiration);
-        let mut row = w.row(CheckKind::Write, at_ms, slot, Some(event.id));
+        let event = event(w.signer, at_ms, w.declared.expiration);
+        let mut row = w.row(CheckKind::Write, at_ms, Some(event.id));
         match opened {
             Err(why) => w.dependency(&mut row, why).await,
             Ok(opened) => {
@@ -461,47 +397,39 @@ impl Probes {
         }
         self.past(w.relay.id, |p| {
             p.take(&fact(&row));
-            p.unread = (row.status == CheckStatus::Ok).then_some(slot);
+            p.unread = row.status == CheckStatus::Ok;
         });
         Some(row)
     }
 
-    /// `stored`: the event of the last write of `slot`, on a second connection. `None`: it has to wait.
-    async fn stored<R: Resolve + Sync>(
-        &self,
-        w: &Work<'_, R>,
-        slot: ProbeSlot,
-    ) -> Option<CheckRow> {
-        let e = self.past(w.relay.id, |p| *p.taken(slot))?;
-        let (at_ms, read) = self.read_back(w, slot, &e, Again::Id).await?;
-        let mut row = w.row(CheckKind::Stored, at_ms, slot, Some(EventId(e.id)));
+    /// `stored`: the event of the last write, on another connection. `None`: it has to wait.
+    async fn stored<R: Resolve + Sync>(&self, w: &Work<'_, R>) -> Option<CheckRow> {
+        let e = self.past(w.relay.id, |p| p.taken)?;
+        let (at_ms, read) = self.read_back(w, &e, Again::Id).await?;
+        let mut row = w.row(CheckKind::Stored, at_ms, Some(EventId(e.id)));
         if let Some(back) = w.answered(&mut row, read).await {
             (row.status, row.reason) = match back {
                 Found::Event => (CheckStatus::Ok, None),
                 _ => absent(&e),
             };
         }
-        self.past(w.relay.id, |p| p.unread = None);
+        self.past(w.relay.id, |p| p.unread = false);
         Some(row)
     }
 
-    /// `retained`: the event of `slot` some time after its write. `None`: it has to wait.
-    async fn retained<R: Resolve + Sync>(
-        &self,
-        w: &Work<'_, R>,
-        slot: ProbeSlot,
-    ) -> Option<CheckRow> {
+    /// `retained`: the event of the last probe, a day or more after its write. `None`: it has to wait.
+    async fn retained<R: Resolve + Sync>(&self, w: &Work<'_, R>) -> Option<CheckRow> {
         const EXPIRED: (CheckStatus, Option<CheckReason>) =
             (CheckStatus::Skip, Some(CheckReason::NotApplicable));
-        let e = self.past(w.relay.id, |p| *p.taken(slot))?;
+        let e = self.past(w.relay.id, |p| p.taken)?;
         let now_ms = w.clock.now_ms();
-        let row = if w.declared.expired(slot, &e, now_ms) {
-            let mut row = w.row(CheckKind::Retained, now_ms, slot, Some(EventId(e.id)));
+        let row = if w.declared.expired(&e, now_ms) {
+            let mut row = w.row(CheckKind::Retained, now_ms, Some(EventId(e.id)));
             (row.status, row.reason) = EXPIRED;
             row
         } else {
-            let (at_ms, read) = self.read_back(w, slot, &e, Again::Address).await?;
-            let mut row = w.row(CheckKind::Retained, at_ms, slot, Some(EventId(e.id)));
+            let (at_ms, read) = self.read_back(w, &e, Again::Address).await?;
+            let mut row = w.row(CheckKind::Retained, at_ms, Some(EventId(e.id)));
             if let Some(back) = w.answered(&mut row, read).await {
                 (row.status, row.reason) = match back {
                     Found::Event => {
@@ -511,7 +439,7 @@ impl Probes {
                         (CheckStatus::Ok, None)
                     }
                     // It expired while it was read.
-                    _ if w.declared.expired(slot, &e, w.clock.now_ms()) => EXPIRED,
+                    _ if w.declared.expired(&e, w.clock.now_ms()) => EXPIRED,
                     Found::Other => (CheckStatus::Fail, Some(CheckReason::Replaced)),
                     _ => absent(&e),
                 };
@@ -527,7 +455,6 @@ impl Probes {
     async fn read_back<R: Resolve + Sync>(
         &self,
         w: &Work<'_, R>,
-        slot: ProbeSlot,
         e: &Taken,
         again: Again,
     ) -> Option<(i64, Result<ReadBack, Answer>)> {
@@ -541,7 +468,7 @@ impl Probes {
             id: EventId(e.id),
             kind: KIND,
             author: w.signer.public_key(),
-            d: d(slot),
+            d: D,
             again,
             challenge: e.after_auth || w.declared.auth,
         };
@@ -585,18 +512,11 @@ impl<R: Resolve + Sync> Work<'_, R> {
     }
 
     /// `event`: the one that the check is about; `None`: none was made.
-    fn row(
-        &self,
-        kind: CheckKind,
-        at_ms: i64,
-        slot: ProbeSlot,
-        event: Option<EventId>,
-    ) -> CheckRow {
+    fn row(&self, kind: CheckKind, at_ms: i64, event: Option<EventId>) -> CheckRow {
         let (host, relay) = (self.relay.host, self.relay.id.0);
         CheckRow {
             method: METHOD,
             probe_event: event.map(|e| e.0),
-            probe_slot: Some(slot),
             ..CheckRow::new(kind, host, relay, at_ms, CheckStatus::Ok)
         }
     }
@@ -654,12 +574,12 @@ fn absent(e: &Taken) -> (CheckStatus, Option<CheckReason>) {
     }
 }
 
-/// The event of `slot`, created in the second that holds `at_ms`.
-fn event(signer: &Signer, slot: ProbeSlot, at_ms: i64, expiration: bool) -> Event {
+/// The event of a probe, created in the second that holds `at_ms`.
+fn event(signer: &Signer, at_ms: i64, expiration: bool) -> Event {
     let created_at = u64::try_from(at_ms.div_euclid(1000)).unwrap_or(0);
-    let mut tags = vec![vec!["d".to_owned(), d(slot).to_owned()]];
+    let mut tags = vec![vec!["d".to_owned(), D.to_owned()]];
     if expiration {
-        let end = created_at + life_s(slot);
+        let end = created_at + LIFE_S;
         tags.push(vec!["expiration".to_owned(), end.to_string()]);
     }
     let template = Template {
@@ -719,6 +639,36 @@ fn fact(row: &CheckRow) -> ProbeRow {
         reason: row.reason,
         authed: row.auth_challenge,
         event: row.probe_event,
-        slot: row.probe_slot,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a probe that has to wait can start until 6 h after its time, and later that day not at all; a run that
+    // began after the time of a relay has no probe of that day, and one in the millisecond of it has.
+    #[test]
+    fn a_probe_starts_in_the_six_hours_from_its_time() {
+        let (of, relay) = (Installation::new(7), RelayId(3));
+        let at = time(of, relay, 1_796_853_600_000);
+        let due = |past: &Past, from_ms, begins: i64| {
+            past.due(of, relay, from_ms, (begins, begins + 300_000), true)
+        };
+        let new = Past::default();
+        assert_eq!(due(&new, at, at - 60_000), Some((at, Step::Write)));
+        assert_eq!(due(&new, at, at - 300_000), None);
+        let last = at + 6 * HOUR_MS - 1;
+        assert_eq!(due(&new, at, last), Some((last, Step::Write)));
+        assert_eq!(due(&new, at, last + 1), None);
+        assert_eq!(due(&new, at + 1, at + 1), None);
+        // The write came late: the next one has the time of the next day.
+        let past = Past {
+            written_ms: Some(last),
+            ..Past::default()
+        };
+        assert_eq!(due(&past, at, last), None);
+        let next = at + DAY_MS;
+        assert_eq!(due(&past, at, next), Some((next, Step::Write)));
     }
 }

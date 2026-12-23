@@ -19,6 +19,7 @@ use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{self, Block, Network, RelayUrl};
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::LookupIpStrategy;
+use hickory_resolver::net::NetError;
 use rustls::pki_types::ServerName;
 use rustls::{CertificateError, ClientConfig, RootCertStore};
 use socket2::{Domain, Protocol, Type};
@@ -260,6 +261,7 @@ impl Resolve for HostResolver {
             Ok(answers) => Ok(answers.iter().collect()),
             Err(e) if e.is_nx_domain() => Err(Dns::NoName),
             Err(e) if e.is_no_records_found() => Err(Dns::NoAnswer),
+            Err(NetError::Dns(_)) => Err(Dns::Error),
             Err(_) => Err(Dns::Failed),
         }
     }
@@ -275,7 +277,9 @@ pub enum Dns {
     NoName,
     /// The name exists and has no A or AAAA record.
     NoAnswer,
-    /// No answer from the resolver: timeout, server failure, refusal.
+    /// The resolver answered with an error (`SERVFAIL`, `REFUSED`): it can be the servers of the name.
+    Error,
+    /// The resolver gave no answer: a local fault, no evidence on the name.
     Failed,
 }
 
@@ -328,8 +332,9 @@ impl fmt::Display for DialError {
             DialError::NotApplicable => f.write_str("not-applicable"),
             // Tor is the one network that has a proxy.
             DialError::ProxyUnreachable => f.write_str("tor: proxy not reachable"),
-            DialError::Dns(Dns::NoName) => f.write_str("dns: NXDOMAIN"),
-            DialError::Dns(Dns::NoAnswer) => f.write_str("dns: no address"),
+            DialError::Dns(Dns::NoName) => f.write_str("no-name: NXDOMAIN"),
+            DialError::Dns(Dns::NoAnswer) => f.write_str("no-name: no address"),
+            DialError::Dns(Dns::Error) => f.write_str("dns: an error"),
             DialError::Dns(Dns::Failed) => f.write_str("dns: no answer"),
             DialError::Blocked { .. } => f.write_str("blocked-address"),
             DialError::PortClosed => f.write_str("port-closed"),
@@ -356,7 +361,8 @@ impl DialError {
     pub fn reason(&self) -> CheckReason {
         match self {
             DialError::NotApplicable => CheckReason::NotApplicable,
-            DialError::Dns(_) => CheckReason::Dns,
+            DialError::Dns(Dns::NoName | Dns::NoAnswer) => CheckReason::NoName,
+            DialError::Dns(Dns::Error | Dns::Failed) => CheckReason::Dns,
             DialError::Blocked { .. } => CheckReason::BlockedAddress,
             DialError::PortClosed => CheckReason::PortClosed,
             DialError::Unreachable => CheckReason::Unreachable,

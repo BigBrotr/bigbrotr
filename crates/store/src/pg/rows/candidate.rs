@@ -115,6 +115,46 @@ pub async fn attempt(c: &impl GenericClient, url: &RelayUrl, a: &Attempt) -> Res
     Ok(changed == 1)
 }
 
+/// Counts one URL of `network` that its last attempt, for `reason`, at `at` found to be no relay, in the UTC day of `at`.
+pub async fn count_expired(
+    c: &impl GenericClient,
+    network: Network,
+    reason: &str,
+    at: SystemTime,
+) -> Result<(), Error> {
+    c.execute(
+        "INSERT INTO candidate_day AS d (day, network, reason, urls) \
+         VALUES (($1::timestamptz AT TIME ZONE 'UTC')::date, $2, $3, 1) \
+         ON CONFLICT (day, network, reason) DO UPDATE SET urls = d.urls + 1",
+        &[&at, &network.as_str(), &reason],
+    )
+    .await
+    .map_err(pg_error("count a URL that is no relay"))?;
+    Ok(())
+}
+
+/// The URLs found to be no relay in the UTC day of `since` and after it, by reason: the most frequent first.
+pub async fn expired_since(
+    c: &impl GenericClient,
+    since: SystemTime,
+) -> Result<Vec<(String, u64)>, Error> {
+    let at = "count the URLs that are no relay";
+    let rows = c
+        .query(
+            "SELECT reason, sum(urls) FROM candidate_day \
+             WHERE day >= ($1::timestamptz AT TIME ZONE 'UTC')::date GROUP BY reason ORDER BY 2 DESC, 1",
+            &[&since],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    rows.iter()
+        .map(|r| {
+            let urls: i64 = get(r, 1, at)?;
+            Ok((get(r, 0, at)?, urls.unsigned_abs()))
+        })
+        .collect()
+}
+
 /// The `waiting` rows of `networks` whose next attempt is due at `now`, the oldest first, at most `limit`, past those of
 /// the hosts `without` (`RelayUrl::host`). A row with no `next_attempt_at` has no attempt planned and is never due.
 pub async fn due(

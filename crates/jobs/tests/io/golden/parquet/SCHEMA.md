@@ -143,7 +143,6 @@ One row per check of a relay URL or of its host. Files: `checks/part-NNNN.parque
 | `tls_version` | VARCHAR | ssl: the TLS version. |
 | `ip_edition` | VARCHAR | net, geo: edition of the address database. |
 | `probe_event` | VARCHAR | write, stored, retained: id of the probe event. |
-| `probe_slot` | VARCHAR | h or d: the slot of the probe event. |
 | `probe_age_s` | UINTEGER | retained: age of the previous probe event in seconds. |
 | `conformance` | VARCHAR[] | nip11: codes of the rules that the document breaks. |
 | `rule_version` | UTINYINT | nip11: version of those rules; NULL when none ran. |

@@ -734,7 +734,7 @@ impl Answer {
         }
         match &self.found.dns {
             Some(Ok(_) | Err(Dns::NoName | Dns::NoAnswer)) => probe.names.add(true),
-            Some(Err(Dns::Failed)) => probe.names.add(false),
+            Some(Err(Dns::Error | Dns::Failed)) => probe.names.add(false),
             None => {}
         }
         for (tcp, family) in [

@@ -32,7 +32,7 @@ use tracing::Instrument;
 pub(crate) use census::{COLLECT_METHOD, StateLogRecord};
 pub use census::{
     CensusAck, CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family,
-    HostCopy, IpInfoRow, ProbeSlot, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
+    HostCopy, IpInfoRow, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};

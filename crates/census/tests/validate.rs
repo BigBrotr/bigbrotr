@@ -42,13 +42,18 @@ const MIN: i64 = 60_000;
 /// A wait on an event that never comes fails the test here: a hang guard, never a measure.
 const DEADLINE: Duration = Duration::from_secs(120);
 
-/// The resolver of the test: each host name to its loopback addresses.
+/// The resolver of the test: each host name to its loopback addresses. It gives no answer for `silent.test`, and an
+/// error for `servfail.test`.
 #[derive(Default)]
 struct Fixed(HashMap<String, Vec<IpAddr>>);
 
 impl Resolve for Fixed {
     async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
-        self.0.get(host).cloned().ok_or(Dns::NoName)
+        match host {
+            "silent.test" => Err(Dns::Failed),
+            "servfail.test" => Err(Dns::Error),
+            _ => self.0.get(host).cloned().ok_or(Dns::NoName),
+        }
     }
 }
 
@@ -264,6 +269,63 @@ async fn steps_one_to_three() {
                 "waiting".into()
             )),
             "{url}"
+        );
+    }
+}
+
+mod candidate {
+    use super::*;
+
+    // Property: a candidate whose host name does not exist gets two attempts, now and a day later, and is then `expired`
+    // with the reason `no-name`; one for which the resolver gives no answer keeps its count and is asked again an hour
+    // later, as often as that is so; an error of the resolver counts on the ladder of any failure, with the reason `dns`.
+    // Source of truth: docs/spec/census.md#validation ("Attempts"), the rows read here with SQL.
+    #[tokio::test]
+    async fn no_such_name() {
+        const DAY: i64 = 1_440 * MIN;
+        let db = TempDb::new().await;
+        let census = Census::new(&db, Fixed::default()).await;
+        let [gone, silent, servfail] = ["gone", "silent", "servfail"]
+            .map(|name| canonical(&format!("wss://{name}.test")).unwrap());
+        census
+            .candidates(
+                &[gone.clone(), silent.clone(), servfail.clone()],
+                "test",
+                T0,
+            )
+            .await;
+        let row = |attempts, next, reason: Option<&str>, status: &str| {
+            Some((
+                attempts,
+                Some(next),
+                reason.map(str::to_owned),
+                status.to_owned(),
+            ))
+        };
+        census.pass_at(T0).await;
+        let (no_name, dns) = (Some("no-name"), Some("dns"));
+        assert_eq!(
+            candidate(&db, &gone).await,
+            row(1, T0 + DAY, no_name, "waiting")
+        );
+        assert_eq!(
+            candidate(&db, &silent).await,
+            row(0, T0 + 60 * MIN, None, "waiting")
+        );
+        assert_eq!(
+            candidate(&db, &servfail).await,
+            row(1, T0 + 10 * MIN, dns, "waiting")
+        );
+        census.pass_at(T0 + DAY - 1).await;
+        assert_eq!(candidate(&db, &gone).await.unwrap().0, 1);
+        census.pass_at(T0 + DAY).await;
+        assert_eq!(
+            candidate(&db, &gone).await,
+            row(2, T0 + 31 * DAY, no_name, "expired")
+        );
+        assert_eq!(
+            candidate(&db, &silent).await,
+            row(0, T0 + DAY - 1 + 60 * MIN, None, "waiting")
         );
     }
 }
@@ -530,7 +592,7 @@ async fn failure_overlapped_by_relay_add() {
             reason: bigbrotr_core::relay_state::CheckReason::Http,
             http_status: Some(502),
         };
-        let v = validate::written(0, &validate::Outcome::Failed(failure), T0 + 1).unwrap();
+        let v = validate::written(0, None, &validate::Outcome::Failed(failure), T0 + 1).unwrap();
         assert!(
             Coordination::connect(&db.postgres_url())
                 .await

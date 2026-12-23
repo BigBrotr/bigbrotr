@@ -193,6 +193,9 @@ fn utc(ms: i64) -> String {
 #[serde(rename_all = "kebab-case")]
 pub enum CheckReason {
     Timeout,
+    /// The host name does not exist, or has no address.
+    NoName,
+    /// The resolver of this host gave no answer, or an error.
     Dns,
     PortClosed,
     Unreachable,

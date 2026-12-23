@@ -593,7 +593,7 @@ pub struct ReadCheck {
 /// when that check has no row yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WriteProbe {
-    /// `retained`: the previous probe event of the slot is still served, with its age.
+    /// `retained`: the probe event of the day before is still served, with its age.
     pub retained: Option<ProbeCheck>,
     /// `write`: the relay's answer to the new probe event.
     pub accepted: Option<ProbeCheck>,
@@ -616,17 +616,8 @@ pub struct ProbeCheck {
     pub ms: Option<u64>,
     /// The id of the probe event, lower-case hex.
     pub probe_event: Option<String>,
-    pub probe_slot: Option<ProbeSlot>,
     /// `retained`: the age of the event found; null for the other two.
     pub probe_age_s: Option<u32>,
-}
-
-/// The slot of a probe event: `h` is read about 1 h after its write, `d` about 24 h after.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ProbeSlot {
-    H,
-    D,
 }
 
 /// The NIP-11 fields as the relay states them, and the conformance errors of the rules (v0.5).
@@ -998,7 +989,6 @@ pub struct CheckItem {
     pub events: Option<u32>,
     /// `write`, `stored`, `retained`: the facts of [`ProbeCheck`].
     pub probe_event: Option<String>,
-    pub probe_slot: Option<ProbeSlot>,
     pub probe_age_s: Option<u32>,
     /// `nip11`: the facts of [`Nip11Check`].
     pub software: Option<String>,

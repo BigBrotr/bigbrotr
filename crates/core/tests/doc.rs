@@ -1991,7 +1991,7 @@ const CHECKS_BEFORE: &[(&str, &str)] = &[
 ];
 
 /// The keys of the check types of v0.5 in an item of another type, in their order: each `null`.
-const V05_NULLS: &str = r#""probe_event": null, "probe_slot": null, "probe_age_s": null, "software": null,
+const V05_NULLS: &str = r#""probe_event": null, "probe_age_s": null, "software": null,
     "version": null, "declared_nips": null, "limitation": null, "retention": null, "conformance_errors": null,
     "rule_version": null, "http_status": null, "server": null, "a": null, "aaaa": null, "verify": null,
     "not_after_ms": null, "issuer": null, "asn": null, "as_org": null, "prefix": null, "edge": null, "country": null"#;
@@ -2005,7 +2005,6 @@ const CHECKS_ADDED: &[(&str, &str)] = &[
     ("items[].phases_ms", "null|object"),
     ("items[].events", "integer|null"),
     ("items[].probe_event", "null|string"),
-    ("items[].probe_slot", "null|string"),
     ("items[].probe_age_s", "integer|null"),
     ("items[].software", "null|string"),
     ("items[].version", "null|string"),
@@ -3487,7 +3486,6 @@ const ITEM_FIELDS: &[&str] = &[
     "phases_ms",
     "events",
     "probe_event",
-    "probe_slot",
     "probe_age_s",
     "software",
     "version",
@@ -3525,11 +3523,11 @@ fn v05_check_fields() {
         r#"{{"open": null, "read": null,
         "write": {{
           "retained": {{"at_ms": 1796824800000, "status": "ok", "ms": null, "probe_event": "{id}",
-                        "probe_slot": "h", "probe_age_s": 3594}},
+                        "probe_age_s": 86390}},
           "accepted": {{"at_ms": 1796824801000, "status": "ok", "reason": "after-auth", "ms": 212,
-                        "probe_event": "{id}", "probe_slot": "d", "probe_age_s": null}},
+                        "probe_event": "{id}", "probe_age_s": null}},
           "stored": {{"at_ms": 1796824802000, "status": "fail", "reason": "missing", "reason_text": "not served",
-                      "ms": null, "probe_event": "{id}", "probe_slot": "d", "probe_age_s": null}} }},
+                      "ms": null, "probe_event": "{id}", "probe_age_s": null}} }},
         "nip11": {{"at_ms": 1796824803000, "status": "fail", "reason": "http", "reason_text": "HTTP 404",
                    "software": null, "version": null, "declared_nips": null, "limitation": null, "retention": null,
                    "conformance_errors": [], "rule_version": 1}},
@@ -3579,7 +3577,6 @@ fn v05_check_fields() {
         ("/net/edge", json!("cloudflare")),
         ("/net/asn", json!(-1)),
         ("/geo/country", json!(49)),
-        ("/write/retained/probe_slot", json!("w")),
         ("/write/retained/probe_age_s", json!(-1)),
         ("/write/accepted/status", json!("accepted")),
     ] {
@@ -3650,18 +3647,9 @@ fn v05_check_fields() {
             "phases_ms": {"dns": 4, "tcp": 30, "tls": 41, "upgrade": 20}}),
         ),
         ("read", json!({"events": 0})),
-        (
-            "write",
-            json!({"probe_event": id, "probe_slot": "h", "probe_age_s": null}),
-        ),
-        (
-            "stored",
-            json!({"probe_event": id, "probe_slot": "h", "probe_age_s": null}),
-        ),
-        (
-            "retained",
-            json!({"probe_event": id, "probe_slot": "d", "probe_age_s": 86390}),
-        ),
+        ("write", json!({"probe_event": id, "probe_age_s": null})),
+        ("stored", json!({"probe_event": id, "probe_age_s": null})),
+        ("retained", json!({"probe_event": id, "probe_age_s": 86390})),
         (
             "nip11",
             json!({"software": "strfry", "version": "1.0.4", "declared_nips": [1, 11, 77],

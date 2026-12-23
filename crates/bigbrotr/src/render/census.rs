@@ -284,6 +284,7 @@ pub(super) mod tests {
                     "wss://relay.primal.net".into(),
                 ],
             },
+            no_relay_30d: Vec::new(),
             last_24h: Last24h {
                 discovered: 525,
                 validated: 61,

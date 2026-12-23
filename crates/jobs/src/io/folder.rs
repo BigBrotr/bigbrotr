@@ -572,11 +572,6 @@ pub const TABLES: [Table; 8] = [
                 "write, stored, retained: id of the probe event.",
             ),
             col(
-                "probe_slot",
-                "VARCHAR",
-                "h or d: the slot of the probe event.",
-            ),
-            col(
                 "probe_age_s",
                 "UINTEGER",
                 "retained: age of the previous probe event in seconds.",
