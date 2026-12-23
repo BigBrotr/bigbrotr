@@ -672,3 +672,107 @@ async fn history_pool_returns_to_zero() {
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 }
+
+/// The relays of `relays` whose `ok` history sessions cover all from `oldest` to `newest` or beyond.
+async fn covered(db: &TempDb, relays: &[u32], oldest: u64, newest: u64) -> u64 {
+    db.clickhouse()
+        .query(
+            "SELECT count() FROM (SELECT relay, sumIf(t_to - t_from, status = 'ok') AS ok, min(t_from) AS from, \
+             max(t_to) AS to, to - from AS span FROM sessions FINAL WHERE method IN ('req', 'neg') AND has(?, relay) \
+             GROUP BY relay) WHERE ok >= span AND from <= ? AND to >= ?",
+        )
+        .bind(relays)
+        .bind(oldest)
+        .bind(newest)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// `status <args>` on the rows of `db`, with the file of the collect of `env`.
+fn status(env: &[(&str, String)], args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .arg("status")
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (*k, v)))
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Collect with history on a `paged` relay that serves `corpus` and, with `hostile`, a second one of that kind, with
+/// `bandwidth` in its file and a tick of 1 s; waits until `status collect` ends with `want`. While it does,
+/// `relays.history_done` of `status --json` is `done`, and so is the count by SQL.
+async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, done: u64) {
+    let db = TempDb::new().await;
+    let relays = 1 + hostile.len();
+    let config = Config {
+        corpus,
+        relays: 1,
+        rate: Rate::off(),
+        hostile,
+        classes: vec![Class::Paged; relays],
+        served_log: None,
+    };
+    let net = Server::spawn_with_paths_on(RELAYS_AT, config, Vec::new())
+        .await
+        .unwrap();
+    let urls = urls(&net);
+    let ids = probed(&db, &urls, &vec![Class::Paged; relays]).await;
+    let mut env = history_env(&db, &urls);
+    let file = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
+    let text = std::fs::read_to_string(&file.1).unwrap();
+    let limited = text
+        .replacen("[resources]\n", "[resources]\nbandwidth = \"20KB/s\"\n", 1)
+        .replacen("since = \"3 days\"", "since = \"40 days\"", 1);
+    assert!(limited.contains("20KB/s") && limited.contains("40 days"));
+    std::fs::write(&file.1, limited).unwrap();
+    env.push(("BB_TEST_TICK", "1".to_owned()));
+    let newest = now_s();
+    // `since` is the start of a day, which can end while the test runs.
+    let oldest = newest - 39 * 86_400;
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until(want, &c, || async {
+        let text = status(&env, &["collect"]);
+        let doc: serde_json::Value = serde_json::from_str(&status(&env, &["--json"])).unwrap();
+        let relays_of = &doc["roles"]["collect"]["relays"];
+        let by_sql = covered(&db, &ids, oldest, newest).await;
+        text.trim_end().ends_with(want)
+            && relays_of["history"] == relays
+            && relays_of["history_done"] == done
+            && by_sql == done
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+}
+
+// flow::rule_values_from_state (#1874). Property: `status` names what limits history from the state of a collect that
+// runs: `history bandwidth` while the pages of the one relay come at `bandwidth`; `sockets` while the only relay with
+// work left is inside a slow request; `hosts` while the pause of a host holds the only history that is due. Each relay
+// has events in two months. The one beside a hostile relay ends its windows, and `relays.history_done` counts it alone.
+// Hostile: a relay that writes 4 bytes a second, and one that refuses each request with `rate-limited:`. Restricted: a
+// `bandwidth` of 20 kB a second, which the 3 MB of the relay fill for 150 s; the rule needs 54 s of them. Source of
+// truth: docs/spec/flow.md#status (the bottleneck rule); `sessions` by SQL (`covered`); the relays of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rule_values_from_state() {
+    let months = [now_s() - 2 * 86_400, now_s() - 35 * 86_400];
+    let large = months.map(|at| (0..750).map(move |i| sized_at(2_000, at + i)));
+    let few = months.map(|at| synthetic_at(CORPUS, at)).concat();
+    let refuses = Hostile::Refuse(Refusal::RateLimited { per_minute: 0 });
+    tokio::join!(
+        limits_now(
+            large.into_iter().flatten().collect(),
+            Vec::new(),
+            "history bandwidth (20KB/s).",
+            0
+        ),
+        limits_now(
+            few.clone(),
+            vec![Hostile::Slow { bytes_per_s: 4 }],
+            "sockets.",
+            1
+        ),
+        limits_now(few, vec![refuses], "hosts.", 1),
+    );
+}

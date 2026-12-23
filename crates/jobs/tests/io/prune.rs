@@ -1,0 +1,296 @@
+//! `prune` beside a real import and after one (docs/spec/collect.md#prune-pause; docs/spec/data.md#prune, "One import
+//! run").
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bigbrotr_core::{KindPolicy, Level};
+use bigbrotr_jobs::io::import::Said;
+use bigbrotr_store::ops::prune::{self, Action, History, Month};
+use bigbrotr_store::ops::{OpsReport, doctor};
+use bigbrotr_store::pg::rows::governor::Bulk;
+
+use crate::fixture::{CUT, NOV, OCT, Stored, stored};
+use crate::import::{Here, collect, folder_of, governor, line, session, write_dump};
+
+/// `doctor` finds nothing, and exits 0.
+async fn doctor_clean(here: &Here) {
+    let args = doctor::Args::waiting(Duration::ZERO);
+    let doc = doctor::run_with(here.db.store(), args).await.unwrap();
+    assert!(doc.findings.is_empty(), "{:?}", doc.findings);
+    assert_eq!(OpsReport::Doctor(Box::new(doc)).exit_code(), 0);
+}
+
+// Property: an import that waits for the go-ahead under a disk guard does not hold up `prune --before`, the way out of a
+// full disk: with no block written it frees its job lock for the prune, which removes the month and ends `done`, and then
+// takes the lock again and writes every row. Collect plays its part of the pause here: once the import has given way it
+// frees its own lock. Source of truth: docs/spec/flow.md#disk, docs/spec/collect.md#prune-pause (step 3), the locks of
+// `pg_locks` and the lines written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passes_an_import_that_waits() {
+    let here = Here::new().await;
+    let [old, new] = ["old.jsonl", "new.jsonl"].map(|name| here.file(name));
+    let e = |at| line(&stored(1, at, 1, &[], "a line", CUT));
+    write_dump(&old, &[e(OCT), e(OCT + 1)]);
+    write_dump(&new, &[e(NOV), e(NOV + 1)]);
+    here.import(&old, Some("old")).await.unwrap();
+
+    let guarded = collect(&here.db).await;
+    governor(&guarded, Bulk::Stop).await;
+    let watcher = session(&here.db).await;
+    let import_lock = async |held: bool| {
+        let sql = "SELECT count(*) > 0 FROM pg_locks WHERE locktype = 'advisory' AND granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((classid::bigint << 32) | objid::bigint) = hashtext('import:2')::bigint";
+        while watcher.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) != held {}
+    };
+    let pruned = async {
+        import_lock(true).await;
+        let month = Month::parse("2026-11").unwrap();
+        let prune = prune::before(
+            here.db.store(),
+            month,
+            History::LiveOnly,
+            Some("2026-11"),
+            false,
+        );
+        let given_way = async {
+            import_lock(false).await;
+            let blocks = "SELECT count(*)::text FROM batch WHERE writer = 'import:2'";
+            assert_eq!(here.pg(blocks).await, ["0"]);
+            drop(guarded);
+        };
+        tokio::join!(prune, given_way).0.unwrap()
+    };
+    let both = async { tokio::join!(here.import(&new, Some("new")), pruned) };
+    let (import, pruned) = tokio::time::timeout(Duration::from_secs(120), Box::pin(both))
+        .await
+        .expect("the import gives way and the prune ends");
+
+    assert_eq!((pruned.id, pruned.months), (Some(1), vec![202_610]));
+    let (report, _) = import.unwrap();
+    assert_eq!((report.import_id, report.events.new), (2, 2));
+    let events = "SELECT toString(created_at) FROM events FINAL";
+    assert_eq!(
+        here.ch(events).await,
+        [NOV, NOV + 1].map(|at| at.to_string())
+    );
+    let log = "SELECT concat(what, ' ', state) FROM prune_log FINAL";
+    assert_eq!(here.ch(log).await, ["months done"]);
+}
+
+// Property: once `prune --import 2` has removed an import, the same command imports the same file again, as a new run that
+// writes every row: the run that is gone does not answer "nothing to do". An event that import 1 brought too was never
+// away. The report of the run that is gone stays in the install folder. Source of truth: docs/spec/cli.md#import ("A stop
+// and a repeat"), docs/spec/data.md#prune, the lines written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn import_again_after_its_prune() {
+    let e = |at| line(&stored(1, NOV + at, 1, &[], "a line", CUT));
+    let here = Here::new().await;
+    let [first, second] = ["first.jsonl", "second.jsonl"].map(|name| here.file(name));
+    write_dump(&first, &[e(1), e(2)]);
+    write_dump(&second, &[e(2), e(3), e(4)]);
+    here.import(&first, Some("first")).await.unwrap();
+    let (before, _) = here.import(&second, Some("second")).await.unwrap();
+    assert_eq!((before.import_id, before.events.new), (2, 2));
+
+    let run = Action::Import(before.import_id.try_into().unwrap());
+    let doc = prune::apply(here.db.store(), run, Some("2"), false)
+        .await
+        .unwrap();
+    let source = doc.import.unwrap().source;
+    assert_eq!(
+        (doc.events, source.as_deref()),
+        (Some(2), Some("jsonl:second"))
+    );
+    let events = "SELECT toString(created_at) FROM events FINAL";
+    assert_eq!(
+        here.ch(events).await,
+        [NOV + 1, NOV + 2].map(|at| at.to_string())
+    );
+
+    let (again, text) = here.import(&second, Some("second")).await.unwrap();
+    assert!(!text.contains("nothing to do"), "{text}");
+    assert_eq!(
+        (again.import_id, again.events.new, again.events.known),
+        (3, 2, 1)
+    );
+    assert_eq!(again.sightings.written, 3);
+    let runs = "SELECT toString((id, source)) FROM imports FINAL";
+    assert_eq!(
+        here.ch(runs).await,
+        ["(1,'jsonl:first')", "(3,'jsonl:second')"]
+    );
+    assert!(here.file("imports/2.json").exists());
+}
+
+// Property (race): a `prune --before` that takes its pause when a folder import has written its events takes those of
+// October, and the import, which reads its next file only once the prune has ended, writes no sighting of them. A file of
+// sightings, read before the prune, would bring them back; so would the search for the events that no file names, which
+// get one on the relay of the import. The report counts the sightings left out, and `doctor` exits 0. Source of truth:
+// docs/spec/collect.md#prune-pause (step 3), the rows of the folder written here, and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_beside_a_prune_leaves_no_sighting_alone() {
+    // The relay of the October events, 0 for none; the phase whose end the prune meets; the sightings left out.
+    for (relay, phase, left_out) in [(2, "events", 2), (0, "sightings", 0)] {
+        let of = |at, relay| (stored(1, at, 1, &[], "text", CUT), relay);
+        let events = [
+            (OCT + 1, relay),
+            (OCT + 2, relay),
+            (NOV + 1, 1),
+            (NOV + 2, 1),
+        ];
+        let (_dir, folder) = folder_of(&events.map(|(at, relay)| of(at, relay))).await;
+        let here = Arc::new(Here::new().await);
+        let mut pruning = None;
+        let mut said = |line: &Said<'_>| {
+            let ends = matches!(line, Said::Progress { phase: p, done, of: Some(all) } if *p == phase && done == all);
+            if !ends || pruning.is_some() {
+                return;
+            }
+            let beside = here.clone();
+            pruning = Some(tokio::spawn(async move {
+                let (month, store) = (Month::parse("2026-11").unwrap(), beside.db.store());
+                let prune = prune::before(store, month, History::LiveOnly, Some("2026-11"), false);
+                Box::pin(prune).await
+            }));
+            // The import goes on once the prune holds its pause.
+            let paused = async { while !prune::pause_held(here.db.store()).await.unwrap() {} };
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current()
+                    .block_on(tokio::time::timeout(Duration::from_secs(60), paused))
+                    .expect("the prune holds its pause");
+            });
+        };
+        let (cmd, policy) = (here.cmd(&folder, None), KindPolicy::all(Level::Full));
+        let (report, _) = here.run_as(cmd, &policy, &mut said).await.unwrap();
+        let pruned = pruning.unwrap().await.unwrap().unwrap();
+        assert_eq!(pruned.months, [202_610]);
+
+        assert_eq!(report.events.new, 4);
+        let sightings = &report.sightings;
+        assert_eq!(
+            (sightings.written, sightings.placeholder, sightings.left_out),
+            (2, 0, left_out)
+        );
+        let november = [NOV + 1, NOV + 2].map(|at| at.to_string());
+        for table in ["events", "sightings"] {
+            let times = format!("SELECT toString(created_at) FROM {table} FINAL");
+            assert_eq!(here.ch(&times).await, november, "{table}, {phase}");
+        }
+        doctor_clean(&here).await;
+    }
+}
+
+// Property (race): `prune --import 1` beside a folder import that was stopped between its events and its sightings, and
+// that found its four events stored by import 1. They go; the same command of import 2 then reads the folder from the
+// start and brings them again, each with its sighting, under its own number: the record is that of the folder alone, and
+// `doctor` exits 0. Source of truth: docs/spec/data.md#prune-import, the rows of the folder written here, and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_brings_back_what_a_prune_took() {
+    let copies: [Stored; 4] = [1, 2, 3, 4].map(|at| stored(1, NOV + at, 1, &[], "text", CUT));
+    let (_dir, folder) = folder_of(&copies.clone().map(|e| (e, 1))).await;
+    let here = Here::new().await;
+    let wrong = here.file("wrong.jsonl");
+    write_dump(&wrong, &copies.iter().map(line).collect::<Vec<_>>());
+    here.import(&wrong, Some("wrong")).await.unwrap();
+    // The lines of progress of a folder: the relays, the events, the sightings.
+    let stopped = here.stopped_at(2, here.cmd(&folder, None)).await;
+    assert_eq!(stopped, None);
+    let read = "SELECT concat_ws('|', state, checkpoint->'events'->>'known') FROM job WHERE name = 'import:2'";
+    assert_eq!(here.pg(read).await, ["running|4"]);
+
+    let run = Action::Import(1.try_into().unwrap());
+    let doc = Box::pin(prune::apply(here.db.store(), run, Some("1"), false))
+        .await
+        .unwrap();
+    assert_eq!(
+        (doc.events, doc.import.unwrap().start_over),
+        (Some(4), vec![2])
+    );
+
+    let (report, _) = here.import(&folder, None).await.unwrap();
+    assert_eq!(report.import_id, 2);
+    let events = &report.events;
+    assert_eq!((events.read, events.new, events.known), (4, 4, 0));
+    assert_eq!(
+        (report.sightings.written, report.sightings.left_out),
+        (4, 0)
+    );
+    let times = "SELECT toString(created_at) FROM events FINAL";
+    let sightings = "SELECT toString((created_at, src)) FROM sightings FINAL";
+    let want = |of: &dyn Fn(u64) -> String| [1, 2, 3, 4].map(|at| of(NOV + at));
+    assert_eq!(here.ch(times).await, want(&|at| at.to_string()));
+    assert_eq!(here.ch(sightings).await, want(&|at| format!("({at},2)")));
+    let jobs = "SELECT name || ' ' || state FROM job WHERE name LIKE 'import:%'";
+    assert_eq!(here.pg(jobs).await, ["import:2 done"]);
+    doctor_clean(&here).await;
+}
+
+/// Where an import of a test reads its events.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    /// A file of events.
+    File,
+    /// A folder of `folder_of`, with this relay for each event.
+    Folder(u32),
+}
+
+// Property: an event that two imports brought has a sighting of each, so it stays when one of them goes, whichever came
+// first: a file of events, or a folder with its sightings on a relay, with none, or on an address that the URL rules
+// refuse. An event that one of them alone brought goes with it, and the import that is left takes the rest. `doctor`
+// exits 0 after each prune. Source of truth: the table of docs/spec/data.md#prune-import-events, the events written here,
+// and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_keeps_what_another_one_holds() {
+    use Source::{File, Folder};
+    let copies: [Stored; 4] = [1, 2, 3, 4].map(|at| stored(1, NOV + at, 1, &[], "text", CUT));
+    // Import 1 brings the events 1 to 3, import 2 the events 2 to 4.
+    let brought = [&copies[..3], &copies[1..]];
+    // The sources of the imports, and the one that goes first.
+    for (sources, first) in [
+        ([File, Folder(0)], 0),
+        ([Folder(1), Folder(0)], 0),
+        ([Folder(0), Folder(9)], 0),
+        ([Folder(0), File], 1),
+    ] {
+        let here = Here::new().await;
+        for (source, events) in sources.into_iter().zip(brought) {
+            let (report, _) = match source {
+                File => {
+                    let dump = here.file("events.jsonl");
+                    write_dump(&dump, &events.iter().map(line).collect::<Vec<_>>());
+                    here.import(&dump, Some("events")).await.unwrap()
+                }
+                Folder(relay) => {
+                    let of: Vec<_> = events.iter().map(|e| (e.clone(), relay)).collect();
+                    let (_dir, folder) = folder_of(&of).await;
+                    here.import(&folder, None).await.unwrap()
+                }
+            };
+            let sightings = report.sightings;
+            assert_eq!(sightings.written + sightings.placeholder, 3, "{sources:?}");
+        }
+        for (n, gone, left) in [(first, 1, brought[1 - first]), (1 - first, 3, &[])] {
+            let run = u16::try_from(n + 1).unwrap();
+            let (action, confirm) = (Action::Import(run.try_into().unwrap()), run.to_string());
+            let doc = Box::pin(prune::apply(here.db.store(), action, Some(&confirm), false))
+                .await
+                .unwrap();
+            assert_eq!(doc.events, Some(gone), "{sources:?}, import {run}");
+            let left: Vec<String> = left
+                .iter()
+                .map(|e| e.event.created_at.to_string())
+                .collect();
+            for table in ["events", "sightings"] {
+                let sql = format!("SELECT DISTINCT toString(created_at) FROM {table} FINAL");
+                assert_eq!(
+                    here.ch(&sql).await,
+                    left,
+                    "{sources:?}, {table}, import {run}"
+                );
+            }
+            doctor_clean(&here).await;
+        }
+    }
+}

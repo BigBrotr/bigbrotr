@@ -459,6 +459,8 @@ pub(super) struct Seen {
     /// The hosts of the relays, and those of them whose refusal pause runs.
     pub(super) hosts: BTreeSet<String>,
     pub(super) paused: BTreeSet<String>,
+    /// The relays with a history request that waits for their host now, with the host (`Status::host_wait`).
+    pub(super) host_waits: BTreeMap<RelayId, String>,
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
     pub(super) maintain: MaintainSeen,
@@ -662,9 +664,9 @@ impl Rows {
         let refused = Socket::Refused.as_str();
         let relays = snapshots
             .iter()
-            .map(|(relay, s)| (relay, s.socket.as_str(), s.credit_bytes))
-            .chain(out.iter().map(|relay| (relay, refused, 0)));
-        for (relay, socket, credit_bytes) in relays {
+            .map(|(relay, s)| (relay, s.socket.as_str(), s.credit_bytes, s.host_wait))
+            .chain(out.iter().map(|relay| (relay, refused, 0, false)));
+        for (relay, socket, credit_bytes, host_wait) in relays {
             let run = i32::try_from(relay.0)
                 .ok()
                 .and_then(|k| since.get(&k).copied());
@@ -675,6 +677,9 @@ impl Rows {
             if let Some(url) = self.board.url(*relay) {
                 if self.table.paused(&url).is_some() {
                     seen.paused.insert(url.host().to_owned());
+                }
+                if host_wait {
+                    seen.host_waits.insert(*relay, url.host().to_owned());
                 }
                 seen.hosts.insert(url.host().to_owned());
             }

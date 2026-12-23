@@ -16,6 +16,7 @@ pub mod resolve;
 mod slice;
 pub mod stats;
 mod walk;
+mod windows;
 
 use std::time::Duration;
 
@@ -34,7 +35,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::Mutex;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, RelayFilter, Relays, Requires, Scope, SessionFilter, Sort, Word,
+    CheckFilter, Collect, EventRelayFilter, RelayFilter, Relays, Requires, Scope, SessionFilter,
+    Sort,
 };
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
@@ -254,6 +256,7 @@ fn from_lookup(e: LookupError, what: Sought) -> ReadError {
             "an author reference names no event".to_owned(),
         )]),
         LookupError::Cursor => ReadError::CursorFilterMismatch,
+        LookupError::NoCursor => cursor::not_one(),
         LookupError::IndexIncomplete(gap) => gap.into(),
         LookupError::Row { view, detail } => ReadError::Row { view, detail },
         LookupError::Store(e) => ReadError::Store(e),

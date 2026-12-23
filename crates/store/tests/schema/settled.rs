@@ -399,7 +399,7 @@ const V03: [&str; 15] = [
 
 /// The tables of v0.4 beside the statistics and working tables. Source of truth: the release lines of
 /// docs/spec/data.md (#transitions, #small-record, #locators).
-const V04: [&str; 3] = ["by_arrival", "imports", "retention"];
+const V04: [&str; 4] = ["by_arrival", "imports", "prune_kept", "retention"];
 
 /// The tables and the column of v0.5 beside the statistics tables. Source of truth: the release lines of
 /// docs/spec/data.md (#sessions, #transitions, #census-tables, #census-derived).
@@ -792,7 +792,7 @@ fn judge(t: &mut Cases, planted: &[Planted], mut found: Vec<String>) {
 
 /// The PostgreSQL tables of v0.3, the two `relay_status` columns that v0.3 reads and the samples columns of
 /// `epoch_journal`. Source of truth: the release line of docs/spec/data.md#postgresql.
-const V03_PG: [&str; 20] = [
+const V03_PG: [&str; 21] = [
     "alert_state",
     "backup_proof",
     "candidate",
@@ -813,6 +813,7 @@ const V03_PG: [&str; 20] = [
     "relay_status.refused_since",
     "repeats",
     "role_status",
+    "seen",
 ];
 
 /// One table of the schema `public` as the PostgreSQL catalog gives it.

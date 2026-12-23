@@ -32,6 +32,7 @@ pub mod relay_state;
 pub mod relay_status;
 pub mod repeats;
 pub mod role_status;
+pub mod seen;
 pub mod wanted;
 
 use std::error::Error as StdError;

@@ -304,6 +304,7 @@ async fn every_column_names_a_codec() {
             "imports",
             "ip_info",
             "kind_lists",
+            "prune_kept",
             "prune_log",
             "relay_canon",
             "relay_state_log",

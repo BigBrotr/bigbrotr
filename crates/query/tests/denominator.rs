@@ -12,7 +12,7 @@ use bigbrotr_query::denominator::{Denominator, Denominators, month, month_kindle
 use bigbrotr_query::{Budget, Query, Rest};
 use bigbrotr_store::testkit::TempDb;
 
-use common::{ANSWER, database, done, query, run, too_broad};
+use common::{ANSWER, budget, database, done, query, run, too_broad};
 
 /// The insert day 2026-12-09.
 const D: u16 = 20_796;
@@ -416,4 +416,89 @@ async fn largest_page() {
             "{month} {kind}: {of:?}"
         );
     }
+}
+
+// Property: every relay of a month counts, also when their numbers in digits are more than the 128 KiB that ClickHouse
+// takes as one parameter. Source of truth: 20,000 numbers of six digits, every fifth one, beside the ten of `record`.
+#[tokio::test]
+async fn relays_past_a_parameter() {
+    let db = record().await;
+    built(&db).await;
+    let started = u64::from(D) * DAY;
+    let more = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+         SELECT 100000 + 5 * number AS id, id, 'anon', 'req', '{{}}', 0, 0, {started}, {started}, 'refused' FROM numbers(20000)"
+    );
+    run(&db, &more).await;
+    let want = at(D, [Denominator::Of(of_month((9, 20_010), 0.7, true))]);
+    assert_eq!(kindless(&query(&db).await, &[202_509], D).await, want);
+}
+
+// Property: a relay whose last event is years before the month could have held events of it, so its sessions cover it;
+// one whose first event is after the month could not, and one whose first event is in the last second of the month
+// could. At the current cut the answer reads of `relay_day` the days that weigh the months, and not the years before
+// them: a table over the budget of the request is no error. A relay whose old events `relay_span` does not have, as it
+// is a day behind or was built again without the removed months, counts all the same. At an earlier cut a relay does
+// not count for the events that came later, which `relay_span` has. Source of truth: the rows written here, counted by
+// hand.
+#[tokio::test]
+async fn events_before_the_months() {
+    let db = record().await;
+    built(&db).await;
+    let [last, next] = [SEPTEMBER / DAY + 29, SEPTEMBER / DAY + 30];
+    for (relay, day) in [(12, 18_628), (13, last), (14, next)] {
+        session(&db, relay, D, SEPTEMBER, "ok").await;
+        covered(&db, relay, 202_509, 30, true, D).await;
+        run(
+            &db,
+            &format!("INSERT INTO relay_day (relay, day, ins, n) VALUES ({relay}, {day}, {D}, 1)"),
+        )
+        .await;
+    }
+    // 360,000 rows of the days from 1970 to 2024, of nine of the relays that covered the month
+    run(
+        &db,
+        &format!(
+            "INSERT INTO relay_day (relay, day, ins, n) \
+             SELECT 1 + number % 9, toDate(intDiv(number, 18)), {D} - number % 2, 1 FROM numbers(360000)"
+        ),
+    )
+    .await;
+    let spans = "INSERT INTO relay_span SELECT relay, min(toUInt64(toUInt16(day))) * 86400, 0, NULL, NULL \
+                 FROM relay_day GROUP BY relay";
+    run(&db, spans).await;
+
+    let q = query(&db).await;
+    let small = Rest::of(budget(100_000));
+    // of the 13 relays the tenth did not cover the month and the relay 14 has events after it alone
+    let want = at(D, [Denominator::Of(of_month((11, 13), 0.7, true))]);
+    let days = month_kindless(&q, &[202_509], D, small).await;
+    assert_eq!(days.unwrap(), want);
+    let gone = "ALTER TABLE relay_span DELETE WHERE relay IN (12, 13) SETTINGS mutations_sync = 2";
+    run(&db, gone).await;
+    let days = month_kindless(&q, &[202_509], D, small).await;
+    assert_eq!(days.unwrap(), want);
+    run(&db, "TRUNCATE TABLE relay_span").await;
+    assert_eq!(kindless(&q, &[202_509], D).await, want);
+    let whole = month_kindless(&q, &[202_509], D, small).await;
+    too_broad(&whole.unwrap_err());
+
+    // the first event of the relay 15 is older than the month and comes on the next day
+    session(&db, 15, D, SEPTEMBER, "ok").await;
+    covered(&db, 15, 202_509, 30, true, D).await;
+    let later = format!(
+        "INSERT INTO relay_day (relay, day, ins, n) VALUES (15, 18628, {}, 1)",
+        D + 1
+    );
+    run(&db, &later).await;
+    run(&db, spans).await;
+    covered(&db, 15, 202_510, 31, true, D + 1).await;
+    for table in ["relay_day", "coverage_month"] {
+        done(&db, table, D + 1, "ok").await;
+    }
+    let earlier = at(D, [Denominator::Of(of_month((11, 14), 0.7, true))]);
+    assert_eq!(kindless(&q, &[202_509], D).await, earlier);
+    let current = at(D + 1, [Denominator::Of(of_month((12, 14), 0.7, true))]);
+    let days = month_kindless(&q, &[202_509], D + 1, small).await;
+    assert_eq!(days.unwrap(), current);
 }

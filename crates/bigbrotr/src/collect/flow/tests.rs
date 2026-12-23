@@ -1140,6 +1140,7 @@ impl Role {
                 map: Arc::clone(&map),
                 account: Account::default(),
                 gauges: gauges.clone(),
+                verify: shared.verify.clone(),
             },
         );
         let (times, times_rx) = mpsc::channel(1);

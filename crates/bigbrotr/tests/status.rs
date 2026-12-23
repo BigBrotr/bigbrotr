@@ -9,6 +9,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
+use bigbrotr_replay::Rate;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::go_ahead;
 use bigbrotr_store::pg::rows::collect_stop;
@@ -30,6 +31,10 @@ fn bigbrotr(args: &[&str], env: &[(&str, &str)]) -> Output {
 
 /// `bigbrotr` with `-c config`.
 fn with_file(config: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+    command(config, args, env).output().unwrap()
+}
+
+fn command(config: &str, args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
     cmd.arg("-c")
         .arg(config)
@@ -41,7 +46,7 @@ fn with_file(config: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.output().unwrap()
+    cmd
 }
 
 fn closed_port() -> u16 {
@@ -1061,4 +1066,185 @@ async fn shows_pace_and_relay_quota() {
             "{stderr}"
         );
     }
+}
+
+/// `seen` of `bigbrotr status --json` on the PostgreSQL of `db`, with a ClickHouse that does not answer.
+fn seen(db: &TempDb) -> Value {
+    let closed = format!("http://bigbrotr:bigbrotr@127.0.0.1:{}", closed_port());
+    let pg = db.postgres_url();
+    let env = [
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_CLICKHOUSE_URL", closed.as_str()),
+    ];
+    let doc: Value = serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
+    doc["seen"].clone()
+}
+
+/// The events, the sightings and the relays with a sighting in the record.
+async fn record_counts(db: &TempDb) -> (u64, u64, u64) {
+    let one = async |sql: &str| common::role::count(db, sql).await;
+    (
+        one("SELECT uniqExact(id) FROM events").await,
+        one("SELECT count() FROM sightings FINAL").await,
+        one("SELECT uniqExact(relay) FROM sightings").await,
+    )
+}
+
+/// Publishes `events`, event `k` on every relay of `net` but relay `k` modulo their number, and waits until the
+/// acknowledged epochs hold `all` events and `sightings` sightings.
+async fn publish(
+    db: &TempDb,
+    c: &common::role::Collect,
+    net: &bigbrotr_replay::Handle,
+    events: &[bigbrotr_core::Event],
+    (all, sightings): (i64, i64),
+) {
+    let relays = net.urls().len();
+    for (k, e) in events.iter().enumerate() {
+        for r in (0..relays).filter(|r| *r != k % relays) {
+            net.publish(r, e.clone());
+        }
+    }
+    common::role::wait_until("the epochs of the copies are acknowledged", c, || async {
+        db.postgres()
+            .query_one(
+                "SELECT count(*) = 1 FROM seen WHERE events >= $1 AND sightings >= $2",
+                &[&all, &sightings],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    })
+    .await;
+}
+
+// Property: after at least 3 epochs with 1,000 new events, each on 4 of 5 relays, `seen` has 1,000 events, 4,000
+// sightings and 5 relays, the counts of the record, and all are of the days since the first epoch. Source of truth: the
+// events published here and the SQL of `record_counts` on the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seen_counts() {
+    let db = TempDb::new().await;
+    let net = common::role::replay(5, Vec::new(), Rate::off()).await;
+    let started = ms(SystemTime::now());
+    let c = common::role::Collect::start(&db, &common::role::urls(&net));
+    common::role::live_open(&db, &c, 5).await;
+    let events = common::role::recent(1_000);
+    let mut sent = 0;
+    for part in events.chunks(334) {
+        sent += i64::try_from(part.len()).unwrap();
+        publish(&db, &c, &net, part, (sent, sent * 4)).await;
+    }
+    assert!(common::role::epochs(&db).await >= 3);
+    let seen = seen(&db);
+    let n = |key: &str| seen[key].as_u64().unwrap();
+    assert_eq!(
+        (n("events"), n("sightings"), n("relays")),
+        (1_000, 4_000, 5)
+    );
+    assert_eq!(record_counts(&db).await, (1_000, 4_000, 5));
+    assert_eq!(n("events_today") + n("events_yesterday"), 1_000, "{seen}");
+    let since = seen["since_ms"].as_i64().unwrap();
+    assert!(started <= since && since <= ms(SystemTime::now()), "{seen}");
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+}
+
+// Property: a collect that starts again goes on from the stored counts and keeps `since_ms`; between the two, and with
+// ClickHouse stopped, `status` prints the line of the last acknowledged epoch. The second process asks for what came
+// while none ran, so it reads the events of the first one again: new sightings (`req`), no new events. Source of truth:
+// the events published here, the SQL of `record_counts`, docs/spec/cli.md#status (the line `seen`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seen_survives_restart() {
+    let db = TempDb::new().await;
+    let net = common::role::replay(2, Vec::new(), Rate::off()).await;
+    let events = common::role::recent(30);
+    let mut since = None;
+    for (run, part) in events.chunks(20).enumerate() {
+        let c = common::role::Collect::start(&db, &common::role::urls(&net));
+        // The sessions of the run before are closed.
+        common::role::live_open(&db, &c, 2).await;
+        let all = i64::try_from(run * 20 + part.len()).unwrap();
+        publish(&db, &c, &net, part, (all, all)).await;
+        let (status, log) = c.term().await;
+        assert_eq!(status.code(), Some(0), "{log}");
+        let seen = seen(&db);
+        let n = |key: &str| seen[key].as_u64().unwrap();
+        let (events, sightings, relays) = record_counts(&db).await;
+        assert_eq!(
+            (n("events"), n("sightings"), n("relays")),
+            (events, sightings, relays)
+        );
+        assert_eq!((events, relays), (all.cast_unsigned(), 2));
+        let first = seen["since_ms"].as_i64().unwrap();
+        assert_eq!(*since.get_or_insert(first), first);
+        let pg = db.postgres_url();
+        let text = stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
+        let line = format!("\nseen\t{all} events\t{sightings} sightings\ton 2 relays\t");
+        assert!(text.contains(&line), "{text}");
+    }
+}
+
+// Property: engines that `migrate` just made have no row `seen`, so `seen` is null and the text says "nothing yet" with
+// the commands of the first hours; an import of 500 events makes no row, and changes no count of one that is there.
+// Source of truth: docs/spec/cli.md#first-start, docs/spec/api.md#res-status (`seen`), the events written here. (That
+// `restore` finds such engines empty: `restore::refuses_non_empty` of the store.)
+#[tokio::test]
+async fn seen_nothing_yet_and_no_import() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let pg = db.postgres_url();
+    let text = || stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
+    assert_eq!(seen(&db), Value::Null);
+    let first = text();
+    assert!(first.contains("\nseen\tnothing yet\n"), "{first}");
+    assert_eq!(first.matches("\ntry\t").count(), 3, "{first}");
+
+    let home =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("seen_{}", db.name()));
+    std::fs::create_dir_all(&home).unwrap();
+    let config = home.join("bigbrotr.toml");
+    std::fs::write(
+        &config,
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n",
+    )
+    .unwrap();
+    // Without the lock of collect the import needs no go-ahead of its governor row.
+    db.postgres()
+        .batch_execute("DELETE FROM governor")
+        .await
+        .unwrap();
+    let events = common::role::recent(1_000);
+    let ch = common::role::clickhouse_admin_url(&db);
+    for (n, part) in events.chunks(500).enumerate() {
+        let dump = home.join(format!("dump{n}.jsonl"));
+        let lines: Vec<String> = part
+            .iter()
+            .map(|e| String::from_utf8(e.to_json()).unwrap())
+            .collect();
+        std::fs::write(&dump, lines.join("\n")).unwrap();
+        // `import` writes its rejected lines under the folder it runs in.
+        let out = command(
+            config.to_str().unwrap(),
+            &["import", dump.to_str().unwrap(), "--source", "x", "--json"],
+            &[
+                ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+                ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+            ],
+        )
+        .current_dir(&home)
+        .output()
+        .unwrap();
+        let doc: Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert_eq!(doc["events"]["new"], 500, "{doc}");
+        let count = "SELECT count(*), coalesce(max(events), 0) FROM seen";
+        let row = db.postgres().query_one(count, &[]).await.unwrap();
+        let want: (i64, i64) = if n == 0 { (0, 0) } else { (1, 7) };
+        assert_eq!((row.get(0), row.get(1)), want);
+        if n == 0 {
+            let one = "INSERT INTO seen VALUES (1, 7, 8, '{1}', now(), 20000, 7, 0)";
+            db.postgres().batch_execute(one).await.unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&home).unwrap();
 }

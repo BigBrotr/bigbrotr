@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
 use std::io::Read;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::verify::Reject;
@@ -401,7 +402,7 @@ impl EventRow {
     }
 }
 
-/// An event of the record with no sighting.
+/// An event of the record with no sighting of the run or of collect.
 #[derive(clickhouse::Row, Deserialize)]
 pub(super) struct Unseen {
     pub(super) key: [u8; 32],
@@ -528,14 +529,20 @@ impl Source {
         Ok((block, counts))
     }
 
-    /// The events of a file that the record holds with no sighting.
-    pub(super) async fn unseen(&self, job: Job<'_>, file: &FileEntry) -> Result<Vec<Unseen>, Stop> {
+    /// The events of a file that the record holds with no sighting of the run `run` or of collect. One of another import
+    /// says nothing of this run, and goes with that import.
+    pub(super) async fn unseen(
+        &self,
+        job: Job<'_>,
+        file: &FileEntry,
+        run: NonZeroU16,
+    ) -> Result<Vec<Unseen>, Stop> {
         let columns = "id String, created_at UInt64, kind UInt16";
         let sql = format!(
             "SELECT {KEY} AS key, r.created_at AS created_at, r.kind AS kind FROM rows AS r WHERE {} \
                AND (r.created_at, {KEY}) NOT IN (SELECT created_at, id FROM sightings \
                  WHERE created_at BETWEEN (SELECT min(created_at) FROM rows) AND (SELECT max(created_at) FROM rows) \
-                   AND id IN (SELECT {KEY} FROM rows AS r))",
+                   AND src IN (0, {run}) AND id IN (SELECT {KEY} FROM rows AS r))",
             stored()
         );
         let loaded = self.load(job, file, columns, "import.unseen").await?;

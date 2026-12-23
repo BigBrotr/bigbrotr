@@ -3,7 +3,7 @@
 //! ClickHouse and a refusal of the engine in the middle, under the go-ahead of the governor, and as the SQL users with
 //! their grants. The record is planted through the writer and with SQL written here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_core::Event;
@@ -13,7 +13,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::ops::prune::Month;
 use bigbrotr_store::ops::rebuild::{self, Lacking, Rebuild, RebuildDoc, Step};
-use bigbrotr_store::ops::{Hooks, LOCATORS};
+use bigbrotr_store::ops::{Hooks, LOCATORS, REBUILT};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::{self, TempDb};
 use tokio::net::{TcpListener, TcpStream};
@@ -97,8 +97,9 @@ pub(crate) async fn record(db: &TempDb) {
 }
 
 /// The rows that `tbl` must hold for the rows of `events` that `filter` keeps, each as text, built here from
-/// docs/spec/data.md#locators: the prefixes of the id and the pubkey, and for `tags` each tag of at least two elements
-/// whose name is one letter a to z or A to Z, with the insert day of its event.
+/// docs/spec/data.md#locators: the prefixes of the id and the pubkey, for `tags` each tag of at least two elements
+/// whose name is one letter a to z or A to Z, with the insert day of its event, and for `by_arrival` the last epoch of
+/// `batch` with the insert day of the event, or the last one of all.
 pub(crate) async fn expected(db: &TempDb, tbl: Locator, filter: &str) -> BTreeSet<String> {
     let sql = match tbl {
         Locator::IdIndex => format!(
@@ -119,6 +120,7 @@ pub(crate) async fn expected(db: &TempDb, tbl: Locator, filter: &str) -> BTreeSe
             "SELECT DISTINCT concat(hex(left(pubkey, 8)), '/', toString(created_at), '/', toString(kind), '/', \
              hex(left(id, 8))) FROM events WHERE {filter}"
         ),
+        Locator::ByArrival => return arrivals(db, filter).await,
     };
     db.clickhouse()
         .query(&sql)
@@ -126,6 +128,33 @@ pub(crate) async fn expected(db: &TempDb, tbl: Locator, filter: &str) -> BTreeSe
         .await
         .unwrap()
         .into_iter()
+        .collect()
+}
+
+/// `expected` of `by_arrival`: the epochs are read here in PostgreSQL, and each row of `events` gets its own.
+async fn arrivals(db: &TempDb, filter: &str) -> BTreeSet<String> {
+    let last: BTreeMap<i32, i64> = db
+        .postgres()
+        .query(
+            "SELECT DISTINCT ON (ins) ins, epoch FROM batch ORDER BY ins, epoch DESC",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let highest = last.values().max().copied().unwrap_or(1);
+    db.clickhouse()
+        .query(&format!(
+            "SELECT toInt32(ins), concat(hex(left(id, 8)), '/', toString(kind), '/', toString(created_at), '/', \
+             hex(left(pubkey, 4))) FROM events WHERE {filter}"
+        ))
+        .fetch_all::<(i32, String)>()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(ins, rest)| format!("{}/{rest}", last.get(&ins).unwrap_or(&highest)))
         .collect()
 }
 
@@ -144,6 +173,9 @@ pub(crate) async fn actual(db: &TempDb, tbl: Locator) -> BTreeSet<String> {
         }
         Locator::ByAuthor => {
             "concat(hex(pk8), '/', toString(created_at), '/', toString(kind), '/', hex(id8))"
+        }
+        Locator::ByArrival => {
+            "concat(toString(epoch), '/', hex(id8), '/', toString(kind), '/', toString(created_at), '/', hex(pk4))"
         }
     };
     db.clickhouse()
@@ -373,7 +405,7 @@ async fn whole_rebuild_closes_its_marks() {
 }
 
 // Property: what the locators lack is each locator whose `state` is not `ok` and each one whose newest job row
-// `rebuild:<locator>` is `queued` or `running`, in the order of `LOCATORS`, and whether a day of another locator is
+// `rebuild:<locator>` is `queued` or `running`, in the order of `REBUILT`, and whether a day of another locator is
 // marked; a row that ended, the state `ok`, and the rows of another table or job count for nothing. Source of truth:
 // docs/spec/code.md#maintain-jobs (the jobs `locators` and `marked_days`), the rows written here.
 #[tokio::test]
@@ -406,10 +438,11 @@ async fn lacking_names_each_open_locator() {
     write(
         "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'running'), ('rebuild:id_index', 'queued'); \
          INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \
-           VALUES ('by_author', 0, 1, 0, 0, 'failed', now()), ('by_time', 0, 1, 0, 0, 'rebuilding', now())",
+           VALUES ('by_author', 0, 1, 0, 0, 'failed', now()), ('by_time', 0, 1, 0, 0, 'rebuilding', now()), \
+             ('by_arrival', 0, 1, 0, 0, 'rebuilding', now())",
     )
     .await;
-    assert_eq!(lacking().await.whole, LOCATORS);
+    assert_eq!(lacking().await.whole, REBUILT);
 }
 
 // Property: a rebuild killed between two months leaves `state` `rebuilding` (a miss answers "index incomplete") and its
@@ -455,6 +488,138 @@ async fn rebuild_restarts_after_a_kill() {
     assert_eq!(actual(&db, tbl).await, expected(&db, tbl, "1").await);
     assert_eq!(states(&db, tbl).await, ok("ok"));
     assert_eq!(jobs(&db, tbl).await, ["done", "done"]);
+}
+
+/// Acknowledges the epoch `number` of `writer` with the insert day `ins`, as a writer does.
+async fn acknowledge(db: &TempDb, number: i64, writer: &str, ins: i32) {
+    db.postgres()
+        .batch_execute(&format!(
+            "BEGIN; INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+               VALUES ({number}, '{writer}', now(), {ins}, 1, 1); \
+             DELETE FROM open_epoch WHERE epoch = {number}; COMMIT"
+        ))
+        .await
+        .unwrap();
+}
+
+/// The body rows of `events`, written with SQL on the insert day `ins`, and no other row.
+async fn bodies(db: &TempDb, events: &[Event], ins: i32) {
+    for e in events {
+        db.clickhouse()
+            .query(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT ?, unhex(?), ?, unhex(?), unhex(repeat('00', 64)), [], '', 0, 'full', ?",
+            )
+            .bind(e.kind.0)
+            .bind(hex::encode(e.pubkey.0))
+            .bind(e.created_at)
+            .bind(hex::encode(e.id.0))
+            .bind(ins)
+            .execute()
+            .await
+            .unwrap();
+    }
+}
+
+// Property: after 3 insert days, two of them with two epochs of collect and one of these with a later epoch of an import,
+// an emptied `by_arrival` comes back with one row per body: the number is the last acknowledged one of the insert day of
+// the body, of any writer, and the last one of all for a day that holds only bodies of a cut epoch. Each month gives one
+// progress line, `state` ends `ok` and the job row `done`, and a second runner beside it is `Busy` and changes nothing.
+// With no acknowledged epoch at all the rebuild ends too. Source of truth: docs/spec/data.md#locators (`by_arrival`: "it
+// keys each row with the last epoch of its insert day"), the numbers written here, `events`.
+#[tokio::test]
+async fn by_arrival_rebuild_epochs() {
+    let db = TempDb::new().await;
+    let tbl = Locator::ByArrival;
+    let collect = db.store().collect_lock().await.unwrap();
+    let cut = synthetic_at(2, month_start("2024-12") + 900);
+    bodies(&db, &cut, 20_799).await;
+    let run = with_go_ahead(&db, &collect, rebuild_on(db.store(), tbl, Hooks::default())).await;
+    assert_eq!(months(&run), ["2024-12"]);
+
+    record(&db).await;
+    commit(
+        &db,
+        7,
+        &synthetic_at(2, month_start("2025-01") + 900),
+        20_798,
+    )
+    .await;
+    acknowledge(&db, 9, "import:4", 20_796).await;
+    let mut want = BTreeSet::new();
+    for (ins, epoch) in [(20_796, 9), (20_797, 6), (20_798, 7), (20_799, 9)] {
+        let ids: Vec<String> = db
+            .clickhouse()
+            .query("SELECT DISTINCT hex(left(id, 8)) FROM events WHERE ins = ?")
+            .bind(ins)
+            .fetch_all()
+            .await
+            .unwrap();
+        assert!(!ids.is_empty(), "{ins}");
+        want.extend(ids.into_iter().map(|id| format!("{epoch}/{id}/")));
+    }
+    db.clickhouse()
+        .query("TRUNCATE TABLE by_arrival")
+        .execute()
+        .await
+        .unwrap();
+    let busy = AtomicBool::new(false);
+    let second = async {
+        let before = actual(&db, tbl).await;
+        let ran = rebuild_on(db.store(), tbl, Hooks::default()).await;
+        assert_eq!(ran, Rebuild::Busy);
+        assert_eq!(actual(&db, tbl).await, before);
+        assert_eq!(jobs(&db, tbl).await, ["done", "running"]);
+        busy.store(true, Ordering::SeqCst);
+    };
+    let run = rebuild_on(db.store(), tbl, Hooks::awaiting(Step::Month(1), second));
+    let done = with_go_ahead(&db, &collect, run).await;
+    assert!(busy.load(Ordering::SeqCst));
+    assert_eq!(months(&done), all_months());
+    let rows = actual(&db, tbl).await;
+    let keys: BTreeSet<String> = rows
+        .iter()
+        .map(|r| r.splitn(3, '/').take(2).map(|p| format!("{p}/")).collect())
+        .collect();
+    assert_eq!(keys, want);
+    assert_eq!(rows, expected(&db, tbl, "1").await);
+    assert_eq!(states(&db, tbl).await, ok("ok"));
+    assert_eq!(jobs(&db, tbl).await, ["done", "done"]);
+}
+
+// Property (race): a writer puts the `by_arrival` row of a body before the body, and the rebuild empties the table between
+// the two: the body is in a month of its own, which the rebuild reads all the same, as it waits for the number that was
+// open when the table was empty. The open number of a writer that has stopped holds no rebuild: no body of it lands any
+// more. Source of truth: docs/spec/flow.md#epoch (the order of the inserts), docs/spec/data.md#writer-stopped, the rows
+// written here in the order of a writer that holds its lock.
+#[tokio::test]
+async fn by_arrival_waits_for_an_epoch_in_flight() {
+    let db = TempDb::new().await;
+    let tbl = Locator::ByArrival;
+    record(&db).await;
+    let late = synthetic_at(1, month_start("2025-06") + 100);
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO open_epoch (epoch, writer) VALUES (20, 'import:4'), (21, 'import:5'); \
+             SELECT pg_advisory_lock(hashtext('import:4')::bigint)",
+        )
+        .await
+        .unwrap();
+    let collect = db.store().collect_lock().await.unwrap();
+    let writer = async {
+        assert!(actual(&db, tbl).await.is_empty());
+        bodies(&db, &late, 20_798).await;
+        acknowledge(&db, 20, "import:4", 20_798).await;
+    };
+    let run = rebuild_on(db.store(), tbl, Hooks::awaiting(Step::Open, writer));
+    let done = with_go_ahead(&db, &collect, run).await;
+    let mut want = all_months();
+    want.insert(4, "2025-06".to_owned());
+    assert_eq!(months(&done), want);
+    let rows = actual(&db, tbl).await;
+    let row = format!("20/{}/", hex::encode_upper(&late[0].id.0[..8]));
+    assert!(rows.iter().any(|r| r.starts_with(&row)), "{row} {rows:?}");
+    assert_eq!(rows, expected(&db, tbl, "1").await);
 }
 
 /// A ClickHouse that a test stops: a TCP proxy to the engine of compose.yaml. `die` closes every connection and

@@ -286,7 +286,7 @@ async fn governor_upsert_keeps_one_row() {
 }
 
 // Property: a mark of a marked day changes nothing, its first time stays; marks of other tables or days are kept
-// apart; a table name outside the locators is refused on read. Source of truth: the key (tbl, ins) of
+// apart; a mark of `by_arrival`, which no one writes, is refused on read. Source of truth: the key (tbl, ins) of
 // docs/spec/data.md#postgresql and the marks written here.
 #[tokio::test]
 async fn marked_day_is_idempotent() {

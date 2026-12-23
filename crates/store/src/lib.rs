@@ -137,10 +137,10 @@ pub enum Error {
     /// `prune --id` finds no event, and an incomplete `id_index` can hide it (docs/spec/cli.md#prune): before step 0 with
     /// no row, or at step 1 with its row `running`. Nothing is removed. `detail` says which; `fix` is the way on.
     PruneIndexIncomplete { detail: String, fix: String },
-    /// A prune that pauses collect gave up its wait for the writer of collect to stop, before its first step
-    /// (docs/spec/collect.md#prune-pause, step 3). `detail` names what still ran: the collect lock, or inserts of the
-    /// chain with that lock free.
-    CollectNotStopped { detail: String },
+    /// A prune that pauses the writers of bodies gave up its wait for them to stop, before its first step
+    /// (docs/spec/collect.md#prune-pause, step 3). `detail` names the writer, collect or an import, and what still ran of
+    /// it: its lock, or its inserts with that lock free. `fix` is the way on.
+    CollectNotStopped { detail: String, fix: String },
     /// A query with the id of `table` of the form `form` (`chain` of collect, `census` of the census) still runs
     /// (ClickHouse code 216): an insert of an earlier process that the engine did not stop in 60 s, an earlier insert of
     /// this writer after a lost connection, or a query of another user. It holds no engine text, which holds the id and
@@ -270,7 +270,7 @@ impl fmt::Display for Error {
             Error::PruneNoRoom { detail, .. } | Error::PruneIndexIncomplete { detail, .. } => {
                 f.write_str(detail)
             }
-            Error::CollectNotStopped { detail } => {
+            Error::CollectNotStopped { detail, .. } => {
                 write!(f, "{detail}; the prune removed nothing more")
             }
             Error::ChainHeld { table, form } => write!(
