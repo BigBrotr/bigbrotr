@@ -23,7 +23,7 @@ use super::ch::Ch;
 use super::report::Measure;
 use super::{
     Args, CORPUS_R, HARNESS, LIVE_BUDGET, PG_FROM_CH, RELAYS, Relays, Run, Source, Stack, Step,
-    export, feed_step, float, judge_step, now_ms, on_stack, pass, report_doc, round, row0,
+    export, feed_step, float, judge_step, now_ms, on_stack, pass, report_doc, round, row0, setup,
     write_report,
 };
 use crate::fixtures::splitmix64;
@@ -352,13 +352,7 @@ pub(super) async fn run_in(
         ran.oom.1,
         folder.join("report.md").display()
     ));
-    let setup = json!({
-        "memory": args.memory,
-        "relays": RELAYS,
-        "live_sockets": shape.live,
-        "connections": shape.sockets,
-        "bandwidth_bytes_s": 20_000_000,
-    });
+    let setup = setup(&args.memory, RELAYS, &shape);
     write_report(
         folder,
         &report_doc(started_ms, &ran, setup, &measures),

@@ -22,8 +22,8 @@ use serde_json::json;
 use super::report::Measure;
 use super::{
     Args, CORPUS_R, LIVE_BUDGET, LIVE_EVENTS_PER_S, RELAYS_PER_ADDRESS, Relays, Run, Source, Stack,
-    address, export, float, limits, now_ms, on_stack, pass, report_doc, round, row0, stack, step,
-    write_report,
+    address, export, float, limits, now_ms, on_stack, pass, report_doc, round, row0, setup, stack,
+    step, write_report,
 };
 use crate::{Config, Handle, Hostile, Over, Rate, ServedLog, Server};
 
@@ -281,13 +281,7 @@ pub(super) async fn run_in(
         ran.oom.1,
         folder.join("report.md").display()
     ));
-    let setup = json!({
-        "memory": memory,
-        "relays": relays,
-        "live_sockets": shape.live,
-        "connections": shape.sockets,
-        "bandwidth_bytes_s": 20_000_000,
-    });
+    let setup = setup(&memory, relays, &shape);
     write_report(
         folder,
         &report_doc(started_ms, &ran, setup, &measures),
