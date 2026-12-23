@@ -117,6 +117,7 @@ impl Rig {
                 unserved: Vec::new(),
                 tls: true,
                 status: Status::Ok,
+                compared: 0,
             });
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);

@@ -169,6 +169,7 @@ async fn window_month_hot_other_months_cold() {
         unserved: Vec::new(),
         tls: false,
         status: Status::Ok,
+        compared: 0,
     });
     let mut writer = db.writer().await;
     testkit::seal(&mut epoch, i64::try_from(now * 1000).unwrap(), 0);

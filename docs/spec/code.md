@@ -417,7 +417,9 @@ impl Epoch {
                                                                               // (fallback read; refetch, import), and its sighting
     pub fn push_announced(&mut self, id: dedupe::KnownId, relay: RelayId, access: Access, recv_ms: i64);  // a `neg` sighting,
                                                                               // `neg_auth` after AUTH; `recv_ms` is its `first_seen`
-    pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back`, from an `ok` audit session (v0.5)
+    pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back` (v0.5); `commit` refuses the epoch
+                                                                              // without the `ok` final row of its session
+    pub fn push_retention(&mut self, r: Retention);                           // the horizon of an audit session, the same rule (v0.5)
     pub fn push_session(&mut self, s: SessionRow);                            // the open row or the final row; a final row that
                                                                               // covers nothing gets `t_from = t_to`
     pub fn push_cursor(&mut self, c: CursorMove);                             // `pos`, `pinned`, wanted rows deleted
@@ -426,7 +428,7 @@ pub struct CursorMove { pub relay: RelayId, pub stream: Stream, pub pos: Change,
                         pub wanted: Vec<EventId> }   // Change::Keep keeps the stored value; only a live `pos` is cleared
 pub enum Change { Keep, Set(i64), Clear }           // a change of one column of a cursor (collect.md#live)
 impl Writer {
-    /// relays -> events -> (sightings, transitions, id_index, tags, by_time, by_author in parallel)
+    /// relays -> events -> (sightings, transitions, retention, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
     /// The epoch is borrowed, so a retry sends the same rows without a copy of them.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error>;
@@ -822,9 +824,9 @@ Each statistic of v0.8 and v0.10 has a test that compares the table with a direc
 |---|---|---|---|
 | arrival spread across relays | `arrival_spread_equals_direct` | a live arrival after the 7-day horizon; a `req` sighting; an alias address; an import pseudo relay; a step run twice | v0.8 row 3 |
 | answers to id checks, two rates | `id_checks_equals_direct`, `id_checks_rates_never_pooled` | a paged relay with only `known` samples (no "announced" rate, not 0); `not_checkable` answers; a `deleted_target` row that the rates leave out | v0.8 row 3 |
-| deletion compliance on relays that received the request | `deletion_compliance_equals_direct` | a relay that held the target and never had the request; a relay that served the target to the check; a `gone` row; a horizon; a kind 1059 target (unknown) | v0.8 row 3 |
-| no audited holder still has it | `no_holder_left_equals_direct` | an event `back` on one holder; a holder never audited; a copy gone below a horizon; a superseded version | v0.8 row 3 |
-| author-selective absence | `selective_absence_equals_direct` | an author whose client writes to one declared relay only; 20 events on one day; a superseded and a deleted event; a session that ended before the event was first seen; a relay that states `payment_required`; a horizon; a `gone` row on an audited relay | v0.8 row 3 |
+| deletion compliance on relays that received the request | `deletion_compliance_equals_direct` | a relay that held the target and never had the request; a relay that served the target to the check; a `gone` row, then an `ok` audit with no row; a `gone` row, then a sighting; a horizon; a kind 1059 target (unknown) | v0.8 row 3 |
+| no audited holder still has it | `no_holder_left_equals_direct` | an event `back` on one holder; an event that one holder gave again with no `back`; a holder never audited; a copy gone below a horizon; a superseded version | v0.8 row 3 |
+| author-selective absence | `selective_absence_equals_direct` | an author whose client writes to one declared relay only; 20 events on one day; a superseded and a deleted event; a session that ended before the event was first seen; a relay that states `payment_required`; a horizon; a `gone` row on an audited relay; a `gone` row there, then a sighting | v0.8 row 3 |
 | relay reach, availability and latency apart | `relay_reach_equals_direct` | a census gap; a refusal pause; a round with status `unknown`; a `limited` round (a live socket while fresh dials fail); a Tor relay; collect's evidence of an outage the census did not see | v0.5 row 3 |
 | receipt amounts, unverified | `zap_month_equals_direct`, `zap_amount_vectors` | one invoice in two receipts; a request whose `p` or `amount` differs; a receipt with no `P`; a testnet invoice; a `p` amount that does not end in 0; a self-zap; a receipt signed by the receiver; an invoice above 1,000,000 sats | v0.10 row 6 |
 | rank from the seeds' point of view | `rank_equals_reference`, `rank_at_past_cut`, `rank_no_output_without_convergence` | a dangling node; a cycle; two seeds; a node with no list; an empty winner; a version first stored after the cut; a run that does not converge in 256 passes | v0.10 row 3 |
