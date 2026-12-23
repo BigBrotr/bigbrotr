@@ -67,12 +67,26 @@ text_enum! {
     }
 }
 
+text_enum! {
+    /// The kinds of the live subscription that the relay took (docs/spec/collect.md#live-filter).
+    LiveFilter {
+        /// The kinds that the configuration names, or all but those that it skips.
+        Kept = "kept",
+        /// The kinds that the kind registry names or the record holds.
+        Known = "known",
+        /// Those with no private kind.
+        Public = "public",
+        /// Every kind: the relay takes no list.
+        All = "all",
+    }
+}
+
 /// The socket state of a row that a count or a pause creates before the first tick: every relay starts from the
 /// probe (docs/spec/collect.md#backoff).
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 27] = [
+const TICK: [(&str, &str); 28] = [
     ("socket", "text"),
     ("class", "text"),
     ("probed_at", "timestamptz"),
@@ -90,6 +104,7 @@ const TICK: [(&str, &str); 27] = [
     ("last_error", "text"),
     ("live_rate", "real"),
     ("live_event_at", "timestamptz"),
+    ("live_filter", "text"),
     ("bucket", "real"),
     ("read_pause_ms", "bigint"),
     ("credit_bytes", "bigint"),
@@ -123,6 +138,7 @@ pub struct Tick {
     pub last_error: Option<String>,
     pub live_rate: Option<f32>,
     pub live_event_at: Option<SystemTime>,
+    pub live_filter: Option<LiveFilter>,
     pub bucket: Option<f32>,
     pub read_pause_ms: Option<i64>,
     pub credit_bytes: Option<i64>,
@@ -157,6 +173,7 @@ impl Tick {
             last_error: None,
             live_rate: None,
             live_event_at: None,
+            live_filter: None,
             bucket: None,
             read_pause_ms: None,
             credit_bytes: None,
@@ -297,7 +314,7 @@ pub async fn upsert_counted(
     let step = "upsert relay status rows";
     let statement = c.prepare(upsert_sql()).await.map_err(pg_error(step))?;
     let asked = |t: &Tick| asked.get(&RelayId(u32::try_from(t.relay).ok()?));
-    let params: [&(dyn ToSql + Sync); 32] = [
+    let params: [&(dyn ToSql + Sync); 33] = [
         &at,
         &column(ticks, |t| t.relay),
         &column(ticks, |t| t.socket.as_str()),
@@ -317,6 +334,7 @@ pub async fn upsert_counted(
         &column(ticks, |t| t.last_error.as_deref()),
         &column(ticks, |t| t.live_rate),
         &column(ticks, |t| t.live_event_at),
+        &column(ticks, |t| t.live_filter.map(LiveFilter::as_str)),
         &column(ticks, |t| t.bucket),
         &column(ticks, |t| t.read_pause_ms),
         &column(ticks, |t| t.credit_bytes),
@@ -427,16 +445,17 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         last_error: get(r, t(14), at)?,
         live_rate: get(r, t(15), at)?,
         live_event_at: get(r, t(16), at)?,
-        bucket: get(r, t(17), at)?,
-        read_pause_ms: get(r, t(18), at)?,
-        credit_bytes: get(r, t(19), at)?,
-        served_today: get(r, t(20), at)?,
-        cold_bytes: get(r, t(21), at)?,
-        pinned: get(r, t(22), at)?,
-        wanted: get(r, t(23), at)?,
-        invalid: json(r, t(24), at)?,
-        silence_closes: get(r, t(25), at)?,
-        seen_on_no_other: get(r, t(26), at)?,
+        live_filter: get(r, t(17), at)?,
+        bucket: get(r, t(18), at)?,
+        read_pause_ms: get(r, t(19), at)?,
+        credit_bytes: get(r, t(20), at)?,
+        served_today: get(r, t(21), at)?,
+        cold_bytes: get(r, t(22), at)?,
+        pinned: get(r, t(23), at)?,
+        wanted: get(r, t(24), at)?,
+        invalid: json(r, t(25), at)?,
+        silence_closes: get(r, t(26), at)?,
+        seen_on_no_other: get(r, t(27), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,

@@ -19,7 +19,8 @@ mod budget;
 mod evidence;
 mod flow;
 mod health;
-mod history;
+pub(crate) mod history;
+mod lists;
 mod memory;
 pub(crate) mod metrics;
 mod relays;
@@ -62,7 +63,7 @@ use bigbrotr_store::writer::{Hot, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::cli::{Failure, Out};
@@ -355,11 +356,13 @@ impl Inputs<'_> {
                 Coordination::connect(pg).await?,
             );
             let of_stage = connect(ch, pg).await?;
+            // After `start`, so only the holder of the collect lock writes the rows of the lists.
+            let live_lists = lists::read(&started.store, &self.admitting.1).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
             let engines = engines(ch, pg, &self.resolver).await?;
-            Ok::<_, Ended>((started, of_governor, of_stage, engines))
+            Ok::<_, Ended>((started, of_governor, of_stage, engines, live_lists))
         };
-        let (started, (of_governor, of_rows, of_budget), of_stage, engines) = tokio::select! {
+        let (started, (of_governor, of_rows, of_budget), of_stage, engines, live_lists) = tokio::select! {
             begun = begun => begun?,
             how = signals.next() => {
                 tracing::info!(reason = how.signal(), "collect stopped before its start ended");
@@ -377,13 +380,21 @@ impl Inputs<'_> {
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
         let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
         let guard = self.identity.guard(engines);
+        // Ends with this run of the role: a paused role writes no row.
+        let mut listing = JoinSet::new();
+        let live_lists = live_lists.map(|l| {
+            let (lists, now) = watch::channel(Arc::new(l));
+            let (store, policy) = (Arc::clone(&store), Arc::clone(&self.admitting.1));
+            listing.spawn(lists::keep(store, policy, lists, lists::EVERY));
+            now
+        });
         let shared = shared(
             Arc::clone(&self.resolver),
             guard.clone(),
             Arc::new(StoreIds {
                 block: Mutex::new(writer.session_ids()),
             }),
-            self.admitting.clone(),
+            (self.admitting.clone(), live_lists),
             admit::fingerprints(&map),
             (bandwidth, gap, provenance, lists),
             (Arc::new(TokioClock::default()), &handles.net),
@@ -570,6 +581,7 @@ impl Inputs<'_> {
         // session, write the last epoch. The stage ends when the last actor has sent its last row; the chain ends
         // after it commits the last epoch.
         let _ = stopping.send(());
+        listing.shutdown().await;
         // The governor stops first: a state that it set after this would open a live subscription again.
         let _ = flow_stop.send(());
         // The flow proved the hold of the schema lock at its end: with none, also after a signal, no session is closed
@@ -769,12 +781,13 @@ fn tick_of(test_build: bool, seconds: Option<&str>) -> Duration {
 /// the role (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With
 /// `samples` each NIP-77 session asks the samples of its spot checks, which provenance `off` has not
 /// (docs/spec/collect.md#nip77); `lists` has the room for the ids of its reconciliations (docs/spec/flow.md#neg-lists).
+/// `live_lists`: the kinds that live lists (docs/spec/collect.md#live-filter).
 /// The role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
-    (limits, policy): (Limits, Arc<KindPolicy>),
+    ((limits, policy), live_lists): ((Limits, Arc<KindPolicy>), lists::Now),
     fingerprints: Fingerprints,
     (bandwidth, gap, samples, lists): (Option<u64>, Duration, bool, ListRoom),
     (clock, net): (Arc<dyn Clock>, &NetMetrics),
@@ -791,6 +804,7 @@ pub(super) fn shared<R>(
         limits,
         lists,
         policy,
+        live_lists,
         fingerprints,
         verify: bigbrotr_net::verify::Verify::per_core(),
         samples,

@@ -2518,3 +2518,10 @@ async fn kept_kinds_listed() {
         "no id of kind 7 asked"
     );
 }
+
+// neg::replaced_version_is_no_violation: the property and the source of truth are at its twin,
+// `spot::walk_replaced_version_is_no_violation`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replaced_version_is_no_violation() {
+    super::spot::set_of_the_newest().await;
+}

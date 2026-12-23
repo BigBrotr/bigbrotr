@@ -231,7 +231,8 @@ async fn sample_reads_its_places_only() {
         .await
         .unwrap();
     let good = "'full'";
-    for from in [0, 100_000] {
+    // In one month: a part holds one partition.
+    for from in [100_000, 200_000] {
         db.clickhouse()
             .query(
                 &insert_sql(from, 100_000, 10, good)
@@ -290,11 +291,20 @@ async fn sample_judges_the_kept_copy() {
     let doc = scrub::sample(db.store(), n).await.unwrap();
     assert_eq!((doc.checked, doc.bad), (300, 0), "{doc:?}");
 
-    db.clickhouse()
-        .query("DELETE FROM events WHERE level = 'full' SETTINGS mutations_sync = 1, lightweight_deletes_sync = 1")
-        .execute()
+    // No merge ran, so the good rows are alone in their parts.
+    let good: Vec<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT _part FROM events WHERE level = 'full'")
+        .fetch_all()
         .await
         .unwrap();
+    for part in good {
+        db.clickhouse()
+            .query(&format!("ALTER TABLE events DROP PART '{part}'"))
+            .execute()
+            .await
+            .unwrap();
+    }
     assert_eq!(nostr_rejects(&db).await.len(), 300);
     let doc = scrub::sample(db.store(), NonZeroU64::new(40).unwrap())
         .await

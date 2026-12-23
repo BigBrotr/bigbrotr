@@ -1449,6 +1449,39 @@ async fn table_rows(db: &TempDb, table: &str) -> Vec<String> {
     db.clickhouse().query(&sql).fetch_all().await.unwrap()
 }
 
+// maintain::day_of_the_census. Property: the statistics job writes the health of the relays for an ended day of the census,
+// also with no closed insert day, and has no work once the day is written. Source of truth: docs/spec/data.md#census-derived
+// and the table of docs/spec/code.md#maintain-jobs; the one round written here, which ends after the day.
+#[tokio::test]
+async fn day_of_the_census() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let round = JUNE + DAY_MS - MINUTE_MS;
+    for sql in [
+        format!(
+            "INSERT INTO rounds (round, monitor, started, finished, canary, status) VALUES \
+             (1, 1, fromUnixTimestamp64Milli({round}), fromUnixTimestamp64Milli({round} + 300000), 'ok', 'ok')"
+        ),
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ms) VALUES \
+             ('open', 1, 1, fromUnixTimestamp64Milli({round}), 1, 1, 1, 'ok', 40), \
+             ('read', 1, 1, fromUnixTimestamp64Milli({round}), 1, 1, 1, 'ok', 60)"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let mut m = working(&db, no_target()).await;
+    let quarter = JUNE + DAY_MS + 15 * MINUTE_MS;
+    let (started, _) = until_idle(&mut m, quarter).await;
+    assert!(started.contains(&"statistics"), "{started:?}");
+    let rows = "SELECT concat(toString(relay), ' ', toString(day), ' ', toString(rounds), ' ', toString(answered)) \
+                FROM relay_health_day FINAL";
+    let rows: Vec<String> = db.clickhouse().query(rows).fetch_all().await.unwrap();
+    assert_eq!(rows, ["1 2027-06-01 1 1"]);
+    let (started, _) = until_idle(&mut m, quarter + HOUR_MS).await;
+    assert!(!started.contains(&"statistics"), "{started:?}");
+}
+
 // maintain::jobs_without_collect. Property: on a new database where collect never ran, with no row in `governor`, the
 // day of an import closes with no collect: the statistics tables are built, and the day job brings them the day of the
 // next import. Each of its tables then has the rows that a rebuild from the record gives. Source of truth:

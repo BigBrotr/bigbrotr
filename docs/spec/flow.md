@@ -557,7 +557,7 @@ Every read surface (read-only SQL and CLI reads, then the HTTP API, later the ar
 | memory of all reader queries | `max_memory_usage_for_user` = S / 2, at least the memory per query (start value) |
 | concurrent reader queries | `max_concurrent_queries_for_user` = the memory of all reader queries / 256 MiB, from 4 to 16 (start values); more wait in queue |
 | memory of the anonymous queries (v0.6) | of `reader_public`: `max_memory_usage` = min(1 GB, S / 8), at least 256 MiB; `max_memory_usage_for_user` = S / 8, at least the memory per query (start values). With S / 2 of `reader` and S / 3 of a job statement the sum stays below S |
-| CPU share | the `reads` workload gets `max_concurrent_threads` = max(1, cores / 2) CPU slots, and `reads_public` in it half of them, at least 1, with half of the operator's weight ([api.md#public-slots](api.md#public-slots); ClickHouse workload scheduling; start values) |
+| CPU share | the `reads` workload gets `max_concurrent_threads` = max(1, cores / 2) CPU slots, and `reads_public` in it half of them, at least 1, with half of the operator's weight ([api.md#public-slots](api.md#public-slots); ClickHouse workload scheduling; start values); no read of the product is a recursive statement, which can wait for its own slots ([statistics.md#no-recursion](statistics.md#no-recursion)) |
 | budget per request | time, rows, memory ([api.md](api.md)) |
 | feeds | latest of a kind and latest of an author read the lookup tables `by_time` and `by_author`, never a scan of `events` |
 | monthly and weekly active authors | read from a table, never `uniqExact` over the record |
@@ -820,6 +820,7 @@ $ bigbrotr status relay wss://relay.example.org
 wss://relay.example.org · relay 912 · paged
   socket    ● connected
   live      412 events/s · bucket 1,840 · read pauses today 41 s
+            asks the known kinds
   history   2.1 MB of credit in flight · 3.40 GB served today
   host      requests today 8,204 (at most 20 a minute) · refusals today 0
             no pause
@@ -835,7 +836,7 @@ wss://relay.example.org · relay 912 · paged
   written   2027-05-12 08:53:58 UTC
 ```
 
-One group of facts a line, and one mark, that of the socket: `●` connected and `revisit`, `◌` before a probe, `○` `backoff` and `refused`, with the failed attempts, the next one and the last error; under those two the command `bigbrotr relay show 912`, by the number of the relay, because a URL can hold what a shell reads as more than text. `written` is the last write of the row. The host line counts what both roles and the CLI asked of the host against the limits of [collect.md#limits](collect.md#limits): `status` runs in a process of its own and sees the counts of the row, so it gives the requests of the day beside the most in any minute, and no rate. The checks line gives the spot checks of the day by result, `not checkable` only when there is one, then what the relay refuses: `broad filters refused`, and with a depth limit `no history before` its time.
+One group of facts a line, and one mark, that of the socket: `●` connected and `revisit`, `◌` before a probe, `○` `backoff` and `refused`, with the failed attempts, the next one and the last error; under those two the command `bigbrotr relay show 912`, by the number of the relay, because a URL can hold what a shell reads as more than text. `asks` is the kinds of the last live subscription that the relay took ([collect.md#live-filter](collect.md#live-filter)): the kinds of the configuration, the known kinds, the known kinds but the private ones, or all kinds. `written` is the last write of the row. The host line counts what both roles and the CLI asked of the host against the limits of [collect.md#limits](collect.md#limits): `status` runs in a process of its own and sees the counts of the row, so it gives the requests of the day beside the most in any minute, and no rate. The checks line gives the spot checks of the day by result, `not checkable` only when there is one, then what the relay refuses: `broad filters refused`, and with a depth limit `no history before` its time.
 
 While `seen_on_no_other` is NULL ([#seen-on-no-other](#seen-on-no-other)) the line is `no other  not measured: collect does not ask this relay, or its sample holds fewer than 1,000 ids`, and the document of `--json` carries `null` ([cli.md#json-contract](cli.md#json-contract)). An installation that gets fewer than about 64,000 new bodies from live in 24 h (1,000 × 64; the sample varies with the key) shows this line all the time.
 

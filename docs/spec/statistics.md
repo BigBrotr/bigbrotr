@@ -32,7 +32,7 @@ Release: v0.4
 
 **When a day is closed.** Every writer (the `collect` chain, a running import) writes one `batch` row per acknowledged epoch, with the insert day of its rows ([data.md#postgresql](data.md#postgresql)). Day *d* is closed when the UTC day *d* has ended and every writer that wrote rows on day *d* has an acknowledged batch with `ins > d` below its lowest open epoch number ([flow.md#epoch-number](flow.md#epoch-number)), or has stopped. An import has stopped when nobody holds its job lock `import:<id>` and no query with an import id of that run runs ([data.md#writer-stopped](data.md#writer-stopped)): a killed import's last insert, with the `ins` of its seal, still lands after its lock is free. <a id="clean-stop"></a>`collect` has stopped only after a clean stop: its chain sets `collect_stop.clean` when it ends normally, after its last acknowledged epoch (a clean stop, and a pause that closes the writer, [collect.md#prune-pause](collect.md#prune-pause) step 2), and the next writer of collect clears it when it takes the lock, before its first request ([data.md#postgresql](data.md#postgresql)). A database where collect never ran starts with the mark set (from v0.4): nothing of collect is there to wait for, so an installation without collect (installation B of [../EXIT.md#v0.4](../EXIT.md#v0.4) row 3, the monitor-only install of v0.5) closes the days of its imports, and the first take of the lock clears the mark as after a clean stop ([data.md#postgresql](data.md#postgresql), "Clean stop"). A free collect lock is not enough, for two reasons. A live collect has no lock session from a failed or timed-out epoch transaction until its retry takes the lock again ([collect.md#role](collect.md#role)), and the retry writes the epoch that it sealed on day *d*, with `ins` = *d*: measured (study #1500, PostgreSQL stopped 12 s under a live chain, 20 runs), the lock was taken again 15 ms to 4.84 s (median 3.79 s) after PostgreSQL accepted connections. And inside an epoch, a session that ends after the lock check leaves the later steps running: between the `sightings` and `sessions` steps no insert with a chain id runs for up to 2 s (the locator deadline, [flow.md#epoch](flow.md#epoch)), so `system.processes` shows nothing. While collect runs, and after an unclean stop (a crash, a kill), the mark is false: day *d* waits for a batch of collect with `ins` > *d*, after an unclean stop the first batch of the next start, which first writes the journaled sightings of a cut epoch with their `ins` ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3.0; test `doctor::journal_keeps_day_open`). Why this is enough: a writer takes its epoch numbers in the order of its seals and writes its ClickHouse rows before the commit, so once a batch of day *d* + 1 is acknowledged and no lower number of that writer is open, no row of day *d* can still come. The chain of collect has one epoch in flight, so its first batch of day *d* + 1 is enough. The blocks of an import run beside each other and end in any order: a block sealed at 23:59:59 of day *d* can still write when a block sealed after midnight is acknowledged, and its open number keeps day *d* open (test `import_writer::open_block_keeps_its_day_open`). After a clean stop nothing of that writer is left (every epoch acknowledged, no journal row, no insert in flight), and the next writer clears the mark before its first request and writes only rows of its own seal days, which come after the end of day *d*. This holds for one collect per database, a stated limit ([collect.md#role](collect.md#role)): a second collect B beside a live A that lost its lock session clears the mark at its first take, and its clean stop sets it while A still writes ([data.md#writer-stopped](data.md#writer-stopped), "Not covered"). A clear at every take would not close that gap: A can lose its session inside an epoch and send its next steps with no take. After an unclean stop with no new start, every later day stays open, so `doctor` names the cause and the fix (`collect-unclean-stop`, [cli.md#doctor](cli.md#doctor)). `maintain` checks at 00:15 UTC (start value) and then every 5 minutes. The day closure runs from v0.3, for the invariant checks of each closed day ([data.md#write-chain](data.md#write-chain)); the statistics steps start at v0.4.
 
-**Discovery.** The same job runs the census pass "links in events" over the new events of day *d* ([census.md#sources](census.md#sources)).
+**Discovery.** The census reads the links in the events of day *d* itself, once the day is closed by this rule ([census.md#sources](census.md#sources)).
 
 **Order.** Let L be the last closed day. The job takes one day at a time, the oldest first: day *x* is the lowest `done_ins + 1` of all tables, up to L. For day *x* it builds the working tables once (the day pass below), then runs the step of every table whose `done_ins = x − 1`, each followed by its checkpoint ([#checkpoint](#checkpoint)). The invariant checks of a closed day are a job of their own with a position of their own, `invariant_day` ([data.md#write-chain](data.md#write-chain)): a day whose checks are stored is closed, so when the closure gives no day, L is the newest checked day. A table never runs a day at or below its `done_ins`, so a plain repeat of the job changes nothing. Inside a day the steps run in the order of this file, with these dependencies: `active_authors` after `author_day`; `follows`, `relay_list` and `write_relay_span` after `current`, and from v0.10 `follow_span` and `mutes` after `current`; `relay_declared` after `relay_list` and `author_relay`; `relay_list_stats` after `relay_list`, `current` and `author_day`; `relay_lag` and `relay_first` after `write_relay_span`; `gone_month` after `relay_removal_month`; `day_tags` is filled in the pass, so `facet_month` and `facet_day` wait for no table; from v0.5 `marked` last, after `deletion` and `expiration`. A table in state `rebuilding` is left out until its rebuild ends. A step made whole (`follows`, `relay_list`) reads its input tables as they are, so its `done_ins` becomes the lowest one of those tables, and a day on which only such steps are due needs no day pass.
 
@@ -311,6 +311,7 @@ When a table is rebuilt:
 |---|---|
 | a migration adds or changes the table | that table |
 | a relay map reload ([data.md#canonical](data.md#canonical)) | every table with a relay column: `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `seen_only_here`, `replication_month`, `holder_month`, `author_relay`, `relay_declared`, `relay_list_stats`, `delay_first` (its bursts and its sessions of another relay), `relay_lag`, `relay_first`, `restricted_served`, `overlap`, `coverage_span`, `coverage_month`, `relay_removal_month`, `gone_month`, `relay_census_day`, `arrival_spread`, `id_checks`, `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`; and `seen_day` (its `events_on_relays`) and the `seen_on_relays` rows of `author_dist` |
+| a `refetch` of kind 5 or 62 that ended ([A level raise](#level-raise), rule 5) | `deletion` |
 | a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
 | a raise of a kind from `lean` to `full` ([A level raise](#level-raise)) | `facet_month` |
 | a release that moves a kind to another family or NIP of the kind registry ([data.md#kind-registry](data.md#kind-registry)) | `author_volume_month`, for the months with events of that kind |
@@ -369,7 +370,8 @@ The rule:
 2. The mark waits while a `refetch` of kind K waits or runs, also with richer rows in `late`, and until it ends ([collect.md#refetch](collect.md#refetch)). It waits no longer than that: a refetch that started after the raise makes the rebuild due at the next check once it has ended, and so does one cancelled before its start, after the raise. With no such refetch, it waits one day.
 3. `maintain` then runs the rebuild of the table ([#rebuild](#rebuild)) and sets the mark to `done`. The rebuild covers the whole table: `deletion` holds several kinds per part, and a rebuild is cheaper than a delete mutation (`deletion` about 20 s on the test corpus in one pass, estimate; the sliced form is not measured). From v0.5, with `[collect] marked` below `"full"`, the rebuild of `deletion` lowers the events that it marks for the first time, before it puts its table in place ([data.md#marked-level](data.md#marked-level)).
 4. A richer row of kind K written after that rebuild (an import, a later `refetch`, a live copy treated as new) adds 1 to `late` of the mark, in the PostgreSQL transaction of its `batch` row. `maintain` runs the rebuild again when `late > 0` and the last rebuild of the table is at least 7 days old, then sets `late = 0`.
-5. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
+5. The end of a `refetch` of kind 5 or 62 makes the rebuild of `deletion` due at the next check, with or without a mark: `deletion` is due while its last rebuild started before that end. So the marks of the events that a request at `meta` names are known again soon, also for a kind that an import or a prune left at `meta` and no `config_log` row raised ([data.md#import-meta-kinds](data.md#import-meta-kinds)).
+6. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
 
 `config check` prints, for each raise, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate". A table whose rebuild time is not measured has the words "time not measured" in place of the estimate.
 
@@ -826,7 +828,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 INSERT INTO bigbrotr.deletion
 SELECT if(t[1] = 'e', 'e', 'a') AS tk, if(t[1] = 'e', unhex(t[2]), t[2]) AS target, pubkey, '', max(created_at)
-FROM (SELECT * FROM bigbrotr.day_new WHERE kind = 5 AND readded = 0) ARRAY JOIN tags AS t
+FROM (SELECT * FROM bigbrotr.day_new WHERE kind = 5) ARRAY JOIN tags AS t   -- readded rows too: a mark is about a stored event, it counts nothing
 WHERE length(t) >= 2 AND (t[1] = 'a' OR (t[1] = 'e' AND match(t[2], '^[0-9a-f]{64}$')))   -- unhex of another text is no id
 GROUP BY tk, target, pubkey;
 
@@ -834,7 +836,7 @@ INSERT INTO bigbrotr.deletion                -- vanish requests (kind 62): the t
 SELECT 'v', substring(pubkey, 1, 32), pubkey, scope, max(created_at)
 FROM (SELECT pubkey, created_at, arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'relay', tags)) AS r,
              multiIf(length(r) = 0, 'none', has(r, 'ALL_RELAYS'), '', arrayStringConcat(arraySort(r), ' ')) AS scope
-      FROM bigbrotr.day_new WHERE kind = 62 AND readded = 0)
+      FROM bigbrotr.day_new WHERE kind = 62)
 GROUP BY pubkey, scope;
 -- the job puts each relay tag in canonical form with the URL rules v1 before the insert, as relay_list does: a tag that
 -- the rules reject is left out, and a request with no other relay tag gets 'none'
@@ -1222,7 +1224,7 @@ A relay may drop events that the NIPs let it drop: an older version of a replace
 | `expired` | the event has an `expiration` tag (NIP-40) that is not after the end of the audit session (`at`) |
 | `unexplained` | the rest |
 
-Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The rule reads `current` and `deletion` as of the day of the step, and holds at every level: `meta` keeps the tags `d` and `expiration` ([data.md#levels](data.md#levels)). The cause `deleted` needs kinds 5 and 62 at `lean` or `full`; below that such a copy counts as `unexplained`. Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
+Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The audit writes no `gone` row for a version that the record already knows as replaced ([collect.md#audit](collect.md#audit)), so `superseded` names a copy whose newer version came after the audit. The rule reads `current` and `deletion` as of the day of the step, and holds at every level: `meta` keeps the tags `d` and `expiration` ([data.md#levels](data.md#levels)). The cause `deleted` needs kinds 5 and 62 at `lean` or `full`; below that such a copy counts as `unexplained`. Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
 
 The classification of the `gone` rows of day *d*:
 
@@ -1366,41 +1368,32 @@ The pairs come from one array per event, not from a join of the pairs with thems
 ```sql
 -- The content groups of month M: the connected components of the pairs contained both ways.
 -- One row per relay of the stored set: relay, grp = the lowest relay id of its group.
-WITH RECURSIVE
+WITH
 p AS (SELECT r1, r2, sum(n) AS n FROM bigbrotr.overlap WHERE month = {M} GROUP BY r1, r2),  -- sums the slices
 ev AS (SELECT r1 AS relay, n FROM p WHERE r1 = r2),                -- the stored set, events per relay
-e AS (           -- the pairs that join a group; stored both ways, so both edge directions are here
+e AS (           -- the pairs that join a group, both ways, and each relay of the set with itself
   SELECT p.r1 AS a, p.r2 AS b FROM p
   INNER JOIN ev AS ea ON ea.relay = p.r1
   INNER JOIN ev AS eb ON eb.relay = p.r2
-  WHERE p.r1 != p.r2 AND p.n >= {group_min_shared}
-    AND p.n / ea.n >= {group_containment} AND p.n / eb.n >= {group_containment}),
-pos AS (SELECT a AS relay, toUInt32(row_number() OVER (ORDER BY a)) AS i FROM (SELECT DISTINCT a FROM e)),
-g AS (           -- ids[i]: the i-th relay in a pair, by id; adj[i]: the positions of its partners
-  SELECT arrayMap(x -> x.2, s) AS ids, arrayMap(x -> x.3, s) AS adj
-  FROM (SELECT arraySort(x -> x.1, groupArray((pa.i, pa.relay, nb))) AS s
-        FROM (SELECT e.a AS a, groupArray(pb.i) AS nb FROM e INNER JOIN pos AS pb ON pb.relay = e.b GROUP BY e.a) AS q
-        INNER JOIN pos AS pa ON pa.relay = q.a)),
-r AS (           -- one row per round; lab[i]: a position in the group of ids[i]; it only goes down
-  SELECT 0 AS round, arrayMap(i -> toUInt32(i), arrayEnumerate(ids)) AS lab, 1 AS changed FROM g
-  UNION ALL
-  SELECT round + 1,
-         arrayFold((acc, t) ->                              -- 32 steps per round; one step:
-           arrayMap(m -> acc[m],                            -- 2. then the label of that label
-             arrayMap((l, nb) -> arrayMin(arrayPushBack(arrayMap(j -> acc[j], nb), l)),
-                      acc, adj)),                           -- 1. the lowest label of the relay and its partners
-           range(32), lab) AS nlab,
-         nlab != lab
-  FROM r CROSS JOIN g WHERE changed = 1)                   -- stops after the first round with no change
-SELECT ev.relay AS relay, if(c.grp = 0, ev.relay, c.grp) AS grp    -- a relay in no pair is a group of one
-FROM ev LEFT JOIN (
-  SELECT x.1 AS relay, g.ids[x.2] AS grp
-  FROM (SELECT lab FROM r WHERE changed = 0) AS f CROSS JOIN g
-  ARRAY JOIN arrayZip(g.ids, f.lab) AS x) AS c ON c.relay = ev.relay
+  WHERE p.r1 = p.r2 OR (p.n >= {group_min_shared}
+    AND p.n / ea.n >= {group_containment} AND p.n / eb.n >= {group_containment})),
+g AS (           -- ids[i]: the i-th relay of the set, by id; adj[i]: the positions of its partners and its own
+  SELECT arrayMap(x -> x.1, s) AS ids, arrayMap(x -> x.2, s) AS adj
+  FROM (SELECT arraySort(groupArray((a, nb))) AS s
+        FROM (SELECT a, groupArray(i) AS nb FROM (SELECT a, dense_rank() OVER (ORDER BY b) AS i FROM e) GROUP BY a))),
+f AS (           -- lab[i]: the lowest relay of the group of ids[i] in the pairs so far; at first each one is alone
+  SELECT ids, arrayFold(
+    (lab, nb) -> arrayMap(l -> if(has(arrayDistinct(arrayMap(j -> lab[j], nb)) AS met, l), arrayMin(met), l), lab),
+    adj, ids) AS lab FROM g)    -- one step per relay: the groups that its partners are in become one
+SELECT x.1 AS relay, x.2 AS grp FROM f ARRAY JOIN arrayZip(ids, lab) AS x
 -- the read: distinct content groups = uniqExact(grp); a relay outside the stored set is a group of one
 ```
 
-Why this method. ClickHouse 26.8 has `WITH RECURSIVE` with `UNION ALL` only: `UNION DISTINCT` fails with `UNSUPPORTED_METHOD` (measured on 26.8.59.11). With `UNION ALL`, a walk over pairs does not stop on a cycle, and every pair is stored both ways. So the query keeps the whole state in one row: an array with one label per relay in a pair. One step gives each relay the lowest label of itself and its partners, then the label of that label. A label only goes down, and it always names a relay of the same component. When a round changes nothing, each component has one label: its lowest relay id. The result is exact, not an estimate. Bound: after t steps, the label of a relay is at most the lowest position within t pairs of it, so 999 steps are enough for 1,000 relays. At 32 steps per round (start value; it changes only the speed) that is at most 33 rounds, under the limit `max_recursive_cte_evaluation_depth` of 1,000 (the 26.8 default). Why 32 steps per round: the recursion reads the `overlap` rows of M again in every round. With one step per round, 1,000 relays in one chain with scrambled ids took 242 rounds and 7.7 s (measured); with 32 steps per round, 7 rounds and 0.50–0.59 s (measured). Measured on synthetic months of 1,000 relays at the start values (development container, ClickHouse 26.8.59.11, 4 runs): one chain with ids in order 0.22–0.32 s; one chain with scrambled ids 0.50–0.59 s; every relay paired with every other (999,000 rows) 0.83–1.11 s; 500 groups of two 0.19–0.27 s. Real months have few qualifying pairs; their time is not measured.
+Why this method. The query keeps the whole state in one row: an array with one label per relay of the stored set, at first its own id. It takes the relays one after the other: the groups that the relay and its partners are in become one, under their lowest label. When a relay has had its step, it and all its partners have one label, and a later step changes equal labels together, so after the last relay two relays have one label exactly when a path of pairs joins them. The result is exact, not an estimate, and it needs no second pass over the pairs. Bound: one step per relay, at most 1,000, and each step passes once over the labels; the steps together join at most 999 groups.
+
+<a id="no-recursion"></a>**No recursive statement.** No statement that runs in a workload with CPU slots ([flow.md#reader-limits](flow.md#reader-limits)) uses `WITH RECURSIVE`. The server runs each round of it in an inner pipeline while the outer one keeps its slot; when the slots are taken, the statement waits for itself until its time limit, and every other read of the workload waits too. Measured with 2 slots, as on a host with 4 cores (ClickHouse 26.8.73.10, 4 cores, 1,000 relays): a recursive form of this query stood in 3 of 3 runs on 500 groups of two, with no other statement beside it; the form above ended in 292 of 292 rounds of 6 at once over months of five shapes, each in at most 0.41 s, and in 63 of 63 rounds with 1 slot.
+
+Measured on synthetic months of 1,000 relays at the start values (the same server, 2 slots, best of 3): one chain, with ids in order or scrambled, 0.04 s; 500 groups of two 0.04 s; two groups of 500 where each relay is paired with every other 0.19 s; one such group of all (999,000 rows) 0.26 s; at most 72 MB. Twelve such months, 4 at once as the read asks them: 0.3 s for groups of two, 1.8 s for one group of all. Real months have few qualifying pairs; their time is not measured.
 
 Release: v0.4 (first set)
 
@@ -2127,7 +2120,7 @@ Release: v0.8
 "Answers to id checks": what a relay did when a spot check asked it for an id by id ([data.md#samples](data.md#samples)). The claims select different ids, so the table keeps them apart and the read publishes two rates, never one pooled rate:
 
 - **announced and not served**: of claim `announced`, `not_served / (served + not_served)`. The relay listed the id in its NIP-77 set and did not give it.
-- **claimed absent and served by id**: of claims `known` and `elsewhere`, `served / (served + not_served)`. The walk or the set said "not here", and the relay gave the id when asked by id. A `not_served` answer here is the expected outcome (most such ids are gone, or were never sent to the relay), so only `served` carries information.
+- **claimed absent and served by id**: of claims `known` and `elsewhere`, `served / (served + not_served)`. The walk or the set said "not here", and the relay gave the id when asked by id. A `not_served` answer here is the expected outcome (most such ids are gone, or were never sent to the relay), so only `served` carries information. The rate is about kinds without versions: a spot check takes no id of a replaceable or addressable kind ([collect.md#spot-checks](collect.md#spot-checks)), so `served` is never a replaced version that the relay is right to leave out.
 
 Claim `deleted_target` is read by `deletion_compliance` only. A rate is printed only with at least 20 classified answers (`served + not_served`); `not_checkable` is printed beside it and is never a zero.
 

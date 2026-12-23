@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bigbrotr_core::permit::Pool;
+use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{KindPolicy, Level, SessionId};
@@ -31,7 +32,7 @@ use bigbrotr_net::neg::ListRoom;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_replay::{Config, Rate};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::Instant;
 
 /// The start values, at the start value of `max_event_size` (docs/spec/config.md#event-size).
@@ -200,14 +201,15 @@ pub(crate) struct Run {
 }
 
 /// The parts of `Shared` that most tests leave off: the reports beyond the sessions that an actor gives
-/// (`Shared::samples`, `Shared::evidence`), the key that answers NIP-42 (`Shared::auth`), and the room of the NIP-77
-/// lists.
+/// (`Shared::samples`, `Shared::evidence`), the key that answers NIP-42 (`Shared::auth`), the room of the NIP-77 lists,
+/// and the kinds that live lists (`Shared::live_lists`).
 #[derive(Clone)]
 struct Asks {
     samples: bool,
     evidence: bool,
     auth: Option<Arc<Signer>>,
     lists: ListRoom,
+    live: Option<watch::Receiver<Arc<LiveLists>>>,
 }
 
 impl Default for Asks {
@@ -217,6 +219,7 @@ impl Default for Asks {
             evidence: false,
             auth: None,
             lists: ListRoom::new(POOL_BYTES),
+            live: None,
         }
     }
 }
@@ -524,6 +527,33 @@ fn spawn_auth_parts(at: SocketAddr, parts: Parts, signer: Option<Signer>) -> Run
     )
 }
 
+/// The actor of the relay at `at` (both parts) under the default policy of collect, that lists the kinds of `live` in
+/// its live `REQ`, reports its evidence, and answers NIP-42 with `signer`.
+pub(crate) fn spawn_listing(
+    at: SocketAddr,
+    signer: Option<Signer>,
+    live: watch::Receiver<Arc<LiveLists>>,
+) -> Run {
+    spawn_shared(
+        Some(at),
+        Parts::Both(None),
+        limits(),
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        (
+            Arc::new(KindPolicy::new(&[], Level::Full).unwrap()),
+            Arc::new(|_| None),
+        ),
+        Asks {
+            auth: signer.map(Arc::new),
+            evidence: true,
+            live: Some(live),
+            ..Asks::default()
+        },
+    )
+}
+
 fn spawn_evidence_parts(at: SocketAddr, parts: Parts) -> Run {
     spawn_shared(
         Some(at),
@@ -592,6 +622,7 @@ fn spawn_shared(
         limits,
         lists: asks.lists.clone(),
         policy,
+        live_lists: asks.live.clone(),
         fingerprints,
         verify: verify.clone(),
         bandwidth: bandwidth.clone(),
@@ -717,6 +748,7 @@ impl Run {
             limits: limits(),
             lists: self.asks.lists.clone(),
             policy,
+            live_lists: self.asks.live.clone(),
             fingerprints,
             verify: self.verify.clone(),
             bandwidth: self.bandwidth.clone(),

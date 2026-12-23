@@ -236,6 +236,60 @@ async fn views_exact_after_replay() {
     );
 }
 
+// Property: an `ssl` row, whose key has the port of the handshake, is a check of the relays of that port alone, and the
+// one of port 0 of the relays with no public certificate: two `wss` relays of a host on two ports, one with a port in its
+// path, an IPv6 literal with a port and two with none, whose last group is no port, a `ws` relay and two overlay relays
+// have one `ssl` row each, and the `dns` row of its host. Source of truth:
+// docs/spec/census.md#checks ("Not applicable"); the rows written here.
+#[tokio::test]
+async fn an_ssl_check_is_of_its_port() {
+    let db = TempDb::new().await;
+    crate::canon_loader(&db).await;
+    for sql in [
+        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://p.example', 'clearnet', 1), \
+         (2, 'wss://p.example:8443', 'clearnet', 1), (3, 'ws://p.example', 'clearnet', 1), \
+         (4, 'wss://[2001:db8::1]:444', 'clearnet', 2), (5, 'wss://x.onion', 'tor', 3), \
+         (6, 'wss://[2a01:4f8::1]', 'clearnet', 4), (7, 'wss://[2606:4700::1111]/x', 'clearnet', 5), \
+         (8, 'wss://x.onion:444', 'tor', 3), (9, 'wss://p.example/a:8443', 'clearnet', 1)",
+        "INSERT INTO relay_latest (host, relay, type, port, at, status) VALUES \
+         (1, 0, 'ssl', 443, now64(3), 'ok'), (1, 0, 'ssl', 8443, now64(3), 'fail'), (1, 0, 'ssl', 0, now64(3), 'skip'), \
+         (2, 0, 'ssl', 444, now64(3), 'ok'), (3, 0, 'ssl', 0, now64(3), 'skip'), \
+         (4, 0, 'ssl', 443, now64(3), 'ok'), (5, 0, 'ssl', 443, now64(3), 'fail'), \
+         (4, 0, 'dns', 0, now64(3), 'skip'), (5, 0, 'dns', 0, now64(3), 'skip'), \
+         (1, 0, 'dns', 0, now64(3), 'ok'), (2, 0, 'dns', 0, now64(3), 'skip'), (3, 0, 'dns', 0, now64(3), 'skip')",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    let rows: Vec<String> = fixture::rows(
+        &db,
+        "SELECT concat(relay, ' ', toString(type), ' ', toString(status)) AS r FROM bb.relay_check_latest ORDER BY r",
+    )
+    .await;
+    assert_eq!(
+        rows,
+        [
+            "ws://p.example dns ok",
+            "ws://p.example ssl skip",
+            "wss://[2001:db8::1]:444 dns skip",
+            "wss://[2001:db8::1]:444 ssl ok",
+            "wss://[2606:4700::1111]/x dns skip",
+            "wss://[2606:4700::1111]/x ssl fail",
+            "wss://[2a01:4f8::1] dns skip",
+            "wss://[2a01:4f8::1] ssl ok",
+            "wss://p.example dns ok",
+            "wss://p.example ssl ok",
+            "wss://p.example/a:8443 dns ok",
+            "wss://p.example/a:8443 ssl ok",
+            "wss://p.example:8443 dns ok",
+            "wss://p.example:8443 ssl fail",
+            "wss://x.onion dns skip",
+            "wss://x.onion ssl skip",
+            "wss://x.onion:444 dns skip",
+            "wss://x.onion:444 ssl skip",
+        ]
+    );
+}
+
 // Property: each lookup view returns the rows of its key and no other: the full id, the author and the tag decide
 // over a prefix that collides (E8 has the first 8 bytes of E1, E7 its first 4 and the same kind, created_at and
 // author prefix); the order is newest first; a hostile parameter reads nothing and runs no SQL of its own; the delay
@@ -1308,6 +1362,7 @@ async fn views_declare_their_columns() {
             "holder_month",
             "id_checks",
             "kind_day",
+            "kind_list",
             "mutes",
             "no_holder_left",
             "overlap",

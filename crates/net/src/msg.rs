@@ -227,7 +227,7 @@ pub enum Reply {
 }
 
 /// One NIP-01 filter of the live subscription and its recovery, and the asked window of a history session: no tag.
-/// `kinds`: the kinds asked, `None` for every kind (docs/spec/collect.md#live, "The filter"). `since` and `until` are
+/// `kinds`: the kinds asked, `None` for every kind (docs/spec/collect.md#live-filter). `since` and `until` are
 /// both included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {

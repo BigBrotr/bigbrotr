@@ -14,11 +14,11 @@
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run
 //! waits for. With `relays = "discovered"` it validates the due candidates beside the rounds (`validate::pass`), then
-//! runs step 1 of the alias test on the due endpoints (`catch_all`): at its start and after each stored epoch, so one
+//! makes the due alias tests (`alias::Tester::pass`): at its start and after each stored epoch, so one
 //! pass of each a round, each one after the passes before have ended. The two passes run one after the other, so with
 //! a round the census holds at most 2 connections to one host (docs/spec/census.md#pace, rule 2). With a list the run
 //! first enters its URLs into the registry (`enter`); its rounds check only the listed relays, the candidates wait, and
-//! no endpoint is tested: a random path is no listed relay (docs/spec/census.md#scope).
+//! no alias test runs: a random path is no listed relay (docs/spec/census.md#scope).
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): a run holds the schema lock in shared mode
 //! on a connection named `bigbrotr census`, and reads the announcement of a `migrate` on it at each governor tick. A
@@ -38,6 +38,7 @@ use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain::{self, Clock};
+use bigbrotr_store::evidence::Span;
 use bigbrotr_store::governor;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::writer::{CheckKind, CheckRow, RoundRow};
@@ -46,13 +47,15 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::Error;
+use crate::alias::Tester;
 use crate::canary::{self, Canary, Probe, Tally};
-use crate::catch_all::Tester;
-use crate::checks::{Checked, Checks, DORMANT_MS, Net, Seen, system_time};
+use crate::checks::{Checks, DORMANT_MS, Net, Seen, system_time};
+use crate::discover::{Discoverer, Options};
 use crate::epochs::{Epochs, OpenRound};
 use crate::installation::Installation;
-use crate::judge::{Judge, Span};
+use crate::judge::Judge;
 use crate::metrics::CensusMetrics;
+use crate::places::Places;
 use crate::{status, validate};
 
 /// The length of a round: one slice of the clock (start value, docs/spec/census.md#canary).
@@ -140,7 +143,7 @@ pub async fn rounds<R: Resolve + Sync>(
         };
         let mut before = std::mem::take(&mut probed);
         before.retain(|r| (started..finished).contains(&r.at_ms));
-        checks.probed(&before);
+        checks.probed(&mut before);
         checks.pool(canary.pool());
         if sound {
             checks.retry();
@@ -154,23 +157,20 @@ pub async fn rounds<R: Resolve + Sync>(
             sound = probe.passed();
             probed = std::mem::take(&mut probe.rows);
             clock.until(finished.saturating_add(EVIDENCE_WAIT_MS)).await;
-            let Checked {
-                mut rows,
-                documents,
-                mut seen,
-            } = checked?;
+            let mut checked = checked?;
+            let rows = &mut checked.rows;
             rows.append(&mut before);
-            let failed = failures(&rows);
+            let failed = failures(rows);
             if !proved {
                 // The probe that started the round failed: the network can have come back after these checks.
                 rows.iter_mut().for_each(canary::unknown);
             }
             if let Some(lost) = probe.lost() {
                 rows.iter_mut().for_each(|r| canary::without(lost, r));
-                canary::unreached(&mut rows);
+                canary::unreached(rows);
             }
             let mut round = epochs.open().await?;
-            let mut found = judge.read(store, &span, &rows).await?;
+            let mut found = judge.read(store, &span, rows).await?;
             if let Some(lost) = probe.lost() {
                 judge.without(net, lost, &mut found).await;
             }
@@ -189,17 +189,16 @@ pub async fn rounds<R: Resolve + Sync>(
             } else {
                 decision
             };
-            let left = failures(&rows);
+            let left = failures(rows);
+            let seen = &mut checked.seen;
             seen.keep(|relay| !failed.contains(&relay) || left.contains(&relay));
             if !(proved && probe.passed()) {
                 seen.again = failed;
             }
-            let settled = checks.settle(store, documents).await?;
-            rows.extend(settled.rows);
-            seen.versions = settled.versions;
-            round.docs(settled.docs);
-            round.checks(&held.lock, rows).await?;
-            Ok((round, probe, unknown, decision, seen))
+            round.contents(checks.settle(store, &mut checked).await?);
+            round.copies(&held.lock, &checked.through).await?;
+            round.checks(&held.lock, checked.rows).await?;
+            Ok((round, probe, unknown, decision, checked.seen))
         };
         let closed = tokio::select! {
             () = &mut stop => return Ok(()),
@@ -232,6 +231,7 @@ pub async fn rounds<R: Resolve + Sync>(
             }
             wait = (wait * 2).min(RETRY_MAX);
         }
+        let (vantage, vantage_asn) = checks.vantage(&probe);
         let row = RoundRow {
             started_ms: started,
             finished_ms: finished,
@@ -239,8 +239,8 @@ pub async fn rounds<R: Resolve + Sync>(
             unknown,
             subjects: round.subjects(),
             families: probe.families(),
-            vantage: String::new(),
-            vantage_asn: None,
+            vantage,
+            vantage_asn,
         };
         round.send(row, |relay| judge.health(relay)).await?;
         // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
@@ -250,10 +250,11 @@ pub async fn rounds<R: Resolve + Sync>(
     }
 }
 
-/// The relays of the failed `open` and `read` rows of `rows`.
+/// The relays of the failed `open` and `read` rows of `rows`, the evidence of a round.
 fn failures(rows: &[CheckRow]) -> HashSet<RelayId> {
     rows.iter()
-        .filter(|r| r.status == CheckStatus::Fail && r.kind != CheckKind::Nip11)
+        .filter(|r| r.status == CheckStatus::Fail)
+        .filter(|r| matches!(r.kind, CheckKind::Open | CheckKind::Read))
         .map(|r| RelayId(r.relay))
         .collect()
 }
@@ -405,9 +406,11 @@ async fn schema(store: &Store, clock: &dyn Clock) -> Result<SchemaLock, bigbrotr
 /// the first round (`enter`; `Err(Store)` when one is not entered), the rounds check only its relays, and the
 /// candidates wait. With
 /// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass, then a pass
-/// of step 1 of the alias test (`catch_all::Tester::pass`), on `net` run beside them, at the start and after each
-/// stored epoch once the passes before have ended. `canary` makes the probe at the end of each round. After the stop
-/// the chain commits the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock
+/// of the re-tests of the alias test (`alias::Tester::pass`), on `net` run beside them, at the start and after each
+/// stored epoch once the passes before have ended. Discovery runs beside them too, with a list as without one, as
+/// `discovery` says (`discover::Discoverer::run`). `places` holds the address databases and the vantage. `canary`
+/// makes the probe at the end of each round. After the stop the chain commits the last closed round, then the run
+/// ends. `Err(LockLost)` as soon as the session of the lock
 /// ends, whatever the run waits for then: an open round or its checks, a held chain, a read of the registry counts, a
 /// validation pass or a pass of step 1, the chain that sends an epoch again, or a pause. The chain is stopped first, so
 /// the run sends no insert after the loss; an insert that the server took before it still lands
@@ -429,6 +432,8 @@ pub async fn run<R: Resolve + Sync>(
     held: Held,
     net: &Net<R>,
     listed: Option<&[RelayUrl]>,
+    places: Places,
+    discovery: Options,
     mut canary: Canary<R>,
     clock: &dyn Clock,
     metrics: &CensusMetrics,
@@ -437,9 +442,17 @@ pub async fn run<R: Resolve + Sync>(
 ) -> Result<(), Error> {
     tokio::pin!(stop);
     let validate = listed.is_none();
-    let mut checks = Checks::new(net, held.of, listed);
-    // Kept over a pause, as the checks are: the waits of the endpoints with no result.
+    let mut checks = Checks::new(net, held.of, listed).with_places(places);
+    // Kept over a pause, as the checks are: the waits of the tests with no result.
     let tester = Tester::new(net);
+    let discoverer = Discoverer {
+        store,
+        net,
+        clock,
+        metrics,
+        options: &discovery,
+        listed,
+    };
     let mut held = held;
     if let Some(urls) = listed {
         tokio::select! {
@@ -453,7 +466,7 @@ pub async fn run<R: Resolve + Sync>(
         let paused = stretch(
             store,
             &held,
-            &tester,
+            (&tester, &discoverer),
             (&mut checks, &mut canary),
             (validate, clock, metrics),
             &mut ticks,
@@ -517,7 +530,7 @@ async fn enter(store: &Store, urls: &[RelayUrl]) -> Result<(), Error> {
 async fn stretch<R: Resolve + Sync>(
     store: &Store,
     held: &Held,
-    tester: &Tester<'_, R>,
+    (tester, discoverer): (&Tester<'_, Net<R>>, &Discoverer<'_, R>),
     (checks, canary): (&mut Checks<'_, R>, &mut Canary<R>),
     (validate, clock, metrics): (bool, &dyn Clock, &CensusMetrics),
     ticks: &mut impl governor::Clock,
@@ -552,6 +565,9 @@ async fn stretch<R: Resolve + Sync>(
         ));
         let read = counts(store, clock, metrics, &held.fields);
         let pass = passes(store, &held.lock, tester, clock);
+        // It never ends, so its branch below only drives it.
+        let (ticked, to_discovery) = watch::channel(());
+        let mut discovering = Box::pin(discoverer.run(to_discovery));
         tokio::pin!(read, pass);
         let mut reading = true;
         let mut passing = validate;
@@ -561,6 +577,7 @@ async fn stretch<R: Resolve + Sync>(
                 ended = &mut looped => return ended.map(|()| paused),
                 () = &mut read, if reading => reading = false,
                 () = &mut pass, if passing => passing = false,
+                () = &mut discovering => {}
                 Ok(()) = acked.changed() => {
                     read.set(counts(store, clock, metrics, &held.fields));
                     reading = true;
@@ -574,20 +591,23 @@ async fn stretch<R: Resolve + Sync>(
                         ticking = false;
                         pause.notify_one();
                     }
-                    Some(_) => match schema.announced().await {
-                        Ok(None) => net.write_asks().await,
-                        Ok(Some(_)) => {
-                            paused = true;
-                            pause.notify_one();
+                    Some(_) => {
+                        ticked.send_replace(());
+                        match schema.announced().await {
+                            Ok(None) => net.write_asks().await,
+                            Ok(Some(_)) => {
+                                paused = true;
+                                pause.notify_one();
+                            }
+                            Err(e) => {
+                                tracing::error!(
+                                    error = %e,
+                                    "the schema lock is not read: the census ends with no clean stop"
+                                );
+                                return Err(Error::SchemaLost);
+                            }
                         }
-                        Err(e) => {
-                            tracing::error!(
-                                error = %e,
-                                "the schema lock is not read: the census ends with no clean stop"
-                            );
-                            return Err(Error::SchemaLost);
-                        }
-                    },
+                    }
                 },
                 () = schema.lost() => return Err(Error::SchemaLost),
             }
@@ -642,21 +662,21 @@ impl Drop for Chain {
     }
 }
 
-/// One validation pass, then one pass of step 1 of the alias test. One after the other: each pass keeps one
-/// connection to a host at a time, and a round another, so the census holds at most 2 connections to one host at the
-/// same time (docs/spec/census.md#pace, rule 2). A pass that fails is said in the log: the next one comes after the
-/// next stored epoch.
+/// One validation pass, then one pass of the re-tests of the alias test. One after the other: each pass keeps one
+/// connection to a host at a time, or the two of a comparison, whose turn holds back every other open of the census to
+/// the host, so the census holds at most 2 connections to one host at the same time (docs/spec/census.md#pace, rule 2).
+/// A pass that fails is said in the log: the next one comes after the next stored epoch.
 async fn passes<R: Resolve + Sync>(
     store: &Store,
     lock: &CensusLock,
-    tester: &Tester<'_, R>,
+    tester: &Tester<'_, Net<R>>,
     clock: &dyn Clock,
 ) {
-    if let Err(e) = validate::pass(tester.net, store, lock, clock).await {
+    if let Err(e) = validate::pass(tester, store, lock, clock).await {
         tracing::warn!(error = %e, "a validation pass ended early");
     }
-    if let Err(e) = tester.pass(store, clock).await {
-        tracing::warn!(error = %e, "a pass of step 1 of the alias test ended early");
+    if let Err(e) = tester.pass(store, lock, clock).await {
+        tracing::warn!(error = %e, "a pass of the alias tests ended early");
     }
 }
 

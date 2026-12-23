@@ -6,7 +6,7 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{CountBy, Period};
 use bigbrotr_core::policy::{KindPolicy, Selector};
@@ -16,10 +16,11 @@ use bigbrotr_query::stats::{
     self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
     When,
 };
-use bigbrotr_query::{Collect, Query, ReadError, Relays};
+use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 
 use common::{ANSWER, database, done, query, query_of, query_storing, run};
@@ -143,10 +144,11 @@ async fn world() -> TempDb {
     insert(
         &db,
         "imports",
-        "id, job, source, format, started, ended",
+        // a run writes `meta_kinds` with its row, `[]` while it has stored no event at `meta`
+        "id, job, source, format, started, ended, meta_kinds",
         &[
-            &format!("3, 1, 'jsonl:one', 'jsonl', {0}, {0}", at(FIRST)),
-            &format!("7, 2, 'jsonl:two', 'jsonl', {0}, {0}", at(D + 1) + 60),
+            &format!("3, 1, 'jsonl:one', 'jsonl', {0}, {0}, []", at(FIRST)),
+            &format!("7, 2, 'jsonl:two', 'jsonl', {0}, {0}, []", at(D + 1) + 60),
         ],
     )
     .await;
@@ -1314,6 +1316,105 @@ async fn overlap_outside_top() {
     assert_eq!(cut_short, expected);
 }
 
+/// Longer than a stall of the shared server (`ANSWER`), and short enough to end a read that stands.
+const A_MINUTE: Budget = Budget {
+    max_time: Duration::from_secs(60),
+    ..ANSWER
+};
+
+/// The content groups of `month`.
+async fn groups_of(q: &Query, month: u32) -> Result<Value, ReadError> {
+    let ask = OverlapAsk {
+        range: Range::month(month),
+        ..OverlapAsk::default()
+    };
+    let doc = stats::overlap(q, &ask, WHOLE, A_MINUTE).await?;
+    Ok(serde_json::to_value(doc).unwrap()["groups"]["months"].take())
+}
+
+// Property: with 2 CPU slots, as `reads` has on a host with 4 cores, six reads of `overlap` that start together end
+// within their time, round after round, and so does another read of `reader` beside them. The groups are right for the
+// largest stored set: a chain of all its relays, not in the order of their numbers, is one group, and 500 pairs are
+// 500. Source of truth: the pairs written here; docs/spec/flow.md#reader-limits, docs/spec/statistics.md#overlap.
+#[tokio::test]
+async fn overlap_reads_share_two_slots() {
+    let db = world().await;
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+         SELECT 1000 + number, concat('wss://r', leftPad(toString(number), 3, '0'), '.example.com'), 'clearnet', 1, \
+                now64(3), 'test' FROM numbers(1000)",
+    )
+    .await;
+    // 387 and 1,000 have no common factor, so the chain has each relay once
+    for (month, pairs) in [
+        (
+            202_601,
+            "SELECT number * 387 % 1000 AS a, (number + 1) * 387 % 1000 AS b FROM numbers(999)",
+        ),
+        (
+            202_602,
+            "SELECT number AS a, number + 500 AS b FROM numbers(500)",
+        ),
+    ] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO overlap (r1, month, r2, n, as_of) \
+                 SELECT 1000 + p.1, {month}, 1000 + p.2, if(p.1 = p.2, 20000, 19900), {FIRST} FROM (\
+                   SELECT arrayJoin([(a, b), (b, a)]) AS p FROM ({pairs}) \
+                   UNION ALL SELECT (number, number) AS p FROM numbers(1000))"
+            ),
+        )
+        .await;
+    }
+    let relay = |n: usize| format!("wss://r{n:03}.example.com");
+    let chain: Vec<String> = (0..1000).map(relay).collect();
+    let twos: Vec<[String; 2]> = (0..500).map(|n| [relay(n), relay(n + 500)]).collect();
+    let chain = json!([{"month": "2026-01", "distinct_content_groups": 1, "joined": [chain]}]);
+    let twos = json!([{"month": "2026-02", "distinct_content_groups": 500, "joined": twos}]);
+
+    let q = query(&db).await;
+    let (reader, slots) = (db.reader().await, format!("{}_slots", db.name()));
+    run(
+        &db,
+        &format!("CREATE WORKLOAD {slots} IN all SETTINGS max_concurrent_threads = 2"),
+    )
+    .await;
+    run(
+        &db,
+        &format!(
+            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', workload = '{slots}' CONST"
+        ),
+    )
+    .await;
+    let workload = db.clickhouse_as(&reader);
+    let workload = workload.query("SELECT toString(getSetting('workload'))");
+    let workload: Result<String, _> = workload.fetch_one().await;
+    let mut rounds = Vec::new();
+    for _ in 0..5 {
+        let six = [202_601, 202_602].repeat(3);
+        let six = join_all(six.into_iter().map(|month| groups_of(&q, month)));
+        let ask = ReplicationAsk::default();
+        let other = stats::replication(&q, &ask, WHOLE, A_MINUTE);
+        let (six, other) = tokio::join!(six, other);
+        let ended = other.is_ok() && six.iter().all(Result::is_ok);
+        rounds.push((six, other));
+        if !ended {
+            break;
+        }
+    }
+    run(&db, &format!("DROP WORKLOAD {slots}")).await;
+    assert_eq!(workload.unwrap(), slots);
+    for (six, other) in rounds {
+        for groups in six.chunks(2) {
+            assert!(groups[0].as_ref().unwrap() == &chain, "{groups:?}");
+            assert!(groups[1].as_ref().unwrap() == &twos, "{groups:?}");
+        }
+        assert!(!doc_of(other)["items"].as_array().unwrap().is_empty());
+    }
+}
+
 // Property: a pair is in the answer once, with both containments; `relay_a` and `relay_b` ask for one pair in their
 // order, 0 shared events is an answer when both are in the stored set, and a month where one is outside it, or with no
 // stored set yet, is in `not_stored` with the recipe. The content groups follow the thresholds of the request, a value
@@ -1818,6 +1919,20 @@ async fn targets_and_marked() {
         let q = query_storing(&db, kinds).await;
         unknown(&whole(&db, &q, "deletions").await, word);
     }
+    // an import at `meta` of a kind that marks no event, then of one that does
+    for (run, kinds, is_known) in [(8, "[7, 1984]", true), (9, "[62]", false)] {
+        let row = format!("{run}, {kinds}");
+        insert(&db, "imports", "id, meta_kinds", &[&row]).await;
+        let doc = whole(&db, &q, "deletions").await;
+        if is_known {
+            assert_eq!((&doc["marked"], &doc["missing"]), (&marked, &json!({})));
+            assert!(doc["targets"].is_object());
+        } else {
+            unknown(&doc, "not_measured");
+        }
+    }
+    // no import at `meta` is left, so the period alone holds them
+    run(&db, "TRUNCATE TABLE imports").await;
     insert(
         &db,
         "config_log",
@@ -2216,9 +2331,9 @@ async fn cut_after_an_import_went() {
     insert(
         &db,
         "imports",
-        "id, job, source, format, started, ended",
+        "id, job, source, format, started, ended, meta_kinds",
         &[&format!(
-            "4, 3, 'jsonl:wrong', 'jsonl', {started}, {started}"
+            "4, 3, 'jsonl:wrong', 'jsonl', {started}, {started}, []"
         )],
     )
     .await;

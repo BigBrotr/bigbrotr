@@ -1,7 +1,10 @@
 //! `[census]` and `[census.publish]` (docs/spec/config.md#census): what the census measures beside `open` and `read`,
 //! and what it publishes; then the checks across the keys that say what leaves this installation.
 
+use bigbrotr_census::discover::{self, JsonPath};
+use bigbrotr_census::places;
 use bigbrotr_core::url::{Network, RelayUrl};
+use bigbrotr_net::fetch::HttpUrl;
 use serde_json::{Value, json};
 use toml::de::DeValue;
 
@@ -60,6 +63,15 @@ pub(crate) enum Vantage {
 }
 
 impl Vantage {
+    /// As the census reads it.
+    pub(crate) fn of_rounds(&self) -> places::Vantage {
+        match self {
+            Vantage::Auto => places::Vantage::Auto,
+            Vantage::Cell(cell) => places::Vantage::Cell(cell.clone()),
+            Vantage::Unsaid => places::Vantage::Off,
+        }
+    }
+
     /// As the file writes it.
     pub(crate) fn text(&self) -> &str {
         match self {
@@ -84,6 +96,15 @@ impl Default for Census {
 }
 
 impl Directory {
+    /// As the census reads it; `None` with a URL or a path that it cannot read, which `config check` refuses.
+    pub(crate) fn source(&self) -> Option<discover::Directory> {
+        Some(discover::Directory {
+            name: self.name.clone(),
+            url: HttpUrl::parse(&self.url).ok()?,
+            path: JsonPath::parse(&self.path)?,
+        })
+    }
+
     /// The host of the URL, for a line that people read: a path or a query can hold a token.
     pub(super) fn shown(&self) -> String {
         let (scheme, rest) = self.url.split_once("://").unwrap_or(("", &self.url));
@@ -231,8 +252,11 @@ impl File {
                     ("name", Some(name)) if out.iter().any(|d| d.name == *name) => {
                         Some("a name that no other directory has")
                     }
-                    ("url", Some(url)) if !is_http(url) => {
-                        Some("an https:// or http:// URL with no user and no password")
+                    ("url", Some(url)) if HttpUrl::parse(url).is_err() => Some(
+                        "an https:// or http:// URL of a public host, with no user and no password",
+                    ),
+                    ("path", Some(path)) if JsonPath::parse(path).is_none() => {
+                        Some("the place of the URLs in the answer, as $.relays[*].url")
                     }
                     _ => None,
                 };
@@ -363,16 +387,6 @@ fn is_name(name: &str) -> bool {
     let word =
         |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_');
     name.len() <= NAME_MAX && name.bytes().all(word)
-}
-
-fn is_http(url: &str) -> bool {
-    let rest = ["https://", "http://"]
-        .iter()
-        .find_map(|scheme| url.strip_prefix(scheme));
-    rest.is_some_and(|rest| {
-        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-        !host.is_empty() && !host.contains('@') && url.bytes().all(|b| b.is_ascii_graphic())
-    })
 }
 
 /// The directories as the document and the text name them.

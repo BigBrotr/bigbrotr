@@ -20,7 +20,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::collect_stop;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job;
-use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
+use bigbrotr_store::pg::rows::relay_status::{self, LiveFilter, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -119,6 +119,7 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
     let tick = Tick {
         socket: Socket::Connected,
         live_rate: Some(412.0),
+        live_filter: Some(LiveFilter::Public),
         seen_on_no_other: Some(0.31),
         ..Tick::new(i32::try_from(id).unwrap())
     };
@@ -565,6 +566,7 @@ async fn works_without_clickhouse() {
             )
         );
         assert_eq!(doc["seen_on_no_other"], json!(0.31), "{doc}");
+        assert_eq!(doc["live_filter"], json!("public"), "{doc}");
     }
     // The counts of the census checks are in ClickHouse: that part alone says that the engine does not answer.
     let env = [

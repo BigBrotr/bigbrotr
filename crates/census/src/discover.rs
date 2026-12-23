@@ -1,0 +1,1040 @@
+//! Discovery (docs/spec/census.md#sources): the relay URLs that the stored events, the directories of the file and the
+//! census's own subscription name become candidates, through the URL rules, the cap of an event and the cap of a host.
+//! The validation takes them from there.
+//!
+//! A pass (`pass`) reads each source by insert day from the position that its last pass left: every day that closed
+//! since once, then the open days again at each pass, as an event of today can still come. The census makes one every
+//! `EVERY_MS` (`Discoverer::run`), `bigbrotr relay discover` one when it is called; the job lock of
+//! `Store::discovery` lets one write at a time, and a pass with no `Queue` writes nothing and tells what it would.
+//!
+//! The run reads two more sources, which `relay discover` does not: each directory once a day, one `GET` through the
+//! dial guard; and, when the file stores no event with relay URLs, a live subscription on `SUBSCRIPTIONS` relays, whose
+//! events are read for their URLs and dropped.
+//!
+//! Hostile input: every URL text passes `canonical` before anything else, no text of an event or a directory enters a
+//! log line, and each step has a bound: the URLs of an event, of a read and of a directory, the candidates of a host in
+//! a day, the size and the time of an answer, the events of a relay in a second.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::refusal::SPREAD_PERMILLE;
+use bigbrotr_core::url::{MAX_CHARS, Network, RelayUrl, UrlError, canonical};
+use bigbrotr_core::{Event, EventId, Kind as EventKind, RelayId, parse, verify};
+use bigbrotr_net::addr::Kind;
+use bigbrotr_net::dial::{self, DialError, Resolve, Socket};
+use bigbrotr_net::fetch::{Fetch, HttpUrl, Step};
+use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
+use bigbrotr_net::refused::{self, Answer};
+use bigbrotr_store::census_reads::CensusRelay;
+use bigbrotr_store::discover::{
+    EVENT_URLS, Events, Mention, Position, Queue, READ_URLS, candidate,
+};
+use bigbrotr_store::ops::doctor::{Day, last_closed};
+use bigbrotr_store::{Store, chain};
+use futures_util::stream::FuturesUnordered;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
+use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::Error;
+use crate::checks::{HOST_GAP, Net, SEND_WAIT, system_time};
+use crate::metrics::CensusMetrics;
+use crate::monitor::{MESSAGE_MAX, SUB};
+use crate::validate::{self, Budget};
+
+/// At most this many new candidates per host name and UTC day (start value, docs/spec/census.md#sources).
+pub const HOST_URLS: u32 = 50;
+/// From the end of a pass of the census to the next one (docs/spec/census.md#sources).
+pub const EVERY_MS: i64 = 600_000;
+/// The URL texts of one transaction.
+const PART: usize = 1_000;
+const DAY_MS: i64 = 86_400_000;
+
+/// The largest answer of a directory: about 100,000 URLs (start value).
+const DIRECTORY_MAX: usize = 4 << 20;
+const JSON: &str = "application/json";
+
+/// The bytes of the URL texts that the subscription keeps between two passes (start value,
+/// docs/spec/census.md#sources): `READ_URLS` texts of a usual length take 2 MB, of the longest one 400 MB.
+const HEARD_BYTES: usize = 16 << 20;
+
+/// The relays of the own subscription at most (docs/spec/census.md#sources).
+pub const SUBSCRIPTIONS: usize = 20;
+/// The kinds of the own subscription: a relay list, and what a monitor says of a relay.
+const RELAY_LIST: u16 = 10_002;
+const MONITORED: u16 = 30_166;
+/// The stored events that a subscription asks for before the live ones: enough to start from.
+const STORED_LIMIT: u32 = 500;
+/// The answered checks of this long rank the relays of the subscription.
+const RANK_MS: i64 = 7 * DAY_MS;
+/// A relay whose subscription ended is not asked again for this long.
+const REST_MS: i64 = 3_600_000;
+/// A subscription with no message for this long is over: a socket that died tells nothing.
+const SILENCE: Duration = Duration::from_secs(1_800);
+/// The wait after each event of a subscription: at most 100 events a second of one relay are read and verified, and a
+/// relay that sends more waits for its socket.
+const EVENT_GAP: Duration = Duration::from_millis(10);
+
+/// Why the URL rules reject a URL text (docs/spec/census.md#url-rules), as a pass counts it.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum Rejection {
+    TooLong,
+    BadScheme,
+    BadHost,
+    Userinfo,
+    BadPort,
+    InvalidOverlayName,
+    PrivateOrReservedAddress,
+}
+
+impl From<UrlError> for Rejection {
+    fn from(e: UrlError) -> Rejection {
+        match e {
+            UrlError::TooLong => Rejection::TooLong,
+            UrlError::Scheme => Rejection::BadScheme,
+            UrlError::Host(_) => Rejection::BadHost,
+            UrlError::Userinfo => Rejection::Userinfo,
+            UrlError::Port => Rejection::BadPort,
+            UrlError::Overlay(_) => Rejection::InvalidOverlayName,
+            UrlError::Special(_) => Rejection::PrivateOrReservedAddress,
+        }
+    }
+}
+
+/// What one source gave a pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub source: Events,
+    pub events: u64,
+    /// The URLs, at most `EVENT_URLS` of each event.
+    pub urls: u64,
+    /// The different URL texts among them.
+    pub distinct: u64,
+}
+
+/// What a pass found, and what it wrote or would write. Each URL counts once, whatever sources name it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// The first and the last insert day read; `None`: no day was left to read.
+    pub days: Option<(Day, Day)>,
+    /// One per source, in the order of `docs/spec/census.md#sources`.
+    pub read: Vec<Read>,
+    /// The canonical URLs: `known`, over the cap of their host, or `new`.
+    pub accepted: u64,
+    pub rejected: BTreeMap<Rejection, u64>,
+    /// The events that named more than `EVENT_URLS` URLs.
+    pub capped: Vec<EventId>,
+    /// The hosts with URLs over their cap of the day, with how many.
+    pub dropped: BTreeMap<String, u64>,
+    pub known: u64,
+    pub new: BTreeMap<Network, u64>,
+}
+
+impl Report {
+    fn row(&mut self, source: Events) -> &mut Read {
+        let at = self.read.iter().position(|r| r.source == source);
+        let at = at.unwrap_or_else(|| {
+            self.read.push(Read {
+                source,
+                events: 0,
+                urls: 0,
+                distinct: 0,
+            });
+            self.read.len() - 1
+        });
+        &mut self.read[at]
+    }
+}
+
+/// The sources that share a position: the job row, what it reads, the word of `discovered_source`, and whether a pass
+/// reads the days that are still open. Links are read once per insert day: they are in every kind, so one read costs
+/// the tags of the whole day.
+struct Stream {
+    job: &'static str,
+    events: &'static [Events],
+    source: &'static str,
+    open: bool,
+}
+
+const STREAMS: [Stream; 3] = [
+    Stream {
+        job: "discover:event",
+        events: &[Events::RelayLists, Events::Contacts],
+        source: "event",
+        open: true,
+    },
+    Stream {
+        job: "discover:nip66",
+        events: &[Events::Monitors],
+        source: "nip66",
+        open: true,
+    },
+    Stream {
+        job: "discover:links",
+        events: &[Events::Links],
+        source: "event",
+        open: false,
+    },
+];
+
+/// One pass over the stored events at `at_ms` (docs/spec/census.md#sources). With `since` it reads every source from
+/// that insert day to today and moves no position. With no `queue` it writes nothing, and its report says what it
+/// would write.
+pub async fn pass(
+    store: &Store,
+    queue: Option<&mut Queue>,
+    since: Option<Day>,
+    at_ms: i64,
+) -> Result<Report, Error> {
+    let mut sorter = Sorter::new(store, queue, at_ms).await?;
+    stored(&mut sorter, since, at_ms).await?;
+    Ok(sorter.report)
+}
+
+/// The stored events of a pass, each closed day with its position written after it: a pass that stops goes on there.
+async fn stored(sorter: &mut Sorter<'_>, since: Option<Day>, at_ms: i64) -> Result<(), Error> {
+    let store = sorter.store;
+    let today = day(at_ms);
+    let closed = last_closed(store, today).await.map_err(Error::Store)?;
+    for stream in &STREAMS {
+        for source in stream.events {
+            sorter.report.row(*source);
+        }
+        let mut next = match since {
+            Some(day) => day,
+            None => {
+                let before = store
+                    .discovery_position(sorter.queue.as_deref(), stream.job)
+                    .await
+                    .map_err(Error::Store)?;
+                match before {
+                    Some(p) => p.ins.saturating_add(1),
+                    None => match store.first_day(stream.events).await.map_err(Error::Store)? {
+                        Some(first) => first,
+                        None => continue,
+                    },
+                }
+            }
+        };
+        while next <= closed {
+            sorter.read(stream, next, next).await?;
+            if since.is_none() {
+                sorter.done(stream.job, next).await?;
+            }
+            next += 1;
+        }
+        if next <= today && (stream.open || since.is_some()) {
+            sorter.read(stream, next, today).await?;
+            if since.is_none() {
+                sorter.done(stream.job, next - 1).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The insert day of `at_ms`.
+fn day(at_ms: i64) -> Day {
+    Day::try_from(at_ms.div_euclid(DAY_MS)).unwrap_or(Day::MAX)
+}
+
+/// A URL text as the sets of a pass keep it: 8 bytes in place of up to 4 KB, with the key of the process, so nobody
+/// outside can make two texts that meet.
+fn mark(text: &str) -> u64 {
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    KEY.hash_one(text)
+}
+
+/// The way of a URL text to the queue, the same for every source: the URL rules, the known URLs, the cap of its host.
+struct Sorter<'a> {
+    store: &'a Store,
+    queue: Option<&'a mut Queue>,
+    at: SystemTime,
+    at_ms: i64,
+    /// The candidates of this UTC day per host, those of the passes before included.
+    hosts: HashMap<String, u32>,
+    seen: HashSet<u64>,
+    /// The URLs over the cap of their host.
+    over: Vec<u64>,
+    /// The expired candidates that wait again.
+    again: u64,
+    report: Report,
+}
+
+impl<'a> Sorter<'a> {
+    async fn new(
+        store: &'a Store,
+        queue: Option<&'a mut Queue>,
+        at_ms: i64,
+    ) -> Result<Sorter<'a>, Error> {
+        let today = system_time(at_ms - at_ms.rem_euclid(DAY_MS));
+        let mut hosts = HashMap::new();
+        let entered = store.discovered_since(queue.as_deref(), today).await;
+        for url in entered.map_err(Error::Store)? {
+            // A stored URL is canonical; one that later rules refuse counts for no host.
+            if let Ok(url) = canonical(&url) {
+                *hosts.entry(url.host().to_owned()).or_insert(0) += 1;
+            }
+        }
+        Ok(Sorter {
+            store,
+            queue,
+            at: system_time(at_ms),
+            at_ms,
+            hosts,
+            seen: HashSet::new(),
+            over: Vec::new(),
+            again: 0,
+            report: Report::default(),
+        })
+    }
+
+    /// Reads the sources of `stream` in the insert days from `from` to `to`.
+    async fn read(&mut self, stream: &Stream, from: Day, to: Day) -> Result<(), Error> {
+        for source in stream.events {
+            let mut mentions = self
+                .store
+                .mentions(*source, from, to)
+                .await
+                .map_err(Error::Store)?;
+            let mut distinct = 0;
+            loop {
+                let part = mentions.next(PART).await.map_err(Error::Store)?;
+                if part.is_empty() {
+                    break;
+                }
+                distinct += number(part.len());
+                self.take(stream.source, part).await?;
+            }
+            let row = self.report.row(*source);
+            row.events += mentions.events;
+            row.urls += mentions.urls;
+            row.distinct += distinct;
+            self.report.capped.append(&mut mentions.capped);
+        }
+        self.report.days = Some(match self.report.days {
+            Some((first, last)) => (first.min(from), last.max(to)),
+            None => (from, to),
+        });
+        Ok(())
+    }
+
+    /// One part of the URL texts of `source`, in the order in which the cap of a host takes them.
+    async fn take(&mut self, source: &str, part: Vec<Mention>) -> Result<(), Error> {
+        let mut urls: Vec<(RelayUrl, Option<EventId>)> = Vec::new();
+        for m in part {
+            match canonical(&m.text) {
+                Ok(url) => {
+                    if self.seen.insert(mark(url.as_str())) {
+                        urls.push((url, m.from));
+                    }
+                }
+                Err(e) => {
+                    if self.seen.insert(mark(&m.text)) {
+                        *self.report.rejected.entry(e.into()).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        let texts: Vec<&str> = urls.iter().map(|(url, _)| url.as_str()).collect();
+        let known = self
+            .store
+            .known_urls(self.queue.as_deref(), &texts)
+            .await
+            .map_err(Error::Store)?;
+        self.report.accepted += number(urls.len());
+        self.report.known += number(known.len());
+        let mut new = Vec::new();
+        for (url, from) in urls {
+            if known.contains(url.as_str()) {
+                continue;
+            }
+            let host = self.hosts.entry(url.host().to_owned()).or_insert(0);
+            if *host >= HOST_URLS {
+                *self
+                    .report
+                    .dropped
+                    .entry(url.host().to_owned())
+                    .or_insert(0) += 1;
+                self.over.push(mark(url.as_str()));
+                continue;
+            }
+            *host += 1;
+            *self.report.new.entry(url.network()).or_insert(0) += 1;
+            new.push(candidate(url, source, from, self.at));
+        }
+        if let Some(queue) = self.queue.as_mut() {
+            let known: Vec<&str> = known.iter().map(String::as_str).collect();
+            let entered = queue
+                .enter(&known, &new, self.at)
+                .await
+                .map_err(Error::Store)?;
+            self.again += entered.again;
+        }
+        Ok(())
+    }
+
+    /// The position of the job `name`: every day up to `ins` is read for the last time.
+    async fn done(&mut self, name: &str, ins: Day) -> Result<(), Error> {
+        let position = Position {
+            ins,
+            at_ms: self.at_ms,
+        };
+        match self.queue.as_mut() {
+            Some(queue) => queue
+                .set_position(name, position, self.at)
+                .await
+                .map_err(Error::Store),
+            None => Ok(()),
+        }
+    }
+}
+
+fn number(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// An entry of `[census] directories` (docs/spec/config.md#census): an HTTP API that lists relay URLs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Directory {
+    pub name: String,
+    pub url: HttpUrl,
+    pub path: JsonPath,
+}
+
+/// The place of the URL list in the answer of a directory: `$`, then `.name`, `['name']` and `[*]` steps, as
+/// `$.relays[*].url`. The value there is a URL or a list of URLs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsonPath(Vec<PathStep>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PathStep {
+    Name(String),
+    Each,
+}
+
+impl JsonPath {
+    /// `None`: `text` is no path of this form.
+    pub fn parse(text: &str) -> Option<JsonPath> {
+        let mut rest = text.strip_prefix('$')?;
+        let mut steps = Vec::new();
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix("[*]") {
+                steps.push(PathStep::Each);
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("['") {
+                let (name, after) = after.split_once("']")?;
+                steps.push(PathStep::Name(name.to_owned()));
+                rest = after;
+            } else {
+                let after = rest.strip_prefix('.')?;
+                let end = after.find(['.', '[']).unwrap_or(after.len());
+                let (name, after) = after.split_at(end);
+                if name.is_empty() {
+                    return None;
+                }
+                steps.push(PathStep::Name(name.to_owned()));
+                rest = after;
+            }
+        }
+        Some(JsonPath(steps))
+    }
+
+    /// The first `READ_URLS` URL texts of `answer` at this path; a value of another type there is left out.
+    pub fn urls(&self, answer: &Value) -> Vec<String> {
+        let mut at = vec![answer];
+        for step in &self.0 {
+            at = match step {
+                PathStep::Name(name) => at.into_iter().filter_map(|v| v.get(name)).collect(),
+                PathStep::Each => at
+                    .into_iter()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .collect(),
+            };
+        }
+        at.into_iter()
+            .flat_map(|v| match v {
+                Value::Array(list) => list.iter().collect(),
+                one => vec![one],
+            })
+            .filter_map(Value::as_str)
+            .take(READ_URLS)
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// What the file says of discovery.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// `[census] directories`.
+    pub directories: Vec<Directory>,
+    /// Kinds 10002 and 30166 are both stored below `lean`, so no stored event names a relay
+    /// (docs/spec/census.md#sources, own small subscription).
+    pub subscribe: bool,
+}
+
+/// The discovery of a census run.
+pub(crate) struct Discoverer<'a, R> {
+    pub(crate) store: &'a Store,
+    pub(crate) net: &'a Net<R>,
+    pub(crate) clock: &'a dyn chain::Clock,
+    pub(crate) metrics: &'a CensusMetrics,
+    pub(crate) options: &'a Options,
+    /// The URLs of `[collect] relays = [list]`: the subscription asks no other relay (docs/spec/census.md#scope).
+    pub(crate) listed: Option<&'a [RelayUrl]>,
+}
+
+/// What the subscription heard since the last pass.
+#[derive(Default)]
+struct Heard {
+    /// The URL texts, at most `READ_URLS`, each with its source and its first event.
+    urls: HashMap<String, (&'static str, EventId)>,
+    /// The bytes of `urls`, at most `HEARD_BYTES`.
+    bytes: usize,
+    capped: Vec<EventId>,
+    left: LeftOut,
+}
+
+/// The URL texts that the subscription heard and did not keep, each time it heard them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LeftOut {
+    /// Longer than any URL of the rules.
+    too_long: u64,
+    /// `READ_URLS` or `HEARD_BYTES` had no room for them: one can be a URL that no source names again.
+    no_room: u64,
+}
+
+/// The URLs and the events that the counters of the caps hold already: a pass reads an open day again, and one event
+/// over its cap is one, not one per pass. They start again with each UTC day, as the cap of a host does.
+#[derive(Default)]
+struct Counted {
+    day: Day,
+    events: HashSet<EventId>,
+    urls: HashSet<u64>,
+}
+
+impl Counted {
+    fn count(&mut self, metrics: &CensusMetrics, day: Day, events: &[EventId], urls: &[u64]) {
+        if self.day != day {
+            *self = Counted {
+                day,
+                ..Counted::default()
+            };
+        }
+        let events = events.iter().filter(|id| self.events.insert(**id)).count();
+        let urls = urls.iter().filter(|url| self.urls.insert(**url)).count();
+        metrics.discover_capped.inc_by(number(events));
+        metrics.discover_host_capped.inc_by(number(urls));
+    }
+}
+
+impl<R: Resolve + Sync> Discoverer<'_, R> {
+    /// A pass at once, then one at the first of `ticks` that comes `EVERY_MS` after the last one, and the subscription
+    /// beside them. It never ends: the run drops it at its stop, at a lost lock and at a pause, and a transaction that
+    /// it cuts writes nothing.
+    pub(crate) async fn run(&self, ticks: watch::Receiver<()>) {
+        let heard = Mutex::new(Heard::default());
+        let passes = async {
+            let mut counted = Counted::default();
+            let mut ticks = ticks.clone();
+            loop {
+                if let Err(e) = self.pass(&heard, &mut counted).await {
+                    tracing::warn!(error = %e, "a discovery pass ended early: the next one goes on from its position");
+                }
+                self.wait(&mut ticks).await;
+            }
+        };
+        if self.options.subscribe {
+            tokio::join!(passes, self.subscription(&heard, ticks.clone()));
+        } else {
+            passes.await;
+        }
+    }
+
+    async fn wait(&self, ticks: &mut watch::Receiver<()>) {
+        let next = self.clock.now_ms().saturating_add(EVERY_MS);
+        while self.clock.now_ms() < next {
+            if ticks.changed().await.is_err() {
+                // The ticks of the run have ended, and the run with them.
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// One pass of the run: the stored events, what the subscription heard, then the directories that are due.
+    async fn pass(&self, heard: &Mutex<Heard>, counted: &mut Counted) -> Result<(), Error> {
+        let Some(mut queue) = self.store.discovery().await.map_err(Error::Store)? else {
+            tracing::info!("another discovery pass runs: this one waits for the next time");
+            return Ok(());
+        };
+        let at_ms = self.clock.now_ms();
+        let mut sorter = Sorter::new(self.store, Some(&mut queue), at_ms).await?;
+        let read = self.sources(&mut sorter, heard, at_ms).await;
+        // What a cut pass counted holds: its parts are written.
+        let report = &sorter.report;
+        counted.count(self.metrics, day(at_ms), &report.capped, &sorter.over);
+        let left = read?;
+        tracing::info!(
+            accepted = report.accepted,
+            rejected = report.rejected.values().sum::<u64>(),
+            known = report.known,
+            new = report.new.values().sum::<u64>(),
+            again = sorter.again,
+            capped_events = report.capped.len(),
+            capped_urls = sorter.over.len(),
+            heard_too_long = left.too_long,
+            heard_no_room = left.no_room,
+            "a discovery pass ended"
+        );
+        queue.close().await.map_err(Error::Store)
+    }
+
+    /// Returns what the subscription left out since the last pass.
+    async fn sources(
+        &self,
+        sorter: &mut Sorter<'_>,
+        heard: &Mutex<Heard>,
+        at_ms: i64,
+    ) -> Result<LeftOut, Error> {
+        stored(sorter, None, at_ms).await?;
+        let mut live = std::mem::take(&mut *lock(heard));
+        sorter.report.capped.append(&mut live.capped);
+        for source in ["event", "nip66"] {
+            let urls: Vec<Mention> = live
+                .urls
+                .iter()
+                .filter(|(_, (of, _))| *of == source)
+                .map(|(text, (_, from))| Mention {
+                    text: text.clone(),
+                    from: Some(*from),
+                })
+                .collect();
+            for part in urls.chunks(PART) {
+                sorter.take(source, part.to_vec()).await?;
+            }
+        }
+        for directory in &self.options.directories {
+            self.directory(sorter, directory, at_ms).await?;
+        }
+        Ok(live.left)
+    }
+
+    /// The daily `GET` of `directory`, when it is due and its host lets it go. An answer that gives no list is a line in
+    /// the log, and the next `GET` comes a day later.
+    async fn directory(
+        &self,
+        sorter: &mut Sorter<'_>,
+        directory: &Directory,
+        at_ms: i64,
+    ) -> Result<(), Error> {
+        let source = format!("directory:{}", directory.name);
+        let job = format!("discover:{source}");
+        let before = self
+            .store
+            .discovery_position(sorter.queue.as_deref(), &job)
+            .await
+            .map_err(Error::Store)?;
+        if before.is_some_and(|p| at_ms < p.at_ms.saturating_add(DAY_MS)) {
+            return Ok(());
+        }
+        let Some(answer) = self.get(&directory.url).await else {
+            return Ok(());
+        };
+        let list = answer.and_then(|body| {
+            serde_json::from_slice(&body).map_err(|_| "its answer is no JSON".to_owned())
+        });
+        match list.map(|list: Value| directory.path.urls(&list)) {
+            Ok(urls) => {
+                if urls.is_empty() {
+                    tracing::warn!(directory = %directory.name, "a directory has no URL at its path");
+                }
+                let mut urls = urls.into_iter().map(|text| Mention { text, from: None });
+                loop {
+                    let part: Vec<Mention> = urls.by_ref().take(PART).collect();
+                    if part.is_empty() {
+                        break;
+                    }
+                    sorter.take(&source, part).await?;
+                }
+            }
+            Err(why) => {
+                tracing::warn!(directory = %directory.name, why, "a directory gave no list")
+            }
+        }
+        sorter.done(&job, day(at_ms)).await
+    }
+
+    /// The body of a `GET` of `url` and of the redirects that it follows, each connection through the dial guard, in the
+    /// turn of its host and in its budget. `None`: the first connection may not go now.
+    async fn get(&self, url: &HttpUrl) -> Option<Result<Vec<u8>, String>> {
+        let net = self.net;
+        let mut get = Fetch::new(url.clone(), JSON, DIRECTORY_MAX);
+        let mut first = true;
+        loop {
+            let to = get.url().relay().clone();
+            let turn = net.host_turn(&to, HOST_GAP).await;
+            let at = system_time(net.clock.unix_ms());
+            let held = validate::budget(net, &to, at).await;
+            let step = match held {
+                Budget::Dial => {
+                    let step = Box::pin(get.step(&net.guard, &net.resolver, &net.table));
+                    turn.open(step).await
+                }
+                Budget::Paused(_) | Budget::Late => None,
+            };
+            match step {
+                None if first => return None,
+                None => {
+                    return Some(Err(
+                        "the host of its redirect takes no connection now".into()
+                    ));
+                }
+                Some(Ok(Step::Done(fetched))) => return Some(Ok(fetched.body)),
+                Some(Ok(Step::Redirect { to, .. })) => get = to,
+                Some(Err(e)) => return Some(Err(e.to_string())),
+            }
+            first = false;
+        }
+    }
+
+    /// Keeps the subscription on up to `SUBSCRIPTIONS` relays, chosen again at each pass time for the places that are
+    /// free.
+    async fn subscription(&self, heard: &Mutex<Heard>, mut ticks: watch::Receiver<()>) {
+        let mut open = FuturesUnordered::new();
+        let mut busy: HashSet<RelayId> = HashSet::new();
+        let mut rest: HashMap<RelayId, i64> = HashMap::new();
+        loop {
+            let now = self.clock.now_ms();
+            rest.retain(|_, until| *until > now);
+            if open.len() < SUBSCRIPTIONS {
+                let taken = |id: RelayId| busy.contains(&id) || rest.contains_key(&id);
+                match self.chosen(taken, SUBSCRIPTIONS - open.len(), now).await {
+                    Ok(relays) => {
+                        for r in relays {
+                            busy.insert(r.id);
+                            open.push(async move {
+                                // On the heap: the future of a dial is large.
+                                let why = Box::pin(self.listen(&r, heard)).await;
+                                tracing::info!(
+                                    relay = r.id.0,
+                                    why,
+                                    "a discovery subscription ended"
+                                );
+                                r.id
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "the relays of the discovery subscription are not read")
+                    }
+                }
+            }
+            let next = self.wait(&mut ticks);
+            tokio::pin!(next);
+            loop {
+                tokio::select! {
+                    () = &mut next => break,
+                    Some(id) = open.next() => {
+                        busy.remove(&id);
+                        rest.insert(id, self.clock.now_ms().saturating_add(REST_MS));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The first `n` relays for the subscription that are not `taken`: `active` and in the scope of the census, those
+    /// with the most answered rounds first.
+    async fn chosen(
+        &self,
+        taken: impl Fn(RelayId) -> bool,
+        n: usize,
+        now: i64,
+    ) -> Result<Vec<CensusRelay>, Error> {
+        let registry = self.store.census_relays().await.map_err(Error::Store)?;
+        let since = system_time(now.saturating_sub(RANK_MS));
+        let ranked = self
+            .store
+            .most_answered(since)
+            .await
+            .map_err(Error::Store)?;
+        let rank: HashMap<RelayId, usize> = ranked.into_iter().zip(0..).collect();
+        let mut relays: Vec<CensusRelay> = registry
+            .relays
+            .into_iter()
+            .filter(|r| {
+                r.state == RelayState::Active
+                    // Not dialled before the overlay networks are (docs/spec/census.md#networks).
+                    && r.network == Network::Clearnet
+                    && self.listed.is_none_or(|list| list.contains(&r.url))
+                    && !taken(r.id)
+            })
+            .collect();
+        relays.sort_by_key(|r| (rank.get(&r.id).copied().unwrap_or(usize::MAX), r.id));
+        relays.truncate(n);
+        Ok(relays)
+    }
+
+    /// The subscription on `r`, to its end; returns why it ended.
+    async fn listen(&self, r: &CensusRelay, heard: &Mutex<Heard>) -> &'static str {
+        let net = self.net;
+        let turn = net.turn(&r.url).await;
+        let at_ms = net.clock.unix_ms();
+        if validate::budget(net, &r.url, system_time(at_ms)).await != Budget::Dial {
+            return "no connection may go to its host now";
+        }
+        let dialed = turn.open(dial::dial(
+            &r.url,
+            &net.guard,
+            &net.resolver,
+            &net.table,
+            // It stays open: as `Kind::Other` it would keep one of the few places of the checks on its address.
+            Kind::Live,
+            MESSAGE_MAX,
+        ));
+        let mut socket = match dialed.await {
+            None => return "its connection would wait for the next hour",
+            Some(Ok(dialed)) => dialed.socket,
+            Some(Err(failed)) => {
+                if let DialError::Http(status) = failed.reason {
+                    let retry_after = failed.kept.retry_after.as_deref();
+                    self.refused(
+                        r,
+                        &Answer::Upgrade {
+                            status,
+                            retry_after,
+                        },
+                    )
+                    .await;
+                }
+                return "it did not open";
+            }
+        };
+        if !self.ask(r, &mut socket).await {
+            return "it did not take the request";
+        }
+        loop {
+            let text = match tokio::time::timeout(SILENCE, socket.ws.next()).await {
+                Err(_) => return "it was silent",
+                Ok(None | Some(Err(_))) => return "it closed the connection",
+                Ok(Some(Ok(Message::Text(text)))) => text,
+                Ok(Some(Ok(_))) => continue,
+            };
+            match RelayMsg::parse(text.as_bytes()) {
+                Ok(RelayMsg::Event { sub, event }) if sub == SUB => {
+                    if let Ok(parsed) = parse(event)
+                        && verify::stored(&parsed.event).is_ok()
+                    {
+                        note(&mut lock(heard), &parsed.event);
+                    }
+                    tokio::time::sleep(EVENT_GAP).await;
+                }
+                Ok(RelayMsg::Closed {
+                    sub,
+                    message,
+                    params,
+                }) if sub == SUB => {
+                    let answer = Answer::Closed {
+                        message: &message,
+                        params: params.as_deref(),
+                    };
+                    self.refused(r, &answer).await;
+                    return "it closed the subscription";
+                }
+                Ok(_) => {}
+                Err(_) => return "it sent no message of the protocol",
+            }
+        }
+    }
+
+    /// Sends the `REQ` of the subscription, in a request slot of the host; false when it did not go out.
+    async fn ask(&self, r: &CensusRelay, socket: &mut Socket) -> bool {
+        let Ok(slot) = self.net.table.request(&r.url).await else {
+            return false;
+        };
+        let req = ClientMsg::Req {
+            sub: SUB.to_owned(),
+            filter: Filter {
+                kinds: Some(Arc::new([EventKind(RELAY_LIST), EventKind(MONITORED)])),
+                limit: Some(STORED_LIMIT),
+                ..Filter::default()
+            },
+        };
+        let sent = socket.ws.send(Message::text(req.encode()));
+        let sent = tokio::time::timeout(SEND_WAIT, sent).await;
+        drop(slot);
+        if !matches!(sent, Ok(Ok(()))) {
+            return false;
+        }
+        self.net.asks.request(r.id, self.net.clock.unix_ms());
+        true
+    }
+
+    /// The count of the refusal and the pause of the host of `r` for both roles, when `answer` is of the refused class
+    /// (docs/spec/collect.md#backoff).
+    async fn refused(&self, r: &CensusRelay, answer: &Answer<'_>) {
+        let net = self.net;
+        let Some(refusal) = refused::classify(answer) else {
+            return;
+        };
+        let now = net.clock.unix_ms();
+        net.asks.refusal(r.id, now, refusal);
+        let spread = rand::random_range(-SPREAD_PERMILLE..=SPREAD_PERMILLE);
+        net.table
+            .refused(&r.url, refusal, refused::own_wait_s(answer, now), spread);
+        validate::write_pause(net, &r.url, system_time(now)).await;
+    }
+}
+
+/// The URLs of an event of the subscription, as `Store::mentions` reads those of a stored one, but for a text longer
+/// than any URL of the rules: it takes no room here, as a relay can send one in every tag.
+fn note(heard: &mut Heard, event: &Event) {
+    let (source, tag) = match event.kind.0 {
+        RELAY_LIST => ("event", "r"),
+        MONITORED => ("nip66", "d"),
+        _ => return,
+    };
+    let mut urls = event
+        .tags
+        .iter()
+        .filter(|t| t.first().is_some_and(|name| name == tag))
+        .filter_map(|t| t.get(1));
+    for text in urls.by_ref().take(EVENT_URLS) {
+        // As `canonical` reads it (R1).
+        let text = text.trim_matches(|c: char| c <= ' ');
+        if text.chars().nth(MAX_CHARS).is_some() {
+            heard.left.too_long += 1;
+            continue;
+        }
+        if heard.urls.contains_key(text) {
+            continue;
+        }
+        if heard.urls.len() >= READ_URLS || heard.bytes + text.len() > HEARD_BYTES {
+            heard.left.no_room += 1;
+            continue;
+        }
+        heard.bytes += text.len();
+        heard.urls.insert(text.to_owned(), (source, event.id));
+    }
+    if urls.next().is_some() && heard.capped.len() < READ_URLS {
+        heard.capped.push(event.id);
+    }
+}
+
+fn lock(heard: &Mutex<Heard>) -> std::sync::MutexGuard<'_, Heard> {
+    heard.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use bigbrotr_core::PubKey;
+
+    use super::*;
+
+    /// The longest URL, R1 of docs/spec/census.md#url-rules, and the room of docs/spec/census.md#sources.
+    const LONGEST: usize = 2_048;
+    const ROOM: usize = 16 << 20;
+
+    fn list(n: u32, urls: impl IntoIterator<Item = String>) -> Event {
+        let mut id = [0; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        Event {
+            id: EventId(id),
+            pubkey: PubKey([1; 32]),
+            created_at: 0,
+            kind: EventKind(RELAY_LIST),
+            tags: urls.into_iter().map(|u| vec!["r".to_owned(), u]).collect(),
+            content: String::new(),
+            sig: [0; 64],
+        }
+    }
+
+    /// `wss://h.example/`, then `n` and `pad` up to `len` characters.
+    fn long(n: usize, len: usize, pad: &str) -> String {
+        let head = format!("wss://h.example/{n}-");
+        let rest = len - head.len();
+        head + &pad.repeat(rest)
+    }
+
+    // Property: a text that no URL rule can accept takes no room, whatever its size, in characters and not in bytes, and
+    // the blanks around a URL take none; the longest URL is kept. Hostile: one `r` tag of 500 KB, about the longest that
+    // a message allows. The texts that are too long are counted, for the log line of the pass. Source of truth:
+    // docs/spec/census.md#url-rules (R1).
+    #[test]
+    fn heard_text_has_a_bound() {
+        let mut heard = Heard::default();
+        let (fits, wide) = (long(1, LONGEST, "a"), long(2, LONGEST, "\u{e9}"));
+        let blanks = " ".repeat(500_000);
+        let event = list(
+            1,
+            [
+                long(3, 500_000, "a"),
+                long(4, LONGEST + 1, "a"),
+                fits.clone(),
+                wide.clone(),
+                format!("{blanks}wss://blanks.example{blanks}"),
+            ],
+        );
+        note(&mut heard, &event);
+        // Lengths in place of the texts: a failure prints no 500 KB.
+        let mut kept: Vec<usize> = heard.urls.keys().map(|u| u.chars().count()).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["wss://blanks.example".len(), LONGEST, LONGEST]);
+        for text in [fits.as_str(), &wide, "wss://blanks.example"] {
+            assert!(heard.urls.contains_key(text));
+        }
+        let left = LeftOut {
+            too_long: 2,
+            no_room: 0,
+        };
+        assert_eq!(heard.left, left);
+    }
+
+    // Property: what the subscription heard between two passes has one bound in bytes, whatever relays send: here
+    // 12,000 different URLs of the longest size, of which 16 MiB hold 8,192. A text that is heard again takes no room
+    // twice, the ones with no room are counted, and a pass gives the room back. Source of truth:
+    // docs/spec/census.md#sources (cap per read).
+    #[test]
+    fn heard_texts_have_one_room() {
+        let mut heard = Heard::default();
+        let events: Vec<Event> = (0..120)
+            .map(|n| {
+                let urls =
+                    (0..100).map(|i| long(usize::try_from(n).unwrap() * 100 + i, LONGEST, "a"));
+                list(n, urls)
+            })
+            .collect();
+        let size = |heard: &Heard| heard.urls.keys().map(String::len).sum::<usize>();
+        for _ in 0..3 {
+            note(&mut heard, &events[0]);
+        }
+        assert_eq!(size(&heard), 100 * LONGEST);
+        for event in &events {
+            note(&mut heard, event);
+        }
+        let full = size(&heard);
+        assert!(full <= ROOM && full > ROOM - LONGEST, "{full}");
+        let left = LeftOut {
+            too_long: 0,
+            no_room: 12_000 - 8_192,
+        };
+        assert_eq!(heard.left, left);
+        // As a pass takes it.
+        drop(std::mem::take(&mut heard));
+        note(&mut heard, &events[1]);
+        assert_eq!(size(&heard), 100 * LONGEST);
+        assert_eq!(heard.left, LeftOut::default());
+    }
+}
