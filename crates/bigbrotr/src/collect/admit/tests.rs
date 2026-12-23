@@ -349,10 +349,10 @@ fn unread_check_covers_nothing_across_a_stop() {
 // it, then the delete of its `wanted` rows of every announcer. So an epoch sealed between them leaves an announcer its
 // row or its sighting, never neither. The cursor move that the runner attaches to the final row goes after that row, so
 // no cursor is in an epoch before the row that proves it. A body that the map does not hold has no sighting in the
-// chain: its rows stay. The announcers are the `wanted` rows when the body came, so a row written after the runner asked
-// for the body counts too. Source of truth: docs/spec/collect.md#nip77 ("When a body arrives"), docs/spec/flow.md#move-order
-// (a cursor move follows its final row), and the items this test reads off the chain's channel. With provenance `off`
-// the same items go but the `neg` sightings, which the chain of that provenance refuses
+// chain: its rows stay. The announcers are the `wanted` rows when the body came, so a row written after the runner
+// asked for the body counts too. Source of truth: docs/spec/collect.md#nip77 ("When a body arrives"),
+// docs/spec/flow.md#move-order (a cursor move follows its final row), and the items this test reads off the chain's
+// channel. With provenance `off` the same items go but the `neg` sightings, which the chain of that provenance refuses
 // (docs/spec/config.md#provenance: "no relay link of any kind").
 #[tokio::test]
 async fn rows_go_with_their_request() {
@@ -787,11 +787,12 @@ async fn void_ends_while_announcers_are_read() {
     );
 }
 
-// Property: a body keeps the name that its sightings need although the map drops its id: the stage takes the names of the
-// bodies that wait for a batch before the map drops ids, and those of a batch before the read of its announcers. So no
-// window stays open for its bodies, and each still gives its announcer the sighting. Race: the tick that drops both ids
-// while their batch waits; the map loses them while PostgreSQL is read. Source of truth: docs/spec/collect.md#dedupe-map
-// (an id leaves 48 h after its copy); the items this test reads off the chain's channel.
+// Property: a body keeps the name that its sightings need although the map drops its id: the stage takes the names of
+// the bodies that wait for a batch before the map drops ids, and those of a batch before the read of its announcers. So
+// no window stays open for its bodies, and each still gives its announcer the sighting. Race: the tick that drops both
+// ids while their batch waits; the map loses them while PostgreSQL is read. Source of truth:
+// docs/spec/collect.md#dedupe-map (an id leaves 48 h after its copy); the items this test reads off the chain's
+// channel.
 #[tokio::test]
 async fn bodies_named_before_the_map_drops_them() {
     let events = synthetic(2);

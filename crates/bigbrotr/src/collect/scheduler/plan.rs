@@ -1090,9 +1090,9 @@ mod tests {
         assert_eq!(started, [1, 2, 4]);
     }
 
-    // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay with
-    // no room in `wanted` gets no NIP-77 credit, a paged one still gets its walk; a live relay and credit 0 get nothing.
-    // Source of truth: docs/spec/collect.md#scheduler rule 3 and #limits ("Ids without body", "Credit share").
+    // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay with no room
+    // in `wanted` gets no NIP-77 credit, a paged one still gets its walk; a live relay and credit 0 get nothing. Source
+    // of truth: docs/spec/collect.md#scheduler rule 3 and #limits ("Ids without body", "Credit share").
     #[test]
     fn credit_to_poorest() {
         struct Case {

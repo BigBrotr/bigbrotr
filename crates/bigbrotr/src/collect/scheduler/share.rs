@@ -36,11 +36,11 @@ mod tests {
         (0..n).fold(0, |all, _| all + cap(BOUNDS, all))
     }
 
-    // Property: relays at their cap leave room for the others: the table never reaches its bound, and up to ten of them,
-    // whichever way they came, leave a relay with no row its session. Source of truth: the series by hand of
+    // Property: relays at their cap leave room for the others: the table never reaches its bound, and up to ten of
+    // them, whichever way they came, leave a relay with no row its session. Source of truth: the series by hand of
     // docs/spec/flow.md#wanted-share: each takes a fifth of what the ones before left, so n of them leave 0.8^n; at one
-    // time they take equal parts, 1/(4 + n) of the bound each. Restricted: no row, one row below half of the cap and
-    // at it, a table with no room, a bound of 0.
+    // time they take equal parts, 1/(4 + n) of the bound each. Restricted: no row, one row below half of the cap and at
+    // it, a table with no room, a bound of 0.
     #[test]
     fn relays_at_their_cap_leave_room() {
         let rows = [1, 2, 5, 10].map(one_by_one);

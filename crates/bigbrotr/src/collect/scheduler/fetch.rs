@@ -15,8 +15,8 @@
 //! and the relays with a queue, not every open id.
 //!
 //! A request that is out for too long (`late`) holds back only its own relay: its ids go to the other relays that have
-//! them, and it holds no connection of the others. A session whose own relay is late waits for that request, so it never
-//! says of a relay that did not get the question that the relay does not serve an id.
+//! them, and it holds no connection of the others. A session whose own relay is late waits for that request, so it
+//! never says of a relay that did not get the question that the relay does not serve an id.
 //!
 //! Only a relay that can be asked in a step is asked at that step (`Ways::can`: it has an actor, docs/spec/collect.md#relays,
 //! and its request waits for no new connection, docs/spec/collect.md#limits): the ids queued at any other relay take a
@@ -216,9 +216,9 @@ impl Fetch {
         self.queues.keys().copied()
     }
 
-    /// Request `no` takes too long: no other relay waits for its answer. Its ids take a relay again, and count no attempt;
-    /// `came`: those whose bodies it brought so far. The relay gets no other request before the `report` of this one,
-    /// whose answer counts for the ids that no other request brought meanwhile.
+    /// Request `no` takes too long: no other relay waits for its answer. Its ids take a relay again, and count no
+    /// attempt; `came`: those whose bodies it brought so far. The relay gets no other request before the `report` of
+    /// this one, whose answer counts for the ids that no other request brought meanwhile.
     pub(crate) fn late(&mut self, no: u64, came: &HashSet<EventId>) {
         let Some(mut req) = self.open.remove(&no) else {
             return;
@@ -266,10 +266,11 @@ impl Fetch {
     }
 
     /// The next requests, at most `slots` (the free fetch connections), the failed ids and the ended sessions.
-    /// `served`: bytes each relay served in the last 24 h; a relay not in it served none. `ways`: the relays that can be
-    /// asked now, of `relays`; each request takes its place there. No request of this step goes to another relay,
-    /// whatever an earlier step, `add` or `stop_relay` saw. A relay with an open request, late or not, gets none. An open
-    /// request stays open until its `report` or the `stop_relay` of its relay, also when its relay has no way any more.
+    /// `served`: bytes each relay served in the last 24 h; a relay not in it served none. `ways`: the relays that can
+    /// be asked now, of `relays`; each request takes its place there. No request of this step goes to another relay,
+    /// whatever an earlier step, `add` or `stop_relay` saw. A relay with an open request, late or not, gets none. An
+    /// open request stays open until its `report` or the `stop_relay` of its relay, also when its relay has no way any
+    /// more.
     pub(crate) fn step(
         &mut self,
         served: &BTreeMap<RelayId, u64>,
@@ -498,10 +499,10 @@ impl Fetch {
         }
     }
 
-    /// Each pending id takes its relay and the session that asks: a session asks its own relay first, of several sessions
-    /// the one whose relay has the fewest ids in its queue; then each holder that can be asked and was not yet, fewest
-    /// bytes first, ties by relay id; then the one asked fewest times. So a sole holder is asked `ATTEMPTS` times. A relay
-    /// whose request is late comes after all others. An id that no session can still ask waits idle.
+    /// Each pending id takes its relay and the session that asks: a session asks its own relay first, of several
+    /// sessions the one whose relay has the fewest ids in its queue; then each holder that can be asked and was not
+    /// yet, fewest bytes first, ties by relay id; then the one asked fewest times. So a sole holder is asked `ATTEMPTS`
+    /// times. A relay whose request is late comes after all others. An id that no session can still ask waits idle.
     fn place(&mut self, served: &BTreeMap<RelayId, u64>, ways: &Ways) {
         let bytes = |r: &RelayId| served.get(r).copied().unwrap_or(0);
         let late: BTreeSet<RelayId> = self.late.values().map(|r| r.relay).collect();
@@ -1585,10 +1586,10 @@ mod tests {
 
     // Property: the ids of a late request that did not come go to the next holder in the same step, with no attempt
     // counted, and those that came are done; its relay gets no other request before the end of the late one. That end
-    // counts for no id that another request carries, and for one that none carries it is an attempt like any other. When
-    // it did not go out, the session of another relay goes on. Source of truth: docs/spec/collect.md#slow-request; the
-    // counts are written by hand. Hostile: B takes the request and answers part of it. Race: the late end comes while C
-    // is asked for the same ids.
+    // counts for no id that another request carries, and for one that none carries it is an attempt like any other.
+    // When it did not go out, the session of another relay goes on. Source of truth: docs/spec/collect.md#slow-request;
+    // the counts are written by hand. Hostile: B takes the request and answers part of it. Race: the late end comes
+    // while C is asked for the same ids.
     #[test]
     fn a_late_request_frees_its_ids() {
         let ids: Vec<Wanted> = (1..=4).map(|n| wanted(n, &[A, B, C], 0)).collect();
@@ -1631,11 +1632,11 @@ mod tests {
         }
     }
 
-    // Property: a session does not end `Done` while a late request to its own relay is out, also when each of its ids is
-    // done, and ends `Interrupted` when that request never went out: else its final row says of an id that its relay does
-    // not serve it, and covers the window, though the relay was never asked. The session of another relay with the same
-    // id ends at once. Source of truth: docs/spec/collect.md#slow-request. Race: the third failure of the id comes from
-    // the other relay before the late end.
+    // Property: a session does not end `Done` while a late request to its own relay is out, also when each of its ids
+    // is done, and ends `Interrupted` when that request never went out: else its final row says of an id that its relay
+    // does not serve it, and covers the window, though the relay was never asked. The session of another relay with the
+    // same id ends at once. Source of truth: docs/spec/collect.md#slow-request. Race: the third failure of the id comes
+    // from the other relay before the late end.
     #[test]
     fn a_session_waits_for_its_own_late_request() {
         let actors = actors(&[A, B]);
@@ -1662,11 +1663,11 @@ mod tests {
         }
     }
 
-    // Property: an id that sessions of several relays want goes to the one of them with the fewest ids in its queue, so a
-    // relay with a long queue does not hold the ids that another one has too; and an id that waits in a long queue is
+    // Property: an id that sessions of several relays want goes to the one of them with the fewest ids in its queue, so
+    // a relay with a long queue does not hold the ids that another one has too; and an id that waits in a long queue is
     // free for the sweep, one of a short queue or of an open request is not. Source of truth:
-    // docs/spec/collect.md#sweep and #nip77, the order of the holders. B has served more bytes than A, which alone would
-    // choose A.
+    // docs/spec/collect.md#sweep and #nip77, the order of the holders. B has served more bytes than A, which alone
+    // would choose A.
     #[test]
     fn a_shared_id_goes_to_the_shorter_queue() {
         let mut fetch = Fetch::default();

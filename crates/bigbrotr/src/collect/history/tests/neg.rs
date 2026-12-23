@@ -1472,14 +1472,14 @@ async fn wanted_above_the_bound() {
 }
 
 // neg::dropped_wanted_keys_leave (#1855). Property: a `wanted` row whose key the writer dropped at its limit leaves
-// `wanted` with no request: once no key waits, the sweep finds the row, the dedupe map has its body, and the row goes as
-// the rows of any body go. One NIP-77 replay relay A holds 1,200 events of 2023-11; the writer holds at most 200 waiting
-// keys, and its chain runs on a clock that gives each epoch transaction one statement of 500 keys. The bodies come as
-// three requests; the chain is held until the last of them ended, so one epoch has all 1,200 deletes: it deletes 500,
-// keeps 200 and drops 500. Race: the sweep reads `wanted` while 200 keys wait: it waits for them. Restricted: the
-// lowered limit and one statement for each transaction. Oracles: the request log of A, with each id once; the `sweep
-// page` events of the runner, of which one read the 500 rows; `wanted` and `sightings` read with SQL of this test; the
-// limit rule of docs/spec/flow.md#wanted-delete (1,200 − 500 − 200 = 500 dropped).
+// `wanted` with no request: once no key waits, the sweep finds the row, the dedupe map has its body, and the row goes
+// as the rows of any body go. One NIP-77 replay relay A holds 1,200 events of 2023-11; the writer holds at most 200
+// waiting keys, and its chain runs on a clock that gives each epoch transaction one statement of 500 keys. The bodies
+// come as three requests; the chain is held until the last of them ended, so one epoch has all 1,200 deletes: it
+// deletes 500, keeps 200 and drops 500. Race: the sweep reads `wanted` while 200 keys wait: it waits for them.
+// Restricted: the lowered limit and one statement for each transaction. Oracles: the request log of A, with each id
+// once; the `sweep page` events of the runner, of which one read the 500 rows; `wanted` and `sightings` read with SQL
+// of this test; the limit rule of docs/spec/flow.md#wanted-delete (1,200 − 500 − 200 = 500 dropped).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dropped_wanted_keys_leave() {
     const EVENTS: usize = 1_200;
@@ -1651,14 +1651,14 @@ async fn sweep_reads_at_steps() {
 // sweep reads no page of `wanted` and no request of it reaches a relay; a request that credit 0 stops reads no page and
 // counts no attempt; and with the credit back the pass goes on, and each row leaves by the fetch rules. A paged replay
 // relay A has 16,500 `wanted` rows of ids that it does not hold, each at 2 failed attempts, so the next failure of an
-// id deletes its row: 3 pages. With 2 history sockets the sweep has one turn, that of A, and reads no further page while
-// A has its room of rows. Restricted: the role starts at credit 0 and stays there for 4 plan steps. Race: the credit
-// comes back and the first page is read; the tap holds the end of the first request, so the pass stands in its middle with
-// one request out; the test sets the credit to 0 and releases that end, so the next request meets credit 0 in the
-// actor and comes back unsent (`no_credit`). After 4 more plan steps the credit comes back in the middle of the pass.
-// Hostile: every id is one that the relay never serves. The host table runs on the plan clock, so its request
-// ceiling does not hold the 33 requests back. Oracles: the `sweep page` events of the runner; the request log of A
-// (one request while the credit is 0, the one sent before; at the end each id once); the fetch ends that the tap saw;
+// id deletes its row: 3 pages. With 2 history sockets the sweep has one turn, that of A, and reads no further page
+// while A has its room of rows. Restricted: the role starts at credit 0 and stays there for 4 plan steps. Race: the
+// credit comes back and the first page is read; the tap holds the end of the first request, so the pass stands in its
+// middle with one request out; the test sets the credit to 0 and releases that end, so the next request meets credit 0
+// in the actor and comes back unsent (`no_credit`). After 4 more plan steps the credit comes back in the middle of the
+// pass. Hostile: every id is one that the relay never serves. The host table runs on the plan clock, so its request
+// ceiling does not hold the 33 requests back. Oracles: the `sweep page` events of the runner; the request log of A (one
+// request while the credit is 0, the one sent before; at the end each id once); the fetch ends that the tap saw;
 // `wanted` and its `attempts` read with SQL of this test; docs/spec/collect.md#sweep, docs/spec/collect.md#scheduler
 // ("Budget").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

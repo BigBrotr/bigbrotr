@@ -170,8 +170,8 @@ async fn need_ids_past_the_room_are_not_kept() {
 // Property: the bodies that come while PostgreSQL is slow share the reads of their announcers, 500 ids to a read, and
 // each still gets its rows, in the order in which the bodies came. Race: 1,200 bodies come before the first read
 // starts. They count as waiting until the chain has their deletes, so the sweep reads no page (`Hub::page`), and the
-// sweep leaves their rows until an epoch holds the deletes. Source of truth: 1,200 = 500 + 500 + 200; the size of a batch of docs/spec/collect.md#sweep; the items this
-// test reads off the chain's channel.
+// sweep leaves their rows until an epoch holds the deletes. Source of truth: 1,200 = 500 + 500 + 200; the size of a
+// batch of docs/spec/collect.md#sweep; the items this test reads off the chain's channel.
 #[tokio::test]
 async fn waiting_bodies_share_a_read() {
     let events = synthetic(1_200);

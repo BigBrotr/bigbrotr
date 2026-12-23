@@ -62,8 +62,8 @@ pub(super) struct Board {
     /// The registry host id of each relay: the `host` of its `checks` rows (`evidence`). A relay row with no host has
     /// none here, and its connections give no row (`Epoch::push_check` refuses host 0).
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
-    /// The `wanted` rows of each relay as the runner counted them at its last plan step, with those that the stage added
-    /// since.
+    /// The `wanted` rows of each relay as the runner counted them at its last plan step, with those that the stage
+    /// added since.
     wanted: Arc<Mutex<HashMap<RelayId, u64>>>,
     /// The start of the oldest live gap of each relay that no recovery answered, as its actors reported it, else as the
     /// start read it (docs/spec/collect.md#live, "Recovery after a gap"): where the next actor of the relay starts.

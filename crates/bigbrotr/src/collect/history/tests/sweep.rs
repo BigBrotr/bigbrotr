@@ -21,8 +21,8 @@ fn by_step() -> Wiring {
     }
 }
 
-/// Replay relays each with an address, a host name and a corpus of its own, so no cap or pause of one is of another. The
-/// class of a paged one says that it walks no history: only the sweep asks it.
+/// Replay relays each with an address, a host name and a corpus of its own, so no cap or pause of one is of another.
+/// The class of a paged one says that it walks no history: only the sweep asks it.
 #[derive(Default)]
 struct Own {
     nets: Vec<bigbrotr_replay::Handle>,
@@ -91,8 +91,8 @@ async fn seen(db: &TempDb, relay: RelayId, method: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Each of `events`, announced by `relay` before, has its row or its sighting: no announcement is lost. The rows are read
-/// first, as a row goes only after its sighting.
+/// Each of `events`, announced by `relay` before, has its row or its sighting: no announcement is lost. The rows are
+/// read first, as a row goes only after its sighting.
 async fn none_lost(db: &TempDb, relay: RelayId, events: &[Event]) {
     let rows = db
         .postgres()
@@ -114,10 +114,10 @@ async fn none_lost(db: &TempDb, relay: RelayId, events: &[Event]) {
 
 // Property: the rows of two relays that answer at once are gone in the first step of the plan, as fast with 20,000 rows
 // of a relay that does not serve them as with none: the slow relay has at most four requests of ids open. The step
-// count is the time here, as the plan's clock stands: with one room for all relays the slow one filled it, and the
-// fast rows waited for steps that never come. Source of truth: `wanted`, and the ids that each page gave the fetch;
-// docs/spec/collect.md#sweep. Hostile: a relay that answers nothing, and one that answers each request with an event that
-// nobody asked for. Restricted: the rows of the three are mixed in the order of the table.
+// count is the time here, as the plan's clock stands: with one room for all relays the slow one filled it, and the fast
+// rows waited for steps that never come. Source of truth: `wanted`, and the ids that each page gave the fetch;
+// docs/spec/collect.md#sweep. Hostile: a relay that answers nothing, and one that answers each request with an event
+// that nobody asked for. Restricted: the rows of the three are mixed in the order of the table.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_slow_relay_holds_only_its_own_room() {
     const EACH: usize = 3_000;
@@ -159,9 +159,9 @@ async fn a_slow_relay_holds_only_its_own_room() {
     }
 }
 
-// Property: the rows of a NIP-77 session leave `wanted` as its bodies come, a request at a time, while the session goes on:
-// the tap holds the end of its second request, and the 500 rows of the first one are gone then. Before, the rows of a
-// session stood until its final row, so a long one held the whole table. Source of truth: `wanted` and `sessions
+// Property: the rows of a NIP-77 session leave `wanted` as its bodies come, a request at a time, while the session goes
+// on: the tap holds the end of its second request, and the 500 rows of the first one are gone then. Before, the rows of
+// a session stood until its final row, so a long one held the whole table. Source of truth: `wanted` and `sessions
 // FINAL`; docs/spec/collect.md#nip77, "When a body arrives". Race: the end of the first request goes to the stage while
 // the second one is on its way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -207,10 +207,10 @@ enum Goes {
 }
 
 // Property: the open rows of a relay that is dropped, paused, closed, late, or gone after a clean stop go to the other
-// relay that announced the same ids, and no announcement is lost: that relay serves each body, and the first one gets its
-// `neg` sighting for each. Source of truth: `wanted` and `sightings`; docs/spec/collect.md#sweep and #slow-request.
-// Hostile: the first relay takes the request and answers nothing. Race: the rows of the second relay come while the first
-// one has the request.
+// relay that announced the same ids, and no announcement is lost: each of the two has a sighting of each id. Source of
+// truth: `wanted` and `sightings`; docs/spec/collect.md#sweep and #slow-request. Hostile: the first relay takes the
+// request and answers nothing, or closes in the middle of its answer. Race: the rows of the second relay come while the
+// first one has the request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn open_rows_go_to_another_relay() {
     use Goes::*;
@@ -218,8 +218,13 @@ async fn open_rows_go_to_another_relay() {
     for goes in [Dropped, Paused, Closed, Late, Stopped] {
         let db = TempDb::new().await;
         let mut own = Own::default();
-        let silent = Some(Hostile::NoEose);
-        let first = own.add(&db, &[], ReplayClass::Paged, silent).await;
+        let (corpus, hostile) = match goes {
+            Closed => (&events[..], TRICKLE),
+            _ => (&[][..], Hostile::NoEose),
+        };
+        let first = own
+            .add(&db, corpus, ReplayClass::Paged, Some(hostile))
+            .await;
         let second = own.add(&db, &events, ReplayClass::Paged, None).await;
         want(&db, first, &events).await;
         let wiring = |first_step| Wiring {
@@ -240,7 +245,13 @@ async fn open_rows_go_to_another_relay() {
         match goes {
             Dropped => set_state(&db, first, "dormant").await,
             Paused => own.nets[0].closed(0, "rate-limited: slow down"),
-            Closed => own.nets[0].kill(0).await,
+            Closed => {
+                role.until("a body of the first relay", || async {
+                    !seen(&db, first, "req").await.is_empty()
+                })
+                .await;
+                own.nets[0].kill(0).await;
+            }
             Late => {}
             Stopped => {
                 let steps = role.steps();
@@ -254,8 +265,11 @@ async fn open_rows_go_to_another_relay() {
             wanted_rows(&db, first).await + wanted_rows(&db, second).await == 0
         })
         .await;
-        assert_eq!(seen(&db, second, "req").await, hex_ids(&events), "{goes:?}");
-        assert_eq!(seen(&db, first, "neg").await, hex_ids(&events), "{goes:?}");
+        let by_first = seen(&db, first, "req").await;
+        assert_eq!(by_first.is_empty(), !matches!(goes, Closed), "{goes:?}");
+        for relay in [first, second] {
+            assert_eq!(sighted(&db, relay).await, hex_ids(&events), "{goes:?}");
+        }
         role.stop().await;
     }
 }
@@ -306,9 +320,9 @@ async fn late_requests_free_the_fetch() {
 }
 
 // Property: at the end of its turn a relay with more rows than its room leaves the rows that no request carries, so the
-// next relay gets its turn while the request of the first one is still open. Source of truth: the requests that the relays
-// count, `wanted` and `sightings`; docs/spec/collect.md#sweep-turns; the plan's clock, 601 s a step and a turn of 900 s.
-// Restricted: one turn at a time. Hostile: the first relay writes one event in 5 s.
+// next relay gets its turn while the request of the first one is still open. Source of truth: the requests that the
+// relays count, `wanted` and `sightings`; docs/spec/collect.md#sweep-turns; the plan's clock, 601 s a step and a turn
+// of 900 s. Restricted: one turn at a time. Hostile: the first relay writes one event in 5 s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turn_ends_with_open_rows() {
     let db = TempDb::new().await;
@@ -342,11 +356,11 @@ async fn a_turn_ends_with_open_rows() {
     role.stop().await;
 }
 
-// Property: a row whose relay has an acknowledged sighting of the id leaves `wanted` with no request, and so does the row of
-// another relay, which gets its `neg` sighting; while that sighting is not acknowledged both rows stay. The first relay
-// sends the event live. Source of truth: `wanted`, `sightings` and the requests that the relays count, which name the id
-// of a second event only: the sweep did read the page; docs/spec/collect.md#sweep. Race: the sweep reads the rows while
-// the epoch of the live copy waits.
+// Property: a row whose relay has an acknowledged sighting of the id leaves `wanted` with no request, and so does the
+// row of another relay, which gets its `neg` sighting; while that sighting is not acknowledged both rows stay. The
+// first relay sends the event live. Source of truth: `wanted`, `sightings` and the requests that the relays count,
+// which name the id of a second event only: the sweep did read the page; docs/spec/collect.md#sweep. Race: the sweep
+// reads the rows while the epoch of the live copy waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_known_body_takes_its_rows_with_no_request() {
     let db = TempDb::new().await;
@@ -392,11 +406,12 @@ async fn a_known_body_takes_its_rows_with_no_request() {
     role.stop().await;
 }
 
-// Property: the ids that wait in the long queue of a relay with a NIP-77 session go to another relay that announced them
-// too, so a session that takes hours does not hold them out of the sweep. The tap holds the end of the session's first
-// request, so its relay is asked for nothing more; of the 4,000 rows of each relay at most the 500 of that request and
-// the 2,000 of a queue that is not long stay, and the session is open then. Source of truth: `wanted`, `sightings` and
-// `sessions FINAL`; docs/spec/collect.md#sweep. Race: the sweep takes the ids while the session waits on them.
+// Property: the ids that wait in the long queue of a relay with a NIP-77 session go to another relay that announced
+// them too, so a session that takes hours does not hold them out of the sweep. The tap holds the end of the session's
+// first request, so its relay is asked for nothing more; of the 4,000 rows of each relay at most the 500 of that
+// request and the 2,000 of a queue that is not long stay, and the session is open then. Source of truth: `wanted`,
+// `sightings` and `sessions FINAL`; docs/spec/collect.md#sweep. Race: the sweep takes the ids while the session waits
+// on them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ids_of_a_busy_relay_go_by_another() {
     let events = synthetic(4_000);
@@ -428,11 +443,48 @@ async fn ids_of_a_busy_relay_go_by_another() {
     role.stop().await;
 }
 
-// Property: the last ids of a NIP-77 session that wait for a request to another relay do not hold the session: once that
-// request is late its own relay is asked, and the session ends `ok` while the request is still open. On staging four
-// sessions waited an hour so, with all but a few of up to 227,000 bodies there (issue #2555). Source of truth: `sessions
-// FINAL`, `sightings` and the requests that the relays count; docs/spec/collect.md#slow-request. Hostile: the other relay
-// writes one event in 5 s. Race: it is asked for the ids, by the sweep, before the session names them.
+// Property: while a NIP-77 session compares its window, the sweep asks no other relay for the ids that it named, as the
+// samples of the session judge its claims before its relay gets a sighting; once it is through, the rows of both relays
+// go. Source of truth: the requests that the relays count: the other relay is asked for a second event only, so the
+// sweep did read the page; `wanted` and `sightings`; docs/spec/collect.md#sweep. Race: the sweep reads the rows while the
+// tap holds the end of the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ids_of_a_session_that_compares_wait() {
+    let db = TempDb::new().await;
+    let events = synthetic(300);
+    let below = synthetic_at(1, NOV_1 - 86_400);
+    let mut own = Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let compares = own.add(&db, &events, nip77, None).await;
+    let all = [&events[..], &below[..]].concat();
+    let other = own.add(&db, &all, ReplayClass::Paged, None).await;
+    let mut role = Role::start(&db, &own.relays, NOV_1).await;
+    role.hold_neg_end.send_replace(true);
+    role.until("the rows of the session", || async {
+        wanted_rows(&db, compares).await == 300
+    })
+    .await;
+    want(&db, other, &all).await;
+    role.until("the event that no session named", || async {
+        wanted_rows(&db, other).await == 300
+    })
+    .await;
+    assert_eq!(own.asked(1), [BTreeSet::from([below[0].id])]);
+    role.release(compares);
+    role.until("no row", || async {
+        wanted_rows(&db, compares).await + wanted_rows(&db, other).await == 0
+    })
+    .await;
+    assert_eq!(sighted(&db, compares).await, hex_ids(&events));
+    assert_eq!(sighted(&db, other).await, hex_ids(&all));
+    role.stop().await;
+}
+
+// Property: the last ids of a NIP-77 session that wait for a request to another relay do not hold the session: once
+// that request is late its own relay is asked, and the session ends `ok` while the request is still open. On staging
+// four sessions waited an hour so, with all but a few of up to 227,000 bodies there (issue #2555). Source of truth:
+// `sessions FINAL`, `sightings` and the requests that the relays count; docs/spec/collect.md#slow-request. Hostile: the
+// other relay writes one event in 5 s. Race: it is asked for the ids, by the sweep, before the session names them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_session_does_not_wait_for_a_late_relay() {
     let events = synthetic(300);
@@ -475,8 +527,8 @@ async fn a_session_does_not_wait_for_a_late_relay() {
 // Property: relays at their cap of `wanted` do not hold the NIP-77 sessions of a relay that has room: with five relays
 // that announce more ids than they serve, each up to its cap, a sixth starts its session and covers its window, and
 // `neg` is never on hold. With a fifth of the total for each, five relays took all of it. Source of truth: `wanted`,
-// `sessions FINAL` and each `neg` of the governor; docs/spec/flow.md#wanted-share, the caps worked out by hand: 1,000 of
-// 5,000 rows for a relay alone, and 327 for the sixth. Hostile: five relays that announce 2,000 ids that nobody has.
+// `sessions FINAL` and each `neg` of the governor; docs/spec/flow.md#wanted-share, the caps worked out by hand: 1,000
+// of 5,000 rows for a relay alone, and 327 for the sixth. Hostile: five relays that announce 2,000 ids that nobody has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_at_their_cap_leave_room_for_another() {
     const CAPS: [i64; 5] = [1_000, 800, 640, 512, 409];
