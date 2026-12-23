@@ -230,7 +230,7 @@ Release: per row
 <a id="outbound"></a>
 ## What leaves and what is served
 
-Everything that leaves the installation, and everything it serves, with the key that signs, the setting that turns it on and its default. Nothing else leaves the host ([security.md#outbound](security.md#outbound)).
+Everything that leaves the installation, and everything it serves, with the key that signs, the setting that turns it on and its default. Nothing else leaves the host but the DNS questions for the hosts of these rows ([security.md#outbound](security.md#outbound)).
 
 | What | Direction | Signed by | Turned on by | Default | From |
 |---|---|---|---|---|---|
@@ -347,7 +347,7 @@ Release: v0.3 (documentation, site), v0.4 (SQL reference), v0.6 (demo)
 | Point | Decision |
 |---|---|
 | Licence | `MIT OR Apache-2.0`: both licence files (`LICENSE-MIT`, `LICENSE-APACHE`) in the repository; `license = "MIT OR Apache-2.0"` in every `Cargo.toml`; one line in the contributing guide: a contribution is offered under both licences unless its author says otherwise |
-| Telemetry | none, and the README says so. The only outgoing connections: to relays (WebSocket; from v0.5 also the NIP-11 and HTTP checks of their hosts), each with the `User-Agent` of [config.md#identity](config.md#identity); to the NIP-66 publication relays when publishing is on; to external directories when configured; to the backup target when set; to the notify URL (each alert when it starts and when it ends) when the secret file `notify_url` exists; to the heartbeat URL (one request every 5 minutes, start value, while the status verdict is not `fail`) when the secret file `heartbeat_url` exists; to GitHub releases only during `bigbrotr upgrade`; and to an ACME server from the `proxy` service only with the `proxy` profile (v0.6). The full table with what each connection sends is [security.md#outbound](security.md#outbound). The seed list and the CDN range file ship inside the image: nothing is fetched to start |
+| Telemetry | none, and the README says so. The only outgoing connections: to relays (WebSocket; from v0.5 also the NIP-11 and HTTP checks of their hosts), each with the `User-Agent` of [config.md#identity](config.md#identity); to the NIP-66 publication relays when publishing is on; to external directories when configured; to the backup target when set; to the notify URL (each alert when it starts and when it ends) when the secret file `notify_url` exists; to the heartbeat URL (one request every 5 minutes, start value, while the status verdict is not `fail`) when the secret file `heartbeat_url` exists; to GitHub releases only during `bigbrotr upgrade`; to an ACME server from the `proxy` service only with the `proxy` profile (v0.6); and to the DNS server of the host for the names of these hosts. The full table with what each connection sends is [security.md#outbound](security.md#outbound). The seed list and the CDN range file ship inside the image: nothing is fetched to start |
 | Product language | English only: CLI output, errors, API, web interface, documentation |
 | Repository language | Simple Technical English: short sentences, common words, one term per concept ([README.md#vocabulary](README.md#vocabulary)) |
 
