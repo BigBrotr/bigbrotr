@@ -1,7 +1,7 @@
 //! `migrate`: the numbered SQL files of `migrations/` applied once each, in order, and recorded in the ledger
 //! `schema_migrations` of each engine (docs/spec/data.md#migrations, docs/spec/cli.md#migrate).
 //!
-//! The binary embeds the files, so an installer needs no source. Until the tag `0.1.0` each engine has one file,
+//! The binary embeds the files, so an installer needs no source. Until the tag `1.0.0` each engine has one file,
 //! which a schema change edits in place; from that tag a file is never edited after it merges
 //! (docs/spec/data.md#fold). The ledger keeps the SHA-256 of each applied file, and a ledger that differs from the
 //! files of this binary, or that names a version above the last one it knows, is refused before anything is applied:
@@ -105,7 +105,7 @@ impl Migration {
     }
 }
 
-/// The files of `migrations/clickhouse/`, in order: until the tag `0.1.0` the one schema file, which a schema change
+/// The files of `migrations/clickhouse/`, in order: until the tag `1.0.0` the one schema file, which a schema change
 /// edits in place (docs/spec/data.md#fold). The test `list_equals_directory` checks it against the folder.
 pub const CLICKHOUSE: &[Migration] = &[Migration {
     version: 1,
