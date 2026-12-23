@@ -174,7 +174,8 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    red is dropped. One bad PR in n costs about log2(n) more gates. No PR red in the end: the line "flaky".
 4. origin/dev must still be the commit the train was built on: else nothing merges (the line "dev moved"). Write the
    status success on the head of each PR that is left; merge them in order with
-   gh pr merge --squash. Then the tree of origin/dev must equal the tree of the train: exit 1 if not.
+   gh pr merge --squash; a refusal by the branch policy, which GitHub gives for some seconds after the status, is tried
+   again (MERGE_WAIT). Then the tree of origin/dev must equal the tree of the train: exit 1 if not.
    The linked worktree and the local branch of each merged PR are removed, but never the worktree this
    script runs in, nor one with work in no commit (the line "kept the worktree"). A checkout on dev then follows origin/dev, fast-forward only: exit 4 when it cannot.
 5. A train that merged or dropped a PR starts the next train at once, in a new process (this tool as it is on disk
@@ -219,6 +220,8 @@ POLL, START, LIMIT = 20, 180, 1800  # seconds: between two reads of a run; for a
 STUCK = 300               # seconds that a run may have no job. A run starts its first job (changed) 8 to 10 s after its
                           # start, also when every runner is taken: that job waits as a job. On 2026-12-20 the run
                           # 50659327882 had no job for 21 min 42 s (17:52:04Z to 18:13:46Z) with runners free, and then ran
+MERGE_WAIT = (3, 6, 12, 24, 45)  # seconds before each new try of a merge that GitHub refuses though the status is written (2026-12-23:
+                          # a green train of 1,060 s merged nothing)
 RETRY = (60, 180, 600)    # seconds before each new run of a commit whose hosted run gave no verdict (the owner, 2026-12-19)
 RUNS = 6                  # the trains of one round of a red train, beside dev alone (the owner, 2026-12-19). A run holds
                           # 7 runner jobs and the plan runs 20 jobs at once (GitHub Free): 2 runs fit, and GitHub queues the
@@ -231,6 +234,16 @@ def run(*cmd, cwd=None, check=True, env=None):
     if check and p.returncode != 0:
         sys.exit("tools/merge-train: %s failed: %s" % (" ".join(cmd), (p.stderr or p.stdout).strip()))
     return p
+
+def land(car):
+    """Merge the PR. GitHub can refuse it for some seconds after the status was written ("base branch policy"): then again."""
+    for wait in MERGE_WAIT + (0,):
+        p = run("gh", "pr", "merge", str(car["number"]), "--squash", "--match-head-commit", car["head"], check=False)
+        if p.returncode == 0:
+            return
+        if not (wait and "base branch policy" in p.stderr + p.stdout):
+            sys.exit("tools/merge-train: gh pr merge %s failed: %s" % (car["number"], (p.stderr or p.stdout).strip()))
+        time.sleep(wait)
 
 def git(*args, cwd):
     for wait in (1, 2, 4, 0):  # another fetch of the clone holds the same ref at this moment: this one runs again
@@ -1102,7 +1115,7 @@ def train(repo, cars, local=False, far=False, note=""):
     for car in kept if not local else []:
         status(car, "success", "green in the train %s, %ds" % (tip[:9], secs))
         car.get("draft") and run("gh", "pr", "ready", str(car["number"]))
-        run("gh", "pr", "merge", str(car["number"]), "--squash", "--match-head-commit", car["head"])
+        land(car)
     git("fetch", "--quiet", "origin", "dev", cwd=repo)
     same = git("rev-parse", "origin/dev^{tree}", cwd=repo) == git("rev-parse", tip + "^{tree}", cwd=repo)
     cleanup(repo, {git("rev-parse", c["head"], cwd=repo) for c in kept})
@@ -1196,6 +1209,10 @@ if a[:2] == ["issue", "list"]:
     print(os.environ.get("FAKE_ISSUES", "[]"))
 if a[:2] == ["api", "--paginate"] and "/files" in a[2]:  # the pages of the files API, joined; FAKE_FILES "fail": an error
     sys.exit(1) if os.environ.get("FAKE_FILES") == "fail" else print(os.environ.get("FAKE_FILES", ""))
+if a[:2] == ["pr", "merge"] and os.path.exists(tmp + "/late"):  # the status is not seen yet: as many refusals as the file says
+    left = int(open(tmp + "/late").read()) - 1
+    os.remove(tmp + "/late") if left < 1 else open(tmp + "/late", "w").write(str(left))
+    sys.exit("X Pull request o/r#%s is not mergeable: the base branch policy prohibits the merge." % a[2])
 if a[:2] == ["pr", "merge"]:  # what GitHub does: the squash of the head onto dev
     m = tmp + "/m"
     for c in (["fetch", "-q", "origin", "dev"], ["worktree", "add", "-q", "--detach", m, "origin/dev"], ["-C", m, "merge", "-q", "--squash", a[-1]],
@@ -1251,6 +1268,25 @@ def self_test():
             assert ends("absent", "git fetch --quiet origin absent failed") and not waits, waits
         finally:
             time.sleep = slept
+        print("--- 0b. a merge that the branch policy refuses for some seconds is tried again; another refusal, or no end, ends the train")
+        tries, waits, real = [], [], run
+        def answer(*cmd, **kw):
+            tries.append(cmd)
+            text = said[min(len(tries), len(said)) - 1]
+            return subprocess.CompletedProcess(cmd, 1 if text else 0, "", text)
+        policy = "X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge."
+        try:
+            globals()["run"], time.sleep = answer, waits.append
+            for said, n in (((policy, policy, ""), 3), (("",), 1), (("X the head changed",), 1), ((policy,), len(MERGE_WAIT) + 1)):
+                tries.clear(); waits.clear()
+                try:
+                    land({"number": 7, "head": "abc"})
+                    ended = False
+                except SystemExit as e:
+                    ended = said[-1] in str(e)
+                assert len(tries) == n and waits == list(MERGE_WAIT[:n - 1]) and ended == bool(said[-1]), (said, tries, waits, ended)
+        finally:
+            globals()["run"], time.sleep = real, slept
         os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
                           GATE="sh %s" % os.path.join(tmp, "gate.sh"), FAKE=tmp, PATH=tmp + os.pathsep + os.environ["PATH"])
         with open(os.path.join(tmp, "gate.sh"), "w") as f:  # the test gate: red when the commit holds a file named BAD
@@ -1519,11 +1555,12 @@ def self_test():
         print("--- 3b. dev alone red once, then green: the line flaky, the train runs again and merges")
         open(os.path.join(tmp, "n"), "w").write("0")
         os.environ["GATE"] = "sh -c 'n=$(cat %s/n); echo $((n + 1)) > %s/n; [ $n -ge 2 ]'" % (tmp, tmp)  # train red, dev red, then green
+        open(os.path.join(tmp, "late"), "w").write("1")  # and the first merge is refused once
         before, dev = len(calls()), git("rev-parse", "origin/dev", cwd=work)
         code = train(work, cars_of(steps(prs[2:3], [], None), 4))
         text = open(os.path.join(work, ".git", "loop.log")).read()
         assert code == 0 and "flaky: dev alone was red, then green; the train runs once more" in text, (code, text[-300:])
-        assert any(c.startswith("pr merge") for c in calls()[before:]) and git("rev-parse", "origin/dev", cwd=work) != dev, (calls()[before:], text[-300:])
+        assert sum(c.startswith("pr merge") for c in calls()[before:]) == 2 and git("rev-parse", "origin/dev", cwd=work) != dev, (calls()[before:], text[-300:])
         print("--- 4. a train that is red once and green PR by PR: both merge, the line flaky")
         for branch, name in (("q1", "q1.txt"), ("q2", "q2.txt")):
             commit(branch, name, "q\n")
