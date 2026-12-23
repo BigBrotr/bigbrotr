@@ -232,7 +232,6 @@ pub struct CensusStatus {
 #[schemars(transform = every_key_required)]
 pub struct CensusRelays {
     pub up: Option<u32>,
-    pub flaky: Option<u32>,
     pub down: Option<u32>,
     pub unknown: Option<u32>,
     pub refusing: Option<u32>,

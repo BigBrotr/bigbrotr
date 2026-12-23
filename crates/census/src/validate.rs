@@ -79,7 +79,8 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
     let _place = net.tor_place(url.network()).await;
     // The dial counts in the hour that it starts in, which a wait for the turn can have reached after `at_ms`.
     let at = system_time(net.clock.unix_ms());
-    match budget(net, url, at, Share::Unit).await {
+    let kept = if net.beside_live { LIVE_PER_RELAY } else { 0 };
+    match budget_beside(net, url, at, Share::Unit, (kept, 0)).await {
         Budget::Dial => {}
         Budget::Paused(until) => return Outcome::Later(until),
         Budget::Late => return Outcome::Late,
@@ -121,7 +122,18 @@ pub(crate) async fn budget<R>(
     at: SystemTime,
     share: Share,
 ) -> Budget {
-    let room = room(net, url, at, (0, 0)).await;
+    budget_beside(net, url, at, share, (0, 0)).await
+}
+
+/// `budget`, for a dial that leaves the live sockets `kept` (`room`).
+async fn budget_beside<R>(
+    net: &Net<R>,
+    url: &RelayUrl,
+    at: SystemTime,
+    share: Share,
+    kept: (usize, usize),
+) -> Budget {
+    let room = room(net, url, at, kept).await;
     if room != Budget::Dial {
         return room;
     }
@@ -160,14 +172,14 @@ pub(crate) async fn room<R>(
         return Budget::Paused(until);
     }
     let of_host = usize::try_from(host.conns_hour).unwrap_or(usize::MAX);
-    let of_relay = usize::try_from(row.conns_hour).unwrap_or(usize::MAX);
-    // A URL that is no relay counts in the row of another one of the host, whose live socket keeps its part of it.
-    let kept_of_relay = match row.url == url.as_str() {
-        true => kept.0,
-        false => kept.0.max(LIVE_PER_RELAY),
+    // A URL that is no relay counts in the row of a relay of its host: that count says only what is left to the live
+    // socket of the relay.
+    let of_relay = match row.url == url.as_str() || kept.0 > 0 {
+        true => usize::try_from(row.conns_hour).unwrap_or(usize::MAX),
+        false => 0,
     };
     if of_host.saturating_add(kept.1) >= CONNECTIONS_PER_HOST
-        || of_relay.saturating_add(kept_of_relay) >= CONNECTIONS_PER_RELAY
+        || of_relay.saturating_add(kept.0) >= CONNECTIONS_PER_RELAY
     {
         return Budget::Late;
     }

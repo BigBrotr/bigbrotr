@@ -380,7 +380,10 @@ fn item(
         state: r.state,
         state_reason: r.state_reason.clone(),
         health,
-        down_since_ms: r.down_since_ms.filter(|_| health == Health::Down),
+        down_since_ms: r.silent_since_ms.filter(|_| health == Health::Down),
+        failing: facts
+            .and_then(Facts::failing)
+            .filter(|_| health == Health::Up),
         collected,
         live: socket.map(|socket| LiveSocket {
             socket: socket.as_str().to_owned(),

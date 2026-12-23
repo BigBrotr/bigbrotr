@@ -592,16 +592,14 @@ async fn role_relays(db: &TempDb, addresses: u32, cdn: u32) -> Value {
                THEN 'refusing' ELSE r.health END AS word \
                FROM relay r LEFT JOIN relay_status s ON s.relay = r.id \
                WHERE r.state = 'active' AND r.network <> 'import') \
-             SELECT count(*) FILTER (WHERE word = 'up'), count(*) FILTER (WHERE word = 'flaky'), \
-               count(*) FILTER (WHERE word = 'down'), count(*) FILTER (WHERE word = 'unknown'), \
+             SELECT count(*) FILTER (WHERE word = 'up'), count(*) FILTER (WHERE word = 'down'), count(*) FILTER (WHERE word = 'unknown'), \
                count(*) FILTER (WHERE word = 'refusing') FROM active",
             &[&T0],
         )
         .await
         .unwrap();
     let n = |i: usize| row.get::<_, i64>(i);
-    json!({"up": n(0), "flaky": n(1), "down": n(2), "unknown": n(3), "refusing": n(4),
-           "addresses": addresses, "addresses_cdn": cdn})
+    json!({"up": n(0), "down": n(1), "unknown": n(2), "refusing": n(3), "addresses": addresses, "addresses_cdn": cdn})
 }
 
 /// The next fields of the `role_status` row that a run reads; a read that never comes fails the test at `DEADLINE`.
@@ -642,7 +640,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     for (name, state, health) in [
         ("up1", "active", "up"),
         ("up2", "active", "up"),
-        ("flaky", "active", "flaky"),
+        ("cdn", "active", "up"),
         ("down", "active", "down"),
         ("new", "active", "unknown"),
         ("week", "active", "up"),
@@ -676,7 +674,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         .await
         .unwrap();
     }
-    // The newest `open` of each relay: `up1` and `up2` on one address (`up1` was on another before), `flaky` on a CDN
+    // The newest `open` of each relay: `up1` and `up2` on one address (`up1` was on another before), `cdn` on a CDN
     // address, `week` on a second one, `dormant` on an address of its own. `down` reached none.
     let ch = db.clickhouse();
     ch.query("INSERT INTO hosts (id, name, network) SELECT ?, 'h.test', 'clearnet'")
@@ -724,7 +722,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let relays = role_relays(&db, 2, 1).await;
     assert_eq!(
         relays,
-        json!({"up": 3, "flaky": 1, "down": 1, "unknown": 1, "refusing": 1, "addresses": 2, "addresses_cdn": 1})
+        json!({"up": 4, "down": 1, "unknown": 1, "refusing": 1, "addresses": 2, "addresses_cdn": 1})
     );
     assert_eq!(
         read,
@@ -741,9 +739,8 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         counted,
         series(&[
             ("active", "down", 1),
-            ("active", "flaky", 1),
             ("active", "unknown", 1),
-            ("active", "up", 4),
+            ("active", "up", 5),
             ("alias", "up", 1),
             ("blocked", "up", 1),
             ("dormant", "down", 1),
@@ -775,7 +772,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let relays = role_relays(&db, 2, 1).await;
     assert_eq!(
         relays,
-        json!({"up": 2, "flaky": 1, "down": 2, "unknown": 1, "refusing": 0, "addresses": 2, "addresses_cdn": 1})
+        json!({"up": 3, "down": 2, "unknown": 1, "refusing": 0, "addresses": 2, "addresses_cdn": 1})
     );
     assert_eq!(
         read,
@@ -787,9 +784,8 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         counted,
         series(&[
             ("active", "down", 2),
-            ("active", "flaky", 1),
             ("active", "unknown", 1),
-            ("active", "up", 2),
+            ("active", "up", 3),
             ("blocked", "up", 3),
             ("dormant", "down", 1),
         ])

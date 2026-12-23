@@ -434,7 +434,7 @@ fn largest_first_screen() -> StatusDoc {
     census.clock_offset_s = Some(-1_815_125_760);
     let c = &mut census.relays;
     let most = Some(u32s);
-    (c.up, c.flaky, c.down, c.unknown, c.refusing) = (most, most, most, most, most);
+    (c.up, c.down, c.unknown, c.refusing) = (most, most, most, most);
     doc.lag.live_p95_s = Some(1e9);
     let seen = doc.seen.as_mut().unwrap();
     (seen.events, seen.sightings, seen.relays) = (LARGEST, LARGEST, u32s);

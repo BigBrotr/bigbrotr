@@ -327,7 +327,7 @@ CREATE TABLE IF NOT EXISTS relay_state_log (
   at         DateTime64(3) CODEC(LZ4),
   from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
   to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
-  health     Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) CODEC(LZ4), -- after the change
+  health     Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3) CODEC(LZ4), -- after the change
   round_outcome Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3,
                       'refused' = 4, 'unknown' = 5) CODEC(LZ4), -- '' when no round wrote the row
   alias_of   UInt32 CODEC(LZ4),            -- 0 unless to_state = 'alias'
@@ -490,7 +490,7 @@ CREATE TABLE IF NOT EXISTS relay_latest (
   ms     Nullable(UInt32),
   doc    Nullable(FixedString(32)),
   cert   Nullable(FixedString(32)),          -- ssl: fingerprint -> certs
-  health Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)
+  health Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3)
 ) ENGINE = ReplacingMergeTree(at)
 ORDER BY (relay, host, type, port)
 SETTINGS storage_policy = 'derived';
@@ -511,7 +511,7 @@ CREATE TABLE IF NOT EXISTS relay_health_day (
   open_p50_ms Nullable(UInt32) COMMENT 'Median time of the ok open checks, ms; NULL with none.',
   read_p50_ms Nullable(UInt32) COMMENT 'Median time of the ok read checks, ms; NULL with none.',
   state       Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) COMMENT 'State at the end of the day.',
-  health      Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) COMMENT 'Health at the end of the day.',
+  health      Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3) COMMENT 'Health at the end of the day.',
   doc         Nullable(FixedString(32)) COMMENT 'NIP-11 document at the end of the day: SHA-256 of the raw body, a row of docs.',
   doc_norm    Nullable(FixedString(32)) COMMENT 'Hash of the same document without its volatile fields.'
 ) ENGINE = ReplacingMergeTree
@@ -1035,7 +1035,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 CREATE TABLE IF NOT EXISTS relay_reach (
   relay         UInt32  COMMENT 'The address, as relay_state_log.relay.' CODEC(Delta, ZSTD(1)),
   day           Date    COMMENT 'The ended UTC day.' CODEC(Delta, ZSTD(1)),
-  reachable_s   UInt32  COMMENT 'Seconds with health up or flaky, inside a census round.' CODEC(ZSTD(1)),
+  reachable_s   UInt32  COMMENT 'Seconds with health up, inside a census round.' CODEC(ZSTD(1)),
   unreachable_s UInt32  COMMENT 'Seconds with health down, inside a census round.' CODEC(ZSTD(1)),
   unknown_s     UInt32  COMMENT 'The rest: no health yet or an unknown one, a round that says nothing, or no census round.' CODEC(ZSTD(1)),
   refused_s     UInt32  COMMENT 'Seconds after a refused round, whatever the health.' CODEC(ZSTD(1)),
@@ -1553,7 +1553,7 @@ CREATE OR REPLACE VIEW bb.relay (
   network           Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) COMMENT 'Network of the address; import for the pseudo relay of an import.',
   state             Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) COMMENT 'State from the latest relay_state_log row; NULL when the address has none.',
   state_reason      Nullable(String)         COMMENT 'Reason of the latest row that changed the state, such as down-7d or refused-30d for a dormant relay; NULL when no row did.',
-  health            Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health from the latest relay_state_log row; NULL when the address has none.',
+  health            Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) COMMENT 'Health from the latest relay_state_log row; NULL when the address has none.',
   round_outcome     Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)) COMMENT 'Outcome of the latest census round that changed it; NULL when no round wrote a row.',
   alias_of          Nullable(String)         COMMENT 'The canonical relay of the target when state = alias, else NULL.',
   discovered_at     DateTime64(3)            COMMENT 'When the address entered the registry, UTC milliseconds.',
@@ -1566,7 +1566,7 @@ SELECT r.id AS relay_id, r.url AS url, c.url AS relay, r.network AS network,
             AS Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4))) AS state,
        nullIf(toString(l.state_reason), '') AS state_reason,
        CAST(nullIf(toString(l.health), '')
-            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health,
+            AS Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3))) AS health,
        CAST(nullIf(toString(l.round_outcome), '')
             AS Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)))
          AS round_outcome,
@@ -1660,14 +1660,14 @@ CREATE OR REPLACE VIEW bb.relay_check_latest (
   status     Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) COMMENT 'Result of the check.',
   reason     Nullable(String) COMMENT 'Why it failed or was skipped, from a closed list; NULL when ok.',
   ms         Nullable(UInt32) COMMENT 'Time of the check in milliseconds; NULL when not measured.',
-  health     Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health of the relay after its latest check; NULL when only its host was checked.'
+  health     Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) COMMENT 'Health of the relay after its latest check; NULL when only its host was checked.'
 ) AS
 -- the latest row as one tuple: argMax of a Nullable column alone would skip a NULL ms
 SELECT r.url AS relay, l.type AS type, max(l.at) AS checked_at,
        argMax(tuple(l.status, toString(l.reason), l.ms), l.at) AS latest,
        latest.1 AS status, nullIf(latest.2, '') AS reason, latest.3 AS ms,
        CAST(nullIf(toString(any(h.health)), '')
-            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health
+            AS Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3))) AS health
 FROM (SELECT relay, type, at, status, reason, ms FROM bigbrotr.relay_latest FINAL WHERE relay != 0
       UNION ALL
       SELECT x.id AS relay, l.type, l.at, l.status, l.reason, l.ms
@@ -1705,7 +1705,7 @@ CREATE OR REPLACE VIEW bb.relay_health_day (
   open_p50_ms Nullable(UInt32) COMMENT 'Median time of the open checks that passed, milliseconds; NULL with none.',
   read_p50_ms Nullable(UInt32) COMMENT 'Median time of the read checks that passed, milliseconds; NULL with none.',
   state       Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) COMMENT 'State at the end of the day; NULL when it had none.',
-  health      Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health at the end of the day; NULL when it had none.',
+  health      Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) COMMENT 'Health at the end of the day; NULL when it had none.',
   doc         Nullable(String) COMMENT 'The NIP-11 document at the end of the day: SHA-256 of its raw body, lower-case hex (bigbrotr.docs); NULL with none.',
   doc_norm    Nullable(String) COMMENT 'Hash of the same document without the fields that change at each read, lower-case hex; NULL with none.'
 ) AS
@@ -1715,7 +1715,7 @@ SELECT r.url AS relay, h.day AS day, h.rounds AS rounds, h.answered AS answered,
        CAST(nullIf(toString(h.state), '')
             AS Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4))) AS state,
        CAST(nullIf(toString(h.health), '')
-            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health,
+            AS Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3))) AS health,
        lower(hex(h.doc)) AS doc, lower(hex(h.doc_norm)) AS doc_norm
 -- a relay and its aliases can each have a row of one day, and medians do not add: the row of the canonical address
 -- stands for the day, else the one of the alias with the most rounds

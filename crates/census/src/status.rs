@@ -124,7 +124,7 @@ pub async fn beside(
 /// Reads the fields of `roles.census` of `bigbrotr.status/1` but `state`, `since_ms` and `heartbeat_age_s`
 /// (docs/spec/api.md#res-status): `last_check_ms` as given (`CensusStatus::last_check_ms`), the offset of the clock (`Net::clock_offset_s`), and the `active` relays of
 /// the registry at `now_ms`. A relay whose run of refused rounds is 7 days or more counts in `refusing` in place of its
-/// health word (docs/spec/census.md#refusals), so the five counts add up to the `active` relays; the addresses are
+/// health word (docs/spec/census.md#refusals), so the four counts add up to the `active` relays; the addresses are
 /// those of all of them (`lookup::address_counts`).
 pub async fn role_fields(
     store: &Store,
@@ -133,7 +133,7 @@ pub async fn role_fields(
     now_ms: i64,
 ) -> Result<Map<String, Value>, bigbrotr_store::Error> {
     let registry = store.census_relays().await?;
-    let (mut up, mut flaky, mut down, mut unknown, mut refusing) = (0, 0, 0, 0, 0);
+    let (mut up, mut down, mut unknown, mut refusing) = (0, 0, 0, 0);
     let mut active: Vec<RelayId> = Vec::new();
     for r in registry
         .relays
@@ -143,7 +143,6 @@ pub async fn role_fields(
         let n = match r.health {
             _ if r.refused_since.is_some_and(|t| refuses(unix_ms(t), now_ms)) => &mut refusing,
             Health::Up => &mut up,
-            Health::Flaky => &mut flaky,
             Health::Down => &mut down,
             Health::Unknown => &mut unknown,
         };
@@ -158,7 +157,6 @@ pub async fn role_fields(
     let whole = |n: u64| Some(u32::try_from(n).unwrap_or(u32::MAX));
     let relays = CensusRelays {
         up: whole(up),
-        flaky: whole(flaky),
         down: whole(down),
         unknown: whole(unknown),
         refusing: whole(refusing),
@@ -281,7 +279,6 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
                 (some > 0).then(|| NetworkRelays {
                     network,
                     up: active(Health::Up),
-                    flaky: active(Health::Flaky),
                     down: active(Health::Down),
                     unknown: active(Health::Unknown),
                     refusing: refusing_in(&|r| r.network == network),
@@ -456,13 +453,12 @@ pub struct Dormant {
     pub refused: u64,
 }
 
-/// The relays of one network. The first five are its `active` relays, each in one of them: a relay that refuses this
+/// The relays of one network. The first four are its `active` relays, each in one of them: a relay that refuses this
 /// installation is in `refusing`, whatever its health.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct NetworkRelays {
     pub network: Network,
     pub up: u64,
-    pub flaky: u64,
     pub down: u64,
     pub unknown: u64,
     pub refusing: u64,

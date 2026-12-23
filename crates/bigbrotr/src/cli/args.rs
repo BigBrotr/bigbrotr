@@ -307,7 +307,6 @@ pub(crate) enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Health {
     Up,
-    Flaky,
     Down,
     Unknown,
 }

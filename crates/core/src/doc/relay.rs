@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{CheckStatus, GoneByCause, Health, Missing, Network, RelayState, present};
-use crate::relay_state::{CheckReason, Words};
+use crate::relay_state::{CheckReason, Failing, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
 
@@ -64,8 +64,10 @@ pub struct RelayItem {
     /// The reason of the latest state change (`validated`, `down-7d`, `refused-30d`, …).
     pub state_reason: String,
     pub health: Health,
-    /// Since when `health` is `down`; null for any other health.
+    /// The first failed round of a relay that is `down`, with no answer since; null for any other health.
     pub down_since_ms: Option<i64>,
+    /// The failed checks of the last 24 h of a relay that is `up`; null with none.
+    pub failing: Option<Failing>,
     /// Collect reads the relay now.
     pub collected: bool,
     /// Null for a relay that is not collected and that collect has no status of.
@@ -265,6 +267,13 @@ pub struct RelayDoc {
     pub state: RelayState,
     pub state_reason: String,
     pub health: Health,
+    /// The first failed round of a relay that is `down` or `dormant`, with no answer since; null for any other relay.
+    pub down_since_ms: Option<i64>,
+    /// The failed checks of the last 24 h of a relay that is `up`; null with none.
+    pub failing: Option<Failing>,
+    /// Of a relay that is `down`: the other monitors that saw it up in the last 24 h (docs/spec/census.md#seen-by). Null
+    /// for any other relay.
+    pub seen_up_by: Option<u64>,
     pub collected: bool,
     pub class: Option<Class>,
     /// The addresses that the relay map counts under this relay.
@@ -408,7 +417,7 @@ pub struct PaceFields {
     /// The interval of the `open` + `read` check of this relay.
     pub interval_s: u32,
     /// The interval that docs/spec/census.md#cadence gives the relay before the host ceiling: 1800 for an `active`
-    /// relay that is up or flaky, the step of the retry ladder for a `down` one, 86400 for a `dormant` relay and for
+    /// relay that is not down, the step of the retry ladder for a `down` one, 86400 for a `dormant` relay and for
     /// an `active` one under the 403 rule (docs/spec/census.md#refusals).
     pub base_interval_s: u32,
     /// The host ceiling of the connection budget lengthened the interval.

@@ -766,7 +766,6 @@ async fn alerts(store: &Store, relay: &str, collect: &Collect) -> Vec<(String, i
 #[tokio::test]
 async fn certificate_expiring() {
     let (db, store) = database().await;
-    pg(&db, "UPDATE relay SET health = 'flaky' WHERE id = 1").await;
     let status_row = Status {
         socket: "connected",
         at: NOW - 3 * HOUR,
@@ -774,9 +773,8 @@ async fn certificate_expiring() {
         ..Status::default()
     };
     status(&db, 1, &status_row).await;
-    let (up, flaky) = ((None, "active"), (Some("active"), "active"));
-    log(&db, 1, NOW - 2 * DAY, up, Some("up"), "validated").await;
-    log(&db, 1, NOW - HOUR, flaky, Some("flaky"), "round").await;
+    round_log(&db, 1, NOW - 2 * DAY, "up", "answered").await;
+    round_log(&db, 1, NOW - HOUR, "up", "failed").await;
     let listed = Collect {
         runs: true,
         relays: Relays::List(vec![url(PLAIN)]),
@@ -787,7 +785,7 @@ async fn certificate_expiring() {
             NOW - 3 * HOUR,
             "seen on no other 31.0%",
         ),
-        ("ListedRelayDown", NOW - 55 * MIN, "flaky"),
+        ("ListedRelayDown", NOW - 55 * MIN, "failing"),
     ];
     // NOW is 2026-12-10 00:00 UTC
     for (n, ends, value) in [

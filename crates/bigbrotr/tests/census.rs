@@ -147,7 +147,7 @@ async fn seed(db: &TempDb) -> Vec<(String, String, u64)> {
              SELECT 'wss://h.example.com/' || s || '/' || h || '/' || n, 1, (SELECT id FROM host), 'clearnet', s, h, \
                now(), now(), 'seed' \
              FROM unnest(ARRAY['active', 'dormant', 'alias', 'blocked']) WITH ORDINALITY AS st(s, i), \
-                  unnest(ARRAY['up', 'flaky', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
+                  unnest(ARRAY['up', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
                   generate_series(1, (i + 2 * j)::integer % 4) AS n; \
              INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
              SELECT 'wss://c' || n || '.example.com', 'clearnet', now(), 'seed', now(), \
@@ -432,7 +432,7 @@ mod role_status {
     /// an address or a run of refused rounds, and fewer than 10 hosts give no offset of the clock
     /// (docs/spec/census.md#clock).
     async fn counted(db: &TempDb) -> Value {
-        let mut relays = json!({"up": 0, "flaky": 0, "down": 0, "unknown": 0, "refusing": 0, "addresses": 0,
+        let mut relays = json!({"up": 0, "down": 0, "unknown": 0, "refusing": 0, "addresses": 0,
                                 "addresses_cdn": 0});
         let sql = "SELECT health, count(*) FROM relay WHERE state = 'active' GROUP BY 1";
         for r in db.postgres().query(sql, &[]).await.unwrap() {
@@ -758,11 +758,11 @@ mod status {
         let relays = [
             relay(1, "active", "up"),
             relay(2, "active", "up"),
-            relay(3, "active", "flaky"),
+            relay(3, "active", "up"),
             relay(4, "active", "down"),
             relay(5, "active", "up"),
             relay(6, "active", "up"),
-            relay(7, "active", "flaky"),
+            relay(7, "active", "up"),
             relay(8, "dormant", "down"),
             relay(9, "dormant", "down"),
             relay(10, "dormant", "down"),
@@ -931,7 +931,7 @@ mod status {
         let text = String::from_utf8(out.stdout).unwrap();
         for line in [
             "\nactive\t1 relay on 0 addresses and 0 CDN addresses\t\
-             up 0\tflaky 0\tdown 0\tunknown 0\trefuse 1\t",
+             up 0\tdown 0\tunknown 0\trefuse 1\t",
             "\tdown 0\trefuse 1\n",
         ] {
             assert!(text.contains(line), "{line:?}: {text}");

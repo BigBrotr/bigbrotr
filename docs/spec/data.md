@@ -566,7 +566,7 @@ CREATE TABLE bigbrotr.relay_state_log (
   at         DateTime64(3) CODEC(LZ4),
   from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
   to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
-  health     Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) CODEC(LZ4), -- after the change
+  health     Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3) CODEC(LZ4), -- after the change
   round_outcome Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3,
                       'refused' = 4, 'unknown' = 5) CODEC(LZ4), -- outcome of the round that wrote the row ('' when no round did)
   alias_of   UInt32 CODEC(LZ4),            -- 0 unless to_state = 'alias'
@@ -989,7 +989,7 @@ CREATE TABLE bigbrotr.relay_latest (
   ms     Nullable(UInt32),
   doc    Nullable(FixedString(32)),
   cert   Nullable(FixedString(32)),          -- ssl: fingerprint -> certs
-  health Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)
+  health Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3)
 ) ENGINE = ReplacingMergeTree(at)
 ORDER BY (relay, host, type, port)
 SETTINGS storage_policy = 'derived';
@@ -1010,7 +1010,7 @@ CREATE TABLE bigbrotr.relay_health_day (
   open_p50_ms  Nullable(UInt32),
   read_p50_ms  Nullable(UInt32),
   state        Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4),  -- at the end of the day
-  health       Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4),  -- at the end of the day
+  health       Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3),  -- at the end of the day
   doc          Nullable(FixedString(32)),                                       -- NIP-11 at the end of the day: raw sha256 -> docs
   doc_norm     Nullable(FixedString(32))                                        -- the same document without volatile fields
 ) ENGINE = ReplacingMergeTree
@@ -1058,7 +1058,7 @@ CREATE TABLE relay (
   host              integer REFERENCES host(id),   -- NULL for import pseudo relays
   network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki', 'import')),
   state             text NOT NULL CHECK (state IN ('active', 'dormant', 'alias', 'blocked')),
-  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'flaky', 'down', 'unknown')),
+  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),
   state_at          timestamptz NOT NULL,
   alias_of          integer REFERENCES relay(id),  -- set only when state = 'alias'
   alias_method      text CHECK (alias_method IN ('live-v1', 'import', 'operator')),  -- import: an alias state an import brought; operator: bigbrotr relay alias

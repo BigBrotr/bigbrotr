@@ -1966,9 +1966,15 @@ async fn same_document_ends_the_test() {
         if host == "same.test" {
             assert_eq!(asked, [format!("document {y}")]);
             assert_eq!(state, ("alias".into(), Some(roots[host])));
-            assert_eq!((row.step.as_str(), row.verdict.as_str()), ("one-document", "alias"));
+            assert_eq!(
+                (row.step.as_str(), row.verdict.as_str()),
+                ("one-document", "alias")
+            );
             assert_eq!((row.catch_all, row.n), (Some(1), (0, 0)));
-            assert_eq!((row.doc_relay.as_deref(), &row.doc_ref), (Some(&*"01".repeat(32)), &None));
+            assert_eq!(
+                (row.doc_relay.as_deref(), &row.doc_ref),
+                (Some(&*"01".repeat(32)), &None)
+            );
             continue;
         }
         assert_eq!(row.step, "content", "{host}");
@@ -1991,7 +1997,10 @@ async fn same_document_ends_the_test() {
         let rows = c.tests(path).await;
         assert_eq!(rows.last().unwrap().step, "one-document");
         let decided = c.decided(path).await;
-        assert_eq!((decided.1, decided.4), (Some(roots["same.test"]), Some(later + MONTH)));
+        assert_eq!(
+            (decided.1, decided.4),
+            (Some(roots["same.test"]), Some(later + MONTH))
+        );
     }
     asks.documents.put(y, vec![other]);
     asks.content.put(y, vec![overlap(4)]);
@@ -2020,7 +2029,8 @@ async fn same_document_ends_the_test() {
     let now = later + MONTH + HOUR;
     c.validate(&tester, now).await;
     asked("part.test");
-    c.candidates(&["wss://old.test/y", "wss://part.test/y"]).await;
+    c.candidates(&["wss://old.test/y", "wss://part.test/y"])
+        .await;
     c.validate(&tester, now + HOUR).await;
     for host in ["old.test", "part.test"] {
         let of_host = asked(host);
@@ -2124,7 +2134,7 @@ async fn document_rule_of_a_retest() {
 // Property: on a host of the haven form with fewer than 10 events, `/x` and `/inbox/x`, which reach the relay of the
 // root, are aliases of the root by the document rule, each with one version of the relay map; `/inbox`, which gives
 // another document and the same events, is an `active` relay with an inconclusive test. Source of truth:
-// docs/spec/census.md#document-rule ("Why": haven gives another document on each real path) and
+// docs/spec/census.md#document-rule ("Why": haven gives another document on each real path), #one-document and
 // docs/spec/code.md#replay-paths; the rows read with SQL.
 #[tokio::test]
 async fn document_rule_replay() {
@@ -2148,10 +2158,11 @@ async fn document_rule_replay() {
     }
 
     let [x, inbox, below] = &paths;
-    for (path, state, step, verdict) in [
-        (x, "alias", "document", "alias"),
-        (inbox, "active", "content", "inconclusive"),
-        (below, "alias", "document", "alias"),
+    // `/inbox` goes first and makes step 1 at the root, so the document of `/x` ends its test.
+    for (path, state, step, verdict, n) in [
+        (x, "alias", "one-document", "alias", (0, 0)),
+        (inbox, "active", "content", "inconclusive", (6, 6)),
+        (below, "alias", "document", "alias", (6, 6)),
     ] {
         let target = (state == "alias").then_some(of);
         assert_eq!(c.state(path).await, Some((state.into(), target)), "{path}");
@@ -2161,10 +2172,10 @@ async fn document_rule_replay() {
         };
         assert_eq!(
             (row.step.as_str(), row.verdict.as_str(), row.n),
-            (step, verdict, (6, 6)),
+            (step, verdict, n),
             "{path}"
         );
-        assert_eq!(row.doc_relay == row.doc_ref, state == "alias", "{path}");
+        assert_eq!(row.doc_relay == row.doc_ref, step == "document", "{path}");
     }
 
     let later = at(T0 + 8 * DAY);

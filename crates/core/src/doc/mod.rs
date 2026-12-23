@@ -393,7 +393,6 @@ pub enum RelayState {
 #[serde(rename_all = "lowercase")]
 pub enum Health {
     Up,
-    Flaky,
     Down,
     Unknown,
 }

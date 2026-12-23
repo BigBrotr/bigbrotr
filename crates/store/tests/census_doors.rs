@@ -529,7 +529,6 @@ async fn lock_waits_for_the_earlier_insert() {
 fn health(word: &str) -> Health {
     match word {
         "up" => Health::Up,
-        "flaky" => Health::Flaky,
         "down" => Health::Down,
         "unknown" => Health::Unknown,
         _ => panic!("{word}"),
@@ -699,7 +698,7 @@ async fn status_equals_sql() {
              SELECT 'wss://h.example.com/' || s || '/' || h || '/' || n, 1, (SELECT id FROM host), 'clearnet', s, h, \
                now(), now(), 'seed' \
              FROM unnest(ARRAY['active', 'dormant', 'alias', 'blocked']) WITH ORDINALITY AS st(s, i), \
-                  unnest(ARRAY['up', 'flaky', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
+                  unnest(ARRAY['up', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
                   generate_series(1, (i + j)::integer % 3 + 1) AS n; \
              INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
@@ -718,7 +717,7 @@ async fn status_equals_sql() {
              INSERT INTO relay_state_log (relay, at, to_state, health, reason) \
              SELECT id, now() - n * interval '1 day', 'dormant', 'unknown', \
                CASE WHEN health = 'up' AND n = 1 THEN 'down-7d' ELSE 'refused-30d' END \
-             FROM relay, generate_series(1, 2) AS n WHERE state = 'dormant' AND health IN ('up', 'flaky')",
+             FROM relay, generate_series(1, 2) AS n WHERE state = 'dormant' AND health IN ('up', 'down')",
         )
         .await
         .unwrap();

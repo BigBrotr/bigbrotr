@@ -79,7 +79,7 @@ async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
     let relays = [
         R::active(1, "wss://example.com/-/checks", 1, "up"),
         R::active(2, "wss://example.com/%2D", 1, "up").alias_of(1),
-        R::active(3, "ws://[2606:4700:4700::1111]:7777/nostr", 2, "flaky"),
+        R::active(3, "ws://[2606:4700:4700::1111]:7777/nostr", 2, "down"),
         R::active(4, "wss://b.example.com", 3, "up"),
         R::active(5, "wss://left.example.com", 4, "up"),
         R::active(6, "wss://idle.example.com", 5, "up").state("dormant"),
@@ -168,7 +168,7 @@ async fn relay_doors_equal_lookup() {
     };
     let mut filters = vec![
         of(|f| f.state = vec![RelayState::Alias, RelayState::Dormant]),
-        of(|f| f.health = vec![Health::Flaky]),
+        of(|f| f.health = vec![Health::Down]),
         of(|f| f.network = vec![Network::Tor]),
         of(|f| f.q = Some("B.EXAMPLE".to_owned())),
     ];

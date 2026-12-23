@@ -500,7 +500,7 @@ mod probe {
         }
     }
 
-    // Property: a relay that is `dormant`, `down` or refuses this installation gets no probe in a day; a `flaky` one gets
+    // Property: a relay that is `dormant`, `down` or refuses this installation gets no probe in a day; an `up` one gets
     // its four. A relay that answers a write with `rate-limited:` gets no probe for 24 h, after a restart too, and
     // then one again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -524,8 +524,6 @@ mod probe {
             2,
         )
         .await;
-        w.sql("UPDATE relay SET health = 'flaky' WHERE id = $1", 3)
-            .await;
         let mut rows = Vec::new();
         for half in 0..4 {
             let from = T0 + half * DAY / 2;

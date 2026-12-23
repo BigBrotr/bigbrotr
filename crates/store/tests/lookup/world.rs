@@ -275,6 +275,19 @@ pub(crate) async fn log(
     .await;
 }
 
+/// The log row of a round of the `active` relay `relay` with this outcome, after which its health is `health`.
+pub(crate) async fn round_log(db: &TempDb, relay: u32, at: i64, health: &str, outcome: &str) {
+    pg(
+        db,
+        &format!(
+            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason) \
+             VALUES ({relay}, {}, 'active', 'active', '{health}', '{outcome}', 'round')",
+            ts(at)
+        ),
+    )
+    .await;
+}
+
 pub(crate) async fn candidates(db: &TempDb, urls: &[&str]) {
     let rows: Vec<String> = urls
         .iter()

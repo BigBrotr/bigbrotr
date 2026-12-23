@@ -211,7 +211,7 @@ pub const TABLES: [Table; 8] = [
             col(
                 "health",
                 "VARCHAR",
-                "up, flaky, down or unknown; NULL when the URL has no state yet.",
+                "up, down or unknown; NULL when the URL has no state yet.",
             ),
             col(
                 "round_outcome",

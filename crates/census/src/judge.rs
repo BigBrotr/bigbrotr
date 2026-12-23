@@ -331,6 +331,7 @@ impl Judge {
             };
             let (after, rounds, judged) = judge(id, &k.relay, k.logged, &slice);
             if k.relay.health == Health::Up
+                && k.relay.failed_rounds == 0
                 && let Some(last) = rounds.last()
             {
                 out.tally.up += 1;
@@ -601,8 +602,8 @@ mod tests {
         assert_eq!(
             got,
             [
-                (T + 1, Health::Unknown, Health::Flaky),
-                (T + 2, Health::Flaky, Health::Up)
+                (T + 1, Health::Unknown, Health::Unknown),
+                (T + 2, Health::Unknown, Health::Up)
             ]
         );
     }

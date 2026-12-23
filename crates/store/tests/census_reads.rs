@@ -141,13 +141,13 @@ async fn registry_equals_sql() {
         None,
     )
     .await;
-    let flaky = relay(
+    let failed_one = relay(
         &db,
         "wss://a.example.com/2",
         Some(a),
         "clearnet",
         "active",
-        "flaky",
+        "down",
         t0 + 1,
         None,
     )
@@ -218,7 +218,7 @@ async fn registry_equals_sql() {
         None,
     )
     .await;
-    // A pause wrote the status rows of host b; `up` gets a row from a count; `flaky` and `tor` have none.
+    // A pause wrote the status rows of host b; `up` gets a row from a count; `failed_one` and `tor` have none.
     let refused = t(t0 + HOUR);
     db.postgres()
         .execute(
@@ -266,12 +266,12 @@ async fn registry_equals_sql() {
             None,
         ),
         (
-            flaky,
+            failed_one,
             "wss://a.example.com/2".to_owned(),
             a,
             n,
             RelayState::Active,
-            Health::Flaky,
+            Health::Down,
             t(t0 + 1),
             None,
             None,
@@ -313,7 +313,7 @@ async fn registry_equals_sql() {
     assert_eq!(got, want);
 
     // The log: `up` was validated, answered, then failed; `dormant` went down to dormant, then failed a round there;
-    // `alias` was made an alias; `blocked` only ever was blocked; `flaky` has no row.
+    // `alias` was made an alias; `blocked` only ever was blocked; `failed_one` has no row.
     log(&db, up, t0, None, "active", "unknown", None, "validated").await;
     log(
         &db,
@@ -332,7 +332,7 @@ async fn registry_equals_sql() {
         t0 + 2 * HOUR,
         Some("active"),
         "active",
-        "flaky",
+        "down",
         Some("failed"),
         "round",
     )
@@ -374,7 +374,7 @@ async fn registry_equals_sql() {
         &db, blocked, t0, None, "blocked", "unknown", None, "operator",
     )
     .await;
-    let ids: Vec<RelayId> = [blocked, flaky, up, dormant, alias, up]
+    let ids: Vec<RelayId> = [blocked, failed_one, up, dormant, alias, up]
         .iter()
         .map(|&r| RelayId(u32::try_from(r).unwrap()))
         .collect();
@@ -401,7 +401,7 @@ async fn registry_equals_sql() {
                 up,
                 t0 + 2 * HOUR,
                 RelayState::Active,
-                Health::Flaky,
+                Health::Down,
                 Some(Outcome::Failed),
                 "round",
             )),
@@ -409,7 +409,7 @@ async fn registry_equals_sql() {
             Some(validated),
             true,
         ),
-        head(flaky, None, None, None, false),
+        head(failed_one, None, None, None, false),
         head(
             dormant,
             Some(change(
@@ -541,9 +541,9 @@ async fn registry_equals_sql() {
     let read = read.await.unwrap();
     assert_eq!(read[0].url.as_str(), "wss://c1.example.com");
 
-    // The host of `up` and `flaky`: counts in two hours and two days.
+    // The host of `up` and `failed_one`: counts in two hours and two days.
     let up_id = RelayId(u32::try_from(up).unwrap());
-    let flaky_id = RelayId(u32::try_from(flaky).unwrap());
+    let flaky_id = RelayId(u32::try_from(failed_one).unwrap());
     for (r, at) in [
         (flaky_id, t0 + 10 * 60_000),
         (flaky_id, t0 + 20 * 60_000),
@@ -568,9 +568,9 @@ async fn registry_equals_sql() {
         }
     };
     let a_id = u32::try_from(a).unwrap();
-    // `up` counted at t0 and in hour 1 of day 0, `flaky` twice in hour 0 and once in day 1. Each row keeps its newest
+    // `up` counted at t0 and in hour 1 of day 0, `failed_one` twice in hour 0 and once in day 1. Each row keeps its newest
     // hour and day only: in hour 0 neither row counts (both moved on), day 0 holds the 2 of `up`; hour 1 the 1 of
-    // `up`; day 1 the 1 of `flaky`.
+    // `up`; day 1 the 1 of `failed_one`.
     let cases = [
         (t0 + 30 * 60_000, (0, 2)),
         (t0 + HOUR + 2, (1, 2)),

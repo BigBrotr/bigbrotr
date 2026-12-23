@@ -59,7 +59,7 @@ async fn relay_twin_and_counts() {
             R::active(5, "wss://a.example/inbox", 2, "up").alias_of(3),
             R::active(6, "wss://b.example", 3, "up").state("dormant"),
             R::active(7, "wss://c.example", 4, "up").state("blocked"),
-            R::active(8, "wss://d.example", 5, "flaky"),
+            R::active(8, "wss://d.example", 5, "up"),
         ],
     )
     .await;
@@ -532,7 +532,7 @@ async fn open_success_counts() {
         &db,
         &[
             R::active(1, "wss://o.example", 1, "up"),
-            R::active(2, "wss://f.example", 2, "flaky"),
+            R::active(2, "wss://f.example", 2, "up"),
         ],
     )
     .await;
@@ -708,7 +708,7 @@ async fn rounds_with_a_gap(db: &TempDb) {
 
 /// The evidence of a relay and its age: exactly 3 intervals keep the word, 1 ms more does not.
 fn evidence_cases() -> Vec<Shown> {
-    use Health::{Down, Flaky, Unknown, Up};
+    use Health::{Down, Unknown, Up};
     vec![
         shown(
             "up at 3 x 30 min",
@@ -723,12 +723,12 @@ fn evidence_cases() -> Vec<Shown> {
             Unknown,
         ),
         shown(
-            "flaky by a failed check",
-            "flaky",
+            "up by a failed check",
+            "up",
             |r, h| vec![Chk::census("open", r, h, NOW - FRESH, "fail").reason("timeout")],
-            Flaky,
+            Up,
         ),
-        shown("no check", "flaky", |_, _| Vec::new(), Unknown),
+        shown("no check", "up", |_, _| Vec::new(), Unknown),
         shown(
             "down at 3 x 6 h",
             "down",
@@ -750,7 +750,7 @@ fn evidence_cases() -> Vec<Shown> {
         .on(40),
         shown(
             "40 on the host, 1 ms later",
-            "flaky",
+            "up",
             |r, h| answered(r, h, NOW - 1_350 * MIN - 1).into(),
             Unknown,
         )
@@ -1446,11 +1446,11 @@ const ONION: &str = "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.on
 
 /// The 50 relays of the list: clearnet `wss://rNN.example` on a host each, every tenth a tor relay on one onion host;
 /// every 7th `dormant`, every 11th an alias of 1, every 13th `blocked`, the others `active` with the health
-/// `up`, `flaky`, `down`, `unknown` in turn.
+/// `up`, `down`, `unknown` in turn.
 fn fifty() -> Vec<R> {
     (1..=50_u32)
         .map(|n| {
-            let health = ["up", "flaky", "down", "unknown"][usize::try_from(n % 4).unwrap()];
+            let health = ["up", "down", "unknown"][usize::try_from(n % 3).unwrap()];
             let r = if n % 10 == 0 {
                 R::active(n, &format!("ws://{ONION}/r{n:02}"), 100, health)
             } else {
@@ -1629,13 +1629,13 @@ async fn relay_list_filters() {
         // under 30 active relays: 30 min; a `down` relay: 6 h)
         (
             RelayFilter {
-                health: vec![Health::Flaky, Health::Down],
+                health: vec![Health::Up, Health::Down],
                 ..RelayFilter::default()
             },
             urls_of(
                 &db,
                 &format!(
-                    "r.state = 'active' AND ((r.health = 'flaky' AND r.id IN ({fresh})) \
+                    "r.state = 'active' AND ((r.health = 'up' AND r.id IN ({fresh})) \
                      OR (r.health = 'down' AND r.id IN ({fresh_down})))"
                 ),
             )
@@ -1650,7 +1650,7 @@ async fn relay_list_filters() {
                 &db,
                 &format!(
                     "r.state = 'active' AND (r.health = 'unknown' \
-                     OR (r.health IN ('up', 'flaky') AND r.id NOT IN ({fresh})) \
+                     OR (r.health = 'up' AND r.id NOT IN ({fresh})) \
                      OR (r.health = 'down' AND r.id NOT IN ({fresh_down})))"
                 ),
             )
@@ -2324,13 +2324,13 @@ async fn sessions_page() {
 // with the part of the census; 2 h while a `live` row is in each round since the last check, and 30 min again after a
 // round with none; for a `down` relay the larger of 900 and `core::retry::failure` of its run of failed connections of
 // both writers since its last answer, or the interval of its host; `null` for a relay outside `[collect] relays`.
-// `alerts`: `SeenOnNoOtherHigh` above a share of 25%, `ListedRelayDown` for a listed relay `flaky` or `down` for 5 min,
-// since then. Source of truth: docs/spec/api.md#res-relay (`pace`, `alerts`), docs/spec/flow.md#alerts, the rows below.
+// `alerts`: `SeenOnNoOtherHigh` above a share of 25%, `ListedRelayDown` for a listed relay with no answer for 5 min
+// since a failed round. Source of truth: docs/spec/api.md#res-relay (`pace`, `alerts`), docs/spec/flow.md#alerts, the rows below.
 #[tokio::test]
 async fn relay_pace_and_alerts() {
     let db = fixture::database().await;
     let mut relays = vec![
-        R::active(1, "wss://big.example", 1, "flaky"),
+        R::active(1, "wss://big.example", 1, "up"),
         R::active(2, "wss://down.example", 2, "down"),
         R::active(3, "wss://new-down.example", 3, "down"),
         R::active(4, "wss://out.example", 4, "up"),
@@ -2352,33 +2352,15 @@ async fn relay_pace_and_alerts() {
         },
     )
     .await;
-    log(
-        &db,
-        1,
-        NOW - 2 * DAY,
-        (None, "active"),
-        Some("up"),
-        "validated",
-    )
-    .await;
-    log(
-        &db,
-        1,
-        NOW - 40 * MIN,
-        (Some("active"), "active"),
-        Some("flaky"),
-        "round",
-    )
-    .await;
-    log(
-        &db,
-        1,
-        NOW - 20 * MIN,
-        (Some("active"), "active"),
-        Some("down"),
-        "round",
-    )
-    .await;
+    for (ago, outcome) in [
+        (2 * DAY, "failed"),
+        (DAY, "answered"),
+        (40 * MIN, "failed"),
+        (20 * MIN, "unknown"),
+        (10 * MIN, "failed"),
+    ] {
+        round_log(&db, 1, NOW - ago, "up", outcome).await;
+    }
     // 2: answered 4 h ago, then failed connections of both writers from 2 h 30 to 1 h ago
     let mut rows = answered(2, 2, NOW - 4 * HOUR).to_vec();
     for at in [NOW - 150 * MIN, NOW - 2 * HOUR] {
@@ -2450,7 +2432,7 @@ async fn relay_pace_and_alerts() {
                 NOW - 3 * HOUR,
                 "seen on no other 31.0%"
             ),
-            ("ListedRelayDown", NOW - 40 * MIN + 5 * MIN, "flaky")
+            ("ListedRelayDown", NOW - 40 * MIN + 5 * MIN, "failing")
         ]
     );
     // three failures over 1 h 30: the hourly step of the ladder

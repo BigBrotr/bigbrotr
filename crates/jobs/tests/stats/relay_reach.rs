@@ -102,7 +102,7 @@ fn seconds(relay: u32, changes: &[Change], rounds: &[Round], last: u32) -> [u64;
         let place = match state.map(|c| (c.health, c.outcome)) {
             Some((_, "refused")) => 3,
             None | Some((_, "unknown")) => 2,
-            Some(("up" | "flaky", _)) => 0,
+            Some(("up", _)) => 0,
             Some(("down", _)) => 1,
             Some(_) => 2,
         };
@@ -159,7 +159,7 @@ async fn relay_reach_equals_direct() {
     };
     let log = [
         row(1, T0 - 5_000_500, "up", "answered", 1),
-        row(1, T0 + 3_600_250, "flaky", "failed", 14),
+        row(1, T0 + 3_600_250, "up", "failed", 14),
         row(1, T0 + 7_200_999, "down", "failed", 26),
         row(1, T0 + 9_000_000, "up", "answered", 32),
         row(2, T0 - 90_000_000, "up", "answered", 1),
@@ -170,7 +170,7 @@ async fn relay_reach_equals_direct() {
         row(3, T0 + 5_300_000, "up", "answered", 19),
         row(5, T0 + 4_000_500, "up", "answered", 15),
         row(5, T0 + 50_000_500, "unknown", "unknown", 145),
-        row(5, T0 + 51_000_500, "flaky", "failed", 149),
+        row(5, T0 + 51_000_500, "up", "failed", 149),
         row(6, 1_000_000_000_000, "down", "failed", 1),
         // A row that no round up to the open one wrote.
         row(6, T1 - 2_000, "up", "answered", last + 1),

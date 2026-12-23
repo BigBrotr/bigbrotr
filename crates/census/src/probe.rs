@@ -309,7 +309,7 @@ impl Probes {
     }
 
     /// The rows of the probes of the round `[started, finished)` on `relays`, those that the run measures: none with no
-    /// probe key. Only an `active` relay with health `up` or `flaky` that does not refuse this installation is
+    /// probe key. Only an `active` relay with health `up` that does not refuse this installation is
     /// probed, on a network that the guard of the run dials. The probe is no evidence of the round: a read of the store that fails leaves the round without it.
     pub(crate) async fn round<R: Resolve + Sync>(
         &self,
@@ -605,7 +605,7 @@ impl<R: Resolve + Sync> Work<'_, R> {
     async fn dependency(&self, row: &mut CheckRow, why: Answer) {
         (row.status, row.reason) = (CheckStatus::Skip, Some(CheckReason::Dependency));
         if let Answer::Refused(refusal, _) = why {
-            // The relay is `up` or `flaky`: it answered in its last rounds.
+            // The relay is `up`: it answered in its last rounds.
             let after_success = matches!(refusal, Refusal::Http(_));
             self.refused(row.at_ms, refusal, after_success).await;
         }
@@ -642,9 +642,7 @@ impl<R: Resolve + Sync> Work<'_, R> {
 
 /// The relays that a probe may write to.
 fn probed(r: &CensusRelay) -> bool {
-    r.state == RelayState::Active
-        && matches!(r.health, Health::Up | Health::Flaky)
-        && r.refused_since.is_none()
+    r.state == RelayState::Active && r.health == Health::Up && r.refused_since.is_none()
 }
 
 /// The result of an answer without the event: after a write that needed AUTH the relay may serve it on terms that the

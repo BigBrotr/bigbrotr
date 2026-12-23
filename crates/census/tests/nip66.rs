@@ -827,7 +827,7 @@ mod nip66 {
         );
 
         let none = |w: &World| assert_eq!(published(w, (0..48).map(answered)), NEVER);
-        for health in [Health::Flaky, Health::Down, Health::Unknown] {
+        for health in [Health::Down, Health::Unknown] {
             none(&World {
                 health,
                 ..w.clone()

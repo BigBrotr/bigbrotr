@@ -132,6 +132,8 @@ pub struct Net<R> {
     /// Between two opens on a host: `HOST_GAP` in the role, `CLI_GAP` in the CLI.
     gap: Duration,
     pub(crate) parts: Parts,
+    /// collect runs beside the census: a dial leaves the live sockets of the relays their part.
+    pub(crate) beside_live: bool,
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
     /// The hosts of the relays whose NIP-11 document changed in a stored round since the alias tests took them: their
     /// tests move forward (docs/spec/census.md#alias-retest).
@@ -217,6 +219,7 @@ impl<R> Net<R> {
             monitor: None,
             gap: CLI_GAP,
             parts: Parts::new(pace::HOST_PER_HOUR),
+            beside_live: false,
             turns: std::sync::Mutex::default(),
             changed: Mutex::default(),
             tor: Semaphore::new(TOR_PARALLEL),
@@ -230,6 +233,7 @@ impl<R> Net<R> {
     pub fn in_role(mut self, collects: bool) -> Net<R> {
         self.gap = HOST_GAP;
         self.parts = Parts::new(pace::host_part(collects));
+        self.beside_live = collects;
         self
     }
 

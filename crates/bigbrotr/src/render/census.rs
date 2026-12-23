@@ -51,7 +51,6 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
             )],
             vec![
                 format!("up {}", health(Health::Up)),
-                format!("flaky {}", health(Health::Flaky)),
                 format!("down {}", health(Health::Down)),
                 format!("unknown {}", health(Health::Unknown)),
                 format!("refuse {}", n(a.refusing)),
@@ -232,7 +231,6 @@ pub(super) mod tests {
             },
             relays: vec![
                 pair(RelayState::Active, Health::Down, 345),
-                pair(RelayState::Active, Health::Flaky, 96),
                 pair(RelayState::Active, Health::Up, 1_733),
                 pair(RelayState::Alias, Health::Unknown, 5_232),
                 pair(RelayState::Blocked, Health::Unknown, 3),
@@ -255,7 +253,6 @@ pub(super) mod tests {
                 NetworkRelays {
                     network: Network::Clearnet,
                     up: 1_712,
-                    flaky: 90,
                     down: 331,
                     unknown: 0,
                     refusing: 9,
@@ -265,7 +262,6 @@ pub(super) mod tests {
                 NetworkRelays {
                     network: Network::Tor,
                     up: 21,
-                    flaky: 6,
                     down: 14,
                     unknown: 0,
                     refusing: 0,

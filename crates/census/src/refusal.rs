@@ -18,18 +18,24 @@ pub struct Form {
     pub inert: fn(&str) -> String,
 }
 
-/// The words of a run of 7 days or more, which take the place of the health word.
-pub const REFUSES: &str = "refuses this installation";
+/// The words of a run of 7 days or more.
+const REFUSES: &str = "refuses this installation";
+
+/// What the relay said last in its run of refusals: `HTTP 403`.
+pub fn said(r: &Refused) -> String {
+    let status = r.answer.as_ref().and_then(|a| a.http_status);
+    status.map_or_else(
+        || "a rate-limited answer".to_owned(),
+        |status| format!("HTTP {status}"),
+    )
+}
 
 /// The refusal line; `None` with no run of refusals. While no pause runs the line names none: the next connection of
 /// a role is free to go.
 pub fn refused(r: &Refused, form: &Form) -> Option<String> {
     let words = r.words?;
     let answer = r.answer.as_ref();
-    let http = answer.and_then(|a| a.http_status).map_or_else(
-        || "a rate-limited answer".to_owned(),
-        |status| format!("HTTP {status}"),
-    );
+    let http = said(r);
     let retry = answer.and_then(|a| a.retry_after.as_deref());
     let since = r.since_ms.map(form.day).unwrap_or_default();
     let until = r.paused_until_ms.map(form.clock);

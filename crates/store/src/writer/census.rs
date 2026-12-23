@@ -1164,9 +1164,8 @@ fn health_value(h: Option<Health>) -> i8 {
     match h {
         None => 0,
         Some(Health::Up) => 1,
-        Some(Health::Flaky) => 2,
-        Some(Health::Down) => 3,
-        Some(Health::Unknown) => 4,
+        Some(Health::Down) => 2,
+        Some(Health::Unknown) => 3,
     }
 }
 

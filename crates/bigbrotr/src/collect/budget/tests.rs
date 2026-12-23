@@ -195,11 +195,7 @@ async fn one_host(db: &TempDb, n: usize) -> (Handle, Vec<RelayUrl>) {
     (net, urls)
 }
 
-async fn budget(
-    db: &TempDb,
-    time: &Manual,
-    urls: &[RelayUrl],
-) -> (Budget, Table, Arc<OfCollect>) {
+async fn budget(db: &TempDb, time: &Manual, urls: &[RelayUrl]) -> (Budget, Table, Arc<OfCollect>) {
     let clock = Arc::new(OfCollect {
         time: time.clone(),
         waited_ms: AtomicI64::new(0),

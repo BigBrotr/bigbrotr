@@ -21,7 +21,7 @@ fn registry() -> [R; 4] {
         R::active(17, "wss://nos.lol", 1, "up"),
         R::active(18, "wss://nos.lol:8080", 1, "up"),
         R::active(19, "wss://nos.lol/Inbox", 1, "up"),
-        R::active(20, "wss://relay.example.com", 2, "flaky"),
+        R::active(20, "wss://relay.example.com", 2, "up"),
     ]
 }
 

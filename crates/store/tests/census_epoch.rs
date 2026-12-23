@@ -1234,7 +1234,7 @@ async fn check_columns_read_back() {
     c.conformance = vec!["cors".to_owned(), "legacy:tags".to_owned()];
     c.rule_version = 1;
     let checked = e.push_check(&Round::open(7, 3), c).unwrap();
-    e.push_latest(checked, Some(Health::Flaky));
+    e.push_latest(checked, Some(Health::Down));
     let eight = Round::open(8, 1);
     let reasons = [
         CheckReason::Timeout,
@@ -1369,7 +1369,7 @@ async fn check_columns_read_back() {
             Some(120),
             "AB".repeat(32),
             "EF".repeat(32),
-            "flaky".to_owned()
+            "down".to_owned()
         )
     );
     let stored: Vec<(String, String)> = db

@@ -518,7 +518,8 @@ async fn a_silent_canary_relay_is_judged() {
     w.judge_silent(T0 + 5 * SLICE_MS, silent).await;
     assert_eq!(w.health(silent).await.1, "up");
     w.judge(T0 + 6 * SLICE_MS).await;
-    assert_eq!(w.health(silent).await.1, "flaky");
+    assert_eq!(w.health(silent).await.1, "up");
+    assert_eq!(w.log(silent).await.pop().unwrap().3, "failed");
     w.stop().await;
     let of: Vec<String> = rounds(&w).await.into_iter().map(|r| r.2).collect();
     assert_eq!(of, ["ok", "ok", "ok", "unknown", "ok", "ok"]);
@@ -724,8 +725,8 @@ async fn families(w: &World, r: &Relay) -> Vec<(String, String, String, String)>
 // the round goes from `v4v6` to `v4` and the round counts: a relay with only an IPv6 address keeps its health, by its
 // check (`unknown` `monitor` with `tcp_v6 = monitor`) and by three failed connections of collect; a relay with both
 // addresses answers over IPv4, its IPv6 failure `monitor` too; and a relay with only an IPv4 address that stops in the
-// same round is `flaky`. A relay of the Tor network has no address family: three failed connections of collect make it
-// `flaky` too, though the resolver of the test would give its name an IPv6 address. Source of truth:
+// same round has a failed round. A relay of the Tor network has no address family: three failed connections of collect
+// are a failed round of it too, though the resolver of the test would give its name an IPv6 address. Source of truth:
 // docs/spec/census.md#canary ("Per family"), #dial-guard (rule 1: an overlay name is never resolved),
 // docs/spec/data.md#census-tables (`families`); the relays, reached over a proxy on `::1` that the test closes.
 #[tokio::test]
@@ -831,21 +832,12 @@ async fn ipv6_route_lost() {
             ("fail", "port-closed", "port-closed", "")
         ])
     );
-    let health: BTreeMap<&str, String> = BTreeMap::from([
-        ("six", w.health(six).await.1),
-        ("both", w.health(both).await.1),
-        ("four", w.health(four).await.1),
-        ("onion", w.health(&onion).await.1),
-    ]);
-    assert_eq!(
-        health,
-        BTreeMap::from([
-            ("six", "up".to_owned()),
-            ("both", "up".to_owned()),
-            ("four", "flaky".to_owned()),
-            ("onion", "flaky".to_owned()),
-        ])
-    );
+    let mut failed = Vec::new();
+    for r in [six, both, four, &onion] {
+        assert_eq!(w.health(r).await.1, "up", "{}", r.url);
+        failed.push(w.log(r).await.last().is_some_and(|l| l.3 == "failed"));
+    }
+    assert_eq!(failed, [false, false, true, true]);
     let log = w.log(six).await;
     assert!(
         log.iter().all(|l| l.2 == "up" && l.3 != "failed"),

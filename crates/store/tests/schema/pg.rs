@@ -241,20 +241,20 @@ async fn relay_state_apply_is_atomic() {
             .unwrap(),
         Judgement::Written
     );
-    let flaky = Change {
+    let failed_one = Change {
         round_outcome: Some(Outcome::Failed),
         round: Some(8),
-        ..change(r, t(DAY_START + 120), RelayState::Active, Health::Flaky)
+        ..change(r, t(DAY_START + 120), RelayState::Active, Health::Down)
     };
     assert_eq!(
-        relay_state::apply(pg, &judged(flaky, RelayState::Active, Health::Up))
+        relay_state::apply(pg, &judged(failed_one, RelayState::Active, Health::Up))
             .await
             .unwrap(),
         Judgement::Written
     );
     assert_eq!(
         relay_row(pg, r).await,
-        (s("active"), s("flaky"), None, t(DAY_START + 60))
+        (s("active"), s("down"), None, t(DAY_START + 60))
     );
     let logged = log_rows(pg, r).await;
     assert_eq!(logged.len(), 3);
@@ -264,7 +264,7 @@ async fn relay_state_apply_is_atomic() {
             t(DAY_START + 120),
             Some(s("active")),
             s("active"),
-            Some(s("flaky")),
+            Some(s("down")),
             Some(s("failed")),
             None,
             s("round"),
@@ -277,7 +277,7 @@ async fn relay_state_apply_is_atomic() {
     let (relay_before, log_before) = (dump(pg, "relay").await, dump(pg, "relay_state_log").await);
     let again = change(r, t(DAY_START + 120), RelayState::Dormant, Health::Unknown);
     assert_eq!(
-        sqlstate(&relay_state::apply(pg, &judged(again, RelayState::Active, Health::Flaky)).await),
+        sqlstate(&relay_state::apply(pg, &judged(again, RelayState::Active, Health::Down)).await),
         Some(s("23505"))
     );
     let nul = Change {
@@ -285,7 +285,7 @@ async fn relay_state_apply_is_atomic() {
         ..change(r, t(DAY_START + 180), RelayState::Dormant, Health::Unknown)
     };
     assert_eq!(
-        sqlstate(&relay_state::apply(pg, &judged(nul, RelayState::Active, Health::Flaky)).await),
+        sqlstate(&relay_state::apply(pg, &judged(nul, RelayState::Active, Health::Down)).await),
         Some(s("22021"))
     );
     let unknown = change(r + 1000, t(DAY_START + 180), RelayState::Active, Health::Up);
@@ -313,7 +313,7 @@ async fn relay_state_apply_is_atomic() {
         let gone = judged(
             change(r, held, RelayState::Dormant, Health::Unknown),
             RelayState::Active,
-            Health::Flaky,
+            Health::Down,
         );
         let mut call = pin!(relay_state::apply(&killed, &gone));
         until_blocked(pg, &mut call).await;
@@ -339,13 +339,13 @@ async fn relay_state_apply_is_atomic() {
     pg.batch_execute("BEGIN").await.unwrap();
     let down = change(r, t(DAY_START + 300), RelayState::Active, Health::Down);
     assert_eq!(
-        relay_state::apply(pg, &judged(down, RelayState::Active, Health::Flaky))
+        relay_state::apply(pg, &judged(down, RelayState::Active, Health::Down))
             .await
             .unwrap(),
         Judgement::Written
     );
     let dormant = change(r, t(DAY_START + 301), RelayState::Dormant, Health::Unknown);
-    let late = judged(dormant.clone(), RelayState::Active, Health::Flaky);
+    let late = judged(dormant.clone(), RelayState::Active, Health::Down);
     let mut call = pin!(relay_state::apply(&other, &late));
     until_blocked(pg, &mut call).await;
     pg.batch_execute("COMMIT").await.unwrap();

@@ -38,7 +38,6 @@ impl RelaysLabel {
         };
         let health = match health {
             Health::Up => "up",
-            Health::Flaky => "flaky",
             Health::Down => "down",
             Health::Unknown => "unknown",
         };
@@ -75,7 +74,7 @@ const STATES: [RelayState; 4] = [
     RelayState::Alias,
     RelayState::Blocked,
 ];
-const HEALTHS: [Health; 4] = [Health::Up, Health::Flaky, Health::Down, Health::Unknown];
+const HEALTHS: [Health; 3] = [Health::Up, Health::Down, Health::Unknown];
 
 impl CensusMetrics {
     /// The registry counts of a read: each pair with relays gets its count, and the series of a pair with none goes,

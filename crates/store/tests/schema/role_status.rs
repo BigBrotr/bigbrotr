@@ -80,7 +80,7 @@ async fn role_rows_one_per_role() {
     assert_eq!(role_status::list(pg).await.unwrap(), []);
 
     let next = json!({"next": [{"job": "backup", "at_ms": 1_810_198_260_000_i64}], "text_index": null, "rank": null});
-    let counts = json!({"last_check_ms": null, "relays": {"up": 19, "flaky": 0, "down": 1, "addresses_cdn": 2}});
+    let counts = json!({"last_check_ms": null, "relays": {"up": 19, "down": 1, "addresses_cdn": 2}});
     let listen = json!({"listen": "127.0.0.1:7070", "access": "private", "requests": 0, "note": "a \"b\" \\ é 🦀"});
     let maintain = row(
         Role::Maintain,

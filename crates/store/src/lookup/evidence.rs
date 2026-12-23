@@ -11,7 +11,8 @@ use std::time::Duration;
 use bigbrotr_core::doc::{CheckStatus, LimitedAnswer, LimitedRounds, OpenSuccess, RefusedAnswer};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::{
-    self, Attempt, CheckReason, LIMITED_503_MS, Open, Outcome, Read, Relay, Round, Slice, Writer,
+    self, Attempt, CheckReason, Failing, LIMITED_503_MS, Open, Outcome, Read, Relay, Round, Slice,
+    Writer,
 };
 use bigbrotr_core::{Class, RelayId};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -210,6 +211,9 @@ pub(super) struct Facts {
     /// provider of the address (`""`: none).
     pub(super) open_ms: Option<i64>,
     pub(super) address: (Option<[u8; 16]>, String),
+    /// The census checks of 24 h that the relay answered or failed, in the order of time, each with whether it failed;
+    /// empty when none failed. A refused one is not among them.
+    pub(super) tried: Vec<(i64, bool)>,
 }
 
 impl Facts {
@@ -217,6 +221,10 @@ impl Facts {
         matches!(self.last.0.as_str(), "fail" | "unknown")
             .then(|| self.last.1.clone())
             .filter(|r| !r.is_empty())
+    }
+
+    pub(super) fn failing(&self) -> Option<Failing> {
+        Failing::of(&self.tried)
     }
 
     pub(super) fn open_p50_ms(&self) -> Option<u64> {
@@ -256,6 +264,9 @@ pub(super) async fn facts(
         format!("census AND type = 'open' AND status = 'ok' AND ms IS NOT NULL AND {day}");
     let ok_read =
         format!("census AND type = 'read' AND status = 'ok' AND ms IS NOT NULL AND {day}");
+    let failed = "status = 'fail' AND NOT refused AND NOT answers";
+    let tried =
+        format!("census AND {day} AND (type = 'read' AND status = 'ok' OR answers OR {failed})");
     reads
         .query(&format!(
             "SELECT relay, \
@@ -273,10 +284,13 @@ pub(super) async fn facts(
                countIf({ok_read}) AS reads, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
                maxIf(auth_challenge, type = 'read' AND at >= fromUnixTimestamp64Milli({month})) AS auth, \
                toUnixTimestamp64Milli(maxIfOrNull(at, {open})) AS open_ms, \
-               argMaxIf(tuple(ip, CAST(cdn AS String)), at, {open}) AS address \
+               argMaxIf(tuple(ip, CAST(cdn AS String)), at, {open}) AS address, \
+               if(countIf(census AND {day} AND {failed}) = 0, [], \
+                  arraySort(groupArrayIf(tuple(toUnixTimestamp64Milli(at), {failed}), {tried}))) AS tried \
              FROM (SELECT c.*, c.seen < r.finished AS in_round \
                    FROM (SELECT relay, type, at, status, reason, ms, auth_challenge, ip, cdn, 1 AS one, \
-                                coalesce(last_at, at) AS seen, \
+                                coalesce(last_at, at) AS seen, {refused} AS refused, \
+                                type = 'read' AND (auth_challenge OR reason IN ({answers})) AS answers, \
                                 method < {COLLECT_METHOD} AND type != 'live' AS census \
                          FROM checks WHERE {rows}) AS c \
                    ASOF LEFT JOIN (SELECT started, finished, 1 AS one FROM rounds WHERE status = 'ok') AS r \
@@ -284,10 +298,32 @@ pub(super) async fn facts(
              GROUP BY relay ORDER BY relay",
             month = now_ms - TESTED_42_MS,
             rows = rows.sql(now_ms),
+            refused = refused_sql(),
+            answers = CheckReason::ANSWERS
+                .map(|r| serde_json::to_string(&r).unwrap_or_default().replace('"', "'"))
+                .join(", "),
         ))
         .fetch_all()
         .await
         .map_err(ch_error("read the census facts of the relays"))
+}
+
+/// `Line::refused` in SQL, from the same rule.
+fn refused_sql() -> String {
+    let with = |retry_after| {
+        let no = (100..600).filter(|s| Refusal::from_upgrade(*s, retry_after).is_some());
+        let no: Vec<String> = no.map(|s| s.to_string()).collect();
+        format!(
+            "retry_after IS {}NULL AND http_status IN ({})",
+            if retry_after { "NOT " } else { "" },
+            no.join(", ")
+        )
+    };
+    format!(
+        "(type = 'open' AND reason = 'http' AND ifNull({} OR {}, 0) OR type = 'read' AND reason = 'rate-limited')",
+        with(false),
+        with(true)
+    )
 }
 
 /// The `limited` rounds of 24 h of a set of relays, and the relays that had them.

@@ -19,6 +19,7 @@ use serde::Deserialize;
 use super::check;
 use super::collection::Collections;
 use super::evidence::{self, DAY_MS, Facts, Rows, WEEK_MS};
+use super::others;
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
 use crate::census::StoredRound;
@@ -32,7 +33,7 @@ const DAILY_S: u32 = 86_400;
 const CENSUS_STALE_MS: i64 = 30_000;
 /// `SeenOnNoOtherHigh` fires above this share (start value, docs/spec/flow.md#alerts).
 pub const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
-/// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
+/// `ListedRelayDown` fires when a listed relay has given no answer this long (docs/spec/flow.md#alerts).
 pub const LISTED_DOWN_HOLD_S: u64 = 300;
 /// `CertificateExpiring` fires this long before the certificate ends (docs/spec/census.md#reading).
 const EXPIRING_MS: i64 = 14 * DAY_MS;
@@ -80,8 +81,19 @@ pub(super) async fn relay(
         )
         .await?
     };
-    let mut alerts = alerts(store, &r, collect, now_ms).await?;
+    let mut alerts = alerts(&r, collect, now_ms);
     alerts.extend(measured.alerts);
+    let health = health(
+        &r,
+        measured.facts.as_ref(),
+        collect.host_plan(host_active).interval_s,
+        now_ms,
+    );
+    let silent = health == Health::Down || r.state == RelayState::Dormant;
+    let seen_up_by = match health {
+        Health::Down => Some(others::seen_up(&reads, url, now_ms).await?),
+        _ => None,
+    };
     Ok(RelayDoc {
         format: RelayFormat::V1,
         url: r.url.clone(),
@@ -89,12 +101,14 @@ pub(super) async fn relay(
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
-        health: health(
-            &r,
-            measured.facts.as_ref(),
-            collect.host_plan(host_active).interval_s,
-            now_ms,
-        ),
+        health,
+        down_since_ms: r.silent_since_ms.filter(|_| silent),
+        failing: measured
+            .facts
+            .as_ref()
+            .and_then(Facts::failing)
+            .filter(|_| health == Health::Up),
+        seen_up_by,
         collected,
         class: r.class,
         aliases: aliases(&reads, &r.url).await?,
@@ -404,12 +418,7 @@ fn pace(
 
 /// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), in the order of the rules of
 /// docs/spec/flow.md#alerts.
-async fn alerts(
-    store: &Store,
-    r: &Registered,
-    collect: &Collect,
-    now_ms: i64,
-) -> Result<Vec<RelayAlert>, Error> {
+fn alerts(r: &Registered, collect: &Collect, now_ms: i64) -> Vec<RelayAlert> {
     let mut out = Vec::new();
     if let Some(share) = r
         .seen_on_no_other
@@ -423,26 +432,26 @@ async fn alerts(
         });
     }
     let listed = matches!(collect.relays, Relays::List(_)) && collect.holds(&r.url);
-    let unwell = matches!(r.health, Health::Flaky | Health::Down);
-    let since = if listed && r.state == RelayState::Active && unwell {
-        registry::unwell_since(store, r.id).await?
-    } else {
-        None
-    };
+    let since = r
+        .silent_since_ms
+        .filter(|_| listed && r.state == RelayState::Active);
     let firing = since.map(|s| s.saturating_add_unsigned(LISTED_DOWN_HOLD_S * 1000));
     if let Some(firing) = firing.filter(|f| *f <= now_ms) {
         out.push(RelayAlert {
             name: "ListedRelayDown".to_owned(),
             since_ms: firing,
-            value: if r.health == Health::Down {
-                "down"
-            } else {
-                "flaky"
-            }
-            .to_owned(),
+            value: silent_word(r.health).to_owned(),
         });
     }
-    Ok(out)
+    out
+}
+
+/// What `ListedRelayDown` says of a listed relay with no answer since a failed round.
+pub fn silent_word(health: Health) -> &'static str {
+    match health {
+        Health::Down => "down",
+        Health::Up | Health::Unknown => "failing",
+    }
 }
 
 /// The two census facts of `alerts` (docs/spec/census.md#reading): the certificate of `latest.ssl` that ends in less

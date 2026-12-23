@@ -79,13 +79,13 @@ async fn lost_lock_commits_nothing() {
     let lock = db.store().census_lock().await.unwrap();
     terminate(&pg, census_pid(&pg).await).await;
     within("lost() after the end of the session", lock.lost()).await;
-    let flaky = judged(
+    let failed_one = judged(
         a,
         t(60),
-        (RelayState::Active, Health::Flaky),
+        (RelayState::Active, Health::Down),
         (RelayState::Active, Health::Up),
     );
-    assert!(lock.judge(std::slice::from_ref(&flaky)).await.is_err());
+    assert!(lock.judge(std::slice::from_ref(&failed_one)).await.is_err());
     let ra = RelayId(u32::try_from(a).unwrap());
     assert!(lock.refused_since(ra, Some(t(60))).await.is_err());
     assert!(lock.recheck(ra, t(60)).await.is_err());
@@ -116,10 +116,10 @@ async fn lost_lock_commits_nothing() {
         judged(
             b,
             t(61),
-            (RelayState::Active, Health::Flaky),
+            (RelayState::Active, Health::Down),
             (RelayState::Active, Health::Up),
         ),
-        flaky.clone(),
+        failed_one.clone(),
     ];
     {
         let mut call = pin!(lock.judge(&both));
@@ -182,10 +182,10 @@ async fn block_wins() {
     .await
     .unwrap();
     let up = (RelayState::Active, Health::Up);
-    let flaky = (RelayState::Active, Health::Flaky);
+    let failed_one = (RelayState::Active, Health::Down);
     // b first in the call and second in relay order: the results keep the order of the call.
     let got = lock
-        .judge(&[judged(b, t(60), flaky, up), judged(a, t(60), flaky, up)])
+        .judge(&[judged(b, t(60), failed_one, up), judged(a, t(60), failed_one, up)])
         .await
         .unwrap();
     assert_eq!(got, [Judgement::Written, Judgement::Stale]);
@@ -199,7 +199,7 @@ async fn block_wins() {
     // A judgement from the blocked row (the census read it again) writes; a dormant one sets recheck_at.
     let dormant = Judged {
         recheck_at: Some(t(86_400)),
-        ..judged(b, t(120), (RelayState::Dormant, Health::Unknown), flaky)
+        ..judged(b, t(120), (RelayState::Dormant, Health::Unknown), failed_one)
     };
     assert_eq!(lock.judge(&[dormant]).await.unwrap(), [Judgement::Written]);
     assert_eq!(
