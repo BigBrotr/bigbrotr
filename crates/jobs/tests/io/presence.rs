@@ -257,6 +257,7 @@ async fn values_of_two_imports(at: u64, removed: bool) {
     let of_other = counted(&here, &other).await;
     assert_eq!(of_other.1, [Some(false); 2]);
     assert_eq!(said(&doc_of(&q, &other).await), of_other);
+    assert_eq!(in_a_page(&q, &other).await, (of_other.1, vec![]));
 
     let n = imported(&here, &second, None).await;
     assert_eq!(named(&here, n).await, ["[5,7,62]"]);
@@ -267,17 +268,25 @@ async fn values_of_two_imports(at: u64, removed: bool) {
     for doc in [doc_of(&q, &other).await, scan] {
         assert_eq!(said(&doc), unknown());
     }
-    let by_id = format!(r#"{{"ids": ["{}"]}}"#, other.id());
-    let filter = Filter::parse(by_id.as_bytes()).unwrap();
-    let page = q.events(&filter, None, ANSWER).await.unwrap();
-    let item = &page.items.as_ref().unwrap()[0].marks;
-    assert_eq!([item.deletion_requested, item.vanish_requested], [None; 2]);
-    let words: Vec<&str> = page.missing.0.iter().map(|(field, _)| &**field).collect();
     let of_items = [
         "items.marks.deletion_requested",
         "items.marks.vanish_requested",
     ];
-    assert_eq!(words, of_items);
+    assert_eq!(
+        in_a_page(&q, &other).await,
+        ([None; 2], of_items.map(str::to_owned).to_vec())
+    );
+}
+
+/// The marks by a request of `of` in a page of events, and the fields that `missing` of the page names.
+async fn in_a_page(q: &Query, of: &Stored) -> ([Option<bool>; 2], Vec<String>) {
+    let by_id = format!(r#"{{"ids": ["{}"]}}"#, of.id());
+    let filter = Filter::parse(by_id.as_bytes()).unwrap();
+    let page = q.events(&filter, None, ANSWER).await.unwrap();
+    let marks = &page.items.as_ref().unwrap()[0].marks;
+    let words = page.missing.0.iter().map(|(field, _)| field.clone());
+    let marks = [marks.deletion_requested, marks.vanish_requested];
+    (marks, words.collect())
 }
 
 // Property: with every period at `full`, an import of a kind 7, a kind 5 and a kind 62 at `meta` leaves the references
