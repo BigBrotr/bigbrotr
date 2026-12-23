@@ -16,7 +16,7 @@ clap.workspace = true
 # The query that `Store::job_query` opens and the row traits of a read; never a client of its own
 # (docs/spec/code.md#dependency-rules, rule 7).
 clickhouse.workspace = true
-# The manifest of an export folder, and the SHA-256 of each file of it.
+# The ids of a part of one second, as parameters; the manifest of an export folder, and the SHA-256 of each file of it.
 hex.workspace = true
 serde.workspace = true
 # The values of the named parameters of a statement, and its inline rows.

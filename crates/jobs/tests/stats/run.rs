@@ -1,0 +1,445 @@
+//! A slice that does not fit is cut (docs/spec/statistics.md#slice-cut): the jobs run here as a user whose statements may
+//! take little memory, so the real engine refuses a real slice.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::{Pin, pin};
+
+use bigbrotr_jobs::stats::run::place::{self, Target};
+use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
+use bigbrotr_jobs::stats::{day, monthly};
+use bigbrotr_store::Store;
+
+use crate::day_job::{all_at, bounds, session as pg, working};
+use crate::monthly::{self as months, TABLE};
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+
+const LOWEST: [u8; 32] = [0; 32];
+const HIGHEST: [u8; 32] = [0xff; 32];
+
+/// A store of `rig` as a user of this test with every right on its database and `settings`, two threads and an exact
+/// count of the memory: with the threads of the host a statement takes more, and by up to 4 MiB each unseen.
+pub(crate) async fn limited(rig: &Rig, settings: &str) -> Store {
+    let user = jobs(rig);
+    let db = rig.db.name();
+    let password = rig.db.clickhouse_password();
+    rig.ch(&format!(
+        "CREATE USER {user} IDENTIFIED BY '{password}' \
+         SETTINGS max_threads = 2, max_untracked_memory = 0, {settings}"
+    ))
+    .await;
+    rig.ch(&format!("GRANT ALL ON {db}.* TO {user}")).await;
+    // The tick of the governor reads the disks and the parts of the server.
+    rig.ch(&format!("GRANT SELECT ON system.* TO {user}")).await;
+    rig.db.store_as(&user).await
+}
+
+/// The memory of one statement, with the spill at half of it (docs/spec/flow.md#jobs-limits).
+pub(crate) fn memory(bytes: u64) -> String {
+    format!(
+        "max_memory_usage = {bytes}, max_bytes_before_external_group_by = {0}, \
+         max_bytes_before_external_sort = {0}",
+        bytes / 2
+    )
+}
+
+fn jobs(rig: &Rig) -> String {
+    format!("{}_jobs", rig.db.name())
+}
+
+/// One statement that a job sent to fill a table.
+#[derive(Debug)]
+pub(crate) struct Sent {
+    /// The exception code; 0: it ended well.
+    pub(crate) code: i32,
+    pub(crate) rows: u64,
+    pub(crate) query: String,
+}
+
+/// The statements of the kind `kind`, in the order in which they ended, once `n` of them are in the log.
+pub(crate) async fn sent(rig: &Rig, kind: &str, n: usize) -> Vec<Sent> {
+    let sql = format!(
+        "SELECT exception_code, written_rows, query FROM system.query_log \
+         WHERE type != 'QueryStart' AND current_database = ? AND match(query_id, '^bulk:[^:]+:{kind}[.][0-9a-f]{{16}}$') \
+         ORDER BY event_time_microseconds"
+    );
+    let rows: Vec<(i32, u64, String)> = rig.db.query_log(&sql, n).await;
+    rows.into_iter()
+        .map(|(code, rows, query)| Sent { code, rows, query })
+        .collect()
+}
+
+/// The slice that every read of `query` names.
+pub(crate) fn slice(query: &str) -> Slice {
+    let end = |mark: &str| -> [u8; 32] {
+        let ends: BTreeSet<&str> = query
+            .split(mark)
+            .skip(1)
+            .map(|s| s.split('\'').next().unwrap())
+            .collect();
+        assert_eq!(ends.len(), 1, "{query}");
+        let hex = ends.first().unwrap();
+        let bytes: Vec<u8> = (0..64)
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect();
+        bytes.try_into().unwrap()
+    };
+    let (a, b) = bounds(query);
+    Slice {
+        a,
+        b,
+        i: end("id >= unhex('"),
+        j: end("id <= unhex('"),
+    }
+}
+
+/// Asserts that the slices of `done` lie one after the other with no key in two of them.
+pub(crate) fn apart(done: &[Slice]) {
+    for pair in done.windows(2) {
+        let (before, after) = ((pair[0].b, pair[0].j), (pair[1].a, pair[1].i));
+        assert!(before < after, "{pair:?}");
+    }
+}
+
+/// The rows of each working table and a sum over their content.
+async fn sums(rig: &Rig) -> Vec<String> {
+    let mut out = Vec::new();
+    for table in ["day_pairs", "day_events", "day_new"] {
+        let sum =
+            format!("SELECT '{table}', count(), sum(cityHash64(toString(tuple(*)))) FROM {table}");
+        out.extend(rig.read(&sum).await);
+    }
+    out
+}
+
+/// `n` events of the insert day `D` with `tags` tags each, the second and the author of each one by its `number`, seen
+/// on two relays. The ids end in zero bytes.
+async fn heavy(rig: &Rig, n: u64, tags: u64, second: &str, author: &str) {
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT 1, toFixedString(char({author}), 32), {second}, toFixedString(unhex(hex(sipHash128(number))), 32), \
+                arrayMap(x -> ['p', hex(sipHash128(number, x))], range({tags})), 1, 'full', {D} FROM numbers({n})"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, arrayJoin([1, 2]), 'live', 0, toDateTime64({T}, 3, 'UTC'), {D}, 1 FROM events"
+    ))
+    .await;
+}
+
+async fn pass(rig: &Rig, store: &Store) -> Result<(), bigbrotr_jobs::Error> {
+    let session = Session::open(rig.job()).await.unwrap();
+    let day = u16::try_from(D).unwrap();
+    day::pass(rig.job_on(store), &session, (day, day), ONE).await
+}
+
+// Property: a day whose bodies do not fit one statement gives the working tables of the pass with no limit, though each
+// cut falls inside the events of one author and of both relays, and some inside one second: the whole slice fails with
+// code 241, and the statements that end well name parts that do not overlap and hold each event once. Source of truth:
+// the pass with no limit, the number of the events written here, and `system.query_log`.
+#[tokio::test]
+async fn slice_over_the_limit_is_cut() {
+    let rig = Rig::new().await;
+    heavy(
+        &rig,
+        6_000,
+        100,
+        &format!("{T} + 3600 * (number % 3)"),
+        "number % 2 + 1",
+    )
+    .await;
+    pass(&rig, rig.db.store()).await.unwrap();
+    let whole = sums(&rig).await;
+    let uncut = sent(&rig, "day_new", 1).await.len();
+    assert_eq!(uncut, 1);
+
+    let store = limited(&rig, &memory(40_000_000)).await;
+    pass(&rig, &store).await.unwrap();
+    assert_eq!(sums(&rig).await, whole);
+
+    let sent = sent(&rig, "day_new", uncut + 4).await;
+    let (first, rest) = sent[uncut..].split_first().unwrap();
+    assert_eq!(first.code, 241);
+    assert_eq!(slice(&first.query), Slice::new(T, T + 3 * 3_600 - 1));
+    let done: Vec<&Sent> = rest.iter().filter(|s| s.code == 0).collect();
+    assert!(
+        rest.iter().all(|s| s.code == 0 || s.code == 241),
+        "{rest:?}"
+    );
+    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 6_000);
+    let slices: Vec<Slice> = done.iter().map(|s| slice(&s.query)).collect();
+    apart(&slices);
+    assert!(
+        slices.iter().any(|s| s.a == s.b && s.i != LOWEST),
+        "{slices:?}"
+    );
+}
+
+// Property: 5,000 events with one `created_at`, the last one that a relay can send, give the rows of one slice when that
+// slice does not fit: its parts are ranges of the ids that leave none between them. Source of truth: the pass with no
+// limit, and `system.query_log`.
+#[tokio::test]
+async fn one_second_is_cut_by_id() {
+    let rig = Rig::new().await;
+    heavy(&rig, 5_000, 100, "18446744073709551615", "1").await;
+    pass(&rig, rig.db.store()).await.unwrap();
+    let whole = sums(&rig).await;
+
+    let store = limited(&rig, &memory(40_000_000)).await;
+    pass(&rig, &store).await.unwrap();
+    assert_eq!(sums(&rig).await, whole);
+
+    let sent = sent(&rig, "day_new", 4).await;
+    assert_eq!(sent[1].code, 241);
+    let done = sent[1..].iter().filter(|s| s.code == 0);
+    assert_eq!(done.clone().map(|s| s.rows).sum::<u64>(), 5_000);
+    let slices: Vec<Slice> = done.map(|s| slice(&s.query)).collect();
+    apart(&slices);
+    assert_eq!((slices[0].i, slices[slices.len() - 1].j), (LOWEST, HIGHEST));
+    for pair in slices.windows(2) {
+        assert_eq!((pair[0].a, pair[0].b), (u64::MAX, u64::MAX));
+        // The next part begins with the number after the last id of this one.
+        let next = pair[1].i;
+        let last = next.iter().rposition(|b| *b != 0).unwrap();
+        let mut below = next;
+        below[last] -= 1;
+        below[last + 1..].fill(0xff);
+        assert_eq!(pair[0].j, below);
+    }
+}
+
+// Property: one event that no statement can hold makes the pass fail with code 241, and the checkpoint of no table moves.
+// With the memory there, the next run brings every table to the day. Source of truth: the events written here and the
+// checkpoints.
+#[tokio::test]
+async fn one_event_over_the_limit_fails_the_pass() {
+    let rig = Rig::new().await;
+    let light = (0..3).map(|n| Ev::new(1, &hex32(1, 1), T + n, &hex32(1, n), D));
+    rig.write(&light.collect::<Vec<_>>()).await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT 1, toFixedString('a', 32), {T} + 1, toFixedString('b', 32), \
+                arrayMap(x -> ['p', hex(sipHash128(x))], range(700000)), 1, 'full', {D}"
+    ))
+    .await;
+    let store = limited(&rig, &memory(40_000_000)).await;
+    let error = day::run(rig.job_on(&store), after(D), ONE).await;
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("Code: 241."), "{error}");
+    assert_eq!(rig.checkpoints().await, all_at(D - 1));
+
+    let user = jobs(&rig);
+    rig.ch(&format!("ALTER USER {user} SETTINGS max_memory_usage = 0"))
+        .await;
+    let report = day::run(rig.job_on(&store), after(D), ONE).await;
+    assert!(report.unwrap().unwrap().failed.is_empty());
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    let counts = "SELECT (SELECT sum(n) FROM author_kind), (SELECT count() FROM day_new)";
+    assert_eq!(rig.read(counts).await, ["4 4"]);
+}
+
+// Property: the parts of one second hold the rows that the whole second gives in each working table, with the cut at an
+// id that ends in a zero byte, and an id at each end of all ids. Source of truth: the pass in one slice.
+#[tokio::test]
+async fn parts_of_a_second_make_it_whole() {
+    let rig = Rig::new().await;
+    let cut = |last: u8| {
+        let mut id = [0xab; 32];
+        id[31] = last;
+        id
+    };
+    let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let events: Vec<Ev> = [LOWEST, cut(0), cut(1), HIGHEST]
+        .iter()
+        .map(|id| Ev::new(3, &hex32(1, 1), u64::MAX, &hex(*id), D).seen(2, "req", T + 9, D))
+        .collect();
+    rig.write(&events).await;
+    pass(&rig, rig.db.store()).await.unwrap();
+    let whole = working(&rig).await;
+    assert_eq!([8, 4, 4], [0, 1, 2].map(|t: usize| whole[t].len()));
+
+    let session = Session::open(rig.job()).await.unwrap();
+    let day = u16::try_from(D).unwrap();
+    let params = [
+        ("d1", day.into()),
+        ("d2", day.into()),
+        ("every", false.into()),
+        ("removed_ev", Vec::<u32>::new().into()),
+        ("removed_sg", Vec::<u32>::new().into()),
+    ];
+    for table in ["day_pairs", "day_events", "day_new"] {
+        place::renew(rig.db.store(), table).await.unwrap();
+        let sql =
+            std::fs::read_to_string(format!("{}/sql/{table}.sql", env!("CARGO_MANIFEST_DIR")));
+        let fill = Sliced {
+            target: Target::Working(table),
+            sql: &sql.unwrap(),
+            params: &params,
+            tables: &["sightings", "events"],
+            days: (day, day),
+        };
+        let second = Slice::new(u64::MAX, u64::MAX);
+        for part in [
+            Slice {
+                j: cut(0),
+                ..second
+            },
+            Slice {
+                i: cut(1),
+                ..second
+            },
+        ] {
+            sliced(rig.job(), &session, fill, part).await.unwrap();
+        }
+    }
+    assert_eq!(working(&rig).await, whole);
+}
+
+/// A fill of the table `blocks` with a row per event of its slice. The last row makes an array of `{last}` numbers for each
+/// row of the slice, so the memory of a statement follows its slice, and it fails after its first blocks.
+const BLOCKS: &str = "INSERT INTO blocks_slice \
+    WITH (SELECT count() FROM events WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} \
+            AND id BETWEEN unhex({i:String}) AND unhex({j:String})) AS n \
+    SELECT created_at, id, length(range(if(rowNumberInAllBlocks() = n - 1, n * {last:UInt64}, 0))) FROM events \
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})";
+
+/// Polls `run` until `seen` gives a value.
+async fn during<T, S>(
+    mut run: Pin<&mut impl Future<Output = T>>,
+    seen: impl Future<Output = S>,
+) -> S {
+    tokio::select! {
+        _ = run.as_mut() => panic!("the fill ended before the test saw it"),
+        seen = seen => seen,
+    }
+}
+
+// Property: a statement that fails after its first blocks leaves no row in the table that the slices fill: each event of
+// the slice is there once, and none beside it, also with a slice that begins inside an hour. Property (race): a run
+// whose PostgreSQL session ends before it cuts its slice ends with the error of the lock, and leaves the
+// `<table>_slice` of the run that has the lock now, and the table, as they are. The test lets the statement of the
+// first run fail while nobody polls that run, and holds it at the go-ahead of its next statement. Source of truth: the
+// events written here, and `system.query_log`.
+#[tokio::test]
+async fn failed_slice_leaves_no_row() {
+    let rig = Rig::new().await;
+    rig.ch(
+        "CREATE TABLE blocks (created_at UInt64, id FixedString(32), n UInt64) \
+         ENGINE = MergeTree ORDER BY (created_at, id)",
+    )
+    .await;
+    // 125 events in each second of two hours.
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
+         SELECT 1, toFixedString('a', 32), {T} + intDiv(number, 125), \
+                toFixedString(unhex(hex(sipHash128(number))), 32), 1, 'full', {D} FROM numbers(900000)"
+    ))
+    .await;
+    // The last row takes 286 MB for the whole slice, and half of it for a half. One thread: the row is in the last block.
+    let store = limited(&rig, "max_memory_usage = 250000000").await;
+    rig.ch(&format!(
+        "ALTER USER {} MODIFY SETTINGS max_threads = 1",
+        jobs(&rig)
+    ))
+    .await;
+    let job = rig.job_on(&store);
+    let fill = Sliced {
+        target: Target::Working("blocks"),
+        sql: BLOCKS,
+        params: &[("last", 40.into())],
+        tables: &["events"],
+        days: (20_796, 20_796),
+    };
+    // All but the first minute.
+    let slice = Slice::new(T + 60, T + 7_199);
+    let session = Session::open(job).await.unwrap();
+    sliced(job, &session, fill, slice).await.unwrap();
+    let once = "SELECT count(), uniqExact(created_at, id), min(created_at) FROM blocks";
+    let all = format!("892500 892500 {}", T + 60);
+    assert_eq!(rig.read(once).await, [all]);
+    let first = &sent(&rig, "blocks", 3).await[0];
+    assert_eq!(first.code, 241);
+    assert!(first.rows > 0, "no block before the failure");
+
+    // The rows of the last part are still in `blocks_slice`: only those of the next run may let the test go on.
+    for table in ["blocks", "blocks_slice"] {
+        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+    }
+    let before = sent(&rig, "blocks", 3).await.len();
+    assert!(session.try_lock("day_pass").await.unwrap());
+    let mut run = pin!(sliced(job, &session, fill, slice));
+    during(run.as_mut(), async {
+        let filled = "SELECT count() FROM system.tables \
+                      WHERE database = currentDatabase() AND name = 'blocks_slice' AND total_rows > 0";
+        while rig.read(filled).await != ["1"] {}
+    })
+    .await;
+    let held = pg(&rig).await;
+    held.batch_execute("BEGIN; LOCK TABLE governor IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    during(run.as_mut(), async {
+        let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'governor'::regclass AND NOT granted \
+                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+        while !held.query_one(waiting, &[]).await.unwrap().get::<_, bool>(0) {}
+    })
+    .await;
+    end_of(&rig, "day_pass").await;
+    let other = Session::open(rig.job()).await.unwrap();
+    while !other.try_lock("day_pass").await.unwrap() {}
+    for sql in [
+        "DROP TABLE blocks_slice",
+        "CREATE TABLE blocks_slice AS blocks",
+        "INSERT INTO blocks_slice SELECT number, toFixedString('b', 32), 7 FROM numbers(5)",
+    ] {
+        rig.ch(sql).await;
+    }
+    let slices = "SELECT uuid, (SELECT count() FROM blocks_slice), (SELECT count() FROM blocks) FROM system.tables \
+                  WHERE database = currentDatabase() AND name = 'blocks_slice'";
+    let of_other = rig.read(slices).await;
+    assert!(of_other[0].ends_with(" 5 0"), "{of_other:?}");
+    held.batch_execute("COMMIT").await.unwrap();
+    let error = run.await.unwrap_err().to_string();
+    assert!(error.contains("prove the job lock"), "{error}");
+    assert_eq!(rig.read(slices).await, of_other);
+    let after = sent(&rig, "blocks", before + 1).await;
+    assert_eq!((after.len(), after[before].code), (before + 1, 241));
+}
+
+// Property: any other error is sent once and nothing after it, and the step is `failed`: here a value that the table
+// refuses in the first of two slices. Source of truth: `system.query_log` and the checkpoint.
+#[tokio::test]
+async fn other_error_is_sent_once() {
+    let rig = months::rig().await;
+    let events = [(1, T - 30 * DAY), (2, T - 20 * DAY)]
+        .map(|(n, at)| Ev::new(1, &hex32(1, 1), at, &hex32(1, n), D));
+    rig.write(&events).await;
+    rig.checkpoint("relay_day", D, "ok").await;
+    rig.ch("ALTER TABLE relay_month ADD CONSTRAINT held CHECK relay > 100")
+        .await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let refused = monthly::run(rig.job(), &session, TABLE, 202_611, 1).await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("Code: 469."), "{refused}");
+    assert_eq!(months::state(&rig).await.1, "failed");
+    let sent = sent(&rig, TABLE.name, 1).await;
+    assert_eq!(sent.iter().map(|s| s.code).collect::<Vec<_>>(), [469]);
+}
+
+/// Ends the PostgreSQL session that holds the job lock `name`.
+async fn end_of(rig: &Rig, name: &str) {
+    let ended = rig
+        .db
+        .postgres()
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND objid::bigint = hashtext($1)::bigint & 4294967295",
+            &[&name],
+        )
+        .await
+        .unwrap();
+    assert_eq!(ended.len(), 1);
+}
