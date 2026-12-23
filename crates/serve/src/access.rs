@@ -133,8 +133,7 @@ pub(crate) fn end_session() -> HeaderValue {
 
 /// `value` is a token name, digits and hex, which every header takes.
 fn set_cookie(value: &str, life_s: u64) -> HeaderValue {
-    let cookie =
-        format!("{COOKIE}={value}; Path=/; Max-Age={life_s}; HttpOnly; SameSite=Strict");
+    let cookie = format!("{COOKIE}={value}; Path=/; Max-Age={life_s}; HttpOnly; SameSite=Strict");
     HeaderValue::from_str(&cookie).unwrap_or(HeaderValue::from_static(""))
 }
 
@@ -236,9 +235,15 @@ mod tests {
         }
         // The bearer is what the request says of itself: a good cookie beside a wrong one saves nothing.
         let cookie = cookie(&access, "bbt_aa1");
-        let both = headers(&[(header::AUTHORIZATION, "Bearer x"), (header::COOKIE, &cookie)]);
+        let both = headers(&[
+            (header::AUTHORIZATION, "Bearer x"),
+            (header::COOKIE, &cookie),
+        ]);
         assert!(access.holder(&both, NOW_S).is_err());
-        let basic = headers(&[(header::AUTHORIZATION, "Basic x"), (header::COOKIE, &cookie)]);
+        let basic = headers(&[
+            (header::AUTHORIZATION, "Basic x"),
+            (header::COOKIE, &cookie),
+        ]);
         assert_eq!(access.holder(&basic, NOW_S).unwrap().unwrap().name, "ops");
     }
 

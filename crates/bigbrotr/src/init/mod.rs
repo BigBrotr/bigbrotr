@@ -289,7 +289,11 @@ fn document(
             relays: match &answers.which {
                 Which::Discovered => "discovered".into(),
                 Which::Seeds(n) => format!("seeds:{n}"),
-                Which::Own(own) => own.iter().map(RelayUrl::shown).collect::<Vec<_>>().join(" "),
+                Which::Own(own) => own
+                    .iter()
+                    .map(RelayUrl::shown)
+                    .collect::<Vec<_>>()
+                    .join(" "),
             },
             store: answers.store_name().into(),
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),

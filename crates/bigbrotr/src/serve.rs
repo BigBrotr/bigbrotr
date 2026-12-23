@@ -200,7 +200,8 @@ fn read_again(access: &Access, file: &Path) {
 /// The refusal of the second engine user, whose password comes from a file and not from the URL.
 fn public_user(e: &Error) -> Failure {
     let mut failure = Failure::store(e);
-    if matches!(e, Error::ClickHouse { source, .. } if crate::clickhouse_refused(&source.to_string())) {
+    if matches!(e, Error::ClickHouse { source, .. } if crate::clickhouse_refused(&source.to_string()))
+    {
         failure.problem.title = format!("ClickHouse refused the login of {PUBLIC_USER}");
         failure.problem.fix = vec![SETS_PASSWORDS.to_owned()];
     }
@@ -284,13 +285,21 @@ fn cookie_key(path: &Path) -> Result<[u8; 32], Failure> {
     let what = "the key of the session cookie";
     let secret = secret(what, path)?;
     let mut key = [0; 32];
-    if secret.line().is_ok_and(|line| hex::decode_to_slice(line, &mut key).is_ok()) {
+    if secret
+        .line()
+        .is_ok_and(|line| hex::decode_to_slice(line, &mut key).is_ok())
+    {
         return Ok(key);
     }
     // A new key ends the open sessions and nothing else.
     let gone = format!("rm {}", shell_word(&crate::key::shown(path)));
     let why = "it is not one line of 64 hex characters".to_owned();
-    Err(open::unusable(what, path, why, vec![gone, WRITES_SECRETS.to_owned()]))
+    Err(open::unusable(
+        what,
+        path,
+        why,
+        vec![gone, WRITES_SECRETS.to_owned()],
+    ))
 }
 
 /// The password of `reader_public`.

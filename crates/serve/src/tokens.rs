@@ -182,8 +182,14 @@ mod tests {
             ("ops bbt_5ec4e7 +2G ops", "rows per minute"),
             ("ops bbt_5ec4e7 99999999999G ops", "rows per minute"),
             ("ops bbt_5ec4e7 unlimited admin", "a scope"),
-            ("first bbt_5ec4e7 unlimited ops", "the name stands on an earlier line"),
-            ("ops bbt_1 unlimited ops", "the secret stands on an earlier line"),
+            (
+                "first bbt_5ec4e7 unlimited ops",
+                "the name stands on an earlier line",
+            ),
+            (
+                "ops bbt_1 unlimited ops",
+                "the secret stands on an earlier line",
+            ),
         ] {
             let text = format!("# tokens\nfirst bbt_1 unlimited read\n{line}\n");
             let bad = parse(&text).unwrap_err();

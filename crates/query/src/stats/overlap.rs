@@ -41,7 +41,8 @@ const MONTHS: usize = 12;
 
 /// The place of a relay in the order of the URLs, of a row of `bigbrotr.relays`: that of `RelayPlace`, whose reason is
 /// also the one here, although the cursor holds registry numbers.
-const PLACE: &str = "if(secret_path, (concat(extract(url, '^wss?://[^/]+'), '/…'), id), (url, toUInt32(0)))";
+const PLACE: &str = "if(relays.secret_path, (concat(extract(relays.url, '^[a-z]+://[^/]+'), '/…'), relays.id), \
+                     (relays.url, toUInt32(0)))";
 /// A place as text and number. The first one comes before every relay.
 type Place = (String, u32);
 
@@ -174,7 +175,8 @@ pub async fn overlap(
     }
 
     let of_page: BTreeMap<u32, u16> = found.iter().map(|p| (p.month, p.as_of)).collect();
-    let months = stream::iter(of_page.keys()).map(|month| groups(r, *month, ask));
+    // By value: with a borrowed month the future is not `Send`, and no route could await it.
+    let months = stream::iter(of_page.keys().copied()).map(|month| groups(r, month, ask));
     let months: Vec<MonthGroups> = months.buffered(MONTHS_AT_ONCE).try_collect().await?;
     let kept = frame.kept("overlap", &of_page);
     let items = found.into_iter().map(|p| OverlapPair {

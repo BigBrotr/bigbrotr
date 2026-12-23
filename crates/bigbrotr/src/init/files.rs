@@ -138,7 +138,11 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     let relays = match &answers.which {
         Which::Discovered => "discovered".to_owned(),
         Which::Seeds(n) => format!("seeds:{n}"),
-        Which::Own(own) => own.iter().map(RelayUrl::shown).collect::<Vec<_>>().join(" "),
+        Which::Own(own) => own
+            .iter()
+            .map(RelayUrl::shown)
+            .collect::<Vec<_>>()
+            .join(" "),
     };
     let mut said = vec![
         format!("relays {relays}"),

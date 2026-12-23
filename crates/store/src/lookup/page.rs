@@ -406,7 +406,10 @@ pub(super) async fn relays(
         })
     };
     for ((first_seen_ms, _), a) in page {
-        let sightings = of(&a.relay).iter().map(sighting).collect::<Result<_, _>>()?;
+        let sightings = of(&a.relay)
+            .iter()
+            .map(sighting)
+            .collect::<Result<_, _>>()?;
         doc.items.push(EventRelay {
             relay: a.relay.clone(),
             presence: a.word,

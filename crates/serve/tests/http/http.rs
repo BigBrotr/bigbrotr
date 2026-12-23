@@ -289,10 +289,7 @@ async fn problem_types() {
         }
     }
     #[utoipa::path(get, path = "/v1/probe/broad")]
-    async fn broad(
-        caller: Caller,
-        asked: Asked,
-    ) -> Result<Document<CountDoc>, Problem> {
+    async fn broad(caller: Caller, asked: Asked) -> Result<Document<CountDoc>, Problem> {
         let budget = Budget {
             max_rows_to_read: 1,
             ..ANSWER
@@ -428,7 +425,9 @@ async fn etag_304() {
         )
     }
     let db = TempDb::unmigrated().await;
-    let api = Routes::default().public(__path_doc, doc).public(__path_cut, cut);
+    let api = Routes::default()
+        .public(__path_doc, doc)
+        .public(__path_cut, cut);
     let addr = start(bare(&db).await, api, Pages::default()).await;
 
     let first = get(addr, "/v1/probe/doc?fact=a&at=1796000000000").await;
@@ -822,6 +821,7 @@ async fn errors_of_the_router() {
     async fn conflict() -> StatusCode {
         StatusCode::CONFLICT
     }
+    let log = log();
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
         .public(__path_name, name)
@@ -872,6 +872,12 @@ async fn errors_of_the_router() {
         for text in ["Invalid URL", "abc", "u32", "path arguments"] {
             assert!(!answer.text().contains(text), "{target}: {doc}");
         }
+        // `internal` sends the reader to the logs: the line of this request has the words of the library.
+        let id = answer.header("x-request-id").unwrap();
+        let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        let mut lines = text.lines().filter(|l| l.contains(id));
+        let cause = lines.any(|l| l.contains("\"ERROR\"") && l.contains("path arguments"));
+        assert_eq!(cause, status == 500, "{target}");
     }
 }
 
