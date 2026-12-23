@@ -67,9 +67,15 @@ async fn endpoints() {
     db.postgres()
         .batch_execute(
             "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), \
-               jsonb_build_object('answered_ms', (extract(epoch FROM now()) * 1000)::bigint)); \
-             BEGIN; LOCK TABLE alert_state",
+               jsonb_build_object('answered_ms', (extract(epoch FROM now()) * 1000)::bigint))",
         )
+        .await
+        .unwrap();
+    // The row of the earlier run counts until maintain starts. In one query with `BEGIN` it would be part of the block
+    // and appear only at the `COMMIT`, as if a tick had ended.
+    assert_eq!(health(&env), (Some(0), String::new()));
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE alert_state")
         .await
         .unwrap();
     let maintain = Collect::role("maintain", &env, &[], Stdio::null());

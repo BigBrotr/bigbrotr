@@ -31,8 +31,8 @@ use tracing::Instrument;
 
 pub(crate) use census::{COLLECT_METHOD, StateLogRecord};
 pub use census::{
-    CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy,
-    ProbeSlot, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
+    CensusAck, CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family,
+    HostCopy, IpInfoRow, ProbeSlot, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
@@ -2222,11 +2222,13 @@ struct SessionRecord {
 impl From<SessionRow> for SessionRecord {
     fn from(s: SessionRow) -> SessionRecord {
         // The written window is what the session covers: nothing for a refusal, a violation, an inconsistency, and
-        // for a `neg` session that did not end `ok`, which is all or nothing. Unserved ids do not take an `ok` window:
-        // collect already made a session with too many of them a `violation` (docs/spec/collect.md#nip77).
+        // for a `neg` session that neither ended `ok` nor was cut, which ends `no_credit` with the stretch that it
+        // finished. Unserved ids do not take that window: collect already made a session with too many of them a
+        // `violation` (docs/spec/collect.md#nip77).
         let nothing = s.status != Status::Open
             && (s.status.covers_nothing()
-                || (s.method == SessionMethod::Neg && s.status != Status::Ok));
+                || (s.method == SessionMethod::Neg
+                    && !matches!(s.status, Status::Ok | Status::NoCredit)));
         SessionRecord {
             id: s.id.0,
             relay: s.relay.0,

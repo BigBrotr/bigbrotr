@@ -1,6 +1,6 @@
 //! The job per insert day (docs/spec/statistics.md#day-job): for each closed insert day that a statistics table lacks,
 //! the oldest first, it fills the working tables once and runs the step of each table, each followed by its
-//! checkpoint.
+//! checkpoint, and at its end writes the headline values of the day.
 
 pub(super) mod pass;
 pub(super) mod step;
@@ -13,18 +13,22 @@ use bigbrotr_store::ops::doctor::{self, Day};
 use bigbrotr_store::pg::rows::derived::{self, State};
 
 use crate::Error;
+use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
 use crate::stats::run::{Job, Limits, Session, pg_failed};
-use step::{Place, STEPS, Step};
+use step::{Place, STEPS, Step, census_days};
 
 pub use pass::pass;
 
 /// The job lock of the working tables, which a rebuild takes too.
 pub(super) const LOCK: &str = "day_pass";
 
-/// The tables that the job fills.
-pub(crate) fn tables() -> Vec<&'static str> {
-    STEPS.iter().map(|step| step.table).collect()
+/// The tables that the job fills by insert days: each but `relay_reach`, which has the days of the census.
+pub fn tables_of_insert_days() -> Vec<&'static str> {
+    (STEPS.iter())
+        .filter(|step| !step.of_census())
+        .map(|step| step.table)
+        .collect()
 }
 
 /// What one run of the job did.
@@ -82,14 +86,13 @@ pub(super) async fn last_closed(
     Ok(row.get(0))
 }
 
-/// Whether a table lacks a closed insert day at `now` that `run` can bring it. As a run does, it queues the rebuild of a
+/// Whether a table lacks a day at `now` that `run` can bring it, a closed insert day or one that ended for the census, or
+/// a day lacks its rows in `headline_log` because its job stopped before them. As a run does, it queues the rebuild of a
 /// failed `sum` table, which gets its days no other way.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
-    let Some(last) = last_closed(job.store, &session, now).await? else {
-        return Ok(false);
-    };
-    Ok(Tables::read(&session).await?.next_day(last).is_some())
+    let (_, tables) = tables(job, &session, now).await?;
+    Ok(tables.next_day().is_some() || Mark::read(&session).await?.open)
 }
 
 /// Brings each statistics table to the last closed insert day at `now`, within `limits`. `None`:
@@ -113,6 +116,17 @@ pub async fn run(
     Ok(Some(report))
 }
 
+/// The last closed insert day at `now`, and where each table stands.
+async fn tables(
+    job: Job<'_>,
+    session: &Session,
+    now: SystemTime,
+) -> Result<(Option<Day>, Tables), Error> {
+    let closed = last_closed(job.store, session, now).await?;
+    let census = census_days(job).await?.map(|days| days.1.into());
+    Ok((closed, Tables::read(session, closed, census).await?))
+}
+
 /// The work of `run`, under the job lock of the working tables.
 async fn days(
     job: Job<'_>,
@@ -121,15 +135,32 @@ async fn days(
     limits: Limits,
 ) -> Result<Report, Error> {
     level_raise::mark(job, session).await?;
+    let (closed, mut tables) = tables(job, session, now).await?;
     let mut report = Report {
-        closed: last_closed(job.store, session, now).await?,
+        closed,
         ..Report::default()
     };
-    let mut tables = Tables::read(session).await?;
-    let Some(last) = report.closed else {
-        return Ok(report);
-    };
-    while let Some(day) = tables.next_day(last) {
+    let mut log = Mark::read(session).await?;
+    loop {
+        let next = tables.next_day();
+        // The last step of the job of a day, before any table starts the next one: also after a run that stopped here.
+        if log.open && next.is_none_or(|next| next > log.day) {
+            let day = log.day;
+            if let Err(error) = log.end(job, session).await {
+                report.failed.push(Failure {
+                    table: headline::TABLE,
+                    day,
+                    error,
+                });
+            }
+        }
+        let Some(day) = next else {
+            return Ok(report);
+        };
+        // A day of `relay_reach` alone can be one that is not closed yet, which has its turn later.
+        if tables.starts_insert_day(day) {
+            log.begin(session, day).await?;
+        }
         let ins = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
         let mut done = Done {
             day,
@@ -172,13 +203,14 @@ async fn days(
         }
         report.days.push(done);
     }
-    Ok(report)
 }
 
 /// Where a table stands in this run.
 #[derive(Clone, Copy, Debug)]
 struct At {
     done: Day,
+    /// The last day that the table can get; `None`: none yet.
+    last: Option<Day>,
     /// The run works on the table.
     runs: bool,
 }
@@ -189,8 +221,13 @@ struct Tables(BTreeMap<&'static str, At>);
 
 impl Tables {
     /// Reads the checkpoints. The run leaves out a table in state `rebuilding` until its rebuild ends, and a `failed`
-    /// `sum` table, which can hold its next day already: its rebuild is queued.
-    async fn read(session: &Session) -> Result<Tables, Error> {
+    /// `sum` table, which can hold its next day already: its rebuild is queued. `closed` is the last closed insert
+    /// day, and `census` the last day that has ended for the census, which needs no insert day.
+    async fn read(
+        session: &Session,
+        closed: Option<Day>,
+        census: Option<Day>,
+    ) -> Result<Tables, Error> {
         let mut tables = BTreeMap::new();
         for step in STEPS {
             let Some(row) = derived::get(&session.pg, step.table).await? else {
@@ -202,6 +239,7 @@ impl Tables {
             }
             let at = At {
                 done: row.done_ins,
+                last: if step.of_census() { census } else { closed },
                 runs: !rebuild && row.state != State::Rebuilding,
             };
             tables.insert(step.table, at);
@@ -216,14 +254,14 @@ impl Tables {
         })
     }
 
-    /// The oldest day up to `last` that a table lacks and can get in this run.
-    fn next_day(&self, last: Day) -> Option<Day> {
+    /// The oldest day that a table lacks and can get in this run.
+    fn next_day(&self) -> Option<Day> {
         STEPS
             .iter()
             .filter_map(|step| {
                 let at = self.0.get(step.table)?;
                 let day = at.done + 1;
-                (at.done < last && at.runs && self.reaches(step.table, day)).then_some(day)
+                (Some(day) <= at.last && at.runs && self.reaches(step.table, day)).then_some(day)
             })
             .min()
     }
@@ -232,7 +270,14 @@ impl Tables {
     fn is_next(&self, step: &Step, day: Day) -> bool {
         self.0
             .get(step.table)
-            .is_some_and(|at| at.runs && at.done + 1 == day)
+            .is_some_and(|at| at.runs && at.done + 1 == day && Some(day) <= at.last)
+    }
+
+    /// Whether a table of insert days gets `day` in this run.
+    fn starts_insert_day(&self, day: Day) -> bool {
+        STEPS.iter().any(|step| {
+            !step.of_census() && self.is_next(step, day) && self.reaches(step.table, day)
+        })
     }
 
     /// Whether a step of `day` reads the working tables.

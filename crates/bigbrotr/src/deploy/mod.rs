@@ -43,7 +43,7 @@ enum ConfigEnvFormat {
 fn checked(file: &Path) -> Checked {
     let seeds = crate::config::seeds::Seeds::load();
     let mut checked = crate::config::check(file, crate::date::today(), seeds);
-    checked.key_files(|file| crate::key::exists(file, |name| std::env::var(name).ok()));
+    checked.key_files(|name| std::env::var(name).ok());
     checked
 }
 
@@ -68,28 +68,26 @@ fn write(global: &Global) -> Result<env::Written, Failure> {
     })
 }
 
-/// Whether `path` is the key file of the install folder that the working folder is, there or not.
+/// Whether `path` is a file in `secrets/` of the install folder that the working folder is, there or not.
 fn is_of_here(path: &Path) -> bool {
     let real = |path: &Path| std::fs::canonicalize(path.parent()?).ok();
-    let own = Path::new(env::IDENTITY);
     env::is_install_folder()
-        && path.file_name() == own.file_name()
-        && real(path).is_some_and(|folder| real(own) == Some(folder))
+        && real(path).is_some_and(|folder| real(Path::new(env::IDENTITY)) == Some(folder))
 }
 
-/// Whom `bigbrotr key` gives the key file `path`, and whose it is before.
-pub(crate) fn owner_of_key(path: &Path) -> Result<owner::Owner, Failure> {
+/// Whose the key file `path` is, and whom `bigbrotr key` gives it.
+pub(crate) fn owner_of_key(path: &Path) -> Result<owner::Owner, env::Refusal> {
     if is_of_here(path) {
-        Ok(env::owner_here()?)
+        env::owner_here()
     } else {
         Ok(owner::Owner::default())
     }
 }
 
 /// `config env` after a new key at `path`, so `.env` names it: the files that it wrote. None for a key that is not the
-/// one of an install folder that the working folder is: no `.env` names it.
+/// identity key of an install folder that the working folder is: no `.env` names it.
 pub(crate) fn after_key(global: &Global, path: &Path) -> Result<Vec<String>, Failure> {
-    if is_of_here(path) {
+    if path.file_name() == Path::new(env::IDENTITY).file_name() && is_of_here(path) {
         write(global).map(|written| written.files)
     } else {
         Ok(Vec::new())

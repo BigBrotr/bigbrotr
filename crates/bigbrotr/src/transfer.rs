@@ -17,6 +17,7 @@ use crate::cli::{Failure, Global, Out};
 use crate::config::{self, Identity};
 use crate::deploy::owner::Owner;
 use crate::key;
+use crate::login::User;
 use crate::render::inert;
 
 pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
@@ -46,7 +47,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
         },
         Name::Import | Name::Refetch => Source::default(),
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

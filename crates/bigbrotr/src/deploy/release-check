@@ -1,0 +1,31 @@
+#!/bin/sh
+# release-check SHA CONFIG_DIR
+# What has to hold before a release is built (docs/spec/code.md#ci, docs/spec/census.md#seeds): ci.yml has a green push
+# run of the commit SHA, the files seeds.txt and cdn-ranges.txt of CONFIG_DIR are at most 60 days old by their header,
+# and the seed list has one URL per host, which keeps every alias out. Exit 1 names each rule that does not hold.
+set -eu
+[ $# -eq 2 ] || { echo "usage: release-check SHA CONFIG_DIR" >&2; exit 2; }
+sha=$1 config=$2 days=60 failed=0
+no() { echo "release-check: $*" >&2; failed=1; }
+
+green=$(gh run list --workflow ci.yml --event push --branch dev --commit "$sha" --status success --limit 1 \
+  --json headSha --jq '.[0].headSha // ""') || green=
+[ "$green" = "$sha" ] || no "no green push run of ci.yml for the commit $sha"
+
+today=$(date -u +%s)
+for file in "$config/seeds.txt" "$config/cdn-ranges.txt"; do
+  [ -s "$file" ] || { no "$file is missing"; continue; }
+  # `date` reads many forms, so the form is checked first.
+  date=$(sed -n 's/^# date: \([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)$/\1/p' "$file" | head -n 1)
+  made=$([ -n "$date" ] && date -u -d "$date" +%s 2> /dev/null) || { no "$file has no line \"# date: YYYY-MM-DD\""; continue; }
+  age=$(((today - made) / 86400))
+  [ "$made" -le "$today" ] || no "$file has a date after today: $date"
+  [ "$age" -le "$days" ] || no "$file is $age days old ($date), more than $days: refresh it with gates/seeds"
+done
+
+if [ -s "$config/seeds.txt" ]; then
+  twice=$(awk '!/^#/ && NF { host = tolower($1); sub(/^[a-z]+:\/\//, "", host); sub(/[\/?].*/, "", host)
+    sub(/:[0-9]+$/, "", host); sub(/\.$/, "", host); if (seen[host]++ == 1) print host }' "$config/seeds.txt")
+  [ -z "$twice" ] || no "more than one URL on a host in $config/seeds.txt: $(echo "$twice" | tr '\n' ' ')"
+fi
+exit "$failed"

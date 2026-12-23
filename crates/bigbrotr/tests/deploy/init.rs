@@ -1,6 +1,6 @@
 //! `bigbrotr init` in a container as the install page runs it, and the wrapper that it writes, on real containers
-//! (docs/spec/cli.md#init, docs/spec/deploy.md#static-binary). The release compose.yaml is the block of
-//! docs/spec/deploy.md#compose-yaml, mounted where the image of the release holds it.
+//! (docs/spec/cli.md#init, docs/spec/deploy.md#static-binary). The release compose.yaml is
+//! mounted where the image of the release holds it.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -11,14 +11,14 @@ use bigbrotr_store::testkit::fresh_name;
 use serde_json::{Value, json};
 
 use super::Removed;
-use super::cli::spec_compose;
 use super::generated::{BASE, BIN, SEEDS, mounts, this_build};
+use super::stack::release_compose;
 
 /// `docker run … init FLAGS --json` in the folder `dir` of the host: the exit code and the document.
 fn init(dir: &Path, flags: &[&str]) -> (i32, Value) {
     let own = fs::metadata(dir).unwrap();
     let release = dir.with_file_name("release.yaml");
-    fs::write(&release, spec_compose()).unwrap();
+    fs::write(&release, release_compose()).unwrap();
     let mut run = Command::new("docker");
     run.args(["run", "--rm", "--network", "none", "-w", "/work", "--user"])
         .arg(format!("{}:{}", own.uid(), own.gid()))
@@ -121,7 +121,7 @@ fn wrapper_from_any_folder() {
     assert!(doc["data"]["free_bytes"].as_u64().unwrap() > 0, "{doc}");
     assert_eq!(
         fs::read_to_string(dir.join("compose.yaml")).unwrap(),
-        spec_compose()
+        release_compose()
     );
     let env = fs::read_to_string(dir.join(".env")).unwrap();
     assert!(env.contains("\nBIGBROTR_INSTANCE='my relays' "), "{env}");
@@ -213,7 +213,7 @@ impl Machine {
     /// With the binary, its seed list and the `compose.yaml` of the release, and with root as its user.
     fn new(name: &str, at: &Path, flags: &[&str]) -> Machine {
         let release = at.join("release.yaml");
-        fs::write(&release, spec_compose()).unwrap();
+        fs::write(&release, release_compose()).unwrap();
         let mut run = Command::new("docker");
         run.args([
             "run",
@@ -406,6 +406,17 @@ fn as_root() {
         ],
     );
     machine.done("0:0", &[BIN, "key", "show"]);
+    // The other key files: `config env` reads the one that a value needs, and compares it with the rest.
+    for key in ["probe", "nip85"] {
+        machine.done("0:0", &[BIN, "-c", "bigbrotr.toml", "key", "new", key]);
+    }
+    let probe = "printf '\\n[census]\\nwrite_probe = true\\n' >> bigbrotr.toml";
+    machine.done("0:0", &["sh", "-c", probe]);
+    machine.done("0:0", &env);
+    let shown = machine.done("0:0", &[BIN, "-c", "bigbrotr.toml", "key", "show"]);
+    for path in ["secrets/probe_key", "secrets/nip85_key"] {
+        assert!(shown.contains(path), "{path}: {shown}");
+    }
     machine.done("0:0", &["rm", "secrets/ch_reader"]);
     machine.done("0:0", &[BIN, "init", "--secrets"]);
     let paths = all_given();
@@ -473,6 +484,7 @@ fn root_follows_no_link() {
     let env = [BIN, "-c", "bigbrotr.toml", "config", "env"];
     let toml = [BIN, "-c", "bigbrotr.toml", "key"];
     let new = [&toml[..], &["new", "identity", "--confirm", "identity"]].concat();
+    let probe = [&toml[..], &["new", "probe"]].concat();
     // Without this file the program is on the host, where each folder has its own name.
     root("mv /.dockerenv /dockerenv && mkdir -m 755 /srv/root");
 
@@ -507,6 +519,7 @@ fn root_follows_no_link() {
         (".env", "/srv/root/env", "cp -p old /srv/root/env", &env),
         ("secrets", ROOT, "true", &secrets),
         ("secrets", ROOT, "cp -p old/* /srv/root/", &new),
+        ("secrets", ROOT, "cp -p old/* /srv/root/", &probe),
         (
             "compose.yaml",
             "/srv/root/own",

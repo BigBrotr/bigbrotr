@@ -8,8 +8,8 @@ use crate::stats::day;
 use crate::stats::run::{self, Job};
 
 /// The last insert day that a folder can hold: the last one that every table of the job of an insert day holds. Not one
-/// of them: a locator, whose rebuild writes the day 0, `relay_health_day`, whose days are those of the checks, and a
-/// table of months. A table of the statistics files has to be there, and counts also while its last step has failed: a
+/// of them: a locator, whose rebuild writes the day 0, `relay_health_day` and `relay_reach`, whose days are those of the
+/// census, and a table of months. A table of the statistics files has to be there, and counts also while its last step has failed: a
 /// later cut would lack its days. `after` is the last day of the folder before this one: then a later day must be
 /// closed. Refused with the first day that can be exported when none is.
 pub(super) async fn last_day(job: Job<'_>, after: Option<u16>) -> Result<u16, Error> {
@@ -19,7 +19,7 @@ pub(super) async fn last_day(job: Job<'_>, after: Option<u16>) -> Result<u16, Er
                    minOrNullIf(done_ins, state = 'ok' OR state = 'failed' AND tbl IN {read:Array(String)})) \
          FROM derived_state FINAL WHERE tbl IN {tables:Array(String)}",
         &[
-            ("tables", day::tables().into()),
+            ("tables", day::tables_of_insert_days().into()),
             ("read", stats::READ.to_vec().into()),
         ],
         "export.cut",

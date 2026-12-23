@@ -1,6 +1,7 @@
 //! `prune` beside a real import and after one (docs/spec/collect.md#prune-pause; docs/spec/data.md#prune, "One import
 //! run").
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use bigbrotr_store::ops::{OpsReport, doctor};
 use bigbrotr_store::pg::rows::governor::Bulk;
 
 use crate::fixture::{CUT, NOV, OCT, Stored, stored};
-use crate::import::{Here, collect, folder_of, governor, line, session, write_dump};
+use crate::import::{Here, collect, folder_of, line, session, waits_for_go_ahead, write_dump};
 
 /// `doctor` finds nothing, and exits 0.
 async fn doctor_clean(here: &Here) {
@@ -23,9 +24,9 @@ async fn doctor_clean(here: &Here) {
 
 // Property: an import that waits for the go-ahead under a disk guard does not hold up `prune --before`, the way out of a
 // full disk: with no block written it frees its job lock for the prune, which removes the month and ends `done`, and then
-// takes the lock again and writes every row. Collect plays its part of the pause here: once the import has given way it
-// frees its own lock. Source of truth: docs/spec/flow.md#disk, docs/spec/collect.md#prune-pause (step 3), the locks of
-// `pg_locks` and the lines written here.
+// takes the lock again and writes every row. The test plays collect: its ticks say `stop` until the import waits for the
+// go-ahead, and it frees its own lock once the import has given way. Source of truth: docs/spec/flow.md#disk,
+// docs/spec/collect.md#prune-pause (step 3), the locks of `pg_locks` and the lines written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn passes_an_import_that_waits() {
     let here = Here::new().await;
@@ -36,16 +37,19 @@ async fn passes_an_import_that_waits() {
     here.import(&old, Some("old")).await.unwrap();
 
     let guarded = collect(&here.db).await;
-    governor(&guarded, Bulk::Stop).await;
     let watcher = session(&here.db).await;
-    let import_lock = async |held: bool| {
-        let sql = "SELECT count(*) > 0 FROM pg_locks WHERE locktype = 'advisory' AND granted \
+    let lock_free = async {
+        let sql = "SELECT NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted \
              AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-             AND ((classid::bigint << 32) | objid::bigint) = hashtext('import:2')::bigint";
-        while watcher.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) != held {}
+             AND ((classid::bigint << 32) | objid::bigint) = hashtext('import:2')::bigint)";
+        while !watcher.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     };
+    let awaited = Cell::new("the import waits for the go-ahead");
     let pruned = async {
-        import_lock(true).await;
+        waits_for_go_ahead(&guarded, Bulk::Stop, 2).await;
+        awaited.set("the import frees its job lock for the prune");
         let month = Month::parse("2026-11").unwrap();
         let prune = prune::before(
             here.db.store(),
@@ -55,17 +59,20 @@ async fn passes_an_import_that_waits() {
             false,
         );
         let given_way = async {
-            import_lock(false).await;
+            lock_free.await;
             let blocks = "SELECT count(*)::text FROM batch WHERE writer = 'import:2'";
             assert_eq!(here.pg(blocks).await, ["0"]);
+            awaited.set("the prune ends once collect is gone");
             drop(guarded);
         };
-        tokio::join!(prune, given_way).0.unwrap()
+        let pruned = tokio::join!(prune, given_way).0.unwrap();
+        awaited.set("the import ends after the prune");
+        pruned
     };
     let both = async { tokio::join!(here.import(&new, Some("new")), pruned) };
     let (import, pruned) = tokio::time::timeout(Duration::from_secs(120), Box::pin(both))
         .await
-        .expect("the import gives way and the prune ends");
+        .unwrap_or_else(|_| panic!("not in 120 s: {}", awaited.get()));
 
     assert_eq!((pruned.id, pruned.months), (Some(1), vec![202_610]));
     let (report, _) = import.unwrap();

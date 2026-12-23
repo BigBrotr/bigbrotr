@@ -601,6 +601,16 @@ async fn no_closed_day() {
     for (table, key, when) in [
         ("events", "id", "ins"),
         ("sightings", "(id, relay, method, src)", "ins"),
+        (
+            "transitions",
+            "(created_at, id, relay, at)",
+            "toUInt16(toDate(at, 'UTC'))",
+        ),
+        (
+            "retention",
+            "(relay, at, session)",
+            "toUInt16(toDate(at, 'UTC'))",
+        ),
         ("samples", "(relay, session, id)", "ins"),
         ("sessions", "id", "toUInt16(toDate(ended, 'UTC'))"),
         ("checks", "(type, relay, at)", "toUInt16(toDate(at, 'UTC'))"),
@@ -2389,7 +2399,8 @@ fn of_folders(dir: &Path, folders: &[&str]) -> [Vec<String>; 2] {
 // name events of the first folder by id, by coordinate and by a vanish; an expiration ends between two cuts. Over the
 // three folders `bb.event` and `bb.sighting` hold every row once and equal the views of the installation at the last
 // cut, marks included, in any order of the list and with a folder named twice or by two paths; a statistics view counts
-// once. Source of truth: the views of the installation, and for one expiration after the last cut, which is in the past now, this test.
+// once. So do the changes and the horizons that audits found on that relay, one of them in each of two folders, and with
+// a folder of the whole time beside them. Source of truth: the views of the installation, and for one expiration after the last cut, which is in the past now, this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delta_reads_as_one() {
     let [x, y] = [6, 7].map(author);
@@ -2421,8 +2432,29 @@ async fn delta_reads_as_one() {
             .unwrap();
         manifest.unwrap()
     };
+    // an audit of the day `day` on the address 3, which is an alias of A here and one of B at the last cut
+    let audit = async |day: i32, change: &str, session: u64| {
+        let at = format!(
+            "fromUnixTimestamp64Milli({})",
+            i64::from(day) * 86_400_000 + 7
+        );
+        rig.ch(&format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+             VALUES ({}, unhex('{}'), 3, {at}, '{change}', {session})",
+            views::NOV + 200,
+            id(81)
+        ))
+        .await;
+        rig.ch(&format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
+             VALUES (3, {at}, {session}, 'anon', {DEC} - 9, {DEC}, {session})"
+        ))
+        .await;
+    };
+    audit(LAST, "gone", 21).await;
     export_of("base", None, LAST).await;
 
+    audit(one, "back", 22).await;
     rig.write(&[
         ev(1, &x, views::NOV + 1, 90, one),
         // from B, from the alias of the address that it came from, and on that address again
@@ -2449,7 +2481,23 @@ async fn delta_reads_as_one() {
         .await;
     rig.run(two).await;
     export_of("two", Some("one"), two).await;
+    export_of("again", None, two).await;
     let [mut events, sightings] = of_instance(&rig).await;
+    let audits = [
+        (
+            "transition",
+            "id, created_at, relay, change, {ms}(observed_at), session",
+        ),
+        (
+            "retention",
+            "relay, access, {ms}(observed_at), session, t_from, t_min, gone_events",
+        ),
+    ];
+    let mut audited = Vec::new();
+    for (view, columns) in audits {
+        let columns = columns.replace("{ms}", "toUnixTimestamp64Milli");
+        audited.push(read(&rig, &format!("SELECT {columns} FROM bb.{view}")).await);
+    }
     // on the installation `expired` is true now, and in a folder at its cut
     let later = events.iter_mut().find(|l| l.starts_with(&id(87))).unwrap();
     *later = later.replace(" true", " false");
@@ -2469,6 +2517,21 @@ async fn delta_reads_as_one() {
             counts,
             "{folders:?}"
         );
+    }
+    for folders in [&three[..], &twice[..], &["../base", "../again", "../one"]] {
+        for ((view, columns), want) in audits.iter().zip(&audited) {
+            assert!(
+                want.len() == 2 && want.iter().all(|row| row.contains(B)),
+                "{want:?}"
+            );
+            let columns = columns.replace("{ms}", "epoch_ms");
+            let sql = format!("SELECT concat_ws(' ', {columns}) FROM bb.{view}");
+            assert_eq!(
+                over(&dir.join("one"), folders, &sql),
+                *want,
+                "{view} {folders:?}"
+            );
+        }
     }
     // the marks and the alias are those of the last cut, not of the folder of the row
     let marked = |folders: &[&str]| {
@@ -2666,7 +2729,8 @@ const HIDDEN: &str = "wss://b.example/…";
 /// The record of the fixture with a second secret path on the host of `SECRET`, of which `SECRET` is a prefix and which
 /// holds as much of each day, and with a third one, an alias of the first relay; and one more event of the first relay
 /// and of the second secret path, whose level is lean. Relays name the secret in the texts of their checks: as a path
-/// with no scheme, alone, in capitals, cut at the end, and from a host with no secret, which also wrote texts without it.
+/// with no scheme, alone, in capitals, cut at the end, and from a host with no secret, which also wrote texts without it;
+/// and in their NIP-11 documents, one of them of that host. An audit found each of the three paths changed, with a horizon.
 pub(crate) async fn with_secret_paths() -> TempDb {
     let db = fixture::record().await;
     let event = Stored {
@@ -2698,7 +2762,8 @@ pub(crate) async fn with_secret_paths() -> TempDb {
     for sql in [
         format!(
             "INSERT INTO relays VALUES (6, '{SECRET}/inbox', 'clearnet', 2, 1, 1, {known}, 'seed'), \
-             (7, '{}', 'clearnet', 1, 1, 1, {known}, 'seed')",
+             (7, '{}', 'clearnet', 1, 1, 1, {known}, 'seed'), \
+             (8, 'wss://c.example', 'clearnet', 3, 1, 0, {known}, 'seed')",
             SECRET.replace("b.example", "a.example")
         ),
         format!("INSERT INTO relay_canon VALUES (7, 1, 1, {known}, 'alias-test')"),
@@ -2710,6 +2775,12 @@ pub(crate) async fn with_secret_paths() -> TempDb {
         "INSERT INTO relay_kind_month SELECT 6, * EXCEPT relay FROM relay_kind_month FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO sessions SELECT id + 10, 6, * EXCEPT (id, relay) FROM sessions FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO samples SELECT 6, * EXCEPT relay FROM samples FINAL WHERE relay = 2".to_owned(),
+        "INSERT INTO transitions SELECT * REPLACE (arrayJoin([6, 7]) AS relay, 20 + relay AS session) FROM transitions FINAL \
+         WHERE relay = 3"
+            .to_owned(),
+        "INSERT INTO retention SELECT * REPLACE (arrayJoin([6, 7]) AS relay, 20 + relay AS session) FROM retention \
+         WHERE relay = 3"
+            .to_owned(),
         "INSERT INTO checks SELECT * REPLACE (6 AS relay) FROM checks WHERE relay = 3".to_owned(),
         "INSERT INTO hosts VALUES (3, 'c.example', 'clearnet')".to_owned(),
         format!(
@@ -2724,6 +2795,17 @@ pub(crate) async fn with_secret_paths() -> TempDb {
               '1.1 varnish (Varnish/6.0)', 'Wed, 21 Oct 2026 07:28:00 GMT', 'challenge')",
             token.to_uppercase(),
             &token[..18],
+            at = format_args!("fromUnixTimestamp64Milli({})", i64::from(CUT) * 86_400_000 + 9),
+        ),
+        format!(
+            "INSERT INTO docs VALUES \
+             (unhex(repeat('d3', 32)), '{{}}', {known}, '{{\"software\":\"b.example/{token}\",\"version\":\"1.0.4\"}}', 1), \
+             (unhex(repeat('d4', 32)), '{{}}', {known}, '{{\"software\":\"strfry\",\"version\":\"{token}\"}}', 1)"
+        ),
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc) VALUES \
+             ('nip11', 2, 3, {at}, 4, 1, 1, 'ok', unhex(repeat('d4', 32))), \
+             ('nip11', 3, 8, {at}, 4, 1, 1, 'ok', unhex(repeat('d3', 32)))",
             at = format_args!("fromUnixTimestamp64Milli({})", i64::from(CUT) * 86_400_000 + 9),
         ),
     ] {
@@ -2847,8 +2929,10 @@ async fn public_leaves_out() {
             "relay_day",
             "relay_kind_month",
             "relays",
+            "retention",
             "samples",
-            "sessions"
+            "sessions",
+            "transitions"
         ]
         .map(str::to_owned)
         .into()
@@ -2872,6 +2956,38 @@ async fn public_leaves_out() {
         ]
     );
     assert_eq!(rows(&whole, told).len(), 4);
+    let stated = "SELECT concat_ws(' ', relay_id, coalesce(software, '-'), coalesce(version, '-')) FROM bb.relay \
+                  WHERE relay_id IN (1, 3, 8)";
+    assert_eq!(rows(&all, stated), ["1 - -", "3 - -", "8 - 1.0.4"]);
+    assert_eq!(
+        rows(&whole, stated),
+        [
+            "1 https://a.example/relay 1.0".to_owned(),
+            format!("3 strfry {token}"),
+            format!("8 b.example/{token} 1.0.4")
+        ]
+    );
+    // the audits of the two paths of one host under one name, that of the alias under its canonical relay
+    for view in ["bb.transition", "bb.retention"] {
+        let sql = format!(
+            "SELECT session, relay FROM {view} WHERE session > 20 OR relay LIKE 'wss://b.%'"
+        );
+        let own = format!("3,{HIDDEN}");
+        let of_view = if view == "bb.transition" {
+            format!("4,{HIDDEN}")
+        } else {
+            own
+        };
+        assert_eq!(
+            rows(&all, &sql),
+            [
+                format!("26,{HIDDEN}"),
+                "27,wss://a.example".to_owned(),
+                of_view
+            ],
+            "{view}"
+        );
+    }
 
     let first = fixture::events()[0].id();
     // the first secret path served it with and with no AUTH, the second with none
@@ -2919,8 +3035,8 @@ async fn public_leaves_out() {
 
 // Property: but for the secret paths a public folder is the complete one of its cut: the files that name no relay have
 // the same bytes, so a deleted event keeps its content and its mark, a kind 4 event its level and an event that names a
-// secret path its text; every other row is the row of the complete folder with that path as `/…`, a check less the texts
-// of relays (`public_leaves_out`). Two public exports of one cut are byte-identical. Source of truth: the complete folder, with the paths replaced by this test.
+// secret path its text; every other row is the row of the complete folder with that path as `/…`, a check and a relay
+// less the texts of relays (`public_leaves_out`). Two public exports of one cut are byte-identical. Source of truth: the complete folder, with the paths replaced by this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_keeps_the_record() {
     let db = with_secret_paths().await;
@@ -3001,18 +3117,23 @@ async fn public_keeps_the_record() {
                     .collect()
             };
             assert_eq!(others(&got), others(&hidden(text)), "{path}");
-        } else if path.starts_with("checks/") {
+        } else if path.starts_with("checks/") || path.starts_with("relays/") {
+            let names: &[&str] = if path.starts_with("relays/") {
+                &["software", "version"]
+            } else {
+                &[
+                    "reason_text",
+                    "server",
+                    "via",
+                    "retry_after",
+                    "cf_mitigated",
+                ]
+            };
             let less = |text: &str| -> Vec<String> {
                 let of = |line: &str| {
                     let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
-                    for name in [
-                        "reason_text",
-                        "server",
-                        "via",
-                        "retry_after",
-                        "cf_mitigated",
-                    ] {
-                        assert!(row.as_object_mut().unwrap().remove(name).is_some());
+                    for name in names {
+                        assert!(row.as_object_mut().unwrap().remove(*name).is_some());
                     }
                     row.to_string()
                 };

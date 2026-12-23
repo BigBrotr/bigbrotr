@@ -288,6 +288,49 @@ async fn late_rebuild_after_7_days() {
     assert!(trigger().await.is_none());
 }
 
+// Property: with no mark of a raise, the end of a refetch of kind 5 or 62 has `deletion` built again at the next check,
+// once, with the targets of the request that is richer now. A refetch that runs or was cancelled, and one of another
+// kind, bring no rebuild. Source of truth: docs/spec/statistics.md#level-raise, rule 5, and the requests written here.
+#[tokio::test]
+async fn deletion_follows_a_refetch() {
+    let rig = crate::rebuild::rig().await;
+    let request = |n: u64, kind: u16| Ev::new(kind, &hex32(1, n), T, &hex32(2, n), D);
+    let (deletion, vanish) = (request(1, 5), request(2, 62));
+    rig.write(&[deletion.clone().level("meta"), vanish.clone().level("meta")])
+        .await;
+    rig.run(D).await;
+    let refetch = async |kind: u16, state: &str| {
+        rig.pg(&format!(
+            "INSERT INTO job (name, state, started, ended) VALUES ('refetch:{kind}', '{state}', now(), \
+             CASE '{state}' WHEN 'running' THEN NULL ELSE now() END)"
+        ))
+        .await;
+    };
+    let trigger = async || rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
+    let targets = async || {
+        rig.read("SELECT concat(tk, ':', scope, ':', lower(hex(target))) FROM deletion ORDER BY tk")
+            .await
+    };
+    rig.write(&[deletion.tag(&["e", &hex32(3, 3)])]).await;
+    for (kind, state) in [(7, "done"), (5, "failed"), (5, "running")] {
+        refetch(kind, state).await;
+        assert!(trigger().await.is_none(), "{kind} {state}");
+    }
+    refetch(5, "done").await;
+    assert!(trigger().await.unwrap().failed.is_empty());
+    let deleted = format!("e::{}", hex32(3, 3));
+    // a vanish with no relay tag marks nothing
+    let vanished = |scope: &str| format!("v:{scope}:{}", hex32(1, 2));
+    assert_eq!(targets().await, [deleted.clone(), vanished("none")]);
+    assert!(trigger().await.is_none());
+
+    rig.write(&[vanish.tag(&["relay", "ALL_RELAYS"])]).await;
+    refetch(62, "done").await;
+    assert!(trigger().await.is_some());
+    assert_eq!(targets().await, [deleted, vanished("")]);
+    assert!(trigger().await.is_none());
+}
+
 /// The live copy of `e` that relay 1 served at `recv_ms`, kept at `level`.
 fn live(e: &Event, recv_ms: i64, level: Level) -> Admitted {
     let raw = e.to_json();

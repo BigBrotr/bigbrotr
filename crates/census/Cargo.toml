@@ -15,6 +15,8 @@ bigbrotr-store.workspace = true
 clap.workspace = true
 # StreamExt::next and SinkExt::send, the only read and write of the socket that net::dial returns.
 futures-util.workspace = true
+# The files of `[census] geo_database` and `asn_database` (`places`).
+maxminddb.workspace = true
 prometheus-client.workspace = true
 # The spread of a refusal pause (docs/spec/collect.md#backoff), as net draws it.
 rand.workspace = true
@@ -26,6 +28,8 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 # The frames of the socket that net::dial returns.
 tokio-tungstenite.workspace = true
 tracing.workspace = true
+# The fields of a certificate (`certificates`).
+x509-cert.workspace = true
 
 [dev-dependencies]
 # Test builds only: the loopback allow list of the dial guard, and replay relays (docs/spec/code.md#replay).
@@ -33,6 +37,9 @@ bigbrotr-net = { workspace = true, features = ["test-dial"] }
 bigbrotr-replay.workspace = true
 # TempDb and the census writer as the user census (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
+# The TLS front of the tests of net, a file that the tests of the `ssl` check share.
+rustls.workspace = true
+tokio-rustls.workspace = true
 # test-util: the paused clock of the test of the pace of a validation pass (`validate::seeds_paced`).
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 

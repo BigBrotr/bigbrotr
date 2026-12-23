@@ -27,6 +27,7 @@ pub(crate) use self::release::Version;
 use self::release::{Build, NotTaken, build_of, can_take, images, verify};
 use crate::cli::{Action, Class, Confirm, Failure, Global, Out, UpgradeArgs};
 use crate::deploy::owner::Owner;
+use crate::login::User;
 use crate::{config, deploy, render};
 
 const COMPOSE: &str = "compose.yaml";
@@ -253,13 +254,15 @@ fn backup(tag: String, global: &Global, out: &Out) -> Result<RunDoc, u8> {
     };
     let run = StoreCmd::Ops(OpsCmd::Backup(run));
     let run = crate::with_file(run, global, config::seeds::Seeds::load);
-    crate::with_store(out, async |store| match run.run(&store).await {
-        Ok(bigbrotr_store::Report::Ops(OpsReport::Backup(BackupReport::Run(doc)))) => Ok(doc),
-        Ok(_) => Err(Failure::internal(
-            "the backup gave another report".into(),
-            "a backup run ends with its own document".into(),
-        )),
-        Err(e) => Err(Failure::store(&e)),
+    crate::with_store(User::Admin, out, async |store| {
+        match run.run(&store).await {
+            Ok(bigbrotr_store::Report::Ops(OpsReport::Backup(BackupReport::Run(doc)))) => Ok(doc),
+            Ok(_) => Err(Failure::internal(
+                "the backup gave another report".into(),
+                "a backup run ends with its own document".into(),
+            )),
+            Err(e) => Err(Failure::store(&e)),
+        }
     })
 }
 

@@ -852,7 +852,8 @@ impl<'s> Work<'s> {
     }
 
     /// The `imports` row of the run: with `ended` 0 and no count while it runs, so a sighting that is there names its
-    /// source, and at the end the row that takes its place.
+    /// source, and at the end the row that takes its place. Each has the kinds at `meta` that the row before it names,
+    /// of an earlier process too: a new run has none, and the writer adds them.
     async fn row(&self, source: &Source, ended_ms: Option<i64>) -> Result<(), Stop> {
         const KIND: &str = "import.row";
         let progress = &self.progress;
@@ -894,7 +895,8 @@ impl<'s> Work<'s> {
         let sql = "INSERT INTO imports SELECT {id:UInt16}, {job:UInt64}, {source:String}, {format:String}, \
                    {relay:UInt32}, {alias_map:String}, fromUnixTimestamp64Milli({started:Int64}), \
                    fromUnixTimestamp64Milli({ended:Int64}), {events:UInt64}, {sightings:UInt64}, \
-                   {not_verifiable:UInt64}, {rejected:UInt64}";
+                   {not_verifiable:UInt64}, {rejected:UInt64}, \
+                   arrayFlatten((SELECT groupArray(meta_kinds) FROM imports FINAL WHERE id = {id:UInt16}))";
         let query = self
             .run
             .job

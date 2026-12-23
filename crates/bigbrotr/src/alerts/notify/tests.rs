@@ -184,7 +184,7 @@ async fn notify_delivers() {
     let rule = super::super::rule("RecordPartBroken").unwrap();
     let line = format!(
         "[attic] critical · RecordPartBroken: 1 broken or unexpected parts of record tables · \
-         fix: bigbrotr doctor --json · {}",
+         fix: bigbrotr doctor --report · {}",
         anchor("RecordPartBroken")
     );
     assert_eq!(
@@ -203,7 +203,7 @@ async fn notify_delivers() {
             says: rule.says.into(),
             text: line.clone(),
             content: line,
-            fix: vec!["bigbrotr doctor --json".into()],
+            fix: vec!["bigbrotr doctor --report".into()],
             doc: anchor("RecordPartBroken"),
         }
     );
@@ -406,7 +406,7 @@ async fn heartbeat_stops_when_unhealthy() {
     let mut fail = calm();
     fail.roles = vec![crate::alerts::RoleRow {
         role: "collect",
-        age_ms: 31_000,
+        age_ms: Some(31_000),
         stopped: false,
         since_ms: NOW,
         restarts: 0,

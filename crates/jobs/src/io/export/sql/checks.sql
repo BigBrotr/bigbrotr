@@ -61,7 +61,9 @@ SELECT
   CAST(c.ip_edition, 'Nullable(String)') AS ip_edition,
   lower(hex(c.probe_event)) AS probe_event,
   nullIf(toString(c.probe_slot), '') AS probe_slot,
-  c.probe_age_s AS probe_age_s
+  c.probe_age_s AS probe_age_s,
+  arrayMap(x -> toString(x), c.conformance) AS conformance,
+  nullIf(c.rule_version, 0) AS rule_version
 FROM checks AS c
 WHERE toUInt16(toDate(c.at, 'UTC')) BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
   AND ({relay:UInt32} = 0

@@ -40,7 +40,7 @@ SELECT max(m.as_of) AS as_of, arg_max(m.path, (m.as_of, m.created_ms, m.path)) A
 -- /… stands for each secret path of the host: they are one relay, their own before the canonical one of an alias.
 CREATE OR REPLACE VIEW bb.relay AS
 SELECT r.relay_id, r.url, r.relay, r.network, r.state, r.state_reason, r.health, r.round_outcome, r.alias_of,
-       r.discovered_at, r.discovered_source
+       r.discovered_at, r.discovered_source, r.software, r.version
 FROM read_parquet(folder.files('relays/*.parquet'), filename = true) AS r
 JOIN folder.manifest AS m ON m.path = folder.path(r.filename, 'relays')
 QUALIFY row_number() OVER (PARTITION BY r.url ORDER BY m.as_of DESC, m.created_ms DESC, m.path DESC,

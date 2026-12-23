@@ -1,18 +1,21 @@
-//! What the REQ and NEG-OPEN filters ask relays for (docs/spec/config.md#filters), as `bigbrotr_core::policy::Kinds`
-//! gives it to the actors: the kept kinds when they are few, else all kinds with the skipped ones dropped at admission.
-//! Ephemeral kinds that a rule stores are asked live only: relays do not keep them, so history never asks for them.
+//! What the REQ and NEG-OPEN filters ask relays for (docs/spec/config.md#filters), as `bigbrotr_core::policy::Kinds` and
+//! `LiveLists` give it to the actors: the kept kinds when they are few; else live asks for the known kinds
+//! (docs/spec/collect.md#live-filter) and history for all, with the skipped ones dropped at admission. Ephemeral kinds
+//! that a rule stores are asked live only: relays do not keep them, so history never asks for them.
 
 use std::sync::Arc;
 
-use bigbrotr_core::policy::{self, EPHEMERAL};
+use bigbrotr_core::policy::{self, EPHEMERAL, LiveLists};
 use bigbrotr_core::{Kind, Level};
 
 use super::kinds::Kinds;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Filters {
-    /// The kinds that live asks for; `None`: all kinds.
+    /// The kinds that live asks for; `None`: the known kinds with `known`, else all.
     pub(crate) live: Option<Vec<u16>>,
+    /// Live lists the known kinds: those of the registry and of the record.
+    pub(crate) known: bool,
     /// The kinds that history asks for; `None`: all kinds; empty: history sends no request, because a filter with
     /// an empty kind list can read as all kinds to a relay.
     pub(crate) history: Option<Vec<u16>>,
@@ -28,6 +31,7 @@ impl Filters {
         let numbers = |asked: Option<Arc<[Kind]>>| asked.map(|l| l.iter().map(|k| k.0).collect());
         Filters {
             live: numbers(policy::Kinds::of(kinds.policy()).asked()),
+            known: LiveLists::of(kinds.policy(), []).is_some(),
             history: numbers(policy::Kinds::history(kinds.policy()).asked()),
             live_only,
         }
@@ -41,6 +45,11 @@ impl Filters {
                 json_list(kinds),
                 kinds.len()
             ),
+            None if self.known => {
+                "the kinds that a NIP names and those of the record; all kinds on a relay that \
+                                   takes no list"
+                    .into()
+            }
             None => "{\"limit\":0}: all kinds; skipped kinds dropped at admission".into(),
         }
     }

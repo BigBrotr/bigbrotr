@@ -31,7 +31,7 @@ $ bigbrotr config check
   new_connections_per_second
                 20 → collect 67 ms {dim}·{/} census 200 ms        default
                 between opens
-filters     live and history ask for all kinds;
+filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
             no operator contact

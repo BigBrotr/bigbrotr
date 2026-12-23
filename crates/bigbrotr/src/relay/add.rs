@@ -36,6 +36,7 @@ use crate::cli::{Failure, Global, Out, RelayAddArgs, Style};
 use crate::config::Relays;
 use crate::date::unix_ms;
 use crate::host::{Resolver, engine_addresses, no_address};
+use crate::login::User;
 use crate::render::form::{count, first_width, second, word};
 use crate::render::inert::{inert, inert_line};
 
@@ -132,7 +133,7 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
         Ok(inputs) => inputs,
         Err(failure) => return failure.print(out),
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

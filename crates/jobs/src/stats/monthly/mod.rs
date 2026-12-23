@@ -3,6 +3,7 @@
 //! and each run replaces the month whole (#month-replace). A month whose source was removed keeps the rows that it has
 //! (#month-kept). `whole` has the tables that need every month of each author.
 
+mod absence;
 mod author_volume;
 pub mod whole;
 
@@ -21,7 +22,7 @@ use serde_json::Value;
 
 use crate::Error;
 use crate::stats::day::step::OF_DATE;
-use crate::stats::run::place::{self, Next, Target};
+use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
     self, FROM_EVENTS, FROM_SIGHTINGS, Job, Params, Session, Sliced, count, removed, sliced, slices,
 };
@@ -39,15 +40,24 @@ const TOP_RELAYS: u32 = 1_000;
 const GROUP_CONTAINMENT: f64 = 0.99;
 const GROUP_MIN_SHARED: u64 = 10_000;
 const OVERLAP: &str = "overlap";
+/// Two tables of one run: the counts of one set of pairs, per kind and per author.
+const ABSENCE: [&str; 2] = ["selective_absence", "selective_absence_author"];
 
 /// The monthly tables, each one below the monthly tables that its file reads: a caller that takes their due months in
 /// this order runs `overlap` of a month before its `replication_month`.
-pub fn tables() -> Result<[Table; 5], Error> {
+pub fn tables() -> Result<[Table; 9], Error> {
     let table = |name, reads| -> Result<Table, Error> {
         Ok(Table {
             name,
             sql: sql::load(name)?,
             reads: Some(reads),
+        })
+    };
+    // One file makes both, so either name runs the same step.
+    let absence = |name| -> Result<Table, Error> {
+        Ok(Table {
+            name,
+            ..table(ABSENCE[0], Reads::Expected)?
         })
     };
     Ok([
@@ -56,6 +66,10 @@ pub fn tables() -> Result<[Table; 5], Error> {
         table("replication_month", Reads::Groups)?,
         table("holder_month", Reads::Ranks)?,
         table("author_volume_month", Reads::Authors)?,
+        table("deletion_compliance", Reads::Requests)?,
+        table("no_holder_left", Reads::Holders)?,
+        absence(ABSENCE[0])?,
+        absence(ABSENCE[1])?,
     ])
 }
 
@@ -72,12 +86,25 @@ pub struct Table {
 }
 
 impl Table {
+    /// The tables that a run writes, in the same order whichever of them it is for. Each one is locked, replaced, failed
+    /// and kept with the others, so all of them hold the same runs.
+    pub(super) fn step(self) -> Vec<&'static str> {
+        match self.reads {
+            Some(Reads::Expected) => ABSENCE.to_vec(),
+            _ => vec![self.name],
+        }
+    }
+
     /// The derived tables whose rows a run reads.
     pub(super) fn after(self) -> &'static [&'static str] {
         match self.reads {
             Some(Reads::Groups) => &["relay_day", OVERLAP],
             Some(Reads::Restricted) => &["relay_day", "write_relay_span"],
             Some(Reads::Authors) => &["kind_day"],
+            Some(Reads::Requests) => &["relay_day", "deletion"],
+            // `current` and `deletion` give the cause of a removal.
+            Some(Reads::Holders) => &["relay_day", "current", "deletion"],
+            Some(Reads::Expected) => &["relay_day", "current", "deletion", "write_relay_span"],
             _ => &["relay_day"],
         }
     }
@@ -91,10 +118,14 @@ impl Table {
     /// The table of the day job that says how much a month got and up to which insert day, and the file that reads it
     /// (`Growth`).
     fn grows_in(self) -> (&'static str, &'static str) {
-        if self.relays() {
-            ("relay_day", "month_pairs")
-        } else {
-            ("kind_day", "month_events")
+        match self.reads {
+            Some(Reads::Authors) => ("kind_day", "month_events"),
+            // It counts the relays that still hold an event, so a removal moves its numbers too.
+            Some(Reads::Groups) => ("relay_day", "month_pairs_held"),
+            Some(Reads::Requests | Reads::Holders | Reads::Expected) => {
+                ("relay_day", "month_audited")
+            }
+            _ => ("relay_day", "month_pairs"),
         }
     }
 
@@ -143,6 +174,13 @@ pub enum Reads {
     Ranks,
     /// No parameter: the working table of `author_volume`, which has the events of each author of the month.
     Authors,
+    /// `{restricted}`. The targets of the deletion requests, and what a check or an audit found of them later.
+    Requests,
+    /// `{restricted}`. The removals of the month with their causes, and the audits that could find one.
+    Holders,
+    /// No parameter. As `Holders`, and what each relay states and each author declares: `absence` fills its working table
+    /// with the file, and counts two tables from that.
+    Expected,
 }
 
 impl Reads {
@@ -176,13 +214,13 @@ impl Reads {
                     .unzip();
                 Ok(vec![("relays", relays.into()), ("groups", groups.into())])
             }
-            Reads::Restricted => Ok(restricted()),
+            Reads::Restricted | Reads::Requests | Reads::Holders => Ok(restricted()),
             Reads::Ranks => {
                 const FILE: &str = "holder_month_rank";
                 run::statement(job, session, sql::load(FILE)?, of, FILE).await?;
                 Ok(restricted())
             }
-            Reads::Authors => Ok(Vec::new()),
+            Reads::Authors | Reads::Expected => Ok(Vec::new()),
         }
     }
 }
@@ -207,20 +245,20 @@ type Names = BTreeMap<u32, u64>;
 #[derive(Row, Deserialize)]
 struct Growth {
     month: u32,
-    /// The pairs, or the events, up to the last insert day.
-    now: u64,
-    /// Those that it had at its last run; 0 with no run.
-    at_run: u64,
+    /// What the table reads of the month, each with its size up to the last insert day and at the last run, 0 with no
+    /// run: the pairs, or the events.
+    inputs: Vec<(u64, u64)>,
     /// A number over the NIP and the family of each kind that the month had at its last run; 0 where the rows of a table
     /// name none.
     names: u64,
 }
 
 /// The months of `table` that are due, the oldest run first and before it the months that never ran: a month that has
-/// ended runs, and runs again 30 days after its last run when it got 1% more pairs or events since, and at once when a
-/// release moved one of its kinds to another NIP or family. A month that is kept is never due, nor is one of which the
-/// table has no row, nor is any while the table is rebuilt or has no `derived` row, which a rebuild makes, nor one of
-/// `replication_month` before `overlap` ran for it.
+/// ended runs, and runs again 30 days after its last run when it got 1% more pairs or events since, or for a table that
+/// counts them after the removals when the relays removed 1% of its pairs, or for a table of what audits and checks found
+/// when the rows of one of them grew by 1%, and at once when a release moved one of its kinds to another NIP or family. A month that is kept is never due, nor is one of which the table has no row, nor is any
+/// while the table is rebuilt or has no `derived` row, which a rebuild makes, nor one of `replication_month` before
+/// `overlap` ran for it.
 pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
     let Some(row) = derived::get(&session.pg, table.name).await? else {
         return Ok(Vec::new());
@@ -248,7 +286,12 @@ pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u3
         }
         let last = runs.get(&month).copied();
         let moved = names.get(&month).copied().unwrap_or(0) != got.names;
-        if last.is_none_or(|last| moved || again(day - Day::from(last), got.now, got.at_run)) {
+        let grew = |last| {
+            let days = day - Day::from(last);
+            let mut inputs = got.inputs.iter();
+            inputs.any(|&(now, at_run)| again(days, now, at_run))
+        };
+        if last.is_none_or(|last| moved || grew(last)) {
             due.push((last, month));
         }
     }
@@ -256,9 +299,28 @@ pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u3
     Ok(due.into_iter().map(|(_, month)| month).collect())
 }
 
-/// Computes `month` of `table` from the record rows up to the last insert day that `Table::grows_in` holds, one part of
-/// at most `k` events at a time, and puts it in place of the month before. `None`: a rebuild or another run holds the
-/// table, and nothing changed.
+/// Whether `table` holds the two last ended months at the insert day `day` as their newest runs that are due at it count
+/// them: a month that waits for a run would give the value of an earlier cut.
+pub(in crate::stats) async fn stands(
+    job: Job<'_>,
+    session: &Session,
+    table: Table,
+    day: Day,
+) -> Result<bool, Error> {
+    let row = derived::get(&session.pg, table.name).await?;
+    let built = row.is_some_and(|row| row.state != State::Rebuilding);
+    if !built || as_of(session, table).await? != Some(day) {
+        return Ok(false);
+    }
+    let last = whole::last_ended(day)?;
+    let before = if last % 100 == 1 { last - 89 } else { last - 1 };
+    let due = due(job, session, table).await?;
+    Ok(!due.iter().any(|month| [last, before].contains(month)))
+}
+
+/// Computes `month` of `table`, and of the other tables of its step, from the record rows up to the last insert day that
+/// `Table::grows_in` holds, one part of at most `k` events at a time, and puts it in place of the month before. `None`: a
+/// rebuild or another run holds one of the tables, and nothing changed.
 pub async fn run(
     job: Job<'_>,
     session: &Session,
@@ -266,19 +328,33 @@ pub async fn run(
     month: u32,
     k: u64,
 ) -> Result<Option<Run>, Error> {
-    let lock = format!("rebuild:{}", table.name);
-    if !session.try_lock(&lock).await? {
-        return Ok(None);
+    let mut held = Vec::new();
+    for name in table.step() {
+        let lock = format!("rebuild:{name}");
+        if !session.try_lock(&lock).await? {
+            unlock(session, &held).await?;
+            return Ok(None);
+        }
+        held.push(lock);
     }
     let ran = locked(job, session, table, month, k).await;
     if ran.is_err() {
-        // With an engine or the session gone this write fails too, and the first error says what happened.
-        let _ = session
-            .change(job, table.name, |row| row.state = State::Failed)
-            .await;
+        for name in table.step() {
+            // With an engine or the session gone this write fails too, and the first error says what happened.
+            let _ = session
+                .change(job, name, |row| row.state = State::Failed)
+                .await;
+        }
     }
-    session.unlock(&lock).await?;
+    unlock(session, &held).await?;
     ran.map(Some)
+}
+
+async fn unlock(session: &Session, locks: &[String]) -> Result<(), Error> {
+    for lock in locks {
+        session.unlock(lock).await?;
+    }
+    Ok(())
 }
 
 /// The months of `table` that a rebuild runs, the oldest first: each one that has ended
@@ -325,20 +401,32 @@ async fn locked(
     {
         return Err(Error::NoOverlap { month });
     }
-    let next = place::next(job.store, table.name).await?;
+    let mut nexts = Vec::new();
+    for name in table.step() {
+        nexts.push(place::next(job.store, name).await?);
+    }
     let mut params = vec![("m", partition.into()), ("d", d.into())];
     if let Some(reads) = table.reads {
         params.extend(reads.params(job, session, &params).await?);
     }
     let mut names = 0;
-    if table.reads == Some(Reads::Authors) {
-        // Read before the kinds of the statement: a release that moves one between the two makes the month due.
-        let growth = growth(job, table, &Runs::from([(month, d)]), day).await?;
-        let got = growth.iter().find(|got| got.month == month);
-        names = got.map_or(0, |got| got.names);
-        author_volume::fill(job, session, table, (month, d), k).await?;
-    } else {
-        in_slices(job, session, table, &next, &params, (month, d), k).await?;
+    match table.reads {
+        Some(Reads::Authors) => {
+            // Read before the kinds of the statement: a release that moves one between the two makes the month due.
+            let growth = growth(job, table, &Runs::from([(month, d)]), day).await?;
+            let got = growth.iter().find(|got| got.month == month);
+            names = got.map_or(0, |got| got.names);
+            author_volume::fill(job, session, table, (month, d), k).await?;
+        }
+        Some(Reads::Expected) => {
+            absence::fill(job, session, table, &params, (month, d), k).await?;
+        }
+        _ => {
+            for next in &nexts {
+                let target = Target::Next(next);
+                in_slices(job, session, table, target, &params, (month, d), k).await?;
+            }
+        }
     }
     // A prune writes its row before it removes the first one. So with no row here, no statement missed a removed row.
     if let Some(prune) = source_removed(job, table, month).await? {
@@ -346,35 +434,41 @@ async fn locked(
     }
     // The rows go in place only while the lock is held: a rebuild could fill the same `<table>_next`.
     session.prove().await?;
-    place::replace_partition(job.store, next, partition).await?;
-    session
-        .change(job, table.name, |row| {
-            row.done_ins = row.done_ins.max(day);
-            // A rebuild ends its state itself, after its last month.
-            if row.state == State::Failed {
-                row.state = State::Ok;
-            }
-        })
-        .await?;
+    for next in nexts {
+        place::replace_partition(job.store, next, partition).await?;
+    }
+    for name in table.step() {
+        session
+            .change(job, name, |row| {
+                row.done_ins = row.done_ins.max(day);
+                // A rebuild ends its state itself, after its last month.
+                if row.state == State::Failed {
+                    row.state = State::Ok;
+                }
+            })
+            .await?;
+    }
     if table.reads == Some(Reads::Authors) {
         put(session, &names_of(table.name), month, names).await?;
     }
-    put(session, &monthly(table.name), month, d).await?;
+    for name in table.step() {
+        put(session, &monthly(name), month, d).await?;
+    }
     Ok(Run::Done { as_of: day })
 }
 
-/// Fills `next` with the month, one slice of `created_at` of at most `k` events at a time.
+/// Fills `target` with the month, one slice of `created_at` of at most `k` events at a time.
 async fn in_slices(
     job: Job<'_>,
     session: &Session,
     table: Table,
-    next: &Next,
+    target: Target<'_>,
     params: Params<'_>,
     (month, d): (u32, u16),
     k: u64,
 ) -> Result<(), Error> {
     let fill = Sliced {
-        target: Target::Next(next),
+        target,
         sql: table.sql,
         params,
         tables: &["events"],
@@ -396,14 +490,16 @@ async fn keep(
     prune: u64,
 ) -> Result<Run, Error> {
     let kept = i32::try_from(month).map_err(|_| Error::NoMonth { month })?;
-    session
-        .change(job, table.name, |row| {
-            if !row.kept_months.contains(&kept) {
-                row.kept_months.push(kept);
-                row.kept_months.sort_unstable();
-            }
-        })
-        .await?;
+    for name in table.step() {
+        session
+            .change(job, name, |row| {
+                if !row.kept_months.contains(&kept) {
+                    row.kept_months.push(kept);
+                    row.kept_months.sort_unstable();
+                }
+            })
+            .await?;
+    }
     Ok(Run::Kept { prune })
 }
 
@@ -469,7 +565,7 @@ async fn source_removed(job: Job<'_>, table: Table, month: u32) -> Result<Option
         .map(|&(_, prune)| prune))
 }
 
-/// Whether a month runs again `days` after its last run, with `now` pairs or events and `at_run` then.
+/// Whether a month runs again `days` after its last run, with an input of the size `now`, and `at_run` then.
 fn again(days: Day, now: u64, at_run: u64) -> bool {
     let new = u128::from(now.saturating_sub(at_run));
     days >= AGAIN_DAYS && new > 0 && new * 100 >= u128::from(at_run) * AGAIN_PERCENT
