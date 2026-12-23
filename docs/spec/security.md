@@ -59,7 +59,7 @@ Release: v0.1 onward, as in the table.
 | Live rate per relay | 500 events/s, burst 5,000 | the actor stops reading; a pause longer than 10 s ends the live session (`interrupted`) and the gap is fetched again as `req` | [collect.md#live](collect.md#live) |
 | Silence inside a request | 30 s | gap marker; permit returned | [collect.md](collect.md) |
 | Keepalive | ping every 60 s; two missed answers | socket closed | [collect.md](collect.md) |
-| NIP-77 announced ids without body | 1 M per relay | the relay loses its NIP-77 credit | [collect.md](collect.md) |
+| NIP-77 announced ids without body | 1 M per relay, fewer on a small PostgreSQL share ([flow.md#wanted-share](flow.md#wanted-share)) | the ids past it are dropped and their session covers nothing; from half of it on the relay starts no NIP-77 session until its rows go down | [collect.md#wanted-room](collect.md#wanted-room), [collect.md#limits](collect.md#limits) |
 | NIP-11 document | 1 MiB | check `fail`, nothing stored past the limit | [census.md#checks](census.md#checks) |
 | Relay URL | 2,048 characters, URL rules v1 | rejected | [census.md#url-rules](census.md#url-rules) |
 | Event reference on the command line or in the web box | hex, `note`, `nevent`, `naddr`, `kind:pubkey:d`, `npub`, `nprofile`; 1 KiB | exit 2 or `400 invalid-filter` | [cli.md#event](cli.md#event) |

@@ -834,7 +834,7 @@ mod tests {
                     assert_ne!(r.class, Class::Live, "history for a live relay");
                     assert!(
                         r.class != Class::Nip77 || r.wanted < 1_000_000,
-                        "NIP-77 credit at the wanted cap"
+                        "NIP-77 credit at `wanted_start`"
                     );
                     assert!(
                         !busy.contains(relay) && started.insert(*relay),
@@ -1020,8 +1020,8 @@ mod tests {
         }
     }
 
-    // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay at 1,000,000
-    // wanted rows gets no NIP-77 credit, a paged one still gets its walk; a live relay and credit 0 get nothing.
+    // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay with
+    // `wanted_start` rows gets no NIP-77 credit, a paged one still gets its walk; a live relay and credit 0 get nothing.
     // Source of truth: docs/spec/collect.md#scheduler rule 3 and #limits ("Ids without body", "Credit share").
     #[test]
     fn credit_to_poorest() {
@@ -1063,7 +1063,7 @@ mod tests {
                 want: vec![3, 7],
             },
             Case {
-                name: "1,000,000 wanted rows: no NIP-77 credit",
+                name: "`wanted_start` rows: no NIP-77 credit",
                 relays: vec![
                     (1, Class::Nip77, 0, 1_000_000),
                     (2, Class::Nip77, 50, 999_999),

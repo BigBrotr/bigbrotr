@@ -2,8 +2,7 @@
 //! "What waits for PostgreSQL"; #2507): live collection goes on while PostgreSQL holds them, and no long read of the
 //! runner is in front of them.
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use bigbrotr_replay::Stall;
 
 use super::asks::live_ends;
 use super::neg::{announcers_and_source, hidden, source_reconciled, wanted_rows};
@@ -161,63 +160,18 @@ async fn live_goes_on_while_announcers_wait() {
     assert_eq!(live_ends(&db, s).await.len(), 1, "the clean stop only");
 }
 
-/// A TCP proxy to the PostgreSQL of the tests. The first statement of a client above `LARGE` bytes stops in it, with
-/// all that the client sends after, until the test lets it pass.
-struct Proxy {
-    url: String,
-    /// A statement stopped.
-    stopped: watch::Receiver<bool>,
-    pass: watch::Sender<bool>,
-}
-
 /// More than any statement of the runner but the read of the rows of a session with more than 3,000 wanted ids, which
 /// has 32 B for each.
 const LARGE: u64 = 100_000;
 
-impl Proxy {
-    async fn to(db: &TempDb) -> Proxy {
-        let url = db.postgres_url();
-        let (login, rest) = url.split_once('@').expect("BB_TEST_POSTGRES as a URL");
-        let (target, name) = rest.split_once('/').unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (stop, stopped) = watch::channel(false);
-        let (pass, passes) = watch::channel(false);
-        let (target, url) = (target.to_owned(), format!("{login}@{addr}/{name}"));
-        tokio::spawn(async move {
-            while let Ok((client, _)) = listener.accept().await {
-                let server = TcpStream::connect(&target).await.unwrap();
-                let (mut from_client, mut to_client) = client.into_split();
-                let (mut from_server, mut to_server) = server.into_split();
-                let sent = Arc::new(AtomicU64::new(0));
-                let answered = Arc::clone(&sent);
-                tokio::spawn(async move {
-                    let mut buf = vec![0; 1 << 16];
-                    while let Ok(n @ 1..) = from_server.read(&mut buf).await {
-                        answered.store(0, Ordering::SeqCst);
-                        if to_client.write_all(&buf[..n]).await.is_err() {
-                            return;
-                        }
-                    }
-                });
-                let (stop, mut passes) = (stop.clone(), passes.clone());
-                tokio::spawn(async move {
-                    let mut buf = vec![0; 1 << 16];
-                    while let Ok(n @ 1..) = from_client.read(&mut buf).await {
-                        let n64 = u64::try_from(n).unwrap();
-                        if sent.fetch_add(n64, Ordering::SeqCst) + n64 > LARGE {
-                            stop.send_replace(true);
-                            let _ = passes.wait_for(|p| *p).await;
-                        }
-                        if to_server.write_all(&buf[..n]).await.is_err() {
-                            return;
-                        }
-                    }
-                });
-            }
-        });
-        Proxy { url, stopped, pass }
-    }
+/// A proxy before the PostgreSQL of `db` that holds the first statement above `LARGE`, and the URL through it.
+async fn stalled(db: &TempDb) -> (Stall, String) {
+    let url = db.postgres_url();
+    let (login, rest) = url.split_once('@').expect("BB_TEST_POSTGRES as a URL");
+    let (target, name) = rest.split_once('/').unwrap();
+    let proxy = Stall::spawn(target.to_owned(), LARGE).await.unwrap();
+    let url = format!("{login}@{}/{name}", proxy.addr());
+    (proxy, url)
 }
 
 // Property: a long read of the runner holds no statement of the stage. A announces 10,500 events of 2023-11 and serves
@@ -228,13 +182,13 @@ impl Proxy {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runner_read_holds_no_statement_of_the_stage() {
     let db = TempDb::new().await;
-    let proxy = Proxy::to(&db).await;
+    let (proxy, url) = stalled(&db).await;
     let events = hidden(&[1; 10_500]);
     let e = events[0].clone();
     let (net, relays) = announcers_and_source(&db, events, &[Hostile::AdvertisePopular]).await;
     let (a, s) = (relays[0].0, relays[1].0);
     let wiring = Wiring {
-        runner_pg: Some(proxy.url.clone()),
+        runner_pg: Some(url),
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
@@ -244,10 +198,10 @@ async fn runner_read_holds_no_statement_of_the_stage() {
     })
     .await;
     source_reconciled(&mut role, &db, s).await;
-    assert!(!*proxy.stopped.borrow());
+    assert!(!proxy.holds());
     role.release(a);
     role.until("the read of the session's rows stands", || async {
-        *proxy.stopped.borrow()
+        proxy.holds()
     })
     .await;
 
@@ -259,7 +213,7 @@ async fn runner_read_holds_no_statement_of_the_stage() {
                 .contains(&(a.0, "neg".to_owned()))
     })
     .await;
-    assert!(!*proxy.pass.borrow());
-    proxy.pass.send_replace(true);
+    assert!(proxy.holds());
+    proxy.release();
     role.stop().await;
 }
