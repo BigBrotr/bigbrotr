@@ -9,8 +9,9 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_census::canary::Canary;
+use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
+use bigbrotr_census::installation::Installation;
 use bigbrotr_census::{cycle, status};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -19,6 +20,7 @@ use bigbrotr_net::dial::{Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::{Error, Store, engine_hosts};
 use tokio::sync::oneshot;
 
@@ -38,15 +40,7 @@ use heartbeat::{Heartbeat, WRITE_WAIT};
 /// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`.
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
-    // `config check` refuses a file with no seed list, and its lines are canonical: a file that passed has them all.
-    let list: Vec<RelayUrl> = match &seeds {
-        Some(Ok(list)) => list
-            .lines
-            .iter()
-            .filter_map(|l| canonical(&l.url).ok())
-            .collect(),
-        _ => Vec::new(),
-    };
+    let list = urls(seeds.as_ref());
     let config = match config::start(&global.config, Service::Census, seeds, out) {
         Ok(start) => start.config,
         Err(code) => return code,
@@ -63,7 +57,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     let started = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
-        let held = cycle::start(&store, &Wall).await?;
+        let of = Installation::read(&store).await?;
+        let held = cycle::start(&store, &Wall, of).await?;
         let coordination = Coordination::connect(&pg).await?;
         let heartbeat =
             Heartbeat::connect(&pg, SystemTime::now(), held.fields(), WRITE_WAIT).await?;
@@ -143,6 +138,19 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     })
 }
 
+/// The URLs of the seed list. `config check` refuses a file with no seed list, and its lines are canonical: with a file
+/// that passed, they are all of them.
+fn urls(seeds: Option<&Result<Seeds, String>>) -> Vec<RelayUrl> {
+    match seeds {
+        Some(Ok(list)) => list
+            .lines
+            .iter()
+            .filter_map(|l| canonical(&l.url).ok())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The dialer of the role: the dial guard that refuses the addresses `engines` of the engines on every port (step 8 of
 /// docs/spec/census.md#dial-guard), and the one table of the process, paced at the census gap `gap`.
 pub(crate) fn net<R: Resolve>(
@@ -189,13 +197,22 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
     }
 }
 
-/// `bigbrotr.status.census/1` as of now (`status census`). The addresses beside the counts are one more read, of
-/// `checks` (`status::addresses`).
-pub(crate) async fn document(ch: &str, pg: &str) -> Result<status::CensusStatusDoc, Error> {
+/// What gives the canary pool of the census: the `[census] canary` of the file, or else the seed list.
+pub(crate) fn pools(config: &config::Config) -> Pools {
+    Pools::new(&config.canary, &urls(Seeds::load().as_ref()))
+}
+
+/// `bigbrotr.status.census/1` as of now (`status census`), with the canary pool that `pools` gives.
+pub(crate) async fn document(
+    ch: &str,
+    pg: &str,
+    pools: &mut Pools,
+) -> Result<status::CensusStatusDoc, LookupError> {
     let store = Store::connect(ch, pg).await?;
     let read = store.census_status().await?;
-    let addresses = status::addresses(&store).await?;
-    Ok(status::document(&read, &addresses, now_ms()))
+    let as_of = now_ms();
+    let beside = status::beside(&store, &read, pools, as_of).await?;
+    Ok(status::document(&read, &beside, as_of))
 }
 
 /// `bigbrotr health census`: exit 0 when ready, else 1 with one line on stderr. One try: Compose runs it again.

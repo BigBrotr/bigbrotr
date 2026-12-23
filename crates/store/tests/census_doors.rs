@@ -526,6 +526,16 @@ async fn lock_waits_for_the_earlier_insert() {
     drop(census.census_lock().await.unwrap());
 }
 
+fn health(word: &str) -> Health {
+    match word {
+        "up" => Health::Up,
+        "flaky" => Health::Flaky,
+        "down" => Health::Down,
+        "unknown" => Health::Unknown,
+        _ => panic!("{word}"),
+    }
+}
+
 /// The rows of `status census` that the test counts with its own SQL: relays by state and health in the order of the
 /// stored words, candidates waiting and expired, rounds `unknown`, `checks` rows.
 async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
@@ -534,13 +544,6 @@ async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
         "dormant" => RelayState::Dormant,
         "alias" => RelayState::Alias,
         "blocked" => RelayState::Blocked,
-        _ => panic!("{w}"),
-    };
-    let health = |w: &str| match w {
-        "up" => Health::Up,
-        "flaky" => Health::Flaky,
-        "down" => Health::Down,
-        "unknown" => Health::Unknown,
         _ => panic!("{w}"),
     };
     let pg = db.postgres();
@@ -648,9 +651,11 @@ async fn latest(db: &TempDb, kind: &str, relay: u32, at_ms: i64) {
 
 // Property: each field of `status census` equals the test's own count (docs/spec/census.md#reading, the v0.3 lines),
 // read by the census with the ClickHouse user `census`: the relays of every pair of state and health (an import pseudo
-// relay among them), the candidates waiting and expired, the newest `rounds` row by number (inserted first), the
-// rounds `unknown`, every `checks` row (of the census and of collect), and the newest `open` or `read` of
-// `relay_latest` (a newer `nip11` row is not one). The holder: none with no lock, none for a session that holds the
+// relay among them), the health and the start of each run of refusals of an `active` relay (the runs of `dormant` ones
+// are not among them), the `dormant` relays whose newest change has the reason `refused-30d` (not one that was refused
+// earlier and is dormant with `down-7d` now), the candidates waiting and expired, the newest `rounds` row by number
+// (inserted first), the rounds `unknown`, every `checks` row (of the census and of collect), and the newest `open` or
+// `read` of `relay_latest` (a newer `nip11` row is not one). The holder: none with no lock, none for a session that holds the
 // key shared, and with the census lock the `backend_start` of the pid that holds the key. Source of truth: the SQL of
 // this file on the seeded rows, pg_locks and pg_stat_activity.
 #[tokio::test]
@@ -660,7 +665,8 @@ async fn status_equals_sql() {
     let empty = census.census_status().await.unwrap();
     assert_eq!(
         (
-            empty.relays.len(),
+            (empty.relays.len(), empty.refused.len()),
+            empty.dormant_refused,
             empty.candidates_waiting,
             empty.candidates_expired,
             empty.holder,
@@ -669,7 +675,7 @@ async fn status_equals_sql() {
             empty.checks_rows,
             empty.last_check_ms
         ),
-        (0, 0, 0, None, &None, 0, 0, None)
+        ((0, 0), 0, 0, 0, None, &None, 0, 0, None)
     );
 
     db.postgres()
@@ -687,7 +693,15 @@ async fn status_equals_sql() {
              VALUES ('import:7', 1, NULL, 'import', 'active', 'unknown', now(), now(), 'import:7'); \
              INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
              SELECT 'wss://c' || n || '.example.com', 'clearnet', now(), 'seed', now(), \
-               CASE WHEN n <= 3 THEN 'waiting' ELSE 'expired' END FROM generate_series(1, 5) AS n",
+               CASE WHEN n <= 3 THEN 'waiting' ELSE 'expired' END FROM generate_series(1, 5) AS n; \
+             INSERT INTO relay_status (relay, at, socket, attempts, refused_since) \
+             SELECT id, now(), 'refused', 0, \
+               CASE WHEN health <> 'down' THEN to_timestamp(1796774400) - id * interval '1 day' END \
+             FROM relay WHERE state IN ('active', 'dormant'); \
+             INSERT INTO relay_state_log (relay, at, to_state, health, reason) \
+             SELECT id, now() - n * interval '1 day', 'dormant', 'unknown', \
+               CASE WHEN health = 'up' AND n = 1 THEN 'down-7d' ELSE 'refused-30d' END \
+             FROM relay, generate_series(1, 2) AS n WHERE state = 'dormant' AND health IN ('up', 'flaky')",
         )
         .await
         .unwrap();
@@ -713,6 +727,22 @@ async fn status_equals_sql() {
         (waiting, expired)
     );
     assert_eq!((waiting, expired), (3, 2));
+    let mut refused = got.refused.clone();
+    refused.sort_by_key(|(_, since)| *since);
+    let runs = db
+        .postgres()
+        .query(
+            "SELECT r.health, s.refused_since FROM relay r JOIN relay_status s ON s.relay = r.id \
+             WHERE r.state = 'active' AND r.health <> 'down' ORDER BY s.refused_since",
+            &[],
+        )
+        .await
+        .unwrap();
+    let runs: Vec<(Health, SystemTime)> =
+        runs.iter().map(|r| (health(r.get(0)), r.get(1))).collect();
+    assert_eq!(refused, runs);
+    // 3 `up`, 1 `flaky`, 3 `unknown` and the import relay; the 2 `dormant` `flaky` relays.
+    assert_eq!((runs.len(), got.dormant_refused), (8, 2));
     let newest = newest_round(&db).await;
     assert_eq!(got.newest_round, newest);
     assert_eq!(newest.map(|r| (r.number, r.row.unknown)), Some((7, true)));

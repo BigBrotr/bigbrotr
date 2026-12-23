@@ -45,7 +45,8 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
         &[
             vec![format!(
                 "{} {}",
-                relays(style, of(RelayState::Active, None)),
+                // A relay that refuses this installation is not in the counts by health.
+                relays(style, of(RelayState::Active, None) + a.refusing),
                 on_addresses(style, a.addresses, a.addresses_cdn)
             )],
             vec![
@@ -231,7 +232,6 @@ pub(super) mod tests {
                 pair(RelayState::Active, Health::Down, 345),
                 pair(RelayState::Active, Health::Flaky, 96),
                 pair(RelayState::Active, Health::Up, 1_733),
-                pair(RelayState::Active, Health::Unknown, 9),
                 pair(RelayState::Alias, Health::Unknown, 5_232),
                 pair(RelayState::Blocked, Health::Unknown, 3),
                 pair(RelayState::Dormant, Health::Down, 16_904),

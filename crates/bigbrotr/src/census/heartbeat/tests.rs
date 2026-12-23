@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use bigbrotr_census::canary::Canary;
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
+use bigbrotr_census::installation::Installation;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_net::addr::TokioClock;
 use bigbrotr_net::dial::{Dns, Resolve};
@@ -21,6 +22,8 @@ use super::*;
 
 /// 2026-12-09 22:15:00 UTC, a slice boundary.
 const T0: i64 = 1_796_854_500_000;
+/// An installation whose canary probe starts at the boundary, with no delay.
+const STILL: Installation = Installation::new(22886);
 /// A wait on an event that never comes fails the test here: a hang guard, never a measure.
 const DEADLINE: Duration = Duration::from_secs(180);
 /// A wait for a write that ends only with the write.
@@ -139,7 +142,7 @@ async fn a_tick_refused_or_hung_ends_no_round() {
 
     let store = db.store_as("census").await;
     let clock = Manual::new(T0);
-    let held = cycle::start(&store, &clock).await.unwrap();
+    let held = cycle::start(&store, &clock, STILL).await.unwrap();
     let fields = held.fields();
     let net = crate::census::net(
         Vec::new(),

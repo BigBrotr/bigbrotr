@@ -1042,7 +1042,7 @@ census    ● running   since 2026-12-02 09:14 UTC · last check 1 min ago
                       round 1748 · a round is 5 min · open + read every 30 min
 registry  19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
 active    2,183 relays on 1,186 addresses and 64 CDN addresses
-          up 1,733 · flaky 96 · down 345 · unknown 9 · refuse 9
+          up 1,733 · flaky 96 · down 345 · unknown 0 · refuse 9
           paused (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
 dormant   16,904 relays on 9,870 addresses and 412 CDN addresses
           checked once a day · down 16,880 · refuse 24
@@ -1054,7 +1054,7 @@ canary    pool of 9, asked now:
           wss://nos.lol · wss://relay.damus.io · wss://relay.primal.net
 ```
 
-A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d census`. `unknown` counts the relays whose health this installation cannot tell, those that refuse it among them ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
+A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d census`. `unknown` counts the `active` relays whose health this installation cannot tell; one that refuses it for 7 days or more is an `active` relay too, counted under `refuse` in place of its health ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
 
 v0.5 adds, between `blocked` and `vantage`, one row per network, and after `canary` three lines:
 

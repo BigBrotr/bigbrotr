@@ -8,6 +8,7 @@ pub(crate) mod stages;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
     CollectRelays, CollectStatus, Governor as GovernorDoc, HistoryLeft, Lag, Memory, MemoryUse,
     ProblemType, RoleState, Roles, SchemaVersions, Sought, StatusDoc, StatusFormat, Traffic,
@@ -18,6 +19,7 @@ use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::{self, Guards, Volume};
 use bigbrotr_store::governor::WANTED_MAX;
+use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::Governor;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
@@ -532,6 +534,8 @@ impl RelayDoc {
 pub(crate) enum Failed {
     Store(Error),
     Unread(Unread),
+    /// The views gave no counts of the census.
+    Counts(LookupError),
     NoRelay(String),
     /// A relay of the registry with no `relay_status` row: collect has not written it yet.
     NoRelayRow(String),
@@ -580,9 +584,10 @@ enum Source {
         url: RelayUrl,
         cold_per_relay: u64,
     },
-    /// The census counts, from both engines.
+    /// The census counts, from both engines, with the canary pool of the file.
     Census {
         clickhouse: String,
+        pools: Pools,
     },
 }
 
@@ -621,8 +626,13 @@ impl Source {
             Some(StatusPart::History) => rows(Part::History),
             Some(StatusPart::Disk) => rows(Part::Disk),
             Some(StatusPart::Census) => {
+                let (config, _) =
+                    crate::checked_file(global, out, "status census has no canary pool to show")?;
                 let (clickhouse, _) = crate::engines(out)?;
-                Ok(Source::Census { clickhouse })
+                Ok(Source::Census {
+                    clickhouse,
+                    pools: crate::census::pools(&config),
+                })
             }
             Some(StatusPart::Relay { relay }) => {
                 let url = crate::cli::relay_reference(&relay, out)?;
@@ -640,7 +650,7 @@ impl Source {
         }
     }
 
-    async fn read(&self, postgres_url: &str) -> Result<Reading, Failed> {
+    async fn read(&mut self, postgres_url: &str) -> Result<Reading, Failed> {
         match self {
             Source::Rows { part, limits } => {
                 let (config, derived) = &**limits;
@@ -658,10 +668,15 @@ impl Source {
             } => relay(postgres_url, url, *cold_per_relay)
                 .await
                 .map(|doc| Reading::Relay(Box::new(doc))),
-            Source::Census { clickhouse } => crate::census::document(clickhouse, postgres_url)
-                .await
-                .map(|doc| Reading::Census(Box::new(doc)))
-                .map_err(Failed::Store),
+            Source::Census { clickhouse, pools } => {
+                crate::census::document(clickhouse, postgres_url, pools)
+                    .await
+                    .map(|doc| Reading::Census(Box::new(doc)))
+                    .map_err(|e| match e {
+                        LookupError::Store(e) => Failed::Store(e),
+                        e => Failed::Counts(e),
+                    })
+            }
         }
     }
 }
@@ -706,7 +721,7 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
         .map_err(|failure| failure.print(out))
         .and_then(|pg| Source::of(args.part, global, out).map(|source| (pg, source)))
         .and_then(|(pg, source)| crate::runtime(out).map(|runtime| (pg, source, runtime)));
-    let (pg, source, runtime) = match ready {
+    let (pg, mut source, runtime) = match ready {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -733,6 +748,9 @@ impl Failed {
     fn print(&self, out: &Out) -> u8 {
         match self {
             Failed::Store(e) => out.problem(&crate::store_problem(e), crate::store_exit(e)),
+            Failed::Counts(e) => {
+                Failure::internal("status census has no document".into(), e.to_string()).print(out)
+            }
             Failed::Unread(Unread::NoRow) => Failure::unavailable(
                 ProblemType::NoStatus,
                 "collect has written no status row yet".into(),
