@@ -211,7 +211,7 @@ pub(super) fn command(tbl: Locator) -> String {
 /// answers "index incomplete" until `run` of each has ended (docs/spec/data.md#locators).
 pub(super) async fn due(pg: &impl GenericClient) -> Result<Vec<Locator>, Error> {
     let mut due = Vec::new();
-    for tbl in LOCATORS {
+    for tbl in super::LOCATORS {
         let row = derived::get(pg, tbl.as_str()).await?;
         if row.is_some_and(|d| d.state != State::Ok) {
             due.push(tbl);
@@ -226,7 +226,7 @@ pub(super) async fn due(pg: &impl GenericClient) -> Result<Vec<Locator>, Error> 
 /// both engines empty, for the next restore.
 pub(super) async fn restored(pg: &impl GenericClient) -> Result<Vec<Derived>, Error> {
     let mut rows = Vec::new();
-    for tbl in LOCATORS {
+    for tbl in super::LOCATORS {
         let row = with_state(pg, tbl, State::Rebuilding).await?;
         derived::put(pg, &row).await?;
         rows.push(row);
