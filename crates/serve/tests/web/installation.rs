@@ -1,10 +1,11 @@
 //! The pages about the installation, `/config` and `/about` (docs/spec/web.md#config, #about), over a socket.
 
 use bigbrotr_serve::{http, web};
+use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
-use crate::common::{AGENT, OPS, READ, asked, bare, get, private, query, start};
+use crate::common::{AGENT, OPS, READ, asked, bare, get, private, query, start, tick};
 use crate::markup::{Tag, said, tags, within};
 
 /// The words of `tags` with one space where the page has any.
@@ -43,6 +44,7 @@ fn grouped(n: u64) -> String {
 #[tokio::test]
 async fn config_page() {
     let db = TempDb::new().await;
+    governor::upsert(db.postgres(), &tick()).await.unwrap();
     let addr = start(bare(&db).await, http::api(), web::pages()).await;
     let doc = asked(addr, "/v1/config", OPS).await.ok();
     let answer = asked(addr, "/config", OPS).await;
@@ -72,7 +74,14 @@ async fn config_page() {
                 text(&all_words) || titles.iter().any(|title| text(title))
             }
             Value::String(text) => all_words.contains(text),
-            Value::Bool(is_discovered) => all_words.contains("seed list") == *is_discovered,
+            Value::Bool(is_on) => {
+                let of_it = if path == "filters.live_known" {
+                    "the known kinds"
+                } else {
+                    "seed list"
+                };
+                all_words.contains(of_it) == *is_on
+            }
             Value::Array(list) => list.iter().all(|one| all_words.contains(&one.to_string())),
             _ => false,
         };

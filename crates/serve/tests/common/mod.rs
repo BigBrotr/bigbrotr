@@ -233,7 +233,7 @@ fn loaded() -> Loaded {
         },
         filters: FilterPlan {
             live_kinds: None,
-            live_known: false,
+            live_known: true,
             history_kinds: None,
             live_only: Vec::new(),
             live: "all kinds".to_owned(),
