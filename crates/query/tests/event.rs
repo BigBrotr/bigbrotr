@@ -476,6 +476,7 @@ async fn kinds_with_no_tags() {
 async fn known_again_after_a_refetch() {
     // (name, state, started, ended, the end of the checkpoint)
     type Row<'a> = (&'a str, &'a str, u32, u32, &'a str);
+    type Case<'a> = (Vec<Row<'a>>, [bool; 3]);
     const NONE: &str = r#"{"left":{}}"#;
     const LEAN: &str = r#"{"left":{"lean":4}}"#;
     const META: &str = r#"{"left":{"lean":4,"meta":1}}"#;
@@ -498,113 +499,92 @@ async fn known_again_after_a_refetch() {
     };
     let refetch = |started, end| ("refetch:7", "done", started, started + 50, end);
     let of_import = |state| ("import:3", state, 100, 200, "{}");
-    // (rows of the record, job rows, whether the references, the mark of a deletion and that of a vanish are known)
-    let cases: &[(&str, &[Row], [bool; 3])] = &[
-        (raised, &[], [false; 3]),
-        (raised, &[refetch(201, NONE)], [true, false, false]),
-        (raised, &[refetch(201, LEAN)], [true, false, false]),
-        (raised, &[refetch(201, META)], [false; 3]),
-        (raised, &[refetch(201, "{}")], [false; 3]),
-        (raised, &[refetch(199, NONE)], [false; 3]),
+    let raised_5 = ("refetch:5", "done", 201, 250, NONE);
+    let rebuilt = |state, started| ("rebuild:deletion", state, started, started + 50, "{}");
+    // the rows of the record, and for them: job rows, and whether the references, the mark of a deletion and that of a
+    // vanish are known
+    let cases: [(&str, Vec<Case>); 4] = [
         (
             raised,
-            &[("refetch:7", "failed", 201, 250, NONE)],
-            [false; 3],
-        ),
-        (
-            raised,
-            &[refetch(201, META), refetch(300, NONE)],
-            [true, false, false],
-        ),
-        (
-            raised,
-            &[refetch(201, NONE), refetch(300, META)],
-            [false; 3],
-        ),
-        (
-            raised,
-            &[refetch(201, NONE), ("refetch:7", "running", 300, 300, "{}")],
-            [true, false, false],
-        ),
-        (raised, &[("refetch:5", "done", 201, 250, NONE)], [false; 3]),
-        (
-            raised,
-            &[
-                ("refetch:5", "done", 201, 250, NONE),
-                ("rebuild:deletion", "done", 249, 300, "{}"),
+            vec![
+                (vec![], [false; 3]),
+                (vec![refetch(201, NONE)], [true, false, false]),
+                (vec![refetch(201, LEAN)], [true, false, false]),
+                (vec![refetch(201, META)], [false; 3]),
+                (vec![refetch(201, "{}")], [false; 3]),
+                (vec![refetch(199, NONE)], [false; 3]),
+                (vec![("refetch:7", "failed", 201, 250, NONE)], [false; 3]),
+                (
+                    vec![refetch(201, META), refetch(300, NONE)],
+                    [true, false, false],
+                ),
+                (vec![refetch(201, NONE), refetch(300, META)], [false; 3]),
+                (
+                    vec![refetch(201, NONE), ("refetch:7", "running", 300, 300, "{}")],
+                    [true, false, false],
+                ),
+                (vec![raised_5], [false; 3]),
+                (vec![raised_5, rebuilt("done", 249)], [false; 3]),
+                (vec![raised_5, rebuilt("running", 251)], [false; 3]),
+                (vec![raised_5, rebuilt("done", 251)], [false, true, false]),
+                (
+                    vec![("refetch:62", "done", 201, 250, LEAN), rebuilt("done", 251)],
+                    [false, false, true],
+                ),
             ],
-            [false; 3],
-        ),
-        (
-            raised,
-            &[
-                ("refetch:5", "done", 201, 250, NONE),
-                ("rebuild:deletion", "running", 251, 251, "{}"),
-            ],
-            [false; 3],
-        ),
-        (
-            raised,
-            &[
-                ("refetch:5", "done", 201, 250, NONE),
-                ("rebuild:deletion", "done", 251, 300, "{}"),
-            ],
-            [false, true, false],
-        ),
-        (
-            raised,
-            &[
-                ("refetch:62", "done", 201, 250, LEAN),
-                ("rebuild:deletion", "done", 251, 300, "{}"),
-            ],
-            [false, false, true],
-        ),
-        (&import, &[refetch(201, NONE)], [false, true, true]),
-        (
-            &import,
-            &[of_import("running"), refetch(201, NONE)],
-            [false, true, true],
         ),
         (
             &import,
-            &[of_import("done"), refetch(199, NONE)],
-            [false, true, true],
+            vec![
+                (vec![refetch(201, NONE)], [false, true, true]),
+                (
+                    vec![of_import("running"), refetch(201, NONE)],
+                    [false, true, true],
+                ),
+                (
+                    vec![of_import("done"), refetch(199, NONE)],
+                    [false, true, true],
+                ),
+                (vec![of_import("done"), refetch(201, NONE)], [true; 3]),
+            ],
         ),
-        (&import, &[of_import("done"), refetch(201, NONE)], [true; 3]),
-        (&prune("done"), &[refetch(199, NONE)], [false, true, true]),
-        (&prune("done"), &[refetch(201, NONE)], [true; 3]),
+        (
+            &prune("done"),
+            vec![
+                (vec![refetch(199, NONE)], [false, true, true]),
+                (vec![refetch(201, NONE)], [true; 3]),
+            ],
+        ),
         (
             &prune("running"),
-            &[refetch(201, NONE)],
-            [false, true, true],
+            vec![(vec![refetch(201, NONE)], [false, true, true])],
         ),
     ];
-    for (record, jobs, known) in cases {
-        for sql in record.split("; ") {
-            run(&db, sql).await;
-        }
-        for (name, state, started, ended, end) in *jobs {
-            let sql = format!(
-                "INSERT INTO job (name, state, started, ended, checkpoint) VALUES ('{name}', '{state}', \
-                 to_timestamp({started}), to_timestamp({ended}), '{{\"end\":{end}}}')"
-            );
-            db.postgres().batch_execute(&sql).await.unwrap();
-        }
-        let doc = get(&q, 1).await;
-        let marks = [doc.marks.deletion_requested, doc.marks.vanish_requested];
-        let is_known = [
-            doc.references.is_some(),
-            marks[0].is_some(),
-            marks[1].is_some(),
-        ];
-        assert_eq!(is_known, *known, "{record}\n{jobs:?}");
+    for (record, cases) in cases {
         for table in ["config_log", "imports", "prune_log"] {
             run(&db, &format!("TRUNCATE TABLE {table}")).await;
         }
-        db.postgres()
-            .batch_execute("DELETE FROM job")
-            .await
-            .unwrap();
+        for sql in record.split("; ") {
+            run(&db, sql).await;
+        }
+        for (jobs, known) in cases {
+            let mut sql = "DELETE FROM job".to_owned();
+            for (name, state, started, ended, end) in &jobs {
+                sql += &format!(
+                    "; INSERT INTO job (name, state, started, ended, checkpoint) VALUES ('{name}', '{state}', \
+                     to_timestamp({started}), to_timestamp({ended}), '{{\"end\":{end}}}')"
+                );
+            }
+            db.postgres().batch_execute(&sql).await.unwrap();
+            let doc = get(&q, 1).await;
+            let marks = [doc.marks.deletion_requested, doc.marks.vanish_requested];
+            let is_known = [
+                doc.references.is_some(),
+                marks[0].is_some(),
+                marks[1].is_some(),
+            ];
+            assert_eq!(is_known, known, "{record}\n{jobs:?}");
+        }
     }
 }
 
