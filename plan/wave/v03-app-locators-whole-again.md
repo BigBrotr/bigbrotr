@@ -9,7 +9,7 @@ Replaces: #2558
 
 **Goal.** `bigbrotr maintain` makes a locator that lacks rows whole again with no command of the user: after an unclean stop, a `restore` or a removal a lookup answers "index incomplete" until then, never "not found", and the locators of removed months leave the disk.
 
-**Context.** `docs/spec/data.md#unclean-stop` steps 1 and 2, `#locators`; `docs/spec/deploy.md#restore` step 8; `docs/spec/code.md#maintain-jobs` (#625). Nobody works on three signs today: a `job` row `rebuild:<locator>` that `repair::run`, a `prune` or a `keep` queued; the `derived` state `rebuilding` that `restore` writes (#2553); the marked insert days. `repair::rebuild_marked` alone never ends that state; a whole rebuild closes the marks of its own table. #2001 waits for this issue: `keep` by a size counts the bytes of the locators.
+**Context.** `docs/spec/data.md#unclean-stop` steps 1 and 2, `#locators`; `docs/spec/deploy.md#restore` step 8; `docs/spec/code.md#maintain-jobs` (#625). Nobody works on three signs today: a `job` row `rebuild:<locator>` that `repair::run`, a `prune` or a `keep` queued; the `derived` state `rebuilding` that `restore` writes (#2553); the marked insert days. `repair::rebuild_marked` alone never ends that state; a whole rebuild closes the marks of its own table. #2001 waits for this issue: with `keep` by a size the data stays above the size until the locators are rebuilt (#1991).
 
 **Design.** Two heavy rows in the job table of `crates/bigbrotr/src/maintain/jobs.rs`, both on the go-ahead, after `backup_verify` and before `compaction`:
 
