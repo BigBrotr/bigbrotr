@@ -14,7 +14,7 @@ use bigbrotr_query::{Budget, ReadError};
 use bigbrotr_serve::http::{self, App, Asked, Document, Problem, Relay, Routes, link, params};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::ops::repair;
+use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -61,7 +61,9 @@ async fn events(db: &TempDb) {
             .await
             .unwrap();
     }
-    repair::rebuild_marked(db.store()).await.unwrap();
+    repair::rebuild_marked_with(db.store(), None, Hooks::default())
+        .await
+        .unwrap();
 }
 
 /// A list of the query core as `/v1/events` gives it: the ids, the next cursor, the time of the data.

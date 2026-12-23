@@ -517,7 +517,7 @@ pub(crate) fn stop(table: Table) -> Stop {
             "the old rows of a month answer until its new ones are made; the same command starts the table again"
         }
         Table::Locator(_) => {
-            "the same command starts the table again; until it ends, a read can miss a stored event"
+            "the same command, or maintain, starts the table again; until it ends, a read can miss a stored event"
         }
     })
 }
