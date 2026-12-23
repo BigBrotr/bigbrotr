@@ -38,6 +38,8 @@ pub(crate) struct Tally {
     over: u64,
     /// The failures kept so far: the order of `unserved`.
     order: u64,
+    /// `wanted` had no room for one of its need ids, so nobody asks its body.
+    cut: bool,
 }
 
 /// The final row of the session, as far as its unserved ids decide it.
@@ -102,6 +104,9 @@ impl Tally {
     /// The final row of a session that ended with `status` and wrote `window`. An `ok` end with its unserved ids above
     /// 1% of its need ids and at least `MISSING_MIN` becomes `violation`; every other end keeps its status. Only an
     /// `ok` end covers its window. An open id does not count: its wanted row stays. `counter` adds `missing` once.
+    ///
+    /// The `ok` end of a session that was `cut` becomes `no_credit`; its unserved ids are judged first, so a relay that
+    /// announces more than it serves ends `violation` also when it fills `wanted`.
     pub(crate) fn end(self, status: Status, window: Window, counter: &Counter) -> End {
         let missing = u64::try_from(self.failed)
             .unwrap_or(u64::MAX)
@@ -109,6 +114,7 @@ impl Tally {
         let too_many = u128::from(missing) * 100 > u128::from(self.need) && missing >= MISSING_MIN;
         let status = match status {
             Status::Ok if too_many => Status::Violation,
+            Status::Ok if self.cut => Status::NoCredit,
             other => other,
         };
         let window = if status == Status::Ok {
@@ -176,6 +182,13 @@ impl Tallies {
                 t.wanted(*id);
             }
         }
+    }
+
+    /// `wanted` had no room for a need id of `session` (docs/spec/collect.md#nip77). Returns whether it is the first
+    /// such id.
+    pub(crate) fn cut(&mut self, session: SessionId) -> bool {
+        let tally = self.of.get_mut(&session).map(|(_, t)| t);
+        tally.is_some_and(|t| !std::mem::replace(&mut t.cut, true))
     }
 
     /// The third attempt of each of `ids` failed: it fails in every Tally that holds it open.

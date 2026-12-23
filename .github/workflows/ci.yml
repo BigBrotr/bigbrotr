@@ -210,7 +210,7 @@ jobs:
           save-if: false
       # The fast gate runs the design check when design/ differs from origin/dev, and always with no origin/dev
       # (tools/gate). The checkout of a train branch has only that branch.
-      - name: The dev that a train stands on, for the design check
+      - name: The dev that a train stands on, for the design check and the self-test of tools/longrun
         if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
         run: git fetch --quiet --depth 1 origin +refs/heads/dev:refs/remotes/origin/dev
       - name: The full gate without the tests, with no status
@@ -255,8 +255,8 @@ jobs:
   # static_binary holds the two the same bytes). No Docker cache: what this job builds is what a release builds. The
   # cargo cache of the tests jobs serves only the test binary of the release tests (docs/spec/code.md#release-build-tests).
   # The job is the image build, and nothing waits for it that needs no image (docs/spec/code.md#release-build-time).
-  # The build runs in the background from the first step. Its last part compiles one crate on one core (the binary,
-  # codegen-units = 1 and LTO: 240 to 270 s of 325 to 421 s), with three cores idle: beside that part run the restore
+  # The build runs in the background from the first step. Its last part compiles one crate (the binary,
+  # in 4 codegen units, with LTO), which leaves cores idle for a part of its time: beside that part run the restore
   # of the cargo cache, the build of the test binary of the release tests and the start of the engines of the loopback
   # check. After the image the release tests and the loopback check run at the same time.
   release-build:

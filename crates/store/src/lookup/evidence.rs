@@ -5,24 +5,27 @@
 //! its words; the rows give the refused answers of `refused` and the run of failed connections of the pace of a `down`
 //! relay. No rule of a round is here: each outcome is the one `relay_state::judge` gives.
 
+use std::collections::HashSet;
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
-use bigbrotr_core::Class;
 use bigbrotr_core::doc::{
     CheckItem, CheckStatus, CheckType, LimitedAnswer, LimitedRounds, OpenCheck, OpenSuccess,
     Phases, ReadCheck, RefusedAnswer,
 };
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::{
-    self, Attempt, CheckReason, Open, Outcome, Read, Relay, Round, Slice, Writer,
+    self, Attempt, CheckReason, LIMITED_503_MS, Open, Outcome, Read, Relay, Round, Slice, Writer,
 };
+use bigbrotr_core::{Class, RelayId};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::Deserialize;
 
+use super::relay::system_time;
 use super::{LookupError, Reads};
 use crate::census_reads::{self, word};
 use crate::writer::COLLECT_METHOD;
-use crate::{Error, ch_error};
+use crate::{Error, Store, ch_error};
 
 pub(super) const HOUR_MS: i64 = 3_600_000;
 pub(super) const DAY_MS: i64 = 24 * HOUR_MS;
@@ -30,6 +33,9 @@ pub(super) const DAY_MS: i64 = 24 * HOUR_MS;
 pub(super) const WEEK_MS: i64 = 7 * DAY_MS;
 /// The window of the AUTH challenge that puts 42 in `tested_nips` (start value, docs/spec/census.md#checks).
 const TESTED_42_MS: i64 = 30 * DAY_MS;
+/// The checks that the relay list reads (docs/spec/api.md#res-relays): those of the longest window of its items. The
+/// evidence of a health word is never older, but on a host with more than 14,400 `active` relays.
+const LIST_MS: i64 = TESTED_42_MS;
 /// A `live` row starts at most one bucket before a slice that it overlaps (docs/spec/census.md#health-evidence).
 const LIVE_BUCKET_MS: i64 = 300_000;
 
@@ -260,8 +266,45 @@ pub(super) async fn latest(
     Ok((of("open"), of("read")))
 }
 
-/// What the rows of both writers say of one relay, from one read of `checks` (`facts`).
-#[derive(Clone, Debug, clickhouse::Row, Deserialize)]
+/// The rows of `checks` that `facts` reads.
+pub(super) enum Rows<'r> {
+    /// Every `open`, `read` and `live` row of one relay (id, host).
+    Relay(u32, u32),
+    /// The `open` and `read` rows of every relay in `LIST_MS`. The `live` rows are the most of the table, and few words
+    /// hang on them (`relay::live_from`).
+    List,
+    /// The `live` rows of these relays (id, host) with a message at or after this time.
+    Live(&'r [(u32, u32)], i64),
+}
+
+impl Rows<'_> {
+    /// The condition on the rows, on the key of `checks` (type, host, relay, at).
+    fn sql(&self, now_ms: i64) -> String {
+        match self {
+            Rows::Relay(relay, host) => {
+                format!("type IN ('open', 'read', 'live') AND host = {host} AND relay = {relay}")
+            }
+            Rows::List => format!(
+                "type IN ('open', 'read') AND relay != 0 AND at >= fromUnixTimestamp64Milli({})",
+                now_ms - LIST_MS
+            ),
+            Rows::Live(relays, from_ms) => {
+                let keys: Vec<String> = relays
+                    .iter()
+                    .map(|(relay, host)| format!("({host},{relay})"))
+                    .collect();
+                format!(
+                    "type = 'live' AND (host, relay) IN ({}) AND at >= fromUnixTimestamp64Milli({})",
+                    keys.join(","),
+                    from_ms - LIVE_BUCKET_MS
+                )
+            }
+        }
+    }
+}
+
+/// What the rows of both writers say of one relay, from one read of `checks` (`facts`): of the rows that it read.
+#[derive(Clone, Debug, Default, clickhouse::Row, Deserialize)]
 pub(super) struct Facts {
     pub(super) relay: u32,
     /// The latest census check that ran: its time, and the status and reason of its row (of the `read` when both
@@ -286,8 +329,10 @@ pub(super) struct Facts {
     pub(super) read_p50: u32,
     /// An `AUTH` challenge in a `read` row of either writer in 30 days.
     pub(super) auth: u8,
-    /// The provider of the address of the newest census `open` that ran (`ok` or `fail`).
-    pub(super) cdn: String,
+    /// The newest census `open` that ran (`ok` or `fail`): its time, its address (`None`: it reached none) and the
+    /// provider of the address (`""`: none).
+    pub(super) open_ms: Option<i64>,
+    pub(super) address: (Option<[u8; 16]>, String),
 }
 
 impl Facts {
@@ -319,20 +364,17 @@ pub(super) fn tested_nips(facts: Option<&Facts>, class: Option<Class>) -> Vec<u1
     out
 }
 
-/// The `Facts` of every relay with an `open`, `read` or `live` row, or of the relay `one` (id, host), at `now_ms`, from one
-/// read of `checks`, each row beside the newest round stored `ok` that started at or before it: the row lies in that
-/// round when the round ended after it. The medians are of the nearest rank (`quantileExactLow`), so a median is a
-/// measured `ms`.
+/// The `Facts` of every relay with a row in `rows`, at `now_ms`, from one read of `checks`, each row beside the newest
+/// round stored `ok` that started at or before it: the row lies in that round when the round ended after it. The
+/// medians are of the nearest rank (`quantileExactLow`), so a median is a measured `ms`.
 pub(super) async fn facts(
     reads: &Reads<'_>,
-    one: Option<(u32, u32)>,
+    rows: &Rows<'_>,
     now_ms: i64,
 ) -> Result<Vec<Facts>, Error> {
-    let only = match one {
-        Some((relay, host)) => format!("AND host = {host} AND relay = {relay}"),
-        None => String::new(),
-    };
     let day = format!("at >= fromUnixTimestamp64Milli({})", now_ms - DAY_MS);
+    // `argMax` of a tuple: `argMax(ip, at)` alone skips a NULL `ip` and would give an older address
+    let open = "census AND type = 'open' AND status IN ('ok', 'fail')";
     let ok_open =
         format!("census AND type = 'open' AND status = 'ok' AND ms IS NOT NULL AND {day}");
     let ok_read =
@@ -353,20 +395,78 @@ pub(super) async fn facts(
                countIf({ok_open}) AS opens, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_open}) AS open_p50, \
                countIf({ok_read}) AS reads, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
                maxIf(auth_challenge, type = 'read' AND at >= fromUnixTimestamp64Milli({month})) AS auth, \
-               argMaxIf(CAST(cdn AS String), at, census AND type = 'open' AND status IN ('ok', 'fail')) AS cdn \
+               toUnixTimestamp64Milli(maxIfOrNull(at, {open})) AS open_ms, \
+               argMaxIf(tuple(ip, CAST(cdn AS String)), at, {open}) AS address \
              FROM (SELECT c.*, c.seen < r.finished AS in_round \
-                   FROM (SELECT relay, type, at, status, reason, ms, auth_challenge, cdn, 1 AS one, \
+                   FROM (SELECT relay, type, at, status, reason, ms, auth_challenge, ip, cdn, 1 AS one, \
                                 coalesce(last_at, at) AS seen, \
                                 method < {COLLECT_METHOD} AND type != 'live' AS census \
-                         FROM checks WHERE type IN ('open', 'read', 'live') AND relay != 0 {only}) AS c \
+                         FROM checks WHERE {rows}) AS c \
                    ASOF LEFT JOIN (SELECT started, finished, 1 AS one FROM rounds WHERE status = 'ok') AS r \
                      ON c.one = r.one AND c.seen >= r.started) \
              GROUP BY relay ORDER BY relay",
             month = now_ms - TESTED_42_MS,
+            rows = rows.sql(now_ms),
         ))
         .fetch_all()
         .await
         .map_err(ch_error("read the census facts of the relays"))
+}
+
+/// The `limited` rounds of 24 h of a set of relays, and the relays that had them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LimitedCount {
+    pub rounds: u64,
+    pub relays: u64,
+}
+
+/// The relays whose rounds `limited_rounds` judges at once.
+const JUDGED_AT_ONCE: usize = 8;
+
+/// The `limited` rounds in the 24 h before `now_ms` of the relays `of`: for each relay the count that its document has
+/// (`judge`). Only the relays with a failed connection in the 24 h, and with a socket that delivered in them or a 503
+/// while a socket to the host was open, are judged: no other relay has such a round.
+pub async fn limited_rounds(
+    store: &Store,
+    of: &HashSet<RelayId>,
+    now_ms: i64,
+) -> Result<LimitedCount, LookupError> {
+    let reads = Reads::of(store.into()).await?;
+    let day = now_ms - DAY_MS;
+    let relays: Vec<(u32, u32)> = reads
+        .query(
+            "SELECT relay, host FROM checks \
+             WHERE type IN ('open', 'read', 'live') AND at >= fromUnixTimestamp64Milli(?) \
+             GROUP BY relay, host \
+             HAVING countIf(type != 'live' AND status = 'fail') > 0 \
+                AND countIf(type = 'live' OR (type = 'open' AND http_status = 503 AND host_sockets > 0)) > 0 \
+             ORDER BY relay",
+        )
+        .bind(day - LIVE_BUCKET_MS)
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the relays with a failed connection"))?;
+    // From the last answered round that the 503 rule reads on.
+    let from = day - LIMITED_503_MS;
+    let rounds = store.rounds(system_time(from), system_time(now_ms)).await?;
+    let (reads, rounds) = (&reads, &rounds);
+    stream::iter(
+        relays
+            .into_iter()
+            .filter(|(relay, _)| of.contains(&RelayId(*relay))),
+    )
+    .map(|key| async move {
+        let lines = lines(reads, key, from, now_ms).await?;
+        Ok(judge(rounds, &lines, now_ms)?.limited.count)
+    })
+    .buffer_unordered(JUDGED_AT_ONCE)
+    .try_fold(LimitedCount::default(), |sum, n| async move {
+        Ok(LimitedCount {
+            rounds: sum.rounds + n,
+            relays: sum.relays + u64::from(n > 0),
+        })
+    })
+    .await
 }
 
 /// One connection to the relay: its `open` row, the `read` row of its writer that follows it, and the attempt that

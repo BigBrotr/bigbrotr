@@ -28,6 +28,12 @@ struct Sighting {
 }
 
 #[derive(clickhouse::Row, Deserialize)]
+struct Key {
+    created_at: u64,
+    id: [u8; 32],
+}
+
+#[derive(clickhouse::Row, Deserialize)]
 struct Id {
     created_at: u64,
     id: [u8; 32],
@@ -84,6 +90,38 @@ pub(super) async fn each_id(
         f(r.created_at, EventId(r.id), Kind(r.kind));
     }
     Ok(())
+}
+
+/// The ids that `relay` served to this installation (`src = 0`) with a `created_at` in `[from, to)`, each once, sorted
+/// by `created_at` then id: the local set that `Window::read` gives it, from the rows of this relay alone. ClickHouse
+/// drops the rows of the other relays, so they cost no transfer and no memory here.
+pub async fn relay_ids(
+    store: &Store,
+    from: u64,
+    to: u64,
+    relay: RelayId,
+) -> Result<Vec<(u64, EventId)>, Error> {
+    let at = "read the ids of a relay";
+    // No `DISTINCT` (`Window::read`): the rows of one id, one for each method, are adjacent.
+    let mut rows = store
+        .clickhouse()
+        .query(
+            "SELECT created_at, id FROM sightings \
+             WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0 ORDER BY created_at, id",
+        )
+        .bind(from)
+        .bind(to)
+        .bind(relay.0)
+        .fetch::<Key>()
+        .map_err(ch_error(at))?;
+    let mut ids = Vec::new();
+    while let Some(Key { created_at, id }) = rows.next().await.map_err(ch_error(at))? {
+        let next = (created_at, EventId(id));
+        if ids.last() != Some(&next) {
+            ids.push(next);
+        }
+    }
+    Ok(ids)
 }
 
 impl Window {

@@ -111,6 +111,7 @@ async fn overflow_window_covers() {
             credit: 1,
             slots: 2,
             nip77: true,
+            wanted_start: 1_000_000,
             memory: u64::MAX,
             floor: 0,
             density: Vec::new(),

@@ -3,6 +3,8 @@
 //!
 //! - A refusal: the pause that the shared table of the actors holds for the host goes into the rows of every relay
 //!   of that host at once (`Rows::refused`).
+//! - The end of the 403 rule (rule 7): the census takes its pause out of the rows, and the next tick ends the run of
+//!   refusals of the host in the table (`Rows::end_403`).
 //! - The 10 s tick (`Rows::tick`): the rows give the table each pause in force that it does not hold yet (another
 //!   role wrote it, or an earlier process); each pause of the table that the rows do not hold yet is written again
 //!   (its first write failed); then each relay gets the tick columns of its actor's snapshot and of collect's own
@@ -145,6 +147,12 @@ impl Board {
             .insert(relay, rows);
     }
 
+    /// The `wanted` rows of `relay` as the runner counted them last; 0 before the first count.
+    pub(super) fn wanted_rows(&self, relay: RelayId) -> u64 {
+        let rows = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        rows.get(&relay).copied().unwrap_or(0)
+    }
+
     /// The actor of `relay` ended with `last`: the next tick writes it, so the row of a removed relay shows how it
     /// ended.
     pub(super) fn ended(&self, relay: RelayId, last: Status) {
@@ -270,6 +278,8 @@ pub(super) struct Rows {
     actors: Actors,
     shares: Shares,
     cold: watch::Receiver<ColdBytes>,
+    /// By host, one relay of each host whose pause was that of the 403 rule at the last read of the rows.
+    daily: Mutex<HashMap<String, RelayUrl>>,
 }
 
 impl Rows {
@@ -290,9 +300,10 @@ impl Rows {
             actors,
             shares,
             cold,
+            daily: Mutex::default(),
         };
         match rows.coordination.relay_statuses().await {
-            Ok(listed) => rows.take_pauses(&listed, SystemTime::now()),
+            Ok(listed) => rows.read_pauses(&listed, SystemTime::now()),
             Err(e) => {
                 tracing::warn!(error = %e, "host pauses not read at the start; the first tick reads them")
             }
@@ -348,7 +359,7 @@ impl Rows {
                 return seen;
             }
         };
-        self.take_pauses(&rows, at);
+        self.read_pauses(&rows, at);
         self.board.seed(&rows, at);
         // A running actor of a relay wins over the last snapshot of an earlier actor of it. The others wait for the
         // next tick if this write fails: no actor of theirs gives a later snapshot.
@@ -419,6 +430,32 @@ impl Rows {
             }
         }
         seen
+    }
+
+    /// The pauses of `rows`, read at `at`, go into the table: first the ends of the 403 rule, then the pauses in force.
+    fn read_pauses(&self, rows: &[Listed], at: SystemTime) {
+        self.end_403(rows);
+        self.take_pauses(rows, at);
+    }
+
+    /// Ends the run of refusals in the table of each host whose pause is no longer that of the 403 rule since the last
+    /// read of the rows: the census took it out at the first answer that is no 403, and the table would write the old
+    /// pause back (`write_pauses`) and double its wait (docs/spec/collect.md#backoff, rule 7). A pause that took its
+    /// place comes back with `take_pauses`.
+    fn end_403(&self, rows: &[Listed]) {
+        let daily: HashMap<String, RelayUrl> = rows
+            .iter()
+            .filter(|l| l.row.refused_daily)
+            .filter_map(|l| canonical(&l.url).ok())
+            .map(|url| (url.host().to_owned(), url))
+            .collect();
+        let mut last = self.daily.lock().unwrap_or_else(PoisonError::into_inner);
+        for (host, url) in last.iter() {
+            if !daily.contains_key(host) {
+                self.table.end_refusals(url);
+            }
+        }
+        *last = daily;
     }
 
     /// Each pause of `rows` in force at `at` that ends later than the table's pause of its host goes into the table.
@@ -633,6 +670,107 @@ pub(super) mod tests {
         }
     }
 
+    // Property: the 24 h pause that the census wrote for the 403 rule of a host holds in collect from the next tick, and
+    // once the census took it out of the rows at an answer that is no 403, the next tick frees the host and leaves the
+    // rows with no pause; the next refusal of the host pauses it 60 s, not 6 h. When a refusal ended the rule, its
+    // shorter pause is the one that holds. A pause of 12 h or 24 h that the relay asked for is not of the rule: once it
+    // is over, a pause of 60 s of the census holds the host, and the run of collect keeps its wait. Source of truth:
+    // docs/spec/collect.md#backoff, rule 7 ("ends the rule, and with it the run of refusals of the host in both roles,
+    // with no quiet time (the one exception)") and the refusal wait ("can raise its wait and never lowers it"); the rows
+    // read with SQL.
+    #[tokio::test]
+    async fn end_of_the_403_rule() {
+        let db = TempDb::new().await;
+        let url = canonical("wss://shut.example.com").unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        let host: i32 = db
+            .postgres()
+            .query_one("SELECT host FROM relay", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let host = u32::try_from(host).unwrap();
+        let census = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let lock = db.store().census_lock().await.unwrap();
+        let table = Table::new(Arc::new(TokioClock::default()), &NetMetrics::default());
+        let board = Board::default();
+        board.add(relay, url.clone(), 1);
+        let rows = Rows::start(
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            table.clone(),
+            board,
+            Actors::default(),
+            Shares::default(),
+            watch::channel(ColdBytes::default()).1,
+        )
+        .await;
+        let shut = snapshot(Socket::Refused, Outcome::Refused(Refusal::Http(403)));
+        let tick = async || {
+            let now = SystemTime::now();
+            rows.last(now, vec![(relay, shut.clone())]).await;
+            now
+        };
+        let stored = async || -> Option<i32> {
+            let sql = "SELECT refused_wait FROM relay_status WHERE refused_until IS NOT NULL";
+            let row = db.postgres().query_opt(sql, &[]).await.unwrap();
+            row.map(|r| r.get(0))
+        };
+        let wait = || table.paused(&url).map(|p| p.wait_s);
+        let day = Duration::from_secs(86_400);
+
+        for shorter in [None, Some(60)] {
+            let now = tick().await;
+            assert_eq!(wait(), None);
+            lock.pause_403(host, now).await.unwrap();
+            tick().await;
+            tick().await;
+            assert_eq!((wait(), stored().await), (Some(86_400), Some(86_400)));
+            match shorter {
+                None => lock.end_403(host, now).await.map(drop).unwrap(),
+                Some(s) => {
+                    let over = now + day;
+                    let until = over + Duration::from_secs(60);
+                    census.pause_host(relay, over, until, s).await.unwrap();
+                }
+            }
+            tick().await;
+            assert_eq!(wait(), shorter.map(i32::unsigned_abs));
+            assert_eq!(stored().await, shorter);
+            if shorter.is_none() {
+                let next = table.refused(&url, Refusal::Http(429), None, 0);
+                assert_eq!(next.wait_s, 60);
+                table.end_refusals(&url);
+            }
+        }
+
+        for own in [43_200, 86_400] {
+            table.end_refusals(&url);
+            let clear = "UPDATE relay_status SET refused_until = NULL, refused_wait = NULL";
+            db.postgres().batch_execute(clear).await.unwrap();
+            let over = SystemTime::now() - Duration::from_secs(1);
+            let began = over - Duration::from_secs(own);
+            let wait_s = u32::try_from(own).unwrap();
+            table.pause(
+                &url,
+                Pause {
+                    until_ms: unix_ms(over),
+                    wait_s,
+                },
+            );
+            let written = i32::try_from(own).unwrap();
+            census
+                .pause_host(relay, began, over, written)
+                .await
+                .unwrap();
+            let now = tick().await;
+            assert_eq!((wait(), stored().await), (None, Some(written)));
+            let until = now + Duration::from_secs(60);
+            census.pause_host(relay, now, until, 60).await.unwrap();
+            tick().await;
+            assert_eq!((wait(), stored().await), (Some(wait_s), Some(60)));
+        }
+    }
+
     // Property: the outcome of a snapshot goes into the row as its words: a failure by the name of its check reason, a
     // refusal by its answer, as `refusals_day` keys it; the columns of other writers keep the row's values. Source of
     // truth: docs/spec/data.md#postgresql (`outcome_reason`: the check reason of census.md#check-result or the
@@ -766,6 +904,7 @@ pub(super) mod tests {
                 tick,
                 refused_until: None,
                 refused_wait: None,
+                refused_daily: false,
                 refused_since: None,
                 hour_start: None,
                 conns_hour: 0,

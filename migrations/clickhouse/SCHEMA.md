@@ -42,7 +42,7 @@ SELECT table_name, as_of, state FROM bb.derived_state ORDER BY table_name
 | as_of | Nullable(Date) | The last insert day that the table holds, UTC; NULL before the first. |
 | epoch | UInt32 | Build epoch; a rebuild starts a new one. |
 | canon | UInt32 | Relay map version the table was built with. |
-| canon_removed | Nullable(UInt32) | Oldest relay map version of the rows kept for removed months; NULL when none is kept. |
+| canon_removed | Nullable(UInt32) | Oldest relay map version of the rows that a rebuild kept for removed months; NULL when it kept none. |
 | kept_months | Array(Date) | Months kept because their source was removed, each as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
 | state | Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3) | ok, rebuilding or failed. |
 | updated | DateTime64(3) | When the row was written, UTC milliseconds. |
@@ -67,10 +67,10 @@ SELECT kind, count() AS events FROM bb.event WHERE kind IN (0, 1, 3) AND created
 | pubkey | String | Public key of the author, lower-case hex. |
 | kind | UInt16 | Event kind. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
-| tags | Array(Array(String)) | The tags; [] at level meta. |
+| tags | Array(Array(String)) | The tags; at level meta only the first d of an addressable kind and the first expiration. |
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
-| level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level: full keeps everything, lean drops content, meta also drops tags and sig. |
+| level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
 | content_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
 
@@ -94,7 +94,7 @@ SELECT pubkey, kind, created_at, level, content FROM bb.event_by_id(id = '9d2dc5
 | pubkey | String | Public key of the author, lower-case hex. |
 | kind | UInt16 | Event kind. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed. |
-| tags | Array(Array(String)) | The tags; [] at level meta. |
+| tags | Array(Array(String)) | The tags; at level meta only the first d of an addressable kind and the first expiration. |
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
@@ -121,7 +121,7 @@ SELECT kind, count() AS events FROM bb.events_of(author = '74b5e5ee60b911b3e732c
 | pubkey | String | Public key of the author, lower-case hex. |
 | kind | UInt16 | Event kind. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed. |
-| tags | Array(Array(String)) | The tags; [] at level meta. |
+| tags | Array(Array(String)) | The tags; at level meta only the first d of an addressable kind and the first expiration. |
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
@@ -148,7 +148,7 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 | pubkey | String | Public key of the author, lower-case hex. |
 | kind | UInt16 | Event kind. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed. |
-| tags | Array(Array(String)) | The tags; [] at level meta. |
+| tags | Array(Array(String)) | The tags; at level meta only the first d of an addressable kind and the first expiration. |
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
@@ -396,7 +396,7 @@ SELECT claim, outcome, count() AS ids FROM bb.spot_check WHERE asked_at >= now()
 
 Lookup view. Parameters: name String, value String.
 
-The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. Events at level meta keep no tags.
+The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. An event at level meta keeps only d, and only of an addressable kind.
 
 Answers: Which events have this single-letter tag with this value?
 

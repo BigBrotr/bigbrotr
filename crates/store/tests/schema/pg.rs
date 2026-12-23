@@ -980,6 +980,41 @@ async fn endpoint_rows() {
     assert_eq!(rows().await, before);
 }
 
+// Property: a raise of a kind marks facet_month: the row of the table reads back with its kind and state, beside the
+// row of deletion for the same kind, and a second write of it is the same row. Source of truth: the table of
+// docs/spec/statistics.md#level-raise (facet_month: "marked for rebuild for any K") and the rows read here with SQL.
+#[tokio::test]
+async fn level_raise_facet_month() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let raise = |tbl, state| LevelRaise {
+        tbl,
+        kind: 5,
+        raised: t(DAY_START),
+        state,
+        late: 0,
+        rebuilt_at: None,
+    };
+    let put = [
+        raise(level_raise::Table::Deletion, level_raise::State::Done),
+        raise(level_raise::Table::FacetMonth, level_raise::State::Waiting),
+        raise(
+            level_raise::Table::FacetMonth,
+            level_raise::State::Rebuilding,
+        ),
+    ];
+    for row in &put {
+        level_raise::put(pg, row).await.unwrap();
+    }
+    assert_eq!(
+        dump(pg, "level_raise").await,
+        [
+            "(deletion,5,\"2026-12-09 00:00:00+00\",done,0,)",
+            "(facet_month,5,\"2026-12-09 00:00:00+00\",rebuilding,0,)"
+        ]
+    );
+}
+
 // Property: the checkpoint rows of maintain and the jobs come back as written, one row per key, and a second write
 // replaces it: derived (with its month list), level_raise, invariant_day, alert_state. A backup proof sets chain_bad
 // when it fails and keeps it when it passes, until end_marks. The part snapshot is replaced whole, and a snapshot
@@ -998,7 +1033,7 @@ async fn checkpoint_rows() {
         done_ins: 20_796,
         epoch: 2,
         canon: 3,
-        canon_removed: 0,
+        canon_removed: Some(0),
         kept_months: vec![202_611, 202_612],
         rolled: 20_700,
         state: derived::State::Rebuilding,
@@ -1006,6 +1041,7 @@ async fn checkpoint_rows() {
     };
     derived::put(pg, &d).await.unwrap();
     let done = Derived {
+        canon_removed: None,
         kept_months: vec![],
         state: derived::State::Ok,
         ..d.clone()
@@ -1014,7 +1050,7 @@ async fn checkpoint_rows() {
     assert_eq!(derived::get(pg, "relay_day").await.unwrap(), Some(done));
     assert_eq!(
         dump(pg, "derived").await,
-        ["(relay_day,20796,2,3,0,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
+        ["(relay_day,20796,2,3,,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
     );
 
     // level_raise

@@ -21,6 +21,7 @@ pub(crate) mod event;
 pub(crate) mod form;
 pub(crate) mod inert;
 pub(crate) mod migrate;
+pub(crate) mod plan;
 pub(crate) mod relay;
 pub(crate) mod sql;
 pub(crate) mod status;
@@ -46,14 +47,35 @@ pub(crate) fn ops(report: &OpsReport, style: &Style) -> String {
         OpsReport::Backup(Report::Run(doc)) => doc.render(Marks::PIPE),
         OpsReport::Backup(Report::Verify(doc)) => doc.render(Marks::PIPE),
         OpsReport::Backup(Report::List(doc)) => backup::list(doc, style, &mut Listing::default()),
+        OpsReport::RestorePlan(doc) => plan::restore(doc, style),
         OpsReport::Restore(doc) => doc.render(Marks::PIPE),
     }
 }
 
 /// `prune` (docs/spec/cli.md#prune): the text of the store, with `✓` and `✗` on a terminal and words in a pipe.
 pub(crate) fn prune(doc: &PruneDoc, style: &Style) -> String {
+    marked(style, |marks| doc.render(marks))
+}
+
+/// The plan of a prune, before its question.
+pub(crate) fn prune_plan(plan: &OpsReport, style: &Style) -> String {
+    match plan {
+        OpsReport::Prune(doc) => marked(style, |marks| doc.plan(marks)),
+        _ => ops(plan, style),
+    }
+}
+
+/// The end of a prune whose plan was read at the question.
+pub(crate) fn prune_result(report: &OpsReport, style: &Style) -> String {
+    match report {
+        OpsReport::Prune(doc) => marked(style, |marks| doc.result(marks)),
+        _ => ops(report, style),
+    }
+}
+
+fn marked(style: &Style, text: impl FnOnce(Marks) -> String) -> String {
     let (ok, error) = (style.ok(), style.fail());
-    doc.render(Marks {
+    text(Marks {
         ok: &ok,
         error: &error,
     })
@@ -372,6 +394,7 @@ mod tests {
         DoctorDoc {
             format: DoctorFormat::V1,
             ok: findings.is_empty(),
+            stop: None,
             engines: Engines {
                 clickhouse: engine("26.8.59.11"),
                 postgres: engine("18.1"),
@@ -593,10 +616,8 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             ok: true,
             what: "months".into(),
             before: Some("2025-01".into()),
-            kind: None,
+            kinds: Vec::new(),
             to: None,
-            from: Vec::new(),
-            stores: None,
             author: None,
             event: None,
             dry_run: false,
@@ -632,6 +653,7 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
         ScrubDoc {
             format: ScrubFormat::V1,
             ok: bad == 0,
+            stop: None,
             checked: 167_425_709,
             bad,
             bad_id: bad,

@@ -1,15 +1,17 @@
 //! `sql` (docs/spec/cli.md#sql, docs/spec/api.md#sql): the rows as they come, so the memory holds no result: off a
 //! terminal one JSON object per row (JSONL), with `--json` the document `bigbrotr.sql/1`; on a terminal the line of the
 //! connection, a table of at most `TABLE_ROWS` rows and the line of what ClickHouse read; with `--out` the line of the
-//! file.
+//! file; with `--dry-run` what the statement would read.
 
 use std::fmt::Write;
 use std::io;
 
 use bigbrotr_store::Error;
-use bigbrotr_store::sql::{Body, Column, Connection, Rows, SqlAnswer, SqlDoc, Summary, Written};
+use bigbrotr_store::sql::{
+    Body, Column, Connection, Estimate, Rows, SqlAnswer, SqlDoc, Summary, Written,
+};
 
-use super::form::{DOT, bytes, count, second, span, table, thousands};
+use super::form::{DOT, bytes, count, gb_short, second, span, table, thousands};
 use super::inert::inert_line;
 use crate::cli::{Out, Style};
 
@@ -22,6 +24,11 @@ pub(crate) async fn print(answer: SqlAnswer, out: &Out) -> Result<u8, Error> {
     let mut rows = match body {
         Body::Written(w) => {
             return Ok(out.document(&SqlDoc::written(w.clone()), |style| written(&w, style)));
+        }
+        Body::Estimate(e) => {
+            return Ok(out.document(&SqlDoc::estimated(e.clone()), |style| {
+                estimate(&connection, &e, style)
+            }));
         }
         Body::Rows(rows) => rows,
     };
@@ -89,17 +96,7 @@ fn table_text(
 ) -> String {
     let mut s = String::new();
     if !style.quiet {
-        let as_of = connection.data_as_of_ms.map_or_else(
-            || "no epoch of collect yet".to_owned(),
-            |ms| format!("data as of {}Z", second(ms)),
-        );
-        let _ = writeln!(
-            s,
-            "connected as {} to {}{DOT}profile {}{DOT}{as_of}",
-            connection.user,
-            inert_line(&connection.address),
-            connection.profile
-        );
+        s.push_str(&connected(connection));
     }
     if !columns.is_empty() {
         let header: Vec<String> = columns.iter().map(|c| inert_line(&c.name)).collect();
@@ -124,6 +121,20 @@ fn table_text(
         let _ = writeln!(s, "{line}");
     }
     s
+}
+
+/// The line of the connection.
+fn connected(connection: &Connection) -> String {
+    let as_of = connection.data_as_of_ms.map_or_else(
+        || "no epoch of collect yet".to_owned(),
+        |ms| format!("data as of {}Z", second(ms)),
+    );
+    format!(
+        "connected as {} to {}{DOT}profile {}{DOT}{as_of}\n",
+        connection.user,
+        inert_line(&connection.address),
+        connection.profile
+    )
 }
 
 /// What a cut table says: how many rows it shows, and the forms that give every row.
@@ -156,12 +167,63 @@ fn written(out: &Written, style: &Style) -> String {
     }
 }
 
+/// What a statement would read: a row per table, then the sums, the rows that its subqueries read for the estimate,
+/// the limits of the profile and, for a scan, what to add; `-q` keeps the tables and the last line. In a pipe the
+/// tables have no header and the counts are bare.
+fn estimate(connection: &Connection, e: &Estimate, style: &Style) -> String {
+    let mut s = String::new();
+    if !style.quiet {
+        s.push_str(&connected(connection));
+    }
+    if !e.tables.is_empty() {
+        let rows: Vec<Vec<String>> = e
+            .tables
+            .iter()
+            .map(|t| {
+                let mut row = vec![inert_line(&t.table)];
+                row.extend([t.rows, t.parts, t.marks].map(|n| count(style, n)));
+                row
+            })
+            .collect();
+        let header = ["table", "rows", "parts", "marks"];
+        table(&mut s, style, "", &header, &[1, 2, 3], &rows);
+    }
+    if !style.quiet {
+        let [rows, parts, marks] = [e.rows, e.parts, e.marks].map(|n| count(style, n));
+        let _ = writeln!(
+            s,
+            "would read {rows} rows (parts: {parts}, marks: {marks}){DOT}the statement did not run"
+        );
+        if e.subquery_rows > 0 {
+            let _ = writeln!(
+                s,
+                "its subqueries read {} rows for this estimate",
+                count(style, e.subquery_rows)
+            );
+        }
+        let _ = writeln!(
+            s,
+            "limits of {}: max_execution_time {} s{DOT}max_memory_usage {} GB{DOT}max_result_bytes {} GB",
+            connection.profile,
+            count(style, e.limits.max_time_ms / 1_000),
+            gb_short(e.limits.max_memory_bytes),
+            gb_short(e.limits.max_result_bytes)
+        );
+    }
+    if e.slow {
+        s.push_str("slow: add a kind and a created_at range\n");
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::doc::{ProblemDoc, ProblemType};
-    use bigbrotr_store::sql::{Column, Connection, Summary, Written};
+    use bigbrotr_store::sql::{
+        Column, Connection, Estimate, Limits, Summary, TableEstimate, Written,
+    };
 
-    use super::{cut_note, table_text, written};
+    use super::{cut_note, estimate, table_text, written};
     use crate::cli::Style;
     use crate::render::problem;
 
@@ -290,6 +352,78 @@ mod tests {
             "wrote 10,000 rows to x.parquet · 1.2 MB\n"
         );
         assert_eq!(written(&out, &PIPE), "x.parquet\t10000\t1234567\n");
+    }
+
+    // Property: the estimate on a terminal is the line of the connection, a row per table with the numbers to the
+    // right, the sums, the rows of the subqueries, the three limits by the names of their settings, and the line that
+    // names what to add; a statement that reads no stored row has no table, no line of subqueries and no last line;
+    // `-q` keeps the tables and the last line; a pipe gets bare numbers and no header. Source of truth: the example of
+    // docs/spec/cli.md#sql, and the profile of docs/spec/api.md#sql-limits (600 s, 4 GB, 1 GB).
+    #[test]
+    fn estimate_of_a_statement() {
+        let table = |table: &str, parts, rows, marks| TableEstimate {
+            table: table.into(),
+            parts,
+            rows,
+            marks,
+        };
+        let limits = Limits {
+            max_time_ms: 600_000,
+            max_memory_bytes: 4_000_000_000,
+            max_result_bytes: 1_000_000_000,
+        };
+        let scan = Estimate {
+            tables: vec![
+                table("bigbrotr.events", 41, 433_120_004, 52_880),
+                table("bigbrotr.relays", 1, 2_841, 1),
+            ],
+            parts: 42,
+            rows: 433_122_845,
+            marks: 52_881,
+            subquery_rows: 5_682,
+            slow: true,
+            limits: limits.clone(),
+        };
+        let want = "connected as reader to clickhouse:8123 · profile bb_reader · data as of 2027-05-13 08:00:04Z\n\
+                    table            rows         parts  marks\n\
+                    bigbrotr.events  433,120,004     41  52,880\n\
+                    bigbrotr.relays        2,841      1       1\n\
+                    would read 433,122,845 rows (parts: 42, marks: 52,881) · the statement did not run\n\
+                    its subqueries read 5,682 rows for this estimate\n\
+                    limits of bb_reader: max_execution_time 600 s · max_memory_usage 4 GB · max_result_bytes 1 GB\n\
+                    slow: add a kind and a created_at range\n";
+        assert_eq!(estimate(&connection(), &scan, &TERMINAL), want);
+        let quiet = Style {
+            quiet: true,
+            ..TERMINAL
+        };
+        let lines: Vec<&str> = want.lines().collect();
+        assert_eq!(
+            estimate(&connection(), &scan, &quiet),
+            format!("{}\n{}\n", lines[1..4].join("\n"), lines[7])
+        );
+        let pipe = estimate(&connection(), &scan, &PIPE);
+        assert!(
+            pipe.contains("\nbigbrotr.events\t433120004\t41\t52880\nbigbrotr.relays\t2841\t1\t1\nwould read 433122845 ")
+                && !pipe.contains("table"),
+            "{pipe}"
+        );
+        let nothing = Estimate {
+            tables: Vec::new(),
+            parts: 0,
+            rows: 0,
+            marks: 0,
+            subquery_rows: 0,
+            slow: false,
+            limits,
+        };
+        assert_eq!(
+            estimate(&connection(), &nothing, &TERMINAL),
+            format!(
+                "{}\nwould read 0 rows (parts: 0, marks: 0) · the statement did not run\n{}\n",
+                lines[0], lines[6]
+            )
+        );
     }
 
     // Property: the text of a failed statement shows the bytes that ClickHouse copied into its error inert: no

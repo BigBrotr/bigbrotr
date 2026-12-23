@@ -5,8 +5,9 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::ProblemType;
-use bigbrotr_store::Store;
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild};
+use bigbrotr_store::ops::stop::Stop;
+use bigbrotr_store::{Error, Store, interrupt};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -14,12 +15,15 @@ use crate::cli::{Class, Failure, Global, Out, RebuildArgs, Style};
 use crate::config;
 use crate::date::Date;
 use crate::render::form::{DOT, span, thousands};
+use crate::render::plan;
 
 /// `bigbrotr.maintain.rebuild/1`: a rebuild that ended (docs/spec/cli.md#rebuild).
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct RebuildDoc {
     pub(crate) format: RebuildFormat,
     pub(crate) ok: bool,
+    /// Whether a person may stop the run, and what a stop leaves.
+    pub(crate) stop: Stop,
     /// The table built again.
     pub(crate) table: String,
     /// `null` for a locator, which has no epoch and no insert-day limit.
@@ -92,19 +96,36 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     let started = Instant::now();
-    out.step(|_| first_line(table, None));
+    let stop = stop(None);
+    out.step(|style| first_line(table, None) + &plan::stop(&stop, style));
+    let mut months = 0;
     let ran = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
-        rebuild::run(&store, tbl, file.disk_free_min, &mut |m: &MonthDone| {
+        let mut month = |m: &MonthDone| {
+            months += 1;
             out.step(|style| month_line(&m.month, m.ms, style));
+        };
+        let work = rebuild::run(&store, tbl, file.disk_free_min, &mut month);
+        interrupt::until(interrupt::ctrl_c(), work)
+            .await
+            .transpose()
+    });
+    let ran = ran.and_then(|ended| {
+        ended.ok_or_else(|| Error::Interrupted {
+            done: format!(
+                "rebuild {table} stopped: {months} month{} in the table; until a rebuild of it ends, a read can miss a \
+                 stored event",
+                if months == 1 { " is" } else { "s are" }
+            ),
+            fix: format!("bigbrotr rebuild {table}: it starts the table again"),
         })
-        .await
     });
     match ran {
         Ok(Rebuild::Done(done)) => {
             let doc = RebuildDoc {
                 format: RebuildFormat::V1,
                 ok: true,
+                stop,
                 table: done.table,
                 statistics: None,
                 months: done
@@ -131,6 +152,19 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
         .print(out),
         Err(e) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
     }
+}
+
+/// The `stop` of a rebuild. A statistics table is built beside the old one; a locator is emptied first and filled in
+/// place (docs/spec/statistics.md#rebuild, "Locators"), so a stopped one answers as a running one.
+pub(crate) fn stop(statistics: Option<&Statistics>) -> Stop {
+    Stop::safe(match statistics {
+        Some(_) => {
+            "the old table answers until the last step; the same command starts the table again"
+        }
+        None => {
+            "the same command starts the table again; until it ends, a read can miss a stored event"
+        }
+    })
 }
 
 /// Milliseconds as seconds for a document (docs/spec/cli.md#output, durations in `_s`).

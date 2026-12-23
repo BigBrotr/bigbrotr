@@ -233,17 +233,17 @@ async fn since_and_attempts(pg: &Client, relay: i32) -> (Option<SystemTime>, i32
     (r.get(0), r.get(1))
 }
 
-/// The (refused_until, refused_wait) of the status rows of the relays of `host`, in relay order.
-async fn pauses(pg: &Client, host: i32) -> Vec<(Option<SystemTime>, Option<i32>)> {
+/// The (refused_until, refused_wait, refused_daily) of the status rows of the relays of `host`, in relay order.
+async fn pauses(pg: &Client, host: i32) -> Vec<(Option<SystemTime>, Option<i32>, bool)> {
     pg.query(
-        "SELECT s.refused_until, s.refused_wait FROM relay_status s JOIN relay r ON r.id = s.relay \
+        "SELECT s.refused_until, s.refused_wait, s.refused_daily FROM relay_status s JOIN relay r ON r.id = s.relay \
          WHERE r.host = $1 ORDER BY s.relay",
         &[&host],
     )
     .await
     .unwrap()
     .iter()
-    .map(|r| (r.get(0), r.get(1)))
+    .map(|r| (r.get(0), r.get(1), r.get(2)))
     .collect()
 }
 
@@ -252,8 +252,9 @@ async fn pauses(pg: &Client, host: i32) -> Vec<(Option<SystemTime>, Option<i32>)
 // tick of collect from a row read before the census's write keeps refused_since; a clear by the census clears it.
 // After pause_403 then end_403 no pause is in force on any row of the host; a pause of the refusal rule that
 // pause_host writes after it stays through an end_403 sent again, and a 403 pause renewed after an end_403's time
-// stays through it. Source of truth: the relay_status rows read with SQL, and the waits of docs/spec/census.md#refusals
-// (86,400 s) and docs/spec/collect.md#backoff (60 s first wait).
+// stays through it. `refused_daily` tells the pause of the 403 rule from one of the same 86,400 s that the relay asked
+// for, which no end_403 takes (docs/spec/collect.md#backoff, rule 7). Source of truth: the relay_status rows read with
+// SQL, and the waits of docs/spec/census.md#refusals (86,400 s) and docs/spec/collect.md#backoff (60 s first wait).
 #[tokio::test]
 async fn refused_since_survives_the_tick() {
     let db = TempDb::new().await;
@@ -311,25 +312,55 @@ async fn refused_since_survives_the_tick() {
     assert_eq!(lock.pause_403(hu, t(100)).await.unwrap(), 3);
     assert_eq!(
         pauses(&pg, h).await,
-        vec![(Some(t(86_500)), Some(86_400)); 3]
+        vec![(Some(t(86_500)), Some(86_400), true); 3]
     );
     assert_eq!(lock.end_403(hu, t(400)).await.unwrap(), 3);
-    assert_eq!(pauses(&pg, h).await, vec![(None, None); 3]);
+    assert_eq!(pauses(&pg, h).await, vec![(None, None, false); 3]);
 
     // A pause of the refusal rule after it stays through an end_403 sent again.
+    let rb = RelayId(u32::try_from(b).unwrap());
     coordination
-        .pause_host(RelayId(u32::try_from(b).unwrap()), t(500), t(560), 60)
+        .pause_host(rb, t(500), t(560), 60)
         .await
         .unwrap();
     assert_eq!(lock.end_403(hu, t(400)).await.unwrap(), 0);
     assert_eq!(lock.end_403(hu, t(600)).await.unwrap(), 0);
-    assert_eq!(pauses(&pg, h).await, vec![(Some(t(560)), Some(60)); 3]);
+    assert_eq!(
+        pauses(&pg, h).await,
+        vec![(Some(t(560)), Some(60), false); 3]
+    );
     // A 403 pause renewed after the time of an end_403 stays through it.
     lock.pause_403(hu, t(1_000)).await.unwrap();
     assert_eq!(lock.end_403(hu, t(900)).await.unwrap(), 0);
     assert_eq!(
         pauses(&pg, h).await,
-        vec![(Some(t(87_400)), Some(86_400)); 3]
+        vec![(Some(t(87_400)), Some(86_400), true); 3]
+    );
+
+    // A refusal while the 403 pause runs makes it longer at most: the pause stays of the rule.
+    let late = t(87_500);
+    coordination
+        .pause_host(rb, t(2_000), t(2_060), 60)
+        .await
+        .unwrap();
+    coordination
+        .pause_host(rb, t(2_000), late, 86_400)
+        .await
+        .unwrap();
+    assert_eq!(
+        pauses(&pg, h).await,
+        vec![(Some(late), Some(86_400), true); 3]
+    );
+    // A pause of 24 h that the relay asked for once the 403 pause is over is its own: no end of the rule takes it.
+    let own = t(87_500 + 86_400);
+    coordination
+        .pause_host(rb, late, own, 86_400)
+        .await
+        .unwrap();
+    assert_eq!(lock.end_403(hu, late).await.unwrap(), 0);
+    assert_eq!(
+        pauses(&pg, h).await,
+        vec![(Some(own), Some(86_400), false); 3]
     );
     assert!(lock.lost().now_or_never().is_none());
 }

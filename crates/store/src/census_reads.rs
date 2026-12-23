@@ -247,6 +247,37 @@ impl Store {
         from: SystemTime,
         to: SystemTime,
     ) -> Result<Vec<CensusRow>, Error> {
+        self.evidence(from, to, "").await
+    }
+
+    /// `census_rows` of the relays `relays` alone, each with its host, without the checks that a pause skipped: they
+    /// are no evidence, and a relay that refuses this installation has hardly another row.
+    pub async fn census_rows_of(
+        &self,
+        relays: &[(RelayId, u32)],
+        from: SystemTime,
+        to: SystemTime,
+    ) -> Result<Vec<CensusRow>, Error> {
+        if relays.is_empty() {
+            return Ok(Vec::new());
+        }
+        let keys: Vec<String> = relays
+            .iter()
+            .map(|(relay, host)| format!("({host}, {})", relay.0))
+            .collect();
+        let only = format!(
+            "(host, relay) IN ({}) AND status != 'skip' AND ",
+            keys.join(", ")
+        );
+        self.evidence(from, to, &only).await
+    }
+
+    async fn evidence(
+        &self,
+        from: SystemTime,
+        to: SystemTime,
+        only: &str,
+    ) -> Result<Vec<CensusRow>, Error> {
         #[derive(clickhouse::Row, Deserialize)]
         struct R {
             check_type: String,
@@ -267,19 +298,19 @@ impl Store {
         let at = "read the census rows of a range";
         let rows: Vec<R> = self
             .clickhouse()
-            .query(
+            .query(&format!(
                 "SELECT toString(type) AS check_type, host, relay, toUnixTimestamp64Milli(at) AS at_ms, round, method, \
                    toString(status) AS status_word, toString(reason) AS reason_word, http_status, \
                    retry_after IS NOT NULL AS has_retry_after, cf_mitigated IS NOT NULL AS has_cf_mitigated, \
                    host_sockets, auth_challenge, toUnixTimestamp64Milli(coalesce(last_at, at)) AS last_at_ms \
                  FROM checks \
-                 WHERE (type IN ('open', 'read') AND at >= fromUnixTimestamp64Milli(?) \
+                 WHERE {only}((type IN ('open', 'read') AND at >= fromUnixTimestamp64Milli(?) \
                         AND at < fromUnixTimestamp64Milli(?)) \
                     OR (type = 'live' AND at > fromUnixTimestamp64Milli(?) \
                         AND at < fromUnixTimestamp64Milli(?) \
-                        AND coalesce(last_at, at) >= fromUnixTimestamp64Milli(?)) \
-                 ORDER BY at, relay, type, method",
-            )
+                        AND coalesce(last_at, at) >= fromUnixTimestamp64Milli(?))) \
+                 ORDER BY at, relay, type, method"
+            ))
             .bind(unix_ms(from))
             .bind(unix_ms(to))
             .bind(unix_ms(from) - LIVE_BUCKET_MS)
@@ -329,6 +360,15 @@ impl Store {
     /// The `rounds` rows whose slice `[started, finished)` overlaps `[from, to)`, in round order: the rule that every
     /// reader of the evidence of the range applies (docs/spec/census.md#canary).
     pub async fn rounds(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Round>, Error> {
+        Store::rounds_by(self.clickhouse(), from, to).await
+    }
+
+    /// `rounds` by the client of a lookup, which carries the limits of its request.
+    pub(crate) async fn rounds_by(
+        ch: &clickhouse::Client,
+        from: SystemTime,
+        to: SystemTime,
+    ) -> Result<Vec<Round>, Error> {
         #[derive(clickhouse::Row, Deserialize)]
         struct R {
             round: u32,
@@ -343,8 +383,7 @@ impl Store {
             vantage_asn: Option<u32>,
         }
         let at = "read the rounds of a range";
-        let rows: Vec<R> = self
-            .clickhouse()
+        let rows: Vec<R> = ch
             .query(
                 "SELECT round, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(finished) AS finished_ms, toString(canary) AS canary_word, \

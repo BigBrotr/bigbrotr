@@ -9,9 +9,11 @@
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
 //! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
-//! released its shared hold (`lock`), applies, and deletes the announcement. With nothing pending it writes nothing.
+//! released its shared hold (`lock`), applies, and deletes the announcement. With nothing pending it writes nothing but
+//! the table `kinds`, and that only when its rows are not those of this build (`kinds`).
 
 mod cmd;
+mod kinds;
 mod limits;
 mod lock;
 pub mod schema;
@@ -20,6 +22,7 @@ pub mod users;
 
 use std::time::Duration;
 
+use bigbrotr_core::kinds::{LINES, Line};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -185,6 +188,8 @@ pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;
 /// What one run of `migrate` does besides the engines.
 pub struct Options<'a> {
     pub files: Files<'a>,
+    /// The kind registry that the table `kinds` holds after the run.
+    pub kinds: &'a [Line],
     /// `--dry-run`: read what is pending and print it; write nothing.
     pub dry_run: bool,
     /// `--confirm=<migration>`: consent to the rewrite of this heavy migration.
@@ -203,10 +208,11 @@ pub struct Options<'a> {
 }
 
 impl Options<'static> {
-    /// The files of this binary, no backup target, no flag, `SCHEMA_WAIT` on the wall clock.
+    /// The files and the kind registry of this binary, no backup target, no flag, `SCHEMA_WAIT` on the wall clock.
     pub fn new() -> Options<'static> {
         Options {
             files: Files::BINARY,
+            kinds: &LINES,
             dry_run: false,
             confirm: None,
             backup: None,
@@ -232,7 +238,7 @@ struct Row {
 }
 
 /// Returns the steps that were pending, in the order of application: ClickHouse first, then PostgreSQL, each by
-/// version. With nothing pending it writes nothing.
+/// version.
 pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
     let files = Files::BINARY;
     match mode {
@@ -257,7 +263,8 @@ struct Done<'a> {
 }
 
 /// Under the lock of `migrate`: the ledgers, the backup check, then with a migration pending the announcement, the
-/// schema lock, the files, and the end of the announcement; then the rewrite that `--confirm` names.
+/// schema lock, the files, and the end of the announcement; then the kinds of this build, and the rewrite that
+/// `--confirm` names.
 async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let pg = store.postgres();
     pg.execute("SELECT pg_advisory_lock($1)", &[&LOCK])
@@ -292,6 +299,10 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         let ended = lock::end(pg, announced, held).await;
         applied?;
         ended?;
+    }
+    // The first ClickHouse file makes the table.
+    if !o.files.clickhouse.is_empty() {
+        kinds::set(store, o.kinds).await?;
     }
     if let Some(m) = confirm {
         cmd::queue(store, m).await?;

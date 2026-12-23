@@ -115,6 +115,7 @@ async fn state(db: &TempDb) -> (Vec<String>, u64, Vec<String>) {
 async fn doctor(store: &Store) -> (u8, Vec<(String, Vec<String>)>) {
     let report = OpsCmd::Doctor {
         full: false,
+        strict: false,
         facts: Default::default(),
     }
     .run(store)

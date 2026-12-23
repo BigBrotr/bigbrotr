@@ -20,7 +20,7 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use tokio::sync::{mpsc, watch};
 
-use crate::statistics::{STATISTICS, WORKING};
+use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, STATISTICS, WORKING};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`.
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
@@ -167,6 +167,61 @@ async fn v04_grants() {
     }
     assert_eq!(rows("by_arrival").await.unwrap(), 1);
     assert_eq!(rows("retention").await.unwrap(), 1);
+}
+
+// Property: collect, census and the reader are refused an insert into each table of the questions, and no row lands;
+// the reader reads every one, a row that the user of the engine URL wrote included. Source of truth:
+// docs/spec/security.md (least privilege: maintain, the user of the engine URL, is the one writer of the derived tables
+// and of headline_log) and docs/spec/code.md#roles, and the counts that the test makes itself.
+#[tokio::test]
+async fn v04_question_grants() {
+    const SHOWN: &str = "INSERT INTO headline_log VALUES ('2026-12-21', 'events_total', '1970-01-01', 7, 0, 0, 0, now64(3))";
+    const SEEN: &str = "INSERT INTO seen_day VALUES (20808, '2026-12-01', 3, 90, 5)";
+    let db = TempDb::new().await;
+    let reader = db.reader().await;
+    let tables = || QUESTIONS.into_iter().chain(BESIDE_QUESTIONS);
+    let count = async |ch: &clickhouse::Client, table: &str| -> u64 {
+        ch.query(&format!("SELECT count() FROM {table}"))
+            .fetch_one()
+            .await
+            .unwrap()
+    };
+    let kinds = count(db.clickhouse(), "kinds").await;
+    assert!(kinds > 0);
+    for user in ["collect", "census", &reader] {
+        let ch = db.clickhouse_as(user);
+        // The engine checks the grant before it reads: the source of a copy needs no row.
+        let copies = tables().map(|t| format!("INSERT INTO {t} SELECT * FROM {t}"));
+        for sql in [SHOWN.to_owned(), SEEN.to_owned()]
+            .into_iter()
+            .chain(copies)
+        {
+            let error = ch.query(&sql).execute().await.err().map(|e| e.to_string());
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("ACCESS_DENIED")),
+                "{user}: {sql}: {error:?}"
+            );
+        }
+    }
+    for table in tables() {
+        let rows = if table == "kinds" { kinds } else { 0 };
+        assert_eq!(count(db.clickhouse(), table).await, rows, "{table}");
+    }
+
+    for sql in [SHOWN, SEEN] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    let ch = db.clickhouse_as(&reader);
+    for table in tables() {
+        let rows = match table {
+            "kinds" => kinds,
+            "headline_log" | "seen_day" => 1,
+            _ => 0,
+        };
+        assert_eq!(count(&ch, table).await, rows, "{table}");
+    }
 }
 
 /// `table: <role> <privilege>` of each grant on a table of the schema `public` to a role that does not own the
@@ -481,6 +536,7 @@ async fn collect_runs_doctor() {
             .unwrap();
         let report = OpsCmd::Doctor {
             full,
+            strict: false,
             facts: Default::default(),
         }
         .run(&collect)

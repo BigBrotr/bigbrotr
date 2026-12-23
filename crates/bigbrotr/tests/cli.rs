@@ -323,6 +323,30 @@ async fn migrate_applies_once() {
     let doc: Value = serde_json::from_slice(&third.stdout).unwrap();
     assert_eq!(doc["applied"], serde_json::json!([]));
     assert_eq!(doc["ok"], true);
+
+    // The mark of a restore that stopped (docs/spec/cli.md#backup): every role waits for `migrate`, so none starts.
+    db.postgres()
+        .batch_execute(
+            "CREATE TABLE restore_mark (id text); INSERT INTO restore_mark VALUES ('2027-05-16T0911Z')",
+        )
+        .await
+        .unwrap();
+    let refused = bigbrotr(&["migrate", "--json"], &env);
+    assert_eq!(refused.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#migrate-refused");
+    let detail = doc["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("a restore of 2027-05-16T0911Z stopped here"),
+        "{doc}"
+    );
+    assert!(
+        doc["fix"][0]
+            .as_str()
+            .unwrap()
+            .contains("delete the data folder"),
+        "{doc}"
+    );
 }
 
 /// The users that the migration files of this checkout give a password with `ALTER USER <user> IDENTIFIED`, one entry
@@ -1752,7 +1776,10 @@ async fn doctor_and_scrub_in_a_pipe() {
         "ok\t{}\t{}\t{}\n",
         scrub["checked"], scrub["bad_id"], scrub["bad_sig"]
     );
-    assert_eq!(run(&["scrub"]), line);
+    assert_eq!(
+        run(&["scrub"]),
+        format!("stop\tsafe\tit writes nothing\n{line}")
+    );
     assert_eq!(run(&["scrub", "-q"]), line);
 }
 
@@ -1940,17 +1967,18 @@ async fn prune_reads_since_of_the_file() {
     assert_eq!(pruned(&db).await, ((0, 1), vec![("done".to_owned(), 3)]));
 }
 
-/// One event of kind 4 at `full` and its sighting at the first second of 2024-12, beside the rows of `two_months`.
-async fn kind_4(db: &TempDb) {
-    let id = format!("{:064x}", 4);
+/// One event of `kind` at `full` and its sighting at the first second of 2024-12, beside the rows of `two_months`.
+async fn one_of(db: &TempDb, kind: u16) {
+    let id = format!("{kind:064x}");
     for sql in [
-        "INSERT INTO events (created_at, id, kind, level) SELECT ?, unhex(?), 4, 'full'",
-        "INSERT INTO sightings (created_at, id, relay, method, kind) SELECT ?, unhex(?), 1, 'live', 4",
+        "INSERT INTO events (created_at, id, kind, level) SELECT ?, unhex(?), ?, 'full'",
+        "INSERT INTO sightings (created_at, id, relay, method, kind) SELECT ?, unhex(?), 1, 'live', ?",
     ] {
         db.clickhouse()
             .query(sql)
             .bind(DEC_2024)
             .bind(&id)
+            .bind(kind)
             .execute()
             .await
             .unwrap();
@@ -1980,21 +2008,21 @@ async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
     (levels, sightings, log)
 }
 
-/// Property: `prune` passes the facts of the file of `-c` to the forms of v0.5. `--kind N` reads the level of kind N
-/// by the precedence of `[collect.kinds]`: a number rule `"4" = "lean"` lets `--kind 4 --to lean --dry-run` print
-/// its plan with `check    bigbrotr.toml stores kind 4 as lean`; `"4" = "full"` exits 2 with the fix `"4" =
+/// Property: `prune` passes the facts of the file of `-c` to the forms of v0.5. `--kinds N` reads the level of
+/// kind N by the precedence of `[collect.kinds]`: a number rule `"4" = "lean"` lets `--kinds 4 --to lean --dry-run`
+/// print its plan with `check    bigbrotr.toml stores kind 4 as lean`; `"4" = "full"` exits 2 with the fix `"4" =
 /// "lean"`; with no rule kind 4 takes the `encrypted` group (`lean` by default) and kind 1 the `default` (`full`).
 /// `--provenance --before 2025-01` with `since = "all"` is refused while `provenance = "all"` and drops the sightings
-/// of 2024-12 with `provenance = "off"`, the events staying. On a terminal the question of `--kind 4` is
-/// `Type the kind to confirm: `: an input that ends there and the answer `5` change nothing and exit 2, the answer `4`
+/// of 2024-12 with `provenance = "off"`, the events staying. On a terminal the question of `--kinds 4` is
+/// `Type the kinds to confirm: `: an input that ends there and the answer `5` change nothing and exit 2, the answer `4`
 /// rewrites kind 4 at `lean`. Each refusal and dry run changes nothing. Source of truth: docs/spec/config.md#prune (the
 /// three refusals), #kinds and #encrypted (the precedence, `encrypted = "lean"` by default), docs/spec/cli.md#prune
-/// (the plan of `--kind 4 --to lean` and its question), the planted rows.
+/// (the plan of `--kinds 4 --to lean` and its question), the planted rows.
 #[tokio::test]
 async fn prune_reads_the_file() {
     let db = TempDb::new().await;
     two_months(&db).await;
-    kind_4(&db).await;
+    one_of(&db, 4).await;
     let (ch, pg) = urls(&db);
     let env = [
         ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
@@ -2023,7 +2051,7 @@ async fn prune_reads_the_file() {
             "-c",
             file,
             "prune",
-            "--kind",
+            "--kinds",
             kind,
             "--to",
             "lean",
@@ -2096,18 +2124,21 @@ async fn prune_reads_the_file() {
     );
     assert_eq!(forms(&db).await, dropped);
 
-    let kind = ["-c", lean.as_str(), "prune", "--kind", "4", "--to", "lean"];
+    let kind = ["-c", lean.as_str(), "prune", "--kinds", "4", "--to", "lean"];
     let terminal =
         |args: &[&str], input| common::terminal::run(args, input, |script| only(script, &env));
     let (code, text) = terminal(&kind, "");
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains(check), "{text}");
-    assert!(text.contains("Type the kind to confirm: "), "{text}");
-    assert!(text.contains("prune needs the kind to go on"), "{text}");
+    assert!(text.contains("Type the kinds to confirm: "), "{text}");
+    assert!(text.contains("prune needs the kinds to go on"), "{text}");
     assert_eq!(forms(&db).await, dropped);
     let (code, text) = terminal(&kind, "5\n");
     assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("--confirm=5 is not the kind 4"), "{text}");
+    assert!(
+        text.contains("--confirm=5 does not name the kinds 4"),
+        "{text}"
+    );
     assert_eq!(forms(&db).await, dropped);
     let (code, text) = terminal(&kind, "4\n");
     assert_eq!(code, Some(0), "{text}");
@@ -2118,6 +2149,130 @@ async fn prune_reads_the_file() {
             (0, 1),
             vec!["provenance".to_owned(), "level".to_owned()]
         )
+    );
+}
+
+/// Property: on a terminal `prune --kinds 4,1059 --to lean` prints one plan line and one `check` line per kind before
+/// its question, and the answer `4,1059` rewrites both kinds. The old spelling is gone: `--kind 4` is a usage error,
+/// and so are a list with an unknown name and an empty list, which never means every kind; each exits 2 and changes
+/// nothing. Source of truth: docs/spec/cli.md#prune (the example), the levels of the planted rows by SQL.
+#[tokio::test]
+async fn kinds_plan_before_the_question() {
+    let db = TempDb::new().await;
+    two_months(&db).await;
+    one_of(&db, 4).await;
+    one_of(&db, 1059).await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let levels = async || -> Vec<(u16, String)> {
+        db.clickhouse()
+            .query("SELECT kind, toString(level) FROM events WHERE kind IN (4, 1059) ORDER BY kind")
+            .fetch_all()
+            .await
+            .unwrap()
+    };
+    let at = |level: &str| [(4, level.to_owned()), (1059, level.to_owned())];
+    let file = collect_file(
+        "prune-kinds-lean",
+        "since = \"none\"\n",
+        "\"4\" = \"lean\"\n\"1059\" = \"lean\"\n",
+    );
+    for list in [
+        &["--kind", "4", "--to", "lean", "--confirm=4"][..],
+        &["--kinds", "4,dm", "--to", "lean", "--confirm=4,dm"],
+        &["--kinds", "", "--to", "lean", "--confirm="],
+    ] {
+        let args = [&["-c", file.as_str(), "prune"][..], list].concat();
+        let out = bigbrotr(&args, &env);
+        assert_eq!(out.status.code(), Some(2), "{list:?}");
+        assert_eq!(levels().await, at("full"), "{list:?}");
+    }
+
+    let args = ["-c", &file, "prune", "--kinds", "4,1059", "--to", "lean"];
+    let (code, text) = common::terminal::run(&args, "4,1059\n", |script| only(script, &env));
+    assert_eq!(code, Some(0), "{text}");
+    let (plan, rest) = text.split_once("Type the kinds to confirm: ").unwrap();
+    for kind in ["4", "1059"] {
+        for line in [
+            format!("kind {kind} full → lean · 1 row in 1 partition"),
+            format!("check    bigbrotr.toml stores kind {kind} as lean"),
+        ] {
+            assert_eq!(plan.matches(&line).count(), 1, "{line}: {text}");
+            assert!(!rest.contains(&line), "{line}: {text}");
+        }
+        assert!(
+            rest.contains(&format!("rewrote 1 row of kind {kind} to lean")),
+            "{text}"
+        );
+    }
+    assert_eq!(levels().await, at("lean"));
+}
+
+/// Property: `scrub` and `doctor --full` say first that a person may stop them, and their documents hold it under
+/// `stop`; `doctor` alone answers in seconds and has neither. SIGINT in the middle of `doctor --full`, which here waits
+/// for a table that the test holds, ends it with exit 130 and the text that it writes nothing. Source of truth:
+/// docs/spec/cli.md#output and #exit-codes.
+#[tokio::test]
+async fn long_commands_say_stop() {
+    use std::io::{BufRead as _, Read as _};
+
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let line = "stop\tsafe\tit writes nothing\n";
+    let stop = serde_json::json!({"state": "safe", "detail": "it writes nothing"});
+    for (args, says) in [
+        (&["scrub"][..], true),
+        (&["doctor", "--full"], true),
+        (&["doctor"], false),
+    ] {
+        let out = bigbrotr(args, &env);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(text.starts_with(line), says, "{args:?}: {text}");
+        let out = bigbrotr(&[args, &["--json"]].concat(), &env);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc.get("stop"), says.then_some(&stop), "{args:?}: {doc}");
+    }
+
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE epoch_journal IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+    only(&mut command, &env);
+    let mut child = command
+        .args(["doctor", "--full"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    assert_eq!(first, line);
+    let pid = child.id().to_string();
+    let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    assert!(sent.success());
+    let code = child.wait().unwrap().code();
+    let mut said = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
+    assert_eq!(code, Some(130), "{said}");
+    assert!(
+        said.contains("it writes nothing, so nothing was changed"),
+        "{said}"
     );
 }
 
