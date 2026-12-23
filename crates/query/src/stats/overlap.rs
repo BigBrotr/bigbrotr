@@ -139,15 +139,17 @@ pub async fn overlap(
             let mut items = Vec::new();
             for (month, pair) in of_pair {
                 match pair {
-                    // the months after the page are those of the next one
-                    Some(_) if items.len() > limit => break,
                     Some(pair) => items.push(pair),
-                    None if items.len() <= limit => not_stored.push(month),
-                    None => {}
+                    None => not_stored.push(month),
+                }
+                if items.len() > limit {
+                    break;
                 }
             }
-            if let Some(more) = items.get(limit) {
-                not_stored.retain(|month| *month < more.month);
+            if items.len() > limit {
+                // the months after the last item of the page are those of the next one
+                let last = items[limit - 1].month;
+                not_stored.retain(|month| *month < last);
             }
             items
         }

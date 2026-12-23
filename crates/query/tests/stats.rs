@@ -1103,6 +1103,36 @@ async fn pairs_and_groups() {
     assert_eq!((&doc["items"], &doc["missing"]), (&json!([]), &json!({})));
     let months = json!([["2026-10", 13], ["2026-11", 13], ["2026-12", 13]]);
     assert_eq!(rows(&doc["not_stored"], &["month", "recipe"]), months);
+
+    // a month that is not stored, between two that are, is on one page of a walk
+    let august = [
+        "1, 202608, 1, 4, 20793",
+        "2, 202608, 2, 4, 20793",
+        "1, 202608, 2, 4, 20793",
+        "2, 202608, 1, 4, 20793",
+    ];
+    insert(&db, "overlap", "r1, month, r2, n, as_of", &august).await;
+    let command = format!("overlap --relay-a {A} --relay-b {B}");
+    let all = whole(&db, &q, &command).await;
+    assert_eq!(
+        items(&all, &["month"]),
+        json!([["2026-08"], ["2026-10"], ["2026-11"]])
+    );
+    assert_eq!(
+        rows(&all["not_stored"], &["month"]),
+        json!([["2026-09"], ["2026-12"]])
+    );
+    for limit in 1..=3 {
+        let pages = walk(&db, &q, &command, limit).await;
+        let months = pages
+            .iter()
+            .flat_map(|p| p["not_stored"].as_array().unwrap().clone());
+        assert_eq!(
+            json!(months.collect::<Vec<_>>()),
+            all["not_stored"],
+            "{limit}"
+        );
+    }
 }
 
 /// `derived_state` says that the job keeps these months of `table`.
