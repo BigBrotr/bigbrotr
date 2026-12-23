@@ -1,0 +1,335 @@
+//! What `config check` says of a file against the one of the last `config env` (docs/spec/config.md#config-check,
+//! #change-level). The counts of stored rows are given here; `tests/status/changes.rs` reads them from real engines.
+
+use bigbrotr_core::Level;
+use bigbrotr_store::applied::Applied;
+use clap::Parser;
+use serde_json::{Value, json};
+
+use super::changes::{Change, Lowered, Stored, changes};
+use super::check_tests::{block, spec};
+use super::{Checked, check_text, seeds::Seeds};
+use crate::around::Around;
+use crate::cli::{Cli, Style};
+use crate::deploy::FilesPlan;
+use crate::doc::ConfigCheckDoc;
+
+const TERMINAL: Style = Style {
+    tty: true,
+    color: false,
+    quiet: false,
+    width: 80,
+};
+
+fn checked(text: &str) -> Checked {
+    let today = crate::date::Date::parse_day("2027-11-04").unwrap();
+    let checked = check_text(text.to_owned(), today, &seeds());
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    checked
+}
+
+fn seeds() -> Seeds {
+    super::check_tests::fixture(3_000_000)
+}
+
+/// A file with the lines `collect` in its table and `kinds` in that of the levels.
+fn file(collect: &str, kinds: &str) -> Checked {
+    checked(&format!(
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n{collect}\n[collect.kinds]\n{kinds}\n[resources]\nmemory = \"11GB\"\n"
+    ))
+}
+
+fn unread(_: &Lowered<'_>) -> Option<Stored> {
+    None
+}
+
+/// Property: the changes of the second example print as docs/spec/config.md#config-check says, line by line, no line is
+/// longer than 80 columns, and each command of them is one that the binary takes. The two files and the counts are
+/// written here. Source of truth: the example of the spec.
+#[test]
+fn change_block_renders() {
+    let old = file(
+        "",
+        "\"30023\" = \"lean\"\n\"5\" = \"meta\"\nencrypted = \"full\"",
+    );
+    let comments = "#\n".repeat(16);
+    let new = checked(&format!(
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n{comments}[resources]\nmemory = \"11GB\"\n[collect.kinds]\n\"30023\" = \"full\"\n\"5\" = \"lean\"\n\"7\" = \"skip\"\n"
+    ));
+    let count = |of: &Lowered<'_>| {
+        Some(match of.to {
+            Level::Skip => Stored {
+                kinds: of.kinds.to_owned(),
+                events: 214_803_117,
+                bytes: 41_300_000_000,
+            },
+            _ => Stored {
+                kinds: "4,1059".to_owned(),
+                events: 30_122_940,
+                bytes: 9_800_000_000,
+            },
+        })
+    };
+    let changes = changes(&new, &old, count);
+    for run in changes
+        .iter()
+        .flat_map(|c| &c.effects)
+        .filter_map(|e| e.run.as_deref())
+    {
+        Cli::try_parse_from(run.split(' ')).unwrap_or_else(|e| panic!("{run}: {e}"));
+    }
+    let applied = Applied {
+        collect: Some(false),
+        census: Some(false),
+        maintain: Some(true),
+        // 2027-11-02 08:14 UTC.
+        collect_since_ms: Some(1_825_143_240_000),
+    };
+    let files = FilesPlan {
+        generated_current: false,
+        data: "./data".into(),
+        uid: 1000,
+        free_bytes: None,
+        not_mounted: Vec::new(),
+    };
+    let around = Around {
+        relays: None,
+        keep: None,
+    };
+    let install = Some((files, applied, changes));
+    let mut doc = ConfigCheckDoc::new(
+        "bigbrotr.toml".into(),
+        new,
+        around,
+        false,
+        &[],
+        Vec::new(),
+        install,
+    );
+    doc.hash = Some("5be091c2".into());
+    let text = crate::render::config_check(&doc, &TERMINAL);
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "{line}");
+    }
+    let (head, rest) = text.split_once('\n').unwrap();
+    let from = rest.find("  collect has run since").unwrap();
+    let to = rest.find("\n0 errors").unwrap() + 1;
+    let shown = format!("$ bigbrotr config check\n{head}\n  …\n{}", &rest[from..to]);
+    let of_spec = spec("config.md");
+    let of_spec = of_spec.split("Example, a change against").nth(1).unwrap();
+    let example = block(&format!("<a id=\"x\"></a>{of_spec}"), "x", "```");
+    assert_eq!(shown, example);
+}
+
+/// The key, the two levels, the kinds and the texts with their commands.
+fn told(changes: &[Change]) -> Vec<(String, String, Vec<String>)> {
+    let texts = |c: &Change| {
+        c.effects
+            .iter()
+            .flat_map(|e| [Some(e.text.clone()), e.run.clone()])
+            .flatten()
+            .collect()
+    };
+    changes
+        .iter()
+        .map(|c| {
+            let [old, new] = [&c.old, &c.new].map(|v| v.as_str().unwrap());
+            let kinds = c.kinds.as_deref().unwrap();
+            (
+                format!("{} {old} {new} {kinds}", c.key),
+                c.origin.clone(),
+                texts(c),
+            )
+        })
+        .collect()
+}
+
+/// Property: a raise, a lowering, `skip`, a kind stored again and a removed rule each have the words of their row of
+/// docs/spec/config.md#change-level and the command that brings the stored rows after them; a rule that changes no
+/// level gives nothing; a kind that a narrower rule decides in both files is no part of the change; the kinds of one
+/// rule that come from two levels are two changes. Source of truth: that section, and the rules of #kinds, by hand.
+#[test]
+fn changes_of_levels() {
+    let case = |old: (&str, &str), new: (&str, &str)| {
+        let [old, new] = [old, new].map(|(collect, kinds)| file(collect, kinds));
+        told(&changes(&new, &old, unread))
+    };
+    let of = |what: &str, origin: &str, texts: &[&str]| {
+        let texts: Vec<String> = texts.iter().map(|t| (*t).to_owned()).collect();
+        (what.to_owned(), origin.to_owned(), texts)
+    };
+    let removed = "line removed: default";
+
+    assert_eq!(
+        case(("", "\"30023\" = \"lean\""), ("", "\"30023\" = \"full\"")),
+        [of(
+            "collect.kinds.\"30023\" lean full 30023",
+            "bigbrotr.toml:5",
+            &[
+                "new and imported events of kind 30023 are stored full",
+                "rows already stored stay lean. To make them full:",
+                "bigbrotr refetch --kinds 30023",
+                "it asks the relays that served each id; an id that no relay serves any more stays lean",
+                "then maintain rebuilds facet_month",
+            ]
+        )]
+    );
+    // The tags of kind 5 come back: the tables that read them follow.
+    assert_eq!(
+        case(("", "\"5\" = \"meta\""), ("", "\"5\" = \"lean\""))[0].2[4],
+        "then maintain rebuilds deletion, facet_day, facet_month"
+    );
+    assert_eq!(
+        case(("", ""), ("", "\"30-32\" = \"meta\"\n\"31\" = \"full\"")),
+        [of(
+            "collect.kinds.\"30-32\" full meta 30,32",
+            "bigbrotr.toml:5",
+            &[
+                "new events of kinds 30, 32 are stored without content, signature and tags",
+                "rows already stored stay full; the file never deletes. To free their space:",
+                "bigbrotr prune --kinds 30,32 --to meta",
+            ]
+        )]
+    );
+    assert_eq!(
+        case(("", ""), ("", "\"7\" = \"skip\"")),
+        [of(
+            "collect.kinds.\"7\" full skip 7",
+            "bigbrotr.toml:5",
+            &[
+                "kind 7 is counted and dropped; sessions name it in their filter",
+                "past absence of kind 7 stays unknown, never zero",
+                "rows already stored stay; the file never deletes. To free their space:",
+                "bigbrotr prune --kinds 7",
+            ]
+        )]
+    );
+    assert_eq!(
+        case(("", "\"7\" = \"skip\""), ("", "")),
+        [of(
+            "collect.kinds.\"7\" skip full 7",
+            removed,
+            &[
+                "new events of kind 7 are stored full",
+                "past absence of kind 7 stays unknown until the audit covers it again",
+            ]
+        )]
+    );
+    let ephemeral = case(("", ""), ("", "\"20001\" = \"full\""));
+    assert_eq!(
+        ephemeral[0].2[1],
+        "only live asks for it: its absence stays unknown, past and new"
+    );
+    // The rule that went stood in a range that is still there, and the encrypted group has its default again.
+    let was = "\"7\" = \"skip\"\n\"1-9\" = \"lean\"\nencrypted = \"meta\"";
+    let now = case(("", was), ("", "\"1-9\" = \"lean\""));
+    let now: Vec<(&str, &str)> = now.iter().map(|c| (c.0.as_str(), c.1.as_str())).collect();
+    let group = super::kinds::encrypted().replace(", ", ",");
+    let group = group.strip_prefix("4,").unwrap();
+    assert_eq!(
+        now,
+        [
+            (
+                format!("collect.kinds.encrypted meta lean {group}").as_str(),
+                removed
+            ),
+            ("collect.kinds.\"7\" skip lean 7", "bigbrotr.toml:5"),
+        ]
+    );
+    // The default goes down: the kinds of a rule and the encrypted ones, lean in both files, stay.
+    let default = case(
+        ("", "\"0-9999\" = \"full\""),
+        ("default = \"lean\"", "\"0-9999\" = \"full\""),
+    );
+    assert_eq!(default.len(), 1);
+    assert!(
+        default[0]
+            .0
+            .starts_with("collect.default full lean 10000-10012,10014-"),
+        "{}",
+        default[0].0
+    );
+    assert_eq!(
+        default[0].2[0],
+        "new events of the kinds that no rule names are stored without content"
+    );
+    let two = case(("", "\"7\" = \"meta\""), ("", "\"6-7\" = \"lean\""));
+    let two: Vec<&str> = two.iter().map(|c| c.0.as_str()).collect();
+    assert_eq!(
+        two,
+        [
+            "collect.kinds.\"6-7\" meta lean 7",
+            "collect.kinds.\"6-7\" full lean 6"
+        ]
+    );
+    assert_eq!(case(("", ""), ("", "\"7\" = \"full\"")), []);
+}
+
+/// Property: a key that is no level has its old and its new value, its line, the roles of its row of
+/// docs/spec/config.md#reload and no effect on stored rows; a key that the old file does not set had its default, the
+/// same value written another way is no change, and a text that a person writes prints inert. Source of truth: the table
+/// of #reload and #defaults.
+#[test]
+fn changes_of_other_keys() {
+    let old = checked(
+        "[collect]\nrelays = [\"wss://a.example.com\", \"wss://b.example.com\"]\n[identity]\ncontact = \"mailto:me@example.com\"\n[resources]\nmemory = \"6GB\"\n",
+    );
+    let new = checked(
+        "[resources]\nmemory = \"6000MB\"\nnew_connections_per_second = 7\n[collect]\nrelays = [\"wss://b.example.com\", \"wss://c.example.com\"]\n[census]\ncanary = [\"wss://canary.example.com\"]\n",
+    );
+    let of = changes(&new, &old, unread);
+    let shown: Vec<Value> = of.iter().map(|c| json!(c)).collect();
+    let row = |key: &str, old: Value, new: Value, origin: &str, roles: &[&str]| {
+        json!({
+            "key": key, "old": old, "new": new, "origin": origin, "roles": roles,
+            "kinds": null, "stored": null, "effects": [],
+        })
+    };
+    assert_eq!(
+        shown,
+        [
+            row(
+                "collect.relays",
+                json!(["wss://a.example.com/", "wss://b.example.com/"]),
+                json!(["wss://b.example.com/", "wss://c.example.com/"]),
+                "bigbrotr.toml:5",
+                &["collect", "census", "maintain"]
+            ),
+            row(
+                "identity.contact",
+                json!("mailto:me@example.com"),
+                json!(null),
+                "line removed: default",
+                &["collect", "census", "maintain"]
+            ),
+            row(
+                "resources.new_connections_per_second",
+                json!(20),
+                json!(7),
+                "bigbrotr.toml:3",
+                &["collect", "census"]
+            ),
+            row(
+                "census.canary",
+                json!([]),
+                json!(["wss://canary.example.com/"]),
+                "bigbrotr.toml:7",
+                &["census"]
+            ),
+        ]
+    );
+}
+
+/// Property (#747): the raise of kind 30023 from lean to full names `bigbrotr refetch --kinds 30023`, and the binary
+/// takes that command. Source of truth: docs/spec/config.md#change-level.
+#[test]
+fn change_level_refetch() {
+    let [old, new] = ["lean", "full"].map(|l| file("", &format!("\"30023\" = \"{l}\"")));
+    let runs: Vec<String> = changes(&new, &old, unread)
+        .into_iter()
+        .flat_map(|c| c.effects)
+        .filter_map(|e| e.run)
+        .collect();
+    assert_eq!(runs, ["bigbrotr refetch --kinds 30023"]);
+    assert!(Cli::try_parse_from(runs[0].split(' ')).is_ok());
+}

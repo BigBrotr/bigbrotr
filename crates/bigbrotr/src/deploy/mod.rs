@@ -8,12 +8,14 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use bigbrotr_store::applied;
+use bigbrotr_store::ops::backup::COPIES;
 use clap::CommandFactory;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::{Cli, Failure, Global, Out, Shell, Style};
-use crate::config::{Checked, Finding};
+use crate::config::seeds::Seeds;
+use crate::config::{Checked, Finding, NO_FILE};
 
 /// The command that starts what `config env` wrote.
 const START: &str = "docker compose up -d";
@@ -185,6 +187,18 @@ pub(crate) fn check(checked: &mut Checked) -> Option<(FilesPlan, applied::Instal
         not_mounted: found.unseen,
     };
     Some((files, now))
+}
+
+/// The copy of `bigbrotr.toml` that the last `config env` wrote for the backup (docs/spec/deploy.md#install-files): the
+/// file that the installation runs on once its `docker compose up -d` has ended.
+pub(crate) fn last_file(seeds: Option<Result<Seeds, String>>) -> Result<Checked, String> {
+    let path = format!("{COPIES}/bigbrotr.toml");
+    let last = crate::config::check(Path::new(&path), crate::date::today(), seeds);
+    match last.errors.first() {
+        None => Ok(last),
+        Some(error) if error.rule == NO_FILE => Err(format!("{path} is missing")),
+        Some(_) => Err(format!("{path} has an error")),
+    }
 }
 
 /// The file of `-c` and its install folder, for `status` and `doctor`. `None`: the working folder is not its install

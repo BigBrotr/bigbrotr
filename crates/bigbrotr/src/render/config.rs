@@ -6,13 +6,14 @@ use std::fmt::Write;
 use serde_json::Value;
 
 use super::form::{
-    Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, runway, table,
-    thousands,
+    Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, minute, runway,
+    table, thousands,
 };
-use super::inert::wide;
+use super::inert::{inert, wide};
 use super::plural;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
+use crate::config::changes::Change;
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
@@ -21,6 +22,8 @@ use crate::doc::{ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, Threshold};
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
 const VALUE: usize = 16;
 const ORIGIN: usize = 58;
+/// The column of the values of a change, whose key has its table: `collect.kinds."30000-30099"` fits.
+const CHANGE: usize = 30;
 /// The column of the text of a summary line, after its label.
 const SUMMARY: usize = 12;
 /// The most characters of an origin in the table of `--kinds`: `bigbrotr.toml:999`.
@@ -38,6 +41,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         } else {
             kind_table(&mut s, doc, style);
         }
+        changes(&mut s, doc, style);
         apply(&mut s, doc, style);
     }
     for f in &doc.errors {
@@ -149,29 +153,29 @@ fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
                 .iter()
                 .map(|why| format!("not applied in this build: {why}")),
         );
-        row(s, key, &value, origin, &below);
+        row(s, key, VALUE, &value, origin, &below);
     }
 }
 
-/// One value on a terminal. A key that is wider than its column stands on a line of its own.
-fn row(s: &mut String, key: &str, value: &str, origin: &str, below: &[String]) {
+/// One value on a terminal, from the column `at`. A key that is wider than its column stands on a line of its own.
+fn row(s: &mut String, key: &str, at: usize, value: &str, origin: &str, below: &[String]) {
     let mut key = format!("  {key}");
-    if key.chars().count() >= VALUE {
+    if key.chars().count() >= at {
         let _ = writeln!(s, "{key}");
         key.clear();
     }
-    let width = ORIGIN - VALUE;
+    let width = ORIGIN - at;
     let origin = end_of(origin, WIDTH - ORIGIN);
     for (i, line) in words(value, width - 2).iter().enumerate() {
         // `{:<width$}` counts a wide character as one column.
         let width = width - line.chars().filter(|c| wide(*c)).count();
         let _ = match i {
-            0 => writeln!(s, "{key:<VALUE$}{line:<width$}{origin}"),
-            _ => writeln!(s, "{:VALUE$}{line}", ""),
+            0 => writeln!(s, "{key:<at$}{line:<width$}{origin}"),
+            _ => writeln!(s, "{:at$}{line}", ""),
         };
     }
-    for line in below.iter().flat_map(|b| words(b, WIDTH - VALUE)) {
-        let _ = writeln!(s, "{:VALUE$}{line}", "");
+    for line in below.iter().flat_map(|b| words(b, WIDTH - at)) {
+        let _ = writeln!(s, "{:at$}{line}", "");
     }
 }
 
@@ -285,6 +289,87 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             summary(s, style, "files", &[lines.join(DOT)]);
         }
     }
+}
+
+/// Each key that changes against the file of the last `config env`, and what the change does; no line with none.
+fn changes(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    if let Some(since) = doc.collect_since_ms.filter(|_| style.tty) {
+        let _ = writeln!(s, "  collect has run since {} UTC", minute(since));
+    }
+    if !doc.changes.is_empty() && style.tty {
+        let _ = writeln!(s, "changes since the last bigbrotr config env");
+    }
+    for change in &doc.changes {
+        let values = format!("{} → {}", side(&change.old), side(&change.new));
+        let mut effects: Vec<(String, Option<&str>)> = change
+            .effects
+            .iter()
+            .map(|e| (e.text.clone(), e.run.as_deref()))
+            .collect();
+        effects.extend(items(change).map(|text| (text, None)));
+        if !style.tty {
+            let effects = effects
+                .into_iter()
+                .flat_map(|(text, run)| std::iter::once(text).chain(run.map(str::to_owned)));
+            let effects: Vec<String> = effects.collect();
+            let _ = writeln!(
+                s,
+                "change\t{}\t{values}\t{}\t{}",
+                change.key,
+                change.origin,
+                effects.join(DOT)
+            );
+            continue;
+        }
+        row(s, &change.key, CHANGE, &values, &change.origin, &[]);
+        for (text, run) in effects {
+            paragraph(s, style, &format!("{:6}", ""), 6, &text);
+            if let Some(run) = run {
+                paragraph(s, style, &format!("{:8}", ""), 8, run);
+            }
+        }
+    }
+}
+
+/// One side of a change: a text bare, a list with more than one item as its count.
+fn side(value: &Value) -> String {
+    match value {
+        Value::Null => "not set".to_owned(),
+        Value::String(text) if text.is_empty() => "not set".to_owned(),
+        Value::String(text) => inert(text),
+        Value::Array(list) => match list.as_slice() {
+            [] => "none".to_owned(),
+            [Value::String(one)] => inert(one),
+            _ => plural(list.len(), "item"),
+        },
+        other => other.to_string(),
+    }
+}
+
+/// What a list gains and loses.
+fn items(change: &Change) -> impl Iterator<Item = String> {
+    let list = |value: &Value| -> Vec<String> {
+        let items = value.as_array().into_iter().flatten();
+        items
+            .map(|item| match item {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .collect()
+    };
+    let [old, new] = [&change.old, &change.new].map(list);
+    let only = |of: &[String], other: &[String]| -> Vec<String> {
+        of.iter().filter(|i| !other.contains(i)).cloned().collect()
+    };
+    let moved = [("added", only(&new, &old)), ("removed", only(&old, &new))];
+    let order =
+        !old.is_empty() && !new.is_empty() && moved.iter().all(|(_, items)| items.is_empty());
+    let said = moved.into_iter().filter(|(_, items)| !items.is_empty());
+    let said = said.map(|(did, items)| {
+        let items: Vec<&str> = items.iter().map(String::as_str).collect();
+        format!("{did} {}", first_items("item", &items))
+    });
+    said.chain(order.then(|| "the same items in another order".to_owned()))
 }
 
 /// The one way to apply the file, and what it starts again; no line with nothing to apply.

@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 
 #[path = "status/applied.rs"]
 mod applied;
+#[path = "status/changes.rs"]
+mod changes;
 mod common;
 
 fn example() -> String {

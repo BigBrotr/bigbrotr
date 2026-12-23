@@ -583,6 +583,7 @@ fn example_file_passes_with_origins() {
         ("census.canary", "default".to_owned()),
         ("census.publish.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
+        ("resources.cores", "default".to_owned()),
         (
             "resources.connections",
             "computed: listed relays, bandwidth".to_owned(),
@@ -594,6 +595,7 @@ fn example_file_passes_with_origins() {
         ("resources.bandwidth", "default".to_owned()),
         ("resources.transfer_per_month", "default".to_owned()),
         ("resources.new_connections_per_second", "default".to_owned()),
+        ("resources.quiet_hour", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()

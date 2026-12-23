@@ -43,6 +43,8 @@ pub struct Applied {
     pub collect: Option<bool>,
     pub census: Option<bool>,
     pub maintain: Option<bool>,
+    /// The start of a collect that is compared.
+    pub collect_since_ms: Option<i64>,
 }
 
 impl Applied {
@@ -61,6 +63,7 @@ impl Applied {
             runs.then(|| row.fields.get(LOADED).and_then(|l| l.as_str()) == Some(hash))
         };
         Applied {
+            collect_since_ms: collect.and_then(|c| c["since_ms"].as_i64()),
             collect: collect.map(|c| c[LOADED].as_str() == Some(&now.collect)),
             census: other(Role::Census, &now.census),
             maintain: other(Role::Maintain, &now.maintain),

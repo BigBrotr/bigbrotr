@@ -14,9 +14,9 @@ use super::*;
 type Loaded = (String, State, i64);
 
 /// An install folder with its own database.
-struct Folder {
-    dir: PathBuf,
-    db: TempDb,
+pub(super) struct Folder {
+    pub(super) dir: PathBuf,
+    pub(super) db: TempDb,
 }
 
 impl Drop for Folder {
@@ -25,14 +25,14 @@ impl Drop for Folder {
     }
 }
 
-const TOML: &str =
+pub(super) const TOML: &str =
     "[collect]\nrelays = [\"wss://relay.example.com\"]\n\n[resources]\nmemory = \"11GB\"\n";
 const NOTHING: &str = "";
 const WAY: &str = "bigbrotr config env && docker compose up -d";
 const STEPS: [&str; 2] = ["bigbrotr config env", "docker compose up -d"];
 
 impl Folder {
-    async fn new(db: TempDb) -> Folder {
+    pub(super) async fn new(db: TempDb) -> Folder {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-applied", db.name()));
         fs::create_dir_all(dir.join("secrets")).unwrap();
         let folder = Folder { dir, db };
@@ -45,7 +45,7 @@ impl Folder {
         folder
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub(super) fn write(&self, name: &str, text: &str) {
         fs::write(self.dir.join(name), text).unwrap();
     }
 
@@ -63,7 +63,7 @@ impl Folder {
         fs::write(path, facts + block).unwrap();
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut cmd = command("bigbrotr.toml", args, &[]);
         cmd.current_dir(&self.dir)
             .env("BIGBROTR_SECRETS_DIR", "secrets")
@@ -71,7 +71,7 @@ impl Folder {
         cmd
     }
 
-    fn config_env(&self) {
+    pub(super) fn config_env(&self) {
         stdout(&self.command(&["config", "env"]).output().unwrap());
     }
 

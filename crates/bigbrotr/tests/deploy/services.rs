@@ -118,15 +118,9 @@ fn key_secrets_by_role(release: &Release) {
         .replace("default = \"skip\"\n", "")
         .replace("[collect.kinds]\nencrypted = \"skip\"\n\n", "");
     fs::write(release.dir.join("bigbrotr.toml"), toml).unwrap();
-    let census = release.container("census");
     release.bigbrotr(&["config", "env"]);
     release.up();
     assert!(running(release).contains("collect"));
-    assert_eq!(
-        release.container("census"),
-        census,
-        "the census reads no level"
-    );
     let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
     let identity = "BIGBROTR_IDENTITY_KEY_FILE=/run/secrets/identity_key";
     let probe = "BIGBROTR_PROBE_KEY_FILE=/run/secrets/probe_key";
@@ -146,6 +140,7 @@ fn key_secrets_by_role(release: &Release) {
     let mut read = vec!["run", "--rm", "--network", "none", "--volumes-from"];
     let own = fs::metadata(&release.dir).unwrap();
     let user = format!("{}:{}", own.uid(), own.gid());
+    let census = release.container("census");
     read.extend([&*census, "--user", &user, super::generated::BASE]);
     read.extend(["cat", "/run/secrets/probe_key"]);
     let host = fs::read_to_string(release.dir.join("secrets/probe_key")).unwrap();

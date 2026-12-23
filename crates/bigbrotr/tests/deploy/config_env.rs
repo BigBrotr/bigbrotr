@@ -1016,7 +1016,7 @@ fn config_env_with_no_right_to_write() {
         ("deploy/roles", "deploy/roles/migrate."),
         (
             "deploy/clickhouse/config.d",
-            "deploy/clickhouse/config.d/memory.xml",
+            "deploy/clickhouse/config.d/machine.xml",
         ),
     ] {
         install.mode(folder, 0o555);

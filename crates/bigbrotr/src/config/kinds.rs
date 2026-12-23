@@ -85,6 +85,8 @@ impl Default for Kinds {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Decision {
     pub(crate) level: Level,
+    /// Its left side; `None`: the ephemeral rule.
+    pub(crate) left: Option<Left>,
     /// `"7" = "meta"`, `ephemeral: skip unless named`, …
     pub(crate) rule: String,
     pub(crate) line: Option<u32>,
@@ -127,6 +129,12 @@ impl Kinds {
         self.policy.level(Kind(kind))
     }
 
+    /// The level of the rule with the left side `left`; `None`: the file has none.
+    pub(crate) fn level_of(&self, left: Left) -> Option<Level> {
+        let mut rules = self.rules.iter().chain([&self.default, &self.encrypted]);
+        rules.find(|r| r.left == left).map(|r| r.level)
+    }
+
     /// The most specific rule that names `kind`: a number, then the narrowest range, then the group, then a class,
     /// then the ephemeral rule, then `default`.
     pub(crate) fn decide(&self, kind: u16) -> Decision {
@@ -151,6 +159,7 @@ impl Kinds {
         match rule {
             Some(r) => Decision {
                 level: r.level,
+                left: Some(r.left),
                 rule: if ephemeral && r.level != Level::Skip {
                     format!("{} (live only)", text(&r))
                 } else {
@@ -161,12 +170,14 @@ impl Kinds {
             },
             None if ephemeral => Decision {
                 level: Level::Skip,
+                left: None,
                 rule: "ephemeral: skip unless named".into(),
                 line: None,
                 live_only: false,
             },
             None => Decision {
                 level: self.default.level,
+                left: Some(Left::Default),
                 rule: text(&self.default),
                 line: self.default.line,
                 live_only: false,

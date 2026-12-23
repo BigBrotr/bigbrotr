@@ -3,18 +3,21 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::Level;
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::{Store, disk};
 
-use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays};
+use crate::config::changes::{Change, Lowered, Stored, changes};
+use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays, kinds};
 use crate::date::now_ms;
 use crate::doc::KeepPlan;
 use crate::init::answers::shown;
@@ -49,9 +52,88 @@ pub(crate) fn compare(
     Around { relays, keep }
 }
 
+/// The time in which `changed` counts the stored rows (start value): a large kind of the whole network takes minutes,
+/// and the check of a file answers at once.
+const COUNT: Duration = Duration::from_secs(15);
+
+/// What the file changes against `old`, the file of the last `config env`, with the stored rows that a `prune` of each
+/// kind that goes down would take: the plan of its `--dry-run`, from the engines that `env` names.
+pub(crate) fn changed(
+    checked: &mut Checked,
+    old: Result<Checked, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Vec<Change> {
+    let old = match old {
+        Ok(old) => old,
+        Err(why) => {
+            checked.notes.push(format!(
+                "{why}; the keys that change against it are not named here"
+            ));
+            return Vec::new();
+        }
+    };
+    let clickhouse = login::clickhouse(User::Admin, &env).ok().flatten();
+    let urls = clickhouse.zip(login::postgres(&env).ok().flatten());
+    let mut left = COUNT;
+    let mut unread = None;
+    let count = |lowered: &Lowered<'_>| {
+        let (clickhouse, postgres) = urls.as_ref()?;
+        if unread.is_some() {
+            return None;
+        }
+        let start = std::time::Instant::now();
+        let stored = read(async {
+            let stored = stored(clickhouse, postgres, lowered);
+            let late = |_| format!("no answer in {} s", COUNT.as_secs());
+            tokio::time::timeout(left, stored).await.map_err(late)?
+        });
+        left = left.saturating_sub(start.elapsed());
+        stored.map_err(|why| unread = Some(why)).ok()
+    };
+    let changes = changes(checked, &old, count);
+    if let Some(why) = unread {
+        checked.notes.push(format!(
+            "the stored rows of the kinds that go down are not counted: {why}; bigbrotr prune --dry-run counts them"
+        ));
+    }
+    changes
+}
+
+/// The dry run of the `prune` that lowers or removes the stored rows of `lowered`.
+async fn stored(clickhouse: &str, postgres: &str, lowered: &Lowered<'_>) -> Result<Stored, String> {
+    let list = KindList::parse(lowered.kinds)?;
+    let action = Action::Kinds {
+        to: match lowered.to {
+            Level::Lean => Some(Poorer::Lean),
+            Level::Meta => Some(Poorer::Meta),
+            Level::Full | Level::Skip => None,
+        },
+        before: None,
+        stores: vec![lowered.to; list.kinds().len()],
+        list,
+    };
+    let problem = |e: bigbrotr_store::Error| crate::store_problem(&e).title;
+    let store = Store::connect(clickhouse, postgres)
+        .await
+        .map_err(problem)?;
+    let plan = prune::apply(&store, action, None, true)
+        .await
+        .map_err(problem)?;
+    let kinds = plan.kinds.iter().filter(|k| k.events > 0).map(|k| k.kind);
+    Ok(Stored {
+        kinds: kinds::runs(kinds).replace(", ", ","),
+        events: plan.kinds.iter().map(|k| k.events).sum(),
+        bytes: plan.bytes,
+    })
+}
+
 /// Whether each role runs what the install folder gives it `now`, from the status rows of the PostgreSQL that `env`
-/// names. No role is compared when it does not answer: the note on the registry says that.
-pub(crate) fn applied(now: &Installed, env: impl Fn(&str) -> Option<String>) -> Applied {
+/// names, and since when collect has run. No role is compared when it does not answer, which is a note.
+pub(crate) fn applied(
+    now: &Installed,
+    env: impl Fn(&str) -> Option<String>,
+    notes: &mut Vec<String>,
+) -> Applied {
     let Ok(Some(url)) = login::postgres(&env) else {
         return Applied::default();
     };
@@ -59,10 +141,13 @@ pub(crate) fn applied(now: &Installed, env: impl Fn(&str) -> Option<String>) -> 
         let rows = async { Coordination::connect(&url).await?.snapshot(1).await };
         rows.await.map_err(|e| e.to_string())
     });
-    rows.map_or_else(
-        |_| Applied::default(),
-        |rows| Applied::of(now, rows.governor.as_ref(), &rows.roles, now_ms()),
-    )
+    match rows {
+        Ok(rows) => Applied::of(now, rows.governor.as_ref(), &rows.roles, now_ms()),
+        Err(_) => {
+            notes.push("the status rows are not read, so no role is compared".to_owned());
+            Applied::default()
+        }
+    }
 }
 
 /// The number of relays that collect reads by the registry of `postgres_url`: the active ones in `networks`, and of a

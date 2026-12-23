@@ -227,7 +227,7 @@ fn config_check(
     strict: bool,
     kinds: &[u16],
 ) -> ConfigCheckDoc {
-    let mut checked = config::check(path, date::today(), seeds);
+    let mut checked = config::check(path, date::today(), seeds.clone());
     checked.key_files(|file| key::exists(file, &env));
     let around = around::compare(&mut checked, &env, root);
     let (setup, secret_files) = config::setup_gaps(&env);
@@ -235,10 +235,12 @@ fn config_check(
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
-    let install = deploy::check(&mut checked);
-    let roles = install.as_ref().map(|(_, now)| around::applied(now, &env));
+    let install = deploy::check(&mut checked).map(|(files, now)| {
+        let roles = around::applied(&now, &env, &mut checked.notes);
+        let changes = around::changed(&mut checked, deploy::last_file(seeds), &env);
+        (files, roles, changes)
+    });
     let path = path.display().to_string();
-    let install = install.map(|(files, _)| files).zip(roles);
     ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, install)
 }
 

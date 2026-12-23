@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::around::Around;
+use crate::config::changes::Change;
 use crate::config::{
     self, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays, Setting, kinds,
 };
@@ -178,6 +179,10 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) config_applied: Option<bool>,
     /// The roles that run something else, which the command of `apply` starts again.
     pub(crate) not_applied: Vec<String>,
+    /// The start of the collect that runs something else; `null` when it does not, or no collect is compared.
+    pub(crate) collect_since_ms: Option<i64>,
+    /// Each key whose value is another than in the file that the last `config env` read. Empty outside an install folder.
+    pub(crate) changes: Vec<Change>,
     /// The one way to apply the file; empty when every role runs it and the generated files are current.
     pub(crate) apply: Vec<String>,
     /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
@@ -453,10 +458,12 @@ impl ConfigCheckDoc {
         strict: bool,
         asked: &[u16],
         setup: Vec<String>,
-        install: Option<(FilesPlan, Applied)>,
+        install: Option<(FilesPlan, Applied, Vec<Change>)>,
     ) -> ConfigCheckDoc {
-        let (files, roles) = install.unzip();
-        let roles = roles.unwrap_or_default();
+        let (files, roles, changes) = match install {
+            Some((files, roles, changes)) => (Some(files), roles, changes),
+            None => (None, Applied::default(), Vec::new()),
+        };
         let not_applied = roles.not_applied();
         let stale = files.as_ref().is_some_and(|f| !f.generated_current);
         let name = std::path::Path::new(&file)
@@ -560,6 +567,10 @@ impl ConfigCheckDoc {
             kinds,
             relays_see,
             config_applied: roles.all(),
+            collect_since_ms: roles
+                .collect_since_ms
+                .filter(|_| roles.collect == Some(false)),
+            changes,
             apply: if stale || !not_applied.is_empty() {
                 apply_steps()
             } else {
