@@ -108,6 +108,12 @@ mod nip11 {
             register(&self.db, &self.hosts, name, addr, state, health).await
         }
 
+        /// Gives `host`, a host of no relay, the address of `addr`.
+        fn name(&self, host: &str, addr: SocketAddr) {
+            let mut names = self.hosts.0.lock().unwrap();
+            names.insert(host.to_owned(), vec![addr.ip()]);
+        }
+
         /// The round of the 30 min from `from`, stored as the loop of rounds stores it. Returns its `nip11` rows by
         /// relay, and the number of `docs` rows that it wrote.
         async fn round(
@@ -857,9 +863,7 @@ mod nip11 {
     async fn redirects_to_one_url_end_the_round() {
         let w = World::new().await;
         let (landing, landed) = site(|_| answer(OK, r#"{"version":"1"}"#), false).await;
-        let mut hosts = w.hosts.0.lock().unwrap().clone();
-        hosts.insert("landing.test".to_owned(), vec![landing.ip()]);
-        *w.hosts.0.lock().unwrap() = hosts;
+        w.name("landing.test", landing);
         let mut opened = Vec::new();
         for i in 0..13 {
             let url = format!("http://landing.test:{}/", landing.port());
@@ -933,12 +937,9 @@ mod nip11 {
         before(near, 9).await;
         // Not due, so each connection of it is a redirect.
         let (addr, root) = site(
-            move |p| {
-                if p == "/a" {
-                    to("302 Found", "/")
-                } else {
-                    doc()
-                }
+            move |path| match path {
+                "/a" => to("302 Found", "/"),
+                _ => doc(),
             },
             false,
         )
@@ -1011,9 +1012,7 @@ mod nip11 {
         for (past, followed) in [(119_999, 1), (120_000, 0)] {
             let w = World::new().await;
             let (target, opened) = site(|_| answer(OK, "{}"), false).await;
-            let hosts = &w.hosts.0;
-            let ip = vec![target.ip()];
-            hosts.lock().unwrap().insert("landing.test".to_owned(), ip);
+            w.name("landing.test", target);
             let url = format!("http://landing.test:{}/", target.port());
             let clock = w.clock.clone();
             let slow = move |_: &str| {
