@@ -65,7 +65,7 @@ fn all() -> Vec<&'static str> {
 }
 
 /// A rig whose tables of the month end have a checkpoint too, and every one names the loaded relay map.
-async fn rig() -> Rig {
+pub(crate) async fn rig() -> Rig {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
     whole_rows(&rig).await;
@@ -366,6 +366,7 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
         ("relay_lag", "month"),
         ("seen_day", "toYYYYMM(month)"),
         ("facet_month", "toYYYYMM(month)"),
+        ("facet_day", "toYYYYMM(day)"),
         ("overlap", "month"),
         ("seen_only_here", "month"),
         ("replication_month", "month"),
@@ -412,8 +413,9 @@ async fn removed_months() {
     months(&rig).await;
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
-    // Fourteen of them are those of `author_volume_month`: two rows for each of the seven groups of the two kinds. One is
-    // that of `no_holder_left`: no audit covers the events of kind 1.
+    // Fourteen of them are those of `author_volume_month`: two rows for each of the seven groups of the two kinds. Three
+    // are of the tags: the notes in `facet_month` and in `facet_day`, and the tag name of the list, which one key used. One
+    // is that of `no_holder_left`: no audit covers the events of kind 1.
     assert_eq!(before.len(), 47, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
@@ -573,6 +575,7 @@ async fn leaving_is_what_goes() {
         "current",
         "deletion",
         "author_relay",
+        "author_counts",
     ];
     let mut of_months = Vec::new();
     let mut plans = BTreeMap::new();
@@ -611,6 +614,7 @@ async fn leaving_is_what_goes() {
         "author_day",
         "author_volume_month",
         "delay_first",
+        "facet_day",
         "facet_month",
         "holder_month",
         "kind_day",
@@ -872,7 +876,7 @@ async fn seen_day_keeps_removed_months() {
     let totals =
         "SELECT sum(events), sum(content_bytes), sum(events_on_relays) FROM seen_day FINAL";
     let before = every().await;
-    assert_eq!((before[0].len(), before[1].len()), (2, 8), "{before:?}");
+    assert_eq!((before[0].len(), before[1].len()), (2, 10), "{before:?}");
     assert_eq!(rig.read(totals).await, ["3 701 4"]);
 
     let month = Month::parse("2026-11").unwrap();
@@ -1031,9 +1035,9 @@ async fn rebuilt_alone_after_a_reload() {
 }
 
 // Property: after `prune --provenance` of a month a rebuild keeps the rows of the month in each table that reads
-// `sightings`, which the record cannot give again, and names their relay map; `kind_day`, `author_day`, `facet_month` and
-// `author_volume_month` read `events` alone, whose rows are still there, so they are computed again. Source of truth: the
-// rows before the removal, with those four tables empty before the rebuild.
+// `sightings`, which the record cannot give again, and names their relay map; `kind_day`, `author_day`, `facet_month`,
+// `facet_day` and `author_volume_month` read `events` alone, whose rows are still there, so they are computed again.
+// Source of truth: the rows before the removal, with those five tables empty before the rebuild.
 #[tokio::test]
 async fn removed_provenance() {
     let rig = rig().await;
@@ -1045,6 +1049,7 @@ async fn removed_provenance() {
     let of_events = [
         "author_day",
         "author_volume_month",
+        "facet_day",
         "facet_month",
         "kind_day",
     ];
@@ -1191,8 +1196,7 @@ async fn triggers() {
 }
 
 // Property: a raise of kind 5 from `meta` rebuilds `deletion` one day after it and not before, with the targets of the
-// request that is richer now; its mark is `done` then, and nothing runs again. Richer rows that came after that rebuild
-// run it again seven days after it, and not before, and the mark counts from 0. Source of truth:
+// request that is richer now; its mark is `done` then, and nothing runs again. Source of truth:
 // docs/spec/statistics.md#level-raise, with the times written here.
 #[tokio::test]
 async fn trigger_after_a_level_raise() {
@@ -1226,14 +1230,6 @@ async fn trigger_after_a_level_raise() {
     assert_eq!(rig.read(targets).await, [hex32(3, 3)]);
     assert_eq!(state().await, format!("done 0 {}", secs(at(D))));
     assert!(trigger(&rig, D).await.is_none());
-
-    rig.pg("UPDATE level_raise SET late = 3, rebuilt_at = rebuilt_at - interval '7 days' + interval '1 second'")
-        .await;
-    assert!(trigger(&rig, D).await.is_none());
-    rig.pg("UPDATE level_raise SET rebuilt_at = rebuilt_at - interval '1 second'")
-        .await;
-    assert!(trigger(&rig, D).await.is_some());
-    assert_eq!(state().await, format!("done 0 {}", secs(at(D))));
 }
 
 // Property: a table whose statement fails, in the fill of a month, in the run of a month of a monthly table or in a chunk

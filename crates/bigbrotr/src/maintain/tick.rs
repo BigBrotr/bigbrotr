@@ -24,7 +24,7 @@ use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
-use crate::status::{SETUP, STALE_MS, setup_gaps};
+use crate::status::{self, MIGRATION, SETUP, STALE_MS, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
@@ -97,6 +97,7 @@ impl Maintain<'_> {
     async fn steps(&mut self, now: SystemTime) {
         let now_ms = unix_ms(now);
         self.jobs.reap(now_ms).await;
+        self.last_migration().await;
         self.status(now, self.state()).await;
         self.schema(now_ms).await;
         self.answers();
@@ -388,8 +389,26 @@ impl Maintain<'_> {
         Ok(Some(alerts::evaluate(&inputs, &self.previous, now_ms)))
     }
 
-    /// The status row of maintain at `now`: its heartbeat and its next jobs. A write that fails is written at the next
-    /// tick.
+    /// The `migration` of the last status row, once: until ClickHouse answers, the row of this maintain keeps it
+    /// (docs/spec/cli.md#migrate).
+    async fn last_migration(&mut self) {
+        if self.jobs.migration().is_some() {
+            return;
+        }
+        match self.coordination.role_statuses().await {
+            Ok(rows) => {
+                let last = rows.iter().find(|r| r.role == Role::Maintain);
+                let last = last.and_then(|r| status::field(r, MIGRATION));
+                self.jobs.restore_migration(last);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the last status row of maintain was not read; the next tick reads it");
+            }
+        }
+    }
+
+    /// The status row of maintain at `now`: its heartbeat, its next jobs and the heavy migration that is not done. A
+    /// write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
         let mut fields = serde_json::Map::new();
         let next = self.jobs.next(unix_ms(now));
@@ -397,6 +416,8 @@ impl Maintain<'_> {
         let (notify, heartbeat) = self.courier.on();
         let gaps = setup_gaps(self.target, notify, heartbeat);
         fields.insert(SETUP.into(), serde_json::json!(gaps));
+        let migration = self.jobs.migration().flatten();
+        fields.insert(MIGRATION.into(), serde_json::json!(migration));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
         let row = RoleStatus {
             role: Role::Maintain,

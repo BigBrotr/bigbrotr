@@ -18,7 +18,7 @@ pub(crate) const DAY: u64 = 86_400;
 pub(crate) const ONE: u64 = 1_000_000_000;
 
 /// The tables of the day job, in the order of docs/spec/statistics.md#day-job.
-pub(crate) const TABLES: [&str; 26] = [
+pub(crate) const TABLES: [&str; 28] = [
     "kind_day",
     "relay_day",
     "relay_kind_month",
@@ -45,6 +45,8 @@ pub(crate) const TABLES: [&str; 26] = [
     "relay_lag",
     "seen_day",
     "facet_month",
+    "facet_day",
+    "author_counts",
 ];
 
 pub(crate) const A: &str = "wss://a.example";
@@ -181,7 +183,7 @@ impl Rig {
     pub(crate) async fn write(&self, events: &[Ev]) {
         let bodies: Vec<String> = events.iter().map(Ev::body).collect();
         self.ch(&format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) VALUES {}",
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) VALUES {}",
             bodies.join(", ")
         ))
         .await;
@@ -227,6 +229,8 @@ pub(crate) struct Ev {
     pub(crate) tags: Vec<Vec<String>>,
     /// The bytes of its content.
     pub(crate) content: u32,
+    /// Its content as stored; empty unless the test is about it.
+    pub(crate) text: String,
     pub(crate) level: &'static str,
     pub(crate) ins: i32,
     pub(crate) seen: Vec<Seen>,
@@ -249,6 +253,7 @@ impl Ev {
             id: id.to_owned(),
             tags: Vec::new(),
             content: 1,
+            text: String::new(),
             level: "full",
             ins,
             seen: vec![Seen {
@@ -268,6 +273,13 @@ impl Ev {
 
     pub(crate) fn content(mut self, bytes: u32) -> Ev {
         self.content = bytes;
+        self
+    }
+
+    /// The content itself, and its bytes.
+    pub(crate) fn text(mut self, text: &str) -> Ev {
+        self.text = text.to_owned();
+        self.content = u32::try_from(text.len()).unwrap();
         self
     }
 
@@ -311,12 +323,13 @@ impl Ev {
             })
             .collect();
         format!(
-            "({}, unhex('{}'), {}, unhex('{}'), [{}], {}, '{}', {})",
+            "({}, unhex('{}'), {}, unhex('{}'), [{}], {}, {}, '{}', {})",
             self.kind,
             self.author,
             self.at,
             self.id,
             tags.join(", "),
+            quote(&self.text),
             self.content,
             self.level,
             self.ins

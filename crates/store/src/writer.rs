@@ -261,6 +261,15 @@ impl Epoch {
         bytes
     }
 
+    /// The bodies that replace a poorer row of a stored id, by kind.
+    pub(crate) fn richer_kinds(&self) -> BTreeMap<u16, u64> {
+        let mut kinds = BTreeMap::new();
+        for b in self.bodies.iter().filter(|b| b.stored.is_some()) {
+            *kinds.entry(b.row.kind).or_default() += 1;
+        }
+        kinds
+    }
+
     /// A second body of the same id in this epoch keeps one row: the richer level, with the earliest stored `ins` of
     /// the two. The row is `unsure` when either is: it is one row, which repeats a stored key or not.
     fn insert_body(

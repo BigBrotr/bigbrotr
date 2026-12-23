@@ -1837,7 +1837,7 @@ fn declared(create: &str) -> Vec<(String, String, String)> {
 }
 
 // Property: the views are exactly the base and lookup views of v0.3, the statistics and current-state views of v0.4,
-// bb.relay_health_day, the question views and the summaries of v0.5, and the statistics views of v0.8 and v0.10, each with a comment and a comment on every
+// bb.relay_health_day, the question views and the summaries of v0.5, the views of the questions, and the statistics views of v0.8 and v0.10, each with a comment and a comment on every
 // column, and each column a reader gets has the name and type that the view declares. Source of truth: the list of views
 // of docs/spec/data.md#views, and the result columns that the engine gives the reader (DESCRIBE of a SELECT * through
 // the view), against the column list of its CREATE text.
@@ -1860,10 +1860,13 @@ async fn views_declare_their_columns() {
         [
             "active_authors",
             "arrival_spread",
+            "author_cohort",
             "author_counts",
             "author_day",
+            "author_dist",
             "author_kind",
             "author_relay",
+            "author_volume_month",
             "coverage",
             "coverage_month",
             "current",
@@ -1878,11 +1881,15 @@ async fn views_declare_their_columns() {
             "event",
             "event_by_id",
             "events_of",
+            "facet_day",
+            "facet_month",
             "feed",
             "follow_span",
             "follows",
             "gone_month",
+            "headline_log",
             "help",
+            "holder_month",
             "id_checks",
             "kind_day",
             "mutes",
@@ -1895,6 +1902,7 @@ async fn views_declare_their_columns() {
             "relay",
             "relay_census_day",
             "relay_check_latest",
+            "relay_cover",
             "relay_day",
             "relay_declared",
             "relay_first",
@@ -1903,14 +1911,17 @@ async fn views_declare_their_columns() {
             "relay_lag",
             "relay_lag_summary",
             "relay_list",
+            "relay_list_stats",
             "relay_reach",
             "relay_removal_month",
             "relay_span",
             "replication",
             "replication_month",
+            "replication_summary",
             "restricted_served",
             "retention",
             "retention_horizon",
+            "seen_day",
             "seen_on_no_other",
             "selective_absence",
             "selective_absence_author",

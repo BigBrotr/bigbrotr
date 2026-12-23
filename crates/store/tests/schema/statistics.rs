@@ -63,16 +63,23 @@ const RANKING: [&str; 2] = ["rank", "rank_runs"];
 /// The table of docs/spec/statistics.md#relay-reach, which names one codec per column.
 pub(crate) const REACH: &str = "relay_reach";
 
-/// The working tables of the day pass (docs/spec/statistics.md#day-job) and of the month step of `selective_absence`,
-/// which each run makes new.
-pub(crate) const WORKING: [&str; 4] = ["absence_pairs", "day_events", "day_new", "day_pairs"];
+/// The working tables of the day pass (docs/spec/statistics.md#day-job, #day-tags) and of the month step of
+/// `selective_absence`, which each run makes new.
+pub(crate) const WORKING: [&str; 5] = [
+    "absence_pairs",
+    "day_events",
+    "day_new",
+    "day_pairs",
+    "day_tags",
+];
 
-/// The statistics tables of the questions q-108 to q-145 at v0.4 and v0.5. Source of truth: the release lines of
-/// docs/spec/statistics.md, `seen_day` to `relay_census_day`.
-pub(crate) const QUESTIONS: [&str; 11] = [
+/// The statistics tables of the questions q-108 to q-145 at v0.4, v0.5 and v0.8. Source of truth: the release lines of
+/// docs/spec/statistics.md, `seen_day` to `relay_census_day`, and `facet_day`.
+pub(crate) const QUESTIONS: [&str; 12] = [
     "author_cohort",
     "author_dist",
     "author_volume_month",
+    "facet_day",
     "facet_month",
     "holder_month",
     "relay_list_stats",

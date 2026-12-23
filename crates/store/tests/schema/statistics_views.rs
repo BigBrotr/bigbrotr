@@ -95,12 +95,17 @@ pub(crate) async fn read(db: &TempDb, view: &str) -> Vec<String> {
 
 /// The `columns` of these rows.
 pub(crate) async fn columns(db: &TempDb, view: &str, columns: &str) -> Vec<String> {
-    let order = VIEWS
-        .iter()
-        .chain(&SUMMARIES)
-        .find(|(v, _)| *v == view)
-        .unwrap()
-        .1;
+    let mut views = VIEWS.iter().chain(&SUMMARIES);
+    let order = views.find(|(v, _)| *v == view).unwrap().1;
+    sorted(db, view, columns, order).await
+}
+
+/// The rows of a view of another file, in the order `order`.
+pub(crate) async fn in_order(db: &TempDb, view: &str, order: &str) -> Vec<String> {
+    sorted(db, view, "*", order).await
+}
+
+async fn sorted(db: &TempDb, view: &str, columns: &str, order: &str) -> Vec<String> {
     let sql = format!(
         "SELECT replaceAll(formatRowNoNewline('TSV', *), '\t', ' ') \
          FROM (SELECT {columns} FROM bb.{view} ORDER BY {order})"

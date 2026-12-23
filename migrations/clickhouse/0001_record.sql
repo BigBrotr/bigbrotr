@@ -545,8 +545,19 @@ CREATE TABLE IF NOT EXISTS day_new (
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
   readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',
-  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, and until the facet tables are filled.'
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for kind 1059, and in the rebuild of a table that reads none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+
+-- The new events of each key with each facet value, per day of created_at and kind: no event id
+CREATE TABLE IF NOT EXISTS day_tags (
+  facet LowCardinality(String) COMMENT 'What value says of an event, such as tag, hashtag or client.',
+  value String                 COMMENT 'The value of the facet, as the publisher states it.',
+  pk8   FixedString(8)         COMMENT 'First 8 bytes of the author.',
+  day   Date                   COMMENT 'Day of created_at, UTC.',
+  kind  UInt16                 COMMENT 'Event kind.',
+  fi    UInt16                 COMMENT 'The first insert day of the events.',
+  n     UInt32                 COMMENT 'New events of the key with this value.'
+) ENGINE = MergeTree ORDER BY (facet, value, pk8, day, kind, fi) SETTINGS storage_policy = 'derived';
 
 -- The tables of the day job, one step each. A key with ins: a run again writes the same row.
 
@@ -849,6 +860,17 @@ CREATE TABLE IF NOT EXISTS facet_month (
   ins    UInt16                 COMMENT 'Insert day.',
   events UInt64                 COMMENT 'New events of the kind with this value.'
 ) ENGINE = ReplacingMergeTree ORDER BY (facet, month, kind, value, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS facet_day (
+  facet  LowCardinality(String) COMMENT 'What is counted: hashtag, client, bridge or note.',
+  day    Date                   COMMENT 'Day of created_at, UTC.',
+  value  String                 COMMENT 'The value of the facet; empty: the uses of the values that the bound of the facet left out.',
+  ins    UInt16                 COMMENT 'Insert day.',
+  events UInt64                 COMMENT 'New events with this value.',
+  keys   UInt64                 COMMENT 'Keys that signed them; 0 for the empty value. Never a sum: a key can be on two insert days.'
+) ENGINE = ReplacingMergeTree ORDER BY (facet, day, value, ins)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -1252,6 +1274,7 @@ REVOKE INSERT ON kinds FROM collect;
 REVOKE INSERT ON headline_log FROM collect;
 REVOKE INSERT ON seen_day FROM collect;
 REVOKE INSERT ON facet_month FROM collect;
+REVOKE INSERT ON facet_day FROM collect;
 REVOKE INSERT ON author_volume_month FROM collect;
 REVOKE INSERT ON author_month_work FROM collect;
 REVOKE INSERT ON author_cohort FROM collect;
@@ -1680,6 +1703,9 @@ SELECT toString(tbl) AS table_name, toDate(nullIf(done_ins, 0)) AS as_of, epoch,
 FROM bigbrotr.derived_state AS d FINAL
 COMMENT 'Freshness of each derived table and the relay map version it was built with.';
 
+-- No view may need a setting: a session with readonly = 1, that of reader_public, ignores the SETTINGS of a view. The
+-- column of a LEFT JOIN that is NULL without a match is Nullable by itself.
+--
 -- The statistics views: one per statistics table (docs/spec/statistics.md#reads), with the names and types of
 -- the documents. A table with ins in its key is summed over it up to as_of, the checkpoint of its job: the rows of a
 -- step are in the table before the checkpoint names their day. A monthly table is summed over its slices and has the
@@ -1748,20 +1774,41 @@ LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.rel
            FROM bigbrotr.retention AS r WHERE at < cut AND t_from < t_min GROUP BY relay) AS g ON g.relay = c.relay
 SETTINGS join_use_nulls = 0;
 
+-- The coverage of each month of created_at from 2020, whatever the kind: a relay covered it when one access and method
+-- covered every kind that history asks for, so it skipped no other run (docs/spec/statistics.md#coverage)
+CREATE OR REPLACE VIEW month_coverage (
+  month     Date              COMMENT 'Month of created_at.',
+  collected Nullable(UInt64)  COMMENT 'Relays that collect read since the start of the month.',
+  covered   Nullable(UInt64)  COMMENT 'Those of them that covered it.',
+  share     Nullable(Float64) COMMENT 'The share of the covered relays, each weighted by its events of the 3 months before.',
+  low       Nullable(UInt8)   COMMENT '1: the share of the relays or the weighted share is below 0.8.'
+) AS
+SELECT month, toNullable(countIf(relay != 0)) AS collected,
+       toNullable(countIf(arrayExists(c -> arrayAll(k -> arrayExists(s -> s.1 <= k.1 AND k.2 <= s.2, skipped), c), covering) AS is_covered))
+         AS covered,
+       sumIf(weight, is_covered) / nullIf(sum(weight), 0) AS share,
+       toNullable(ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false)) AS low
+FROM bigbrotr.month_relays WHERE month >= '2020-01-01' GROUP BY month;
+
 CREATE OR REPLACE VIEW bb.kind_day (
-  day           Date           COMMENT 'Day of created_at, UTC.',
-  kind          UInt16         COMMENT 'Event kind.',
-  events        UInt64         COMMENT 'Distinct events seen.',
-  content_bytes UInt64         COMMENT 'Bytes of their content as received.',
-  as_of         Nullable(Date) COMMENT 'The last insert day in the count, UTC.'
+  day           Date             COMMENT 'Day of created_at, UTC.',
+  kind          UInt16           COMMENT 'Event kind.',
+  name          Nullable(String) COMMENT 'Name of the kind in its NIP; NULL for a kind that the registry does not name.',
+  nip           Nullable(String) COMMENT 'The NIP that defines the kind, such as 01 or B0; NULL: none.',
+  family        String           COMMENT 'Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name.',
+  events        UInt64           COMMENT 'Distinct events seen.',
+  content_bytes UInt64           COMMENT 'Bytes of their content as received.',
+  as_of         Nullable(Date)   COMMENT 'The last insert day in the count, UTC.'
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'kind_day') AS done
-SELECT day, kind, sum(n) AS events, sum(bytes) AS content_bytes, toDate(nullIf(done, 0)) AS as_of
-FROM bigbrotr.kind_day FINAL
-WHERE ins <= done
-GROUP BY day, kind
-HAVING events > 0
-COMMENT 'Distinct events seen per UTC day of created_at and kind.';
+SELECT t.day AS day, t.kind AS kind, nullIf(k.name, '') AS name, nullIf(toString(k.nip), '') AS nip,
+       if(k.name = '', 'other', toString(k.family)) AS family, t.events AS events, t.bytes AS content_bytes,
+       toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT day, kind, sum(n) AS events, sum(d.bytes) AS bytes FROM bigbrotr.kind_day AS d FINAL WHERE ins <= done
+      GROUP BY day, kind HAVING events > 0) AS t
+LEFT JOIN bigbrotr.kinds AS k ON k.kind = t.kind
+SETTINGS join_use_nulls = 0
+COMMENT 'Distinct events seen per UTC day of created_at and kind, with the name, the NIP and the family of the kind.';
 
 CREATE OR REPLACE VIEW bb.relay_day (
   relay  String         COMMENT 'The canonical relay (relay map).',
@@ -1824,16 +1871,15 @@ SELECT t.month AS month, t.kind AS kind, t.relays AS relays, t.events AS events,
 FROM (SELECT toDateOrZero(toString(m.month * 100 + 1)) AS month, kind, k AS relays, sum(delta) AS events
       FROM bigbrotr.replication AS m FINAL WHERE ins <= done GROUP BY month, kind, relays HAVING events != 0) AS t
 LEFT JOIN (
-  SELECT q.month AS month, q.kind AS kind, sum(s.relays) AS collected,
-         sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering) AS is_covered)
+  SELECT q.month AS month, q.kind AS kind, toNullable(sum(s.relays)) AS collected,
+         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering) AS is_covered))
            AS covered,
          sumIf(s.weight, is_covered) / nullIf(sum(s.weight), 0) AS share,
-         ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false) AS low
+         toNullable(ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false)) AS low
   FROM (SELECT DISTINCT toDateOrZero(toString(m.month * 100 + 1)) AS month, kind FROM bigbrotr.replication AS m) AS q
   INNER JOIN (SELECT month, covering, countIf(relay != 0) AS relays, sum(weight) AS weight
               FROM bigbrotr.month_relays GROUP BY month, covering) AS s ON s.month = q.month
   GROUP BY q.month, q.kind) AS d ON d.month = t.month AND d.kind = t.kind
-SETTINGS join_use_nulls = 1
 COMMENT 'The events of each month of created_at and kind by the number of canonical relays seen holding them at any time, with the coverage of the month for the kind.';
 
 CREATE OR REPLACE VIEW bb.author_kind (
@@ -1873,14 +1919,16 @@ FROM (SELECT period, start, n FROM bigbrotr.active_authors FINAL)
 COMMENT 'Authors with an event of each UTC day, week and month of created_at. No kind 1059 event makes an author.';
 
 CREATE OR REPLACE VIEW bb.author_relay (
-  pubkey_prefix String         COMMENT 'The first 8 bytes of the key of the author, lower-case hex.',
-  relay         String         COMMENT 'The canonical relay (relay map).',
-  events        UInt64         COMMENT 'Distinct events of the author seen on the relay, no kind 1059.',
-  as_of         Nullable(Date) COMMENT 'The last insert day in the count, UTC.'
+  pubkey_prefix    String         COMMENT 'The first 8 bytes of the key of the author, lower-case hex.',
+  relay            String         COMMENT 'The canonical relay (relay map).',
+  events           UInt64         COMMENT 'Distinct events of the author seen on the relay, no kind 1059.',
+  first_insert_day Date           COMMENT 'The insert day on which the first of them was known on the relay.',
+  as_of            Nullable(Date) COMMENT 'The last insert day in the count, UTC.'
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'author_relay') AS done
-SELECT lower(hex(t.pk8)) AS pubkey_prefix, r.url AS relay, t.events AS events, toDate(nullIf(done, 0)) AS as_of
-FROM (SELECT pk8, relay, sum(n) AS events FROM bigbrotr.author_relay FINAL WHERE ins <= done
+SELECT lower(hex(t.pk8)) AS pubkey_prefix, r.url AS relay, t.events AS events, toDate(t.first_ins) AS first_insert_day,
+       toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT pk8, relay, sum(n) AS events, min(ins) AS first_ins FROM bigbrotr.author_relay FINAL WHERE ins <= done
       GROUP BY pk8, relay HAVING events > 0) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 COMMENT 'The events of each author seen on each canonical relay, by the first 8 bytes of the key. A removed month leaves it at the next rebuild.';
@@ -1921,32 +1969,38 @@ INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GR
 COMMENT 'How much of each month of created_at the sessions covered on each canonical relay, per access and method. A month that no session asked has no row. The windows themselves: bb.coverage.';
 
 CREATE OR REPLACE VIEW bb.overlap (
-  month    Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',
-  relay_a  String         COMMENT 'A canonical relay (relay map); each pair has a row in both orders.',
-  relay_b  String         COMMENT 'The other relay.',
-  shared   UInt64         COMMENT 'Events of the month seen on both.',
-  events_a UInt64         COMMENT 'Events of the month seen on relay_a.',
-  events_b UInt64         COMMENT 'Events of the month seen on relay_b.',
-  jaccard  Float64        COMMENT 'shared / (events_a + events_b - shared).',
-  a_in_b   Float64        COMMENT 'shared / events_a: the share of relay_a that relay_b has too.',
-  b_in_a   Float64        COMMENT 'shared / events_b: the share of relay_b that relay_a has too.',
-  as_of    Nullable(Date) COMMENT 'The insert day of the run that counted the month, UTC.'
+  month           Date              COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',
+  relay_a         String            COMMENT 'A canonical relay (relay map); each pair has a row in both orders.',
+  relay_b         String            COMMENT 'The other relay.',
+  shared          UInt64            COMMENT 'Events of the month seen on both.',
+  events_a        UInt64            COMMENT 'Events of the month seen on relay_a.',
+  events_b        UInt64            COMMENT 'Events of the month seen on relay_b.',
+  jaccard         Float64           COMMENT 'shared / (events_a + events_b - shared).',
+  a_in_b          Float64           COMMENT 'shared / events_a: the share of relay_a that relay_b has too.',
+  b_in_a          Float64           COMMENT 'shared / events_b: the share of relay_b that relay_a has too.',
+  covered_share_a Nullable(Float64) COMMENT 'The share of the month that the sessions covered on relay_a, by its best access and method; NULL when no session asked the month, or history does not ask for it.',
+  covered_share_b Nullable(Float64) COMMENT 'The same for relay_b.',
+  as_of           Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 WITH
   pairs AS (
     SELECT toDateOrZero(toString(o.month * 100 + 1)) AS month, r1, r2, sum(n) AS events, max(o.as_of) AS as_of
     FROM bigbrotr.overlap AS o
     GROUP BY month, r1, r2),
-  urls AS (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id)
+  urls AS (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id),
+  covered AS (SELECT toDateOrZero(toString(c.month * 100 + 1)) AS month, relay, toNullable(max(covered_s / window_s)) AS share
+              FROM bigbrotr.coverage_month AS c FINAL WHERE window_s > 0 GROUP BY month, relay)
 SELECT p.month AS month, ra.url AS relay_a, rb.url AS relay_b, p.events AS shared, a.events AS events_a,
        b.events AS events_b, shared / (events_a + events_b - shared) AS jaccard, shared / events_a AS a_in_b,
-       shared / events_b AS b_in_a, toDate(p.as_of) AS as_of
+       shared / events_b AS b_in_a, ca.share AS covered_share_a, cb.share AS covered_share_b, toDate(p.as_of) AS as_of
 FROM (SELECT * FROM pairs WHERE r1 != r2) AS p
 -- the events of a relay are the row of the relay with itself, of the same run
 INNER JOIN (SELECT month, r1, events FROM pairs WHERE r1 = r2) AS a ON a.month = p.month AND a.r1 = p.r1
 INNER JOIN (SELECT month, r1, events FROM pairs WHERE r1 = r2) AS b ON b.month = p.month AND b.r1 = p.r2
 INNER JOIN urls AS ra ON ra.id = p.r1
 INNER JOIN urls AS rb ON rb.id = p.r2
+LEFT JOIN covered AS ca ON ca.month = p.month AND ca.relay = p.r1
+LEFT JOIN covered AS cb ON cb.month = p.month AND cb.relay = p.r2
 COMMENT 'The events of each month of created_at that two canonical relays share, among the 1,000 relays with the most events of the month. Give a month: each can have a million rows. A pair that shares none has no row.';
 
 CREATE OR REPLACE VIEW bb.seen_on_no_other (
@@ -1967,15 +2021,7 @@ FROM (SELECT relay, toDateOrZero(toString(s.month * 100 + 1)) AS month, declared
       FROM bigbrotr.seen_only_here AS s
       GROUP BY relay, month, declared) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
-LEFT JOIN (
-  SELECT month, countIf(relay != 0) AS collected,
-         -- one access and method covered every kind that history asks for: it skipped no other run
-         countIf(arrayExists(c -> arrayAll(k -> arrayExists(s -> s.1 <= k.1 AND k.2 <= s.2, skipped), c), covering) AS is_covered)
-           AS covered,
-         sumIf(weight, is_covered) / nullIf(sum(weight), 0) AS share,
-         ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false) AS low
-  FROM bigbrotr.month_relays WHERE month >= '2020-01-01' GROUP BY month) AS d ON d.month = t.month
-SETTINGS join_use_nulls = 1
+LEFT JOIN bigbrotr.month_coverage AS d ON d.month = t.month
 COMMENT 'The events of each month of created_at seen on one canonical relay only, by whether the author declares it, with the coverage of the month. It says what this installation saw: another relay can hold the event.';
 
 CREATE OR REPLACE VIEW bb.replication_month (
@@ -2000,16 +2046,15 @@ SELECT t.month AS month, t.kind AS kind, t.count_by AS count_by, t.relays AS rel
        toDate(t.as_of) AS as_of
 FROM counts AS t
 LEFT JOIN (
-  SELECT q.month AS month, q.kind AS kind, sum(s.relays) AS collected,
-         sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering) AS is_covered)
+  SELECT q.month AS month, q.kind AS kind, toNullable(sum(s.relays)) AS collected,
+         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering) AS is_covered))
            AS covered,
          sumIf(s.weight, is_covered) / nullIf(sum(s.weight), 0) AS share,
-         ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false) AS low
+         toNullable(ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false)) AS low
   FROM (SELECT DISTINCT month, kind FROM counts WHERE month >= '2020-01-01') AS q
   INNER JOIN (SELECT month, covering, countIf(relay != 0) AS relays, sum(weight) AS weight
               FROM bigbrotr.month_relays GROUP BY month, covering) AS s ON s.month = q.month
   GROUP BY q.month, q.kind) AS d ON d.month = t.month AND d.kind = t.kind
-SETTINGS join_use_nulls = 1
 COMMENT 'The events of each month of created_at and kind by the number of holders, counted in another way than bb.replication (count_by), with the coverage of the month for the kind.';
 
 -- The current state (docs/spec/data.md#current-state): the winners, the requests, and what the current lists say.
@@ -2145,6 +2190,248 @@ LEFT JOIN (SELECT a.url AS url, any(c.url) AS relay
            GROUP BY a.url) AS r ON r.url = w.url
 SETTINGS join_use_nulls = 0
 COMMENT 'Which relays each author declared for writes (NIP-65), from when to when: one row per relay of each stored kind 10002, and one for the list.';
+
+-- The views of the questions q-108 to q-145 (docs/spec/statistics.md#view-names, #summary-views). A bucket i is the
+-- numbers of i bits, so its largest is that many ones, and its smallest the highest of them. The shift is unsigned: with a signed count
+-- the engine gives a signed number.
+
+CREATE OR REPLACE VIEW bb.seen_day (
+  insert_day       Date           COMMENT 'The day on which this installation stored the events, UTC.',
+  month            Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040.',
+  events           UInt64         COMMENT 'Events first stored on the insert day.',
+  content_bytes    UInt64         COMMENT 'Bytes of their content as received.',
+  events_on_relays UInt64         COMMENT 'Pairs of an event and a canonical relay first known on the insert day.',
+  as_of            Nullable(Date) COMMENT 'The last insert day in the table, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'seen_day') AS done
+SELECT toDate(t.ins) AS insert_day, t.month AS month, t.events AS events, t.content_bytes AS content_bytes,
+       t.events_on_relays AS events_on_relays, toDate(nullIf(done, 0)) AS as_of
+FROM bigbrotr.seen_day AS t FINAL
+WHERE t.ins <= done
+COMMENT 'What each insert day brought, per month of created_at. The sums over all days are the totals of this installation: events, their content bytes and events on relays.';
+
+CREATE OR REPLACE VIEW bb.facet_month (
+  facet             String           COMMENT 'What value says of an event. Of every event: size, hour (of the week of created_at, UTC, 0 = Monday 00:00) and level. Of those stored at lean or full: tag (a tag name), client, bridge, media_host, report_type and note. Of those at full: reaction and nsec.',
+  month             Date             COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040.',
+  kind              UInt16           COMMENT 'Event kind.',
+  value             Nullable(String) COMMENT 'The value of the facet, as the publisher states it; for size the number of its bucket; NULL: the values left out, which fewer than 3 keys used or which are not among the 1,000 with the most keys.',
+  content_bytes_min Nullable(UInt64) COMMENT 'Facet size: the smallest number of content bytes of the bucket; else NULL.',
+  content_bytes_max Nullable(UInt64) COMMENT 'Facet size: the largest number of content bytes of the bucket; else NULL.',
+  events            Nullable(UInt64) COMMENT 'Distinct events seen of the kind with the value; NULL in the row of the values left out.',
+  uses              UInt64           COMMENT 'The same number, also of the values left out, where one event counts once for each of its values.',
+  as_of             Nullable(Date)   COMMENT 'The last insert day in the count, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'facet_month') AS done
+SELECT t.facet AS facet, t.month AS month, t.kind AS kind, nullIf(t.value, '') AS value,
+       if(t.facet = 'size', bitXor(t.high, bitShiftRight(t.high, 1)), NULL) AS content_bytes_min,
+       if(t.facet = 'size', t.high, NULL) AS content_bytes_max,
+       if(t.value = '', NULL, t.n) AS events, t.n AS uses, toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT facet, month, kind, value, sum(events) AS n,
+             bitShiftRight(18446744073709551615, toUInt8(64 - least(toUInt8OrZero(value), 64))) AS high
+      FROM bigbrotr.facet_month FINAL WHERE ins <= done
+      GROUP BY facet, month, kind, value) AS t
+COMMENT 'The events of each month of created_at and kind by a property of the event itself. Compare a facet of tags with the events at the levels lean and full, and one of content with those at full: the rows of the facet level.';
+
+CREATE OR REPLACE VIEW bb.facet_day (
+  facet       String           COMMENT 'What value says of an event: hashtag (kind 1), client, bridge, or note (kind 1: reply, quote or note).',
+  day         Date             COMMENT 'Day of created_at, UTC.',
+  value       Nullable(String) COMMENT 'The value of the facet, as the publisher states it; NULL: the values left out, which fewer than 3 keys used or which are not among the 1,000 with the most keys.',
+  events      Nullable(UInt64) COMMENT 'Distinct events seen with the value; NULL in the row of the values left out.',
+  uses        UInt64           COMMENT 'The same number, also of the values left out, where one event counts once for each of its values.',
+  keys_min    Nullable(UInt64) COMMENT 'At least so many keys signed them: the most keys of one insert day; NULL in the row of the values left out.',
+  keys_max    Nullable(UInt64) COMMENT 'At most so many: the sum over the insert days, where a key can count once in each.',
+  insert_days UInt64           COMMENT 'Insert days that brought events of the row; with 1 the two numbers of keys are equal.',
+  as_of       Nullable(Date)   COMMENT 'The last insert day in the count, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'facet_day') AS done
+SELECT t.facet AS facet, t.day AS day, nullIf(t.value, '') AS value, if(t.value = '', NULL, t.n) AS events,
+       t.n AS uses, if(t.value = '', NULL, t.most) AS keys_min, if(t.value = '', NULL, t.total) AS keys_max,
+       t.insert_days AS insert_days, toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT facet, day, value, sum(events) AS n, max(keys) AS most, sum(keys) AS total, count() AS insert_days
+      FROM bigbrotr.facet_day FINAL WHERE ins <= done
+      GROUP BY facet, day, value) AS t
+COMMENT 'The hashtags, clients, bridges and kinds of note of each UTC day of created_at, with two bounds of the keys that used them. Order a list by keys_min.';
+
+CREATE OR REPLACE VIEW bb.author_volume_month (
+  month       Date             COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
+  scope       Enum8('all' = 1, 'family' = 2, 'nip' = 3, 'kind' = 4) COMMENT 'What makes the group: every kind, the kinds of a family or of a NIP, or one kind. An author counts once in each group: never add two groups.',
+  kind        Nullable(UInt16) COMMENT 'Scope kind: the kind; else NULL.',
+  nip         Nullable(String) COMMENT 'Scope nip: the NIP, NULL for the kinds that no NIP defines; else NULL.',
+  family      Nullable(String) COMMENT 'Scope family: the family; else NULL.',
+  events_min  Nullable(UInt64) COMMENT 'The row counts the authors with this number of events of the group or more; NULL: every author of the group.',
+  events_max  Nullable(UInt64) COMMENT 'And with this number or fewer; NULL: every author of the group.',
+  authors     UInt64           COMMENT 'Authors with an event of the group in the month; no kind 1059.',
+  events      UInt64           COMMENT 'Their events of the group.',
+  in_no_other UInt64           COMMENT 'Of the authors, those whose every event of the month is in the group.',
+  top10       Nullable(UInt64) COMMENT 'In the row of every author: the events of the 10 authors with the most events of the group; else NULL.',
+  top100      Nullable(UInt64) COMMENT 'The same of the 100 authors.',
+  top1000     Nullable(UInt64) COMMENT 'The same of the 1,000 authors.',
+  as_of       Nullable(Date)   COMMENT 'The insert day of the run that counted the month, UTC.'
+) AS
+SELECT t.month AS month, t.scope AS scope, if(t.scope = 'kind', t.kind, NULL) AS kind,
+       if(t.scope = 'nip', nullIf(toString(t.label), ''), NULL) AS nip,
+       if(t.scope = 'family', toString(t.label), NULL) AS family,
+       if(t.b = 0, NULL, bitXor(t.high, bitShiftRight(t.high, 1))) AS events_min,
+       if(t.b = 0, NULL, t.high) AS events_max,
+       t.a AS authors, t.n AS events, t.only AS in_no_other,
+       if(t.b = 0, arraySum(arraySlice(t.most, 1, 10)), NULL) AS top10,
+       if(t.b = 0, arraySum(arraySlice(t.most, 1, 100)), NULL) AS top100,
+       if(t.b = 0, arraySum(arraySlice(t.most, 1, 1000)), NULL) AS top1000, toDate(t.run) AS as_of
+FROM (SELECT month, scope, kind, label, b, sum(authors) AS a, sum(events) AS n, sum(in_no_other) AS only,
+             arrayReverseSort(groupArrayArray(top)) AS most, max(as_of) AS run,
+             bitShiftRight(18446744073709551615, toUInt8(64 - b)) AS high
+      FROM bigbrotr.author_volume_month
+      GROUP BY month, scope, kind, label, b) AS t
+COMMENT 'How many authors signed an event of a kind, a NIP or a family in each month of created_at, and how the events are spread over them. The share of the most active authors is top10 / events.';
+
+CREATE OR REPLACE VIEW bb.author_cohort (
+  class   Enum8('cohort' = 1, 'flow' = 2, 'days' = 3, 'first_month' = 4) COMMENT 'What key says of the authors of the month: their first active month, their change since the month before, their active days in it, or, for those whose first month it is, what followed.',
+  month   Date           COMMENT 'Month of created_at, UTC, as its first day, from 2020.',
+  key     String         COMMENT 'cohort: YYYY-MM. flow: new, stayed, returned or left. days: 1, 2-3, 4-7, 8-15 or 16+. first_month: one_day, one_month or more.',
+  authors UInt64         COMMENT 'Authors, by the first 8 bytes of the key.',
+  as_of   Nullable(Date) COMMENT 'The insert day of the run that counted the table, UTC.'
+) AS
+SELECT t.class AS class, t.month AS month, toString(t.key) AS key, sum(t.authors) AS authors, toDate(max(t.as_of)) AS as_of
+FROM bigbrotr.author_cohort AS t
+GROUP BY t.class, t.month, t.key
+COMMENT 'What the authors of each ended month did before and after it. An author whose relays were not covered in a month reads as left: compare a month with bb.coverage_month.';
+
+CREATE OR REPLACE VIEW bb.author_dist (
+  metric       String           COMMENT 'What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on. gift_wrap_keys: the keys with kind 1059 only, in no other row.',
+  value_min    Nullable(UInt64) COMMENT 'The row counts the authors whose metric has this value or more; NULL for first_ins and gift_wrap_keys.',
+  value_max    Nullable(UInt64) COMMENT 'And this value or less; NULL: no upper bound, and for first_ins and gift_wrap_keys.',
+  insert_month Nullable(Date)   COMMENT 'Metric first_ins: the month of the insert day, as its first day; else NULL.',
+  authors      UInt64           COMMENT 'Authors; keys in the row gift_wrap_keys.',
+  as_of        Nullable(Date)   COMMENT 'The insert day of the run that counted the table, UTC.'
+) AS
+SELECT toString(t.metric) AS metric,
+       multiIf(t.metric IN ('first_ins', 'gift_wrap_keys'), NULL,
+               t.metric IN ('events', 'lifetime'), bitXor(t.high, bitShiftRight(t.high, 1)), toUInt64(t.b)) AS value_min,
+       multiIf(t.metric IN ('first_ins', 'gift_wrap_keys'), NULL, t.metric IN ('events', 'lifetime'), t.high,
+               t.b = if(t.metric = 'kinds', 50, 100), NULL, toUInt64(t.b)) AS value_max,
+       if(t.metric = 'first_ins', toDateOrNull(toString(t.b * 100 + 1)), NULL) AS insert_month,
+       t.n AS authors, toDate(t.run) AS as_of
+FROM (SELECT metric, b, sum(authors) AS n, max(as_of) AS run,
+             bitShiftRight(18446744073709551615, toUInt8(64 - least(b, 64))) AS high
+      FROM bigbrotr.author_dist
+      GROUP BY metric, b) AS t
+COMMENT 'How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays. The authors in all are the sum of one of the first four. A removed month leaves it at the next run.';
+
+CREATE OR REPLACE VIEW bb.holder_month (
+  month            Date              COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
+  dim              String            COMMENT 'What the row counts. rank: the events of a relay. cover: the events whose holder with the best position is the relay. no_other_host, no_other_network: the events seen on relays of one host or network only.',
+  key              String            COMMENT 'rank, cover: the canonical relay (relay map). no_other_host: the host. no_other_network: the network.',
+  position         Nullable(UInt32)  COMMENT 'rank, cover: place of the relay by its events of the month, 1: the most; else NULL.',
+  events           UInt64            COMMENT 'Distinct events seen; none of a restricted kind, but in the rank rows.',
+  notes            Nullable(UInt64)  COMMENT 'Of them, the events of kind 1; NULL in the rank rows.',
+  on_one_relay     Nullable(UInt64)  COMMENT 'Of them, the events seen on exactly one relay; NULL in the rank rows.',
+  relays_collected Nullable(UInt64)  COMMENT 'Denominator: relays that collect read since the start of the month; NULL for a month that history does not ask for.',
+  relays_covered   Nullable(UInt64)  COMMENT 'Those of them whose sessions covered the month for every kind that history asks for.',
+  weighted_share   Nullable(Float64) COMMENT 'The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none.',
+  low_coverage     Nullable(Bool)    COMMENT 'The share of the relays or the weighted share is below 0.8: do not compare this month with another.',
+  as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
+) AS
+SELECT t.month AS month, toString(t.dim) AS dim, coalesce(r.url, h.name, t.key) AS key, nullIf(t.position, 0) AS position,
+       t.events AS events, if(t.dim = 'rank', NULL, t.notes) AS notes,
+       if(t.dim = 'rank', NULL, t.on_one_relay) AS on_one_relay, d.collected AS relays_collected,
+       d.covered AS relays_covered, d.share AS weighted_share, toBool(d.low) AS low_coverage, toDate(t.run) AS as_of
+FROM (SELECT month, dim, key, position, sum(events) AS events, sum(notes) AS notes,
+             sum(on_one_relay) AS on_one_relay, max(as_of) AS run,
+             if(dim IN ('rank', 'cover'), key, '') AS relay, if(dim = 'no_other_host', key, '') AS host
+      FROM bigbrotr.holder_month
+      GROUP BY month, dim, key, position) AS t
+LEFT JOIN (SELECT toString(id) AS id, toNullable(argMax(url, discovered_at)) AS url FROM bigbrotr.relays GROUP BY id) AS r
+       ON r.id = t.relay
+LEFT JOIN (SELECT toString(id) AS id, toNullable(any(name)) AS name FROM bigbrotr.hosts GROUP BY id) AS h ON h.id = t.host
+LEFT JOIN bigbrotr.month_coverage AS d ON d.month = t.month
+COMMENT 'Who holds the events of each month of created_at, by relay and by group of relays, with the coverage of the month. It says what this installation saw: another relay can hold the event.';
+
+CREATE OR REPLACE VIEW bb.relay_cover (
+  month        Date           COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
+  position     UInt32         COMMENT 'Place of the relay by its events of the month, 1: the most. A relay that adds no event has no row.',
+  relay        String         COMMENT 'The canonical relay (relay map).',
+  relay_events UInt64         COMMENT 'Distinct events of the month seen on the relay.',
+  events       UInt64         COMMENT 'Those that it adds: seen on it and on no relay before it; none of a restricted kind.',
+  notes        UInt64         COMMENT 'Of them, the events of kind 1.',
+  events_cum   UInt64         COMMENT 'What it adds together with every relay before it.',
+  share_cum    Float64        COMMENT 'events_cum over the events of the month on any relay: 1 in the last row.',
+  as_of        Nullable(Date) COMMENT 'The insert day of the run that counted the month, UTC.'
+) AS
+SELECT c.month AS month, c.position AS position, r.url AS relay, k.events AS relay_events, c.n AS events,
+       c.notes AS notes, c.cum AS events_cum, c.cum / c.total AS share_cum, toDate(c.run) AS as_of
+FROM (SELECT month, key, position, sum(events) AS n, sum(notes) AS notes, max(as_of) AS run,
+             sum(n) OVER (PARTITION BY month ORDER BY position) AS cum, sum(n) OVER (PARTITION BY month) AS total
+      FROM bigbrotr.holder_month WHERE dim = 'cover' GROUP BY month, key, position) AS c
+INNER JOIN (SELECT month, key, sum(events) AS events FROM bigbrotr.holder_month WHERE dim = 'rank'
+            GROUP BY month, key) AS k ON k.month = c.month AND k.key = c.key
+INNER JOIN (SELECT toString(id) AS id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
+        ON r.id = c.key
+COMMENT 'How many events of a month a reader of the largest relays sees, relay by relay in the order of their events: the smallest position with share_cum >= 0.5 is how many relays show half. The order is by size, not the smallest set of relays.';
+
+CREATE OR REPLACE VIEW bb.relay_list_stats (
+  class         Enum8('relay' = 1, 'size' = 2, 'age' = 3, 'known' = 4, 'active' = 5) COMMENT 'What key says of the current relay lists (kind 10002).',
+  key           String           COMMENT 'relay: the canonical relay (relay map). size: relays that a list names; 20: 20 or more. age: the age of the list in whole years. known: not_known, else the state or the health of the listed relay. active: listed or not_listed.',
+  authors       UInt64           COMMENT 'Authors with such a list; for not_listed, those with none.',
+  declarations  Nullable(UInt64) COMMENT 'Classes relay and known: pairs of an author and a listed relay; else NULL.',
+  write_authors Nullable(UInt64) COMMENT 'Class relay: authors that list it for writing (no marker, or write); else NULL.',
+  read_authors  Nullable(UInt64) COMMENT 'Class relay: authors that list it for reading (no marker, or read); else NULL.',
+  as_of         Nullable(Date)   COMMENT 'The insert day of the run that counted the table, UTC.'
+) AS
+SELECT t.class AS class, coalesce(r.url, t.key) AS key, t.authors AS authors,
+       if(t.class IN ('relay', 'known'), t.declarations, NULL) AS declarations,
+       if(t.class = 'relay', t.write_authors, NULL) AS write_authors,
+       if(t.class = 'relay', t.read_authors, NULL) AS read_authors, toDate(t.run) AS as_of
+FROM (SELECT class, key, sum(authors) AS authors, sum(declarations) AS declarations,
+             sum(write_authors) AS write_authors, sum(read_authors) AS read_authors, max(as_of) AS run,
+             if(class = 'relay', key, '') AS relay
+      FROM bigbrotr.relay_list_stats GROUP BY class, key) AS t
+LEFT JOIN (SELECT toString(id) AS id, toNullable(argMax(url, discovered_at)) AS url FROM bigbrotr.relays GROUP BY id) AS r
+       ON r.id = t.relay
+COMMENT 'What the current relay lists of all authors say (NIP-65): the relays that they name, how long and how old they are, and how many name a relay that is not known or does not answer.';
+
+CREATE OR REPLACE VIEW bb.headline_log (
+  insert_day       Date             COMMENT 'The cut: the closed insert day whose numbers were shown, UTC.',
+  name             String           COMMENT 'The headline.',
+  start            Nullable(Date)   COMMENT 'First day of the period of the value, UTC; NULL: all time.',
+  value            Float64          COMMENT 'The value as shown.',
+  relays_covered   Nullable(UInt64) COMMENT 'Relays whose sessions covered the period at the cut; NULL when the value has no coverage.',
+  relays_collected Nullable(UInt64) COMMENT 'Denominator: relays that collect read in the period; NULL when the value has no coverage.',
+  low_coverage     Nullable(Bool)   COMMENT 'The value was shown with the mark of low coverage; NULL when it has no coverage.',
+  written_at       DateTime64(3)    COMMENT 'When the row was written, UTC milliseconds.'
+) AS
+SELECT t.insert_day AS insert_day, toString(t.name) AS name, nullIf(t.start, toDate('1970-01-01')) AS start,
+       t.value AS value, if(t.relays_collected = 0, NULL, t.relays_covered) AS relays_covered,
+       nullIf(t.relays_collected, 0) AS relays_collected,
+       if(t.relays_collected = 0, NULL, toBool(t.low_coverage)) AS low_coverage, t.at AS written_at
+FROM bigbrotr.headline_log AS t FINAL
+COMMENT 'The headline numbers as this installation showed them after each closed insert day. Two rows of one name and start are the revision of a past period; a later count never changes a row.';
+
+CREATE OR REPLACE VIEW bb.replication_summary (
+  month            Date              COMMENT 'Month of created_at, UTC, as its first day.',
+  kind             UInt16            COMMENT 'Event kind.',
+  events           UInt64            COMMENT 'Events of the month and kind seen on a relay.',
+  relays_mean      Float64           COMMENT 'Mean of the canonical relays that were seen holding an event at any time.',
+  relays_p50       UInt32            COMMENT 'Their median (nearest rank).',
+  relays_p90       UInt32            COMMENT 'Their 90th percentile (nearest rank).',
+  one_relay        UInt64            COMMENT 'Events seen on one relay only.',
+  one_relay_share  Float64           COMMENT 'one_relay / events.',
+  relays_collected Nullable(UInt64)  COMMENT 'Denominator: relays that collect read since the start of the month; NULL for a month that history does not ask for.',
+  relays_covered   Nullable(UInt64)  COMMENT 'Those of them whose sessions covered the month for the kind.',
+  weighted_share   Nullable(Float64) COMMENT 'The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none.',
+  low_coverage     Nullable(Bool)    COMMENT 'The share of the relays or the weighted share is below 0.8: do not compare this month with another.',
+  as_of            Nullable(Date)    COMMENT 'The last insert day in the count, UTC.'
+) AS
+SELECT t.month AS month, t.kind AS kind, any(t.total) AS events, sum(t.relays * t.events) / any(t.total) AS relays_mean,
+       -- the smallest number of relays that the first half, or nine tenths, of the events do not exceed
+       minIf(t.relays, t.cum >= t.total - intDiv(t.total, 2)) AS relays_p50,
+       minIf(t.relays, t.cum >= t.total - intDiv(t.total, 10)) AS relays_p90,
+       sumIf(t.events, t.relays = 1) AS one_relay, one_relay / any(t.total) AS one_relay_share,
+       any(t.relays_collected) AS relays_collected, any(t.relays_covered) AS relays_covered,
+       any(t.weighted_share) AS weighted_share, any(t.low_coverage) AS low_coverage, any(t.as_of) AS as_of
+FROM (SELECT *, sum(events) OVER (PARTITION BY month, kind ORDER BY relays) AS cum,
+             sum(events) OVER (PARTITION BY month, kind) AS total FROM bb.replication) AS t
+GROUP BY t.month, t.kind
+COMMENT 'The events of each month of created_at and kind on relays in one row: how many relays an event was seen on, and how many events on one relay only. The whole histogram: bb.replication.';
 
 -- v0.8: what relays give and keep.
 
@@ -3322,8 +3609,9 @@ WITH
                   -- live REQ have a req session with no until, which asked no window.
                   JSONHas(filter, 'until') AND ca >= JSONExtractUInt(filter, 'since')
                     AND ca <= JSONExtractUInt(filter, 'until') AS asked,
-                  -- the relay announced the id and did not serve it: in unserved, or one of the ids past its 100
-                  method = 'neg' AND (has(unserved, eid) OR missing > length(unserved)) AS unserved_e,
+                  -- the relay announced the id and did not serve it: in unserved, or one of the ids past its 100.
+                  -- has(unserved, eid) would drop the zero bytes at the end of an id
+                  method = 'neg' AND (arrayExists(u -> u = eid, unserved) OR missing > length(unserved)) AS unserved_e,
                   t_from <= ca AND ca < t_to AND NOT skipped AND NOT saturated AND NOT unserved_e AS proves
            FROM (SELECT s.*, x.c AS c FROM bigbrotr.sessions AS s FINAL INNER JOIN addr AS x ON x.a = s.relay
                  WHERE (s.relay, s.method, s.id) IN (
@@ -3458,7 +3746,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'ms: one row per address and day',
    'SELECT relay, reachable_share, open_p50_ms FROM bb.relay_reach(days = 30) WHERE network = ''clearnet'' ORDER BY reachable_share DESC NULLS LAST, relay LIMIT 20'),
   ('bb.kind_day', 'statistics', NULL,
-   'How many events have a created_at on this day, per kind?',
+   'How many events have a created_at on this day, per kind, NIP or family?',
    'ms: one row per day and kind',
    'SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GROUP BY day ORDER BY day'),
   ('bb.relay_day', 'statistics', NULL,
@@ -3533,6 +3821,50 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'Which relays did an author declare for writes at an instant in the past?',
    'under 1 s: one row per version of a list and relay',
    'SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.write_relay_span WHERE t_from <= 1796083200 AND ifNull(t_to > 1796083200, true) AND url IS NOT NULL GROUP BY relay ORDER BY authors DESC LIMIT 20'),
+  ('bb.seen_day', 'statistics', NULL,
+   'How many events, bytes and events on relays does this installation hold, and what did each day of collection bring?',
+   'ms: a few rows per insert day',
+   'SELECT sum(events) AS events, sum(content_bytes) AS content_bytes, sum(events_on_relays) AS events_on_relays FROM bb.seen_day'),
+  ('bb.facet_month', 'statistics', NULL,
+   'How large are the events, at which hour of the week are they dated, and which tag names, clients and media hosts do they state?',
+   'ms with a facet and a month: one row per facet, month, kind and value',
+   'SELECT value, sum(events) AS events FROM bb.facet_month WHERE facet = ''client'' AND month = ''2026-11-01'' AND value IS NOT NULL GROUP BY value ORDER BY events DESC LIMIT 20'),
+  ('bb.facet_day', 'statistics', NULL,
+   'Which hashtags and clients did the most keys use on a day?',
+   'ms with a facet and a day: one row per facet, day and value',
+   'SELECT value, events, keys_min, keys_max FROM bb.facet_day WHERE facet = ''hashtag'' AND day = today() - 1 AND value IS NOT NULL ORDER BY keys_min DESC, value LIMIT 20'),
+  ('bb.author_volume_month', 'statistics', NULL,
+   'How many authors signed an event of a kind, a NIP or a family in a month, and how many events did the most active ones sign?',
+   'ms: some thousand rows per month',
+   'SELECT family, authors, events, top10 / events AS top10_share FROM bb.author_volume_month WHERE month = ''2026-11-01'' AND scope = ''family'' AND events_min IS NULL ORDER BY authors DESC'),
+  ('bb.author_cohort', 'statistics', NULL,
+   'How many authors were new, stayed, returned or left in a month?',
+   'ms: some thousand rows',
+   'SELECT month, key, authors FROM bb.author_cohort WHERE class = ''flow'' ORDER BY month DESC, key LIMIT 48'),
+  ('bb.author_dist', 'statistics', NULL,
+   'How many authors are there in all, and how many events, kinds and relays does each have?',
+   'ms: some hundred rows',
+   'SELECT value_min, value_max, authors FROM bb.author_dist WHERE metric = ''events'' ORDER BY value_min'),
+  ('bb.holder_month', 'statistics', NULL,
+   'Which relays, hosts and networks hold the events of a month, and which events are on one of them only?',
+   'under 1 s: some thousand rows per month, with the relays that covered the month',
+   'SELECT key, events, notes, on_one_relay FROM bb.holder_month WHERE month = ''2026-11-01'' AND dim = ''no_other_network'' ORDER BY events DESC'),
+  ('bb.relay_cover', 'statistics', NULL,
+   'How many of the largest relays show half of the events of a month?',
+   'ms: one row per month and relay',
+   'SELECT month, min(position) AS relays FROM bb.relay_cover WHERE share_cum >= 0.5 GROUP BY month ORDER BY month DESC LIMIT 12'),
+  ('bb.relay_list_stats', 'statistics', NULL,
+   'Which relays do the authors declare, and how long and how old are their lists?',
+   'ms: one row per declared relay, and some more',
+   'SELECT key AS relay, authors, write_authors, read_authors FROM bb.relay_list_stats WHERE class = ''relay'' ORDER BY authors DESC LIMIT 20'),
+  ('bb.headline_log', 'statistics', NULL,
+   'Which headline numbers did this installation show, on which day?',
+   'ms: some rows per insert day',
+   'SELECT insert_day, start, value FROM bb.headline_log WHERE name = ''events_month'' ORDER BY start DESC, insert_day DESC LIMIT 20'),
+  ('bb.replication_summary', 'statistics', NULL,
+   'On how many relays was a typical event of a month seen, and how many events on one relay only?',
+   'under 1 s: one row per month and kind, with the relays that covered the month',
+   'SELECT month, events, relays_mean, relays_p50, relays_p90, one_relay_share FROM bb.replication_summary WHERE kind = 1 ORDER BY month DESC LIMIT 12'),
   ('bb.current_profile', 'scan', NULL,
    'What is the current profile of each author?',
    'seconds: it reads the events of kind 0; one author is in bb.events_of',

@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use bigbrotr_core::kinds::{self, Line};
 use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::coverage;
@@ -14,29 +15,29 @@ use crate::fixture::{Dir, command, duckdb, export_at, has_duckdb, rows, sorted};
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, hex32};
 
 /// The first second of 2026-11 and of 2026-12.
-const NOV: u64 = 1_793_491_200;
-const DEC: u64 = 1_796_083_200;
+pub(crate) const NOV: u64 = 1_793_491_200;
+pub(crate) const DEC: u64 = 1_796_083_200;
 /// The last insert day of the job, 2026-12-10, and its first second.
-const LAST: i32 = D + 1;
-const NEXT: u64 = T + DAY;
+pub(crate) const LAST: i32 = D + 1;
+pub(crate) const NEXT: u64 = T + DAY;
 /// The cut as the views show it.
-const AS_OF: &str = "2026-12-10";
+pub(crate) const AS_OF: &str = "2026-12-10";
 /// A relay that only an import names.
 const C: &str = "wss://c.example";
 /// The ids of the marks: one with a last byte of zero.
 const ZERO_ID: u64 = 0x100;
 
-fn author(n: u8) -> String {
+pub(crate) fn author(n: u8) -> String {
     hex32(0xa0 + n, u64::from(n))
 }
 
-fn id(n: u64) -> String {
+pub(crate) fn id(n: u64) -> String {
     hex32(0x10 + u8::try_from(n % 7).unwrap(), n)
 }
 
 /// The events of the record. The author 1 is `a`, 2 is `b`, and so on; an event with no other word came live from the
 /// relay `A` on the insert day `D`.
-fn events() -> Vec<Ev> {
+pub(crate) fn events() -> Vec<Ev> {
     let [a, b, v, w, gift] = [1, 2, 3, 4, 5].map(author);
     let ev = |kind: u16, author: &str, at: u64, n: u64| Ev::new(kind, author, at, &id(n), D);
     let on_b = |e: Ev| e.unseen().seen(2, "req", T, D);
@@ -147,9 +148,18 @@ fn events() -> Vec<Ev> {
     ]
 }
 
-/// The record, written three times as a replayed epoch is, with the job run up to `LAST`; an event and a sighting of
-/// the day after, which is not closed.
+/// The record of `events`, and an event and a sighting of the day after `LAST`, which is not closed.
 async fn record() -> Rig {
+    let mut events = events();
+    let second = events.iter_mut().find(|e| e.id == id(2)).unwrap();
+    *second = second.clone().seen(2, "req", NEXT + DAY, LAST + 1);
+    events.push(Ev::new(1, &author(2), DEC, &id(50), LAST + 1));
+    record_of(&events).await
+}
+
+/// The record with these events and the sessions of A and B, written three times as a replayed epoch is, with the job run
+/// up to `LAST`.
+pub(crate) async fn record_of(events: &[Ev]) -> Rig {
     let rig = Rig::new().await;
     rig.ch(&format!(
         "INSERT INTO relays (id, url, network, host) VALUES (5, '{C}', 'clearnet', 5)"
@@ -205,25 +215,14 @@ async fn record() -> Rig {
         walk(5, 2, "neg", NOV, NOV, DEC, skipped, "refused_age"),
     ];
     for _ in 0..3 {
-        rig.write(&events()).await;
+        rig.write(events).await;
         rig.ch(&format!(
             "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES {}",
             sessions.join(", ")
         ))
         .await;
     }
-    rig.write(&[Ev::new(1, &author(2), DEC, &id(50), LAST + 1)])
-        .await;
     locators(&rig).await;
-    rig.ch(&format!(
-        "INSERT INTO sightings (created_at, id, relay, method, first_seen, ins, kind) \
-         VALUES ({}, unhex('{}'), 2, 'req', {}, {}, 1)",
-        DEC - 1,
-        id(2),
-        NEXT + DAY,
-        LAST + 1
-    ))
-    .await;
     rig.run(LAST).await;
     rig
 }
@@ -258,7 +257,7 @@ async fn read(rig: &Rig, sql: &str) -> Vec<String> {
 }
 
 /// The same rows in the order of the answer.
-async fn read_in_order(rig: &Rig, sql: &str) -> Vec<String> {
+pub(crate) async fn read_in_order(rig: &Rig, sql: &str) -> Vec<String> {
     let sql = sql.replace("bb.", &format!("{}.bb_", rig.db.name()));
     let bytes = rig
         .db
@@ -275,8 +274,8 @@ async fn read_in_order(rig: &Rig, sql: &str) -> Vec<String> {
 
 /// What the direct queries share: an event with an insert day of the job, a pair of an event and a canonical relay (3 is
 /// an alias of 1, and 4 stands for an import) with its first insert day, the URL of a relay, the day of a `created_at`,
-/// and the month of a monthly table.
-fn direct(sql: &str) -> String {
+/// the month of a monthly table, and the words of the kind registry.
+pub(crate) fn direct(sql: &str) -> String {
     sql.replace(
         "{events}",
         "(SELECT * FROM events FINAL WHERE ins <= {last})",
@@ -298,6 +297,24 @@ fn direct(sql: &str) -> String {
     )
     .replace("{day}", "toDate(toDateTime(least(created_at, 4294967295)))")
     .replace("{as_of}", &format!("'{AS_OF}'"))
+    .replace("{name}", &registry(|l| l.name))
+    .replace("{nip}", &registry(|l| l.nip))
+    .replace("{family}", &registry(|l| l.family.as_str()))
+}
+
+/// What `config/kinds.tsv` says of the column `kind`, as the core reads the file; NULL for nothing.
+fn registry(of: impl Fn(&Line) -> &'static str) -> String {
+    let rows = kinds::rows(&kinds::LINES);
+    let kinds: Vec<String> = rows.keys().map(|k| k.0.to_string()).collect();
+    let words: Vec<String> = rows
+        .values()
+        .map(|l| format!("'{}'", of(l).replace('\'', "''")))
+        .collect();
+    format!(
+        "nullIf(transform(kind, [{}], [{}], ''), '')",
+        kinds.join(", "),
+        words.join(", ")
+    )
 }
 
 /// A view, the columns to read, the same in DuckDB where a word differs, and the direct query.
@@ -321,8 +338,9 @@ const fn case(view: &'static str, columns: &'static str, direct: &'static str) -
 const BOTH: [Case; 10] = [
     case(
         "kind_day",
-        "day, kind, events, content_bytes, as_of",
-        "SELECT {day} AS day, kind, count(), sum(content_len), {as_of} FROM {events} GROUP BY day, kind",
+        "day, kind, name, nip, family, events, content_bytes, as_of",
+        "SELECT {day} AS day, kind, {name} AS n, {nip}, if(n IS NULL, 'other', {family}), count(), sum(content_len), {as_of} \
+         FROM {events} GROUP BY day, kind",
     ),
     case(
         "relay_day",
@@ -365,8 +383,8 @@ const BOTH: [Case; 10] = [
     ),
     case(
         "author_relay",
-        "pubkey_prefix, relay, events, as_of",
-        "SELECT substring(lower(hex(e.pubkey)), 1, 16) AS a, {url} AS relay, count(), {as_of} \
+        "pubkey_prefix, relay, events, first_insert_day, as_of",
+        "SELECT substring(lower(hex(e.pubkey)), 1, 16) AS a, {url} AS relay, count(), toDate(min(p.mi)), {as_of} \
          FROM {pairs} AS p INNER JOIN {events} AS e ON e.created_at = p.created_at AND e.id = p.id \
          WHERE e.kind != 1059 GROUP BY a, relay",
     ),
@@ -622,10 +640,17 @@ async fn stats_views_exact_after_replay() {
     }
     let reader = rig.db.store_as(&rig.db.reader().await).await;
     let cut = u16::try_from(LAST).unwrap();
+    rig.ch(&format!(
+        "INSERT INTO holder_month SELECT DISTINCT toDateOrZero(toString(r.month * 100 + 1)), 'no_other_network', \
+                'clearnet', 0, 1, 0, 1, {LAST} FROM replication AS r WHERE r.month BETWEEN 202001 AND 203912"
+    ))
+    .await;
     for (view, kind) in [
         ("replication", "kind"),
         ("replication_month", "kind"),
+        ("replication_summary", "kind"),
         ("seen_on_no_other", "'-'"),
+        ("holder_month", "'-'"),
     ] {
         let lines = denominators(&rig, view, kind).await;
         assert!(lines.len() > 2, "{view}: {lines:?}");
@@ -633,7 +658,7 @@ async fn stats_views_exact_after_replay() {
             let cells: Vec<&str> = line.splitn(3, ' ').collect();
             let month: u32 = cells[0][..7].replace('-', "").parse().unwrap();
             // the row of every month before 2020
-            let many = view != "replication" && month == 197_001;
+            let many = !["replication", "replication_summary"].contains(&view) && month == 197_001;
             let count = (month, cells[1].parse().ok());
             let store = coverage::denominators(&reader, &[count], cut).await;
             let want = match store.unwrap().get(&count) {
@@ -705,7 +730,7 @@ async fn stats_views_exact_after_replay() {
 }
 
 /// The ids that `mark` is true for in `bb.event`, and those of the events that an export has.
-fn marked() -> [(&'static str, Vec<String>); 3] {
+pub(crate) fn marked() -> [(&'static str, Vec<String>); 3] {
     let ids = |of: &[u64]| sorted(of.iter().map(|&n| id(n)).collect());
     [
         ("deletion_requested", ids(&[31, ZERO_ID, 23, 28, 29])),

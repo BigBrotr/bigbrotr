@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::kinds::{LINES, Line};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -700,18 +701,37 @@ pub const TABLES: [Table; 8] = [
 
 /// The `bb.*` views over the files of a folder, in DuckDB form. The lines of a JSONL folder hold no insert day and only
 /// the events at `full`, so it has no statistics.
-fn views(form: Form) -> &'static str {
+fn views(form: Form) -> String {
     match form {
         Form::Parquet => concat!(
             include_str!("views/parquet.sql"),
             include_str!("views/tables.sql"),
             include_str!("views/statistics.sql")
-        ),
+        )
+        .replace("{kinds}", &kinds()),
         Form::Jsonl => concat!(
             include_str!("views/jsonl.sql"),
             include_str!("views/tables.sql")
-        ),
+        )
+        .to_owned(),
     }
+}
+
+/// The lines of the kind registry as rows of a DuckDB `VALUES`; NULL for a kind that no NIP defines.
+fn kinds() -> String {
+    let quoted = |text: &str| match text {
+        "" => "NULL".to_owned(),
+        text => format!("'{}'", text.replace('\'', "''")),
+    };
+    let row = |line: &Line| {
+        let [name, nip] = [line.name, line.nip].map(quoted);
+        let (first, last) = (line.first.0, line.last.0);
+        format!(
+            "  ({first}, {last}, {name}, {nip}, '{}')",
+            line.family.as_str()
+        )
+    };
+    LINES.iter().map(row).collect::<Vec<_>>().join(",\n")
 }
 
 /// `SCHEMA.md`: every column of the files of a folder.
@@ -834,10 +854,7 @@ impl Folder {
         form: Form,
         manifest: impl FnOnce(Vec<FileEntry>) -> Manifest,
     ) -> io::Result<Manifest> {
-        for (name, text) in [
-            ("SCHEMA.md", dictionary(form)),
-            ("views.sql", views(form).to_owned()),
-        ] {
+        for (name, text) in [("SCHEMA.md", dictionary(form)), ("views.sql", views(form))] {
             let mut part = self.file(name.to_owned())?;
             part.write_all(text.as_bytes())?;
             self.end(part, None, None)?;
