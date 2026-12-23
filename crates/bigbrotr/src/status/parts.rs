@@ -2,12 +2,13 @@
 //! docs/spec/flow.md#status), each from the same `View` as the first screen. A value that the rows do not hold is null.
 
 use bigbrotr_core::doc::{CollectStatus, Lag, Memory, every_key_required};
+use bigbrotr_query::status::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above};
+use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::View;
-use super::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above};
+use super::backup::BackupDoc;
 use crate::config::{DiskFreeMin, size};
 use crate::date::Date;
 use crate::render::form::{float, whole};
@@ -118,12 +119,6 @@ pub(crate) enum Input {
     Transfer,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(crate) struct PartitionName {
-    pub(crate) table: String,
-    pub(crate) partition: String,
-}
-
 /// The history bytes of this UTC day against the quota of the day, and the bytes of the month, live included, that the
 /// quota follows from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -187,13 +182,6 @@ pub(crate) struct FreeMin {
     pub(crate) largest_partition: Option<PartitionBytes>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(crate) struct PartitionBytes {
-    pub(crate) table: String,
-    pub(crate) partition: String,
-    pub(crate) bytes: u64,
-}
-
 /// The months of `created_at` before the current one that `events` or `sightings` hold.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
@@ -207,41 +195,32 @@ pub(crate) struct Months {
     pub(crate) before: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(crate) struct MonthBytes {
-    /// `YYYY-MM`, or `before 2020`.
-    pub(crate) month: String,
-    pub(crate) events_bytes: u64,
-    pub(crate) sightings_bytes: u64,
-}
-
-/// The months of the `store` part of the governor row, as the governor writes them.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(crate) struct MonthsRow {
-    count: u64,
-    events_bytes: u64,
-    sightings_bytes: u64,
-    oldest: Vec<MonthBytes>,
-}
-
-impl MonthsRow {
-    fn document(&self) -> Months {
+impl Months {
+    fn of(row: &MonthsRow) -> Months {
         // `before 2020` is one partition: the first month that `prune` takes ends it.
-        let before = self.oldest.last().map(|m| {
+        let before = row.oldest.last().map(|m| {
             Month::parse(&m.month).map_or_else(|_| "2020-01".to_owned(), |m| m.next().to_string())
         });
         Months {
-            count: self.count,
-            events_bytes: self.events_bytes,
-            sightings_bytes: self.sightings_bytes,
-            oldest: self.oldest.clone(),
+            count: row.count,
+            events_bytes: row.events_bytes,
+            sightings_bytes: row.sightings_bytes,
+            oldest: row.oldest.clone(),
             before,
         }
     }
 }
 
-impl View {
-    pub(crate) fn collect_part(&self) -> CollectDoc {
+/// The documents of the parts, from the view of the first screen.
+pub(crate) trait Parts {
+    fn collect_part(&self) -> CollectDoc;
+    fn history_part(&self) -> HistoryDoc;
+    fn disk_part(&self, min: DiskFreeMin) -> DiskDoc;
+    fn backup_part(&self) -> BackupDoc;
+}
+
+impl Parts for View {
+    fn collect_part(&self) -> CollectDoc {
         CollectDoc {
             format: CollectFormat::V1,
             ok: true,
@@ -266,7 +245,7 @@ impl View {
         }
     }
 
-    pub(crate) fn history_part(&self) -> HistoryDoc {
+    fn history_part(&self) -> HistoryDoc {
         let g = &self.governor;
         let c = self.collect.as_ref();
         let transfer = self
@@ -330,7 +309,7 @@ impl View {
     }
 
     /// `min`: `disk_free_min` of the file, which the row does not hold.
-    pub(crate) fn disk_part(&self, min: DiskFreeMin) -> DiskDoc {
+    fn disk_part(&self, min: DiskFreeMin) -> DiskDoc {
         let g = &self.governor;
         let guards = g.guards();
         let disk = &self.doc.disk;
@@ -365,7 +344,11 @@ impl View {
             collection_guard_bytes: guards.collection,
             refuse_bytes: guards.refuse,
             guard: g.guard.clone(),
-            months: g.months.as_ref().map(MonthsRow::document),
+            months: g.months.as_ref().map(Months::of),
         }
+    }
+
+    fn backup_part(&self) -> BackupDoc {
+        BackupDoc::of(self)
     }
 }

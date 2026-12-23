@@ -18,6 +18,7 @@ use super::*;
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
 use crate::status::backup::{BackupDoc, FailedProof};
+use crate::status::parts::Parts as _;
 use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
 use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, derived, governor, monitor_only, part, rows};
@@ -108,7 +109,9 @@ pub(in crate::render) fn stages() -> CollectDoc {
     stages["wanted"]["fetch_per_s"] = json!(2_400.0);
     let mut g = governor(NOW - 3_000, Some(p));
     g.stages["store"]["delayed_inserts"] = json!(0);
-    let mut doc = build(&rows(g), &derived(), NOW).unwrap().collect_part();
+    let mut doc = build(&rows(g), &derived().limits(), NOW)
+        .unwrap()
+        .collect_part();
     // 2026-12-09 10:42:08.212 UTC.
     doc.epoch = Some(1_796_812_928_212);
     doc.lag.chain_s = Some(0.31);
@@ -135,7 +138,9 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
     store["wanted_max"] = json!(2_308_752);
     store["credit_zero_since_ms"] = json!(NOW - 41 * 60_000);
     store["most_parts"] = json!({ "table": "sightings", "partition": "202705" });
-    let mut doc = build(&rows(g), &derived(), NOW).unwrap().history_part();
+    let mut doc = build(&rows(g), &derived().limits(), NOW)
+        .unwrap()
+        .history_part();
     doc.cold_quota_bytes = 512_000_000;
     doc
 }
@@ -159,7 +164,7 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
             ]
         }
     });
-    let v = build(&rows(g), &derived(), NOW).unwrap();
+    let v = build(&rows(g), &derived().limits(), NOW).unwrap();
     let mut doc = v.disk_part(DiskFreeMin::Auto);
     doc.bigbrotr = "0.5.0".to_owned();
     doc.growth_bytes_per_day = Some(1_400_000_000);
@@ -805,7 +810,7 @@ fn no_collect_is_to_run() {
     for (left, seen) in [(None, None), (Some(part(NOW - 90_000_000)), counts)] {
         let mut r = rows(governor(NOW, left));
         r.epochs.clear();
-        let v = build(&r, &monitor_only(), NOW).unwrap();
+        let v = build(&r, &monitor_only().limits(), NOW).unwrap();
         let mut first = v.doc.clone();
         first.seen = seen;
         let mut relays = out_of_live();

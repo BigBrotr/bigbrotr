@@ -249,7 +249,7 @@ async fn governor_row_with_no_collect() {
         let g = rows.governor.as_ref().unwrap();
         assert_eq!((g.at, g.stages.get("collect")), (at(now), None));
         assert!(g.disk_free > 0, "{g:?}");
-        let doc = status::build(&rows, &m.derived, now).unwrap().doc;
+        let doc = status::build(&rows, &m.derived.limits(), now).unwrap().doc;
         assert_eq!(doc.roles.collect, None);
         assert_eq!(doc.verdict.state, bigbrotr_core::doc::VerdictState::Ok);
         assert_eq!(firing(&db).await, Vec::<String>::new());
@@ -954,7 +954,7 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     let rows = crate::status::read(&mut Coordination::connect(&url).await.unwrap(), at(NOW))
         .await
         .unwrap();
-    let view = crate::status::build(&rows, &derived(), NOW).unwrap();
+    let view = crate::status::build(&rows, &derived().limits(), NOW).unwrap();
     assert_eq!(view.doc.verdict.reason.as_deref(), Some("RoleDown"));
     let targets = || courier(Some(hook.clone()), Some(beats.clone()));
     let mut m = maintain(&db, &url, targets()).await;
@@ -1735,7 +1735,7 @@ async fn setup_gaps_do_not_set_verdict() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     m.tick(at(NOW)).await;
     unlock(m).await;
-    let v = crate::status::view(&url, &derived(), NOW)
+    let v = crate::status::view(&url, &derived().limits(), NOW)
         .await
         .ok()
         .unwrap();

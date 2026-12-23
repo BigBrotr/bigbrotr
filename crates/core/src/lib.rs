@@ -5,6 +5,7 @@ mod event;
 pub mod kinds;
 pub mod metrics;
 pub mod nip19;
+pub mod num;
 pub mod pace;
 pub mod permit;
 pub mod policy;

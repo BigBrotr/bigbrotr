@@ -15,6 +15,7 @@ mod provenance;
 pub mod resolve;
 mod slice;
 pub mod stats;
+pub mod status;
 mod walk;
 mod windows;
 

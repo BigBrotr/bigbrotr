@@ -4,15 +4,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
-use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Guard, Live};
-use bigbrotr_store::pg::rows::job::{self, BackupRun};
+use bigbrotr_store::pg::rows::batch::Batch;
+use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::job::{self, BackupRun, BackupStatus};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
-use bigbrotr_store::pg::rows::role_status;
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use bigbrotr_core::doc::CensusRelays;
+use bigbrotr_core::doc::{
+    Alert as AlertDoc, AlertSeverity, CensusRelays, Delivery, RoleState, SetupId, Traffic,
+    VerdictState,
+};
 
 use super::*;
 use crate::cli::Style;
@@ -20,6 +24,8 @@ use crate::config;
 use crate::config::DiskFreeMin;
 use crate::date::Date;
 
+/// One day.
+const DAY_MS: i64 = 86_400_000;
 /// A fixed reading time, so no case reads the clock.
 pub(crate) const NOW: i64 = 1_810_112_043_000;
 
@@ -163,11 +169,11 @@ async fn stale_collect() {
         async move {
             row::upsert(db.postgres(), &g).await.unwrap();
             let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
-            build(&read(&mut c, at(NOW)).await.unwrap(), d, NOW)
+            build(&read(&mut c, at(NOW)).await.unwrap(), &d.limits(), NOW)
         }
     };
     assert_eq!(
-        build(&read(&mut c, at(NOW)).await.unwrap(), &d, NOW),
+        build(&read(&mut c, at(NOW)).await.unwrap(), &d.limits(), NOW),
         Err(Unread::NoRow)
     );
 
@@ -202,7 +208,7 @@ async fn stale_collect() {
         .await
         .unwrap();
     let mut c2 = Coordination::connect(&fresh.postgres_url()).await.unwrap();
-    let v = build(&read(&mut c2, at(NOW)).await.unwrap(), &d, NOW).unwrap();
+    let v = build(&read(&mut c2, at(NOW)).await.unwrap(), &d.limits(), NOW).unwrap();
     assert_eq!(v.doc.roles.collect, None);
     assert_eq!(v.doc.verdict.state, VerdictState::Ok);
     let first = text::status(&v.doc, &PIPE);
@@ -266,7 +272,7 @@ fn wanted_against_the_bound_of_the_row() {
         if let Some(rows) = bound {
             g.stages["store"]["wanted_max"] = json!(rows);
         }
-        let v = build(&rows(g), &d, NOW).unwrap();
+        let v = build(&rows(g), &d.limits(), NOW).unwrap();
         let stages = text::collect(&v.collect_part(), &PIPE);
         let credit = text::history(&v.history_part(), &PIPE);
         (v.doc.roles.collect.unwrap().bottleneck, stages, credit)
@@ -307,7 +313,7 @@ fn history_part_names_what_holds() {
     let d = derived();
     let mut g = governor(NOW, Some(part(NOW)));
     (g.p, g.m, g.credit) = (Some(412.0), Some(0.94), 0);
-    let v = build(&rows(g), &d, NOW).unwrap();
+    let v = build(&rows(g), &d.limits(), NOW).unwrap();
     let out = text::history(&v.history_part(), &PIPE);
     let marked: Vec<&str> = out
         .lines()
@@ -329,7 +335,7 @@ fn history_part_names_what_holds() {
 
     let mut cold = part(NOW);
     cold["stages"]["writer"]["cold_bytes"] = json!(d.collect.cold_total);
-    let v = build(&rows(governor(NOW, Some(cold))), &d, NOW).unwrap();
+    let v = build(&rows(governor(NOW, Some(cold))), &d.limits(), NOW).unwrap();
     let out = text::history(&v.history_part(), &PIPE);
     let marked: Vec<&str> = out
         .lines()
@@ -343,7 +349,7 @@ fn history_part_names_what_holds() {
     );
     assert_eq!(v.doc.roles.collect.unwrap().bottleneck, "writer");
 
-    let calm = build(&rows(governor(NOW, Some(part(NOW)))), &d, NOW).unwrap();
+    let calm = build(&rows(governor(NOW, Some(part(NOW)))), &d.limits(), NOW).unwrap();
     let out = text::history(&calm.history_part(), &TTY);
     assert!(out.ends_with("→ nothing holds the credit.\n"), "{out}");
 }
@@ -357,12 +363,12 @@ fn work_left_from_the_document() {
     let mut all_done = part(NOW);
     all_done["relays"]["history_done"] = json!(1812);
     let mut g = governor(NOW, Some(all_done.clone()));
-    let by_wanted = build(&rows(g.clone()), &d, NOW).unwrap();
+    let by_wanted = build(&rows(g.clone()), &d.limits(), NOW).unwrap();
     assert_eq!(by_wanted.doc.roles.collect.unwrap().bottleneck, "sockets");
     g.wanted = 0;
-    let none = build(&rows(g), &d, NOW).unwrap();
+    let none = build(&rows(g), &d.limits(), NOW).unwrap();
     assert_eq!(none.doc.roles.collect.unwrap().bottleneck, "none");
-    let left = build(&rows(governor(NOW, Some(part(NOW)))), &d, NOW).unwrap();
+    let left = build(&rows(governor(NOW, Some(part(NOW)))), &d.limits(), NOW).unwrap();
     assert_eq!(left.doc.roles.collect.unwrap().bottleneck, "sockets");
 }
 
@@ -388,7 +394,7 @@ fn bottleneck_reads_collects_credit_only() {
         }
         let mut job = governor(NOW, Some(p));
         (job.credit, job.cap, job.wanted, job.l) = (0, 0, 0, Some(0.0));
-        let v = build(&rows(job), &d, NOW).unwrap();
+        let v = build(&rows(job), &d.limits(), NOW).unwrap();
         let stages = text::collect(&v.collect_part(), &PIPE);
         assert!(
             stages.ends_with(&format!("bottleneck now: {want}.\n")),
@@ -413,7 +419,7 @@ fn month(used: Option<u64>, cap: Option<u64>) -> View {
         }
         None => json!({}),
     };
-    build(&rows(g), &d, DAY_10 - 1).unwrap()
+    build(&rows(g), &d.limits(), DAY_10 - 1).unwrap()
 }
 
 /// The line of the first screen of `v` that starts with `label`.
@@ -538,7 +544,12 @@ fn traffic_null_without_cap() {
 fn uptime_and_rate_words() {
     let mut started = part(NOW - 1_000);
     started["since_ms"] = json!(NOW - 31 * 60_000 - 5_000);
-    let v = build(&rows(governor(NOW - 1_000, Some(started))), &derived(), NOW).unwrap();
+    let v = build(
+        &rows(governor(NOW - 1_000, Some(started))),
+        &derived().limits(),
+        NOW,
+    )
+    .unwrap();
     for style in [PIPE, TTY] {
         let first = text::status(&v.doc, &style);
         let collect = text::collect(&v.collect_part(), &style);
@@ -601,7 +612,10 @@ fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) 
     let mut g = governor(now, Some(part(now)));
     g.stages["transfer"] = json!({ "day": day, "used": used * GB, "live_today": live_today * GB,
         "history_today": history_today * GB, "live_last_day": live_last_day * GB });
-    text::history(&build(&rows(g), &d, now).unwrap().history_part(), &PIPE)
+    text::history(
+        &build(&rows(g), &d.limits(), now).unwrap().history_part(),
+        &PIPE,
+    )
 }
 
 // Property: the sentence on the traffic says when history really goes on: at 00:00 UTC only when the next day has a
@@ -668,7 +682,7 @@ fn disk_part_says_what_is_old() {
     let text = |row_age: i64, collect_age: Option<i64>| {
         let mut g = governor(NOW - row_age, collect_age.map(|age| part(NOW - age)));
         (g.disk_free, g.guard) = (12_000_000_000, Guard::Collection);
-        let doc = build(&rows(g), &d, NOW)
+        let doc = build(&rows(g), &d.limits(), NOW)
             .unwrap()
             .disk_part(DiskFreeMin::Auto);
         text::disk(&doc, &PIPE)
@@ -711,7 +725,7 @@ fn verify_busy_not_measured() {
         p["stages"]["admission"]["verify_busy_share"] = share;
         let mut g = governor(NOW, Some(p));
         g.wanted = 0;
-        build(&rows(g), &d, NOW).unwrap()
+        build(&rows(g), &d.limits(), NOW).unwrap()
     };
     let v = view(Value::Null);
     let doc = serde_json::to_value(v.collect_part()).unwrap();
@@ -742,7 +756,7 @@ async fn renders_from_document() {
         let mut g = governor(NOW - 1_000, Some(part(at_ms)));
         g.p = Some(412.0);
         row::upsert(db.postgres(), &g).await.unwrap();
-        let v = view(&url, &d, NOW).await.ok().unwrap();
+        let v = view(&url, &d.limits(), NOW).await.ok().unwrap();
         for style in [PIPE, TTY] {
             for text in [
                 saved(&v.doc, |doc| text::status(doc, &style)),
@@ -838,7 +852,13 @@ async fn seen_days() {
         w.commit(&e).await.unwrap();
     };
     let days = async |now_ms: i64| {
-        let seen = view(&url, &d, now_ms).await.ok().unwrap().doc.seen.unwrap();
+        let seen = view(&url, &d.limits(), now_ms)
+            .await
+            .ok()
+            .unwrap()
+            .doc
+            .seen
+            .unwrap();
         (seen.events_today, seen.events_yesterday, seen.events)
     };
     let midnight = NOW.div_euclid(DAY_MS) * DAY_MS + DAY_MS;
@@ -893,14 +913,17 @@ async fn one_tick_per_read() {
     let reads = async {
         let mut seen = Vec::new();
         for _ in 0..100 {
-            let v = view(&url, &d, NOW).await.ok().unwrap();
+            let v = view(&url, &d.limits(), NOW).await.ok().unwrap();
             let role = v.doc.roles.collect.unwrap();
             let version = i64::from(role.relays.live);
-            assert_eq!(v.governor.credit, unsigned(version));
-            assert_eq!(v.governor.wanted, unsigned(version));
-            assert_eq!(v.doc.memory.collect.used_bytes, Some(unsigned(version)));
+            assert_eq!(v.governor.credit, version.unsigned_abs());
+            assert_eq!(v.governor.wanted, version.unsigned_abs());
+            assert_eq!(
+                v.doc.memory.collect.used_bytes,
+                Some(version.unsigned_abs())
+            );
             assert_eq!(v.collect.unwrap().at_ms, NOW + version);
-            assert_eq!(v.marked_days, unsigned(version));
+            assert_eq!(v.marked_days, version.unsigned_abs());
             if version == 0 {
                 assert_eq!((v.epoch, v.doc.lag.chain_s), (None, None));
             } else {
@@ -932,10 +955,12 @@ fn limits_and_chain() {
             chain_ms: i32::try_from(i * 100).unwrap(),
         })
         .collect();
-    let v = build(&r, &d, NOW).unwrap();
+    let v = build(&r, &d.limits(), NOW).unwrap();
     // Nearest rank: the 19th of 20 sorted values.
     assert!((v.doc.lag.chain_s.unwrap() - 1.9).abs() < 1e-9);
-    assert_eq!(chain_p95(&[]), None);
+    r.epochs.clear();
+    let none = build(&r, &d.limits(), NOW).unwrap();
+    assert_eq!(none.doc.lag.chain_s, None);
     assert_eq!(v.doc.disk.used_bytes, 412_004_118_000);
     assert_eq!(v.limits.cold_quota, d.collect.cold_total);
 }
@@ -976,7 +1001,10 @@ async fn thresholds_of_the_governor_row() {
         ("prune", prune),
     ] {
         row::upsert(db.postgres(), &g).await.unwrap();
-        let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+        let v = view(&db.postgres_url(), &d.limits(), NOW)
+            .await
+            .ok()
+            .unwrap();
         let disk = v.doc.disk;
         assert_eq!(
             (
@@ -1011,7 +1039,7 @@ async fn chain_row_shows_the_seal_time() {
         .await
         .unwrap();
     let chain = async || {
-        let v = view(&db.postgres_url(), &derived(), NOW)
+        let v = view(&db.postgres_url(), &derived().limits(), NOW)
             .await
             .ok()
             .unwrap();
@@ -1049,7 +1077,7 @@ fn not_read_lines() {
     let d = derived();
     let mut g = governor(NOW, Some(part(NOW)));
     (g.p, g.m, g.l, g.cap) = (None, None, None, 0);
-    let v = build(&rows(g), &d, NOW).unwrap();
+    let v = build(&rows(g), &d.limits(), NOW).unwrap();
     let doc = &v.doc.roles.collect.as_ref().unwrap().governor;
     assert_eq!(
         (doc.credit_share, doc.parts_max, doc.merge_pool_share),
@@ -1098,7 +1126,7 @@ fn not_read_lines() {
         rows: 1,
         chain_ms: 310,
     }];
-    let stages = text::collect(&build(&r, &d, NOW).unwrap().collect_part(), &PIPE);
+    let stages = text::collect(&build(&r, &d.limits(), NOW).unwrap().collect_part(), &PIPE);
     for (label, want) in [
         (
             "governor",
@@ -1122,7 +1150,7 @@ fn collect_part_without_entries() {
         let dedupe = p["stages"]["dedupe"].as_object_mut().unwrap();
         dedupe.remove("entries");
         dedupe.extend(entries.map(|n| ("entries".to_owned(), n)));
-        build(&rows(governor(NOW, Some(p))), &d, NOW)
+        build(&rows(governor(NOW, Some(p))), &d.limits(), NOW)
     };
     for (entries, want) in [
         (None, "map —"),
@@ -1150,7 +1178,7 @@ fn store_part_without_sizes() {
     for key in ["tables_bytes", "volume_bytes", "disk_free_min_bytes"] {
         let mut g = governor(NOW, Some(part(NOW)));
         g.stages["store"].as_object_mut().unwrap().remove(key);
-        assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store(key)));
+        assert_eq!(build(&rows(g), &d.limits(), NOW), Err(Unread::Store(key)));
         for odd in [
             json!("180000000000"),
             json!(-1),
@@ -1162,7 +1190,7 @@ fn store_part_without_sizes() {
             let mut g = governor(NOW, Some(part(NOW)));
             g.stages["store"][key] = odd.clone();
             assert_eq!(
-                build(&rows(g), &d, NOW),
+                build(&rows(g), &d.limits(), NOW),
                 Err(Unread::Store(key)),
                 "{key} {odd}"
             );
@@ -1171,7 +1199,7 @@ fn store_part_without_sizes() {
     for (value, refuse, history) in [(0, 0, 0), (u64::MAX, u64::MAX, u64::MAX)] {
         let mut g = governor(NOW, Some(part(NOW)));
         g.stages["store"]["disk_free_min_bytes"] = json!(value);
-        let v = build(&rows(g), &d, NOW).unwrap();
+        let v = build(&rows(g), &d.limits(), NOW).unwrap();
         let disk = v.doc.disk;
         assert_eq!(
             (disk.refuse_bytes, disk.history_guard_bytes),
@@ -1186,7 +1214,10 @@ fn store_part_without_sizes() {
     }
     let mut g = governor(NOW, None);
     g.stages.as_object_mut().unwrap().remove("store");
-    assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("tables_bytes")));
+    assert_eq!(
+        build(&rows(g), &d.limits(), NOW),
+        Err(Unread::Store("tables_bytes"))
+    );
 }
 
 /// The `alert_state` row `alert`: started at `since`, ended at `resolved`, its last request at `sent` with its error.
@@ -1260,7 +1291,10 @@ async fn alert_targets() {
             .await
             .unwrap();
         c.put_alerts(rows).await.unwrap();
-        view(&db.postgres_url(), &d, NOW).await.ok().unwrap()
+        view(&db.postgres_url(), &d.limits(), NOW)
+            .await
+            .ok()
+            .unwrap()
     };
     let delivery = |on, last_sent_ms, last_error: Option<&str>| {
         Some(Delivery {
@@ -1270,7 +1304,10 @@ async fn alert_targets() {
         })
     };
 
-    let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+    let v = view(&db.postgres_url(), &d.limits(), NOW)
+        .await
+        .ok()
+        .unwrap();
     assert_eq!(
         (&v.doc.setup, &v.doc.notify, &v.doc.heartbeat),
         (&None, &None, &None)
@@ -1397,7 +1434,10 @@ async fn migration_line() {
             row.fields.insert(MIGRATION.to_owned(), value);
         }
         c.upsert_role_status(&row).await.unwrap();
-        let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+        let v = view(&db.postgres_url(), &d.limits(), NOW)
+            .await
+            .ok()
+            .unwrap();
         let shown = v.doc.roles.maintain.as_ref().unwrap().migration.clone();
         let text = text::status(&v.doc, style);
         let lines: Vec<String> = text
@@ -1498,12 +1538,22 @@ fn maintain_down_printed() {
     };
     let line = "verdict\tfail\tRoleDown\n";
     let fix = "fix\tdocker compose ps\nfix\tdocker compose logs maintain\n";
-    let ok = build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
+    let ok = build(
+        &rows(governor(NOW, Some(part(NOW)))),
+        &derived().limits(),
+        NOW,
+    )
+    .unwrap();
     assert!(text::status(&ok.doc, &PIPE).starts_with("verdict\tok"));
     let mut p = part(NOW - 1_000);
     let down = "maintain status row 31 s old\u{1b}[31m wss://hostile.example";
     p["maintain"] = json!({ "down": down, "restarts": 0 });
-    let view = build(&rows(governor(NOW, Some(p.clone()))), &derived(), NOW).unwrap();
+    let view = build(
+        &rows(governor(NOW, Some(p.clone()))),
+        &derived().limits(),
+        NOW,
+    )
+    .unwrap();
     assert_eq!(text::status(&view.doc, &quiet), line);
     let lines = text::status(&view.doc, &PIPE);
     assert!(lines.starts_with(&format!("{line}{fix}")), "{lines}");
@@ -1511,7 +1561,12 @@ fn maintain_down_printed() {
         !lines.contains("hostile") && !lines.contains('\u{1b}'),
         "{lines}"
     );
-    let old = build(&rows(governor(NOW, Some(p))), &derived(), NOW + 30_001).unwrap();
+    let old = build(
+        &rows(governor(NOW, Some(p))),
+        &derived().limits(),
+        NOW + 30_001,
+    )
+    .unwrap();
     assert_eq!(old.doc.verdict.fix, ["docker compose up -d collect"]);
 }
 
@@ -1528,7 +1583,7 @@ fn alerts_of_the_rows() {
     let of = |alerts: Vec<Alert>| {
         let mut rows = rows(governor(NOW, Some(part(NOW))));
         rows.alerts = alerts;
-        build(&rows, &derived(), NOW).unwrap().doc
+        build(&rows, &derived().limits(), NOW).unwrap().doc
     };
     let firing = |name: &str, since: i64, value: &str| Alert {
         value: Some(value.to_owned()),
@@ -1625,7 +1680,7 @@ fn roles_of_the_rows() {
     let of = |roles: Vec<RoleStatus>| {
         let mut rows = rows(governor(NOW, Some(part(NOW))));
         rows.roles = roles;
-        build(&rows, &derived(), NOW).unwrap().doc
+        build(&rows, &derived().limits(), NOW).unwrap().doc
     };
     let alone = of(Vec::new());
     assert_eq!((&alone.roles.census, &alone.roles.maintain), (&None, &None));
@@ -1682,7 +1737,7 @@ fn roles_of_the_rows() {
     let closed = |part_ms: i64| {
         let mut g = governor(NOW, Some(part(part_ms)));
         (g.live, g.guard) = (Live::Closed, Guard::Collection);
-        let doc = build(&rows(g), &derived(), NOW).unwrap().doc;
+        let doc = build(&rows(g), &derived().limits(), NOW).unwrap().doc;
         doc.roles.collect.unwrap().state
     };
     assert_eq!(closed(NOW), RoleState::Paused);
@@ -1703,7 +1758,7 @@ async fn disk_growth() {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let shown = async |now: i64| {
         // The part of collect is of `NOW`: only the growth is of `now`.
-        let v = view(&db.postgres_url(), &derived(), now)
+        let v = view(&db.postgres_url(), &derived().limits(), now)
             .await
             .ok()
             .unwrap();
@@ -1759,7 +1814,7 @@ fn backup_of_the_rows() {
         }
         let mut rows = rows(governor(NOW, Some(part(NOW))));
         (rows.roles, rows.backup) = (vec![row], backup);
-        build(&rows, &derived(), NOW).unwrap()
+        build(&rows, &derived().limits(), NOW).unwrap()
     };
     let line = |v: &View| {
         let text = text::status(&v.doc, &PIPE);
@@ -1774,7 +1829,12 @@ fn backup_of_the_rows() {
         state,
         error: error.map(str::to_owned),
     };
-    let never = build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
+    let never = build(
+        &rows(governor(NOW, Some(part(NOW)))),
+        &derived().limits(),
+        NOW,
+    )
+    .unwrap();
     assert_eq!(never.doc.backup, None);
     let part = never.backup_part();
     assert_eq!(

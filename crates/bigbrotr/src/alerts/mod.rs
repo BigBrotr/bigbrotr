@@ -9,6 +9,7 @@ pub(crate) mod notify;
 pub(crate) mod rules_file;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use bigbrotr_core::doc::Health;
 use bigbrotr_core::url::canonical;
@@ -23,7 +24,8 @@ use crate::render::form::size;
 use crate::status::stages::{CHAIN_HOT, MaintainSeen, PARTS_HOT};
 use crate::status::{self, Rows, STALE_MS, Unread};
 
-pub(crate) use eval::{Change, Evaluation, Previous, Starts, evaluate, verdict};
+pub(crate) use bigbrotr_query::status::Severity;
+pub(crate) use eval::{Change, Evaluation, Previous, Starts, evaluate};
 
 /// The page of the alerts in the documentation of this release.
 const PAGE: &str = concat!(
@@ -50,27 +52,6 @@ const MAINTAIN: &str = "maintain";
 const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
 const DISK_DAYS: u64 = 14;
-
-/// How a rule wakes a person and sets the verdict (docs/spec/flow.md#alerts, "Severity and verdict").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Severity {
-    /// The record or a role is at risk now: the verdict is `fail`.
-    Critical,
-    /// The installation works, and a person must act soon: the verdict is `warn`.
-    Warn,
-    /// A warning: it shows in `status` and on the status page, wakes nobody, and makes the verdict `warn`.
-    Warning,
-}
-
-impl Severity {
-    /// The word of `alert_state.severity` and of a notification: a warning is `warn`, as for the verdict.
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            Severity::Critical => "critical",
-            Severity::Warn | Severity::Warning => "warn",
-        }
-    }
-}
 
 /// One rule. `says` and `fix` are the cells of its row in docs/spec/flow.md#alerts, with the commands as code spans.
 #[derive(Debug)]
@@ -534,6 +515,20 @@ pub(crate) const RULES: &[Rule] = &[
     },
 ];
 
+/// What `status` says of each rule, in the order of `RULES`.
+pub(crate) fn said() -> &'static [status::Rule] {
+    static SAID: LazyLock<Vec<status::Rule>> = LazyLock::new(|| {
+        let said = |r: &Rule| status::Rule {
+            name: r.name,
+            severity: r.severity,
+            fix: r.commands(),
+            doc: anchor(r.name),
+        };
+        RULES.iter().map(said).collect()
+    });
+    &SAID
+}
+
 /// The rule `name`.
 pub(crate) fn rule(name: &str) -> Option<&'static Rule> {
     RULES.iter().find(|r| r.name == name)
@@ -614,26 +609,6 @@ pub(crate) fn maintain_seen(rows: &[RoleStatus], starts: &mut Starts, now_ms: i6
     }
 }
 
-/// The commands of the fix of `RoleDown` for `role`.
-pub(crate) fn role_fix(role: &str) -> Vec<String> {
-    rule("RoleDown")
-        .map(Rule::commands)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| c.replace("<role>", role))
-        .collect()
-}
-
-/// The commands of the fix of `rule` for its firing row: those of `RoleDown` name the role that its value names first.
-pub(crate) fn fix(rule: &Rule, row: &Alert) -> Vec<String> {
-    let role = row
-        .value
-        .as_deref()
-        .and_then(|v| v.split(' ').next())
-        .filter(|_| rule.name == "RoleDown");
-    role.map_or_else(|| rule.commands(), role_fix)
-}
-
 /// The hosts refused more than once on the UTC day of `now_ms`, and the hosts with a status row of that day: the day
 /// counters of `relay_status`, summed per host (docs/spec/collect.md#limits, the refusal measure). A row of another
 /// day counts nothing: its counters start again at 0 on its next count.
@@ -672,7 +647,7 @@ pub(crate) fn inputs(
     beside: &Beside,
     now_ms: i64,
 ) -> Result<Inputs, Unread> {
-    let view = match status::build(rows, derived, now_ms) {
+    let view = match status::build(rows, &derived.limits(), now_ms) {
         Ok(view) => Some(view),
         Err(Unread::NoRow) => None,
         Err(e) => return Err(e),

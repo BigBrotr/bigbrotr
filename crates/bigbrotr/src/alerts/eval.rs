@@ -5,10 +5,11 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{Verdict, VerdictState};
+use bigbrotr_core::doc::Verdict;
+use bigbrotr_query::status::verdict;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
-use super::{Inputs, MAINTAIN, RESTARTS_MS, RULES, RoleRow, Rule, Severity, rule};
+use super::{Inputs, MAINTAIN, RESTARTS_MS, RULES, RoleRow, Rule, Severity, rule, said};
 
 /// The rule that compares an engine counter with its last reading, which its row keeps.
 const COUNTED: &str = "InsertRejected";
@@ -309,40 +310,11 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
         });
         next.rules.insert(r.name, Held { onset, row });
     }
-    let verdict = verdict(&next.rows());
+    let verdict = verdict(said(), &next.rows());
     Evaluation {
         changes,
         verdict,
         next,
-    }
-}
-
-/// The verdict of the firing rows (docs/spec/flow.md#alerts, "Severity and verdict"), in the order of `RULES`.
-pub(crate) fn verdict(rows: &[&Alert]) -> Verdict {
-    let fires = |r: &&Rule| {
-        rows.iter()
-            .any(|w| w.state == State::Firing && w.alert == r.name)
-    };
-    let firing: Vec<&'static Rule> = RULES.iter().filter(fires).collect();
-    let first = firing
-        .iter()
-        .find(|r| r.severity == Severity::Critical)
-        .or_else(|| firing.first());
-    match first {
-        None => Verdict {
-            state: VerdictState::Ok,
-            reason: None,
-            fix: Vec::new(),
-        },
-        Some(r) => Verdict {
-            state: if r.severity == Severity::Critical {
-                VerdictState::Fail
-            } else {
-                VerdictState::Warn
-            },
-            reason: Some(r.name.to_owned()),
-            fix: r.commands(),
-        },
     }
 }
 

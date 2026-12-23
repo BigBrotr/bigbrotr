@@ -11,6 +11,7 @@ mod relay;
 mod relays;
 
 pub(crate) use backup::backup as backup_part;
+pub(crate) use bigbrotr_query::status::start;
 pub(crate) use collect::collect;
 pub(crate) use disk::disk;
 pub(crate) use history::history;
@@ -85,11 +86,6 @@ const TRY: [&str; 3] = [
 ];
 /// The parts of this build.
 const MORE: &str = "bigbrotr status collect|history|relays|census|disk|backup";
-
-/// The command that starts a role again.
-pub(crate) fn start(role: &str) -> [String; 1] {
-    [format!("docker compose up -d {role}")]
-}
 
 fn collect_state(doc: &StatusDoc) -> Option<RoleState> {
     doc.roles.collect.as_ref().map(|c| c.state)

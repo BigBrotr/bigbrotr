@@ -1,6 +1,7 @@
 //! One form for each value of a page (docs/spec/web.md#conventions). A function that gives `Html` writes the markup of
 //! the design system: digits in the mono face, their unit in the text face, an exact value in the title.
 
+pub(super) use bigbrotr_core::num::float;
 use std::cmp::Ordering;
 use std::fmt::Write;
 
@@ -175,11 +176,6 @@ pub(super) fn ratio(part: u64, whole: u64) -> f64 {
 )]
 pub(super) fn whole(v: f64) -> u64 {
     v as u64
-}
-
-#[allow(clippy::as_conversions)] // the 53 bits of a float are more digits than a page or a mark shows
-pub(super) fn float(n: u64) -> f64 {
-    n as f64
 }
 
 /// How exact the source of an instant is.

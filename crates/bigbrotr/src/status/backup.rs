@@ -2,11 +2,11 @@
 //! error, the verify cycle and its failures, and the commands to go on, from the rows of PostgreSQL alone.
 
 use bigbrotr_core::doc::{SetupId, every_key_required};
+use bigbrotr_query::status::{View, start};
 use bigbrotr_store::pg::rows::job::{BACKUP_RUN, BackupRun, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::View;
 use crate::date::unix_ms;
 
 /// The word of the target of an installation that has none, as in its setup gap.
@@ -107,16 +107,16 @@ impl From<&BackupRun> for RunRow {
     }
 }
 
-impl View {
-    pub(crate) fn backup_part(&self) -> BackupDoc {
-        let b = &self.backup;
+impl BackupDoc {
+    pub(super) fn of(v: &View) -> BackupDoc {
+        let b = &v.backup;
         let ended = |own: bool| {
             let mut runs = b.runs.iter().filter(|r| r.ended.is_some());
             runs.find(|r| (r.by == BACKUP_RUN) == own)
         };
         let (run, verify) = (ended(true), ended(false));
         let running = b.runs.iter().find(|r| r.ended.is_none());
-        let target = self
+        let target = v
             .doc
             .backup
             .as_ref()
@@ -124,8 +124,8 @@ impl View {
         let failed = |run: Option<&BackupRun>| run.is_some_and(|r| r.state == State::Failed);
         let command = |c: &str| c.to_owned();
         let fix = match target.as_deref() {
-            None => super::text::start("maintain").to_vec(),
-            Some(NO_TARGET) => self
+            None => start("maintain").to_vec(),
+            Some(NO_TARGET) => v
                 .doc
                 .setup
                 .iter()
@@ -150,7 +150,7 @@ impl View {
         BackupDoc {
             format: BackupFormat::V1,
             ok: true,
-            as_of_ms: self.doc.as_of_ms,
+            as_of_ms: v.doc.as_of_ms,
             target,
             last_ok_ms: b.last_ok.as_ref().map(|(at, _)| unix_ms(*at)),
             last_ok: b.last_ok.as_ref().and_then(|(_, id)| id.clone()),

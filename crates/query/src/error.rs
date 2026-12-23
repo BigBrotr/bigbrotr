@@ -9,6 +9,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::locator::Incomplete;
 
+use crate::status::{Unread, start};
 use crate::{Budget, Plan};
 
 /// The rows of the reads of a plan, as the core estimated them.
@@ -124,6 +125,8 @@ pub enum ReadError {
     NotFound { what: Sought },
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
+    /// `503 no-status` or `500 status-row`: the `governor` row, which `writer` writes, gives no status.
+    Status { why: Unread, writer: &'static str },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
     Row { view: &'static str, detail: String },
     /// `503 store-unavailable`: an engine did not answer, or answered with an error.
@@ -247,6 +250,33 @@ impl ReadError {
                     vec!["look for it in the relay list of scope known".to_owned()],
                 )
             }
+            ReadError::Status {
+                why: Unread::NoRow,
+                writer,
+            } => ProblemDoc::new(
+                ProblemType::NoStatus,
+                format!("{writer} has written no status row yet"),
+                format!(
+                    "the governor row appears at the first governor tick of {writer}, about 10 s after its start"
+                ),
+                start(writer).to_vec(),
+            ),
+            ReadError::Status { why, writer } => {
+                let (part, detail) = match why {
+                    Unread::Store(key) => (
+                        "the store",
+                        format!("stages.store has no {key}: the governor writes it with each row"),
+                    ),
+                    Unread::Collect(why) => ("collect", format!("stages.collect: {why}")),
+                    Unread::NoRow => ("the governor", "there is no row".to_owned()),
+                };
+                ProblemDoc::new(
+                    ProblemType::StatusRow,
+                    format!("the part of {part} in the governor row cannot be read"),
+                    detail,
+                    vec![format!("docker compose logs {writer} --tail 50")],
+                )
+            }
             // The engine's text can hold bytes of the filter or of the record: the document names the step only.
             ReadError::Row { .. } | ReadError::Store(_) => ProblemDoc::new(
                 ProblemType::StoreUnavailable,
@@ -269,6 +299,7 @@ impl ReadError {
             ReadError::NotFound { .. } | ReadError::NoRelay { .. } => 4,
             ReadError::IndexIncomplete { .. }
             | ReadError::NoStatistics { .. }
+            | ReadError::Status { .. }
             | ReadError::Row { .. } => 1,
             ReadError::Store(e) => e.exit_code(),
         }

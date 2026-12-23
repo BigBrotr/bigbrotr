@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{CheckStatus, GoneByCause, Health, Missing, Network, RelayState, present};
+use crate::num::float;
 use crate::relay_state::{CheckReason, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
@@ -187,13 +188,6 @@ impl Removals {
             unexplained_share: (audited > 0).then(|| float(gone.unexplained) / float(audited)),
         })
     }
-}
-
-/// A count as a float for a share: every count of a document is below 2^53 (docs/spec/api.md#conventions), where the
-/// conversion is exact.
-#[allow(clippy::as_conversions)]
-fn float(n: u64) -> f64 {
-    n as f64
 }
 
 impl Deref for Removals {

@@ -314,7 +314,12 @@ fn rules_match_spec() {
     let base = calm();
     assert_eq!(holding(&base), Vec::<&str>::new());
     let disk_free_min = {
-        let view = status::build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
+        let view = status::build(
+            &rows(governor(NOW, Some(part(NOW)))),
+            &derived().limits(),
+            NOW,
+        )
+        .unwrap();
         view.governor.disk_free_min_bytes as f64
     };
     for (name, index, set) in PROBES {
@@ -696,7 +701,7 @@ async fn inputs_hostile_and_race() {
             .await
             .unwrap();
         let rows = read(&mut c, at(NOW)).await.unwrap();
-        let view = status::build(&rows, &d, NOW).unwrap();
+        let view = status::build(&rows, &d.limits(), NOW).unwrap();
         assert_eq!(
             view.doc.roles.collect.unwrap().state == RoleState::Stale,
             stale
@@ -766,7 +771,9 @@ async fn monitor_only_no_collect() {
             (VerdictState::Fail, Some(with_collect.to_owned()))
         );
         if governor_row.is_some() {
-            let doc = status::build(&rows, &monitor_only(), NOW).unwrap().doc;
+            let doc = status::build(&rows, &monitor_only().limits(), NOW)
+                .unwrap()
+                .doc;
             assert_eq!(doc.roles.collect, None);
             assert_eq!(doc.verdict.state, VerdictState::Ok);
         }
@@ -981,7 +988,10 @@ async fn commit_slow_reads_the_governor_row() {
     wrote.unwrap();
     for rows in [first.unwrap(), second.unwrap()] {
         let i = inputs(&rows, &[], &d, &Beside::default(), NOW).unwrap();
-        let at_ms = status::build(&rows, &d, NOW).unwrap().governor.at_ms;
+        let at_ms = status::build(&rows, &d.limits(), NOW)
+            .unwrap()
+            .governor
+            .at_ms;
         assert!(
             [(NOW - 10_000, Some(15_000)), (NOW, Some(5_000))]
                 .contains(&(at_ms, i.commit_limit_ms)),

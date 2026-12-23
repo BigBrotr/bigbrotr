@@ -15,76 +15,76 @@ fn part_schema(schema: &mut Schema) {
 /// What collect does now, as of its tick `at_ms`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Collect {
+pub struct Collect {
     /// The time of collect's tick, Unix ms: the heartbeat of collect. A job's governor tick never renews it.
-    pub(crate) at_ms: i64,
+    pub at_ms: i64,
     /// The start of this collect, Unix ms.
-    pub(crate) since_ms: i64,
+    pub since_ms: i64,
     #[serde(default)]
-    pub(crate) maintain: MaintainSeen,
+    pub maintain: MaintainSeen,
     /// The sample of the seen-on-no-other shares; `None` in a part that does not say it.
     #[serde(default)]
-    pub(crate) no_other: Option<NoOther>,
-    pub(crate) relays: CollectRelays,
-    pub(crate) ingest: Ingest,
-    pub(crate) lag: Lag,
+    pub no_other: Option<NoOther>,
+    pub relays: CollectRelays,
+    pub ingest: Ingest,
+    pub lag: Lag,
     /// The cgroup reading and limit of collect.
-    pub(crate) memory: Memory,
-    pub(crate) history: History,
-    pub(crate) stages: Stages,
+    pub memory: Memory,
+    pub history: History,
+    pub stages: Stages,
 }
 
 /// What collect says of maintain, for which it evaluates `RoleDown` (docs/spec/flow.md#alerts).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct MaintainSeen {
+pub struct MaintainSeen {
     /// The value of the rule; `None` while maintain is not down.
-    pub(crate) down: Option<String>,
+    pub down: Option<String>,
     /// The starts of maintain in the last 10 min, which maintain cannot count itself; `None` while collect can have
     /// missed one.
-    pub(crate) restarts: Option<usize>,
+    pub restarts: Option<usize>,
 }
 
 /// The sample that gives each relay its seen-on-no-other share (docs/spec/flow.md#seen-on-no-other). With neither
 /// enough ids nor 24 h, a share of NULL is "not known yet"; with 24 h it is "no relay has a share".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct NoOther {
+pub struct NoOther {
     /// Since when it counts, Unix ms: it is new at each start of collect and after each pause.
-    pub(crate) since_ms: i64,
+    pub since_ms: i64,
     /// It holds enough ids of the last 24 h for a share.
-    pub(crate) enough: bool,
+    pub enough: bool,
 }
 
 /// The lags that collect measures, each a p95 of the last minute but as said here, in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Lag {
-    pub(crate) admit_s: f64,
+pub struct Lag {
+    pub admit_s: f64,
     /// The slower of the locator steps of an epoch (`Ack.locators_ms`).
-    pub(crate) derived_s: f64,
+    pub derived_s: f64,
     /// From receipt to acknowledged write; the age of the oldest live copy with no acknowledged write when that is
     /// larger (docs/spec/api.md#res-status).
-    pub(crate) live_p95_s: f64,
+    pub live_p95_s: f64,
 }
 
 /// The memory of collect: a part of collect always holds its reading, so no value here is null.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Memory {
-    pub(crate) used_bytes: u64,
-    pub(crate) limit_bytes: u64,
+pub struct Memory {
+    pub used_bytes: u64,
+    pub limit_bytes: u64,
 }
 
 /// The history line: `since` as the file writes it, and the months of the open windows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct History {
+pub struct History {
     /// `all`, `none` or a day `YYYY-MM-DD`.
-    pub(crate) since: String,
+    pub since: String,
     /// The oldest and the newest month `YYYY-MM` with an open window; null when no window is open.
-    pub(crate) open_from: Option<String>,
-    pub(crate) open_to: Option<String>,
+    pub open_from: Option<String>,
+    pub open_to: Option<String>,
 }
 
 /// The rows of `status collect` that collect measures, with each value of the bottleneck rule. The rows of the
@@ -92,114 +92,114 @@ pub(crate) struct History {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
-pub(crate) struct Stages {
-    pub(crate) sockets: Sockets,
-    pub(crate) hosts: Hosts,
-    pub(crate) permits: Permits,
-    pub(crate) admission: Admission,
-    pub(crate) dedupe: Dedupe,
-    pub(crate) writer: Writer,
-    pub(crate) wanted: Wanted,
-    pub(crate) derived: Derived,
+pub struct Stages {
+    pub sockets: Sockets,
+    pub hosts: Hosts,
+    pub permits: Permits,
+    pub admission: Admission,
+    pub dedupe: Dedupe,
+    pub writer: Writer,
+    pub wanted: Wanted,
+    pub derived: Derived,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
-pub(crate) struct Sockets {
-    pub(crate) live: u32,
-    pub(crate) live_bytes_per_s: f64,
+pub struct Sockets {
+    pub live: u32,
+    pub live_bytes_per_s: f64,
     /// Read pauses of the last 10 min, seconds.
-    pub(crate) read_pause_s: f64,
+    pub read_pause_s: f64,
     /// Relays with no live socket: the live budget or the per-address cap.
-    pub(crate) out_of_live: u32,
-    pub(crate) history_requests: u32,
-    pub(crate) history_bytes_per_s: f64,
+    pub out_of_live: u32,
+    pub history_requests: u32,
+    pub history_bytes_per_s: f64,
     /// The bytes of every method but live received in the 60 s before the tick (`bb_net_received_bytes_total`):
     /// step 1 of the rule.
-    pub(crate) history_bytes_60s: u64,
+    pub history_bytes_60s: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
-pub(crate) struct Hosts {
-    pub(crate) paused: u32,
+pub struct Hosts {
+    pub paused: u32,
     /// Hosts with a refusal in the last 24 h, of `hosts`.
-    pub(crate) refusing_24h: u32,
-    pub(crate) hosts: u32,
+    pub refusing_24h: u32,
+    pub hosts: u32,
     /// Hosts that hold a due history request at the tick: assigned, kept only by a host pause, the request ceiling
     /// or the connection budget of the host (step 3 of the rule).
-    pub(crate) holding: u32,
+    pub holding: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
-pub(crate) struct Permits {
+pub struct Permits {
     /// Bytes of the live pool in use.
-    pub(crate) live_bytes: u64,
+    pub live_bytes: u64,
     /// History credit in flight, bytes.
-    pub(crate) history_bytes: u64,
+    pub history_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
-pub(crate) struct Admission {
-    pub(crate) queue_bytes: u64,
-    pub(crate) oldest_ms: u64,
-    pub(crate) received_per_s: f64,
+pub struct Admission {
+    pub queue_bytes: u64,
+    pub oldest_ms: u64,
+    pub received_per_s: f64,
     /// The share of copies that were new events.
-    pub(crate) new_share: f64,
+    pub new_share: f64,
     /// The time the verify threads worked since the tick before, over that time of every thread; null when it was not
     /// measured.
-    pub(crate) verify_busy_share: Option<f64>,
+    pub verify_busy_share: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
-pub(crate) struct Dedupe {
+pub struct Dedupe {
     /// Ids in the fallback queue, of `DEDUPE_FALLBACK`.
-    pub(crate) fallback: u32,
-    pub(crate) oldest_ms: u64,
+    pub fallback: u32,
+    pub oldest_ms: u64,
     /// The ids that the map holds; null, or no key, before the first read of the map.
     #[serde(default)]
-    pub(crate) entries: Option<u64>,
+    pub entries: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
-pub(crate) struct Writer {
-    pub(crate) hot_months: u32,
-    pub(crate) oldest_ms: u64,
+pub struct Writer {
+    pub hot_months: u32,
+    pub oldest_ms: u64,
     /// The total of the cold buffers, bytes.
-    pub(crate) cold_bytes: u64,
+    pub cold_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
-pub(crate) struct Wanted {
-    pub(crate) oldest_ms: u64,
-    pub(crate) fetch_per_s: f64,
+pub struct Wanted {
+    pub oldest_ms: u64,
+    pub fetch_per_s: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
-pub(crate) struct Derived {
+pub struct Derived {
     /// The locator tables with an epoch in flight (`id_index`, `tags`).
-    pub(crate) tables: Vec<String>,
-    pub(crate) oldest_ms: u64,
+    pub tables: Vec<String>,
+    pub oldest_ms: u64,
 }
 
 impl Collect {
     /// The first value that no collect can give, so the row is contradictory: a crashed or foreign writer. `None` for
     /// a whole part.
-    pub(crate) fn contradiction(&self) -> Option<String> {
+    pub fn contradiction(&self) -> Option<String> {
         let ratios = [
             ("ingest.dedupe_hit_share", self.ingest.dedupe_hit_share),
             (
@@ -262,21 +262,21 @@ impl Collect {
 }
 
 /// The fallback queue of the dedupe map holds at most this many ids (docs/spec/flow.md#path).
-pub(crate) const DEDUPE_FALLBACK: u64 = 50_000;
+pub const DEDUPE_FALLBACK: u64 = 50_000;
 /// The governor's thresholds of docs/spec/flow.md#governor: P halves above 300 and stops above 600, M halves above
 /// 0.9, L above 0.5; calm below 150 parts, 0.7 of merges and 0.25 of the epoch.
-pub(crate) const PARTS_HOT: f64 = 300.0;
-pub(crate) const PARTS_STOP: f64 = 600.0;
-pub(crate) const PARTS_CALM: f64 = 150.0;
-pub(crate) const MERGES_HOT: f64 = 0.9;
-pub(crate) const MERGES_CALM: f64 = 0.7;
-pub(crate) const CHAIN_HOT: f64 = 0.5;
-pub(crate) const CHAIN_CALM: f64 = 0.25;
+pub const PARTS_HOT: f64 = 300.0;
+pub const PARTS_STOP: f64 = 600.0;
+pub const PARTS_CALM: f64 = 150.0;
+pub const MERGES_HOT: f64 = 0.9;
+pub const MERGES_CALM: f64 = 0.7;
+pub const CHAIN_HOT: f64 = 0.5;
+pub const CHAIN_CALM: f64 = 0.25;
 
 /// The answer of the rule: a name of the `STAGE` column of `status collect` (`derived` is in the column but never
 /// an answer: it is past the writer), or one of the two answers that are no stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stage {
+pub enum Stage {
     Sockets,
     Hosts,
     Permits,
@@ -293,7 +293,7 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Stage::Sockets => "sockets",
             Stage::Hosts => "hosts",
@@ -312,34 +312,34 @@ impl Stage {
 
 /// Every value that the bottleneck rule reads, from the governor row, `stages.collect` and the limits of the file.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Inputs {
+pub struct Inputs {
     /// `relays.history_done < relays.history` or `governor.wanted > 0`, on the fields of the document.
-    pub(crate) work_left: bool,
-    pub(crate) history_bytes_60s: u64,
+    pub work_left: bool,
+    pub history_bytes_60s: u64,
     /// Bytes a second; `None` for `bandwidth = "0"`.
-    pub(crate) bandwidth: Option<u64>,
+    pub bandwidth: Option<u64>,
     /// P and M; `None` when the governor could not read the engine.
-    pub(crate) parts: Option<f64>,
-    pub(crate) merges: Option<f64>,
+    pub parts: Option<f64>,
+    pub merges: Option<f64>,
     /// Delayed inserts in the last governor tick; `None` when the tick did not measure them.
-    pub(crate) delayed: Option<u64>,
+    pub delayed: Option<u64>,
     /// L.
-    pub(crate) chain: Option<f64>,
-    pub(crate) cold_bytes: u64,
-    pub(crate) cold_quota: u64,
-    pub(crate) fallback: u64,
+    pub chain: Option<f64>,
+    pub cold_bytes: u64,
+    pub cold_quota: u64,
+    pub fallback: u64,
     /// `None` when it was not measured: then the verify pool is not at its limit.
-    pub(crate) verify_busy: Option<f64>,
-    pub(crate) wanted: u64,
+    pub verify_busy: Option<f64>,
+    pub wanted: u64,
     /// The bound of `wanted` that the governor of the row ran with (`GovernorRow::wanted_max`).
-    pub(crate) wanted_max: u64,
-    pub(crate) live_bytes: u64,
-    pub(crate) live_pool: u64,
-    pub(crate) history_bytes: u64,
+    pub wanted_max: u64,
+    pub live_bytes: u64,
+    pub live_pool: u64,
+    pub history_bytes: u64,
     /// The history credit of collect, bytes; `None` while its part is stale: the tick of a job writes credit 0 then
     /// (docs/spec/flow.md#governor).
-    pub(crate) credit: Option<u64>,
-    pub(crate) hosts_holding: u32,
+    pub credit: Option<u64>,
+    pub hosts_holding: u32,
 }
 
 /// `a` is at least 90% of `b`.
@@ -348,31 +348,31 @@ fn ninety(a: u64, b: u64) -> bool {
 }
 
 /// An input that was read and is past its threshold.
-pub(crate) fn above(input: Option<f64>, limit: f64) -> bool {
+pub fn above(input: Option<f64>, limit: f64) -> bool {
     input.is_some_and(|v| v > limit)
 }
 
 /// Step 1 of the rule: the history bytes of the last minute are at `bandwidth`, bytes a second. With no limit they
 /// never are.
-pub(crate) fn at_bandwidth(history_bytes_60s: u64, bandwidth: Option<u64>) -> bool {
+pub fn at_bandwidth(history_bytes_60s: u64, bandwidth: Option<u64>) -> bool {
     bandwidth
         .filter(|b| *b > 0)
         .is_some_and(|b| ninety(history_bytes_60s, b.saturating_mul(60)))
 }
 
 impl Inputs {
-    pub(crate) fn engine_hot(&self) -> bool {
+    pub fn engine_hot(&self) -> bool {
         above(self.parts, PARTS_HOT)
             || above(self.merges, MERGES_HOT)
             || self.delayed.is_some_and(|d| d > 0)
     }
 
-    pub(crate) fn chain_hot(&self) -> bool {
+    pub fn chain_hot(&self) -> bool {
         above(self.chain, CHAIN_HOT)
     }
 
     /// The total cold quota holds history (docs/spec/flow.md#cold-quota).
-    pub(crate) fn cold_full(&self) -> bool {
+    pub fn cold_full(&self) -> bool {
         self.cold_quota > 0 && self.cold_bytes >= self.cold_quota
     }
 
@@ -400,7 +400,7 @@ impl Inputs {
     }
 
     /// The rule of docs/spec/flow.md#status, in its order.
-    pub(crate) fn bottleneck(&self) -> Stage {
+    pub fn bottleneck(&self) -> Stage {
         if at_bandwidth(self.history_bytes_60s, self.bandwidth) {
             return if self.work_left {
                 Stage::Sockets

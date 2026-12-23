@@ -2,6 +2,7 @@
 //! documents, and one table that aligns on a terminal and is tab-separated in a pipe. Every text of the binary takes
 //! its numbers from here.
 
+pub(crate) use bigbrotr_core::num::{float, whole};
 use std::fmt::Write;
 
 use bigbrotr_core::doc::SetupGap;
@@ -162,18 +163,6 @@ pub(crate) fn bytes(b: u64) -> String {
     } else {
         size(b)
     }
-}
-
-/// A count or a size as a float, for a ratio or a text: above 2^53 it loses digits that no reader sees.
-#[allow(clippy::as_conversions)]
-pub(crate) fn float(x: u64) -> f64 {
-    x as f64
-}
-
-/// A non-negative float rounded to a whole number; `as` saturates, and NaN gives 0.
-#[allow(clippy::as_conversions)]
-pub(crate) fn whole(x: f64) -> u64 {
-    x.max(0.0).round() as u64
 }
 
 /// `a / b`; 0 when `b` is 0.

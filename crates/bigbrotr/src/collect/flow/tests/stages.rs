@@ -519,7 +519,7 @@ async fn bottleneck(db: &TempDb, at: SystemTime, calm: u64) -> Option<(String, u
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let rows = crate::status::read(&mut c, at).await.unwrap();
     let derived = crate::status::tests::derived();
-    let v = crate::status::build(&rows, &derived, unix_ms(at)).unwrap();
+    let v = crate::status::build(&rows, &derived.limits(), unix_ms(at)).unwrap();
     let i = v.inputs().unwrap();
     let alone = !i.engine_hot() && !i.chain_hot() && i.credit.is_some_and(|c| c >= calm);
     let collect = v.doc.roles.collect.unwrap();
@@ -691,7 +691,7 @@ async fn collect_judges_maintain() {
     assert_eq!(first.no_other, sample);
 
     let rows = status::read(&mut c, base).await.unwrap();
-    let v = status::build(&rows, &derived, unix_ms(base))
+    let v = status::build(&rows, &derived.limits(), unix_ms(base))
         .unwrap()
         .doc
         .verdict;
@@ -719,7 +719,7 @@ async fn collect_judges_maintain() {
             "{age_s} s {state:?}"
         );
         let rows = status::read(&mut c, at).await.unwrap();
-        let v = status::build(&rows, &derived, unix_ms(at))
+        let v = status::build(&rows, &derived.limits(), unix_ms(at))
             .unwrap()
             .doc
             .verdict;

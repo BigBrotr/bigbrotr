@@ -27,6 +27,7 @@ use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
+use bigbrotr_query::status::Limits;
 use bigbrotr_serve::settings::Settings;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -35,6 +36,7 @@ use sha2::{Digest, Sha256};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::alerts;
 use crate::date::Date;
 use crate::init::answers::shown;
 use crate::key::KeyFile;
@@ -292,6 +294,22 @@ impl Derived {
             estimate: estimate::estimate(config, &load, today, seeds),
             history_download: estimate::history_download(config, &load, today, seeds),
             seeds_date: seeds.date.clone(),
+        }
+    }
+
+    /// What `status` takes from the file, for the command, the alert rules and the serve role.
+    pub(crate) fn limits(&self) -> Limits {
+        Limits {
+            bandwidth: self.bandwidth.filter(|b| *b > 0),
+            live_pool: self.collect.live_bytes,
+            cold_quota: self.collect.cold_total,
+            transfer_per_month: self.transfer_per_month.filter(|b| *b > 0),
+            new_connections_per_second: self.new_connections_per_second,
+            collect_memory: self.split.collect,
+            clickhouse_memory: self.split.clickhouse,
+            postgres_memory: self.split.postgres,
+            collects: self.collects,
+            rules: alerts::said(),
         }
     }
 }
