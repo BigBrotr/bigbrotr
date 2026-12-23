@@ -52,13 +52,18 @@ struct Rig {
     /// Every event of the record, with the partition that it is in.
     events: Vec<(&'static str, Event)>,
     relays: Vec<RelayId>,
+    epochs: u64,
 }
 
 impl Rig {
-    /// `EVENTS` events in each month, the first one at its first second and the last one at its last, and one in each
+    async fn new() -> Rig {
+        Rig::of(EVENTS).await
+    }
+
+    /// `n` events in each month, the first one at its first second and the last one at its last, and one in each
     /// overflow partition, at 2019-12-31 23:59:59 and 2040-01-01 00:00:00. Relay 0 served each of them; a closed `req`
     /// session of each relay covers them all, so relay 1 did not hold them. Two samples were asked in each month.
-    async fn new() -> Rig {
+    async fn of(n: usize) -> Rig {
         let db = TempDb::new().await;
         let url = db.postgres_url();
         // The reads of presence need the user of the dictionary.
@@ -76,7 +81,7 @@ impl Rig {
         let ends = MONTHS.iter().skip(1).map(|m| m.1).chain([JULY]);
         for ((name, start), end) in MONTHS.into_iter().zip(ends) {
             events.extend(synthetic_at(1, start).into_iter().map(|e| (name, e)));
-            let within = synthetic_at(EVENTS - 2, start + DAY);
+            let within = synthetic_at(n - 2, start + DAY);
             events.extend(within.into_iter().map(|e| (name, e)));
             events.extend(synthetic_at(1, end - 1).into_iter().map(|e| (name, e)));
         }
@@ -124,6 +129,7 @@ impl Rig {
             url,
             events,
             relays,
+            epochs: 1,
         };
         for (_, start) in MONTHS {
             rig.ch(&format!(
@@ -134,6 +140,28 @@ impl Rig {
             .await;
         }
         rig
+    }
+
+    /// An epoch sealed at `seal_ms` with `events` of the month `name`, which relay 0 served.
+    async fn arrive(&mut self, name: &'static str, events: Vec<Event>, seal_ms: i64) {
+        self.epochs += 1;
+        let mut epoch = testkit::epoch(self.epochs);
+        for e in events {
+            epoch.push(copy(&e, self.relays[0]), Seen::New);
+            self.events.push((name, e));
+        }
+        testkit::seal(&mut epoch, seal_ms, W_MS);
+        self.db.writer().await.commit(&epoch).await.unwrap();
+    }
+
+    /// Takes the months `names` out of the record, with no trace of a prune.
+    async fn drop(&self, names: &[&str]) {
+        for table in ["events", "sightings", "samples"] {
+            for name in names {
+                self.ch(&format!("ALTER TABLE {table} DROP PARTITION {name}"))
+                    .await;
+            }
+        }
     }
 
     /// No disk is that full, and no collect runs: the go-ahead is the tick of the job itself.
@@ -541,7 +569,7 @@ async fn keep_removes_whole_months() {
 // docs/spec/data.md#postgresql ("The `keep` announcement"), and the events and samples planted here.
 #[tokio::test]
 async fn announces_first() {
-    let rig = Rig::new().await;
+    let mut rig = Rig::new().await;
     assert!(snapshot(rig.db.store()).await.unwrap() > 0);
     let four = months(4);
     rig.quiet(&four, JULY).await;
@@ -568,11 +596,8 @@ async fn announces_first() {
     let row = announced("2026-01", JULY + 2 * DAY, &five);
     assert_eq!(rig.announced().await, row);
     // An event of 2025-06-15 enters, as an import brings it.
-    let old = synthetic_at(1, 1_749_945_600).remove(0);
-    let mut epoch = testkit::epoch(2);
-    epoch.push(copy(&old, rig.relays[0]), Seen::New);
-    testkit::seal(&mut epoch, SEAL_MS, W_MS);
-    rig.db.writer().await.commit(&epoch).await.unwrap();
+    rig.arrive("202506", synthetic_at(1, 1_749_945_600), SEAL_MS)
+        .await;
     rig.removes(&five, JULY + 2 * DAY, "2026-01").await;
     assert_eq!(
         rig.announced().await,
@@ -580,7 +605,7 @@ async fn announces_first() {
     );
     assert_eq!(rig.rows().await[0].0, "done");
     rig.removes(&five, JULY + 3 * DAY, "2025-06").await;
-    rig.holds_all_but(&["202601"]).await;
+    rig.holds_all_but(&["202601", "202506"]).await;
     rig.healthy().await;
 }
 
@@ -640,9 +665,8 @@ async fn short_and_small() {
 }
 
 // Property: a copy of an id of a removed month that comes back after the row `done`, judged by a new dedupe map as
-// collect builds it after the pause, is new: its body is stored with its sighting, and `doctor` exits 0. The month that
-// came back waits behind the months that never went: the next announcement names 2026-02, and 2026-01 only after it.
-// Source of truth: docs/spec/collect.md#prune-pause, docs/spec/config.md#keep, and the rows read with SQL.
+// collect builds it after the pause, is new: its body is stored with its sighting, and `doctor` exits 0. Source of truth:
+// docs/spec/collect.md#prune-pause, and the rows read with SQL.
 #[tokio::test]
 async fn removed_id_comes_back() {
     let rig = Rig::new().await;
@@ -675,29 +699,139 @@ async fn removed_id_comes_back() {
     drop(writer);
     assert_eq!((count("events").await, count("sightings").await), (1, 1));
     rig.healthy().await;
+}
 
-    rig.quiet(&keep, JULY + DAY + 60).await;
-    assert_eq!(
-        rig.announced().await,
-        announced("2026-02", JULY + 2 * DAY, &keep)
-    );
-    rig.removes(&keep, JULY + 2 * DAY, "2026-02").await;
-    assert_eq!(
-        rig.announced().await,
-        announced("2026-01", JULY + 3 * DAY, &keep)
-    );
-    rig.removes(&keep, JULY + 3 * DAY, "2026-01").await;
+// Property: with a duration the removals end. A month that came back with some rows stays, whatever number of rounds
+// asks, and no round announces it, also with a size that it alone would bring the data under. It goes once it holds a
+// tenth of a month, the largest one first, with its 24 h; never before a month that no round removed yet, which takes
+// its place also when it was announced. Source of truth: docs/spec/config.md#keep; the bytes that SQL of the test reads,
+// after a merge: the part of one event takes 6 KB whatever it holds, so the months here are larger than in the others.
+#[tokio::test]
+async fn few_rows_stay() {
+    let mut rig = Rig::of(600).await;
+    let (january, february) = (MONTHS[0].1 + 20 * DAY, MONTHS[1].1 + 20 * DAY);
+    let (three, four) = (months(3), months(4));
+    rig.quiet(&four, JULY).await;
+    rig.removes(&four, JULY + DAY, "2026-01").await;
+    rig.arrive("202601", synthetic_at(1, january), SEAL_MS)
+        .await;
+    let plan = rig.removes(&four, JULY + 2 * DAY, "2026-02").await;
+    assert_eq!(plan.next, removal("2026-03", JULY + 32 * DAY));
+    let tenth = rig.bytes_of(&["202604", "202605", "202606"]).await / 30;
+    for day in 3..10 {
+        rig.arrive("202601", synthetic_at(1, january + day), SEAL_MS)
+            .await;
+        for table in ["events", "sightings"] {
+            rig.ch(&format!("OPTIMIZE TABLE {table} PARTITION 202601 FINAL"))
+                .await;
+        }
+        assert!(rig.bytes_of(&["202601"]).await < tenth);
+        assert_eq!(rig.quiet(&four, JULY + day * DAY).await, plan);
+        assert_eq!(rig.announced().await, None);
+    }
+    let over = size(rig.bytes().await - 1);
+    assert_eq!(rig.quiet(&over, JULY + 9 * DAY).await.next, None);
+
+    rig.arrive("202601", synthetic_at(100, january + DAY), SEAL_MS)
+        .await;
+    rig.arrive("202602", synthetic_at(200, february), SEAL_MS)
+        .await;
+    let at = JULY + 10 * DAY;
+    rig.quiet(&four, at).await;
+    let row = announced("2026-02", at + DAY, &four);
+    assert_eq!(rig.announced().await, row);
+    rig.quiet(&three, at + DAY).await;
+    let row = announced("2026-03", at + 2 * DAY, &three);
+    assert_eq!(rig.announced().await, row);
+    rig.quiet(&four, at + 2 * DAY).await;
+    let row = announced("2026-02", at + 3 * DAY, &four);
+    assert_eq!(rig.announced().await, row);
+    rig.removes(&four, at + 3 * DAY, "2026-02").await;
+    let row = announced("2026-01", at + 4 * DAY, &four);
+    assert_eq!(rig.announced().await, row);
+    rig.removes(&four, at + 4 * DAY, "2026-01").await;
+    assert_eq!(rig.announced().await, None);
     rig.holds_all_but(&["202601", "202602"]).await;
 }
 
-// Property: a clock ten years ahead asks for no month that the clock of the record would not, and the round at that
+// Property: events with a date in the future, which anyone can write, move neither the end of the record nor its 3
+// newest months. The record stopped in 2026-06 with one event in each of 2027-04, 2027-05 and 2027-06, and the clock is
+// right, 2027-07-01: a duration of 4 months takes 2026-01 and 2026-02, as without them, and then no round removes one; a
+// size below the months from 2026-04 on takes none. Once an event of 2027-07 arrives, the 3 newest are 2026-05, 2026-06
+// and 2027-07. Source of truth: docs/spec/config.md#keep, and the insert days given here.
+#[tokio::test]
+async fn stopped_record() {
+    const NOW: u64 = 1_814_400_000;
+    let mut rig = Rig::new().await;
+    let ahead = [
+        ("202704", 1_807_747_200),
+        ("202705", 1_810_339_200),
+        ("202706", 1_813_017_600),
+    ];
+    for (name, at) in ahead {
+        rig.arrive(name, synthetic_at(1, at), SEAL_MS).await;
+    }
+    let keep = months(4);
+    let plan = rig.quiet(&keep, NOW).await;
+    assert_eq!(plan.first_kept, Some(month("2026-03")));
+    rig.removes(&keep, NOW + DAY, "2026-01").await;
+    rig.removes(&keep, NOW + 2 * DAY, "2026-02").await;
+    for day in 3..6 {
+        rig.quiet(&keep, NOW + day * DAY).await;
+        assert_eq!(rig.announced().await, None);
+    }
+    rig.holds_all_but(&["202601", "202602"]).await;
+
+    let newest = rig
+        .bytes_of(&["202604", "202605", "202606", "202704", "202705", "202706"])
+        .await;
+    let plan = rig.quiet(&size(newest - 1), NOW + 6 * DAY).await;
+    assert_eq!((plan.next, plan.newest_bytes), (None, Some(newest)));
+    let plan = rig.plan(&size(newest), NOW + 6 * DAY).await;
+    assert_eq!(plan.first_kept, Some(month("2026-04")));
+
+    let now_ms = i64::try_from(NOW * 1_000).unwrap();
+    rig.arrive("202707", synthetic_at(1, NOW), now_ms).await;
+    let plan = rig.plan(&keep, NOW + 7 * DAY).await;
+    assert_eq!(plan.first_kept, Some(month("2026-05")));
+
+    // With future dates alone nothing says where the record ends, so none goes, also years later.
+    rig.drop(&["202603", "202604", "202605", "202606", "202707"])
+        .await;
+    assert_eq!(rig.plan(&keep, NOW + 1_000 * DAY).await.next, None);
+}
+
+// Property: the 3 newest months of the record stay with a duration too, however old they are: with 2026-01, 2026-02 and
+// 2026-06 alone, `"3 months"` on 2026-07-01 takes none. Source of truth: docs/spec/config.md#keep ("the 3 newest months
+// are never removed"), and the months left here.
+#[tokio::test]
+async fn a_gap_keeps_the_newest() {
+    let rig = Rig::new().await;
+    let hole = ["202603", "202604", "202605"];
+    rig.drop(&hole).await;
+    let plan = rig.quiet(&months(3), JULY).await;
+    assert_eq!(plan.first_kept, Some(month("2026-01")));
+    assert_eq!(rig.announced().await, None);
+    rig.holds_all_but(&hole).await;
+}
+
+// Property: a clock ten years ahead asks for no month that the clock of the record would not, also with events of those
+// years in the record that arrived before the jump, and the round at that
 // clock removes nothing, though the time of the announcement is long past: it announces the month again, for 24 h of
 // that clock. Set right again, the clock is before that time by years: the month is announced again for 24 h from now,
 // with a size too, and goes then. Source of truth: docs/spec/config.md#keep (the 24 h, the months kept), the months
 // planted here and the two clocks.
 #[tokio::test]
 async fn clock_jumps() {
-    let rig = Rig::new().await;
+    let mut rig = Rig::new().await;
+    let years_on = [
+        ("203604", 2_091_830_400),
+        ("203605", 2_094_422_400),
+        ("203606", 2_097_100_800),
+    ];
+    for (name, at) in years_on {
+        rig.arrive(name, synthetic_at(1, at), SEAL_MS).await;
+    }
     let keep = months(4);
     // 2036-07-01, by `date -u`.
     let ahead = 2_098_483_200;
@@ -716,6 +850,11 @@ async fn clock_jumps() {
     );
     rig.quiet(&keep, JULY + DAY).await;
     rig.removes(&keep, JULY + 60 + DAY, "2026-01").await;
+
+    // In March, before the newest months of the record: the 3 newest of the calendar begin with January.
+    let small = size(rig.bytes().await - 1);
+    let plan = rig.plan(&small, MONTHS[3].1 - 1).await;
+    assert_eq!(plan.next, None);
 
     // Years before the record: nothing is old.
     let plan = rig.quiet(&keep, 0).await;

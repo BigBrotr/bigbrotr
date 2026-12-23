@@ -3,8 +3,9 @@
 //! 24 h later removes it through `store::ops::prune::keep`, the one place that knows the tables of a month.
 //!
 //! Nothing fetches a removed month again, so each doubt keeps the month: a duration counts from the end of the record
-//! and not from a clock ahead of it, an announcement whose time makes no sense is made again, and each round asks again
-//! whether `keep` still wants the month that it announced.
+//! and not from a clock ahead of it, a date in the future moves neither that end nor the 3 newest months, an announcement
+//! whose time makes no sense is made again, and each round asks again whether `keep` still wants the month that it
+//! announced.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,8 +16,7 @@ use bigbrotr_store::{Store, disk};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::stats::run::{FROM_EVENTS, Job, Session, pg_failed};
-use crate::stats::sql;
+use crate::stats::run::{self, FROM_EVENTS, Job, Session, pg_failed};
 
 /// The job row of the announcement, and the job lock of a round.
 const JOB: &str = "keep";
@@ -26,6 +26,9 @@ const DAY_MS: i64 = 86_400_000;
 const LATE_MS: i64 = 7 * DAY_MS;
 /// The newest months, which never go.
 const NEWEST: u32 = 3;
+/// A month that came back goes once it holds this part of the bytes of the newest months: a tenth of a month
+/// (docs/spec/config.md#keep).
+const WORTH: u64 = 30;
 /// Months are numbered from the year 0. The record has a partition for each month from 2020-01 to 2039-12
 /// (docs/spec/data.md#partitions).
 const EPOCH: u32 = 1970 * 12;
@@ -61,13 +64,13 @@ pub struct Removal {
 /// What `keep` asks of the record at a time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// The first month that stays once every month that `keep` asks for is gone. `None` with `off`, and for a size
-    /// while the record holds no month.
+    /// The first month that stays once every month that `keep` asks for is gone; of the months before it, one that came
+    /// back with few rows stays too. `None` with `off`.
     pub first_kept: Option<Month>,
-    /// `None` when `keep` asks for no month and no date is known.
+    /// `None` when no month goes and no date is known.
     pub next: Option<Removal>,
-    /// `keep` asks for the month of `next` now, so a round announces it. Else `next` is the day on which the duration
-    /// will have passed.
+    /// The month of `next` goes now, so a round announces it. Else `next` is the day on which the duration will have
+    /// passed.
     pub asked: bool,
     /// The bytes of the newest months, which never go, when they alone are above the size: `keep` removes nothing.
     pub newest_bytes: Option<u64>,
@@ -94,7 +97,7 @@ struct Announcement {
 /// The first month that `keep` keeps at `now` and the next removal; it changes nothing. A duration below 3 months is
 /// refused (exit 2).
 pub async fn plan(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Plan, Error> {
-    read(job.store, &Session::open(job).await?, keep, now).await
+    read(job, &Session::open(job).await?, keep, now).await
 }
 
 /// The round of a day. `now` is the time at which it was due, so the round of the next day finds the 24 h of its
@@ -107,17 +110,17 @@ pub async fn round(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Option<
         return Ok(None);
     }
     let finished = prune::finish_running(job.store).await?;
-    let mut plan = read(job.store, &session, keep, now).await?;
+    let mut plan = read(job, &session, keep, now).await?;
     if plan.due(now).is_some() {
         may_drop(job).await?;
         // The wait can take hours, in which a person can free the space by hand.
-        plan = read(job.store, &session, keep, now).await?;
+        plan = read(job, &session, keep, now).await?;
     }
     let mut removed = None;
     if let Some(month) = plan.due(now) {
         removed = Some((month, prune::keep(job.store, month).await?));
         end(&session).await?;
-        plan = read(job.store, &session, keep, now).await?;
+        plan = read(job, &session, keep, now).await?;
     }
     announce(&session, keep, &plan).await?;
     session.unlock(JOB).await?;
@@ -157,7 +160,7 @@ async fn disk_guard(job: Job<'_>) -> Result<bool, Error> {
 }
 
 async fn read(
-    store: &Store,
+    job: Job<'_>,
     session: &Session,
     keep: &Keep,
     now: SystemTime,
@@ -173,17 +176,31 @@ async fn read(
             fix: format!("keep = \"{NEWEST} months\" or longer"),
         }));
     }
+    let store = job.store;
     let partitions = disk::partitions(store).await?;
     let held = held(&partitions);
+    let reached = reached(job, &held).await?;
     let running = running(now);
-    let (first_kept, newest_bytes) = match (keep.limit, held.first()) {
-        (Limit::Off, _) | (Limit::Size(_), None) => return Ok(Plan::default()),
-        (Limit::Months(n), _) => (by_duration(running, &held, n), None),
-        (Limit::Size(size), Some(&oldest)) => {
-            let newest = newest(running, &held);
+    let calendar = running.saturating_sub(NEWEST - 1);
+    // The first of the months that never go: the 3 newest of the calendar, and the 3 newest of the record. With none that
+    // the record reached, no month goes.
+    let newest = match reached.last().or(held.first()) {
+        Some(&third) => third.min(calendar),
+        None => calendar,
+    };
+    let (first_kept, newest_bytes) = match keep.limit {
+        Limit::Off => return Ok(Plan::default()),
+        // A month goes when all of it is older than the duration, so the first one kept is the month `n` months back.
+        // Counted from the month after the newest one of the record when the clock is later than that: a record that no
+        // longer grows keeps what it has, and a clock that is years ahead does not empty it.
+        Limit::Months(n) => {
+            let end = reached.first().map_or(running, |&m| running.min(m + 1));
+            (end.saturating_sub(n).min(newest), None)
+        }
+        Limit::Size(size) => {
             let bytes = newest_bytes(store, newest).await?;
             if bytes > size {
-                (oldest, Some(bytes))
+                (held.first().copied().unwrap_or(newest), Some(bytes))
             } else {
                 let total = partitions.iter().map(|p| p.bytes).sum();
                 (by_size(store, &held, newest, total, size).await?, None)
@@ -191,19 +208,22 @@ async fn read(
         }
     };
     let asked: Vec<u32> = held.iter().copied().filter(|&m| m < first_kept).collect();
-    let next = if let Some(&oldest) = asked.first() {
+    let go = go(job, &asked, newest).await?;
+    let next = if let Some(&first) = go.first() {
         let announced = announced(session, now).await?;
-        Some(match announced.filter(|(m, _)| asked.contains(m)) {
+        Some(match announced.filter(|(m, _)| go.contains(m)) {
             Some((m, at_ms)) => Removal {
                 month: month(m)?,
                 at_ms,
             },
             None => Removal {
-                month: month(pick(store, &asked).await?.unwrap_or(oldest))?,
+                month: month(first)?,
                 at_ms: unix_ms(now).saturating_add(DAY_MS),
             },
         })
-    } else if let (Limit::Months(n), Some(&oldest)) = (keep.limit, held.first()) {
+    } else if let (Limit::Months(n), Some(&oldest)) =
+        (keep.limit, held.iter().find(|&&m| m >= first_kept))
+    {
         falls_out(oldest, n).filter(|next| next.at_ms > unix_ms(now))
     } else {
         None
@@ -211,7 +231,7 @@ async fn read(
     Ok(Plan {
         first_kept: Some(month(first_kept.max(EPOCH))?),
         next,
-        asked: !asked.is_empty(),
+        asked: !go.is_empty(),
         newest_bytes,
     })
 }
@@ -229,21 +249,28 @@ fn held(partitions: &[disk::PartitionSize]) -> Vec<u32> {
     held
 }
 
-/// The first of the months that never go: the 3 newest of the calendar and the 3 newest that the record holds, as
-/// `store::ops::prune::keep` refuses them.
-fn newest(running: u32, held: &[u32]) -> u32 {
-    let calendar = running.saturating_sub(NEWEST - 1);
-    let third = held.iter().rev().take(3).next_back();
-    third.map_or(calendar, |&m| m.min(calendar))
-}
-
-/// A month goes when all of it is older than the duration, so the first one kept is the month `n` months back. Counted
-/// from the month after the newest one of the record when the clock is later than that: a record that no longer grows
-/// keeps what it has, and a clock that is years ahead takes one month at most, unless the record holds events with
-/// dates that far ahead.
-fn by_duration(running: u32, held: &[u32], n: u32) -> u32 {
-    let end = held.last().map_or(running, |&last| running.min(last + 1));
-    end.saturating_sub(n).min(newest(running, held))
+/// The newest months of the record, newest first, at most 3, by what arrived: a month counts when an event of it came in
+/// that month or later. Anyone can write an event with a date in the future; alone in its month it moves nothing.
+async fn reached(job: Job<'_>, held: &[u32]) -> Result<Vec<u32>, Error> {
+    const SQL: &str = "SELECT ins FROM events \
+                       WHERE created_at >= {from:UInt64} AND created_at < {to:UInt64} AND ins >= {day:UInt16} LIMIT 1";
+    let mut reached = Vec::new();
+    for &m in held.iter().rev() {
+        let (from, to) = (month(m)?.start_s(), month(m + 1)?.start_s());
+        let params = [
+            ("from", from.into()),
+            ("to", to.into()),
+            ("day", (from / 86_400).into()),
+        ];
+        let arrived: Vec<u16> = run::read(job, SQL, &params, "keep").await?;
+        if !arrived.is_empty() {
+            reached.push(m);
+        }
+        if reached.len() == 3 {
+            break;
+        }
+    }
+    Ok(reached)
 }
 
 /// The bytes of the months from `newest` on, which never go.
@@ -278,24 +305,31 @@ async fn bytes_before(store: &Store, m: u32) -> Result<u64, Error> {
     Ok(plan.bytes)
 }
 
-/// The oldest of the months `asked` that no prune removed before; `None` when each one came back. Events of a removed
-/// month arrive again, live, at any time and in many months: with these months first, each round would take one that
-/// holds some rows, and none would come to a month that frees space.
-async fn pick(store: &Store, asked: &[u32]) -> Result<Option<u32>, Error> {
-    const FILE: &str = "removed_months";
-    let removed: Vec<(u32, u64)> = store
-        .job_query(sql::load(FILE)?, FILE)?
-        .param("what", FROM_EVENTS)
-        .fetch_all()
-        .await
-        .map_err(|source| {
-            Error::Store(bigbrotr_store::Error::ClickHouse {
-                at: "read the removed months".to_owned(),
-                source,
-            })
-        })?;
-    let again = |m: u32| removed.iter().any(|&(value, _)| number(value) == m);
-    Ok(asked.iter().copied().find(|&m| !again(m)))
+/// The months of `asked` that go, the first one in front: those that no prune removed before, the oldest first. Only with
+/// none of these a month that came back, the largest first, and only one that is worth it: events of a removed month
+/// arrive again, live, at any time, and a removal pauses collect and builds the locators again whatever it frees.
+async fn go(job: Job<'_>, asked: &[u32], newest: u32) -> Result<Vec<u32>, Error> {
+    if asked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let removed = run::removed(job, FROM_EVENTS).await?;
+    let (back, due): (Vec<u32>, Vec<u32>) = asked
+        .iter()
+        .partition(|&&m| removed.iter().any(|&(value, _)| number(value) == m));
+    if !due.is_empty() {
+        return Ok(due);
+    }
+    let worth = newest_bytes(job.store, newest).await? / WORTH;
+    let mut large = Vec::new();
+    for m in back {
+        let before = bytes_before(job.store, m).await?;
+        let bytes = bytes_before(job.store, m + 1).await?.saturating_sub(before);
+        if bytes >= worth {
+            large.push((bytes, m));
+        }
+    }
+    large.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(large.into_iter().map(|(_, m)| m).collect())
 }
 
 /// The end of the 24 h that `oldest` is announced for from the day on which all of it is older than `n` months; `None`
