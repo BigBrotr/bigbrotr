@@ -633,7 +633,7 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
 
 /// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
 /// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
-const INPUTS: [(&str, Edit, Edit, Edit); 17] = [
+const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
     (
         "LiveLagHigh",
         |i| i.live_lag_p95_s = Some(9.0),
@@ -664,6 +664,12 @@ const INPUTS: [(&str, Edit, Edit, Edit); 17] = [
         |i| i.repeated_bodies = Some(0.02),
         |i| i.repeated_bodies = None,
         |i| i.repeated_bodies = Some(0.0),
+    ),
+    (
+        "CollectionPaused",
+        |i| i.paused = Some(true),
+        |i| i.paused = None,
+        |i| i.paused = Some(false),
     ),
     (
         "DiskLow",

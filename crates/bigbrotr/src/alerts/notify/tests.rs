@@ -393,8 +393,8 @@ async fn notify_keeps_the_order() {
 
 // alerts::heartbeat_stops_when_unhealthy. Property: over 20 min of 10 s ticks of injected time with the verdict `ok`,
 // and then with a firing `warn` rule, the receiver gets one GET with no body every 5 min, the first at the first tick;
-// for 10 min of a forced `RoleDown` (verdict `fail`), and at ticks that could not evaluate the rules, it gets none; at
-// the first tick back to `ok` it gets one; a stopped maintain sends none. A failed heartbeat is not retried and not
+// for 5 min of a forced `RoleDown` and 5 min of `CollectionPaused` (verdict `fail`), and at ticks that could not evaluate
+// the rules, it gets none; at the first tick back to `ok` it gets one; a stopped maintain sends none. A failed heartbeat is not retried and not
 // counted as a failed post. Source of truth: docs/spec/flow.md#alerts (`heartbeat_url`: one GET every 5 min while the
 // verdict is not `fail`; a `warn` alert keeps it; a missed heartbeat is not retried), the requests the receiver read.
 #[tokio::test]
@@ -406,6 +406,8 @@ async fn heartbeat_stops_when_unhealthy() {
     warn.repeated_bodies = Some(0.5);
     let mut fail = calm();
     fail.roles = vec![crate::alerts::tests::role("collect", 31_000)];
+    let mut paused = calm();
+    paused.paused = Some(true);
     let mut beats = Vec::new();
     let mut prev = Previous::default();
     for k in 0..=240 {
@@ -413,7 +415,8 @@ async fn heartbeat_stops_when_unhealthy() {
         let i = match k {
             0..60 => Some(&ok),
             60..120 => Some(&warn),
-            120..180 => Some(&fail),
+            120..150 => Some(&fail),
+            150..180 => Some(&paused),
             180..200 => None,
             _ => Some(&ok),
         };

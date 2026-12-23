@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_core::doc::VerdictState;
+use bigbrotr_core::doc::{RoleState, VerdictState};
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
@@ -333,6 +333,86 @@ async fn governor_row_with_no_collect() {
             .governor
             .is_none()
     );
+    unlock(m).await;
+}
+
+// alerts::collection_paused_is_critical. Property: over the free space of the disk, with the row that the governor
+// makes of it, collect is `running` above the collection guard and `paused` below it and until the free space is above
+// the guard by its margin. The tick of maintain that finds the pause fires `CollectionPaused` with the free space and
+// the limit that counts then, the verdict is `fail` with its reason and its fix, one `firing` post goes out, and no
+// heartbeat goes while it fires; the tick after the pause posts the end, and the heartbeat goes on. Source of truth:
+// docs/spec/flow.md#disk (the guard is 4/3 of `disk_free_min`, left 1/15 above), docs/spec/flow.md#alerts
+// (`CollectionPaused`), the requests that the two receivers read.
+#[tokio::test]
+async fn collection_paused_is_critical() {
+    let db = TempDb::new().await;
+    let (hook, mut posts) = receiver(Answering::Status(200)).await;
+    let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
+    let targets = courier(Some(hook), Some(dead_man));
+    let mut m = maintain(&db, &db.postgres_url(), targets).await;
+    let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
+    // The `disk_free_min` of the row: the guard is at 13.33 GB and is left at 14 GB. A heartbeat is due at each tick.
+    let guards = disk::thresholds(10_000_000_000);
+    let mut state = governor::State::START;
+    for (tick, free, paused, post) in [
+        (0, 3_190_000_000_000, false, None),
+        (1, 13_300_000_000, true, Some(Kind::Firing)),
+        (2, 13_900_000_000, true, None),
+        (3, 21_000_000_000, false, Some(Kind::Resolved)),
+    ] {
+        let signals = governor::Signals {
+            parts: 87,
+            merge_pool: 0.3,
+            chain_ratio: 0.1,
+            delayed_inserts: 0,
+            rejected_inserts: 0,
+            disk_free: free,
+            wanted: 0,
+            chain_floor: governor::EPOCH_MIN,
+        };
+        state = governor::decide(&signals, &state, 640_000_000, 1_000_000, &guards);
+        let now = NOW + tick * 300_000;
+        let mut g = collect(now, now);
+        (g.live, g.bulk, g.guard) = (state.live, state.bulk, state.disk);
+        (g.credit, g.disk_free) = (
+            i64::try_from(state.credit).unwrap(),
+            i64::try_from(free).unwrap(),
+        );
+        row::upsert(db.postgres(), &g).await.unwrap();
+        m.tick(at(now)).await;
+        while !all_answered(&m.courier) {
+            answered(&mut m).await;
+        }
+
+        let rows = status::read(&mut reader, at(now)).await.unwrap();
+        let doc = status::build(&rows, &m.derived, now).unwrap().doc;
+        let (role, verdict) = (doc.roles.collect.unwrap().state, doc.verdict);
+        let sent: Vec<(String, Kind)> = std::iter::from_fn(|| posts.try_recv().ok())
+            .map(|got| super::tests::doc(&got))
+            .map(|post| (post.alert, post.kind))
+            .collect();
+        let want = post.map(|kind| ("CollectionPaused".to_owned(), kind));
+        assert_eq!(sent, Vec::from_iter(want), "tick {tick}");
+        assert_eq!(beats.try_recv().is_ok(), !paused, "tick {tick}");
+        if paused {
+            assert_eq!(
+                (role, verdict.state),
+                (RoleState::Paused, VerdictState::Fail)
+            );
+            assert_eq!(verdict.reason.as_deref(), Some("CollectionPaused"));
+            assert_eq!(verdict.fix, ["bigbrotr status disk"]);
+            let value = match tick {
+                1 => "13 GB free, live stops below 13 GB",
+                _ => "14 GB free, live starts again above 14 GB",
+            };
+            assert_eq!(verdict.value.as_deref(), Some(value));
+        } else {
+            assert_eq!(
+                (role, verdict.state),
+                (RoleState::Running, VerdictState::Ok)
+            );
+        }
+    }
     unlock(m).await;
 }
 

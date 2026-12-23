@@ -11,7 +11,7 @@ pub(crate) mod rules_file;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_core::doc::Health;
+use bigbrotr_core::doc::{Health, RoleState};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 use bigbrotr_store::pg::rows::alert_state::Alert;
@@ -21,7 +21,7 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 
 use crate::config::Derived;
 use crate::date::unix_ms;
-use crate::render::form::{age, size};
+use crate::render::form::{age, disk_size, size};
 use crate::status::stages::{CHAIN_HOT, Collect, MaintainSeen, PARTS_HOT};
 use crate::status::{self, Rows, STALE_MS, Unread};
 
@@ -216,6 +216,9 @@ pub(crate) struct Inputs {
     /// The relays with a live subscription, and all that collect asks; `None` without a fresh part of collect, and while
     /// the collection guard holds the subscriptions closed.
     pub(crate) live: Option<(u64, u64)>,
+    /// The role state of collect is `paused`: the collection guard holds its live subscriptions closed. `None` for a
+    /// collect that does not tick.
+    pub(crate) paused: Option<bool>,
     /// `lag.live_p95_s` of the part of collect.
     pub(crate) live_lag_p95_s: Option<f64>,
     /// The history credit of collect, bytes; `None` without a fresh part of collect: the tick of a job writes credit 0
@@ -234,6 +237,8 @@ pub(crate) struct Inputs {
     /// The alert floor of docs/spec/flow.md#disk, 2 × the `disk_free_min` of the governor, bytes: the limit that
     /// `status disk` shows.
     pub(crate) disk_alert: Option<u64>,
+    /// The collection guard, 4/3 × the `disk_free_min` of the governor, and the free space above which it is left, bytes.
+    pub(crate) collection_guard: Option<(u64, u64)>,
     /// The history guard, 5/3 × the `disk_free_min` of the governor, bytes.
     pub(crate) history_guard: Option<u64>,
     /// The growth of the record of the last 7 days, bytes a day; `None` while it is not known.
@@ -390,6 +395,29 @@ pub(crate) const RULES: &[Rule] = &[
         says: "history has had no credit for half an hour: the engine is saturated (parts, merges or disk) or cannot be \
                read, or the day's share of the monthly transfer limit is spent",
         fix: "`bigbrotr status history`",
+    },
+    Rule {
+        name: "CollectionPaused",
+        severity: Severity::Critical,
+        when: "collect has closed its live subscriptions at the collection guard of the disk",
+        condition: |i| {
+            let (free, (guard, left)) = (i.disk_free?, i.collection_guard?);
+            i.paused?.then(|| {
+                let limit = if free < guard {
+                    format!("stops below {}", disk_size(guard))
+                } else {
+                    format!("starts again above {}", disk_size(left))
+                };
+                format!("{} free, live {limit}", disk_size(free))
+            })
+        },
+        hold_s: 0,
+        at_once: None,
+        exists: with_collect,
+        read: |i, _| i.paused.is_some() && i.disk_free.is_some(),
+        says: "live collection is stopped: what relays send now is not read, and its first-seen times cannot be had \
+               later",
+        fix: "`bigbrotr status disk`",
     },
     Rule {
         name: "InsertRejected",
@@ -1005,6 +1033,12 @@ pub(crate) fn inputs(
             })
         })
         .collect();
+    let collect_doc = view.as_ref().and_then(|v| v.doc.roles.collect.as_ref());
+    let paused = collect_doc.and_then(|c| match c.state {
+        RoleState::Paused => Some(true),
+        RoleState::Running | RoleState::Stopped => Some(false),
+        _ => None,
+    });
     let open = rows
         .governor
         .as_ref()
@@ -1026,6 +1060,7 @@ pub(crate) fn inputs(
         fresh: g.is_some(),
         engine_silent_ms: beside.engine_silent_ms,
         live,
+        paused,
         live_lag_p95_s: collect.map(|c| c.lag.live_p95_s),
         credit: collect.and(g).map(|g| g.credit),
         rejected_total: rows
@@ -1037,6 +1072,7 @@ pub(crate) fn inputs(
         repeated_bodies: collect.map(|c| c.ingest.repeated_bodies_share),
         disk_free: g.map(|g| g.disk_free),
         disk_alert: guards.map(|g| g.alert),
+        collection_guard: guards.map(|g| (g.collection, g.collection + g.resume)),
         history_guard: guards.map(|g| g.history),
         growth_per_day: beside.growth_per_day,
         clock_offset_s: None,

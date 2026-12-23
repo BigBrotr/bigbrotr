@@ -210,7 +210,12 @@ pub(super) fn calm() -> Inputs {
 /// The rules of v0.3 and v0.4 whose condition cell names no single start value that the parser reads: the start value
 /// of each, written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 10] = [
+const BY_HAND: [(&str, Edit, Edit); 11] = [
+    (
+        "CollectionPaused",
+        |i| i.paused = Some(false),
+        |i| i.paused = Some(true),
+    ),
     (
         "EngineDown",
         |i| i.engine_silent_ms = 60_000,
@@ -306,7 +311,7 @@ fn hold_by_hand(name: &str) -> u64 {
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
-// `EngineDown`, `NothingLive`, `RoleLate`) and `RelayMapCycle` of v0.4, once each; each has the severity, what it says
+// `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`) and `RelayMapCycle` of v0.4, once each; each has the severity, what it says
 // and the fix of its row, and the hold time and the start value of its condition: at the start value the condition does
 // not hold, past it, it does; its sentence for `schema alerts` has the same numbers. `DerivedLag` and `TextIndexStopped`
 // are rows of later releases. Source of truth: the alerts table and the warnings table of docs/spec/flow.md#alerts, read
@@ -453,7 +458,7 @@ fn anchor_is_kebab() {
 #[test]
 fn conditions_at_start_values() {
     type Edit = fn(&mut Inputs);
-    let cases: [(&str, Edit, Edit, &str); 12] = [
+    let cases: [(&str, Edit, Edit, &str); 13] = [
         (
             "LiveLagHigh",
             |i| i.live_lag_p95_s = Some(5.01),
@@ -477,6 +482,12 @@ fn conditions_at_start_values() {
             |i| i.repeated_bodies = Some(0.0101),
             |i| i.repeated_bodies = Some(0.01),
             "repeated bodies 1.01%",
+        ),
+        (
+            "CollectionPaused",
+            |i| (i.paused, i.disk_free) = (Some(true), Some(245_000_000_000)),
+            |i| i.paused = Some(false),
+            "245 GB free, live starts again above 14 GB",
         ),
         (
             "DiskLow",
@@ -549,6 +560,7 @@ fn conditions_at_start_values() {
         shares: BTreeMap::from([(912, None)]),
         roles: Vec::new(),
         live: None,
+        paused: None,
         parts: None,
         chain: None,
         commit_limit_ms: None,
