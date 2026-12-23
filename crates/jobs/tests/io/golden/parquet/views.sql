@@ -40,7 +40,7 @@ SELECT max(m.as_of) AS as_of, arg_max(m.path, (m.as_of, m.created_ms, m.path)) A
 -- /… stands for each secret path of the host: they are one relay, their own before the canonical one of an alias.
 CREATE OR REPLACE VIEW bb.relay AS
 SELECT r.relay_id, r.url, r.relay, r.network, r.state, r.state_reason, r.health, r.round_outcome, r.alias_of,
-       r.discovered_at, r.discovered_source
+       r.discovered_at, r.discovered_source, r.software, r.version
 FROM read_parquet(folder.files('relays/*.parquet'), filename = true) AS r
 JOIN folder.manifest AS m ON m.path = folder.path(r.filename, 'relays')
 QUALIFY row_number() OVER (PARTITION BY r.url ORDER BY m.as_of DESC, m.created_ms DESC, m.path DESC,
@@ -124,6 +124,16 @@ SELECT s.* FROM folder.session_row AS s WHERE folder.one()
 UNION ALL
 SELECT DISTINCT ON (s.relay_id, s.method, s.id) s.* FROM folder.session_row AS s WHERE NOT folder.one();
 
+-- One row per event that an audit found gone from inside the retained range of a relay, or back on it.
+CREATE OR REPLACE VIEW bb.transition AS
+SELECT DISTINCT t.id, t.created_at, coalesce(r.relay, t.relay) AS relay, t.change, t.observed_at, t.session
+FROM read_parquet(folder.files('transitions/*.parquet')) AS t LEFT JOIN folder.canonical AS r ON r.url = t.relay;
+
+-- One row per audit session that found a horizon of a relay.
+CREATE OR REPLACE VIEW bb.retention AS
+SELECT DISTINCT coalesce(r.relay, h.relay) AS relay, h.access, h.observed_at, h.session, h.t_from, h.t_min, h.gone_events
+FROM read_parquet(folder.files('retention/*.parquet')) AS h LEFT JOIN folder.canonical AS r ON r.url = h.relay;
+
 -- One row per event id that a spot check asked a relay again.
 CREATE OR REPLACE VIEW bb.spot_check AS
 SELECT DISTINCT s.id, s.created_at, s.kind, coalesce(r.relay, s.relay) AS relay, s.session, s.claim, s.outcome,
@@ -132,15 +142,24 @@ FROM read_parquet(folder.files('samples/*.parquet')) AS s LEFT JOIN folder.canon
 
 -- The latest check of each type per canonical relay up to the cut, the checks of its host included.
 CREATE OR REPLACE VIEW bb.relay_check_latest AS
-WITH checks AS (SELECT c.host, coalesce(r.relay, c.relay) AS relay, c.type, c.checked_at, c.status, c.reason, c.ms
+WITH checks AS (SELECT c.host, c.url, coalesce(r.relay, c.relay) AS relay, c.type, c.port, c.checked_at, c.status,
+                       c.reason, c.ms
                 FROM read_parquet(folder.files('checks/*.parquet')) AS c
                 LEFT JOIN folder.canonical AS r ON r.url = c.url
                 WHERE c.type <> 'live'),
-     hosts AS (SELECT DISTINCT host, relay FROM checks WHERE relay IS NOT NULL),
-     of_relay AS (SELECT * EXCLUDE (host) FROM checks WHERE relay IS NOT NULL
+     -- an ssl row is of the wss relays of its port; the one with no port of the relays with no public certificate. The
+     -- port is the digits before the path or the end: the last group of an IPv6 host has a bracket after it
+     hosts AS (SELECT DISTINCT c.host, c.relay,
+                      CASE WHEN r.network = 'clearnet' AND c.url LIKE 'wss://%'
+                           THEN coalesce(TRY_CAST(regexp_extract(c.url, '^wss://[^/]*:([0-9]+)(?:/|$)', 1)
+                                                  AS INTEGER), 443) END AS tls_port
+               FROM checks AS c LEFT JOIN bb.relay AS r ON r.url = c.url
+               WHERE c.relay IS NOT NULL),
+     of_relay AS (SELECT * EXCLUDE (host, url, port) FROM checks WHERE relay IS NOT NULL
                   UNION ALL
-                  SELECT h.relay, c.* EXCLUDE (host, relay)
-                  FROM checks AS c JOIN hosts AS h ON h.host = c.host WHERE c.relay IS NULL),
+                  SELECT h.relay, c.* EXCLUDE (host, url, port, relay)
+                  FROM checks AS c JOIN hosts AS h ON h.host = c.host
+                  WHERE c.relay IS NULL AND (c.type <> 'ssl' OR c.port IS NOT DISTINCT FROM h.tls_port)),
      latest AS (SELECT * FROM of_relay
                 QUALIFY row_number() OVER (PARTITION BY relay, type ORDER BY checked_at DESC, status) = 1)
 SELECT c.relay, c.type, c.checked_at, c.status, c.reason, c.ms, r.health

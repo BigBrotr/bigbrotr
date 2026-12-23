@@ -70,7 +70,7 @@
   },
   "tables": {
     "checks": {
-      "rows": 4,
+      "rows": 8,
       "files": 1,
       "columns": [
         {
@@ -211,7 +211,7 @@
         {
           "name": "auth_challenge",
           "type": "BOOLEAN",
-          "meaning": "read: true when an AUTH challenge arrived."
+          "meaning": "read: true when an AUTH challenge arrived; write: true when the result is the answer after AUTH."
         },
         {
           "name": "events",
@@ -297,6 +297,16 @@
           "name": "probe_age_s",
           "type": "UINTEGER",
           "meaning": "retained: age of the previous probe event in seconds."
+        },
+        {
+          "name": "conformance",
+          "type": "VARCHAR[]",
+          "meaning": "nip11: codes of the rules that the document breaks."
+        },
+        {
+          "name": "rule_version",
+          "type": "UTINYINT",
+          "meaning": "nip11: version of those rules; NULL when none ran."
         }
       ]
     },
@@ -399,6 +409,57 @@
           "name": "discovered_source",
           "type": "VARCHAR",
           "meaning": "Where the URL was found first."
+        },
+        {
+          "name": "software",
+          "type": "VARCHAR",
+          "meaning": "The software that the latest NIP-11 document of the URL states; NULL with no document."
+        },
+        {
+          "name": "version",
+          "type": "VARCHAR",
+          "meaning": "The version that the same document states."
+        }
+      ]
+    },
+    "retention": {
+      "rows": 1,
+      "files": 1,
+      "columns": [
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay: the URL itself, or the relay it is an alias of (relay map)."
+        },
+        {
+          "name": "access",
+          "type": "VARCHAR",
+          "meaning": "anon, or auth when the relay asked for NIP-42 AUTH."
+        },
+        {
+          "name": "observed_at",
+          "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "End of the audit session, UTC milliseconds."
+        },
+        {
+          "name": "session",
+          "type": "UBIGINT",
+          "meaning": "That session (sessions.id)."
+        },
+        {
+          "name": "t_from",
+          "type": "UBIGINT",
+          "meaning": "Start of the audited window of created_at, Unix seconds."
+        },
+        {
+          "name": "t_min",
+          "type": "UBIGINT",
+          "meaning": "The horizon: the relay held no event with created_at in [t_from, t_min)."
+        },
+        {
+          "name": "gone_events",
+          "type": "UBIGINT",
+          "meaning": "Known events of the relay in [t_from, t_min): gone since the horizon before."
         }
       ]
     },
@@ -556,6 +617,11 @@
           "name": "status",
           "type": "VARCHAR",
           "meaning": "How the session ended: ok, or why it did not."
+        },
+        {
+          "name": "compared",
+          "type": "UBIGINT",
+          "meaning": "neg audit: ids of the local set compared with the relay; NULL when it compared none."
         },
         {
           "name": "missing_known",
@@ -758,29 +824,65 @@
           "meaning": "The last insert day in the count: the cut of the folder, UTC."
         }
       ]
+    },
+    "transitions": {
+      "rows": 2,
+      "files": 1,
+      "columns": [
+        {
+          "name": "id",
+          "type": "VARCHAR",
+          "meaning": "Event id, lower-case hex."
+        },
+        {
+          "name": "created_at",
+          "type": "UBIGINT",
+          "meaning": "The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1."
+        },
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay: the URL itself, or the relay it is an alias of (relay map)."
+        },
+        {
+          "name": "change",
+          "type": "VARCHAR",
+          "meaning": "gone: the relay no longer served the event; back: it served it again."
+        },
+        {
+          "name": "observed_at",
+          "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "End of the audit session that found the change, UTC milliseconds."
+        },
+        {
+          "name": "session",
+          "type": "UBIGINT",
+          "meaning": "That session (sessions.id)."
+        }
+      ]
     }
   },
   "files": [
     {
       "path": "README.md",
-      "bytes": 4133,
+      "bytes": 4407,
       "rows": null,
       "created_at": null,
-      "sha256": "3ee320d962ffbbac756cf602126d43ced7fbb20452dcc92eec733e8ccab96f00"
+      "sha256": "9cbe9144297fd3ca04dfeb0698c0b977fd55b2cd95858b36cd159e2439cc06a9"
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 11591,
+      "bytes": 13642,
       "rows": null,
       "created_at": null,
-      "sha256": "718febe70e2fa0667d38e9159e9df88dd9b9c9e4c2c2395e791b56b274cf96a4"
+      "sha256": "4a5ff72ceb352937fc0df4da6a1e29d60d0044dbe55f67f5cf3c8ec51876d40f"
     },
     {
       "path": "checks/part-0000.parquet",
-      "bytes": 15547,
-      "rows": 4,
+      "bytes": 16838,
+      "rows": 8,
       "created_at": null,
-      "sha256": "ca0c68febfe39c88682311e7def9474d60d2a5c1d1ff364cc2558052e9e0bedc"
+      "sha256": "c945bc2a8821e3e6c27724169dae9c8989912c83b09cb747de82dd27147935a0"
     },
     {
       "path": "events/month=2026-11/part-0000.jsonl.zst",
@@ -794,10 +896,17 @@
     },
     {
       "path": "relays/part-0000.parquet",
-      "bytes": 5322,
+      "bytes": 6269,
       "rows": 4,
       "created_at": null,
-      "sha256": "7667387c283feb0bbd64ccb793ce1db9637987c2d6575c0dd99c2408d8ab1f43"
+      "sha256": "187e3020dfe7e1ef6a7823cffa9eccf5349927880227d5dcaab639ce099f40a0"
+    },
+    {
+      "path": "retention/part-0000.parquet",
+      "bytes": 3304,
+      "rows": 1,
+      "created_at": null,
+      "sha256": "b5e84a047735e71d13dd3bd11d23cd659083203d308f293f1891ee1453f98522"
     },
     {
       "path": "samples/part-0000.parquet",
@@ -808,10 +917,10 @@
     },
     {
       "path": "sessions/part-0000.parquet",
-      "bytes": 9839,
+      "bytes": 10264,
       "rows": 2,
       "created_at": null,
-      "sha256": "e63712fc4eab0b38bf88e93596aa3302cc70f5d1be70522eea43a31f6c0be379"
+      "sha256": "0163e8ebd8b68f50136bb03116f6d02bb304d78f6bde2ae0db7385eb7d9577e0"
     },
     {
       "path": "sightings/month=2026-11/part-0000.jsonl.zst",
@@ -846,17 +955,24 @@
     },
     {
       "path": "stats/replication/part-0000.parquet",
-      "bytes": 3690,
+      "bytes": 3681,
       "rows": 14,
       "created_at": null,
-      "sha256": "30a0b5bd9419b845aa64aab667178db72bc5086fc1f12e7a192cbbc79c640829"
+      "sha256": "127a2098c915ec813bcf76b05a9ebac2c7216ebc00393e9184a2520eeda65344"
+    },
+    {
+      "path": "transitions/part-0000.parquet",
+      "bytes": 3116,
+      "rows": 2,
+      "created_at": null,
+      "sha256": "ac5b6c8c428c16c11e37a3af09121965742ba4f6c07ba7a05a1d261db7893c6a"
     },
     {
       "path": "views.sql",
-      "bytes": 9793,
+      "bytes": 11244,
       "rows": null,
       "created_at": null,
-      "sha256": "175f00c3da2b06c28eaae9123644edb2f379a05d1e32ec2f3673d8da2a9f49cb"
+      "sha256": "478074a2eb85e571dfc6ff522f893535f9cc9924eed801e9fa610d25fb3c2ed9"
     }
   ]
 }

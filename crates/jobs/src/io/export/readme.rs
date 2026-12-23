@@ -201,8 +201,9 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
     }
     if manifest.access_mode == super::access_mode(true) {
         limits.push(
-            "This is a public folder: a check has no `reason_text`, `retry_after`, `cf_mitigated`, `via` or `server` \
-             where that text of the relay can name the secret path of a relay URL."
+            "This is a public folder: a check has no `reason_text`, `retry_after`, `cf_mitigated`, `via` or `server`, \
+             and a relay no `software` or `version`, where that text of the relay can name the secret path of a relay \
+             URL."
                 .to_owned(),
         );
     }

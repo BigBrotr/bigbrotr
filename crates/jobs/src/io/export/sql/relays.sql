@@ -3,7 +3,8 @@
 WITH
   (SELECT (groupArray(id), groupArray(url)) FROM (
 {{urls}}
-  )) AS urls
+  )) AS urls,
+{{texts}}
 SELECT
   r.id AS k1,
   400 AS weight,
@@ -22,8 +23,8 @@ SELECT
      NULL) AS alias_of,
   r.discovered_at AS discovered_at,
   toString(r.discovered_source) AS discovered_source,
-  JSONExtract(f.facts, 'software', 'Nullable(String)') AS software,
-  JSONExtract(f.facts, 'version', 'Nullable(String)') AS version
+  shown(JSONExtract(f.facts, 'software', 'Nullable(String)'), r.host) AS software,
+  shown(JSONExtract(f.facts, 'version', 'Nullable(String)'), r.host) AS version
 FROM relays AS r FINAL
 LEFT JOIN (SELECT relay, argMax(to_state, at) AS state,
                   toString(argMaxIf(reason, at, from_state != to_state)) AS state_reason,

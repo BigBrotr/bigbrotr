@@ -2775,10 +2775,12 @@ pub(crate) async fn with_secret_paths() -> TempDb {
         "INSERT INTO relay_kind_month SELECT 6, * EXCEPT relay FROM relay_kind_month FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO sessions SELECT id + 10, 6, * EXCEPT (id, relay) FROM sessions FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO samples SELECT 6, * EXCEPT relay FROM samples FINAL WHERE relay = 2".to_owned(),
-        "INSERT INTO transitions SELECT * REPLACE (arrayJoin([6, 7]) AS relay, 20 + relay AS session) FROM transitions FINAL \
+        "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+         SELECT created_at, id, other, at, state, 20 + other FROM transitions FINAL ARRAY JOIN [6, 7] AS other \
          WHERE relay = 3"
             .to_owned(),
-        "INSERT INTO retention SELECT * REPLACE (arrayJoin([6, 7]) AS relay, 20 + relay AS session) FROM retention \
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
+         SELECT other, at, 20 + other, access, t_from, t_min, n FROM retention ARRAY JOIN [6, 7] AS other \
          WHERE relay = 3"
             .to_owned(),
         "INSERT INTO checks SELECT * REPLACE (6 AS relay) FROM checks WHERE relay = 3".to_owned(),
@@ -2892,18 +2894,21 @@ async fn public_leaves_out() {
         );
         // as much of it as the shortest text that names it
         let part = &token[..18];
-        for path in files(&folder) {
-            let bytes = std::fs::read(folder.join(&path))
+        let raw = files(&folder).into_iter().filter(|path| {
+            let bytes = std::fs::read(folder.join(path))
                 .unwrap()
                 .to_ascii_lowercase();
-            let raw = bytes.windows(part.len()).any(|w| w == part.as_bytes());
-            assert!(!raw && !path.contains(part), "{path}");
-        }
+            path.contains(part) || bytes.windows(part.len()).any(|w| w == part.as_bytes())
+        });
+        let mut named: BTreeSet<String> = raw.collect();
         if has_duckdb() {
-            for (path, text) in texts(&folder) {
-                assert!(!text.to_lowercase().contains(part), "{path}: {text}");
-            }
+            let read = texts(&folder).into_iter();
+            named.extend(
+                read.filter(|(_, text)| text.to_lowercase().contains(part))
+                    .map(|(path, _)| path),
+            );
         }
+        assert_eq!(named, BTreeSet::new(), "{out}");
     }
     let whole = ExportCmd {
         public: false,

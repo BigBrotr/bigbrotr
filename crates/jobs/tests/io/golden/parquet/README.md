@@ -13,8 +13,10 @@ This folder is an export of BigBrotr (https://bigbrotr.com), an observatory and 
 
 - `relays/`: 4 rows in 1 file. One row per relay URL of the registry, with its state at the cut.
 - `sessions/`: 4 rows in 1 file. One row per closed session with a relay, the proof of coverage: what was asked of which URL, over which window, and how it ended.
+- `transitions/`: 3 rows in 1 file. One row per event that an audit found gone from inside the retained range of a relay, or back on it.
+- `retention/`: 2 rows in 1 file. One row per audit session that found a horizon of a relay: it held nothing older in the audited window.
 - `samples/`: 1 row in 1 file. One row per spot check: an event id that a relay was asked for again.
-- `checks/`: 4 rows in 1 file. One row per check of a relay URL or of its host.
+- `checks/`: 8 rows in 1 file. One row per check of a relay URL or of its host.
 - `events/`: 29 rows in 4 files. One row per event id.
 - `sightings/`: 53 rows in 4 files. One row per event, relay URL, method, access and import run: when that copy was seen first.
 - `stats/kind_day/`: 11 rows in 1 file. Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter.

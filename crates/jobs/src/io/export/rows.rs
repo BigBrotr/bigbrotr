@@ -328,6 +328,7 @@ impl Source {
         sql.replace("{{rows}}", self.rows)
             .replace("{{asked}}", ASKED)
             .replace("{{urls}}", include_str!("sql/urls.sql").trim_end())
+            .replace("{{texts}}", include_str!("sql/texts.sql").trim_end())
             .replace("{{entered}}", entered)
             .replace("{{once}}", once)
             .replace("{{key}}", &self.names())

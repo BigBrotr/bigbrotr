@@ -5,12 +5,7 @@ WITH
 {{urls}}
   )) AS urls,
   (SELECT (groupArray(id), groupArray(name)) FROM (SELECT id, any(name) AS name FROM hosts GROUP BY id)) AS names,
-  -- What a relay wrote can name a secret path, its own or that of another host. So with one in the registry a public
-  -- folder has no such text of its host, and none with a run of characters as long as the shortest secret (R11,
-  -- docs/spec/census.md#url-rules).
-  (SELECT groupUniqArray(host) FROM relays WHERE {public:UInt8} = 1 AND secret_path = 1) AS secret_hosts,
-  text -> if(notEmpty(secret_hosts)
-               AND (has(secret_hosts, c.host) OR match(ifNull(text, ''), '[0-9A-Za-z_-]{20}')), NULL, text) AS shown
+{{texts}}
 SELECT
   toInt8(c.type) AS k1, c.host AS k2, c.relay AS k3, toUnixTimestamp64Milli(c.at) AS k4, sipHash64(tuple(c.*)) AS k5,
   400 + length(c.reason_text) AS weight,
@@ -28,7 +23,7 @@ SELECT
   c.method AS method,
   toString(c.status) AS status,
   nullIf(toString(c.reason), '') AS reason,
-  shown(nullIf(toString(c.reason_text), '')) AS reason_text,
+  shown(nullIf(toString(c.reason_text), ''), c.host) AS reason_text,
   c.http_status AS http_status,
   c.ms AS ms,
   c.dns_ms AS dns_ms,
@@ -41,15 +36,15 @@ SELECT
   nullIf(toString(c.tcp_v6), '') AS tcp_v6,
   nullIf(toString(c.cdn), '') AS cdn,
   c.host_sockets AS host_sockets,
-  shown(CAST(c.retry_after, 'Nullable(String)')) AS retry_after,
-  shown(CAST(c.cf_mitigated, 'Nullable(String)')) AS cf_mitigated,
-  shown(CAST(c.via, 'Nullable(String)')) AS via,
+  shown(CAST(c.retry_after, 'Nullable(String)'), c.host) AS retry_after,
+  shown(CAST(c.cf_mitigated, 'Nullable(String)'), c.host) AS cf_mitigated,
+  shown(CAST(c.via, 'Nullable(String)'), c.host) AS via,
   CAST(c.auth_challenge = 1 AS Bool) AS auth_challenge,
   c.events AS events,
   c.last_at AS last_at,
   lower(hex(c.doc)) AS doc,
   lower(hex(c.doc_norm)) AS doc_norm,
-  shown(CAST(c.server, 'Nullable(String)')) AS server,
+  shown(CAST(c.server, 'Nullable(String)'), c.host) AS server,
   arrayMap(x -> toString(x), c.a) AS a,
   arrayMap(x -> toString(x), c.aaaa) AS aaaa,
   c.cname AS cname,
