@@ -54,7 +54,7 @@ fn all() -> Vec<&'static str> {
 }
 
 /// A rig whose tables of the month end have a checkpoint too, and every one names the loaded relay map.
-async fn rig() -> Rig {
+pub(crate) async fn rig() -> Rig {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
     whole_rows(&rig).await;
@@ -1014,7 +1014,7 @@ async fn removed_provenance() {
 }
 
 /// `rebuild::trigger`, which finds work exactly when `rebuild::due` says so.
-async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
+pub(crate) async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
     let queued = async || {
         let rows = job_rows(rig).await;
         rows.iter()
