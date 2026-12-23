@@ -51,6 +51,12 @@ fn host(seeds: &Seeds) -> Host<'_> {
     }
 }
 
+/// `init` writes into the working folder, and a test starts in the one of this crate: `empty` comes before any run.
+fn in_a_folder_of_its_own() {
+    let folder = std::env::current_dir().unwrap();
+    assert_ne!(folder, Path::new(env!("CARGO_MANIFEST_DIR")));
+}
+
 fn args(args: &[&str]) -> InitArgs {
     let cli = Cli::try_parse_from(["bigbrotr", "init"].iter().chain(args)).unwrap();
     let Command::Init(args) = cli.command else {
@@ -76,6 +82,7 @@ fn of_user(text: &str, host: &Host<'_>) -> String {
 
 /// `init FLAGS` on `host` with `answers` typed at its questions, in the working folder.
 fn session(flags: &[&str], host: &Host<'_>, answers: &[&str]) -> Shown {
+    in_a_folder_of_its_own();
     let args = args(flags);
     let mut answers: VecDeque<&str> = answers.iter().copied().collect();
     let mut text = String::new();
@@ -95,8 +102,9 @@ fn session(flags: &[&str], host: &Host<'_>, answers: &[&str]) -> Shown {
     Shown { text, doc }
 }
 
-/// The output of a pipe, which these tests do not read.
+/// The output of `command` into a pipe, which these tests do not read.
 fn out() -> Out {
+    in_a_folder_of_its_own();
     Out::new(&Cli::try_parse_from(["bigbrotr", "init"]).unwrap().global)
 }
 

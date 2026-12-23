@@ -193,19 +193,20 @@ impl File {
         const KEY: &str = "census.directories";
         const FIX: &str =
             "a list, directories = [{ name = \"…\", url = \"https://…\", path = \"…\" }]";
+        // No message shows a value: the query of a URL can hold a token.
         let DeValue::Array(list) = item.get_ref() else {
-            self.wrong_type(KEY, item, FIX);
+            let message = format!("directories: wrong type; write {FIX}");
+            self.error_at(KEY, item.span().start, "type", message);
             return None;
         };
         let mut out: Vec<Directory> = Vec::new();
         for (i, entry) in list.iter().enumerate() {
             let key = format!("{KEY}[{i}]");
             let DeValue::Table(table) = entry.get_ref() else {
-                self.wrong_type(
-                    &key,
-                    entry,
-                    "{ name = \"…\", url = \"https://…\", path = \"…\" }",
+                let message = format!(
+                    "directories[{i}]: wrong type; write {{ name = \"…\", url = \"https://…\", path = \"…\" }}"
                 );
+                self.error_at(&key, entry.span().start, "type", message);
                 continue;
             };
             let mut found = [None, None, None];
@@ -236,7 +237,6 @@ impl File {
                     _ => None,
                 };
                 if let Some(fix) = wrong {
-                    // The URL is not shown: a query can hold a token.
                     let message = format!("directories[{i}].{}: write {fix}", names[at]);
                     self.error_at(
                         &format!("{key}.{}", names[at]),

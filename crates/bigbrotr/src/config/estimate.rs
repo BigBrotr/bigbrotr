@@ -200,8 +200,6 @@ impl Disk {
         }
     }
 
-    /// The months until history stops on a disk with `free` bytes, after the bytes of history; `None` when history
-    /// itself does not fit.
     /// The size that `init` proposes for `keep` with `free` bytes: twice the history guard stays free
     /// (docs/spec/config.md#keep). `None`: history does not reach the guard within 3 months, or the disk is too small
     /// for a size.
@@ -214,6 +212,8 @@ impl Disk {
         (size > 0).then_some(size)
     }
 
+    /// The months until history stops on a disk with `free` bytes, after the bytes of history; `None` when history
+    /// itself does not fit.
     pub(crate) fn months(&self, free: u64) -> Option<u64> {
         let left = free.checked_sub(self.history.saturating_add(self.guard))?;
         Some(left.checked_div(self.month).unwrap_or(u64::MAX))

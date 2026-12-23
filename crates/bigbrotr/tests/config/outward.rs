@@ -12,6 +12,8 @@ const NSEC: &str = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnl
 const HEX: &str = "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa";
 /// The public key of the vector test of NIP-19.
 const NPUB: &str = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg";
+/// A directory whose query is a credential.
+const TOKEN_URL: &str = "https://lists.example.org/online?key=t0ken";
 const ONION: &str = "ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion";
 
 /// A file that `text` completes: `[collect]` is open, then comes `memory`.
@@ -147,7 +149,8 @@ fn on_terminal_of_contact(path: &Path) {
 
 /// Property: each error row that comes with v0.5 exits 2 with the file, the line, the key and one fix; every one of a
 /// phase comes at once; with what the row asks for the same file passes. A key file counts by the variable of a role
-/// and by the folder where `bigbrotr key new` writes it, and only as a file. Source of truth: the rows of
+/// and by the folder where `bigbrotr key new` writes it, and only as a file. No line shows a credential: a directory
+/// is its name and its host. Source of truth: the rows of
 /// docs/spec/config.md#errors and the types of #census, #auth and #collect.
 #[test]
 fn errors_v05() {
@@ -184,7 +187,9 @@ fn errors_v05() {
         ("directory-url", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://u:pass@a.org\", path = \"x\" }]\n".into(), "directory", 6, "census.directories[0].url"),
         ("directory-name", "", "[census]\ndirectories = [{ name = \"a b\", url = \"https://a.org\", path = \"x\" }]\n".into(), "directory", 6, "census.directories[0].name"),
         ("directory-twice", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://a.org\", path = \"x\" }, { name = \"a\", url = \"https://b.org\", path = \"x\" }]\n".into(), "directory", 6, "census.directories[1].name"),
-        ("directory-type", "", "[census]\ndirectories = \"https://a.org\"\n".into(), "type", 6, "census.directories"),
+        ("directory-type", "", format!("[census]\ndirectories = \"{TOKEN_URL}\"\n"), "type", 6, "census.directories"),
+        ("directory-text", "", format!("[census]\ndirectories = [\"{TOKEN_URL}\"]\n"), "type", 6, "census.directories[0]"),
+        ("directory-token", "", format!("[census]\ndirectories = [{{ name = \"a\", url = \"{TOKEN_URL}\", path = 1 }}]\n"), "directory", 6, "census.directories[0].path"),
     ];
     for (case, collect, tables, rule, line, key) in cases {
         let path = whole(case, collect, &tables);
@@ -218,12 +223,24 @@ fn errors_v05() {
         );
         let all = format!("{doc}{text}");
         assert!(
-            ![&NSEC[6..], HEX, "pass@"]
+            ![&NSEC[6..], HEX, "pass@", "t0ken"]
                 .iter()
                 .any(|secret| all.contains(secret)),
             "{case}: {all}"
         );
     }
+
+    let list = format!(
+        "[census]\ndirectories = [{{ name = \"a\", url = \"{TOKEN_URL}\", path = \"$.relays\" }}]\n"
+    );
+    let path = whole("directory", "", &list);
+    let (code, doc) = check(&path, &[]);
+    assert_eq!(code, 0, "{doc}");
+    let shown = format!("{doc}{}", shown(&path, &[]).1);
+    assert!(
+        shown.contains("https://lists.example.org") && !shown.contains("t0ken"),
+        "{shown}"
+    );
 
     // What the rows ask for: the key files, in each of the two places.
     let on = whole(

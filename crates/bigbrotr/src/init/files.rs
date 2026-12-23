@@ -648,10 +648,19 @@ fn secret(name: &str) -> Result<Vec<u8>, Failure> {
     })
 }
 
-/// `init --secrets`: writes each secret file of `secrets/` that is missing and gives their names.
+/// `init --secrets`: writes each secret file of `secrets/` that is missing and gives their names. A run that cannot end
+/// takes away what it made: the next one skips a file that is there, also an empty one.
 pub(super) fn missing_secrets() -> Result<Vec<String>, Failure> {
-    let folder = Path::new("secrets");
     let mut made = Made::default();
+    let result = make_secrets(&mut made);
+    if result.is_err() {
+        made.undo();
+    }
+    result
+}
+
+fn make_secrets(made: &mut Made) -> Result<Vec<String>, Failure> {
+    let folder = Path::new("secrets");
     if !folder.is_dir() {
         made.folder(folder, 0o700)?;
     }

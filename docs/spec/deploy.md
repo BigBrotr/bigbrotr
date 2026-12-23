@@ -360,7 +360,7 @@ How a role finds a secret. The engine passwords and the cookie key are files wit
 |---|---|---|---|---|
 | `ch_admin` | migrate, maintain, cli; `config env` writes its SHA-256 into `deploy/clickhouse/users.d` | `init` | no: a new one takes effect after `config env` (ClickHouse reads the new `users.d` by itself) | v0.3 |
 | `ch_collect`, `ch_census`, `ch_reader` | migrate (all), each role its own, cli (all: it logs in as `reader`, and `restore` sets each password) | `init` | no: `migrate` sets the password of each SQL user from its file at every start | v0.3 |
-| `ch_reader_public` | migrate, serve (anonymous requests in `public` mode), cli (`restore` sets its password) | `init`, or `config env` at the upgrade to v0.6 (missing secret files are written as `init --secrets` does) | no, as above | v0.6 |
+| `ch_reader_public` | migrate, serve (anonymous requests in `public` mode, from v0.6), cli (`restore` sets its password) | `init` | no, as above | v0.3 |
 | `pg_bigbrotr` | every role | `init` | no, but a new one on an existing data folder needs one command (below) | v0.3 |
 | `identity_key` | collect when `[collect] auth = "on"`; census when NIP-66 publishing is on (both from v0.5) | `init` (from v0.3), or `config env` at the upgrade for an installation without one; `key new identity`, `key import identity` | **yes**: it is the installation's name on the network; never in a backup | v0.3 |
 | `probe_key` | census, only when the write probe is on | `key new probe`, when the operator turns the probe on | yes, if relays allow-listed it | v0.5 |
