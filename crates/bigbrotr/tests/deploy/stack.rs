@@ -336,6 +336,15 @@ impl Release {
 
 impl Drop for Release {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            for args in [
+                &["ps", "--all"][..],
+                &["logs", "--tail", "60", "--no-color", "--timestamps"],
+            ] {
+                let out = self.compose(&[&["--profile", "*"], args].concat());
+                eprintln!("{}", String::from_utf8_lossy(&out.stdout));
+            }
+        }
         let _ = self.compose(&["--profile", "*", "down", "-v", "--remove-orphans"]);
     }
 }
@@ -511,10 +520,13 @@ pub(super) fn relays_of(n: usize) -> Vec<String> {
         .collect()
 }
 
-/// `n` events of the last `n` seconds.
+/// `n` events of the `n` seconds before the last hour. Not newer: history asks a relay with NIP-77 only up to 10 minutes
+/// before the clock (docs/spec/collect.md#settled-top) and its next visit is an hour later, so newer ones would come long
+/// after the end of a test.
 pub(super) fn recent(n: usize) -> Vec<Event> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    synthetic_at(n, now.unwrap().as_secs() - u64::try_from(n).unwrap())
+    let hour_ago = now.unwrap().as_secs() - 3_600;
+    synthetic_at(n, hour_ago - u64::try_from(n).unwrap())
 }
 
 /// The address of this host that a container reaches as `host-gateway`.
