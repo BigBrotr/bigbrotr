@@ -416,34 +416,6 @@ One grammar for durations in `since` and `keep`: a whole number, a space, a unit
 
 Release: v0.2 (`since`), v0.4 (`keep`)
 
-<a id="marked"></a>
-### Marked events
-
-An event is **marked** when its author deleted it (a kind 5) or vanished (a kind 62 with `ALL_RELAYS`), or when its `expiration` passed. `[collect] marked` is the highest level at which the record keeps such an event:
-
-| Value | A marked event keeps |
-|---|---|
-| `"full"` (default) | what the level of its kind keeps |
-| `"lean"` | at most its tags and its signature: the content goes |
-| `"meta"` | at most id, author, kind, time and the tags `d` and `expiration` |
-
-- The lower of the two levels holds: with `"7" = "meta"` a marked kind 7 stays at `meta`.
-- The marks, and where and when the event was seen, always stay, so the answers about deletion do not change. The requests themselves (kinds 5 and 62) are never lowered.
-- `maintain` lowers an event when the insert day closes on which it became marked ([data.md#marked-level](data.md#marked-level)). Until then the event is stored and served whole, also one that was marked already when its first copy came in; longer when the day job is behind.
-- Another value of the key acts on the events that become marked from then on. Those marked before stay whole until `bigbrotr prune --marked --to lean|meta` ([Prune](#prune)).
-- It is for good: no later copy, import, `refetch` or raised level brings the rest back. Only a restore does: it brings back each event as the backup holds it, and a `prune --marked` of after the backup must run again ([deploy.md#restore](deploy.md#restore)).
-- An import takes the value of the installation that imports. An operator who wants the whole record and a public face without the content of marked events runs two installations.
-
-When the rest is gone, counted from the close of that day (start values; [data.md#marked-gone](data.md#marked-gone)):
-
-| From | When |
-|---|---|
-| every page, route, view and export | at once |
-| the disk, and SQL on the table `bigbrotr.events` without `FINAL` | when the month is rewritten: at most 90 days later, or later while there is no room for it (1.4 × the month above the history guard) |
-| the backups | 35 days after that rewrite; a backup with a tag holds it until a newer one takes its place |
-
-Release: v0.5
-
 <a id="event-size"></a>
 ## Event size limit
 
