@@ -3,6 +3,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
+use bigbrotr_query::Query;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
@@ -807,6 +808,56 @@ async fn renders_from_document() {
         relay(&url, &added, 1, true).await,
         Err(Failed::NoRelayRow { url, collects: true }) if url == added.as_str()
     ));
+}
+
+// Property (`status::one_builder`): on the same rows and limits the command and `Query::status` give the same document
+// byte for byte without its times, with a live collect, a stale one and none; the configuration keys are `null` from
+// `Query::status`. Source of truth: one builder, docs/spec/code.md#workspace.
+#[tokio::test]
+async fn one_builder() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let now = crate::date::now_ms();
+    role_status::upsert(db.postgres(), &maintain(Some(json!([]))))
+        .await
+        .unwrap();
+    let timeless = |doc: &StatusDoc| {
+        let mut doc = serde_json::to_value(doc).unwrap();
+        doc["as_of_ms"] = Value::Null;
+        for role in ["collect", "maintain"] {
+            if let Some(age) = doc["roles"][role].get_mut("heartbeat_age_s") {
+                *age = Value::Null;
+            }
+        }
+        doc.to_string()
+    };
+    for (derived, collect) in [
+        (derived(), part(now)),
+        (derived(), part(now - 600_000)),
+        (monitor_only(), part(now)),
+    ] {
+        let g = governor(now, Some(collect));
+        row::upsert(db.postgres(), &g).await.unwrap();
+        let limits = derived.limits();
+        let mut c = Coordination::connect(&url).await.unwrap();
+        let core = Query::status(&mut c, &limits, at(now)).await.unwrap();
+        assert_eq!(
+            (
+                &core.config_hash,
+                core.config_applied,
+                core.generated_current
+            ),
+            (&None, None, None)
+        );
+        let mut command = Source::Rows {
+            part: Part::First,
+            limits: Box::new((config::Config::default(), derived)),
+        };
+        let Ok(Reading::First(doc)) = command.read(&url).await else {
+            panic!("the command gives no first screen");
+        };
+        assert_eq!(timeless(&doc), timeless(&core));
+    }
 }
 
 // Property (`status::seen_days`): `events_today` and `events_yesterday` are the new events of the two UTC days of the

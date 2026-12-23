@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use bigbrotr_query::config::{CollectPlan, FilterPlan, MemorySplit, Threshold, TrafficPlan};
 use serde_json::Value;
 
 use super::form::{
@@ -16,10 +17,7 @@ use crate::cli::Style;
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
-use crate::doc::{
-    CollectPlan, ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, MemorySplit, Threshold,
-    TrafficPlan,
-};
+use crate::doc::{ConfigCheckDoc, EstimateDoc, KeepPlan};
 
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
 const VALUE: usize = 16;

@@ -11,6 +11,7 @@ pub(crate) mod filters;
 mod identity;
 mod keys;
 pub(crate) mod kinds;
+mod loaded;
 mod phase_two;
 mod role;
 pub(crate) mod seeds;
@@ -55,6 +56,7 @@ use filters::Filters;
 pub(crate) use identity::{Identity, identity};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
+pub(crate) use loaded::loaded;
 pub(crate) use role::{Start, for_role, start};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
@@ -186,6 +188,16 @@ pub(crate) enum Window {
     /// No history.
     LiveOnly,
     From(Date),
+}
+
+impl fmt::Display for Window {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Window::All => f.write_str("all"),
+            Window::LiveOnly => f.write_str("none"),
+            Window::From(day) => write!(f, "{day}"),
+        }
+    }
 }
 
 /// As the file writes it: `all`, `none`, a day, or a duration in its long form, singular for 1.
@@ -1697,8 +1709,9 @@ mod role_tests;
 pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
 
+    use super::loaded::disk_plan;
     use super::*;
-    use crate::doc::{DiskPlan, Threshold};
+    use bigbrotr_query::config::Threshold;
 
     fn spec(file: &str) -> String {
         std::fs::read_to_string(format!(
@@ -1958,7 +1971,7 @@ pub(crate) mod tests {
     #[test]
     fn disk_thresholds_match_spec() {
         let bytes = |min| {
-            let d = DiskPlan::of(min);
+            let d = disk_plan(min);
             [d.refuse, d.collection_stop, d.history_stop, d.alert].map(|t| match t {
                 Threshold::Bytes(b) => b,
                 Threshold::Percent(p) => panic!("{p}% is no size"),
@@ -1968,7 +1981,7 @@ pub(crate) mod tests {
             bytes(DiskFreeMin::Bytes(180 * GB)).map(|b| b as f64 / 1e9),
             disk_column(1)
         );
-        let d = DiskPlan::of(DiskFreeMin::Percent(15));
+        let d = disk_plan(DiskFreeMin::Percent(15));
         let percent = [d.refuse, d.collection_stop, d.history_stop, d.alert].map(|t| match t {
             Threshold::Percent(p) => p,
             Threshold::Bytes(b) => panic!("{b} B is no percent"),
