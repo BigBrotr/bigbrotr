@@ -26,7 +26,8 @@ pub struct Derived {
     pub epoch: i32,
     /// The relay map version the table was built with.
     pub canon: i32,
-    pub canon_removed: i32,
+    /// The oldest map version of the rows that a rebuild kept for removed months; `None`: it kept none.
+    pub canon_removed: Option<i32>,
     /// Months (YYYYMM) that a monthly job keeps because their source was removed.
     pub kept_months: Vec<i32>,
     /// The insert day up to which rows are rolled up.

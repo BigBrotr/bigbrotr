@@ -57,6 +57,52 @@ pub(super) async fn mark(job: Job<'_>, session: &Session) -> Result<(), Error> {
     Ok(())
 }
 
+/// A mark waits this long for the import that brings the richer rows (docs/spec/statistics.md#level-raise).
+const WAIT: Duration = Duration::from_secs(86_400);
+/// Richer rows that came after a rebuild wait until the last one is this old.
+const LATE_WAIT: Duration = Duration::from_secs(7 * 86_400);
+
+/// A mark whose rebuild is due: its kind, and its `late` at the start of the rebuild.
+pub(super) type Mark = (i32, i64);
+
+/// The marks of `table` whose rebuild is due at `now`.
+pub(super) async fn due(
+    session: &Session,
+    table: &str,
+    now: SystemTime,
+) -> Result<Vec<Mark>, Error> {
+    let rows = session
+        .pg
+        .query(
+            "SELECT kind, late FROM level_raise WHERE tbl = $1 \
+               AND (state = 'waiting' AND raised <= $2 OR late > 0 AND rebuilt_at <= $3)",
+            &[&table, &(now - WAIT), &(now - LATE_WAIT)],
+        )
+        .await
+        .map_err(pg_failed("read the level raises"))?;
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+}
+
+/// Ends `marks` of `table`, which was rebuilt at `now`. A richer row written since the rebuild began stays in `late`.
+pub(super) async fn end(
+    session: &Session,
+    table: &str,
+    marks: &[Mark],
+    now: SystemTime,
+) -> Result<(), Error> {
+    for (kind, late) in marks {
+        session
+            .pg
+            .execute(
+                "UPDATE level_raise SET state = 'done', late = late - $3, rebuilt_at = $4 WHERE tbl = $1 AND kind = $2",
+                &[&table, kind, late, &now],
+            )
+            .await
+            .map_err(pg_failed("end a level raise"))?;
+    }
+    Ok(())
+}
+
 /// The last time that the level of `kind` went from `meta` to `lean` or `full`. A `skip` between the two is no level of
 /// a stored row, so it is passed over.
 fn last_raise(policies: &[(SystemTime, KindPolicy)], kind: Kind) -> Option<SystemTime> {
