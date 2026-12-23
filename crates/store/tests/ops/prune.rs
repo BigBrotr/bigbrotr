@@ -1976,7 +1976,7 @@ async fn waits_for_an_import() {
     }
     assert!(log(&db).await.is_empty());
     assert_eq!(partitions(&db).await, all);
-    let ack = run.block(import_block(&new, relays[0]), |_| Checkpoint::new());
+    let ack = Box::pin(run.block(import_block(&new, relays[0]), |_| Checkpoint::new()));
     let (ack, doc) = within("the prune and the import end", async {
         tokio::join!(ack, pruning)
     })
@@ -2041,7 +2041,8 @@ const ONE: NonZeroU16 = NonZeroU16::MIN;
 /// `block` as one block of the import `run`, which ends then, with the `imports` row that `bigbrotr import` writes.
 async fn imported(db: &TempDb, run: NonZeroU16, block: Block) {
     let writer = import(db, db.store(), run).await;
-    writer.block(block, |_| Checkpoint::new()).await.unwrap();
+    let written = Box::pin(writer.block(block, |_| Checkpoint::new()));
+    written.await.unwrap();
     imports_row(db, run).await;
     writer.finish().await.unwrap();
 }
@@ -2131,7 +2132,7 @@ async fn imports(db: &TempDb) -> Vec<u16> {
 // before the prune.
 #[tokio::test]
 async fn import_removes_one_run() {
-    let (db, one, two) = two_imports().await;
+    let (db, one, two) = Box::pin(two_imports()).await;
     let before = checksums(&db).await;
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!(checksums(&db).await, without_two(&before, &two));
@@ -2211,7 +2212,7 @@ async fn import_removes_one_run() {
 // written by the test, and the prune itself.
 #[tokio::test]
 async fn import_confirm() {
-    let (db, _, _) = two_imports().await;
+    let (db, _, _) = Box::pin(two_imports()).await;
     let before = checksums(&db).await;
     for flags in [&["--import", "2"][..], &["--import", "2", "--confirm=1"]] {
         let e = command(db.store(), flags).await.unwrap_err();
@@ -2393,7 +2394,7 @@ async fn import_keeps_local_bodies() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn import_goes_on_after_a_stop() {
     for stop in [1u8, 2] {
-        let (db, _, two) = two_imports().await;
+        let (db, _, two) = Box::pin(two_imports()).await;
         let hooks = Hooks::killed(stop);
         prune::apply_with(db.store(), Action::Import(TWO), hooks)
             .await
@@ -2839,7 +2840,7 @@ async fn command_at(
         args.stores = Some(vec![level; list.kinds().len()]);
     }
     match OpsCmd::Prune(args).run(store).await? {
-        OpsReport::Prune(doc) => Ok(doc),
+        OpsReport::Prune(doc) => Ok(*doc),
         other => panic!("not a prune document: {}", super::json(&other)),
     }
 }

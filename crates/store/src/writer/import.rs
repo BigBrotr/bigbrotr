@@ -420,6 +420,14 @@ impl ImportWriter {
         Ok(ack)
     }
 
+    /// Gives way to a prune while the run waits for something else than its writer, as for the go-ahead of the governor
+    /// before a block: it returns at once when no session holds `prune_pause`; else it frees the job lock, waits until the
+    /// prune has ended and takes the lock again, as `block` does. A run that waits and never calls it holds up each prune
+    /// (docs/spec/collect.md#prune-pause, step 3). An error ends the run.
+    pub async fn give_way(&self) -> Result<(), Error> {
+        self.pass_the_gate().await.map(drop)
+    }
+
     /// Passes when no session holds `prune_pause`, and keeps the pause of a later block out until the guard goes.
     async fn pass_the_gate(&self) -> Result<RwLockReadGuard<'_, ()>, Error> {
         let open = self.gate.read().await;

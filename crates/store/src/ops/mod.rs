@@ -213,7 +213,7 @@ pub enum OpsReport {
     Doctor(Box<doctor::DoctorDoc>),
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
-    Prune(prune::PruneDoc),
+    Prune(Box<prune::PruneDoc>),
     RestorePlan(Box<restore::PlanDoc>),
     Restore(Box<restore::RestoreDoc>),
 }
@@ -336,7 +336,10 @@ impl OpsCmd {
                 doc.stop = Some(stop);
                 Ok(OpsReport::Scrub(doc))
             }
-            OpsCmd::Prune(args) => prune::run(store, args).await.map(OpsReport::Prune),
+            OpsCmd::Prune(args) => {
+                let doc = prune::run(store, args).await?;
+                Ok(OpsReport::Prune(Box::new(doc)))
+            }
             OpsCmd::Restore(args) => args.run(store, begin).await,
         }
     }

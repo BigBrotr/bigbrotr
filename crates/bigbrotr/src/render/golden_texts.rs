@@ -669,15 +669,15 @@ fn prune_kinds_of_cli_md() {
         free_bytes: Some(400_000_000_000),
         months,
     };
-    let meta = OpsReport::Prune(PruneDoc {
+    let meta = OpsReport::Prune(Box::new(PruneDoc {
         to: Some("meta".to_owned()),
         ..lean.clone()
-    });
+    }));
     let meta = prune_plan(&meta, &TTY);
     let stays = "\n         content, signature and the tags but d and expiration go;\
                  \n         id, author, kind and time stay\n";
     assert!(meta.contains(stays), "{meta}");
-    let doc = OpsReport::Prune(lean);
+    let doc = OpsReport::Prune(Box::new(lean));
     let shown = format!(
         "{}Type the kinds to confirm: 4,1059\n{}",
         prune_plan(&doc, &TTY),
@@ -700,7 +700,7 @@ fn prune_import_of_cli_md() {
     let locators = ["id_index", "tags", "by_time", "by_author"].map(str::to_owned);
     let statistics = (1..=27).map(|n| format!("statistics_{n}"));
     let tables = locators.into_iter().chain(statistics);
-    let doc = OpsReport::Prune(PruneDoc {
+    let doc = OpsReport::Prune(Box::new(PruneDoc {
         format: PruneFormat::V1,
         ok: true,
         what: "import".to_owned(),
@@ -729,7 +729,7 @@ fn prune_import_of_cli_md() {
         finished: Vec::new(),
         rebuilds: tables.map(|table| format!("rebuild:{table}")).collect(),
         free_bytes: Some(2_300_000_000_000),
-    });
+    }));
     let shown = format!(
         "{}Type the import number to confirm: 2\n{}",
         prune_plan(&doc, &TTY),

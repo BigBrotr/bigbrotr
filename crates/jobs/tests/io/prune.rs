@@ -1,9 +1,71 @@
-//! `prune --import` after a real import (docs/spec/data.md#prune, "One import run").
+//! `prune` beside a real import and after one (docs/spec/collect.md#prune-pause; docs/spec/data.md#prune, "One import
+//! run").
 
-use bigbrotr_store::ops::prune::{self, Action};
+use std::time::Duration;
 
-use crate::fixture::{CUT, NOV, stored};
-use crate::import::{Here, line, write_dump};
+use bigbrotr_store::ops::prune::{self, Action, History, Month};
+use bigbrotr_store::pg::rows::governor::Bulk;
+
+use crate::fixture::{CUT, NOV, OCT, stored};
+use crate::import::{Here, collect, governor, line, session, write_dump};
+
+// Property: an import that waits for the go-ahead under a disk guard does not hold up `prune --before`, the way out of a
+// full disk: with no block written it frees its job lock for the prune, which removes the month and ends `done`, and then
+// takes the lock again and writes every row. Collect plays its part of the pause here: once the import has given way it
+// frees its own lock. Source of truth: docs/spec/flow.md#disk, docs/spec/collect.md#prune-pause (step 3), the locks of
+// `pg_locks` and the lines written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passes_an_import_that_waits() {
+    let here = Here::new().await;
+    let [old, new] = ["old.jsonl", "new.jsonl"].map(|name| here.file(name));
+    let e = |at| line(&stored(1, at, 1, &[], "a line", CUT));
+    write_dump(&old, &[e(OCT), e(OCT + 1)]);
+    write_dump(&new, &[e(NOV), e(NOV + 1)]);
+    here.import(&old, Some("old")).await.unwrap();
+
+    let guarded = collect(&here.db).await;
+    governor(&guarded, Bulk::Stop).await;
+    let watcher = session(&here.db).await;
+    let import_lock = async |held: bool| {
+        let sql = "SELECT count(*) > 0 FROM pg_locks WHERE locktype = 'advisory' AND granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((classid::bigint << 32) | objid::bigint) = hashtext('import:2')::bigint";
+        while watcher.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) != held {}
+    };
+    let pruned = async {
+        import_lock(true).await;
+        let month = Month::parse("2026-11").unwrap();
+        let prune = prune::before(
+            here.db.store(),
+            month,
+            History::LiveOnly,
+            Some("2026-11"),
+            false,
+        );
+        let given_way = async {
+            import_lock(false).await;
+            let blocks = "SELECT count(*)::text FROM batch WHERE writer = 'import:2'";
+            assert_eq!(here.pg(blocks).await, ["0"]);
+            drop(guarded);
+        };
+        tokio::join!(prune, given_way).0.unwrap()
+    };
+    let both = async { tokio::join!(here.import(&new, Some("new")), pruned) };
+    let (import, pruned) = tokio::time::timeout(Duration::from_secs(120), Box::pin(both))
+        .await
+        .expect("the import gives way and the prune ends");
+
+    assert_eq!((pruned.id, pruned.months), (Some(1), vec![202_610]));
+    let (report, _) = import.unwrap();
+    assert_eq!((report.import_id, report.events.new), (2, 2));
+    let events = "SELECT toString(created_at) FROM events FINAL";
+    assert_eq!(
+        here.ch(events).await,
+        [NOV, NOV + 1].map(|at| at.to_string())
+    );
+    let log = "SELECT concat(what, ' ', state) FROM prune_log FINAL";
+    assert_eq!(here.ch(log).await, ["months done"]);
+}
 
 // Property: once `prune --import 2` has removed an import, the same command imports the same file again, as a new run that
 // writes every row: the run that is gone does not answer "nothing to do". An event that import 1 brought too was never

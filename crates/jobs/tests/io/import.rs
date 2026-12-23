@@ -145,7 +145,7 @@ impl Here {
     }
 
     /// The lines of a PostgreSQL query of one text column, sorted.
-    async fn pg(&self, sql: &str) -> Vec<String> {
+    pub(crate) async fn pg(&self, sql: &str) -> Vec<String> {
         let rows = self.db.postgres().query(sql, &[]).await.unwrap();
         let mut rows: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
         rows.sort();
@@ -455,7 +455,7 @@ async fn waits_and_syncs() {
     assert!(batches().await.len() > before.len());
 }
 
-async fn session(db: &TempDb) -> Client {
+pub(crate) async fn session(db: &TempDb) -> Client {
     let (pg, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
         .unwrap();
@@ -464,7 +464,7 @@ async fn session(db: &TempDb) -> Client {
 }
 
 /// The session of collect: while it holds the collect lock, the go-ahead is the `governor` row.
-async fn collect(db: &TempDb) -> Client {
+pub(crate) async fn collect(db: &TempDb) -> Client {
     let pg = session(db).await;
     pg.batch_execute("SELECT pg_advisory_lock(x'6262636f6c6c6563'::bigint)")
         .await
@@ -494,7 +494,7 @@ async fn waiting(pg: &Client, table: &str) {
 }
 
 /// Writes a fresh `governor` row with the go-ahead `bulk`.
-async fn governor(pg: &Client, bulk: Bulk) {
+pub(crate) async fn governor(pg: &Client, bulk: Bulk) {
     let row = Governor {
         at: SystemTime::now(),
         credit: 0,

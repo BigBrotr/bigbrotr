@@ -682,7 +682,7 @@ impl Work<'_> {
     }
 
     async fn events(&mut self, export: &Export, file: &FileEntry, n: u64) -> Result<(), Stop> {
-        run::may_start(self.run.job).await;
+        self.may_start().await?;
         let (block, tally) = export
             .events(self.run.job, file, &self.admission, &mut self.rejects)
             .await?;
@@ -698,7 +698,7 @@ impl Work<'_> {
         placeholder: &str,
         n: u64,
     ) -> Result<(), Stop> {
-        run::may_start(self.run.job).await;
+        self.may_start().await?;
         let (block, rows) = export
             .sightings(self.run.job, file, relays, placeholder)
             .await?;
@@ -719,7 +719,7 @@ impl Work<'_> {
         placeholder: &str,
         n: u64,
     ) -> Result<(), Stop> {
-        run::may_start(self.run.job).await;
+        self.may_start().await?;
         let events = export.unseen(self.run.job, file).await?;
         let mut block = Block::default();
         if !events.is_empty() {
@@ -743,7 +743,7 @@ impl Work<'_> {
             .await
             .map_err(Stop::Disk)?;
         loop {
-            run::may_start(self.run.job).await;
+            self.may_start().await?;
             let block = lines
                 .block(
                     &self.admission,
@@ -782,6 +782,17 @@ impl Work<'_> {
         let sql = include_str!("sql/in_record.sql");
         let rows = run::rows(self.run.job, sql, &params, "import.sightings").await?;
         Ok(rows.first().copied().unwrap_or_default())
+    }
+
+    /// Waits for the go-ahead before a block. The wait has no bound under a disk guard, and the run holds its job lock: so it
+    /// gives way to each prune, which is the way out of a full disk (docs/spec/flow.md#disk).
+    async fn may_start(&self) -> Result<(), Stop> {
+        let job = self.run.job;
+        while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
+            self.writer.give_way().await?;
+            tokio::time::sleep(run::GO_AHEAD_POLL).await;
+        }
+        Ok(())
     }
 
     /// Writes `block` with the checkpoint after it: `done`, and the counts that `add` takes from what was written.
