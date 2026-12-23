@@ -622,6 +622,74 @@
         "parts_max"
       ]
     },
+    "HeavyMigration": {
+      "description": "The rewrite of a heavy migration (docs/spec/cli.md#migrate).",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "The size of all of them on disk.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "missing_free_bytes": {
+          "description": "The free space that the next partition still needs; null when there is room.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "name": {
+          "description": "`NNNN_<name>`, the name that `bigbrotr migrate --confirm` takes.",
+          "type": "string"
+        },
+        "partitions": {
+          "description": "The partitions of its tables that hold rows.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "partitions_done": {
+          "description": "Those in the new form.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/HeavyState"
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "partitions",
+        "partitions_done",
+        "bytes"
+      ]
+    },
+    "HeavyState": {
+      "oneOf": [
+        {
+          "enum": [
+            "queued",
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "It asks for `bigbrotr migrate --confirm`.",
+          "const": "waiting",
+          "type": "string"
+        },
+        {
+          "description": "The engine refused a statement: the same command queues it again.",
+          "const": "failed",
+          "type": "string"
+        }
+      ]
+    },
     "HistoryLeft": {
       "description": "When history ends (docs/spec/deploy.md#history-days).",
       "type": "object",
@@ -789,6 +857,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/KeepNext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "migration": {
+          "description": "The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is\nnone.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeavyMigration"
             },
             {
               "type": "null"

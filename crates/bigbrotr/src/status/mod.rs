@@ -118,6 +118,8 @@ pub(crate) async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, 
 pub(crate) const SETUP: &str = "setup";
 /// The key of the kind of the backup target in the same `fields`: null with no target.
 pub(crate) const BACKUP_TARGET: &str = "backup_target";
+/// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
+pub(crate) const MIGRATION: &str = "migration";
 /// The `alert_state` row of the last heartbeat request.
 pub(crate) const HEARTBEAT: &str = "heartbeat";
 
@@ -154,7 +156,7 @@ pub(crate) fn setup_gaps(backup: bool, notify: bool, heartbeat: bool) -> Vec<Set
 }
 
 /// The key `key` of the `fields` of a role; `None` when the role wrote none, or another shape (an older build).
-fn field<T: serde::de::DeserializeOwned>(row: &RoleStatus, key: &str) -> Option<T> {
+pub(crate) fn field<T: serde::de::DeserializeOwned>(row: &RoleStatus, key: &str) -> Option<T> {
     serde_json::from_value(row.fields.get(key)?.clone()).ok()
 }
 
@@ -192,6 +194,7 @@ fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
         keep: None,
         text_index: None,
         rank: None,
+        migration: field(row, MIGRATION),
     }
 }
 

@@ -267,6 +267,36 @@ pub struct MaintainStatus {
     pub text_index: Option<TextIndex>,
     /// Null with no seeds, and before v0.10.
     pub rank: Option<RankRun>,
+    /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
+    /// none.
+    pub migration: Option<HeavyMigration>,
+}
+
+/// The rewrite of a heavy migration (docs/spec/cli.md#migrate).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeavyMigration {
+    /// `NNNN_<name>`, the name that `bigbrotr migrate --confirm` takes.
+    pub name: String,
+    pub state: HeavyState,
+    /// The partitions of its tables that hold rows.
+    pub partitions: u64,
+    /// Those in the new form.
+    pub partitions_done: u64,
+    /// The size of all of them on disk.
+    pub bytes: u64,
+    /// The free space that the next partition still needs; null when there is room.
+    pub missing_free_bytes: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum HeavyState {
+    /// It asks for `bigbrotr migrate --confirm`.
+    Waiting,
+    Queued,
+    Running,
+    /// The engine refused a statement: the same command queues it again.
+    Failed,
 }
 
 /// The month that `keep` removes next: `status` prints "keep removes 2025-06 in 23 h (keep = 18 months)".

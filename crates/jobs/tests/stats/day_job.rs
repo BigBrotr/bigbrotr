@@ -264,8 +264,8 @@ async fn days_oldest_first() {
     assert_eq!(rig.read("SELECT sum(n) FROM author_kind").await, ["10"]);
 }
 
-/// What the pass wrote: every row of the three working tables.
-pub(crate) async fn working(rig: &Rig) -> [Vec<String>; 3] {
+/// What the pass wrote: every row of the working tables, those of `day_tags` added up by their key.
+pub(crate) async fn working(rig: &Rig) -> [Vec<String>; 4] {
     let rows = async |table: &str| {
         let columns = "* REPLACE (hex(id) AS id, hex(pubkey) AS pubkey)";
         rig.read(&format!("SELECT {columns} FROM {table} ORDER BY ALL"))
@@ -275,6 +275,11 @@ pub(crate) async fn working(rig: &Rig) -> [Vec<String>; 3] {
         rows("day_pairs").await,
         rows("day_events").await,
         rows("day_new").await,
+        rig.read(
+            "SELECT facet, value, hex(pk8), day, kind, fi, sum(n) FROM day_tags \
+             GROUP BY facet, value, pk8, day, kind, fi ORDER BY ALL",
+        )
+        .await,
     ]
 }
 
@@ -353,10 +358,11 @@ async fn slices_equal_one_pass() {
         .unwrap();
     let one = working(&rig).await;
     let slices = "SELECT extract(query_id, '^bulk:[^:]+:(.+)[.]') AS k, query FROM system.query_log \
-                  WHERE type = 'QueryFinish' AND current_database = ? AND k IN ('day_pairs', 'day_events', 'day_new') \
+                  WHERE type = 'QueryFinish' AND current_database = ? AND k IN ('day_pairs', 'day_events', 'day_new', 'day_tags') \
                   ORDER BY query_start_time_microseconds";
-    let logged: Vec<(String, String)> = rig.db.query_log(slices, 3).await;
-    assert_eq!(logged.len(), 3);
+    // Each slice is five statements: `day_new` takes one for the kinds whose content is read and one for the others.
+    let logged: Vec<(String, String)> = rig.db.query_log(slices, 5).await;
+    assert_eq!(logged.len(), 5);
     day::pass(rig.job(), &session, (day, day), K).await.unwrap();
     assert_eq!(working(&rig).await, one);
 
@@ -371,17 +377,19 @@ async fn slices_equal_one_pass() {
     let expected: Vec<String> = exp.iter().map(|e| e.1.to_string()).collect();
     assert_eq!(got, [expected, vec!["0".to_owned(); 2]].concat());
 
-    let logged: Vec<(String, String)> = rig.db.query_log(slices, 3 + 3 * 8).await;
+    let logged: Vec<(String, String)> = rig.db.query_log(slices, 5 + 5 * 8).await;
     let bounds = |kind: &str| -> Vec<(u64, u64)> {
-        logged[3..]
+        logged[5..]
             .iter()
             .filter(|(k, _)| k == kind)
             .map(|(_, query)| bounds(query))
             .collect()
     };
-    let slices = bounds("day_new");
-    assert_eq!(bounds("day_pairs"), slices);
+    let slices = bounds("day_pairs");
     assert_eq!(bounds("day_events"), slices);
+    assert_eq!(bounds("day_tags"), slices);
+    let twice: Vec<(u64, u64)> = slices.iter().flat_map(|&s| [s, s]).collect();
+    assert_eq!(bounds("day_new"), twice);
     assert!(slices.len() > 8, "{slices:?}");
     let mut rows = 0;
     for pair in slices.windows(2) {

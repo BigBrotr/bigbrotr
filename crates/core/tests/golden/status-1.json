@@ -100,7 +100,8 @@
       ],
       "keep": null,
       "text_index": null,
-      "rank": null
+      "rank": null,
+      "migration": null
     }
   },
   "seen": {

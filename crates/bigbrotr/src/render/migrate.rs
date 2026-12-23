@@ -226,7 +226,8 @@ mod tests {
     }
 
     /// The heavy migration of the example of docs/spec/cli.md#migrate: 88 partitions, 310 GB on disk, the largest
-    /// 6 GB, 2.3 TB free, an estimate of 3,100 s (310 GB at 100 MB/s).
+    /// 4.29 GB, 2.3 TB free, an estimate of 3,100 s (310 GB at 100 MB/s). It needs 22.67 GB: the history guard at the
+    /// floor of `disk_free_min`, 5/3 × 10 GB, and 1.4 × the largest partition.
     fn heavy() -> Planned {
         Planned {
             kind: Kind::Heavy,
@@ -234,7 +235,7 @@ mod tests {
             partitions: 88,
             rows: 1_412_000_000,
             bytes: 310_000_000_000,
-            needs_free_bytes: 6_000_000_000,
+            needs_free_bytes: 22_672_666_666,
             free_bytes: Some(2_300_000_000_000),
             estimate_s: 3_100,
             ..online("clickhouse", "0014_tags_codec")
@@ -330,7 +331,7 @@ mod tests {
              \x20 ch 0013_checks_profile  online  < 1 s\n\
              \x20 ch 0014_tags_codec      heavy   about 51 min 40 s\n\
              \x20    88 partitions · 1,412,000,000 rows · 310.00 GB\n\
-             \x20    needs 6.00 GB free at most, one partition at a time\n\
+             \x20    needs 22.67 GB free at most, one partition at a time\n\
              \x20    free now 2.30 TB ✓\n\
              backup  ✗ pre-0.5.0 missing: migrate refuses without it\n\
              \x20 bigbrotr backup run --tag pre-0.5.0\n\
@@ -346,7 +347,7 @@ mod tests {
              \x20 ch 0013_checks_profile  online  < 1 s\n\
              \x20 ch 0014_tags_codec      heavy   about 51 min 40 s\n\
              \x20    88 partitions · 1412000000 rows · 310.00 GB\n\
-             \x20    needs 6.00 GB free at most, one partition at a time\n\
+             \x20    needs 22.67 GB free at most, one partition at a time\n\
              \x20    free now 2.30 TB ok\n\
              backup  error: pre-0.5.0 missing: migrate refuses without it\n\
              \x20 bigbrotr backup run --tag pre-0.5.0\n\

@@ -97,8 +97,8 @@ async fn level_raise_marks() {
 }
 
 // Property: a raise of kind 1 from `lean` to `full` writes one mark, for `facet_month`, and one of kind 5 from `meta`
-// writes one for `facet_month` beside that of `deletion`; a raise with its mark is not marked again, and a lowered level
-// marks nothing. One day after the raise the trigger rebuilds the two tables: an event whose richer row came meanwhile
+// writes one for `facet_month` and one for `facet_day` beside that of `deletion`; a raise with its mark is not marked again, and a lowered level
+// marks nothing. One day after the raise the trigger rebuilds the three tables: an event whose richer row came meanwhile
 // moves to its new level in the facet `level`, and stays in the cells of the other facets; every mark is `done`. Source
 // of truth: docs/spec/statistics.md#level-raise, and the rows written here.
 #[tokio::test]
@@ -124,6 +124,7 @@ async fn facet_month_marked() {
             "hour 5 48 1".to_owned(),
             format!("level 1 {note} 1"),
             format!("level 5 {request} 1"),
+            "note 1 note 1".to_owned(),
             "size 1 1 1".to_owned(),
             "size 5 1 1".to_owned(),
         ]
@@ -141,8 +142,10 @@ async fn facet_month_marked() {
     rig.run(D).await;
     let second = format!("facet_month 5 waiting 0 {} false", T + 2);
     assert_eq!(marks(&rig, "facet_month").await, [first, second]);
-    let request_mark = format!("deletion 5 waiting 0 {} false", T + 2);
-    assert_eq!(marks(&rig, "deletion").await, [request_mark]);
+    for table in ["deletion", "facet_day"] {
+        let mark = format!("{table} 5 waiting 0 {} false", T + 2);
+        assert_eq!(marks(&rig, table).await, [mark]);
+    }
 
     rig.write(&[note, request.level("lean")]).await;
     let report = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
@@ -155,8 +158,126 @@ async fn facet_month_marked() {
     let rebuilt = rig.db.postgres().query_one(epochs, &[]).await.unwrap();
     assert_eq!(
         rebuilt.get::<_, Vec<String>>(0),
-        ["deletion", "facet_month"]
+        ["deletion", "facet_day", "facet_month"]
     );
     let again = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
     assert!(again.is_none(), "{again:?}");
+}
+
+// Property: a raise of kind 30023 from `meta` to `full` marks both tables of the tag facets; one of kind 30078 from
+// `lean` to `full` brings no tag that was not there, so it marks `facet_month` only, whose facet `level` it changes.
+// Source of truth: docs/spec/statistics.md#level-raise, and the rows of `config_log` written here.
+#[tokio::test]
+async fn facet_tables_marked() {
+    let rig = Rig::new().await;
+    let low = r#"{"30023":"meta","30078":"lean","default":"full"}"#;
+    levels(&rig, T, low).await;
+    let tags = r#"{"30023":"full","30078":"lean","default":"full"}"#;
+    levels(&rig, T + 1, tags).await;
+    levels(&rig, T + 2, r#"{"default":"full"}"#).await;
+    rig.run(D).await;
+    let mark = |table: &str, kind: u16, at: u64| format!("{table} {kind} waiting 0 {at} false");
+    assert_eq!(
+        marks(&rig, "facet_month").await,
+        [
+            mark("facet_month", 30_023, T + 1),
+            mark("facet_month", 30_078, T + 2)
+        ]
+    );
+    assert_eq!(
+        marks(&rig, "facet_day").await,
+        [mark("facet_day", 30_023, T + 1)]
+    );
+}
+
+// Property: a raise of kind 1, 7 or 1984 from `meta` marks `author_counts`, whose counts read their tags; a raise of
+// kind 3 from `meta`, or of kind 7 from `lean`, does not. Source of truth: docs/spec/statistics.md#level-raise, and the
+// rows of `config_log` written here.
+#[tokio::test]
+async fn marks_author_counts() {
+    let rig = Rig::new().await;
+    levels(&rig, T, r#"{"3":"meta","7":"lean","default":"full"}"#).await;
+    levels(&rig, T + 1, r#"{"default":"full"}"#).await;
+    rig.run(D).await;
+    assert_eq!(marks(&rig, "author_counts").await, [""; 0]);
+    levels(&rig, T + 2, r#"{"7":"meta","default":"full"}"#).await;
+    levels(&rig, T + 3, r#"{"default":"full"}"#).await;
+    rig.run(D).await;
+    let raised = format!("author_counts 7 waiting 0 {} false", T + 3);
+    assert_eq!(marks(&rig, "author_counts").await, [raised.as_str()]);
+    levels(
+        &rig,
+        T + 4,
+        r#"{"1":"meta","1984":"meta","1111":"meta","default":"full"}"#,
+    )
+    .await;
+    levels(&rig, T + 5, r#"{"1111":"meta","default":"lean"}"#).await;
+    rig.run(D).await;
+    let mark = |kind: u16| format!("author_counts {kind} waiting 0 {} false", T + 5);
+    assert_eq!(
+        marks(&rig, "author_counts").await,
+        [mark(1), raised, mark(1984)]
+    );
+}
+
+// Property: richer rows that came after the rebuild of a mark queue nothing while that rebuild is six days old. At seven
+// days, to the second, `deletion` is built again: it holds the targets of the richer request, as a rebuild of the same
+// record from nothing gives them, `late` is 0 and nothing runs again. The mark of another kind stays as it is. Source of truth: docs/spec/statistics.md#level-raise, rule 4, the request written here, and a
+// second record.
+#[tokio::test]
+async fn late_rebuild_after_7_days() {
+    let rows = "SELECT * FROM deletion FINAL ORDER BY ALL";
+    let request = |level: &'static str| {
+        let e = Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D).level(level);
+        let targets = [hex32(3, 3), hex32(3, 4)];
+        let tags = if level == "meta" { &[][..] } else { &targets };
+        tags.iter().fold(e, |e, id| e.tag(&["e", id]))
+    };
+    let rig = crate::rebuild::rig().await;
+    rig.write(&[
+        request("meta"),
+        Ev::new(1, &hex32(1, 1), T, &hex32(3, 3), D),
+    ])
+    .await;
+    rig.run(D).await;
+    assert_eq!(rig.read(rows).await, [""; 0]);
+    rig.write(&[request("full")]).await;
+    let secs = |day: i32| {
+        let at = after(day).duration_since(std::time::UNIX_EPOCH);
+        at.unwrap().as_secs()
+    };
+    rig.pg(&format!(
+        "INSERT INTO level_raise (tbl, kind, raised, state, late, rebuilt_at) VALUES \
+         ('deletion', 5, to_timestamp({T}), 'done', 3, to_timestamp({})), \
+         ('deletion', 62, to_timestamp({T}), 'done', 0, to_timestamp({}))",
+        secs(D - 6),
+        secs(D - 6)
+    ))
+    .await;
+    let trigger = async || rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
+    let mark = |kind: u16, late: u32| format!("deletion {kind} done {late} {T} true");
+    assert!(trigger().await.is_none());
+    rig.pg(
+        "UPDATE level_raise SET rebuilt_at = rebuilt_at - interval '1 day' + interval '1 second'",
+    )
+    .await;
+    assert!(trigger().await.is_none());
+    assert_eq!(marks(&rig, "deletion").await, [mark(5, 3), mark(62, 0)]);
+
+    rig.pg("UPDATE level_raise SET rebuilt_at = rebuilt_at - interval '1 second'")
+        .await;
+    assert!(trigger().await.unwrap().failed.is_empty());
+    assert_eq!(marks(&rig, "deletion").await, [mark(5, 0), mark(62, 0)]);
+    let fresh = Rig::new().await;
+    fresh
+        .write(&[
+            request("full"),
+            Ev::new(1, &hex32(1, 1), T, &hex32(3, 3), D),
+        ])
+        .await;
+    fresh.run(D).await;
+    let got = rig.read(rows).await;
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got, fresh.read(rows).await);
+    assert!(trigger().await.is_none());
 }

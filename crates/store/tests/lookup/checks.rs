@@ -725,14 +725,17 @@ async fn certificate_expiring() {
     }
 }
 
+/// The `nip11` rows of one relay: the age of each in hours and its hash without the volatile fields (`-`: a failed
+/// check); and the age of the row that `Nip11Changed` names.
+type Changes = (&'static str, &'static [(i64, char)], Option<i64>);
+
 // Property: `Nip11Changed` names the newest `nip11` row whose document differs, by its hash without the volatile fields,
 // from the document before it, while that row is less than 24 h old; a check with no document is no change, nor is the
 // first document. Source of truth: docs/spec/census.md#reading, the sequences below.
 #[tokio::test]
 async fn nip11_changed() {
     let db = fixture::database().await;
-    // the age of each row in hours and its hash without the volatile fields; '-': a failed check
-    let cases: [(&str, &[(i64, char)], Option<i64>); 8] = [
+    let cases: [Changes; 8] = [
         (
             "one change",
             &[(9, 'A'), (6, 'A'), (3, 'B'), (2, 'B')],
