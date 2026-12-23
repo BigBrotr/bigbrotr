@@ -12,6 +12,7 @@ use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::{Error, Store, interrupt};
 
 use crate::cli::{Failure, Global, Out};
+use crate::login::User;
 use crate::render::inert;
 
 pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
@@ -34,7 +35,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
         Ok(file) => file,
         Err(code) => return code,
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

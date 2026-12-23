@@ -1,6 +1,6 @@
 //! Load test row 0, completeness (docs/spec/code.md#load-test): the served log of the replay server against
 //! `sightings FINAL`, by the harness's own SQL, never through `doctor`. A pair served and with no sighting for that
-//! relay is `missing`, but an id that an `ok` `neg` session counted unserved (docs/spec/collect.md#nip77); a sighting
+//! relay is `missing`, but an id that a `neg` session which covers its window counted unserved (docs/spec/collect.md#nip77); a sighting
 //! of a pair that the log never holds is `extra`. During row 3 also each `ok` history session against every event
 //! that its relay holds in the session's window, read from the history store (`held`).
 
@@ -70,7 +70,11 @@ pub fn load(ch: &Ch, harness: &str, step: u32, lines: &[u8]) -> io::Result<()> {
 /// shares no code with collect, so it holds the limit itself.
 const UNSERVED_LIST: u64 = 100;
 
-/// The result of row 0 for one step. `unserved` counts the pairs with no sighting that an `ok` `neg` session
+/// The `sessions` rows that cover their window whole: an `ok` one, and a `neg` one that the room of `wanted` cut, whose
+/// window is the stretch of the pieces that it finished (docs/spec/collect.md#nip77, "Pieces").
+const COVERS: &str = "(status = 'ok' OR method = 'neg' AND status = 'no_credit' AND t_from < t_to)";
+
+/// The result of row 0 for one step. `unserved` counts the pairs with no sighting that a `neg` session of `COVERS`
 /// counted unserved: they are not in `missing`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Completeness {
@@ -96,9 +100,9 @@ pub fn check(
 /// `check`, with `missing` over the lines of the served log whose `relay` (the registry id, 0 for a URL with none)
 /// and `method` hold the condition `keep`: row 0 during row 5 leaves out the hostile relays, whose announced ids and
 /// false signatures are lines of the served log that no sighting may answer; row 5 judges them by its own parts. Row 0
-/// during row 3 leaves out the `neg` lines: its `ok` sessions are judged against the store (`held`).
+/// during row 3 leaves out the `neg` lines: the sessions of `COVERS` are judged against the store (`held`).
 ///
-/// An `ok` `neg` session S of relay R may end with ids that R announced and never served
+/// A `neg` session S of `COVERS` of relay R may end with ids that R announced and never served
 /// (docs/spec/collect.md#nip77): A(S) are the ids that the log has R announce (`neg`) between the `started` and the
 /// `ended` of S, with no sighting on R and no body served by R (a body served and not recorded is lost, whatever a
 /// session says). With `missing` of S at most the list limit, the ids of A(S) in its `unserved` are exempt when they
@@ -274,11 +278,11 @@ fn sighted(record: &str) -> String {
 /// The pairs of the store that `held` loads into ClickHouse at once: at most about 64 MB of TSV.
 const HELD_PIECE: usize = 64 << 20;
 
-/// Row 0 over held history (docs/spec/code.md#load-row3): every closed `ok` history session (`req` or `neg`) of a relay
+/// Row 0 over held history (docs/spec/code.md#load-row3): every history session of `COVERS` (`req` or `neg`) of a relay
 /// of the store against every event that the relay holds in the session's window `[t_from, t_to)`, read from `store`
 /// into the harness table `history` (`create`) in pieces. `relays` pairs the registry id of each relay of the store
-/// with its rank in the store. A held pair with no sighting of that relay and id is `missing`, but one that an `ok`
-/// `neg` session of its window counted unserved (docs/spec/collect.md#nip77): when the pairs of that session without a
+/// with its rank in the store. A held pair with no sighting of that relay and id is `missing`, but one that a `neg`
+/// session of its window counted unserved (docs/spec/collect.md#nip77): when the pairs of that session without a
 /// sighting are at most its `missing`, those in its `unserved` are exempt, and all of them when its `missing` is above
 /// the limit of that list. An exempt pair counts in `unserved`. A sighting counts whenever it was written, also after
 /// the session row. `extra` is a check of the served log alone, so it is 0 here.
@@ -297,7 +301,7 @@ pub fn held(
     let ids: Vec<String> = relays.iter().map(|(id, _)| id.to_string()).collect();
     let ids = ids.join(", ");
     let sessions = ch.query(&format!(
-        "SELECT id, relay, t_from, t_to FROM {record}.sessions FINAL WHERE status = 'ok' \
+        "SELECT id, relay, t_from, t_to FROM {record}.sessions FINAL WHERE {COVERS} \
          AND method IN ('req', 'neg') AND t_from < t_to AND relay IN ({ids}) FORMAT TSV"
     ))?;
     let load = |piece: &mut Vec<u8>| {
@@ -346,7 +350,7 @@ pub fn held(
     let judged = format!(
         "SELECT l.relay AS relay, l.id AS id, max(k.method = 'neg' AND l.n <= k.missing \
          AND (k.missing > {UNSERVED_LIST} OR has(k.unserved, l.id))) AS exempt FROM ({lacking}) AS l \
-         INNER JOIN (SELECT id, method, missing, unserved FROM {record}.sessions FINAL WHERE status = 'ok') AS k \
+         INNER JOIN (SELECT id, method, missing, unserved FROM {record}.sessions FINAL WHERE {COVERS}) AS k \
          ON l.session = k.id GROUP BY relay, id"
     );
     let counts = ch.query(&format!(
@@ -367,7 +371,7 @@ pub fn held(
     })
 }
 
-/// The pairs `(relay, id)` that an `ok` `neg` session exempts, as `check_where` says. The pairs with only `neg`
+/// The pairs `(relay, id)` that a `neg` session of `COVERS` exempts, as `check_where` says. The pairs with only `neg`
 /// lines are grouped over the lines of the ids that have one, never over the whole log.
 fn exempt(record: &str, harness: &str, sighted: &str) -> String {
     let only_announced = format!(
@@ -382,7 +386,7 @@ fn exempt(record: &str, harness: &str, sighted: &str) -> String {
          INNER JOIN {harness}.relay_map AS m ON s.url = m.url WHERE s.method = 'neg') AS a \
          INNER JOIN (SELECT id, relay, missing, unserved, toUnixTimestamp64Milli(started) AS started_ms, \
          toUnixTimestamp64Milli(ended) AS ended_ms FROM {record}.sessions FINAL \
-         WHERE method = 'neg' AND status = 'ok') AS k ON a.relay = k.relay \
+         WHERE method = 'neg' AND {COVERS}) AS k ON a.relay = k.relay \
          WHERE a.ms >= k.started_ms AND a.ms <= k.ended_ms"
     );
     // Per session: `held` the ids of A(S), `listed_held` those in its `unserved`.

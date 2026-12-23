@@ -458,7 +458,7 @@ async fn copies_against_replay() {
     let relays = relays(&db, &net, RELAYS).await;
     let mut role = Role::start(&db, Counter::from(1_000), calm(), Hot::Every).await;
     *admit::write_map(&role.map) =
-        super::super::super::load_map(&db.store_as("collect").await, now_ms(), true)
+        super::super::super::load_map(&db.store_as("collect").await, now_ms())
             .await
             .unwrap();
     for (relay, url) in &relays {

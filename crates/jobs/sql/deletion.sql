@@ -2,7 +2,7 @@
 -- of day_new. A target is stored whoever its author is: the read keeps those of the author of the request. An e target
 -- is an id in lower-case hex: the bytes of another text are no id. The rows with readded = 1 too: a mark is about a stored
 -- event, and counts nothing.
-INSERT INTO deletion_next
+INSERT INTO deletion_next (tk, target, author, scope, del_ca)
 SELECT if(t[1] = 'e', 'e', 'a') AS tk, if(t[1] = 'e', unhex(t[2]), t[2]) AS target, pubkey, '', max(created_at)
 FROM day_new ARRAY JOIN tags AS t
 WHERE kind = 5 AND length(t) >= 2

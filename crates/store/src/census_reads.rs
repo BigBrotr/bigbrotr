@@ -2,10 +2,12 @@
 //! of each relay's state log, the due candidates, the evidence rows of a time range (docs/spec/census.md#health-evidence),
 //! the rounds and the canary counts (docs/spec/census.md#canary), the stored versions of the NIP-11 documents
 //! (docs/spec/census.md#check-result), the last checks of a 6 h cadence and the stored certificates and address data
-//! (docs/spec/census.md#checks), and the connection budget of a URL that has no relay row yet
-//! (docs/spec/collect.md#limits, on `Coordination`). Typed rows with the enums of `core`: a word that no enum holds
-//! fails the read, except a stored URL that the URL rules refuse, which fails only its relay.
+//! (docs/spec/census.md#checks), the rows of the write probe (docs/spec/census.md#write-probe), and the connection
+//! budget of a URL that has no relay row yet (docs/spec/collect.md#limits, on `Coordination`). Typed rows with the
+//! enums of `core`: a word that no enum holds fails the read, except a stored URL that the URL rules refuse, which fails
+//! only its relay.
 
+use std::collections::HashMap;
 use std::net::Ipv6Addr;
 use std::time::SystemTime;
 
@@ -22,7 +24,7 @@ use crate::coverage::unix_ms;
 use crate::pg::Again;
 use crate::pg::rows::candidate::{self, Candidate};
 use crate::pg::rows::relay_state::Change;
-use crate::writer::{CheckKind, CheckRow};
+use crate::writer::{CheckKind, CheckRow, ProbeSlot};
 use crate::{Error, Store, ch_error, pg_error};
 
 type BoxError = Box<dyn std::error::Error + Sync + Send>;
@@ -150,6 +152,24 @@ pub struct StoredDoc {
     /// Only of a row whose facts older rules made (`Store::stored_docs`).
     pub body: Option<String>,
 }
+
+/// One `write` or `retained` row of the write probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProbeRow {
+    pub relay: RelayId,
+    /// `Write` or `Retained`.
+    pub kind: CheckKind,
+    pub at_ms: i64,
+    pub status: CheckStatus,
+    pub reason: Option<CheckReason>,
+    /// `write`: the answer came after the `AUTH` of the probe.
+    pub authed: bool,
+    pub event: Option<[u8; 32]>,
+    pub slot: Option<ProbeSlot>,
+}
+
+/// The newest rows of each check type that `Store::probe_rows` reads of a relay: the writes of two days.
+const PROBE_ROWS: u8 = 8;
 
 impl Store {
     /// Each `active` or `dormant` relay with a host, from one statement (one snapshot), in id order. The import
@@ -687,6 +707,97 @@ impl Store {
             out.extend(rows.into_iter().map(|r| Ipv6Addr::from(r.ip)));
         }
         Ok(out)
+    }
+}
+
+impl Store {
+    /// The `write` and `retained` rows of each relay since `from`, the newest `PROBE_ROWS` of each type, oldest first.
+    pub async fn probe_rows(&self, from: SystemTime) -> Result<Vec<ProbeRow>, Error> {
+        #[derive(clickhouse::Row, Deserialize)]
+        struct R {
+            relay: u32,
+            is_write: bool,
+            at_ms: i64,
+            status_word: String,
+            reason_word: String,
+            authed: bool,
+            probe_event: Option<[u8; 32]>,
+            slot_word: String,
+        }
+        let at = "read the rows of the write probe";
+        let rows: Vec<R> = self
+            .clickhouse()
+            .query(
+                "SELECT * FROM ( \
+                   SELECT relay, type = 'write' AS is_write, toUnixTimestamp64Milli(at) AS at_ms, \
+                     toString(status) AS status_word, toString(reason) AS reason_word, auth_challenge = 1 AS authed, \
+                     probe_event, toString(probe_slot) AS slot_word \
+                   FROM checks \
+                   WHERE type IN ('write', 'retained') AND at >= fromUnixTimestamp64Milli(?) \
+                   ORDER BY relay, is_write, at_ms DESC LIMIT ? BY relay, is_write) \
+                 ORDER BY at_ms, relay, is_write",
+            )
+            .bind(unix_ms(from))
+            .bind(PROBE_ROWS)
+            .fetch_all()
+            .await
+            .map_err(ch_error(at))?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(ProbeRow {
+                    relay: RelayId(r.relay),
+                    kind: match r.is_write {
+                        true => CheckKind::Write,
+                        false => CheckKind::Retained,
+                    },
+                    at_ms: r.at_ms,
+                    status: word(&r.status_word, at)?,
+                    reason: reason(&r.reason_word, at)?,
+                    authed: r.authed,
+                    event: r.probe_event,
+                    slot: match r.slot_word.as_str() {
+                        "h" => Some(ProbeSlot::H),
+                        "d" => Some(ProbeSlot::D),
+                        _ => None,
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// The facts of the newest NIP-11 document of each of `relays`, given with its host, as the JSON object of
+    /// `docs.facts`; a relay with no document is not here.
+    pub async fn nip11_facts(
+        &self,
+        relays: &[(RelayId, u32)],
+    ) -> Result<Vec<(RelayId, String)>, Error> {
+        #[derive(clickhouse::Row, Deserialize)]
+        struct R {
+            sha256: [u8; 32],
+            facts: String,
+        }
+        let versions = self.doc_versions(relays).await?;
+        let mut facts = HashMap::new();
+        for versions in versions.chunks(KEYS) {
+            let docs: Vec<String> = versions
+                .iter()
+                .map(|(_, v)| format!("unhex('{}')", hex::encode(v.doc)))
+                .collect();
+            let rows: Vec<R> = self
+                .clickhouse()
+                .query(&format!(
+                    "SELECT sha256, facts FROM docs FINAL WHERE sha256 IN ({})",
+                    docs.join(", ")
+                ))
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the facts of the documents"))?;
+            facts.extend(rows.into_iter().map(|r| (r.sha256, r.facts)));
+        }
+        Ok(versions
+            .into_iter()
+            .filter_map(|(relay, v)| Some((relay, facts.get(&v.doc)?.clone())))
+            .collect())
     }
 }
 

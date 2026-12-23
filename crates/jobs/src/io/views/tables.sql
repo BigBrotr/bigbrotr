@@ -1,12 +1,20 @@
 -- One row per relay URL, with its state at the cut of the folder.
 CREATE OR REPLACE VIEW bb.relay AS
 SELECT relay_id, url, relay, network, state, state_reason, health, round_outcome, alias_of, discovered_at,
-       discovered_source
+       discovered_source, software, version
 FROM read_parquet('relays/*.parquet');
 
 -- One row per closed session: what was asked of which URL, over which window, and how it ended.
 CREATE OR REPLACE VIEW bb.session AS
 SELECT * FROM read_parquet('sessions/*.parquet');
+
+-- One row per event that an audit found gone from inside the retained range of a relay, or back on it.
+CREATE OR REPLACE VIEW bb.transition AS
+SELECT id, created_at, relay, change, observed_at, session FROM read_parquet('transitions/*.parquet');
+
+-- One row per audit session that found a horizon of a relay.
+CREATE OR REPLACE VIEW bb.retention AS
+SELECT relay, access, observed_at, session, t_from, t_min, gone_events FROM read_parquet('retention/*.parquet');
 
 -- One row per event id that a spot check asked a relay again.
 CREATE OR REPLACE VIEW bb.spot_check AS

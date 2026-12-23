@@ -109,8 +109,9 @@ async fn requests_read(here: &Here) {
     for sql in [
         "TRUNCATE TABLE deletion",
         &sql,
-        "INSERT INTO deletion SELECT 'v', toString(pubkey), pubkey, '', max(created_at) FROM events FINAL \
-         WHERE kind = 62 AND has(tags, ['relay', 'ALL_RELAYS']) GROUP BY pubkey",
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+         SELECT 'v', toString(pubkey), pubkey, '', max(created_at) FROM events FINAL WHERE kind = 62 \
+         AND has(tags, ['relay', 'ALL_RELAYS']) GROUP BY pubkey",
         "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
          VALUES ('deletion', 65535, 1, 1, [], 'ok', now64(3))",
     ] {

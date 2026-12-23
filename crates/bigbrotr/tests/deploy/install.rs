@@ -4,13 +4,16 @@
 //! which can move while the test runs); a test that starts a stack starts a real Compose project of its own, never
 //! bigbrotr-staging.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::testkit::fresh_name;
 
-use super::{Removed, root, staging_kb, until};
+use super::generated::{BASE, BIN};
+use super::stack::{PINNED, VERSION, release_files, text};
+use super::{Removed, read, root, until};
 
 /// A new, empty staging folder, removed when the first value goes; its name is also a Compose project name of its own
 /// (t_UNIXSECONDS_RANDOM). Bind the first value before the guards of the stacks in the folder, so it goes after them.
@@ -218,166 +221,9 @@ fn install_refuses_root() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert_eq!(
         err,
-        "deploy/staging/install: runs as root: migrate would run as uid 0; run it as the user that owns the checkout\n"
+        "deploy/staging/install: runs as root: the stack would run as uid 0; run it as the user that owns the checkout\n"
     );
     assert_eq!(names(&dir), Vec::<String>::new());
-}
-
-/// The build folder of the commit `sha` that install makes in the staging folder `dir`, and nothing else: a compose
-/// file that is not there ends install at its first Compose command, after it made the folder, before any image,
-/// builder or container.
-fn build_folder_of(dir: &Path, sha: &str) -> PathBuf {
-    let out = install_command(&root(), dir, &[sha])
-        .env("COMPOSE_FILE", dir.join("none.yaml"))
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("docker compose config"),
-        "{}",
-        stderr(&out)
-    );
-    let build = dir.join(sha);
-    assert!(
-        build.join(".done").exists(),
-        "install made the build folder"
-    );
-    build
-}
-
-// Property: the build folder that install makes keeps the file rules for the secret files of migrate: each
-// config/dev-secrets/ch_<user> is a regular file of mode 0600 owned by the uid that runs install, and the stack of the
-// folder (its compose.yaml, compose.override.yaml and .env, as Compose reads them) runs migrate as that uid and gid.
-// Source of truth: the file rules of docs/spec/security.md#secrets, the owner of /proc/self (the uid and gid of this
-// process, which install inherits), USERS of the user step, and the stack as Compose resolves it.
-#[test]
-fn install_gives_migrate_its_secret_files() {
-    use bigbrotr_store::migrations::users::USERS;
-    use std::os::unix::fs::MetadataExt;
-    let (_folder, dir, _) = staging("secrets");
-    let build = build_folder_of(&dir, &head(&root()));
-
-    let me = std::fs::metadata("/proc/self").unwrap();
-    for user in USERS {
-        let file = build.join(format!("config/dev-secrets/ch_{user}"));
-        let meta =
-            std::fs::symlink_metadata(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-        assert!(
-            meta.file_type().is_file(),
-            "{}: not a regular file",
-            file.display()
-        );
-        assert_eq!(meta.mode() & 0o7777, 0o600, "{}: the mode", file.display());
-        assert_eq!(meta.uid(), me.uid(), "{}: the owner", file.display());
-    }
-    let out = Command::new("docker")
-        .args(["compose", "config", "--format", "json"])
-        .current_dir(&build)
-        .env_remove("COMPOSE_FILE")
-        .env_remove("COMPOSE_PROJECT_NAME")
-        .env_remove("BIGBROTR_UID")
-        .env_remove("BIGBROTR_GID")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        doc["services"]["migrate"]["user"],
-        format!("{}:{}", me.uid(), me.gid()),
-        "migrate runs as the owner of its secret files"
-    );
-    // The .env names both, so the default of compose.yaml (1000, the owner on the development VM) plays no part.
-    let env = std::fs::read_to_string(build.join(".env")).unwrap();
-    for line in [
-        format!("BIGBROTR_UID={}", me.uid()),
-        format!("BIGBROTR_GID={}", me.gid()),
-    ] {
-        assert!(env.lines().any(|l| l == line), ".env has no line {line}");
-    }
-}
-
-/// A container and an image of a test, removed when the test ends, also when it fails.
-struct Built {
-    container: String,
-    image: String,
-}
-
-impl Drop for Built {
-    fn drop(&mut self) {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-        docker(&dir, &["rm", "--force", &self.container]);
-        docker(&dir, &["image", "rm", "--force", &self.image]);
-    }
-}
-
-// Property: the image that the stack of an install folder builds (its compose.yaml, compose.override.yaml and .env as
-// install writes them) has the label org.opencontainers.image.revision equal to the installed commit, and a container
-// of it shows the label where the start of a run reads it (docker inspect, .Config.Labels). The build argument that
-// the Dockerfile of the folder declares holds the same commit, so the binary names it (docs/spec/collect.md#user-agent;
-// image::image_names_its_commit reads the binary of a real build). The build uses a Dockerfile of the test, with that
-// ARG line, in place of the folder's and a tag of the test's project in place of bigbrotr-staging/bigbrotr:<SHA>, so
-// no image of the staging stack is built or tagged here. Source of truth: RUN_COMMIT of docs/spec/code.md#acceptance,
-// the label of the release image (ci.yml, docs/spec/code.md#artefacts), the commit that install was given (git
-// rev-parse), and the labels that Docker reports.
-#[test]
-fn install_labels_the_image_with_its_commit() {
-    let (_folder, dir, project) = staging("label");
-    let sha = head(&root());
-    let build = build_folder_of(&dir, &sha);
-    let dockerfile = std::fs::read_to_string(build.join("Dockerfile")).unwrap();
-    let arg = dockerfile
-        .lines()
-        .find(|l| l.starts_with("ARG BIGBROTR_BUILD_COMMIT"))
-        .expect("the build argument of the commit");
-    std::fs::write(
-        build.join("Dockerfile"),
-        format!("FROM busybox:1.37\n{arg}\nLABEL test.argument=$BIGBROTR_BUILD_COMMIT\n"),
-    )
-    .unwrap();
-    let built = Built {
-        container: format!("{project}-label"),
-        image: format!("{project}/bigbrotr:label"),
-    };
-    let tag = dir.join("tag.yaml");
-    std::fs::write(
-        &tag,
-        format!("services: {{collect: {{image: \"{}\"}}}}\n", built.image),
-    )
-    .unwrap();
-    let out = Command::new("docker")
-        .args(["compose", "-p", &project, "build", "collect"])
-        .current_dir(&build)
-        .env(
-            "COMPOSE_FILE",
-            format!("compose.yaml:compose.override.yaml:{}", tag.display()),
-        )
-        .env_remove("COMPOSE_PROJECT_NAME")
-        .env_remove("BIGBROTR_STAGING_SHA")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    let create = docker(
-        &build,
-        &["create", "--name", &built.container, &built.image, "true"],
-    );
-    assert!(create.status.success(), "{}", stderr(&create));
-    for name in ["org.opencontainers.image.revision", "test.argument"] {
-        let label = docker(
-            &build,
-            &[
-                "inspect",
-                "-f",
-                &format!("{{{{index .Config.Labels \"{name}\"}}}}"),
-                &built.container,
-            ],
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&label.stdout).trim(),
-            sha,
-            "{name}: {}",
-            stderr(&label)
-        );
-    }
 }
 
 /// A build folder that install takes as done: its compose.yaml runs project `project` with `services`.
@@ -407,7 +253,6 @@ fn install_switch_ends_the_run() {
     // Down with every volume, also the anonymous one of the VOLUME of the image, when the test ends or fails.
     let _cleanup = Cleanup {
         dir: dir.join(&sha),
-        project: project.clone(),
     };
     let (run, run2) = (dir.join("run65m"), dir.join("run-v0.2"));
     let start = (now_ms() - 4_000_000).to_string();
@@ -483,10 +328,7 @@ fn install_keeps_the_logs_of_the_old_stack() {
     let (_folder, dir, project) = staging("logs");
     let sha = head(&root());
     let (old, new) = (dir.join("old"), dir.join(&sha));
-    let _cleanup = Cleanup {
-        dir: new.clone(),
-        project: project.clone(),
-    };
+    let _cleanup = Cleanup { dir: new.clone() };
     // A line at the start, one more at the stop (SIGTERM, which `docker compose stop` sends).
     let talk = |line: &str| {
         format!(
@@ -606,82 +448,6 @@ fn install_keeps_the_logs_of_the_old_stack() {
     }
 }
 
-// Property: install builds the commit it is given, not the HEAD of its repository when it runs. HEAD moves to a second
-// commit after the test read the first; install of the first exits 0, `current` names the test's build folder of the
-// first, its project runs, install makes no folder of the second, and no container of the project bigbrotr-staging
-// has a folder of this test. The repository is a scratch one with the real script, so the test can move its HEAD; its
-// second commit has no compose.yaml, so even an install of HEAD there starts no stack. Source of truth: the SHA
-// argument of deploy/staging/install, git rev-parse of the scratch repository, and the Compose labels that Docker
-// reports (#1959: a commit between the two reads of HEAD started the real staging stack from a test folder).
-#[test]
-fn install_builds_the_given_commit_when_head_moves() {
-    let (_folder, dir, project) = staging("head");
-    let (repo, stage) = (dir.join("repo"), dir.join("staging"));
-    std::fs::create_dir_all(repo.join("deploy/staging")).unwrap();
-    std::fs::copy(
-        root().join("deploy/staging/install"),
-        repo.join("deploy/staging/install"),
-    )
-    .unwrap();
-    let commit = |message: &str| {
-        let out = git(
-            &repo,
-            &[
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@invalid",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                message,
-            ],
-        );
-        assert!(out.status.success(), "{}", stderr(&out));
-    };
-    assert!(git(&repo, &["init", "-q"]).status.success());
-    assert!(git(&repo, &["add", "deploy"]).status.success());
-    commit("first");
-    let sha = head(&repo);
-    let service =
-        "{probe: {image: 'busybox:1.37', entrypoint: [sleep, '86400'], stop_signal: SIGKILL}}";
-    build(&stage.join(&sha), &project, service);
-    let _cleanup = Cleanup {
-        dir: stage.join(&sha),
-        project: project.clone(),
-    };
-    commit("second");
-    let moved = head(&repo);
-    assert_ne!(moved, sha, "HEAD moved");
-
-    let out = install(&repo, &stage, &sha);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(
-        std::fs::read_link(stage.join("current")).unwrap(),
-        PathBuf::from(&sha)
-    );
-    assert_eq!(running(&dir, &project), "probe");
-    assert!(!stage.join(&moved).exists(), "a folder of the moved HEAD");
-    let staging_dirs = docker(
-        &dir,
-        &[
-            "ps",
-            "--all",
-            "--filter",
-            "label=com.docker.compose.project=bigbrotr-staging",
-            "--format",
-            "{{.Label \"com.docker.compose.project.working_dir\"}}",
-        ],
-    );
-    assert!(staging_dirs.status.success(), "{}", stderr(&staging_dirs));
-    let staging_dirs = String::from_utf8_lossy(&staging_dirs.stdout).into_owned();
-    assert!(
-        !staging_dirs.lines().any(|d| Path::new(d).starts_with(&dir)),
-        "bigbrotr-staging runs from a folder of this test: {staging_dirs}"
-    );
-}
-
 /// `docker <args>` in `dir`, with no project name from the caller's environment.
 fn docker(dir: &Path, args: &[&str]) -> Output {
     Command::new("docker")
@@ -692,174 +458,18 @@ fn docker(dir: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// Removes the stack, the builder and the image of a build test, also when the test fails.
+/// Removes the stack of a test, also when the test fails.
 struct Cleanup {
     dir: PathBuf,
-    project: String,
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let image = format!("{}/probe:1", self.project);
         docker(
             &self.dir,
             &["compose", "down", "--volumes", "--remove-orphans"],
         );
-        docker(&self.dir, &["buildx", "rm", "--force", &self.project]);
-        docker(&self.dir, &["image", "rm", "--force", &image]);
     }
-}
-
-/// A build folder of project `project` whose service probe builds `{project}/probe:1` with the step `run`, on the
-/// cores `cpuset`; `other` adds a service with no build.
-fn build_folder(dir: &Path, project: &str, run: &str, cpuset: &str, other: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join(".done"), "").unwrap();
-    std::fs::write(
-        dir.join("compose.yaml"),
-        format!(
-            "name: {project}\nservices:\n  probe:\n    build: {{context: ., dockerfile_inline: \"FROM busybox:1.37\\n\
-             RUN {run}\"}}\n    image: {project}/probe:1\n    cpuset: \"{cpuset}\"\n    entrypoint: [sleep, \"86400\"]\n    \
-             stop_signal: SIGKILL\n{other}"
-        ),
-    )
-    .unwrap();
-}
-
-// Property: install builds the image of a stack in a BuildKit builder of the project's name whose container has the one
-// cpuset of the stack's services and STAGING_KB as its memory and swap limit, so each build step sees only those cores;
-// the builder is stopped before the stack starts. Services with two cpusets: exit 1 with one line, no builder, no
-// `current`. A build that fails: exit 1, no `current`; the next install builds again and switches. The same build again
-// with its image present makes no builder. Source of truth: docs/spec/code.md#ci ("Staging and the measurement jobs get
-// separate cores"), the cores of docs/spec/deploy.md#staging, STAGING_KB of tools/longrun (the host-budget row of
-// DECISIONS.md), and the kernel's Cpus_allowed_list of a build step. The cores here are "0", which every host has.
-#[test]
-fn install_builds_on_the_staging_cores() {
-    let (_folder, dir, project) = staging("build");
-    let sha = head(&root());
-    let build = dir.join(&sha);
-    let _cleanup = Cleanup {
-        dir: build.clone(),
-        project: project.clone(),
-    };
-    let builder = |dir: &Path| {
-        docker(dir, &["buildx", "inspect", &project])
-            .status
-            .success()
-    };
-
-    let other = "  other: {image: 'busybox:1.37', cpuset: \"1\"}\n";
-    build_folder(&build, &project, "true", "0", other);
-    let out = install(&root(), &dir, &sha);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    let err = stderr(&out);
-    assert!(
-        err.contains("do not share one cpuset") && err.lines().count() == 1,
-        "{err}"
-    );
-    assert!(!builder(&dir), "two cpusets: no builder");
-    assert!(!dir.join("current").exists(), "two cpusets: no current");
-
-    build_folder(&build, &project, "false", "0", "");
-    let out = install(&root(), &dir, &sha);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("docker compose build"),
-        "{}",
-        stderr(&out)
-    );
-    assert!(!dir.join("current").exists(), "a failed build: no current");
-
-    build_folder(
-        &build,
-        &project,
-        "grep Cpus_allowed_list /proc/self/status > /cpus",
-        "0",
-        "",
-    );
-    let out = install(&root(), &dir, &sha);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(
-        std::fs::read_link(dir.join("current")).unwrap(),
-        PathBuf::from(&sha)
-    );
-    let cpus = docker(
-        &dir,
-        &[
-            "run",
-            "--rm",
-            "--entrypoint",
-            "cat",
-            &format!("{project}/probe:1"),
-            "/cpus",
-        ],
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&cpus.stdout),
-        "Cpus_allowed_list:\t0\n",
-        "{}",
-        stderr(&cpus)
-    );
-    let limits = docker(
-        &dir,
-        &[
-            "inspect",
-            &format!("buildx_buildkit_{project}0"),
-            "--format",
-            "{{.HostConfig.CpusetCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.State.Running}}",
-        ],
-    );
-    let bytes = staging_kb() * 1024;
-    assert_eq!(
-        String::from_utf8_lossy(&limits.stdout).trim(),
-        format!("0 {bytes} {bytes} false"),
-        "{}",
-        stderr(&limits)
-    );
-    // The builder stopped before the stack started: its end is not after the start of the stack's container.
-    let stopped = docker(
-        &dir,
-        &[
-            "inspect",
-            &format!("buildx_buildkit_{project}0"),
-            "--format",
-            "{{.State.FinishedAt}}",
-        ],
-    );
-    let started = docker(
-        &dir,
-        &[
-            "inspect",
-            &format!("{project}-probe-1"),
-            "--format",
-            "{{.State.StartedAt}}",
-        ],
-    );
-    let (stopped, started) = (
-        String::from_utf8_lossy(&stopped.stdout).into_owned(),
-        String::from_utf8_lossy(&started.stdout).into_owned(),
-    );
-    assert!(
-        instant(&stopped) <= instant(&started),
-        "builder stopped {stopped}, stack started {started}"
-    );
-
-    assert!(docker(&dir, &["buildx", "rm", &project]).status.success());
-    let out = install(&root(), &dir, &sha);
-    assert!(
-        out.status.success(),
-        "the same build again: {}",
-        stderr(&out)
-    );
-    assert!(!builder(&dir), "the image is there: no builder");
-}
-
-/// An RFC 3339 time of the Docker daemon (UTC, `Z`, 0 to 9 digits of fraction) as a pair that sorts in time order.
-fn instant(time: &str) -> (String, u32) {
-    let time = time.trim().trim_end_matches('Z');
-    let (secs, frac) = time.split_once('.').unwrap_or((time, ""));
-    let nanos = format!("{frac:0<9}").parse().unwrap();
-    (secs.to_owned(), nanos)
 }
 
 /// The services of `project` whose container runs.
@@ -880,194 +490,193 @@ fn running(dir: &Path, project: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// Writes the folder of the new build.
-type NewBuild<'a> = &'a dyn Fn(&Path);
+/// A service that waits, and leaves what the test writes in the folder `data` beside the build folders, as the uid of
+/// the test: that of the engines of an installation.
+fn keep(more: &str) -> String {
+    let own = std::fs::metadata(root()).unwrap();
+    format!(
+        "{{keep: {{image: 'busybox:1.37', entrypoint: [sleep, '86400'], stop_signal: SIGKILL, user: '{}:{}', \
+         volumes: ['../data:/data'], {more}}}}}",
+        own.uid(),
+        own.gid()
+    )
+}
 
-// Property: an install that fails leaves the old stack running and `current` on it. A refusal that needs no change of
-// the running stack (a compose file that does not parse, services with two cpusets) comes before the old stack stops.
-// A failure after the stop (a build step that fails, a published port that another process holds) starts the old
-// build again when its migrations are those of the new one, so its volumes are still there; the builder is stopped.
-// With other migrations the volumes are gone (`down -v`), the old build does not start again, and the RUN_START of a
-// run that is over is gone too. Old and new are one Compose project, as on staging. Source of truth:
-// docs/spec/deploy.md#staging (the stack runs the build of `current`), the finding lines of #941 (a failed install
-// left staging with no stack) and docs/EXIT.md "Runs" (the check counts only the rows since RUN_START).
+/// The key that publishes a port that `port` holds, so no container with it starts.
+fn taken(port: &std::net::TcpListener) -> String {
+    let port = port.local_addr().unwrap().port();
+    format!("ports: ['127.0.0.1:{port}:80']")
+}
+
+// Property: an install that fails leaves the old stack running on its data and `current` on it. A compose file that
+// does not parse and a commit with no image are refused before the old stack stops. After a start that fails (a
+// published port that another process holds) the old build starts again. When migrate says that another build made the
+// database, its words are printed, the data and the RUN_START of a run that is over go, and the new build starts on
+// empty engines; when that start fails too, the old build does not start again: it has no data. Any other end of
+// migrate with the same exit code drops nothing. Old and new are one Compose project, as on staging. Source of truth:
+// docs/spec/deploy.md#staging (the stack runs the build of `current`; the data goes when the schema changed) and
+// #upgrade (the words of migrate), and docs/EXIT.md "Runs" (the check counts only the rows since RUN_START).
 #[test]
 fn install_failure_keeps_the_old_stack() {
     let (_folder, dir, project) = staging("keep");
     let sha = head(&root());
-    let new_dir = dir.join(&sha);
-    // A name of the commit that is not the folder of the new build: the same migrations.
-    let old = dir.join(&sha[..12]);
-    let _cleanup = Cleanup {
-        dir: old.clone(),
-        project: project.clone(),
-    };
-    let keep =
-        "{keep: {image: 'busybox:1.37', entrypoint: [sleep, '86400'], stop_signal: SIGKILL}}";
+    let (old, new) = (dir.join("old"), dir.join(&sha));
+    let _cleanup = Cleanup { dir: old.clone() };
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let taken = format!(
-        "    ports: [\"127.0.0.1:{}:80\"]\n",
-        port.local_addr().unwrap().port()
-    );
-    // (case, the new build folder, the words of the error, refused before the down)
-    let cases: [(&str, NewBuild, &str, bool); 4] = [
+    let run = dir.join("run-v0.2");
+    std::fs::create_dir_all(&run).unwrap();
+    // A migrate that finds the mark of the test in the data, says `why` and ends with exit code 2.
+    let migrate = |why: &str, more: &str| {
+        let own = std::fs::metadata(root()).unwrap();
+        let say = format!("test ! -e /data/mark || {{ echo \"{why}\" >&2; exit 2; }}");
+        let depends = "depends_on: {migrate: {condition: service_completed_successfully}}";
+        let service = keep(&format!("{depends}, {more}"));
+        format!(
+            "{}, migrate: {{image: 'busybox:1.37', entrypoint: [sh, -c, '{say}'], user: '{}:{}', \
+             volumes: ['../data:/data']}}}}",
+            service.strip_suffix('}').unwrap(),
+            own.uid(),
+            own.gid()
+        )
+    };
+    let words = "0001_record.sql: another build made this database: stop the installation, delete the folder \
+                 BIGBROTR_DATA (./data by default) and start again";
+    let no_image = "f".repeat(12);
+    // (case, the services of the new build, the words of the error, the old stack was stopped, runs again)
+    let cases = [
         (
             "a compose file that does not parse",
-            &|d| {
-                std::fs::create_dir_all(d).unwrap();
-                std::fs::write(d.join(".done"), "").unwrap();
-                std::fs::write(d.join("compose.yaml"), "services: [\n").unwrap();
-            },
+            "[",
             "docker compose config",
-            true,
-        ),
-        (
-            "two cpusets",
-            &|d| {
-                let other = "  other: {image: 'busybox:1.37', cpuset: \"1\"}\n";
-                build_folder(d, &project, "true", "0", other);
-            },
-            "do not share one cpuset",
-            true,
-        ),
-        (
-            "a build step that fails",
-            &|d| build_folder(d, &project, "false", "0", ""),
-            "docker compose build",
             false,
+            true,
         ),
         (
-            "a published port that another process holds",
-            &|d| build_folder(d, &project, "true", "0", &taken),
+            "a port that another process holds",
+            &keep(&taken(&port)),
             "docker compose up",
+            true,
+            true,
+        ),
+        (
+            "a migrate that fails",
+            &migrate("a secret file is missing", ""),
+            "docker compose up",
+            true,
+            true,
+        ),
+        (
+            "another schema, and a port",
+            &migrate(words, &taken(&port)),
+            "docker compose up",
+            true,
             false,
         ),
     ];
-    for (case, new, want, before) in cases {
-        build(&old, &project, keep);
-        std::os::unix::fs::symlink(&sha[..12], dir.join("current")).unwrap();
+    for (case, services, want, stopped, again) in cases {
+        build(&old, &project, &keep(""));
+        std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/mark"), "").unwrap();
+        std::fs::write(run.join("RUN_START"), (now_ms() - 4_000_000).to_string()).unwrap();
         let up = docker(&old, &["compose", "up", "-d", "--wait"]);
         assert!(up.status.success(), "{case}: {}", stderr(&up));
-        new(&new_dir);
+        build(&new, &project, services);
         let out = install(&root(), &dir, &sha);
-        assert_eq!(out.status.code(), Some(1), "{case}: {}", stderr(&out));
         let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{case}: {err}");
         assert!(err.contains(want), "{case}: {err}");
-        if before {
-            // Refused before the down: nothing to start again.
-            assert!(!err.contains("again"), "{case}: {err}");
-        } else {
-            assert!(err.ends_with("runs again\n"), "{case}: {err}");
-            let limits = docker(
-                &dir,
-                &[
-                    "inspect",
-                    &format!("buildx_buildkit_{project}0"),
-                    "--format",
-                    "{{.State.Running}}",
-                ],
-            );
-            assert_eq!(
-                String::from_utf8_lossy(&limits.stdout).trim(),
-                "false",
-                "{case}: the builder"
-            );
-        }
-        assert_eq!(running(&dir, &project), "keep", "{case}");
+        assert_eq!(
+            err.ends_with("old runs again\n"),
+            stopped && again,
+            "{case}: {err}"
+        );
+        assert_eq!(
+            running(&dir, &project),
+            if again { "keep" } else { "" },
+            "{case}"
+        );
+        assert_eq!(dir.join("data/mark").exists(), again, "{case}: the data");
+        assert_eq!(run.join("RUN_START").exists(), again, "{case}: RUN_START");
+        assert_eq!(err.contains(words), !again, "{case}: {err}");
         assert_eq!(
             std::fs::read_link(dir.join("current")).unwrap(),
-            PathBuf::from(&sha[..12]),
+            PathBuf::from("old"),
             "{case}"
         );
         std::fs::remove_file(dir.join("current")).unwrap();
-        std::fs::remove_dir_all(&new_dir).unwrap();
     }
-
-    // Other migrations: the old folder is no commit, so its volumes are dropped and it does not start again; the
-    // RUN_START of a run that is over goes before the drop, also when the start fails after it.
-    let run = dir.join("run-v0.2");
-    std::fs::create_dir_all(&run).unwrap();
-    std::fs::write(run.join("RUN_START"), (now_ms() - 4_000_000).to_string()).unwrap();
-    let other = dir.join("old");
-    let _cleanup_other = Cleanup {
-        dir: other.clone(),
-        project: project.clone(),
-    };
-    build(&other, &project, keep);
-    std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
-    let up = docker(&other, &["compose", "up", "-d", "--wait"]);
-    assert!(up.status.success(), "{}", stderr(&up));
-    // The image of the new build is there from the last case: no build, `up` fails on the port.
-    build_folder(&new_dir, &project, "true", "0", &taken);
-    let out = install(&root(), &dir, &sha);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(!stderr(&out).contains("again"), "{}", stderr(&out));
-    assert_eq!(running(&dir, &project), "", "other migrations");
-    assert!(
-        !run.join("RUN_START").exists(),
-        "other migrations: RUN_START"
-    );
     drop(port);
-}
 
-/// Whether the marker file of a fresh test is in the volume of the stack of `dir`.
-fn marked(dir: &Path) -> bool {
-    let out = docker(
-        dir,
-        &["compose", "exec", "-T", "keep", "test", "-e", "/data/mark"],
+    // The same schema change on a host where the new build starts: it runs on empty engines.
+    std::fs::write(dir.join("data/mark"), "").unwrap();
+    build(&new, &project, &migrate(words, ""));
+    let out = install(&root(), &dir, &sha);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains(words), "{}", stderr(&out));
+    assert_eq!(running(&dir, &project), "keep");
+    assert!(!dir.join("data/mark").exists());
+
+    // A commit that no image is of: refused with the name of the image, the stack runs.
+    std::fs::remove_file(new.join(".done")).unwrap();
+    let mut refused = install_command(&root(), &dir, &[&sha]);
+    let out = refused
+        .env("IMAGE", format!("127.0.0.1:1/{no_image}"))
+        .output()
+        .unwrap();
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(&format!("no image 127.0.0.1:1/{no_image}:dev-{sha}")),
+        "{err}"
     );
-    assert!(matches!(out.status.code(), Some(0 | 1)), "{}", stderr(&out));
-    out.status.success()
+    assert_eq!(running(&dir, &project), "keep");
 }
 
-// Property: install --fresh starts the stack on empty volumes: after it the file that the old stack wrote into its
-// named volume is gone, for another build with the same migrations (which install alone starts on the kept volumes),
-// for the same SHA (which install alone leaves as it is) and with no `current`, and every RUN_START goes, because the
-// rows of that run are gone. A build that fails drops nothing: the old build runs again on its volume. A start that
-// fails after the drop (a published port that another process holds) starts no old build on the empty volume, and
-// RUN_START is gone. Hostile words (an unknown option, the option after the SHA, the option twice, two SHAs) exit 1
-// with one line that gives the usage and touch nothing; a run that holds the stack refuses --fresh before anything is
-// dropped. Source of truth: docker
-// compose exec in the running container (the file in the volume), docs/spec/deploy.md#staging (the data stays when the
-// schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the rows since RUN_START).
+// Property: install --fresh starts the stack on empty engines: after it the file that the old stack left in the data
+// folder is gone, for another build (which install alone starts on the kept data) and for the same SHA (which install
+// alone leaves as it is), and every RUN_START goes, because the rows of that run are gone. A start that fails after the
+// drop starts no old build on the empty folder. Hostile words (an unknown option, the option after the SHA, the option
+// twice, two SHAs) exit 1 with one line that gives the usage and touch nothing; a run that holds the stack refuses
+// --fresh before anything is dropped. Source of truth: the file in the data folder, docs/spec/deploy.md#staging (the
+// data stays when the schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the
+// rows since RUN_START).
 #[test]
 fn install_fresh_starts_on_empty_engines() {
     let (_folder, dir, project) = staging("fresh");
     let sha = head(&root());
-    let short = &sha[..12];
-    // A name of the commit that is not the folder of the new build: the same migrations.
-    let (old, new) = (dir.join(short), dir.join(&sha));
-    let _cleanup = Cleanup {
-        dir: new.clone(),
-        project: project.clone(),
-    };
-    let keep = "{keep: {image: 'busybox:1.37', entrypoint: [sleep, '86400'], stop_signal: SIGKILL, \
-                volumes: ['data:/data']}}\nvolumes: {data: {}}";
-    let run = dir.join("run-v0.2");
-    std::fs::create_dir_all(&run).unwrap();
+    let (old, new) = (dir.join("old"), dir.join(&sha));
+    let _cleanup = Cleanup { dir: new.clone() };
+    let (run, mark) = (dir.join("run-v0.2/RUN_START"), dir.join("data/mark"));
+    std::fs::create_dir_all(dir.join("run-v0.2")).unwrap();
     let over = (now_ms() - 4_000_000).to_string();
+    let used = || {
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(&mark, "").unwrap();
+        std::fs::write(&run, &over).unwrap();
+    };
     // The old build runs and has written its file; a run is over.
     let start_old = || {
-        build(&old, &project, keep);
-        std::os::unix::fs::symlink(short, dir.join("current")).unwrap();
+        used();
+        build(&old, &project, &keep(""));
+        let _ = std::fs::remove_file(dir.join("current"));
+        std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
         let up = docker(&old, &["compose", "up", "-d", "--wait"]);
         assert!(up.status.success(), "{}", stderr(&up));
-        let mark = docker(
-            &old,
-            &["compose", "exec", "-T", "keep", "touch", "/data/mark"],
-        );
-        assert!(mark.status.success(), "{}", stderr(&mark));
-        std::fs::write(run.join("RUN_START"), &over).unwrap();
+    };
+    let fresh = || {
+        let out = install_command(&root(), &dir, &["--fresh", &sha]).output();
+        out.unwrap()
     };
     start_old();
-    build(&new, &project, keep);
+    build(&new, &project, &keep(""));
 
     let before = names(&dir);
     for args in [
         vec!["--frsh", sha.as_str()],
         vec![sha.as_str(), "--fresh"],
         vec!["--fresh", "--fresh", sha.as_str()],
-        vec!["--fresh", sha.as_str(), short],
+        vec!["--fresh", sha.as_str(), "old"],
     ] {
         let out = install_command(&root(), &dir, &args).output().unwrap();
         let err = stderr(&out);
@@ -1078,133 +687,367 @@ fn install_fresh_starts_on_empty_engines() {
             "{args:?}: {err}"
         );
         assert_eq!(names(&dir), before, "{args:?}");
-        assert!(marked(&old), "{args:?}: the file in the volume");
+        assert!(mark.exists(), "{args:?}: the data");
     }
 
     // A run that holds the stack: refused before the down.
-    std::fs::write(run.join("RUN_START"), now_ms().to_string()).unwrap();
-    let out = install_command(&root(), &dir, &["--fresh", &sha])
-        .output()
-        .unwrap();
+    std::fs::write(&run, now_ms().to_string()).unwrap();
+    let out = fresh();
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("a run started"), "{}", stderr(&out));
-    assert!(
-        marked(&old),
-        "a run holds the stack: the file in the volume"
-    );
-    std::fs::write(run.join("RUN_START"), &over).unwrap();
+    assert!(mark.exists(), "a run holds the stack: the data");
+    std::fs::write(&run, &over).unwrap();
 
-    // --fresh with another build whose build step fails: the volumes go only after a build, so the old build runs again
-    // on its volume, and its run stays.
-    build_folder(&new, &project, "false", "0", "");
-    let out = install_command(&root(), &dir, &["--fresh", &sha])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains(&format!("{short} runs again")),
-        "{}",
-        stderr(&out)
-    );
-    assert!(
-        marked(&old),
-        "--fresh, a failed build: the file in the volume"
-    );
-    assert!(
-        run.join("RUN_START").exists(),
-        "--fresh, a failed build: RUN_START"
-    );
-
-    // --fresh with another build whose start fails after the drop: the old build has no data left, so it does not
-    // start again, and RUN_START is gone with the rows of its run.
+    // The start fails after the drop: the old build has no data left, so it does not start again.
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let taken = format!(
-        "    ports: [\"127.0.0.1:{}:80\"]\n",
-        port.local_addr().unwrap().port()
-    );
-    build_folder(&new, &project, "true", "0", &taken);
-    let out = install_command(&root(), &dir, &["--fresh", &sha])
-        .output()
-        .unwrap();
+    build(&new, &project, &keep(&taken(&port)));
+    let out = fresh();
     let err = stderr(&out);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(
         err.contains("docker compose up") && !err.contains("again"),
         "{err}"
     );
-    assert!(
-        !run.join("RUN_START").exists(),
-        "--fresh, a failed start: RUN_START"
-    );
-    assert_eq!(running(&dir, &project), "", "--fresh, a failed start");
+    assert!(!run.exists() && !mark.exists(), "a failed start");
+    assert_eq!(running(&dir, &project), "", "a failed start");
     drop(port);
-    std::fs::remove_file(dir.join("current")).unwrap();
-    start_old();
-    build(&new, &project, keep);
+    build(&new, &project, &keep(""));
 
-    // Without --fresh, another build with the same migrations keeps the volume.
+    // Without --fresh another build keeps the data, and the same SHA changes nothing.
+    start_old();
     let out = install(&root(), &dir, &sha);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(marked(&new), "the same migrations: the volume stays");
-    assert!(!old.exists() && !run.join("RUN_START").exists());
-    // Without --fresh, the same SHA changes nothing.
-    std::fs::write(run.join("RUN_START"), &over).unwrap();
+    assert!(mark.exists(), "another build: the data stays");
+    assert!(!old.exists() && !run.exists());
+    std::fs::write(&run, &over).unwrap();
     let out = install(&root(), &dir, &sha);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(marked(&new), "the same SHA: the volume stays");
-    assert!(
-        run.join("RUN_START").exists(),
-        "the same SHA: RUN_START stays"
+    assert!(mark.exists() && run.exists(), "the same SHA");
+
+    // --fresh with the same SHA, with another build, and with no `current`: empty engines, no RUN_START.
+    for case in ["the same SHA", "another build", "no current"] {
+        match case {
+            "another build" => start_old(),
+            "no current" => {
+                used();
+                std::fs::remove_file(dir.join("current")).unwrap();
+            }
+            _ => used(),
+        }
+        let out = fresh();
+        assert!(out.status.success(), "{case}: {}", stderr(&out));
+        assert!(!mark.exists() && !run.exists(), "{case}");
+        assert!(new.join(".done").exists() && !old.exists(), "{case}");
+        assert_eq!(running(&dir, &project), "keep", "{case}");
+        assert_eq!(
+            std::fs::read_link(dir.join("current")).unwrap(),
+            PathBuf::from(&sha),
+            "{case}"
+        );
+    }
+}
+
+/// The containers, networks and images of the staging project `name` and of its restore drill, removed when it goes.
+struct Project(String);
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let at = Path::new("/");
+        for project in [format!("{}-restore", self.0), self.0.clone()] {
+            docker(at, &["compose", "-p", &project, "down", "--volumes"]);
+        }
+        let of = format!("{}/bigbrotr", self.0);
+        let images = docker(
+            at,
+            &["image", "ls", &of, "--format", "{{.Repository}}:{{.Tag}}"],
+        );
+        for image in String::from_utf8_lossy(&images.stdout).lines() {
+            docker(at, &["image", "rm", image]);
+        }
+    }
+}
+
+/// `text` with each pair replaced; every first part has to be there.
+fn changed(mut text: String, pairs: &[(&str, &str)]) -> String {
+    for (from, to) in pairs {
+        assert!(text.contains(from), "no {from}");
+        text = text.replace(from, to);
+    }
+    text
+}
+
+/// A repository with the staging scripts for a project of the test: its name, a free port, the first two cores, health
+/// checks each second; the census is healthy at once, because its first round can take 5 minutes. Two commits, each
+/// with the seed list `seeds`, and the image `dev-<commit>` of each: the binary of this build and the release Compose
+/// file, with the images of the test host in place of the pinned ones.
+fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
+    let of = format!("{project}/bigbrotr");
+    let names = [
+        ("bigbrotr-staging", project),
+        ("ghcr.io/bigbrotr/bigbrotr", of.as_str()),
+    ];
+    let quick = "healthcheck: {interval: 1s, timeout: 10s, retries: 90}";
+    let role = |name: &str, check: &str| {
+        let line = format!("  {name}: *role\n");
+        (line, format!("  {name}: {{<<: *role, {check}}}\n"))
+    };
+    let (collect, maintain) = (role("collect", quick), role("maintain", quick));
+    let census = role(
+        "census",
+        "healthcheck: {test: [CMD, \"true\"], interval: 1s, start_period: 1s}",
+    );
+    let staging = at.join("deploy/staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    for name in ["install", "restore-drill"] {
+        let file = staging.join(name);
+        std::fs::copy(root().join("deploy/staging").join(name), &file).unwrap();
+        std::fs::write(
+            &file,
+            changed(read(&format!("deploy/staging/{name}")), &names),
+        )
+        .unwrap();
+    }
+    let engine = format!("clickhouse: {{{quick}, ");
+    let added = changed(
+        read("deploy/staging/compose.override.yaml"),
+        &[
+            names[0],
+            ("cpuset: \"24-27\"", "cpuset: \"0-1\""),
+            ("127.0.0.1:28123:8123", "127.0.0.1::8123"),
+            ("clickhouse: {", &engine),
+            (&collect.0, &collect.1),
+            (&maintain.0, &maintain.1),
+            (&census.0, &census.1),
+        ],
+    );
+    std::fs::write(staging.join("compose.override.yaml"), added).unwrap();
+    std::fs::create_dir_all(at.join("config")).unwrap();
+    std::fs::write(at.join("config/seeds.txt"), seeds).unwrap();
+
+    let image = at.join("image");
+    std::fs::create_dir_all(&image).unwrap();
+    text(&release_files(&image, PINNED, VERSION), "release-files");
+    let compose = std::fs::read_to_string(image.join("compose.yaml")).unwrap();
+    let compose: Vec<String> = compose
+        .replace(PINNED, &format!("{of}:runtime"))
+        .lines()
+        .map(|l| match l.trim_start().strip_prefix("image: ") {
+            Some(i) if i.starts_with("clickhouse/") => {
+                "    image: clickhouse/clickhouse-server:26.8".into()
+            }
+            Some(i) if i.starts_with("postgres:") => format!("    image: {BASE}"),
+            _ => l.to_owned(),
+        })
+        .collect();
+    std::fs::write(image.join("compose.yaml"), compose.join("\n") + "\n").unwrap();
+    std::fs::hard_link(env!("CARGO_BIN_EXE_bigbrotr"), image.join("bigbrotr")).unwrap();
+    std::fs::write(
+        image.join("Dockerfile"),
+        format!(
+            "FROM {BASE}\nCOPY bigbrotr {BIN}\nCOPY compose.yaml /usr/share/bigbrotr/compose.yaml\n\
+             STOPSIGNAL SIGTERM\nENTRYPOINT [\"{BIN}\"]\n"
+        ),
+    )
+    .unwrap();
+    text(
+        &docker(
+            &image,
+            &["build", "-q", "-t", &format!("{of}:runtime"), "."],
+        ),
+        "build",
     );
 
-    // --fresh with the same SHA: empty volume, no RUN_START, the build folder stays.
-    let out = install_command(&root(), &dir, &["--fresh", &sha])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(
-        !marked(&new),
-        "--fresh, the same SHA: the file in the volume"
-    );
-    assert!(
-        !run.join("RUN_START").exists(),
-        "--fresh, the same SHA: RUN_START"
-    );
-    assert!(new.join(".done").exists());
-    assert_eq!(running(&dir, &project), "keep");
+    text(&git(at, &["init", "-q"]), "git init");
+    text(&git(at, &["add", "deploy", "config"]), "git add");
+    ["one", "two"].map(|message| {
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+        ];
+        let commit = [
+            &commit[..],
+            &["-q", "--allow-empty", "--no-verify", "-m", message],
+        ]
+        .concat();
+        text(&git(at, &commit), "git commit");
+        let sha = head(at);
+        let tag = format!("{of}:dev-{sha}");
+        text(
+            &docker(at, &["tag", &format!("{of}:runtime"), &tag]),
+            "docker tag",
+        );
+        sha
+    })
+}
 
-    // --fresh with another build of the same migrations: empty volume, the old folder gone.
-    std::fs::remove_file(dir.join("current")).unwrap();
-    start_old();
-    let out = install_command(&root(), &dir, &["--fresh", &sha])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
+/// The staging folder of one test: `staging_repo`, and the calls that its tests make on the installed build.
+struct Staging {
+    dir: PathBuf,
+    name: String,
+    repo: PathBuf,
+    /// On another file system than the folder of the test, one that every Linux host lets a user write to.
+    backup: PathBuf,
+    /// The commits of the repository.
+    commits: [String; 2],
+    _project: Project,
+    _removed: [Removed; 3],
+}
+
+impl Staging {
+    fn new(test: &str) -> Staging {
+        let (folder, dir, name) = staging(test);
+        let repo = dir.with_file_name(format!("{name}_repo"));
+        let backup = Path::new("/dev/shm").join(&name);
+        let removed = [folder, Removed(repo.clone()), Removed(backup.clone())];
+        let _project = Project(name.clone());
+        let seeds = "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\n\
+                     wss://seed1.example.net  # 0.178 1\n";
+        Staging {
+            commits: staging_repo(&repo, &name, seeds),
+            dir,
+            name,
+            repo,
+            backup,
+            _project,
+            _removed: removed,
+        }
+    }
+
+    /// `deploy/staging/install SHA`, which has to end well with every service healthy. Its stderr.
+    fn install(&self, sha: &str) -> String {
+        let mut run = install_command(&self.repo, &self.dir, &[sha]);
+        let out = run.env("BACKUP", &self.backup).output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        self.healthy();
+        assert_eq!(
+            std::fs::read_link(self.current()).unwrap(),
+            PathBuf::from(sha)
+        );
+        stderr(&out)
+    }
+
+    fn current(&self) -> PathBuf {
+        self.dir.join("current")
+    }
+
+    fn compose(&self, args: &[&str]) -> String {
+        text(
+            &docker(&self.current(), &[&["compose"], args].concat()),
+            "compose",
+        )
+    }
+
+    /// `./bigbrotr ARGS` of the installed build, which prints a document.
+    fn document(&self, args: &[&str]) -> serde_json::Value {
+        let mut run = Command::new("./bigbrotr");
+        let out = run.args(args).current_dir(self.current()).output().unwrap();
+        serde_json::from_str(&text(&out, args[0])).unwrap()
+    }
+
+    fn healthy(&self) {
+        let ps = self.compose(&["ps", "--format", "{{.Service}} {{.Health}}"]);
+        let mut ps: Vec<&str> = ps.lines().collect();
+        ps.sort_unstable();
+        let services = ["census", "clickhouse", "collect", "maintain", "postgres"];
+        assert_eq!(ps, services.map(|s| format!("{s} healthy")));
+    }
+
+    fn sql(&self, sql: &str) -> String {
+        let psql = [
+            "exec",
+            "-T",
+            "--interactive=false",
+            "postgres",
+            "psql",
+            "-U",
+            "bigbrotr",
+            "-Atc",
+        ];
+        self.compose(&[&psql[..], &[sql]].concat())
+            .trim()
+            .to_owned()
+    }
+}
+
+// Property: install makes the installation of a user from the image of a commit, and the stack is healthy: memory is
+// the need of `config check` x 1.25 in whole GB, every published port is of 127.0.0.1, every container has the cores of
+// staging; a backup folder beside the data is refused before anything starts. The drill restores the backup of maintain
+// into a second project, where `doctor` exits 0, and leaves nothing of it, and the stack stays healthy. Sources of
+// truth: `config check --json` of the written file, `docker compose config`, docs/spec/deploy.md#staging and #restore.
+#[test]
+fn install_runs_each_build_as_a_user_does() {
+    let at = Staging::new("user");
+    let sha = &at.commits[0];
+    let out = install(&at.repo, &at.dir, sha);
     assert!(
-        !marked(&new),
-        "--fresh, another build: the file in the volume"
+        stderr(&out).contains("is on the file system of the data"),
+        "{}",
+        stderr(&out)
     );
-    assert!(!old.exists() && !run.join("RUN_START").exists());
+    assert!(!out.status.success() && running(&at.dir, &at.name).is_empty());
+
+    at.install(sha);
+    let check = at.document(&["config", "check", "--json"]);
+    let need = check["collect"]["need_bytes"].as_u64().unwrap();
+    let toml: toml::Table = std::fs::read_to_string(at.current().join("bigbrotr.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let gb = (need * 5).div_ceil(4_000_000_000);
     assert_eq!(
-        std::fs::read_link(dir.join("current")).unwrap(),
-        PathBuf::from(&sha)
+        toml["resources"]["memory"].as_str(),
+        Some(format!("{gb}GB").as_str())
     );
+    assert_eq!(toml["resources"]["bandwidth"].as_str(), Some("20MB/s"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&at.compose(&["config", "--format", "json"])).unwrap();
+    assert_eq!(doc["name"], at.name.as_str());
+    for (service, set) in doc["services"].as_object().unwrap() {
+        assert_eq!(set["cpuset"], "0-1", "{service}");
+        for port in set["ports"].as_array().into_iter().flatten() {
+            assert_eq!(port["host_ip"], "127.0.0.1", "{service}");
+        }
+    }
 
-    // --fresh with no `current` (no old build to take down): the volume of the project and RUN_START go all the same.
-    std::fs::remove_file(dir.join("current")).unwrap();
-    let mark = docker(
-        &new,
-        &["compose", "exec", "-T", "keep", "touch", "/data/mark"],
-    );
-    assert!(mark.status.success(), "{}", stderr(&mark));
-    std::fs::write(run.join("RUN_START"), &over).unwrap();
-    let out = install_command(&root(), &dir, &["--fresh", &sha])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(!marked(&new), "--fresh, no current: the file in the volume");
+    until("a backup", || {
+        let list = at.document(&["backup", "list", "--json"]);
+        !list["items"].as_array().unwrap().is_empty()
+    });
+    let mut drill = Command::new(at.repo.join("deploy/staging/restore-drill"));
+    let out = drill.env("STAGING", &at.dir).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{said}{}", stderr(&out));
     assert!(
-        !run.join("RUN_START").exists(),
-        "--fresh, no current: RUN_START"
+        said.ends_with("is restored, and doctor exits 0\n"),
+        "{said}"
     );
+    assert!(!at.dir.join("restore").exists());
+    assert_eq!(running(&at.dir, &format!("{}-restore", at.name)), "");
+    at.healthy();
+}
+
+// Property: the next build runs on the data and with the passwords of the one before, whose folder goes. A build that
+// finds the database of another schema prints the words of migrate and starts on empty engines. Sources of truth: a mark
+// that the test makes in the database, docs/spec/deploy.md#staging and #upgrade.
+#[test]
+fn install_keeps_the_data_of_the_same_schema() {
+    let at = Staging::new("schema");
+    let [one, two] = &at.commits;
+    let secret = || std::fs::read_to_string(at.current().join("secrets/pg_bigbrotr")).unwrap();
+    let mark = "SELECT obj_description('schema_migrations'::regclass)";
+    at.install(one);
+    let password = secret();
+    at.sql("COMMENT ON TABLE schema_migrations IS 'mark'");
+    at.install(two);
+    assert!(!at.dir.join(one).exists());
+    assert_eq!(at.sql(mark), "mark");
+    assert_eq!(secret(), password);
+
+    at.sql("UPDATE schema_migrations SET sha256 = repeat('0', 64)");
+    let said = at.install(one);
+    assert!(said.contains("another build made this database"), "{said}");
+    assert_eq!(at.sql(mark), "");
 }

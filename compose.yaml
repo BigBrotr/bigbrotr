@@ -107,7 +107,7 @@ services:
       BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
     # The user step of migrate sets the password of each SQL user from /run/secrets/ch_<user>
     # (docs/spec/deploy.md#secrets). migrate runs as the uid that owns those files: 1000, the owner of the checkouts on
-    # this VM, unless the .env of deploy/staging/install or the environment sets another.
+    # this VM, unless the environment sets another.
     user: "${BIGBROTR_UID:-1000}:${BIGBROTR_GID:-1000}"
     secrets: [ch_collect, ch_census, ch_reader, ch_reader_public]
     restart: "no"
@@ -150,8 +150,8 @@ volumes:
 # worktree logs in with that password (docs/spec/code.md#isolation). Compose bind-mounts each file with its host owner
 # and mode, and the file rules of docs/spec/security.md#secrets hold as in an installation: migrate runs as the uid
 # that owns the files (above), and their mode is 0600. Git keeps no mode but the executable bit, so the tracer lines
-# at the top, deploy/staging/install and the CI loopback step of .github/workflows/ci.yml each set it; that step gives
-# the folder to migrate as BIGBROTR_SECRETS_DIR.
+# at the top and the CI loopback step of .github/workflows/ci.yml each set it; that step gives the folder to migrate as
+# BIGBROTR_SECRETS_DIR.
 secrets:
   ch_collect: {file: ./config/dev-secrets/ch_collect}
   ch_census: {file: ./config/dev-secrets/ch_census}

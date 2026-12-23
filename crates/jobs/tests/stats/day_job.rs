@@ -54,8 +54,8 @@ fn steps(report: &Report) -> Vec<(i32, Vec<&'static str>)> {
     report.days.iter().map(|d| (d.day, names(d))).collect()
 }
 
-/// An event for every table on the insert day `day`: a note, a profile, a follow list, a relay list and a deletion of
-/// the author `n`, each with a key of its own.
+/// An event for every table on the insert day `day`: a note, a profile, a follow list, a mute list, a relay list and a
+/// deletion of the author `n`, each with a key of its own.
 fn one_of_each(day: i32, n: u64) -> Vec<Ev> {
     // `author_day` keeps the first 8 bytes of a key, so two authors differ there.
     let author = hex32(u8::try_from(n).unwrap(), n);
@@ -67,6 +67,7 @@ fn one_of_each(day: i32, n: u64) -> Vec<Ev> {
         ev(0),
         ev(3).tag(&["p", &hex32(0xab, n)]),
         ev(10_002).tag(&["r", A]),
+        ev(10_000).tag(&["p", &hex32(0xab, n)]),
         ev(5).tag(&["e", &id(1)]),
     ]
 }
@@ -82,6 +83,8 @@ async fn content(rig: &Rig) -> Vec<String> {
             "relay_list",
             "relay_list_stats",
             "write_relay_span",
+            "follow_span",
+            "mutes",
             "relay_declared",
         ]
         .contains(&table);
@@ -159,6 +162,8 @@ async fn steps_in_order() {
         ("relay_list_stats", "relay_list.exchange"),
         ("relay_list_stats", "author_day.attach"),
         ("write_relay_span", "current.attach"),
+        ("follow_span", "current.attach"),
+        ("mutes", "current.attach"),
         ("relay_declared", "relay_list.exchange"),
         ("relay_declared", "author_relay.attach"),
         ("relay_lag", "write_relay_span.exchange"),
@@ -170,18 +175,23 @@ async fn steps_in_order() {
     let kinds = one("SELECT sum(n) FROM author_kind").await;
     assert_eq!(kinds, one("SELECT count() FROM events FINAL").await);
     let versions = one("SELECT sum(versions) FROM current").await;
-    assert_eq!(versions, ["6"], "kinds 0, 3 and 10002 of two authors");
+    assert_eq!(
+        versions,
+        ["8"],
+        "kinds 0, 3, 10000 and 10002 of two authors"
+    );
     let rows = "SELECT (SELECT count() FROM author_day), (SELECT count() FROM active_authors), \
                 (SELECT count() FROM deletion), (SELECT count() FROM follows), (SELECT count() FROM relay_list), \
                 (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors), \
                 (SELECT sum(n) FROM kind_day), (SELECT sum(n) FROM relay_day), \
                 (SELECT sum(n) FROM relay_kind_month), (SELECT count() FROM relay_span), \
-                (SELECT count() FROM write_relay_span), (SELECT sum(declared) FROM relay_declared), \
-                (SELECT count() FROM coverage_span), (SELECT count() FROM coverage_month), \
-                (SELECT sum(n) FROM delay_first), (SELECT sum(n) FROM relay_lag)";
+                 (SELECT count() FROM write_relay_span), \
+                 (SELECT count() FROM follow_span), (SELECT count() FROM mutes), (SELECT sum(declared) FROM relay_declared), \
+                 (SELECT count() FROM coverage_span), (SELECT count() FROM coverage_month), \
+                 (SELECT sum(n) FROM delay_first), (SELECT sum(n) FROM relay_lag)";
     assert_eq!(
         one(rows).await,
-        ["2 3 2 2 2 10 6 10 10 10 1 4 10 1 1 10 10"]
+        ["2 3 2 2 2 12 6 12 12 12 1 4 4 2 12 1 1 12 12"]
     );
 
     let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
@@ -203,8 +213,13 @@ async fn second_run_changes_nothing() {
     let report = rig.run(D).await;
     assert_eq!(steps(&report), []);
     assert_eq!(content(&rig).await, before);
-    let after = sent(&rig, sent_before.len() + 1).await;
-    assert_eq!(after[sent_before.len()..], ["config_levels"]);
+    let after = sent(&rig, sent_before.len() + 3).await;
+    // Reads alone, which say that there is no work: `due` and the run each read the days that the census ended, and the
+    // run the levels.
+    assert_eq!(
+        after[sent_before.len()..],
+        ["census_days", "config_levels", "census_days"]
+    );
     assert_eq!(rig.checkpoints().await, all_at(D));
 }
 
@@ -261,7 +276,7 @@ async fn days_oldest_first() {
         [(D, all.clone()), (D + 1, all.clone()), (D + 2, all)]
     );
     assert_eq!(rig.checkpoints().await, all_at(D + 2));
-    assert_eq!(rig.read("SELECT sum(n) FROM author_kind").await, ["10"]);
+    assert_eq!(rig.read("SELECT sum(n) FROM author_kind").await, ["12"]);
 }
 
 /// What the pass wrote: every row of the working tables, those of `day_tags` added up by their key.
@@ -478,7 +493,10 @@ async fn sum_table_fails_before_and_after_its_mark() {
             ("relay_list", D - 1, "ok"),
             ("relay_list_stats", D - 1, "ok"),
             ("write_relay_span", D - 1, "ok"),
+            ("follow_span", D - 1, "ok"),
+            ("mutes", D - 1, "ok"),
             ("relay_declared", D - 1, "ok"),
+            ("relay_removal_month", D - 1, "ok"),
             ("relay_lag", D - 1, "ok"),
         ]
     };
@@ -504,7 +522,7 @@ async fn sum_table_fails_before_and_after_its_mark() {
         assert_eq!(queued(&rig).await, ["rebuild:current"]);
     }
     assert_eq!(rig.checkpoints().await, all_but(D, &wait("failed")));
-    assert_eq!(rig.read("SELECT sum(versions) FROM current").await, ["3"]);
+    assert_eq!(rig.read("SELECT sum(versions) FROM current").await, ["4"]);
 }
 
 // Property: with the step of `write_relay_span` failed, `relay_lag` alone waits a day behind the others, and a folder
@@ -630,6 +648,7 @@ async fn locks_keep_a_second_run_out() {
             ("relay_list_stats", D - 1, "ok"),
             ("deletion", D - 1, "rebuilding"),
             ("relay_declared", D - 1, "ok"),
+            ("relay_removal_month", D - 1, "ok"),
         ],
     );
     left.retain(|row| row.0 != "author_relay");
@@ -646,6 +665,7 @@ async fn locks_keep_a_second_run_out() {
         "relay_list_stats",
         "author_relay",
         "relay_declared",
+        "relay_removal_month",
     ];
     assert_eq!(steps(&report), [(D, rest)]);
     assert_eq!(rig.checkpoints().await, all_at(D));

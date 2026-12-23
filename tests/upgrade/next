@@ -1,0 +1,49 @@
+#!/bin/sh
+# next DIR: the source of the `-next` build (docs/spec/code.md#artefacts) into the new folder DIR: the tracked files of
+# this checkout, with tests/upgrade/probe.sql as the next ClickHouse migration and the version of the next stage with the
+# suffix `-next`. Prints that version.
+#   tests/upgrade/next DIR && docker build DIR
+set -eu
+fail() { echo "next: $*" >&2; exit 1; }
+[ $# -eq 1 ] || fail "usage: next DIR"
+dir=$1 root=$(cd "$(dirname "$0")/../.." && pwd)
+[ ! -e "$dir" ] || fail "$dir exists"
+mkdir -p "$dir"
+git -C "$root" ls-files -z | tar -C "$root" --null -T - -cf - | tar -C "$dir" -xf -
+cd "$dir"
+
+last=$(find migrations/clickhouse -name '[0-9]*.sql' -printf '%f\n' | LC_ALL=C sort | tail -n 1)
+number=$(printf '%s\n' "$last" | sed -n 's/^0*\([0-9][0-9]*\)_.*/\1/p')
+[ -n "$number" ] || fail "no migration in migrations/clickhouse"
+number=$((number + 1))
+file=$(printf '%04d_probe.sql' "$number")
+cp "$root/tests/upgrade/probe.sql" "migrations/clickhouse/$file"
+list=crates/store/src/migrations/mod.rs
+awk -v number="$number" -v file="$file" '
+  /^pub const CLICKHOUSE: / { inside = 1 }
+  inside && /^}?\];$/ {
+    if ($0 == "}];") print "},"
+    print "Migration { version: " number ", name: \"probe\", sql: include_str!(\"../../../../migrations/clickhouse/" file "\") }];"
+    inside = 0; done = 1; next
+  }
+  { print }
+  END { exit !done }
+' "$list" > "$list.new" || fail "no end of the list CLICKHOUSE in $list"
+mv "$list.new" "$list"
+
+old=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+major=${old%%.*} rest=${old#*.}
+minor=${rest%%.*}
+case $major$minor in '' | *[!0-9]*) fail "the version of the workspace is $old" ;; esac
+new=$major.$((minor + 1)).0-next
+sed -i "/^\[workspace.package\]/,/^\[/s/^version = \".*\"\$/version = \"$new\"/" Cargo.toml
+# A package of the workspace has no line `source`.
+awk -v old="$old" -v new="$new" '
+  function flush() { if (!source) sub("version = \"" old "\"", "version = \"" new "\"", block); printf "%s", block; block = ""; source = 0 }
+  /^\[\[package\]\]$/ { flush() }
+  /^source = / { source = 1 }
+  { block = block $0 "\n" }
+  END { flush() }
+' Cargo.lock > Cargo.lock.new
+mv Cargo.lock.new Cargo.lock
+echo "$new"

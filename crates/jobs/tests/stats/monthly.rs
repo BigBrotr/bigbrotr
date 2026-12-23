@@ -118,8 +118,8 @@ async fn monthly_due() {
 }
 
 // Property: a run leaves no row of the run before it: a relay that the record does not give any more is gone after the
-// second run, and a third run that finds nothing leaves the month empty; the other month keeps its rows. Source of
-// truth: the rows written here.
+// second run, and a third run that finds nothing leaves the month empty; the other month keeps its rows. The rows of a
+// run that stopped before its last step are gone too. Source of truth: the rows written here.
 #[tokio::test]
 async fn month_replace_leaves_no_old_row() {
     let rig = rig().await;
@@ -144,6 +144,11 @@ async fn month_replace_leaves_no_old_row() {
     assert_eq!(rig.read(ROWS).await, first);
 
     rig.ch("DELETE FROM sightings WHERE relay = 2").await;
+    // What a run that stopped before it put its rows in place leaves.
+    rig.ch(&format!(
+        "INSERT INTO relay_month_next VALUES (9, 202611, 9, {D})"
+    ))
+    .await;
     run(&rig, 202_611, D + 1).await;
     let second = [october.clone(), format!("1 202611 3 {}", D + 1)];
     assert_eq!(rig.read(ROWS).await, second);

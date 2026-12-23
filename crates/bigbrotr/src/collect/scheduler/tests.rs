@@ -33,7 +33,8 @@ fn bounds(reqs: &[bigbrotr_replay::Req]) -> Vec<(Option<u64>, Option<u64>)> {
 // Property: history reaches `created_at` 0 in one window. A `paged` and a `nip77` replay relay hold events at
 // `created_at` 0, 946,684,800 (2000-01-01), 1,577,836,799 (the last second of 2019) and 2020-02-06; `since = "all"`,
 // the clock 2020-02-15. Through `plan::next`, `Handle::history` and the store writer, as the SQL user `collect`, each
-// relay gets 3 sessions, all `ok`: 2020-02 to the clock, 2020-01, and `[0, 2020-01-01)`; every replay id is in
+// relay gets 3 sessions, all `ok`: 2020-02 to the clock (NIP-77: to 10 minutes before it), 2020-01, and
+// `[0, 2020-01-01)`; every replay id is in
 // `events`; and no `REQ` of either relay asks a window that ends below 2020 but those of its session of partition 0,
 // whose paged walk asks down to `since` 0.
 // Source of truth: docs/spec/collect.md#scheduler rule 2 and docs/spec/data.md#partitions; the dates by hand; the corpus
@@ -170,7 +171,10 @@ async fn overflow_window_covers() {
             t_to: Y2020,
         },
     ];
-    assert_eq!(asked, [want.to_vec(), want.to_vec()]);
+    // By NIP-77 up to 10 minutes before the clock.
+    let mut by_neg = want;
+    by_neg[0].t_to -= 600;
+    assert_eq!(asked, [want, by_neg]);
     let rows: Vec<(u32, String, u64, u64, String)> = db
         .clickhouse()
         .query(
@@ -182,8 +186,11 @@ async fn overflow_window_covers() {
         .unwrap();
     let mut expected = Vec::new();
     for &(id, class) in &relays {
-        let method = if class == Class::Nip77 { "neg" } else { "req" };
-        for w in want {
+        let (method, windows) = match class {
+            Class::Nip77 => ("neg", by_neg),
+            _ => ("req", want),
+        };
+        for w in windows {
             expected.push((id.0, method.to_owned(), w.t_from, w.t_to, "ok".to_owned()));
         }
     }

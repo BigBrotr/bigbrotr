@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use super::pass::{EVENTS, FACETS, NEW, PAIRS, RECORD, TAGS};
 use crate::Error;
 use crate::stats::run::place::Target;
-use crate::stats::run::{self, Job, Limits, Params, Session, Slice, Sliced, place, sliced};
+use crate::stats::run::{
+    self, FROM_SIGHTINGS, Job, Limits, Params, Session, Slice, Sliced, place, sliced,
+};
 use crate::stats::sql;
 
 /// How the rows of `<table>_next` go in place (docs/spec/statistics.md#in-place).
@@ -29,6 +31,12 @@ pub(in crate::stats) enum Place {
 enum Fill {
     /// One statement for the insert days.
     File(&'static str),
+    /// One statement on the record itself, no working table, for the insert days and the `created_at` `{a}` to `{b}`, cut
+    /// where it does not fit; and one that reads windows, which have no id to cut by. The rows go into `<table>_part`.
+    Range {
+        file: &'static str,
+        windows: Option<&'static str>,
+    },
     /// The statements of a table of facets, with the bound of free text.
     Facets(&'static [&'static str]),
     /// One statement per slice of the working tables, for a step that joins two of them: the join of a whole day does not
@@ -42,6 +50,8 @@ enum Fill {
     Chunks { kind: u16, file: &'static str },
     /// `relay_list`: the chunks of the authors with a current kind 10002, through the URL rules.
     RelayList,
+    /// One statement per first byte `{c}` of the authors with a version of `kind`, current or not.
+    Versions { kind: u16, file: &'static str },
     /// `write_relay_span`: every kind 10002 version, by the first byte of its author, through the URL rules.
     WriteRelays,
     /// The coverage of the sessions that ended on the insert days, with the `since` of the configuration of the last one.
@@ -50,6 +60,8 @@ enum Fill {
     Samples(&'static str),
     /// `deletion`: the kind 5 by one statement, the kind 62 through the URL rules.
     Deletion,
+    /// `relay_reach`: one statement per day of the census (`census_days`), whatever the insert days of the record.
+    Reach,
 }
 
 /// One table of the day job.
@@ -76,16 +88,36 @@ impl Step {
         !self.pass.is_empty()
     }
 
-    /// Whether a rebuild fills the table one month at a time, of `created_at` or `asked_at`: the working tables, or
-    /// `samples`, give all of its rows. `active_authors` also reads them, but to find the periods of a day: it is made from
-    /// the whole of `author_day`.
+    /// Whether a rebuild fills the table one month at a time, of `created_at` or `asked_at`: the working tables, the
+    /// record itself or `samples` give all of its rows. `active_authors` also reads the working tables, but to find the
+    /// periods of a day: it is made from the whole of `author_day`.
     pub(in crate::stats) fn by_month(&self) -> bool {
-        self.of_samples() || (self.reads_pass() && !matches!(self.fill, Fill::Periods(_)))
+        self.of_samples()
+            || matches!(self.fill, Fill::Range { .. })
+            || (self.reads_pass() && !matches!(self.fill, Fill::Periods(_)))
     }
 
     /// Whether the rows count `samples`, whose months are those of `asked_at`.
     pub(in crate::stats) fn of_samples(&self) -> bool {
         matches!(self.fill, Fill::Samples(_))
+    }
+
+    /// Whether the rows of the table count the sightings of an event, so it loses a month with them; another table of
+    /// `created_at` months loses it with the events.
+    pub(in crate::stats) fn of_sightings(&self) -> bool {
+        matches!(self.fill, Fill::Range { .. }) || self.pass.contains(&PAIRS)
+    }
+
+    /// Whether the months of the table wait for a table that is filled by months itself: `relay_removal_month`, whose
+    /// causes read the whole of `current` and `deletion`.
+    pub(in crate::stats) fn after_months(&self) -> bool {
+        let read = |step: &&Step| self.after.contains(&step.table);
+        self.by_month() && STEPS.iter().filter(read).any(Step::by_month)
+    }
+
+    /// Whether the table is of the days of the census (`census_days`).
+    pub(in crate::stats) fn of_census(&self) -> bool {
+        matches!(self.fill, Fill::Reach)
     }
 
     /// What follows the name of `<table>_part` in its `CREATE TABLE`, for a table of which two statements of one fill, for
@@ -97,6 +129,12 @@ impl Step {
             "delay_first" => Some(
                 "(month UInt32, kind UInt16, b Int8, ins UInt16, relay UInt32, minute UInt32, second UInt64, n UInt64) \
                  ENGINE = MergeTree ORDER BY (ins, relay, minute)",
+            ),
+            "arrival_spread" => {
+                Some("AS arrival_spread ENGINE = MergeTree ORDER BY (month, kind, kb, b, ins)")
+            }
+            "relay_removal_month" => Some(
+                "AS relay_removal_month ENGINE = MergeTree ORDER BY (relay, month, w_month, ins)",
             ),
             "relay_lag" => Some("AS relay_lag ENGINE = MergeTree ORDER BY (relay, month, b, ins)"),
             _ => None,
@@ -131,6 +169,8 @@ impl Step {
 pub(in crate::stats) struct Rows<'a> {
     /// The insert days. From the day 0 on: every row up to the last day, whatever the days of the working tables.
     pub(in crate::stats) days: (u16, u16),
+    /// The `created_at` of the events. The working tables hold no other one.
+    pub(in crate::stats) seconds: (u64, u64),
     /// The first and the last `asked_at` month of the samples, `YYYYMM`.
     pub(in crate::stats) asked: (u32, u32),
     /// The table that gets them: `<table>_next`, or the `<table>_part` of a rebuild.
@@ -144,6 +184,8 @@ pub(in crate::stats) struct Rows<'a> {
 
 const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
 const OF_MONTH: &str = "multiIf(month < 202001, 0, month >= 204001, 1, month)";
+/// Of the window that an audit read.
+const OF_WINDOW: &str = "multiIf(w_month < 202001, 0, w_month >= 204001, 1, w_month)";
 /// Of a `month` that is a `Date`.
 pub(in crate::stats) const OF_DATE: &str =
     "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
@@ -310,6 +352,30 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::WriteRelays,
     },
     Step {
+        table: "follow_span",
+        pass: &[],
+        relays: false,
+        month: None,
+        after: &["current"],
+        place: Place::Whole,
+        fill: Fill::Versions {
+            kind: 3,
+            file: "follow_span",
+        },
+    },
+    Step {
+        table: "mutes",
+        pass: &[],
+        relays: false,
+        month: None,
+        after: &["current"],
+        place: Place::Whole,
+        fill: Fill::Chunks {
+            kind: 10_000,
+            file: "mutes",
+        },
+    },
+    Step {
         table: "author_relay",
         pass: &[PAIRS],
         relays: true,
@@ -326,6 +392,30 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &["relay_list", "author_relay"],
         place: Place::Whole,
         fill: Fill::File("relay_declared"),
+    },
+    Step {
+        table: "arrival_spread",
+        pass: &[],
+        relays: true,
+        month: Some(OF_MONTH),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Range {
+            file: "arrival_spread",
+            windows: None,
+        },
+    },
+    Step {
+        table: "relay_removal_month",
+        pass: &[],
+        relays: true,
+        month: Some(OF_WINDOW),
+        after: &["current", "deletion"],
+        place: Place::Attach,
+        fill: Fill::Range {
+            file: "relay_removal_month",
+            windows: Some("relay_removal_month_windows"),
+        },
     },
     Step {
         table: "delay_first",
@@ -381,7 +471,26 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         place: Place::Attach,
         fill: Fill::File("author_counts"),
     },
+    Step {
+        table: "relay_reach",
+        pass: &[],
+        // It keeps the address, as `relay_state_log` does.
+        relays: false,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Reach,
+    },
 ];
+
+/// The day of the first round of the census, and the last day that has ended for it: a round finished after its end, so
+/// no row with a time of the day can come (docs/spec/statistics.md#reach-cut). `None`: no day has.
+pub(in crate::stats) async fn census_days(job: Job<'_>) -> Result<Option<(u16, u16)>, Error> {
+    const FILE: &str = "census_days";
+    let days: Vec<(u16, u16)> = run::read(job, sql::load(FILE)?, &[], FILE).await?;
+    let ended = days.first().filter(|(first, open)| first < open);
+    Ok(ended.map(|&(first, open)| (first, open - 1)))
+}
 
 /// Runs `step` for the insert day `day`, whose working tables have `slices`, and writes its checkpoint with `done`, the
 /// last insert day that the table then holds. The error of a step leaves `failed` in the checkpoint, but for a `sum`
@@ -420,6 +529,7 @@ async fn in_place(
     let last = u16::try_from(done).map_err(|_| Error::NoInsertDay { day: done })?;
     let rows = Rows {
         days: (day, last),
+        seconds: (0, u64::MAX),
         asked: (0, u32::MAX),
         into: &format!("{}_next", step.table),
         without: &[],
@@ -427,7 +537,7 @@ async fn in_place(
         slices,
     };
     match (step.fill, step.part()) {
-        (Fill::Slices(_), Some(form)) => {
+        (Fill::Slices(_) | Fill::Range { .. }, Some(form)) => {
             place::part(job.store, step.table, form).await?;
             fill(job, session, step, rows).await?;
             sum(job, session, step).await?;
@@ -473,6 +583,24 @@ pub(in crate::stats) async fn fill(
         Fill::File(file) => {
             let params = [&days[..], &[("into", rows.into.into())]].concat();
             send(job, session, file, &params).await
+        }
+        Fill::Range { file, windows } => {
+            let (a, b) = rows.seconds;
+            let gone = run::removed(job, FROM_SIGHTINGS).await?;
+            let gone: Vec<u32> = gone.iter().map(|r| r.0).collect();
+            let every = [("every", (d1 == 0).into()), ("removed_sg", gone.into())];
+            let fill = Sliced {
+                target: Target::Part(step.table),
+                sql: sql::load(file)?,
+                params: &[&days[..], &every].concat(),
+                tables: RECORD,
+                // The day of a row is not the insert day of its event, which can be any day before it.
+                days: (0, d2),
+            };
+            sliced(job, session, fill, Slice::new(a, b)).await?;
+            let Some(file) = windows else { return Ok(()) };
+            let range = [("a", a.into()), ("b", b.into())];
+            send(job, session, file, &[&days[..], &range].concat()).await
         }
         Fill::Facets(files) => {
             let params = [
@@ -521,6 +649,12 @@ pub(in crate::stats) async fn fill(
             }
             Ok(())
         }
+        Fill::Versions { kind, file } => {
+            for c in version_bytes(job, kind, d2).await? {
+                send(job, session, file, &[("c", c.into()), ("d", d2.into())]).await?;
+            }
+            Ok(())
+        }
         Fill::Sessions(file) => {
             let asked = job.store.asked_at(d2).await?;
             let since = asked.map_or(u64::MAX, |asked| asked.since);
@@ -537,6 +671,14 @@ pub(in crate::stats) async fn fill(
         Fill::Deletion => {
             send(job, session, "deletion", &days).await?;
             vanish(job, session).await
+        }
+        Fill::Reach => {
+            let first = census_days(job).await?.map_or(u16::MAX, |days| days.0);
+            for day in d1.max(first)..=d2 {
+                let day = [("d1", day.into()), ("d2", day.into())];
+                send(job, session, "relay_reach", &day).await?;
+            }
+            Ok(())
         }
     }
 }
@@ -579,6 +721,15 @@ async fn current_bytes(job: Job<'_>, kind: u16) -> Result<Vec<u8>, Error> {
     run::rows(job, sql::load(FILE)?, &[("kind", kind.into())], FILE).await
 }
 
+/// The first bytes of the authors with a version of `kind` up to the insert day `last`. They come from the versions and
+/// not from `current`, which leaves out one that came again after its month was removed: an author with no other version
+/// would have no row.
+async fn version_bytes(job: Job<'_>, kind: u16, last: u16) -> Result<Vec<u8>, Error> {
+    const FILE: &str = "version_bytes";
+    let params = [("kind", kind.into()), ("d", last.into())];
+    run::rows(job, sql::load(FILE)?, &params, FILE).await
+}
+
 /// One URL of a relay list, as `relay_list.sql` reads it and `relay_list_rows.sql` writes it.
 #[derive(Row, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 struct Listed {
@@ -615,12 +766,8 @@ struct Written {
 /// The rows of `write_relay_span` from the versions up to the insert day `last`, the last one that `current` holds
 /// (docs/spec/statistics.md#write-relay-span).
 async fn write_relays(job: Job<'_>, session: &Session, last: u16) -> Result<(), Error> {
-    const BYTES: &str = "write_relay_span_bytes";
     const FILE: &str = "write_relay_span";
-    // The bytes come from the versions and not from `current`, which leaves out one that came again after its month was
-    // removed: an author with no other version would have no row here.
-    let bytes: Vec<u8> = run::rows(job, sql::load(BYTES)?, &[("d", last.into())], BYTES).await?;
-    for c in bytes {
+    for c in version_bytes(job, 10_002, last).await? {
         let params = [("c", c.into()), ("d", last.into())];
         let written: Vec<Written> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
         let rows = canonical_rows(written, |row| (!row.url.is_empty()).then_some(&mut row.url));
@@ -654,6 +801,8 @@ struct Vanish {
     /// 1: the request names `ALL_RELAYS`.
     every: u8,
     created_at: u64,
+    /// The id of the request, in hex.
+    request: String,
 }
 
 /// The vanish rows of `deletion`: the relays of each request in canonical form, sorted, each once
@@ -717,8 +866,12 @@ mod tests {
             ("relay_list", "current"),
             ("relay_list_stats", "relay_list"),
             ("write_relay_span", "current"),
+            ("follow_span", "current"),
+            ("mutes", "current"),
             ("relay_declared", "relay_list"),
             ("relay_declared", "author_relay"),
+            ("relay_removal_month", "current"),
+            ("relay_removal_month", "deletion"),
             ("relay_lag", "write_relay_span"),
         ] {
             let step = STEPS.iter().find(|s| s.table == table);

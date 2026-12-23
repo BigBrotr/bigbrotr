@@ -677,7 +677,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// Gives collect what came of the ids of a spot check of `session`, when a request went out.
     async fn checked(&self, session: SessionId, o: Outcomes) {
         if !o.0.is_empty() {
-            self.ctx.report(Report::Checked { session, ids: o.0 }).await;
+            let checked = Report::Checked {
+                session,
+                ids: o.0,
+                reply: None,
+            };
+            self.ctx.report(checked).await;
         }
     }
 
@@ -745,7 +750,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Err(_) => return,
             };
             let ids = chunk.clone();
-            // The ids that nothing came for, and those that came as a kind at `skip`: no body of them is kept.
+            // The ids that nothing came for, and those that came as a kind at `skip`: collect says whether they came.
             let (mut left, mut skipped) = (chunk.clone(), Vec::new());
             let answer = self
                 .ask(
@@ -760,9 +765,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             skipped.retain(|id| *id != copy.event().id);
                             Fate::New
                         }
-                        Err(Reject::Skipped { id, .. }) => {
+                        Err(Reject::Skipped { id, .. }) if chunk.contains(&id) => {
                             skipped.extend(left.extract_if(.., |asked| *asked == id));
-                            Fate::Out
+                            Fate::New
                         }
                         _ => Fate::Out,
                     },
@@ -897,8 +902,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One request on the subscription `sub`, read to its `EOSE` or its `CLOSED`; `msg` makes it from the id. A
     /// request after another goes out on a new id, also after a `CLOSED`; a subscription that the relay holds open
     /// gets its `CLOSE` first. `fate` decides each `EVENT` of `sub`: an admitted copy, or why admission made none;
-    /// only a `New` copy goes to collect, and a copy of a kind at `skip` is counted, and goes to collect as
-    /// `Report::Skipped` when the policy stores its kind, unless it is `Seen`.
+    /// only a `New` copy goes to collect, one of a kind at `skip` as `Report::Skipped`, and that one is counted unless it
+    /// is `Seen`.
     async fn ask(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
@@ -1022,10 +1027,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             *s.rejected.entry("out_of_filter".to_owned()).or_default() += 1;
                         }
                         // A walk reads the copies of its boundary second twice (rule 2): a skipped one counts once,
-                        // and goes to collect once; a probe step's copy is `Seen`, so none goes.
-                        (Fate::New | Fate::Out, Err(Reject::Skipped { .. })) => {
+                        // and goes to collect once; a probe step's copy is `Seen`, so none goes. One that was not
+                        // asked only counts: a relay could fill the dedupe map with them.
+                        (fate @ (Fate::New | Fate::Out), Err(Reject::Skipped { .. })) => {
                             s.skipped();
-                            self.ctx.skip(skipped).await;
+                            if fate == Fate::New {
+                                self.ctx.skip(skipped).await;
+                            }
                         }
                         // A seen copy; or a reject, which admission counted.
                         (Fate::Seen, _) | (_, Err(_)) => {}

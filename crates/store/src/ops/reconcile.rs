@@ -355,7 +355,7 @@ async fn host_row(store: &Store, c: &RelayCopy) -> Result<Option<i32>, Error> {
 /// A PostgreSQL sequence moved: the next value it gives, before and after.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SequenceMove {
-    /// `relay`, `host`, `session` or `import`.
+    /// `relay`, `host`, `session`, `import` or `rank`.
     pub name: String,
     pub from: i64,
     pub to: i64,
@@ -370,15 +370,16 @@ pub(crate) const HIGHEST_IMPORT: &str = "assumeNotNull((SELECT max(id) FROM (SEL
 /// Moves the identity sequences above the highest id that either engine holds, so that no id is used twice
 /// (docs/spec/data.md#write-chain): `relay` above `relays.id` and `relay.id`, `host` above `relays.host` and
 /// `host.id`, `session_id` above `sessions.id`, `import_id` above `imports.id`, `sightings.src` and each run that
-/// `prune_log` says was removed. One value `n` of `session_id` gives the ids `1000 n` to `1000 n + 999`
-/// (crate::pg::SessionIds). A sequence never moves down.
+/// `prune_log` says was removed, `rank_run` above `rank_runs.run`. One value `n` of `session_id` gives the ids `1000 n`
+/// to `1000 n + 999` (crate::pg::SessionIds). A sequence never moves down.
 pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
-    let (ch_relay, ch_host, ch_session, ch_import): (u32, u32, u64, u16) = store
+    let (ch_relay, ch_host, ch_session, ch_import, ch_rank): (u32, u32, u64, u16, u32) = store
         .clickhouse()
         // A scalar subquery is Nullable; max over no row is 0.
         .query(&format!(
             "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(host) FROM relays)), \
-                    assumeNotNull((SELECT max(id) FROM sessions)), {HIGHEST_IMPORT}",
+                    assumeNotNull((SELECT max(id) FROM sessions)), {HIGHEST_IMPORT}, \
+                    assumeNotNull((SELECT max(run) FROM rank_runs))",
         ))
         .fetch_one()
         .await
@@ -409,6 +410,7 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
         ),
         ("session", "session_id", 1_000, wide(ch_session)),
         ("import", "import_id", 1, i64::from(ch_import)),
+        ("rank", "rank_run", 1, i64::from(ch_rank)),
     ];
     let mut moved = Vec::new();
     for (name, sequence, block, max) in targets {
