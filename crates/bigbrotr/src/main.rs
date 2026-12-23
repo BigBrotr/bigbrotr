@@ -10,6 +10,8 @@ mod date;
 mod deploy;
 mod doc;
 mod event;
+mod host;
+mod https;
 mod init;
 mod key;
 mod logs;
@@ -27,11 +29,13 @@ mod rebuild;
 mod record;
 mod relay;
 mod render;
+mod restore;
 mod serve;
 mod status;
 mod transfer;
 #[cfg(test)]
 mod turns;
+mod upgrade;
 
 use std::process::ExitCode;
 
@@ -44,7 +48,8 @@ use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
 use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan, restore};
+use bigbrotr_store::ops::restore::whole;
+use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
@@ -78,9 +83,14 @@ fn usage(mut e: clap::Error) -> u8 {
         };
     }
     suggest_command(&mut e);
-    let _ = e.print();
+    let whole = e.to_string();
+    let detail = no_secret(&whole);
+    if detail == whole {
+        let _ = e.print();
+    } else {
+        eprint!("{detail}");
+    }
     let wrong = read::no_question(&e).unwrap_or_else(|| {
-        let detail = e.to_string();
         Failure::usage(
             "wrong usage".into(),
             detail
@@ -96,6 +106,24 @@ fn usage(mut e: clap::Error) -> u8 {
         cli::usage_doc(&wrong.problem);
     }
     exit_code(wrong.class)
+}
+
+/// `text` with each secret key in it cut to its prefix: clap repeats a refused word, and a key pasted in the place of a
+/// reference stands in a terminal log then (docs/spec/security.md#output). Bech32 is all lower or all upper case.
+fn no_secret(text: &str) -> String {
+    const PREFIX: &str = "nsec1";
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = lower[at..].find(PREFIX) {
+        let data = at + found + PREFIX.len();
+        out.push_str(&text[at..data]);
+        out.push('…');
+        at = text[data..]
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .map_or(text.len(), |end| data + end);
+    }
+    out + &text[at..]
 }
 
 /// A word that is no argument where it stands and is a command of its own (`maintain` before `rebuild id_index`): clap
@@ -137,6 +165,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
+        Command::Store(StoreCmd::Ops(OpsCmd::Restore(args))) => restore::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
             backup_list(from.as_deref(), &page, &facts, out)
         }
@@ -147,7 +176,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
                 return refused.print(out);
             }
             store(
-                with_disk_free_min(cmd, global, config::seeds::Seeds::load),
+                with_file(cmd, global, config::seeds::Seeds::load),
                 global,
                 out,
             )
@@ -161,6 +190,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             probe::command(&relay, store, global, out)
         }
         Command::Status(args) => status::command(args, global, out),
+        Command::Upgrade(args) => upgrade::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
@@ -181,11 +211,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // #702: the documents of the query core.
         Command::Author(args) => ended(read::author(&args), out),
         Command::Coverage(args) => ended(read::coverage(&args), out),
-        Command::Query(args) => ended(read::query(&args), out),
+        Command::Query(args) => read::query(&args, global, out),
         Command::Stats(cmd) => ended(read::stats(&cmd), out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
-        // #638: upgrade.
-        Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
@@ -203,20 +231,17 @@ fn config_check(
     strict: bool,
     kinds: &[u16],
 ) -> ConfigCheckDoc {
-    let mut checked = config::check(path, date::Date::today(), seeds);
+    let mut checked = config::check(path, date::today(), seeds);
     checked.key_files(|file| key::exists(file, &env));
     let around = around::compare(&mut checked, &env, root);
     let (setup, secret_files) = config::setup_gaps(env);
+    let setup = setup.iter().map(render::form::gap).collect();
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
     let files = deploy::check(&mut checked);
     let path = path.display().to_string();
     ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files)
-}
-
-fn unbuilt(command: &str) -> Result<u8, Failure> {
-    Err(Failure::unbuilt(command))
 }
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
@@ -246,6 +271,7 @@ fn exit_code(class: Class) -> u8 {
         Class::Usage => 2,
         Class::Check => 3,
         Class::NotFound => 4,
+        Class::Interrupted => 130,
     }
 }
 
@@ -279,24 +305,28 @@ fn schema_json(name: Option<&str>, out: &Out) -> u8 {
     }
 }
 
-/// `[resources] disk_free_min` of the file of `-c` for the store commands whose `Facts` carry it (`doctor`, `backup run`,
-/// `backup verify`; docs/spec/deploy.md#backup), and for `doctor` whether a public serve has a proxy in front. Without a checked file `backup verify` refuses and `doctor` shows no
+/// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup run`, `backup verify`;
+/// docs/spec/deploy.md#backup): `of_store`, and for `doctor` whether a public serve has a proxy in front. Without a
+/// checked file `backup verify` refuses and `doctor` shows no
 /// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
 /// may ship none.
-fn with_disk_free_min(
+fn with_file(
     mut cmd: StoreCmd,
     global: &Global,
     seeds: impl FnOnce() -> Option<Result<config::seeds::Seeds, String>>,
 ) -> StoreCmd {
     use bigbrotr_store::ops::OpsCmd;
     use bigbrotr_store::ops::backup::BackupCmd;
+    if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
+        facts.setup = Some(config::setup_gaps(|name| std::env::var(name).ok()).0);
+    }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd
     else {
         return cmd;
     };
-    let checked = config::check(&global.config, date::Date::today(), seeds());
+    let checked = config::check(&global.config, date::today(), seeds());
     facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
         config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
     });
@@ -304,16 +334,13 @@ fn with_disk_free_min(
     cmd
 }
 
-/// What the store takes from the file of `-c`: the `disk_free_min` that collect's governor runs with, read by the same
-/// check, and the ClickHouse share. `None`: the file was not read or did not pass its check.
+/// What the store takes from the file of `-c`: its path, the `disk_free_min` that collect's governor runs with, read by
+/// the same check, and the ClickHouse share. `None`: the file was not read or did not pass its check.
 fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
-    of_store(
-        global,
-        config::check(&global.config, date::Date::today(), seeds),
-    )
+    of_store(global, config::check(&global.config, date::today(), seeds))
 }
 
 fn of_store(global: &Global, checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
@@ -333,7 +360,7 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
         return None;
     }
     let path = &global.config;
-    let errors = match config::for_role(path, Service::Migrate, date::Date::today(), None) {
+    let errors = match config::for_role(path, Service::Migrate, date::today(), None) {
         Ok(start) => {
             let tor = start.config.tor();
             return start.config.memory.map(|memory| Machine {
@@ -370,7 +397,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let report = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
         if users {
-            restore::whole(&store).await.map_err(UserError::Engine)?;
+            whole(&store).await.map_err(UserError::Engine)?;
         }
         let report = match cmd {
             StoreCmd::Ops(cmd) => {
@@ -396,9 +423,9 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         },
         Ok(Report::Sql(answer)) => match runtime.block_on(render::sql::print(answer, out)) {
             Ok(code) => code,
-            Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
+            Err(e) => Failure::store(&e).print(out),
         },
-        Err(UserError::Engine(e)) => out.problem(&store_problem(&e), store_exit(&e)),
+        Err(UserError::Engine(e)) => Failure::store(&e).print(out),
         // A file that is missing or breaks the file rules: a retry without a change fails again, exit 2. The text
         // names the path and the rule, never a byte of the file (`secret::read_secret`). It claims nothing about the
         // users: the migrations of this run may have created one, or set the password of `reader`, with the password
@@ -462,7 +489,7 @@ fn schema_docs(out: &Out) -> u8 {
     });
     match text {
         Ok(text) => out.raw(&text),
-        Err(e) => out.problem(&store_problem(&e), store_exit(&e)),
+        Err(e) => Failure::store(&e).print(out),
     }
 }
 
@@ -479,7 +506,7 @@ fn checked_file(
     without: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
     let seeds = config::seeds::Seeds::load();
-    let checked = config::check(&global.config, date::Date::today(), seeds);
+    let checked = config::check(&global.config, date::today(), seeds);
     match checked.valid {
         Some(file) => Ok(file),
         None => Err(file_error(global, &checked.errors, without).print(out)),
@@ -605,10 +632,38 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "PostgreSQL refused the login".into(),
             "check the user and password in BIGBROTR_POSTGRES_URL",
         ),
-        Error::ClickHouse { .. } | Error::ChainHeld { .. } => (
+        // The engine answered, so no way forward looks at its container (docs/spec/cli.md#errors).
+        Error::ClickHouse { source, .. } if clickhouse_answered(&source.to_string()) => {
+            return clickhouse_refusal(e, &source.to_string());
+        }
+        Error::ClickHouse { .. } => (
             ProblemType::StoreUnavailable,
             "ClickHouse does not answer".into(),
             "docker compose ps clickhouse",
+        ),
+        Error::ChainHeld { form, .. } => {
+            return ProblemDoc::new(
+                ProblemType::StoreUnavailable,
+                "an insert of an earlier process still runs in ClickHouse".into(),
+                e.to_string(),
+                vec![
+                    format!(
+                        "docker compose exec clickhouse clickhouse-client --user admin --ask-password -q \"SELECT user, \
+                         elapsed, query_kind FROM system.processes WHERE startsWith(query_id, '{form}:')\""
+                    ),
+                    "run the same command again when that query has ended".into(),
+                ],
+            );
+        }
+        Error::Postgres { source, .. } if postgres_unreadable(&source.to_string()) => (
+            ProblemType::Internal,
+            "PostgreSQL holds a row that this binary cannot read".into(),
+            "bigbrotr backup list",
+        ),
+        Error::Postgres { .. } if postgres_answered(e) => (
+            ProblemType::StoreUnavailable,
+            "PostgreSQL refused a statement".into(),
+            "bigbrotr doctor",
         ),
         Error::Postgres { .. } | Error::Timeout { .. } => (
             ProblemType::StoreUnavailable,
@@ -636,7 +691,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::Import { .. } => (
             ProblemType::ImportStopped,
             "the import writes nothing more".into(),
-            "run the same import again; it goes on after its last block",
+            "run the same import again: it writes only missing rows",
         ),
         Error::EpochInFlight { .. } => (
             ProblemType::EpochInFlight,
@@ -721,10 +776,10 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the prune cannot find the event now: the index is incomplete".into(),
             fix.as_str(),
         ),
-        Error::CollectNotStopped { .. } => (
+        Error::CollectNotStopped { fix, .. } => (
             ProblemType::CollectNotStopped,
-            "collect did not stop for the prune".into(),
-            "run the prune again; if collect does not stop again: docker compose logs collect --tail 50",
+            "a writer of the record did not stop for the prune".into(),
+            fix.as_str(),
         ),
         Error::SchemaHeld { .. } => (
             ProblemType::SchemaLocked,
@@ -784,6 +839,50 @@ fn clickhouse_denied(text: &str) -> bool {
     text.contains("(ACCESS_DENIED)")
 }
 
+/// ClickHouse read the statement and gave an error of its own; an answer without it comes from something between.
+fn clickhouse_answered(text: &str) -> bool {
+    text.contains("DB::Exception")
+}
+
+/// The problem of a statement that ClickHouse refused: over a memory limit the same statement can pass later; a table
+/// that is gone comes back from a backup only.
+fn clickhouse_refusal(e: &Error, text: &str) -> ProblemDoc {
+    let (title, fix): (&str, &[&str]) = if text.contains("(MEMORY_LIMIT_EXCEEDED)") {
+        (
+            "ClickHouse refused a statement: over its memory limit",
+            &[
+                "run the same command again: other reads share the limit",
+                "bigbrotr status collect",
+            ],
+        )
+    } else if text.contains("(UNKNOWN_TABLE)") {
+        (
+            "a table of the record is missing in ClickHouse",
+            &["bigbrotr doctor", "bigbrotr backup list"],
+        )
+    } else {
+        ("ClickHouse refused a statement", &["bigbrotr doctor"])
+    };
+    let fix = fix.iter().map(|&f| f.to_owned()).collect();
+    ProblemDoc::new(
+        ProblemType::StoreUnavailable,
+        title.into(),
+        e.to_string(),
+        fix,
+    )
+}
+
+/// PostgreSQL answered with an error of its own, and it is not stopping or starting (SQLSTATE 57P01 to 57P03).
+fn postgres_answered(e: &Error) -> bool {
+    matches!(e, Error::Postgres { source, .. }
+        if source.as_db_error().is_some_and(|d| !d.code().code().starts_with("57P0")))
+}
+
+/// The client's texts for a value that is no value of its type, as a torn row of `epoch_journal` gives.
+fn postgres_unreadable(text: &str) -> bool {
+    text.starts_with("error deserializing column") || text.starts_with("invalid column")
+}
+
 /// The ClickHouse error names of a refused login: `AUTHENTICATION_FAILED` (516), `REQUIRED_PASSWORD` (194).
 fn clickhouse_refused(text: &str) -> bool {
     text.contains("(AUTHENTICATION_FAILED)") || text.contains("(REQUIRED_PASSWORD)")
@@ -808,7 +907,7 @@ mod tests {
         assert_eq!(exit_code(missing.class), 4);
         assert_eq!(missing.problem.kind, "/docs/problems#not-found");
         assert_eq!(missing.problem.status, 404);
-        assert_eq!(exit_code(Failure::unbuilt("x").class), 1);
+        assert_eq!(exit_code(Failure::unbuilt("x").class), 2);
         assert_eq!(
             exit_code(Failure::usage(String::new(), String::new(), Vec::new()).class),
             2
@@ -839,6 +938,216 @@ mod tests {
         );
         assert_eq!(p.fix, ["docker compose ps census"]);
         assert_eq!(store_exit(&e), 1);
+    }
+
+    // Property: each failure that a crate or this binary builds exits with the code that the table of the problem types
+    // gives its type. Source of truth: the columns `type`, `status` and `exit` of the CLI table of
+    // docs/spec/api.md#errors, read from the file.
+    #[test]
+    fn exit_of_each_type_is_the_table() {
+        use bigbrotr_jobs::io::{Error as Io, Name};
+
+        let api = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/api.md"),
+        )
+        .unwrap();
+        let rows: Vec<Vec<&str>> = api
+            .split_once("| type | status | exit | When |")
+            .unwrap()
+            .1
+            .lines()
+            .skip(2)
+            .take_while(|l| l.starts_with('|'))
+            .map(|l| l.split('|').map(str::trim).collect())
+            .collect();
+        // The exits of a cell: `1; 2 for a refused login`.
+        let exits = |cell: &str| -> Vec<u8> {
+            cell.split(|c: char| !c.is_ascii_digit())
+                .filter_map(|n| n.parse().ok())
+                .collect()
+        };
+        let text = || "x".to_owned();
+        let store = [
+            Error::Url {
+                engine: bigbrotr_store::Engine::ClickHouse,
+                reason: "x",
+            },
+            Error::CollectLocked,
+            Error::CollectFenced,
+            Error::CensusLocked,
+            Error::Import {
+                run: std::num::NonZeroU16::MIN,
+                reason: "x",
+            },
+            Error::NoRelay { relay: 1 },
+            Error::Timeout {
+                at: text(),
+                after_s: 5,
+            },
+            Error::EpochInFlight {
+                after: 1,
+                waited_s: 300,
+            },
+            Error::Behind { details: vec![] },
+            Error::Newer {
+                engine: bigbrotr_store::Engine::ClickHouse,
+                ledger: 2,
+                known: 1,
+            },
+            Error::NoBackupTarget,
+            Error::BackupRefused {
+                reason: text(),
+                fix: text(),
+            },
+            Error::BackupFailed {
+                detail: text(),
+                fix: text(),
+            },
+            Error::PruneRefused {
+                reason: text(),
+                fix: text(),
+            },
+            Error::PruneRunning { detail: text() },
+            Error::PruneNoRoom {
+                detail: text(),
+                fix: text(),
+            },
+            Error::CollectNotStopped {
+                detail: text(),
+                fix: text(),
+            },
+            Error::ChainHeld {
+                table: "events",
+                form: "chain",
+            },
+            Error::SchemaHeld {
+                waited_s: 300,
+                holders: vec![],
+            },
+            Error::MigrateRefused {
+                reason: text(),
+                fix: text(),
+            },
+            Error::NoOkFinalRow {
+                table: "transitions",
+                session: 1,
+            },
+            Error::ProvenanceOffRow {
+                table: "samples",
+                rows: 1,
+            },
+            Error::SqlFailed {
+                detail: text(),
+                fix: text(),
+            },
+            Error::SqlOutFailed {
+                reason: text(),
+                fix: text(),
+            },
+            Error::Interrupted {
+                done: text(),
+                fix: text(),
+            },
+            Error::SqlRefused {
+                reason: text(),
+                fix: text(),
+            },
+        ];
+        let mut failures: Vec<Failure> = store.iter().map(Failure::store).collect();
+        for name in [Name::Export, Name::Import] {
+            let e = Io::Refused {
+                reason: text(),
+                fix: text(),
+            };
+            failures.push(Failure::exit(e.problem(name), e.exit_code()));
+        }
+        failures.push(Failure::usage(text(), text(), Vec::new()));
+        failures.push(Failure::config(text(), text(), Vec::new()));
+        failures.push(Failure::internal(text(), text()));
+        failures.push(Failure::unbuilt("x"));
+        let mut seen = 0;
+        for f in &failures {
+            let kind = f.problem.kind.trim_start_matches("/docs/problems#");
+            let row = rows
+                .iter()
+                .find(|r| r[1].split(", ").any(|t| t == format!("`{kind}`")))
+                .unwrap_or_else(|| panic!("{kind} has no row"));
+            assert_eq!(row[2], f.problem.status.to_string(), "{kind}");
+            let exit = exit_code(f.class);
+            assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
+            seen += 1;
+        }
+        assert_eq!(seen, 32);
+    }
+
+    // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in
+    // either case and beside other text; a text with none is unchanged. Source of truth: docs/spec/security.md#output;
+    // the secret key of the NIP-19 test vector.
+    #[test]
+    fn secret_key_is_cut() {
+        let nsec = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
+        for (text, want) in [
+            (
+                format!("'{nsec}' is no day"),
+                "'nsec1…' is no day".to_owned(),
+            ),
+            (
+                format!("nostr:{} {nsec}", nsec.to_uppercase()),
+                "nostr:NSEC1… nsec1…".to_owned(),
+            ),
+            ("è nsec1".to_owned(), "è nsec1…".to_owned()),
+            (
+                "'2027-13' is no month".to_owned(),
+                "'2027-13' is no month".to_owned(),
+            ),
+        ] {
+            assert_eq!(no_secret(&text), want);
+        }
+    }
+
+    // Property: a statement that ClickHouse refused, or an insert of an earlier process that still runs, is never
+    // "does not answer" and sends nobody to the container; the engine's text stays the detail. Source of truth: the
+    // error texts of ClickHouse 26.8 (codes 241, 60 and 47); docs/spec/cli.md#errors ("no way forward looks at the
+    // container").
+    #[test]
+    fn refused_statement_is_no_outage() {
+        let refusal = |text: &str| clickhouse_refusal(&Error::CollectLocked, text);
+        for (text, title) in [
+            (
+                "bad response: Code: 241. DB::Exception: Query memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)",
+                "ClickHouse refused a statement: over its memory limit",
+            ),
+            (
+                "bad response: Code: 60. DB::Exception: Unknown table 'bb.events'. (UNKNOWN_TABLE)",
+                "a table of the record is missing in ClickHouse",
+            ),
+            (
+                "bad response: Code: 47. DB::Exception: Unknown identifier `x`. (UNKNOWN_IDENTIFIER)",
+                "ClickHouse refused a statement",
+            ),
+        ] {
+            assert!(clickhouse_answered(text), "{text}");
+            let p = refusal(text);
+            assert_eq!((p.title.as_str(), p.status), (title, 503));
+            assert!(!p.fix.is_empty());
+            assert!(!p.fix.iter().any(|f| f.contains("docker")), "{:?}", p.fix);
+        }
+        assert!(!clickhouse_answered(
+            "network error: client error (Connect)"
+        ));
+
+        let held = Error::ChainHeld {
+            table: "events",
+            form: "chain",
+        };
+        let p = store_problem(&held);
+        assert_eq!(
+            p.title,
+            "an insert of an earlier process still runs in ClickHouse"
+        );
+        assert!(p.fix[0].contains("system.processes WHERE startsWith(query_id, 'chain:')"));
+        assert!(!p.fix.iter().any(|f| f.contains("compose ps")));
+        assert_eq!(store_exit(&held), 1);
     }
 
     // Property: a `prune --id` whose event the index can hide is `index-incomplete` with exit 1, as a retry later can
@@ -872,7 +1181,7 @@ mod tests {
                 "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://nos.lol  # 0.178 1\n",
             ))
         };
-        match with_disk_free_min(cmd, &cli.global, seeds) {
+        match with_file(cmd, &cli.global, seeds) {
             StoreCmd::Ops(OpsCmd::Backup(
                 BackupCmd::Run { facts, .. } | BackupCmd::Verify { facts, .. },
             )) => facts,
@@ -884,7 +1193,8 @@ mod tests {
     // as `backup verify` does: "200GB" gives 200 × 10^9 bytes; no file and a file with a malformed value give none, and
     // `Facts::disk_free_min` then refuses with exit 2 and names the key. The `-c` of each parse wins over a
     // `BIGBROTR_CONFIG` of the test process. Source of truth: the files written here, docs/spec/config.md#resources
-    // ("`GB` = 10^9 bytes", "A bare number is an error") and the exit 2 of a refusal in docs/spec/cli.md#exit-codes.
+    // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"6GB"` of the shares (ClickHouse 2.39 GB), the path
+    // written here, and the exit 2 of a refusal in docs/spec/cli.md#exit-codes.
     #[test]
     fn backup_run_takes_disk_free_min_of_the_file() {
         use bigbrotr_store::disk::DiskFreeMin;
@@ -920,6 +1230,10 @@ mod tests {
                     want,
                     "backup {command} -c {file:?}"
                 );
+                if let Some(checked) = &facts.config {
+                    assert_eq!(checked.path, file);
+                    assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 239);
+                }
                 if want.is_none() {
                     let refused = facts.config(&format!("backup {command}")).unwrap_err();
                     assert_eq!(store_exit(&refused), 2, "{refused}");

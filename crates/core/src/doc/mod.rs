@@ -66,10 +66,10 @@ pub use cut::{
 };
 
 pub use event::{
-    AbsentWord, ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks,
-    Proof, ProofSession, References, RemovalCause, RetentionCause, RetentionProof, SeenWord,
-    ServedBefore, Sighting, SightingCounts, SightingsDoc, SightingsFormat, Stored, Transition,
-    TransitionState, UnknownReason, UnknownWord, Verified, VerifiedAt,
+    ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, EventRelay,
+    EventRelaysDoc, EventRelaysFormat, EventRequest, Marks, PresenceWord, Proof, ProofSession,
+    References, RelaySighting, RemovalCause, RetentionCause, RetentionProof, SightingCounts,
+    Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use meta::{Nip85Surface, RankSurface};
@@ -90,9 +90,9 @@ pub use rank::{
 pub use relay::{
     AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
     Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
-    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, NetCheck, Nip11Check, OpenCheck,
-    OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck, Received,
-    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
+    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck, Nip11Check,
+    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck,
+    Received, Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
     RelayLinks, RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError,
     SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
     WriteProbe, YesNoUnknown,
@@ -151,9 +151,9 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<EventDoc>,
     },
     Document {
-        name: "sightings",
+        name: "event_relays",
         major: 1,
-        schema: schema_of::<SightingsDoc>,
+        schema: schema_of::<EventRelaysDoc>,
     },
     Document {
         name: "relays",
@@ -405,6 +405,18 @@ pub enum Network {
     Tor,
     I2p,
     Loki,
+}
+
+impl From<crate::url::Network> for Network {
+    fn from(n: crate::url::Network) -> Network {
+        use crate::url::Network as Url;
+        match n {
+            Url::Clearnet => Network::Clearnet,
+            Url::Tor => Network::Tor,
+            Url::I2p => Network::I2p,
+            Url::Loki => Network::Loki,
+        }
+    }
 }
 
 /// The status of a census check (docs/spec/census.md#check-result).

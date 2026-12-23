@@ -53,6 +53,9 @@ pub struct StatusDoc {
     /// No input of `config env` changed after its last run.
     pub generated_current: Option<bool>,
     pub schema: SchemaVersions,
+    /// The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is
+    /// null because none is to run.
+    pub collects: bool,
     pub roles: Roles,
     /// What collect has written since the first start; null before the first acknowledged epoch.
     pub seen: Option<Seen>,
@@ -186,7 +189,7 @@ pub struct HistoryLeft {
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Seen {
-    /// The new events: a repeated body counts until a merge removes it.
+    /// The new events: an event that the record held already is not one.
     pub events: u64,
     pub sightings: u64,
     /// The relays that gave a sighting.
@@ -220,17 +223,19 @@ pub struct CensusStatus {
     pub relays: CensusRelays,
 }
 
-/// The active relays by health, the refusing ones, and the distinct addresses of all of them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The active relays by health, the refusing ones, and the distinct addresses of all of them. Null while the census has
+/// not counted them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct CensusRelays {
-    pub up: u32,
-    pub flaky: u32,
-    pub down: u32,
-    pub unknown: u32,
-    pub refusing: u32,
-    pub addresses: u32,
+    pub up: Option<u32>,
+    pub flaky: Option<u32>,
+    pub down: Option<u32>,
+    pub unknown: Option<u32>,
+    pub refusing: Option<u32>,
+    pub addresses: Option<u32>,
     /// The addresses in the CDN ranges, counted apart.
-    pub addresses_cdn: u32,
+    pub addresses_cdn: Option<u32>,
 }
 
 /// The status row of serve.
@@ -428,7 +433,7 @@ pub struct Disk {
     pub collection_guard_bytes: u64,
     /// Below it history stops: × 5/3.
     pub history_guard_bytes: u64,
-    /// At the growth of the last 7 days; null while the growth is not known.
+    /// At the growth of the last 7 days; null while the growth is not known, and while the tables do not grow.
     pub days_to_history_guard: Option<u32>,
 }
 
@@ -452,7 +457,7 @@ pub struct MemoryUse {
 /// The backup target, the last good backup and the `backup verify` cycle (docs/spec/deploy.md#backup-verify).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BackupStatus {
-    /// The target kind (`s3`, a folder); null when no target is set.
+    /// The target kind, `s3` or `file`; null when no target is set.
     pub target: Option<String>,
     pub last_ok_ms: Option<i64>,
     pub verify: VerifyCycle,

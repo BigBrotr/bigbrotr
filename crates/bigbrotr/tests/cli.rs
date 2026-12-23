@@ -864,7 +864,7 @@ async fn exit_codes() {
 
 /// One run of a command with no engine URL and no file of `-c`: it read its arguments, so it prints one JSON
 /// document, never a usage error of its arguments (exit 2 with no document): its result (exit 0, or 3 for a refused
-/// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 1) for work
+/// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 2) for work
 /// that another issue builds.
 fn reads_its_arguments(args: &[&str]) {
     let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
@@ -875,7 +875,7 @@ fn reads_its_arguments(args: &[&str]) {
         Some(kind) => assert!(
             matches!(
                 (kind, out.status.code()),
-                ("/docs/problems#unbuilt", Some(1))
+                ("/docs/problems#unbuilt", Some(2))
                     | (
                         "/docs/problems#engine-url" | "/docs/problems#config",
                         Some(2)
@@ -903,7 +903,16 @@ fn v03_tree() {
         "30023:52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1:attic-log";
     let file = format!("{}/v03-tree", env!("CARGO_TARGET_TMPDIR"));
     for args in [
-        &["event", id, "--at", "2027-05-14T09:41:12.104Z", "--absence"][..],
+        &[
+            "event",
+            id,
+            "--at",
+            "2027-05-14T09:41:12.104Z",
+            "--relays",
+            "--presence",
+            "absent,unknown",
+        ][..],
+        &["event", &note, "--relays", "--relay", "nos.lol"],
         &["event", id, "--at", "2027-05"],
         &["event", &note, "--raw"],
         &["event", coordinate, "--scan", "--since", "180d"],
@@ -932,8 +941,8 @@ fn v03_tree() {
             "500",
             "--cursor",
             "abc",
-            "--candidates",
         ],
+        &["relay", "list", "--candidates", "--limit", "500", "--all"],
         &["relay", "list", "--aliases", "--sort", "events_30d"],
         &[
             "relay",
@@ -1009,11 +1018,30 @@ fn v03_tree() {
         &["relay", "normalize"],
         &["event", id, "--scan"],
         &["event", id, "--since", "180d"],
-        &["event", id, "--raw", "--absence"],
+        &["event", id, "--raw", "--relays"],
+        &["event", id, "--absence"],
+        &["event", id, "--presence", "absent"],
+        &["event", id, "--relay", "nos.lol"],
+        &["event", id, "--limit", "5"],
+        &["event", id, "--relays", "--presence", "gone"],
+        &["event", id, "--relays", "--presence", ""],
+        &["event", id, "--relays", "--relay", "https://nos.lol"],
+        &[
+            "event",
+            id,
+            "--relays",
+            "--relay",
+            "nos.lol",
+            "--presence",
+            "served",
+        ],
+        &["event", id, "--relays", "--relay", "nos.lol", "--all"],
+        &["event", id, "--relays", "--scan", "--since", "180d"],
         &["event", id, "--at", "2027-05-14T09:41:12+02:00"],
         &["event", "npub1x"],
         &["key", "import", "identity"],
-        &["upgrade"],
+        &["upgrade", "--dry-run"],
+        &["upgrade", "--confirm=0.5.0"],
         &["upgrade", "0.5"],
         &["upgrade", "0.5.0", "--from", &file],
         &["rebuild"],
@@ -1144,16 +1172,29 @@ fn v04_tree() {
         "",
         "--sort created_at --limit 4 --cursor abc",
         "--sort arrived_ms --cursor abc",
-        "--sort arrived_ms --arrived-since now",
-        "--sort arrived_ms --arrived-since 1795874591 --arrived-until 2026-11-28T14:03:11.250Z",
-        "--sort arrived_ms --arrived-since 30d --arrived-until 24h",
-        "--sort arrived_ms --arrived-since 2026-11-28T14:03:11.900Z --arrived-until 2026-11-28T14:03:11Z",
-        "--sort arrived_ms --arrived-since 2026-11-28 --arrived-until 2026-11",
         "--count",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
     }
+    for flags in [
+        "--sort arrived_ms --arrived-since now",
+        "--sort arrived_ms --arrived-since 1795874591 --arrived-until 2026-11-28T14:03:11.250Z",
+        "--sort arrived_ms --arrived-since 30d --arrived-until 24h",
+        "--sort arrived_ms --arrived-since 2026-11-28T14:03:11.900Z --arrived-until 2026-11-28T14:03:11Z",
+        "--sort arrived_ms --arrived-since 2026-11-28 --arrived-until 2026-11",
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        reads_its_arguments(&[&["query"][..], &flags].concat());
+    }
+    reads_its_arguments(
+        &"query --ids HEX --coordinates 30023:HEX:a --authors HEX --kinds 1,6 --kinds 7 --tag t=nostr --tag e= \
+          --since 30d --until 24h --relay wss://relay.example.com --sort created_at --limit 4"
+            .replace("HEX", hex)
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+    );
+    reads_its_arguments(&["query", "--month", "2026-11", "--count"]);
 
     for line in [
         "author",
@@ -1190,6 +1231,9 @@ fn v04_tree() {
         "stats relay wss://relay.example.com --limit 3",
         "rank",
         "query",
+        "query --limit 2",
+        "query --month 2026-11 --since 2026-11-01",
+        "query --tag nostr",
     ] {
         refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
     }
@@ -1198,17 +1242,29 @@ fn v04_tree() {
     for flags in [
         "--sort created",
         "--order arrival",
-        "--arrived-since now",
-        "--sort created_at --arrived-until 2026-11",
-        "--sort arrived_ms --arrived-until now",
-        "--sort arrived_ms --arrived-since 1795874591000",
-        "--sort arrived_ms --arrived-since 2026-11-31",
+        "--sort arrived_ms --arrived-since now",
         "--count --cursor abc",
         "--count --sort arrived_ms",
         "--limit 0",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         refuses(&[&["query", FILTER][..], &flags].concat(), "usage");
+    }
+    for (flags, field) in [
+        ("--arrived-since now", "arrived_since"),
+        ("--sort created_at --arrived-until 2026-11", "arrived_until"),
+        ("--sort arrived_ms --arrived-until now", "arrived_until"),
+        (
+            "--sort arrived_ms --arrived-since 1795874591000",
+            "arrived_since",
+        ),
+        (
+            "--sort arrived_ms --arrived-since 2026-11-31",
+            "arrived_since",
+        ),
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        refuses_field(&[&["query"][..], &flags].concat(), field);
     }
     for line in [
         "coverage --since 2026-12 --until 2026-11",
@@ -1224,7 +1280,6 @@ fn v04_tree() {
     ] {
         let walk = [
             "query",
-            FILTER,
             "--sort",
             "arrived_ms",
             "--arrived-since",
@@ -1390,12 +1445,17 @@ fn problem_on_stdout() {
             ][..],
             2,
         ),
-        (&["relay", "list", "--socket", "refused"], 1),
+        (&["relay", "list", "--socket", "refused"], 2),
         (&["relay", "block", "wss://relay.example.com"], 2),
         (&["relay", "show", "https://relay.example.com"], 2),
         (&["event", nsec], 2),
         (&["author", nsec], 2),
         (&["event", &npub], 2),
+        // The words that clap refuses itself and repeats.
+        (&["event", "1:x:", nsec], 2),
+        (&["event", "1:x:", "--at", nsec], 2),
+        (&["upgrade", nsec], 2),
+        (&[nsec], 2),
     ] {
         let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
         assert_eq!(out.status.code(), Some(code), "{args:?}");
@@ -1407,8 +1467,14 @@ fn problem_on_stdout() {
         common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
         assert!(errors.is_empty(), "{args:?}: {errors:#?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
+        // clap writes its own words, with no title; its first line is the `detail`.
+        let said = if doc["title"] == "wrong usage" {
+            &doc["detail"]
+        } else {
+            &doc["title"]
+        };
         assert!(
-            stderr.contains(doc["title"].as_str().unwrap()) && !stderr.contains("\"format\""),
+            stderr.contains(said.as_str().unwrap()) && !stderr.contains("\"format\""),
             "{args:?}: {stderr}"
         );
         for text in [&stdout, &stderr] {
@@ -1596,6 +1662,78 @@ async fn doctor_and_scrub_exit_0_then_3() {
     }
 }
 
+/// Property: `reconcile` on a migrated empty record prints its three lines and exits 0, with `--json` its document;
+/// with ClickHouse down it exits 1 with `store-unavailable`; and an engine that answers is never "does not answer": a
+/// table that is gone and a torn journal row have titles of their own, with exit 1 and no hint to a container. Source
+/// of truth: the `reconcile` row of docs/spec/cli.md#short-commands, docs/spec/cli.md#errors; the table dropped and the
+/// row torn here by SQL.
+#[tokio::test]
+async fn reconcile_and_the_engines_that_answer() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let env = |ch: &str| {
+        [
+            ("BIGBROTR_CLICKHOUSE_URL", ch.to_owned()),
+            ("BIGBROTR_POSTGRES_URL", pg.clone()),
+        ]
+    };
+    let run = |args: &[&str], ch: &str| {
+        let env = env(ch);
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let out = bigbrotr(args, &env);
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (code, text) = run(&["reconcile"], &ch);
+    assert_eq!(code, Some(0), "{text}");
+    let labels: Vec<&str> = text
+        .lines()
+        .map(|l| l.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(labels, ["cursors", "relays", "sequences"], "{text}");
+    let (code, doc) = run(&["reconcile", "--json"], &ch);
+    let doc: Value = serde_json::from_str(&doc).unwrap();
+    assert_eq!(
+        (code, &doc["format"], &doc["ok"]),
+        (Some(0), &"bigbrotr.reconcile/1".into(), &true.into())
+    );
+    let (code, doc) = run(&["reconcile", "--json"], "http://127.0.0.1:1/bb");
+    let doc: Value = serde_json::from_str(&doc).unwrap();
+    assert_eq!(code, Some(1), "{doc}");
+    assert_eq!(doc["type"], "/docs/problems#store-unavailable", "{doc}");
+    assert_eq!(doc["title"], "ClickHouse does not answer", "{doc}");
+
+    // `doctor` reads the journal only beside a body with no sighting.
+    db.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
+             [], '', 0, 'full', 20797)",
+        )
+        .execute()
+        .await
+        .unwrap();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO epoch_journal (epoch, ins, n, rows, m, samples) VALUES (1, 20797, 2, '', 0, '')",
+        )
+        .await
+        .unwrap();
+    let answered = |title: &str| {
+        let (code, doc) = run(&["doctor", "--json"], &ch);
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        assert_eq!(code, Some(1), "{doc}");
+        assert_eq!(doc["title"], title, "{doc}");
+        assert!(!doc["fix"].to_string().contains("docker"), "{doc}");
+    };
+    answered("PostgreSQL holds a row that this binary cannot read");
+    db.clickhouse()
+        .query("DROP TABLE events")
+        .execute()
+        .await
+        .unwrap();
+    answered("a table of the record is missing in ClickHouse");
+}
+
 /// Property: `scrub` and `reconcile` before `migrate` run nothing and fail as every command fails: exit 3, with
 /// `--json` the problem `schema-mismatch` alone on stdout and the text for people on stderr, without `--json` nothing on
 /// stdout and the same text on stderr. Source of truth: docs/spec/cli.md#json-contract (a failed command: the problem
@@ -1685,8 +1823,8 @@ fn v02_commands_print_their_flags() {
         "--since 2026-01-05 --until 2026-02",
     ] {
         let out = sync(window);
-        // The arguments are read; the work comes with the scheduler, so the command says so and exits 1.
-        assert_eq!(out.status.code(), Some(1), "{window}");
+        // The arguments are read; the work comes with the scheduler, so the command says so and exits 2.
+        assert_eq!(out.status.code(), Some(2), "{window}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["type"], "/docs/problems#unbuilt", "{window}");
     }
@@ -2218,7 +2356,8 @@ async fn prune_reads_the_file() {
     let (code, text) = terminal(&kind, "5\n");
     assert_eq!(code, Some(2), "{text}");
     assert!(
-        text.contains("--confirm=5 does not name the kinds 4"),
+        text.contains("the confirmation of prune does not name the object")
+            && text.contains("prune --kinds 4 --to lean --confirm=4"),
         "{text}"
     );
     assert_eq!(forms(&db).await, dropped);
@@ -2356,6 +2495,47 @@ async fn long_commands_say_stop() {
         said.contains("it writes nothing, so nothing was changed"),
         "{said}"
     );
+}
+
+/// Property: `refetch` takes the levels of the kinds from the file of `-c`: a dry run prints the plan of each kind, as
+/// text and with `--json` as its document, and exits 0; a start that collect cannot serve exits 2 with
+/// `refetch-refused`; `--cancel` with no refetch says so and exits 0. Source of truth: docs/spec/cli.md#refetch, on a
+/// database with no event and no collect.
+#[tokio::test]
+async fn refetch_reads_the_file() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("refetch_{}", db.name()));
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("bigbrotr.toml");
+    std::fs::write(
+        &file,
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n[collect.kinds]\n30023 = \"lean\"\n\
+         [resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n",
+    )
+    .unwrap();
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let refetch = |args: &[&str], code: i32| {
+        let args = [&["-c", file.to_str().unwrap(), "refetch"], args].concat();
+        let out = bigbrotr(&args, &env);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let plan = ["--kinds", "30023", "--dry-run"];
+    let text = refetch(&plan, 0);
+    assert!(text.contains("kind 30023 → lean · 0 events"), "{text}");
+    let doc: Value = serde_json::from_str(&refetch(&[&plan[..], &["--json"]].concat(), 0)).unwrap();
+    assert_eq!(doc["format"], "bigbrotr.refetch/1");
+    let kinds = serde_json::json!([{"kind": 30023, "level": "lean", "events": 0, "no_holder": 0}]);
+    assert_eq!((&doc["action"], &doc["kinds"]), (&"planned".into(), &kinds));
+    let refused: Value =
+        serde_json::from_str(&refetch(&["--kinds", "30023", "--json"], 2)).unwrap();
+    assert_eq!(refused["type"], "/docs/problems#refetch-refused");
+    let none = refetch(&["--cancel"], 0);
+    assert!(none.contains("no refetch runs or waits"), "{none}");
 }
 
 /// Property: a word that is no UTF-8 ends `import` and `export` with exit 2 and a problem that shows the word, before
@@ -2507,15 +2687,17 @@ async fn maintain_state(db: &TempDb) -> Option<String> {
         .map(|r| r.get(0))
 }
 
-/// `bigbrotr maintain` with `env`, at its first tick: its status row says `idle`, or `running` with a job, so its start
-/// is over.
+/// `bigbrotr maintain` with `env`, at its first tick: its status row says `idle`, or `running` with a job, at a time
+/// after its start, so its start is over.
 async fn maintain_ticks(db: &TempDb, env: &[(&str, String)]) -> common::role::Collect {
     let role = common::role::Collect::role("maintain", env, &[], Stdio::null());
+    let ticked = "SELECT EXISTS (SELECT FROM role_status WHERE role = 'maintain' AND state <> 'stopped' AND at > since)";
     common::role::wait_until("the first tick of maintain", &role, || async {
-        matches!(
-            maintain_state(db).await.as_deref(),
-            Some("idle" | "running")
-        )
+        db.postgres()
+            .query_one(ticked, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
     })
     .await;
     role
@@ -2573,6 +2755,80 @@ async fn maintain_with_no_collect() {
     assert_eq!(doc["verdict"]["state"], "ok", "{doc}");
     assert_eq!(doc["roles"]["collect"], Value::Null);
     maintain_stops(&db, role).await;
+}
+
+/// Property: a start of census or maintain that fails ends the word `stopped` of its row, so `RoleDown` judges it: with
+/// a file that `config check` refuses (exit 2) and with a ClickHouse that does not answer (exit 1) the row says
+/// `running`, `at` and `since` are of this start and `fields` are those of the last run; the next start that fails
+/// leaves the row as it is, so it grows old. A role that never ran gets no row; a PostgreSQL that does not answer, or
+/// has no URL, changes no answer. Source of truth: docs/spec/data.md#postgresql (`role_status`), the rows written and
+/// read here with SQL.
+#[tokio::test]
+async fn a_start_that_fails_grows_old() {
+    let db = TempDb::new().await;
+    let good = since_file("start-good", "2025-01-01");
+    let broken = std::env::temp_dir().join(format!("bigbrotr-start-{}.toml", std::process::id()));
+    std::fs::write(&broken, "[collect]\nno_such_key = 1\n").unwrap();
+    let seeds = common::seeds(3_000_000).display().to_string();
+    let (_, pg) = urls(&db);
+    let nobody = "postgresql://bigbrotr:x@127.0.0.1:9/none";
+    let start = |role: &str, config: &str, pg: Option<&str>| {
+        let mut env = vec![
+            ("BIGBROTR_CONFIG", config),
+            ("BIGBROTR_SEEDS", seeds.as_str()),
+            ("BIGBROTR_CLICKHOUSE_URL", "http://127.0.0.1:9/none"),
+        ];
+        env.extend(pg.map(|pg| ("BIGBROTR_POSTGRES_URL", pg)));
+        let out = bigbrotr(&[role, "--json"], &env);
+        (out.status.code(), problem_type(&out))
+    };
+    let row = async |role: &str| {
+        db.postgres()
+            .query_opt(
+                "SELECT state, at::text, at = since, at > now() - interval '10 minutes', fields::text \
+                 FROM role_status WHERE role = $1",
+                &[&role],
+            )
+            .await
+            .unwrap()
+            .map(|r| {
+                let text = |i| r.get::<_, String>(i);
+                (text(0), text(1), r.get::<_, bool>(2), r.get::<_, bool>(3), text(4))
+            })
+    };
+    let broken = broken.to_str().unwrap();
+    let refused = (Some(2), "/docs/problems#config".to_owned());
+    let down = (Some(1), "/docs/problems#store-unavailable".to_owned());
+    for role in ["census", "maintain"] {
+        assert_eq!(start(role, broken, Some(&pg)), refused);
+        assert_eq!(row(role).await, None);
+        for (config, want) in [(broken, &refused), (good.as_str(), &down)] {
+            db.postgres()
+                .execute(
+                    "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+                     ($1, now() - interval '2 hours', 'stopped', now() - interval '3 hours', '{\"last\": 7}') \
+                     ON CONFLICT (role) DO UPDATE SET at = excluded.at, state = 'stopped', since = excluded.since",
+                    &[&role],
+                )
+                .await
+                .unwrap();
+            let stopped = row(role).await.unwrap();
+            for pg in [Some(nobody), None] {
+                assert_eq!(start(role, broken, pg), refused);
+            }
+            assert_eq!(row(role).await.unwrap(), stopped);
+
+            assert_eq!(&start(role, config, Some(&pg)), want);
+            let first = row(role).await.unwrap();
+            assert_eq!(
+                (first.0.as_str(), first.2, first.3, first.4.as_str()),
+                ("running", true, true, "{\"last\": 7}")
+            );
+            assert_eq!(&start(role, config, Some(&pg)), want);
+            assert_eq!(row(role).await.unwrap(), first);
+        }
+    }
+    std::fs::remove_file(broken).unwrap();
 }
 
 /// Property: a prune killed after step 0, 2 or 3 is finished by the next start of `maintain`, before its first tick:
@@ -3055,7 +3311,7 @@ fn all_conflicts_with_cursor() {
         &["relay", "list"][..],
         &["relay", "show", "nos.lol", "--sessions"],
         &["relay", "show", "nos.lol", "--checks"],
-        &["event", id, "--absence"],
+        &["event", id, "--relays"],
         &["backup", "list"],
     ];
     let refused = |args: &[&str], with: &[&str], word: &str| {

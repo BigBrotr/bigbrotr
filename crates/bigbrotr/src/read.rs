@@ -1,17 +1,23 @@
 //! The read commands of the query core: `author`, `coverage`, `query` and `stats`
 //! (docs/spec/cli.md#author-coverage-query, #stats). Each refuses what no retry can change before it reaches an engine;
-//! this build does not answer them yet.
+//! this build answers `query` alone.
 
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::{Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought};
+use bigbrotr_core::doc::{
+    EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought, Source,
+};
 use bigbrotr_core::nip19::{Input, decode};
+use bigbrotr_core::time::DayOrMonth;
+use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
+use bigbrotr_store::Store;
+use bigbrotr_store::coordination::Coordination;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 
-use crate::cli::read::{
-    ArrivedSince, Asked, AuthorArgs, CoverageArgs, EventSort, QueryArgs, Range, StatsCmd,
-};
-use crate::cli::{Class, Failure, Time, relay_url};
+use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsCmd};
+use crate::cli::{Class, Failure, Global, Out, relay_url};
+use crate::config::Config;
 use crate::date::now_ms;
+use crate::render;
 
 pub(crate) fn author(args: &AuthorArgs) -> Result<u8, Failure> {
     author_reference(&args.author)?;
@@ -19,34 +25,94 @@ pub(crate) fn author(args: &AuthorArgs) -> Result<u8, Failure> {
 }
 
 pub(crate) fn coverage(args: &CoverageArgs) -> Result<u8, Failure> {
-    in_order(&args.range)?;
+    range_in_order(&args.range)?;
     args.relay.as_deref().map(relay_url).transpose()?;
     Err(Failure::unbuilt("coverage"))
 }
 
-pub(crate) fn query(args: &QueryArgs) -> Result<u8, Failure> {
-    let walks = args.arrived_since.is_some() || args.arrived_until.is_some();
-    if walks && args.sort != Some(EventSort::ArrivedMs) {
-        return Err(Failure::usage(
-            "--arrived-since and --arrived-until bound the walk by arrival".into(),
-            "a walk by created_at takes since and until in its filter".into(),
-            vec!["add --sort arrived_ms".into()],
-        ));
+/// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as the user of
+/// `BIGBROTR_CLICKHOUSE_URL`, under the budget of the operator.
+pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
+    let filter = match asked(args, now_ms()) {
+        Ok(filter) => filter,
+        Err(failure) => return failure.print(out),
+    };
+    // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
+    let (config, _) = match crate::checked_file(global, out, "query does not run") {
+        Ok(file) => file,
+        Err(code) => return code,
+    };
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    let answered = runtime.block_on(async {
+        let core = open(&ch, &pg, &config).await;
+        let core = core.map_err(|e| Failure::read(&e))?;
+        if args.count {
+            let doc = core.count(&filter, Budget::OPERATOR).await;
+            let doc = doc.map_err(|e| Failure::read(&e))?;
+            return Ok(out.document(&doc, |style| render::query::count(&doc, style)));
+        }
+        out.pages(
+            &args.page,
+            async |cursor| events(&core, &filter, cursor).await,
+            |page| page.page.next.as_ref(),
+            render::query::events,
+        )
+        .await
+    });
+    answered.unwrap_or_else(|failure| failure.print(out))
+}
+
+/// The query core on the engines `ch` and `pg`, as the user of the URL.
+pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, ReadError> {
+    let store = Store::connect(ch, pg).await?;
+    let coordination = Coordination::connect(pg).await?;
+    let collect = crate::relay::collect(config);
+    // No page of events, no count of them and no route of serve names the installation.
+    let source = Source {
+        name: None,
+        npub: None,
+    };
+    let kinds = config.kinds.policy().clone();
+    Query::new(store, coordination, collect, kinds, source).await
+}
+
+/// The page of the events of `filter` after `cursor`.
+async fn events(core: &Query, filter: &Filter, cursor: Option<&str>) -> Result<EventsDoc, Failure> {
+    let after = cursor.map(Cursor::parse).transpose();
+    let after = after.map_err(|e| Failure::read(&e))?;
+    core.events(filter, after.as_ref(), Budget::OPERATOR)
+        .await
+        .map_err(|e| Failure::read(&e))
+}
+
+/// The filter of `query` at `now_ms`: the JSON or its fields as flags, then the order and the page size of the flags
+/// that go with both.
+fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
+    let mut filter = match &args.filter {
+        Some(json) => Filter::parse(json.as_bytes(), now_ms),
+        None => Filter::of_parameters(&args.fields.parameters(), now_ms),
     }
-    if let Some(ArrivedSince::At(since)) = args.arrived_since {
-        starts_before_end(
-            Some(since),
-            args.arrived_until,
-            ["arrived_since", "arrived_until"],
-        )?;
+    .map_err(|e| Failure::read(&e))?;
+    if let Some(sort) = args.sort {
+        filter.sort = sort.into();
     }
-    Err(Failure::unbuilt("query"))
+    if let Some(limit) = args.page.limit {
+        filter.limit = limit;
+    }
+    // The bounds of a later page are in its cursor: the core judges them there.
+    if args.page.cursor.is_none() {
+        filter.check().map_err(|e| Failure::read(&e))?;
+    }
+    Ok(filter)
 }
 
 pub(crate) fn stats(cmd: &StatsCmd) -> Result<u8, Failure> {
     let (question, asked) = cmd.asked();
     let command = format!("stats {}", question.word());
-    in_order(&asked.range)?;
+    range_in_order(&asked.range)?;
     kept_per_insert_day(question, asked, &command)?;
     let relays = match cmd {
         StatsCmd::Relay { url, .. } => [Some(url), None, None],
@@ -102,21 +168,21 @@ fn author_reference(text: &str) -> Result<PubKey, Failure> {
     ))
 }
 
-fn in_order(range: &Range) -> Result<(), Failure> {
-    starts_before_end(range.since, range.until, ["since", "until"])
+fn range_in_order(range: &Range) -> Result<(), Failure> {
+    let (since, until) = (
+        range.since.map(DayOrMonth::first),
+        range.until.map(DayOrMonth::last),
+    );
+    in_order(since, until, ["since", "until"])
 }
 
 /// Refuses `since` after `until` (docs/spec/api.md#time-values); `names` are the two parameters.
-pub(crate) fn starts_before_end(
-    since: Option<Time>,
-    until: Option<Time>,
+pub(crate) fn in_order<T: Ord>(
+    since: Option<T>,
+    until: Option<T>,
     names: [&str; 2],
 ) -> Result<(), Failure> {
-    let (Some(since), Some(until)) = (since, until) else {
-        return Ok(());
-    };
-    let now = now_ms();
-    if since.first_ms(now) <= until.last_ms(now) {
+    if since.zip(until).is_none_or(|(since, until)| since <= until) {
         return Ok(());
     }
     let [start, end] = names.map(|name| format!("--{}", name.replace('_', "-")));

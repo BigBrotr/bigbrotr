@@ -36,10 +36,13 @@ pub use census::{
 use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
-pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter};
+pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
 pub(crate) use level::Rewrite;
+#[cfg(feature = "testkit")]
+pub(crate) use level::lower;
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
+pub(crate) use stopped::Runs;
 pub use transitions::{Retention, Transition};
 use transitions::{RetentionRecord, TransitionRecord};
 
@@ -51,7 +54,7 @@ use crate::metrics::{StepLabel, StoreMetrics, TableLabel};
 use crate::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
-use crate::pg::rows::repeats;
+use crate::pg::rows::{repeats, seen};
 use crate::{Error, ch_error, count, pg, pg_error};
 
 /// An epoch is sealed at 128 MB of `events` rows (docs/spec/flow.md#epoch).
@@ -722,6 +725,8 @@ pub struct Writer {
     metrics: StoreMetrics,
     /// The `Unsure` bodies of the acknowledged epochs whose key `events` held: `Ack::repeated`.
     repeated: u64,
+    /// The relays with a sighting in an acknowledged epoch of this writer: the row `seen` names them already.
+    sighted: HashSet<i32>,
     /// What the chain reads besides the rows (`chain::run`).
     pub(crate) inputs: Inputs,
     /// The provenance of the epochs that `chain::run` makes for this writer (`with_provenance`).
@@ -886,6 +891,7 @@ impl Writer {
             commits: VecDeque::with_capacity(COMMIT_WINDOW),
             metrics: StoreMetrics::default(),
             repeated: 0,
+            sighted: HashSet::new(),
             inputs: Inputs::default(),
             provenance: Provenance::All,
             cold: watch::Sender::new(ColdBytes {
@@ -1083,7 +1089,7 @@ impl Writer {
         epoch.number = timed(
             &self.metrics,
             "open_epoch",
-            open_epoch::take(pg, BodyWriter::Collect, epoch.sealed_ms),
+            open_epoch::take(pg, BodyWriter::Collect, epoch.sealed_ms, &[]),
         )
         .await
         .inspect_err(|_| connection.reset())?;
@@ -1106,6 +1112,26 @@ impl Writer {
         let span = tracing::info_span!("epoch", id = epoch.number);
         // On the heap: the steps hold the futures of every insert at once, and a caller holds this one in its own.
         Box::pin(self.commit_steps(epoch).instrument(span)).await
+    }
+
+    /// What `epoch` adds to the row `seen`; `found` as in `stored_bodies`. A body that an insert of this epoch wrote
+    /// twice is one new event.
+    fn added(&self, epoch: &Epoch, found: Option<&HashSet<[u8; 32]>>) -> seen::Added {
+        let none = HashSet::new();
+        let stored: u64 = epoch.stored_bodies(found.unwrap_or(&none)).values().sum();
+        let relays: HashSet<i32> = epoch
+            .sightings
+            .values()
+            .filter_map(|s| i32::try_from(s.relay).ok())
+            .filter(|relay| !self.sighted.contains(relay))
+            .collect();
+        seen::Added {
+            events: count(epoch.bodies.len()).saturating_sub(stored),
+            sightings: count(epoch.sightings.len()),
+            relays: relays.into_iter().collect(),
+            ins: epoch.ins,
+            at: epoch.sealed_at(),
+        }
     }
 
     async fn commit_steps(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
@@ -1142,6 +1168,7 @@ impl Writer {
         w.steps += start.elapsed();
         let skipped = w.skipped.clone();
         let repeated = w.repeated(epoch);
+        let added = self.added(epoch, w.found.as_ref());
         let found = w.found.as_ref().map_or(0, HashSet::len);
         let locators = w.locators;
         self.written = Some(w);
@@ -1177,6 +1204,7 @@ impl Writer {
                     &wanted,
                     &skipped,
                     &repeated,
+                    &added,
                     &mut self.sent,
                 ),
             ),
@@ -1193,6 +1221,7 @@ impl Writer {
         match done {
             Ok(Ok(deleted)) => {
                 self.repeated = ack.repeated;
+                self.sighted.extend(added.relays);
                 // An epoch sent again after its ack: its keys left the list at that ack.
                 if self.acked != Some(epoch.number) {
                     self.wanted_left = wanted;
@@ -2267,7 +2296,7 @@ fn is_single_letter(name: &str) -> bool {
 }
 
 /// The stored number of a level: meta 10, lean 20, full 30; `skip` stores nothing.
-fn level_value(level: Level) -> Option<i8> {
+pub(crate) fn level_value(level: Level) -> Option<i8> {
     match level {
         Level::Full => Some(30),
         Level::Lean => Some(20),

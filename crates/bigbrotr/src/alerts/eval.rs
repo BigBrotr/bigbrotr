@@ -317,13 +317,13 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
     }
 }
 
-/// The verdict of the firing rows (docs/spec/flow.md#alerts, "Severity and verdict").
-fn verdict(rows: &[&Alert]) -> Verdict {
-    let firing: Vec<&'static Rule> = rows
-        .iter()
-        .filter(|w| w.state == State::Firing)
-        .filter_map(|w| rule(&w.alert))
-        .collect();
+/// The verdict of the firing rows (docs/spec/flow.md#alerts, "Severity and verdict"), in the order of `RULES`.
+pub(crate) fn verdict(rows: &[&Alert]) -> Verdict {
+    let fires = |r: &&Rule| {
+        rows.iter()
+            .any(|w| w.state == State::Firing && w.alert == r.name)
+    };
+    let firing: Vec<&'static Rule> = RULES.iter().filter(fires).collect();
     let first = firing
         .iter()
         .find(|r| r.severity == Severity::Critical)

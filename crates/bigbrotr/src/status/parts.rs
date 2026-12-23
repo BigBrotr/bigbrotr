@@ -12,16 +12,6 @@ use crate::config::{DiskFreeMin, size};
 use crate::date::Date;
 use crate::render::form::{float, whole};
 
-macro_rules! format_word {
-    ($name:ident, $word:literal) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-        pub(crate) enum $name {
-            #[serde(rename = $word)]
-            V1,
-        }
-    };
-}
-
 /// `bigbrotr.status.collect/1`: each stage of the flow with its limits, and what the engine feels of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
@@ -31,6 +21,8 @@ pub(crate) struct CollectDoc {
     pub(crate) as_of_ms: i64,
     /// The tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
+    /// `collects` of `bigbrotr.status/1`.
+    pub(crate) collects: bool,
     /// `roles.collect` of `bigbrotr.status/1`; null before the first tick of collect, as `stages`.
     pub(crate) collect: Option<CollectStatus>,
     pub(crate) stages: Option<Stages>,
@@ -68,6 +60,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) ok: bool,
     pub(crate) as_of_ms: i64,
     pub(crate) governor_tick_ms: i64,
+    /// `collects` of `bigbrotr.status/1`.
+    pub(crate) collects: bool,
     /// `roles.collect` of `bigbrotr.status/1`: its state, the relays whose history is done and the days left.
     pub(crate) collect: Option<CollectStatus>,
     /// `since` as the configuration resolves it: `all`, `none` or a day.
@@ -156,6 +150,8 @@ pub(crate) struct DiskDoc {
     pub(crate) as_of_ms: i64,
     /// The time of the free space and the sizes: the tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
+    /// `collects` of `bigbrotr.status/1`.
+    pub(crate) collects: bool,
     /// `roles.collect` of `bigbrotr.status/1`: only a collect that runs goes on above a guard. Null before its first tick.
     pub(crate) collect: Option<CollectStatus>,
     /// The ClickHouse tables, record and derived.
@@ -165,7 +161,7 @@ pub(crate) struct DiskDoc {
     /// What stands on the file system beside the tables.
     pub(crate) other_bytes: u64,
     /// At the growth of the last 7 days; null while it is not known, as `days_to_history_guard`.
-    pub(crate) growth_bytes_per_day: Option<i64>,
+    pub(crate) growth_bytes_per_day: Option<u64>,
     pub(crate) days_to_history_guard: Option<u32>,
     pub(crate) disk_free_min: FreeMin,
     /// The four thresholds of docs/spec/flow.md#disk.
@@ -251,6 +247,7 @@ impl View {
             ok: true,
             as_of_ms: self.doc.as_of_ms,
             governor_tick_ms: self.governor.at_ms,
+            collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             stages: self.collect.as_ref().map(|c| c.stages.clone()),
             epoch: self.epoch,
@@ -303,6 +300,7 @@ impl View {
             ok: true,
             as_of_ms: self.doc.as_of_ms,
             governor_tick_ms: g.at_ms,
+            collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             since: c.map(|c| c.history.since.clone()),
             open_from: c.and_then(|c| c.history.open_from.clone()),
@@ -342,6 +340,7 @@ impl View {
             bigbrotr: self.doc.bigbrotr.clone(),
             as_of_ms: self.doc.as_of_ms,
             governor_tick_ms: g.at_ms,
+            collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             used_bytes: disk.used_bytes,
             free_bytes: disk.free_bytes,
@@ -350,7 +349,7 @@ impl View {
                 .volume_bytes
                 .saturating_sub(disk.free_bytes)
                 .saturating_sub(disk.used_bytes),
-            growth_bytes_per_day: None,
+            growth_bytes_per_day: self.growth_per_day,
             days_to_history_guard: disk.days_to_history_guard,
             disk_free_min: FreeMin {
                 setting: match min {

@@ -185,7 +185,10 @@ impl<'a, 't> Session<'a, 't> {
                 "1 full: every field (encrypted content not stored)",
             ),
             (Level::Lean, "2 lean: no content; tags and signature stay"),
-            (Level::Meta, "3 meta: id, author, kind, time"),
+            (
+                Level::Meta,
+                "3 meta: id, author, kind, time; tags d, expiration",
+            ),
             (Level::Skip, "4 nothing: measure relays only"),
         ];
         let mut default = 1;

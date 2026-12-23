@@ -35,7 +35,7 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     }
     s.row("disk", &free);
     match &doc.collect {
-        None => no_state(&mut s),
+        None => no_state(&mut s, doc.collects),
         Some(c) if !runs(c.state) => {
             let tick = vec![last_tick(c.heartbeat_age_s)];
             s.state("collect", state_mark(c.state), &word(&c.state), &[tick]);
@@ -89,10 +89,9 @@ fn growth(doc: &DiskDoc) -> Vec<String> {
     let Some(per_day) = doc.growth_bytes_per_day else {
         return vec!["not known yet".to_owned()];
     };
-    let sign = if per_day < 0 { "-" } else { "+" };
     let mut facts = vec![format!(
-        "clickhouse {sign}{}/day over 7 days",
-        disk_size(per_day.unsigned_abs())
+        "clickhouse +{}/day over 7 days",
+        disk_size(per_day)
     )];
     facts.extend(
         doc.days_to_history_guard

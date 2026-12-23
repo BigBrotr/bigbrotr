@@ -7,11 +7,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use clickhouse::query::Query;
 
 use crate::calendar;
-use crate::ops::OFF_DAYS;
 use crate::ops::bulk::Ids;
-use crate::ops::prune::Run;
-use crate::pg::lock::{self, Key};
+use crate::ops::prune::{Run, kept};
+use crate::ops::sighted;
+use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
+use crate::pg::rows::open_epoch::BodyWriter;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// The most memory of a check of insert days (docs/spec/data.md#write-chain): above the 4 GB of a reader; a part of the
@@ -20,8 +21,9 @@ const DAY_MEMORY: u64 = 8_000_000_000;
 
 /// The memory of one key in a read of a check: the most measured and 20 % above it, rounded up
 /// (docs/spec/data.md#write-chain). Measured on the engines of `compose.yaml` from 1.05 M to 6.3 M keys: at most 808
-/// B per key of `sightings_without_event` (1.59 GiB at 2.11 M keys) and 528 B of `events_without_sighting`. It moves
-/// with the hash tables of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
+/// B per key of `sightings_without_event` (1.59 GiB at 2.11 M keys) and 819 B of `events_without_sighting`, where
+/// `prune_kept` names each key and each one has a sighting too; 528 B where it names none. It moves with the hash tables
+/// of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
 const KEY_BYTES: u64 = 1_000;
 
 /// The memory limit of each read of a check of insert days, of `maintain` and of `doctor`
@@ -199,12 +201,12 @@ pub(super) async fn parts(
 }
 
 /// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_sighting` leaves out the
-/// insert days with provenance `off` (`OFF_DAYS`): their bodies have no sighting by design. Each read of the check
-/// reads `config_log` again, so a period that collect starts while doctor reads is left out of the second read too.
+/// insert days and the months whose bodies have no sighting by design (`sighted`). Each read of the check reads
+/// `config_log` again, so a period that collect starts while doctor reads is left out of the second read too.
 fn read_rows(check: Invariant, days: Days) -> String {
     match check {
         Invariant::SightingsWithoutEvent => days.rows(),
-        Invariant::EventsWithoutSighting => format!("{} AND ins NOT IN ({OFF_DAYS})", days.rows()),
+        Invariant::EventsWithoutSighting => format!("{} AND {}", days.rows(), sighted()),
     }
 }
 
@@ -216,7 +218,7 @@ fn read_rows(check: Invariant, days: Days) -> String {
 ///   can have a later day: an epoch whose `events` step landed and whose transaction did not is sent again by the next
 ///   writer, with the insert day of its new seal (`chain::many_months_stopped_between_partitions`). A body of a month
 ///   whose sightings `prune --provenance` removed is no fault: it counts "outside removed months"
-///   (docs/spec/data.md#write-chain).
+///   (docs/spec/data.md#write-chain). Nor is one that `prune --import` kept: `prune_kept` names each one.
 ///
 /// The other side is read by the keys of the range: the `(created_at, id)` primary key limits it to their granules.
 pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
@@ -231,11 +233,10 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
             first = days.on("min(ins)"),
         ),
         Invariant::EventsWithoutSighting => format!(
-            "SELECT DISTINCT created_at, id FROM events WHERE {rows} \
-             AND _partition_id NOT IN (SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) \
-               FROM prune_log FINAL WHERE what = 'provenance') \
+            "SELECT DISTINCT created_at, id FROM events WHERE {rows} AND {unnamed} \
              AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings \
-               WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})"
+               WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})",
+            unnamed = kept::unnamed(&days.rows()),
         ),
     }
 }
@@ -248,26 +249,28 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 /// *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
 /// (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
 /// session and then write an epoch that it sealed on *d*. A running import has stopped when no session holds its job
-/// lock `import:<id>`. A writer that has not stopped and has no `batch` row keeps every day open. A read error is the
-/// error of the call and closes no day.
+/// lock and no insert with an import id of its run runs: the last insert of a killed one lands after its lock is free
+/// (docs/spec/data.md#writer-stopped). A writer that has not stopped and has no `batch` row keeps every day open. A read
+/// error is the error of the call and closes no day.
 ///
-/// The mark is read before the `batch` rows: a writer that starts after a true mark writes rows of its own seal days
-/// only, which are after every closed day, and a `batch` row read later is only newer.
+/// The mark and the imports are read before the `batch` rows: a writer that starts after them writes rows of its own
+/// seal days only, which are after every closed day, and a `batch` row read later is only newer.
 pub(super) async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
     let clean = store.collect_clean().await?;
+    let live = store.live_imports(None).await?;
+    let live: Vec<String> = live
+        .into_iter()
+        .map(|(run, _)| BodyWriter::Import(run).to_string())
+        .collect();
     let row = store
         .postgres()
         .query_one(
-            &format!(
-                "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
-                   SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = 'collect') AS top WHERE NOT $2 \
-                   UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = j.name \
-                     AND NOT EXISTS (SELECT 1 FROM open_epoch AS o WHERE o.writer = j.name AND o.epoch < b.epoch)) \
-                   FROM job AS j \
-                   WHERE j.name LIKE 'import:%' AND j.state = 'running' AND {}) AS open",
-                lock::held_sql("hashtext(j.name)::bigint")
-            ),
-            &[&today, &clean],
+            "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
+               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = 'collect') AS top WHERE NOT $2 \
+               UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = live.name \
+                 AND NOT EXISTS (SELECT 1 FROM open_epoch AS o WHERE o.writer = live.name AND o.epoch < b.epoch)) \
+               FROM unnest($3::text[]) AS live (name)) AS open",
+            &[&today, &clean, &live],
         )
         .await
         .map_err(pg_error("read the writers of the open days"))?;

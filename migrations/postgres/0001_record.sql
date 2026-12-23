@@ -53,7 +53,8 @@ CREATE TABLE batch (                     -- one row per acknowledged epoch: the 
 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
-  writer   text NOT NULL                 -- collect | import:<id>
+  writer   text NOT NULL,                -- collect | import:<id>
+  days     integer[] NOT NULL DEFAULT '{}' -- insert days of the bodies of an import block: marked_day gets them when its writer stopped
 );
 
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'
@@ -71,15 +72,17 @@ CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
 CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the src of its sightings; never reused
 CREATE SEQUENCE rank_run;                -- rank_runs.run, one per ranking computation; never reused (v0.10)
 
-CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
+CREATE TABLE wanted (                    -- NIP-77 ids announced without a body, and the stored ids that a refetch asks
   id       bytea,
   relay    integer REFERENCES relay(id),
   at       timestamptz NOT NULL,
   attempts smallint NOT NULL DEFAULT 0,
+  job      bigint,                       -- job.id of the refetch that asks the id; NULL: a NIP-77 id
   PRIMARY KEY (id, relay)
 );
+CREATE INDEX wanted_job ON wanted (job) WHERE job IS NOT NULL;
 
-CREATE TABLE wanted_count (              -- the rows of wanted, by relay: the sum of n over the rows of the relay
+CREATE TABLE wanted_count (              -- the NIP-77 rows of wanted, by relay: the sum of n over the rows of the relay
   relay integer NOT NULL,
   n     bigint NOT NULL                  -- the rows that one statement added (above 0) or deleted (below 0), or the sum of such rows
 );
@@ -329,6 +332,17 @@ CREATE TABLE collect_stop (              -- v0.3: one row, written by migrate (i
 
 INSERT INTO collect_stop (id) VALUES (1) ON CONFLICT DO NOTHING;
 
+CREATE TABLE seen (                      -- v0.3: one row, made by the first epoch transaction of collect and added to by each one (migrate writes none): what collect has written since its first start; an import is not in it
+  id            smallint PRIMARY KEY CHECK (id = 1),
+  events        bigint NOT NULL,         -- new bodies: an id that the record held before the epoch is not one
+  sightings     bigint NOT NULL,         -- sighting rows
+  relays        integer[] NOT NULL,      -- the relays that gave a sighting, each once
+  since         timestamptz NOT NULL,    -- the seal of the first epoch
+  ins           integer NOT NULL,        -- the insert day of the newest epoch, a day number as ins of the record
+  events_ins    bigint NOT NULL,         -- the new bodies of the day ins
+  events_before bigint NOT NULL          -- and of the day before it
+);
+
 CREATE TABLE role_status (               -- v0.3: one row per role but collect, upserted at each 10 s tick of the role; the status row of collect is governor (flow.md#status)
   role   text PRIMARY KEY CHECK (role IN ('census', 'serve', 'maintain')),
   at     timestamptz NOT NULL,           -- the heartbeat: the time of the last tick of the role
@@ -366,7 +380,8 @@ CREATE TRIGGER batch_fence BEFORE INSERT ON batch FOR EACH ROW EXECUTE FUNCTION 
 CREATE FUNCTION wanted_count() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   INSERT INTO wanted_count (relay, n)
-    SELECT relay, CASE TG_OP WHEN 'INSERT' THEN count(*) ELSE -count(*) END FROM changed GROUP BY relay;
+    SELECT relay, CASE TG_OP WHEN 'INSERT' THEN count(*) ELSE -count(*) END FROM changed
+    WHERE job IS NULL GROUP BY relay;
   RETURN NULL;
 END
 $$;

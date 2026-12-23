@@ -14,6 +14,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::EventId;
 use bigbrotr_core::doc::Provenance;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use tokio::sync::watch;
@@ -23,7 +24,7 @@ use crate::chain::Clock;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
-use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer};
+use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer, lower};
 use crate::{Engine, Store, clickhouse_client};
 
 #[cfg(test)]
@@ -490,6 +491,13 @@ impl TempDb {
         match Writer::open(self.clickhouse_as("collect"), pg).await {
             Ok(w) => w,
             Err(e) => panic!("writer of {}: {e}", self.name),
+        }
+    }
+
+    /// The stored event `id` is lowered to `meta` for good, as a mark leaves it.
+    pub async fn lower(&self, id: &EventId) {
+        if let Err(e) = lower(&self.store, id).await {
+            panic!("{e}");
         }
     }
 

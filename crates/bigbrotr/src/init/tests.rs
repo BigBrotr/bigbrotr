@@ -123,6 +123,7 @@ const TERMINAL: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    width: 80,
 };
 
 /// `init FLAGS --yes`, which asks nothing.

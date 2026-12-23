@@ -13,7 +13,7 @@ use bigbrotr_jobs::stats::rebuild::{self as statistics, Leaving, Said};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::ops::rebuild::{self as locators, MonthDone, Rebuild};
 use bigbrotr_store::ops::stop::Stop;
-use bigbrotr_store::ops::{Checked, LOCATORS};
+use bigbrotr_store::ops::{Checked, REBUILT};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Error, Store, interrupt};
 use schemars::JsonSchema;
@@ -122,7 +122,7 @@ fn tables() -> Result<Vec<Table>, bigbrotr_jobs::Error> {
             Table::Statistics(name)
         }
     });
-    Ok(LOCATORS
+    Ok(REBUILT
         .into_iter()
         .map(Table::Locator)
         .chain(statistics)
@@ -200,7 +200,7 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
     };
     let store = match runtime.block_on(Store::connect(&ch, &pg)) {
         Ok(store) => store,
-        Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(e) => return Failure::store(&e).print(out),
     };
     let run = Run {
         table,
@@ -231,6 +231,7 @@ fn confirmed<T>(
         command: &format!("bigbrotr rebuild {table} --drop-removed"),
         name: table,
         also: None,
+        asks: "the table",
     })
 }
 
@@ -384,7 +385,7 @@ impl Run<'_> {
         }
         confirmed(name, |action| {
             match action.confirm(args.confirm.as_deref()) {
-                Ok(Confirm::Ask) => action.ask(self.out, plan, "Type the table to confirm: "),
+                Ok(Confirm::Ask) => action.ask(self.out, plan),
                 given => {
                     self.out.step(plan);
                     given.map(|_| ())
@@ -465,8 +466,7 @@ impl Run<'_> {
     }
 
     fn store_failed(&self, e: &Error) -> u8 {
-        self.out
-            .problem(&crate::store_problem(e), crate::store_exit(e))
+        Failure::store(e).print(self.out)
     }
 
     fn failed(&self, e: &bigbrotr_jobs::Error) -> u8 {

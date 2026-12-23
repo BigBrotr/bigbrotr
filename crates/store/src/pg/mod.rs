@@ -28,7 +28,7 @@ use rows::marked_day::{self, Locator};
 use rows::open_epoch::BodyWriter;
 use rows::{
     batch, collect_fence, collect_stop, epoch_journal, level_raise, open_epoch, relay_status,
-    repeats, text_enum, wanted,
+    repeats, seen, text_enum, wanted,
 };
 
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
@@ -200,11 +200,7 @@ impl Store {
                 Ok(Probed {
                     relay: RelayId(u32::try_from(relay).unwrap_or(0)),
                     probe: Probe {
-                        class: class.map(|c| match c {
-                            relay_status::Class::Nip77 => Class::Nip77,
-                            relay_status::Class::Paged => Class::Paged,
-                            relay_status::Class::Live => Class::Live,
-                        }),
+                        class: class.map(Class::from),
                         probed_at: r.try_get(2).map_err(get)?,
                         page: r.try_get(3).map_err(get)?,
                         auth_required: r.try_get(4).map_err(get)?,
@@ -280,7 +276,7 @@ impl Store {
             let rows = self
                 .postgres_run(Again::Always, |pg| async move {
                     pg.query(
-                        "SELECT id, relay, at, attempts FROM wanted WHERE id = ANY($1) AND relay = $2 ORDER BY id",
+                        "SELECT id, relay, at, attempts, job FROM wanted WHERE id = ANY($1) AND relay = $2 ORDER BY id",
                         &[&part, &relay],
                     )
                     .await
@@ -298,10 +294,11 @@ impl Store {
     /// at the end of the table: collect pages through `wanted` on the primary key and holds one page at a time
     /// (docs/spec/collect.md#nip77). Each statement reads the committed rows on the primary key and stops at its
     /// `LIMIT`, so a page costs its own rows at any size of the table; a row present at two reads comes once, in its
-    /// place, whatever is added or deleted between them. A row whose id is not 32 bytes (no door writes one) is no
-    /// wanted id: it is skipped here, never in the statement, where a test of the id makes PostgreSQL scan and sort
-    /// the whole table for each page (#1931). The next statement reads on after the last row read, kept or not, so such
-    /// rows neither end a page early nor hold the pages back.
+    /// place, whatever is added or deleted between them. A row of a refetch (`refetch_rows` reads these) is skipped,
+    /// and so is a row whose id is not 32 bytes (no door writes one), which is no wanted id: here, never in the
+    /// statement, where a test of them makes PostgreSQL scan and sort the whole table for each page (#1931). The next
+    /// statement reads on after the last row read, kept or not, so such rows neither end a page early nor hold the
+    /// pages back.
     pub async fn wanted_after(
         &self,
         after: Option<wanted::Key>,
@@ -319,14 +316,14 @@ impl Store {
                     let page = match from_key {
                         None => {
                             pg.query(
-                                "SELECT id, relay, at, attempts FROM wanted ORDER BY id, relay LIMIT $1",
+                                "SELECT id, relay, at, attempts, job FROM wanted ORDER BY id, relay LIMIT $1",
                                 &[&n],
                             )
                             .await
                         }
                         Some((id, relay)) => {
                             pg.query(
-                                "SELECT id, relay, at, attempts FROM wanted \
+                                "SELECT id, relay, at, attempts, job FROM wanted \
                                  WHERE (id, relay) > ($1, $2) ORDER BY id, relay LIMIT $3",
                                 &[id, relay, &n],
                             )
@@ -366,21 +363,61 @@ impl Store {
         Ok(u64::try_from(n).unwrap_or(0))
     }
 
-    /// The relays that announced each id of `ids` and still want its body, in (id, relay) order: the body fetch
-    /// chooses among them (docs/spec/collect.md#nip77).
+    /// The relays that announced each id of `ids` in a NIP-77 set and still want its body, in (id, relay) order: the
+    /// body fetch chooses among them (docs/spec/collect.md#nip77).
     pub async fn announcers(&self, ids: &[EventId]) -> Result<Vec<(EventId, RelayId)>, Error> {
-        let at = "read the announcers of wanted ids";
+        let sql = "SELECT id, relay FROM wanted WHERE id = ANY($1) AND relay >= 0 AND job IS NULL \
+                   ORDER BY id, relay";
+        self.rows_of(ids, sql).await
+    }
+
+    /// The rows of a refetch for each id of `ids`, as (id, relay) pairs in that order (docs/spec/collect.md#refetch).
+    pub async fn refetched(&self, ids: &[EventId]) -> Result<Vec<(EventId, RelayId)>, Error> {
+        let sql = "SELECT id, relay FROM wanted WHERE id = ANY($1) AND relay >= 0 AND job IS NOT NULL \
+                   ORDER BY id, relay";
+        self.rows_of(ids, sql).await
+    }
+
+    /// Every row that a refetch wrote, the oldest job first, in (id, relay) order: the jobs hold their number low
+    /// (docs/spec/collect.md#refetch).
+    pub async fn refetch_rows(&self) -> Result<Vec<wanted::Wanted>, Error> {
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query(
+                    "SELECT id, relay, at, attempts FROM wanted WHERE job IS NOT NULL ORDER BY job, id, relay",
+                    &[],
+                )
+                .await
+                .map_err(pg_error(WANTED_READ))
+            })
+            .await?;
+        let rows: Vec<Option<wanted::Wanted>> =
+            rows.iter().map(wanted_columns).collect::<Result<_, _>>()?;
+        Ok(rows.into_iter().flatten().collect())
+    }
+
+    /// Deletes the rows of a refetch for each id of `ids`: no holder of it can be asked. Returns the rows deleted.
+    pub async fn drop_refetch(&self, ids: &[EventId]) -> Result<u64, Error> {
+        let ids: &[&[u8]] = &ids.iter().map(|id| &id.0[..]).collect::<Vec<_>>();
+        self.postgres_run(Again::Always, |pg| async move {
+            wanted::drop_refetch(pg, ids).await
+        })
+        .await
+    }
+
+    /// The (id, relay) pairs that `sql` reads of `ids`.
+    async fn rows_of(
+        &self,
+        ids: &[EventId],
+        sql: &'static str,
+    ) -> Result<Vec<(EventId, RelayId)>, Error> {
+        let at = "read the relays of wanted ids";
         let mut out = Vec::new();
         for part in ids.chunks(WANT_STATEMENT_IDS) {
             let part: &[&[u8]] = &part.iter().map(|id| &id.0[..]).collect::<Vec<_>>();
             let rows = self
                 .postgres_run(Again::Always, |pg| async move {
-                    pg.query(
-                        "SELECT id, relay FROM wanted WHERE id = ANY($1) AND relay >= 0 ORDER BY id, relay",
-                        &[&part],
-                    )
-                    .await
-                    .map_err(pg_error(at))
+                    pg.query(sql, &[&part]).await.map_err(pg_error(at))
                 })
                 .await?;
             for r in &rows {
@@ -1160,15 +1197,16 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
 /// times that moved, the first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert
-/// day of each locator in `skipped`, marked since the seal of the epoch, the richer rows of stored ids that a rebuilt
-/// table has not read, and the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. Returns how many keys of `wanted` it deleted: in statements of
-/// `WANTED_STATEMENT_KEYS`, the first one always and the next ones while the transaction is younger than
-/// `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the
-/// epoch is sent again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and
-/// the keys that it deleted are returned. Any other `batch` row of this epoch number, of another writer, makes the
-/// INSERT fail: it never confirms this epoch. On both paths a journal row of this epoch number that this writer did not
-/// write is `CollectLocked` (`end_journal`), and the transaction is not committed. `limit` is a whole number of
-/// milliseconds (`writer::commit_limit`), the unit of `statement_timeout`: the server gets the limit of the writer.
+/// day of each locator in `skipped`, marked since the seal of the epoch, the counts of `seen`, the richer rows of
+/// stored ids that a rebuilt table has not read, and the deletes of the `epoch_journal` and `open_epoch` rows of the
+/// epoch. Returns how many keys of `wanted` it deleted: in statements of `WANTED_STATEMENT_KEYS`, the first one always
+/// and the next ones while the transaction is younger than `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent before this one. When that transaction is of this
+/// epoch and committed, its answer was lost (or the epoch is sent again after its ack): only the journal row, which a
+/// send after the ack wrote again, is deleted, and the keys that it deleted are returned. Any other `batch` row of this
+/// epoch number, of another writer, makes the INSERT fail: it never confirms this epoch. On both paths a journal row of
+/// this epoch number that this writer did not write is `CollectLocked` (`end_journal`), and the transaction is not
+/// committed. `limit` is a whole number of milliseconds (`writer::commit_limit`), the unit of `statement_timeout`: the
+/// server gets the limit of the writer.
 #[allow(clippy::too_many_arguments, reason = "the parts of one transaction")]
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
@@ -1179,6 +1217,7 @@ pub(crate) async fn commit_epoch(
     wanted: &[wanted::Key],
     skipped: &[Locator],
     repeated: &[(repeats::Table, i32, u64)],
+    added: &seen::Added,
     sent: &mut Option<Sent>,
 ) -> Result<usize, Error> {
     let at = "epoch transaction";
@@ -1267,6 +1306,7 @@ pub(crate) async fn commit_epoch(
     for &(tbl, part, rows) in repeated {
         repeats::add(pg, tbl, part, rows).await?;
     }
+    seen::add(pg, added).await?;
     level_raise::add_late(pg, &epoch.richer_kinds()).await?;
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;
@@ -1309,9 +1349,18 @@ impl Moves {
 
 const WANTED_READ: &str = "read wanted rows";
 
-/// One row of `SELECT id, relay, at, attempts FROM wanted`; `None` for an id that is not 32 bytes: the reads skip
-/// such a row here, never in their statements (#1931).
+/// One row of `SELECT id, relay, at, attempts, job FROM wanted`; `None` for a row of a refetch, and for an id that is
+/// not 32 bytes: the reads skip such rows here, never in their statements (#1931).
 fn wanted_row(r: &tokio_postgres::Row) -> Result<Option<wanted::Wanted>, Error> {
+    let job: Option<i64> = r.try_get(4).map_err(pg_error(WANTED_READ))?;
+    if job.is_some() {
+        return Ok(None);
+    }
+    wanted_columns(r)
+}
+
+/// The id, the relay, the time and the attempts of a row; `None` for an id that is not 32 bytes.
+fn wanted_columns(r: &tokio_postgres::Row) -> Result<Option<wanted::Wanted>, Error> {
     let id: Vec<u8> = r.try_get(0).map_err(pg_error(WANTED_READ))?;
     let Ok(id) = <[u8; 32]>::try_from(id) else {
         return Ok(None);

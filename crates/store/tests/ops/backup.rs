@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
@@ -18,6 +19,7 @@ use bigbrotr_store::ops::backup::{
 };
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport};
+use bigbrotr_store::pg::rows::job::{self, State};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error, Store};
 use bytes::Bytes;
@@ -285,6 +287,7 @@ pub(crate) fn plan(at: i64) -> Run {
         lock_wait: Duration::from_secs(5),
         // A guard of 1 byte: the disk of the test engine always has room for a piece read.
         disk_free_min: DiskFreeMin::Bytes(1),
+        daily: false,
     }
 }
 
@@ -669,6 +672,23 @@ async fn failed_run_keeps_the_newest() {
         assert!(after.get(path) == Some(bytes), "{path}: gone or changed");
     }
     restores_to_its_rows(&db, &m_old, "old").await;
+    // What `status backup` shows of it: the error, with no byte of the secret, and the last complete backup before it.
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let b = c.backup_status(SystemTime::now()).await.unwrap();
+    assert_eq!(b.last_ok.unwrap().1, Some(old.id.clone()));
+    let [last] = &b.runs[..] else {
+        panic!("one command ran: {:?}", b.runs)
+    };
+    assert_eq!(
+        (last.state, last.id.as_deref()),
+        (State::Failed, Some(&*failed))
+    );
+    let error = last.error.as_deref().unwrap();
+    assert!(error.contains("ACCESS_DENIED"), "{error}");
+    assert!(
+        !error.contains("wrong") && !error.contains(SECRET),
+        "{error}"
+    );
 
     let next = run(db.store(), &shared, plan(t0 + 36 * day + 60))
         .await
@@ -710,7 +730,7 @@ async fn backup_lock_single_writer() {
         .unwrap();
     pg.execute(
         "INSERT INTO job (name, args, state, started) VALUES \
-         ('backup', '{\"by\": \"maintain\", \"id\": \"daily\"}', 'running', now())",
+         ('backup', '{\"by\": \"backup run\", \"daily\": true, \"id\": \"2026-01-02T0304Z\"}', 'running', now())",
         &[],
     )
     .await
@@ -722,8 +742,9 @@ async fn backup_lock_single_writer() {
     assert_eq!(e.exit_code(), 1, "{e}");
     let text = e.to_string();
     assert!(
-        text.contains("busy: maintain holds the job lock backup (backup daily, started")
-            && text.contains("waited 1 s; nothing was written"),
+        text.contains(
+            "busy: maintain holds the job lock backup (daily backup 2026-01-02T0304Z, started"
+        ) && text.contains("waited 1 s; nothing was written"),
         "{text}"
     );
     assert!(target.children("backups").await.unwrap().is_empty());
@@ -765,7 +786,7 @@ async fn backup_lock_single_writer() {
 
 // Property (test `backup::refuses_same_file_system`): a file:// target whose disk `backups` is on the file system of
 // the ClickHouse data exits 2 with "this is not a backup", before the lock and before any write, also while inserts
-// change the free bytes between the reads of the two disks. Source of truth: the test ClickHouse of compose.yaml,
+// change the free bytes between the reads of the two disks; `status backup` reads the same text. Source of truth: the test ClickHouse of compose.yaml,
 // whose disk `backups` is a folder of its data volume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_same_file_system() {
@@ -786,17 +807,12 @@ async fn refuses_same_file_system() {
         out
     };
     let ((), refusals) = tokio::join!(writes, refusals);
-    for e in refusals {
+    for e in &refusals {
         assert_eq!(e.exit_code(), 2, "{e}");
         assert!(e.to_string().starts_with("this is not a backup"), "{e}");
     }
-    let jobs: i64 = db
-        .postgres()
-        .query_one("SELECT count(*) FROM job WHERE name = 'backup'", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(jobs, 0);
+    assert_eq!(backup_jobs(&db).await, 0);
+    assert_eq!(last_error(&db).await, refusals.last().map(Error::to_string));
 }
 
 // Property (`backup_has_no_keys`, docs/spec/security.md#secrets): no file at the target holds a byte of the S3 secret or
@@ -2284,13 +2300,25 @@ async fn piece_read_waits_for_room() {
     clean(&target).await;
 }
 
-/// The `job` rows of the job lock `backup`.
+/// The `job` rows of the runs that took the job lock `backup`: each names its backup, and the row of a refusal none.
 async fn backup_jobs(db: &TempDb) -> i64 {
     db.postgres()
-        .query_one("SELECT count(*) FROM job WHERE name = 'backup'", &[])
+        .query_one(
+            "SELECT count(*) FROM job WHERE name = 'backup' AND args ? 'id'",
+            &[],
+        )
         .await
         .unwrap()
         .get(0)
+}
+
+/// The error of the last `backup run` that ended, as `status backup` reads it.
+async fn last_error(db: &TempDb) -> Option<String> {
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let b = c.backup_status(SystemTime::now()).await.unwrap();
+    let run = b.runs.iter().find(|r| r.by == job::BACKUP_RUN)?;
+    assert_eq!((run.state, &run.id), (State::Failed, &None));
+    run.error.clone()
 }
 
 /// Writes the credentials of the test S3 server as the file `path`, under the file rules of
@@ -2611,6 +2639,9 @@ async fn credentials_refused(db: &TempDb, target: &Target, facts: &Facts, rule: 
             facts.credentials.display()
         );
         assert!(e.to_string().starts_with(&head), "{name}: {e}");
+        if name == "backup run" {
+            assert_eq!(last_error(db).await, Some(e.to_string()));
+        }
     }
     assert!(
         files(target).await.is_empty(),
@@ -2837,7 +2868,7 @@ async fn backup_expiry_keeps_bases() {
 }
 
 /// The committed schema `crates/store/schemas/<file>`.
-fn committed(file: &str) -> Value {
+pub(crate) fn committed(file: &str) -> Value {
     let path = format!("{}/schemas/{file}", env!("CARGO_MANIFEST_DIR"));
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }

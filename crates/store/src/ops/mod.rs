@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
-use bigbrotr_core::doc::Document;
+use bigbrotr_core::doc::{Document, SetupGap};
 use serde::Serialize;
 
 use self::backup::target::Target;
@@ -32,13 +32,16 @@ use crate::pg::Again;
 use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, interrupt, pg_error};
 
-/// The locators that the chain writes, that a mark names and that `rebuild` rebuilds
-/// (docs/spec/data.md#locators). `by_arrival` (v0.4) is never marked: it is written with the bodies.
-pub const LOCATORS: [Locator; 4] = [
+pub use crate::pg::rows::marked_day::LOCATORS;
+
+/// The locators that a whole rebuild makes from `events`, the first one first when several need it: `LOCATORS`, then
+/// `by_arrival`.
+pub const REBUILT: [Locator; 5] = [
     Locator::IdIndex,
     Locator::Tags,
     Locator::ByTime,
     Locator::ByAuthor,
+    Locator::ByArrival,
 ];
 
 /// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
@@ -68,6 +71,9 @@ pub struct Facts {
     /// Serve answers without a token and nothing stands in front of it (docs/spec/security.md#public-mode), as the app
     /// reads it from the file and `.env`: a warning of `doctor`.
     pub public_without_proxy: bool,
+    /// The open setup gaps as the app reads them (docs/spec/deploy.md#setup-gaps), for the `setup` line of `doctor`;
+    /// `None`: the app did not read them.
+    pub setup: Option<Vec<SetupGap>>,
     /// `None` or empty: no target, a setup gap (docs/spec/deploy.md#backup). Compose gives an empty variable for a
     /// line that `.env` does not have.
     pub backup_url: Option<String>,
@@ -81,6 +87,8 @@ pub struct Facts {
     /// `bigbrotr.toml.restored` in the working folder: the install folder in the `cli` container, beside
     /// `bigbrotr.toml` (docs/spec/deploy.md#compose, `working_dir`).
     pub restored: PathBuf,
+    /// A daily job of maintain runs the command, no person.
+    pub daily: bool,
 }
 
 impl Default for Facts {
@@ -88,12 +96,14 @@ impl Default for Facts {
         Facts {
             config: None,
             public_without_proxy: false,
+            setup: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
                 .map_or_else(|| PathBuf::from("/run/secrets"), PathBuf::from),
             users: migrations::users::USERS.map(str::to_owned).to_vec(),
             restored: PathBuf::from("bigbrotr.toml.restored"),
+            daily: false,
         }
     }
 }
@@ -207,7 +217,7 @@ pub enum OpsReport {
     Doctor(Box<doctor::DoctorDoc>),
     Reconcile(reconcile::ReconcileDoc),
     Scrub(scrub::ScrubDoc),
-    Prune(prune::PruneDoc),
+    Prune(Box<prune::PruneDoc>),
     RestorePlan(Box<restore::PlanDoc>),
     Restore(Box<restore::RestoreDoc>),
 }
@@ -330,7 +340,10 @@ impl OpsCmd {
                 doc.stop = Some(stop);
                 Ok(OpsReport::Scrub(doc))
             }
-            OpsCmd::Prune(args) => prune::run(store, args).await.map(OpsReport::Prune),
+            OpsCmd::Prune(args) => {
+                let doc = prune::run(store, args).await?;
+                Ok(OpsReport::Prune(Box::new(doc)))
+            }
             OpsCmd::Restore(args) => args.run(store, begin).await,
         }
     }
@@ -503,14 +516,25 @@ pub(crate) const PER_PARTITION: &str = "SETTINGS do_not_merge_across_partitions_
 /// (docs/spec/data.md#write-chain). Each `config_log` row starts a period that ends at the next row; the last one has no
 /// end and holds every insert day from its start (`ins` is a `UInt16`: day 65,535 at most). A day is `off` when an `off`
 /// period starts before the day ends and ends after the day starts: days `floor(start)` to `ceil(stop) - 1`. Rows of the
-/// same instant are ordered by their provenance as well, so each read gives the same days.
+/// same instant are ordered by their provenance as well, so each read gives the same days. The column is `off`.
 const OFF_DAYS: &str = "SELECT toUInt16(arrayJoin(range(intDiv(greatest(start, 0), 86400000), \
-       least(intDiv(greatest(stop, 0) + 86399999, 86400000), 65536)))) \
+       least(intDiv(greatest(stop, 0) + 86399999, 86400000), 65536)))) AS off \
      FROM (SELECT toUnixTimestamp64Milli(at) AS start, provenance, \
        leadInFrame(toUnixTimestamp64Milli(at), 1, toInt64(65536) * 86400000) \
          OVER (ORDER BY at, provenance ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS stop \
        FROM config_log) \
      WHERE provenance = 'off'";
+
+/// The bodies that have a sighting by their insert day and their month, as a filter of `events`: collect writes none on
+/// a day of `OFF_DAYS`, and `prune --provenance` removed those of its months (docs/spec/data.md#write-chain). The ones
+/// that `prune --import` kept with none all the same are in `prune_kept` (`prune::kept`).
+fn sighted() -> String {
+    format!(
+        "ins NOT IN ({OFF_DAYS}) AND _partition_id NOT IN ( \
+           SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) FROM prune_log FINAL \
+           WHERE what = 'provenance')"
+    )
+}
 
 /// `12,345,678`: the exact count of a result (docs/spec/cli.md#output).
 fn thousands(n: u64) -> String {

@@ -15,6 +15,7 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::render::form::Listing;
+use crate::render::screen::WIDTH;
 use crate::render::{self, mark::Mark};
 
 pub(crate) mod args;
@@ -23,8 +24,8 @@ pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
-    EventArgs, InitArgs, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
-    RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
+    EventArgs, InitArgs, KeyCmd, NewKey, PresenceWord, RebuildArgs, RelayAddArgs, RelayAliasArgs,
+    RelayBlockArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
@@ -212,6 +213,8 @@ pub(crate) enum StatusPart {
     Collect,
     /// How far history is, and what holds its credit
     History,
+    /// The relays without a live socket, the paused hosts and the relays in backoff, each with its reason
+    Relays,
     /// What collect does now with one relay
     Relay {
         /// A URL, a host (read as wss://) or a relay number
@@ -221,6 +224,8 @@ pub(crate) enum StatusPart {
     Census,
     /// The free space, what stops at which free space, and ways forward
     Disk,
+    /// The target, the last backup and its error, the verify cycle, and the commands to go on
+    Backup,
 }
 
 /// The relay commands (docs/spec/cli.md#relay).
@@ -295,6 +300,8 @@ pub(crate) struct Style {
     pub(crate) tty: bool,
     pub(crate) color: bool,
     pub(crate) quiet: bool,
+    /// The columns of the terminal. Only a table takes more than 80 of them (docs/spec/cli.md#first-screen, rule 1).
+    pub(crate) width: usize,
 }
 
 impl Style {
@@ -356,6 +363,8 @@ impl Out {
             std::io::stdout().is_terminal(),
             std::io::stderr().is_terminal(),
         );
+        let size = rustix::termios::tcgetwinsize(std::io::stdout()).ok();
+        let width = terminal_width(&env, size.map(|s| s.ws_col));
         Out {
             json: global.json,
             ascii: global.progress == Progress::Plain || dumb || !utf8_locale(&env),
@@ -364,11 +373,13 @@ impl Out {
                 tty: out_tty,
                 color: colored(out_tty),
                 quiet: global.quiet,
+                width,
             },
             stderr_style: Style {
                 tty: err_tty,
                 color: colored(err_tty),
                 quiet: global.quiet,
+                width,
             },
         }
     }
@@ -461,7 +472,8 @@ impl Out {
     }
 
     /// A list (docs/spec/cli.md#output): the page that `page` names or, with `--all`, page after page until `next` is
-    /// null, each printed as it is read, so the memory holds one page. A page that fails ends the walk with its
+    /// null or the cursor of the request again, the end of the data of a walk by arrival (docs/spec/api.md#arrival),
+    /// each printed as it is read, so the memory holds one page. A page that fails ends the walk with its
     /// problem after the pages before it.
     pub(crate) async fn pages<D: Serialize>(
         &self,
@@ -474,7 +486,10 @@ impl Out {
         let mut cursor = page.cursor.clone();
         loop {
             let doc = read(cursor.as_deref()).await?;
-            cursor = next(&doc).filter(|_| page.all).cloned();
+            let asked = cursor.take();
+            cursor = next(&doc)
+                .filter(|next| page.all && asked.as_ref() != Some(*next))
+                .cloned();
             listing.more = cursor.is_some();
             let text = if self.json {
                 json_line(&doc).map_err(|e| {
@@ -559,7 +574,8 @@ fn stdout(text: &str) -> u8 {
 const ANSWER_BYTES: u64 = 1024;
 
 /// `prompt` on `output`, then one line of `input` without the spaces around it; `None` at the end of the input, on a
-/// read error or on bytes that are not UTF-8.
+/// read error or on bytes that are not UTF-8. A line of `ANSWER_BYTES` or more keeps its spaces, so its start is no
+/// name either.
 fn answer(prompt: &str, input: &mut impl BufRead, output: &mut impl Write) -> Option<String> {
     let _ = output
         .write_all(prompt.as_bytes())
@@ -567,6 +583,7 @@ fn answer(prompt: &str, input: &mut impl BufRead, output: &mut impl Write) -> Op
     let mut line = String::new();
     match input.take(ANSWER_BYTES).read_line(&mut line) {
         Ok(0) | Err(_) => None,
+        Ok(_) if u64::try_from(line.len()).unwrap_or(u64::MAX) >= ANSWER_BYTES => Some(line),
         Ok(_) => Some(line.trim().to_owned()),
     }
 }
@@ -604,6 +621,16 @@ pub(crate) fn dumb_terminal(env: &impl Fn(&str) -> Option<String>) -> bool {
     env("TERM").as_deref() == Some("dumb")
 }
 
+/// The columns of a terminal of `size` columns: `COLUMNS` when it is a number, else the size, else 80. A narrower one
+/// counts as 80, the width that every screen is laid out for.
+pub(crate) fn terminal_width(env: &impl Fn(&str) -> Option<String>, size: Option<u16>) -> usize {
+    env("COLUMNS")
+        .and_then(|v| v.parse().ok())
+        .filter(|&columns| columns > 0)
+        .or(size.map(usize::from))
+        .map_or(WIDTH, |columns: usize| columns.max(WIDTH))
+}
+
 /// NO_COLOR set and not empty (no-color.org).
 pub(crate) fn no_color() -> bool {
     std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
@@ -632,6 +659,10 @@ mod tests {
         let long = vec![b'1'; 10_000];
         let got = answer("", &mut &long[..], &mut Vec::new()).unwrap();
         assert_eq!(got.len(), 1024);
+        // The spaces after a name hide nothing: what follows them is part of the answer.
+        let hidden = format!("2025-01{}2025-02\n", " ".repeat(2_000));
+        let got = answer("", &mut hidden.as_bytes(), &mut Vec::new()).unwrap();
+        assert_ne!(got, "2025-01");
     }
 
     // Property: a document whose strings, a value and a key, hold every C0 and C1 control, DEL, and each bidirectional

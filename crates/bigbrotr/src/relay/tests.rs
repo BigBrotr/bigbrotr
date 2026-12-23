@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::time::Time;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
 use bigbrotr_store::coordination::Coordination;
@@ -300,11 +301,13 @@ const PIPE: crate::cli::Style = crate::cli::Style {
     tty: false,
     color: false,
     quiet: false,
+    width: 80,
 };
 const TTY: crate::cli::Style = crate::cli::Style {
     tty: true,
     color: false,
     quiet: false,
+    width: 80,
 };
 
 /// `doc` written as JSON and read back.
@@ -312,7 +315,7 @@ fn saved<T: serde::Serialize + serde::de::DeserializeOwned>(doc: &T) -> T {
     serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap()
 }
 
-// Property: the text of `event`, `event --absence`, `relay list`, `relay show`, `relay show --sessions` and `relay show
+// Property: the text of `event`, `event --relays`, `relay list`, `relay show`, `relay show --sessions` and `relay show
 // --checks` on a record with sightings, sessions and checks is the rendering of the document that `--json` prints,
 // written as JSON and read back: equal on a terminal and in a pipe, and not empty. Source of truth:
 // docs/spec/cli.md#rules (the text is a rendering of the document and nothing more), docs/spec/cli.md#event and #relay.
@@ -320,7 +323,7 @@ fn saved<T: serde::Serialize + serde::de::DeserializeOwned>(doc: &T) -> T {
 async fn text_renders_from_document() {
     use bigbrotr_store::ops::page::Page;
 
-    use crate::cli::{EventArgs, RelayListArgs, RelayShowArgs};
+    use crate::cli::{EventArgs, PresenceWord, RelayListArgs, RelayShowArgs};
     use crate::event::{self, Read};
     use crate::render;
     use crate::render::form::Listing;
@@ -363,9 +366,11 @@ async fn text_renders_from_document() {
     let mut args = EventArgs {
         reference: e.id.clone(),
         // The default is the time of the newest epoch of collect, which this record has none of.
-        at: Some(crate::cli::Time::Instant { ms: now }),
+        at: Some(Time::At(u64::try_from(now).unwrap())),
         raw: false,
-        absence: false,
+        relays: false,
+        presence: vec![PresenceWord::Absent, PresenceWord::Served],
+        relay: None,
         scan: false,
         since: None,
         page: Page::default(),
@@ -373,21 +378,24 @@ async fn text_renders_from_document() {
     let Read::Event(doc, page) = event::read(&store, &input, &args, now).await.unwrap() else {
         panic!("not the event")
     };
-    args.absence = true;
-    let Read::Absence(id) = event::read(&store, &input, &args, now).await.unwrap() else {
-        panic!("not the absence pages")
+    args.relays = true;
+    let Read::Relays(id) = event::read(&store, &input, &args, now).await.unwrap() else {
+        panic!("not the pages of the relays")
     };
-    let absent = event::absent(&store, &id, &args, now, None).await.unwrap();
+    let filter = event::words(&args);
+    let relays = event::relays(&store, &id, &filter, &args, now, None)
+        .await
+        .unwrap();
     assert_eq!(page.items.len(), 1, "{page:?}");
-    assert_eq!(absent.items.len(), 1, "{absent:?}");
-    let (doc_s, page_s, absent_s) = (saved(doc.as_ref()), saved(page.as_ref()), saved(&absent));
+    assert_eq!(relays.items.len(), 2, "{relays:?}");
+    let (doc_s, page_s, relays_s) = (saved(doc.as_ref()), saved(page.as_ref()), saved(&relays));
     for style in [PIPE, TTY] {
         let text = render::event::event(&doc, &page, &style);
         assert!(!text.is_empty());
         assert_eq!(text, render::event::event(&doc_s, &page_s, &style));
         assert_eq!(
-            render::event::absence(&absent, &style, &mut Listing::default()),
-            render::event::absence(&absent_s, &style, &mut Listing::default())
+            render::event::relays(&relays, &style, &mut Listing::default()),
+            render::event::relays(&relays_s, &style, &mut Listing::default())
         );
     }
 
@@ -455,6 +463,58 @@ async fn text_renders_from_document() {
             assert_eq!(a, b, "{shown:?}");
         }
     }
+}
+
+// Property: the range from a span to a fixed instant is in order on page 1, and page 2 keeps that range when the span
+// alone now counts back to after its end; the same range as a new walk at that time is refused. Source of truth:
+// docs/spec/api.md#pagination ("All pages of a walk have one window") and #time-values, and the checks written here.
+#[tokio::test]
+async fn later_page_keeps_the_range() {
+    use bigbrotr_core::time::Span;
+    use bigbrotr_store::ops::page::Page;
+    use record::{DAY, HOUR, MIN};
+
+    let db = record::database().await;
+    let now = record::now_ms();
+    let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    record::registry(&db, &[record::R::active(1, url.as_str(), 1, "up")], now).await;
+    let at = [now - DAY + 20 * MIN, now - DAY + 10 * MIN];
+    let rows = at.map(|at| record::Chk::census("open", 1, 1, at, "ok"));
+    record::checks(&db, &rows).await;
+    let store = db.store_as(&db.reader().await).await;
+    let args = crate::cli::RelayShowArgs {
+        relay: url.as_str().to_owned(),
+        sessions: false,
+        checks: true,
+        check_type: None,
+        since: Some(Time::Back(Span::Hours(24))),
+        until: Some(Time::At(u64::try_from(now - DAY + 30 * MIN).unwrap())),
+        page: Page {
+            limit: Some(1),
+            ..Page::default()
+        },
+    };
+    let discovered = super::collect(&crate::config::Config::default());
+    let page = async |now: i64, cursor: Option<&str>| match super::shown(
+        &store,
+        &url,
+        &args,
+        &discovered,
+        now,
+        cursor,
+    )
+    .await
+    {
+        Ok(super::Shown::Checks(page)) => Ok((page.items[0].at_ms, page.next)),
+        Ok(other) => panic!("{other:?}"),
+        Err(failure) => Err(failure.problem.title),
+    };
+    let (first, next) = page(now, None).await.unwrap();
+    assert_eq!(first, at[0]);
+    let second = page(now + HOUR, next.as_deref()).await.unwrap();
+    assert_eq!(second, (at[1], None));
+    let refused = page(now + HOUR, None).await.unwrap_err();
+    assert_eq!(refused, "--since is after --until");
 }
 
 // Property: `relay add` of a URL whose host already made its hourly ceiling of new connections (another relay of the

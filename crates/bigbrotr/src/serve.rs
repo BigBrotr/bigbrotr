@@ -6,12 +6,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{ProblemType, Source};
+use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
-use bigbrotr_query::Query;
 use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::tokens::Token;
-use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::governor::TICK;
 use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
@@ -20,12 +18,13 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use crate::cli::{Class, Failure, Global, Out, Role};
-use crate::collect::{Signals, Stopped, cause, schema};
+use crate::collect::schema;
 use crate::config::seeds::Seeds;
 use crate::config::serve::{NO_PROXY, public_without_proxy};
 use crate::config::{self, Config, Service};
 use crate::deploy::env;
-use crate::open;
+use crate::host::{Signals, Stopped, cause};
+use crate::{open, read};
 
 const ROLE: &str = "serve";
 const LISTEN: &str = "BIGBROTR_LISTEN";
@@ -86,7 +85,9 @@ async fn run(
         how = signals.next() => return Ok(how),
     };
     let app = App {
-        query: core(config, (ch, pg)).await?,
+        query: read::open(ch, pg, config)
+            .await
+            .map_err(|e| Failure::read(&e))?,
     };
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
@@ -123,26 +124,6 @@ async fn run(
     }
     tracing::info!("serve stopped");
     Ok(how)
-}
-
-/// The query core of the installation on the engines at `ch` and `pg`.
-async fn core(config: &Config, (ch, pg): (&str, &str)) -> Result<Query, Failure> {
-    let connect = async {
-        let store = Store::connect(ch, pg).await?;
-        let coordination = Coordination::connect(pg).await?;
-        Ok::<_, Error>((store, coordination))
-    };
-    let (store, coordination) = connect.await.map_err(|e| Failure::store(&e))?;
-    // No route answers a statistic, whose cut names the installation.
-    let source = Source {
-        name: None,
-        npub: None,
-    };
-    let collect = crate::relay::collect(config);
-    let kinds = config.kinds.policy().clone();
-    Query::new(store, coordination, collect, kinds, source)
-        .await
-        .map_err(|e| Failure::internal("the query core does not open".into(), e.to_string()))
 }
 
 /// What serves, for whom, and what stands open. A name of a token is no secret; its secret is in no line.

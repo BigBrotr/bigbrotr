@@ -2,6 +2,7 @@
 //! its lists (docs/spec/cli.md#grammar, #relay, #output).
 
 use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use bigbrotr_replay::{Config, Rate, Server};
@@ -9,6 +10,7 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
 use super::common::role::{RELAYS_AT, hosts, urls};
+use super::common::schema::validate;
 use super::common::terminal;
 use super::record::{self, DAY, HOUR, MIN, R};
 use super::{bigbrotr, config, env, pages, problem, text};
@@ -339,13 +341,13 @@ async fn block_refusal_and_dry_run() {
          collect closes its 2 sockets at its next registry read.\n\
          census stops checking it; nothing new is stored from it.\n\
          Its 3 copies in all sessions stay in the record.\n\
-         dry run: nothing was changed. To block it: bigbrotr relay block wss://nos.lol\n"
+         dry run: nothing was changed; to block it:\n  bigbrotr relay block wss://nos.lol\n"
     );
     let doc = document(&["relay", "block", "nos.lol", "--dry-run"], &env);
     assert_eq!(
         doc,
         serde_json::json!({
-            "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay": 17, "was": "active",
+            "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay_id": 17, "was": "active",
             "changed": false, "dry_run": true, "plan": {"health": "unknown", "sockets": 2, "received": 3}
         })
     );
@@ -359,7 +361,7 @@ async fn block_refusal_and_dry_run() {
         text(&out.stdout),
         "Block wss://new.example/$(id) (no relay of the registry)?\n\
          It enters the registry as blocked, so discovery skips it.\n\
-         dry run: nothing was changed. To block it: bigbrotr relay block 'wss://new.example/$(id)'\n"
+         dry run: nothing was changed; to block it:\n  bigbrotr relay block 'wss://new.example/$(id)'\n"
     );
     assert_eq!(registry_rows(&db).await, before);
 
@@ -500,7 +502,8 @@ async fn list_all_pages() {
     });
     assert_eq!(code, Some(0), "{shown}");
     let lines: Vec<&str> = shown.lines().collect();
-    assert_eq!(lines.len(), 252, "{shown}");
+    // The header, the rows, and the four lines of the footer.
+    assert_eq!(lines.len(), 255, "{shown}");
     assert!(lines[0].starts_with("URL "), "{shown}");
     assert!(
         lines[1].starts_with("wss://r001.example ")
@@ -615,4 +618,195 @@ async fn sessions_and_checks_all() {
         let text = pages::printed(&[&args[..], &["--all"]].concat(), &env);
         assert_eq!(text.lines().count(), rows.len(), "{args:?}: {text}");
     }
+}
+
+// Property: `relay show <relay> --checks --since 24h` page after page, each page a command of its own, gives every check
+// of the window once: the span counts back from another instant at each command, and the cursor holds. The same cursor
+// with another span exits 2 as a cursor of another filter. Source of truth: docs/spec/cli.md#relay (its example),
+// docs/spec/api.md#pagination, and the checks written here.
+#[tokio::test]
+async fn checks_since_a_span() {
+    let now = record::now_ms();
+    let (db, env) = pages::installed(1, now).await;
+    let times = [1, 5, 23, 25].map(|h| now - h * HOUR);
+    let checks = times.map(|at| record::Chk::census("open", 1, 1, at, "ok"));
+    record::checks(&db, &checks).await;
+    let show = ["relay", "show", "1", "--checks", "--since"];
+    let args = [&show[..], &["24h", "--limit", "1"]].concat();
+    let at = |rows: Vec<Value>| -> Vec<i64> {
+        rows.iter().map(|r| r["at_ms"].as_i64().unwrap()).collect()
+    };
+    assert_eq!(at(pages::by_hand(&args, &env)), times[..3]);
+    let walk = pages::pages(&args, &env, "bigbrotr.checks/1");
+    assert_eq!(at(pages::items(&walk)), times[..3]);
+
+    let next = walk[0]["next"].as_str().unwrap();
+    let out = bigbrotr(&[&show[..], &["23h", "--cursor", next]].concat(), &env, "");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let out = bigbrotr(
+        &[&show[..], &["23h", "--json", "--cursor", next]].concat(),
+        &env,
+        "",
+    );
+    assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
+}
+
+// Property: `relay show --json` prints the newest result of every census check type in `latest`, and `--checks --json`
+// one item per row with the same facts, also with a file in which every kind is `skip`, so that no collect runs; each document is valid under the schema that `schema json` prints, and control
+// characters of a relay reach the terminal only as JSON escapes. Source of truth: docs/spec/api.md#res-relay, and the
+// one row of each type written here.
+#[tokio::test]
+async fn show_every_check() {
+    let (db, env) = installed().await;
+    let at = record::now_ms() - HOUR;
+    let probe = format!("unhex('{}')", "0b".repeat(32));
+    let cert = format!("unhex('{}')", "aa".repeat(32));
+    // type, relay, port, HTTP status, server, a, cert, verify, address and edition, event, slot, conformance
+    let rows = [
+        (
+            "open",
+            17,
+            0,
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), NULL, NULL, '', []",
+        ),
+        (
+            "read",
+            17,
+            0,
+            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, '', []",
+        ),
+        (
+            "write",
+            17,
+            0,
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'h', []"),
+        ),
+        (
+            "stored",
+            17,
+            0,
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'h', []"),
+        ),
+        (
+            "retained",
+            17,
+            0,
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'd', []"),
+        ),
+        (
+            "nip11",
+            17,
+            0,
+            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, '', ['cors']",
+        ),
+        (
+            "http",
+            17,
+            0,
+            "101, 'nginx\\x1b[31m', [], NULL, '', NULL, NULL, NULL, '', []",
+        ),
+        (
+            "dns",
+            0,
+            0,
+            "NULL, NULL, ['192.0.2.1'], NULL, '', NULL, NULL, NULL, '', []",
+        ),
+        (
+            "ssl",
+            0,
+            443,
+            &format!("NULL, NULL, [], {cert}, 'ok', NULL, NULL, NULL, '', []"),
+        ),
+        (
+            "net",
+            0,
+            0,
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, '', []",
+        ),
+        (
+            "geo",
+            0,
+            0,
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, '', []",
+        ),
+    ]
+    .map(|(kind, relay, port, facts)| {
+        format!(
+            "('{kind}', 1, {relay}, fromUnixTimestamp64Milli({at}), {port}, 7, 1, 1, 'ok', {facts})"
+        )
+    });
+    for sql in [
+        format!(
+            "INSERT INTO checks (type, host, relay, at, port, round, monitor, method, status, http_status, server, a, \
+               cert, verify, ip, ip_edition, probe_event, probe_slot, conformance) VALUES {}",
+            rows.join(", ")
+        ),
+        format!(
+            "INSERT INTO certs (fingerprint, issuer_org, not_after) VALUES ({cert}, 'Example CA', toDateTime(1801180799))"
+        ),
+        "INSERT INTO ip_info (ip, edition, asn, as_org, prefix, country) \
+         VALUES (toIPv6('192.0.2.1'), '2026-12', 64500, 'Example Net', '192.0.2.0/24', 'DE')"
+            .to_owned(),
+    ] {
+        record::ch(&db, &sql).await;
+    }
+
+    let relay = document(&["relay", "show", "wss://nos.lol"], &env);
+    let page = document(&["relay", "show", "wss://nos.lol", "--checks"], &env);
+    for (name, doc) in [("relay", &relay), ("checks", &page)] {
+        let mut doc = doc.clone();
+        doc["as_of_ms"] = 1.into();
+        let schema = bigbrotr(&["schema", "json", name], &[], "");
+        let schema: Value = serde_json::from_slice(&schema.stdout).unwrap();
+        let mut errors = Vec::new();
+        validate(&schema, &schema, &doc, name, &mut errors);
+        assert_eq!(errors, Vec::<String>::new());
+    }
+    let latest = &relay["latest"];
+    let probe = &latest["write"];
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 11);
+    for item in items {
+        let kind = item["type"].as_str().unwrap();
+        let entry = match kind {
+            "write" => &probe["accepted"],
+            "stored" | "retained" => &probe[kind],
+            _ => &latest[kind],
+        };
+        assert_eq!(entry["at_ms"], at, "{kind}");
+        for (key, value) in entry.as_object().unwrap() {
+            // the TCP outcome of each family is only in `latest.open`
+            if !key.starts_with("tcp_") {
+                assert_eq!(&item[key], value, "{kind} {key}");
+            }
+        }
+    }
+    // The answers of the census are the same where no collect runs.
+    let file = env.iter().find(|(name, _)| *name == "BIGBROTR_CONFIG");
+    let monitor = db.name().to_owned() + "-monitor.toml";
+    let monitor = Path::new(&file.unwrap().1).with_file_name(monitor);
+    let skip = "[collect]\nrelays = [\"wss://nos.lol\"]\ndefault = \"skip\"\n[collect.kinds]\n\
+                encrypted = \"skip\"\n[resources]\nmemory = \"8GB\"\n";
+    std::fs::write(&monitor, skip).unwrap();
+    let mut alone = env.clone();
+    alone.push(("BIGBROTR_CONFIG", monitor.display().to_string()));
+    let shown = document(&["relay", "show", "wss://nos.lol"], &alone);
+    assert_eq!(shown["latest"], *latest);
+    assert_eq!(shown["collected"], false);
+    let checks = document(&["relay", "show", "wss://nos.lol", "--checks"], &alone);
+    assert_eq!(checks["items"], page["items"]);
+
+    assert_eq!(probe["retained"]["probe_event"], "0b".repeat(32));
+    assert_eq!(latest["nip11"]["conformance_errors"][0], "cors");
+    assert_eq!(latest["http"]["server"], "nginx\u{1b}[31m");
+    assert_eq!(latest["dns"]["a"][0], "192.0.2.1");
+    assert_eq!(latest["ssl"]["issuer"], "Example CA");
+    assert_eq!(latest["ssl"]["not_after_ms"], 1_801_180_799_000_i64);
+    assert_eq!(latest["net"]["asn"], 64500);
+    assert_eq!(latest["geo"]["country"], "DE");
+    let raw = bigbrotr(&["relay", "show", "wss://nos.lol", "--json"], &env, "");
+    assert!(
+        !raw.stdout.contains(&0x1b),
+        "an escape byte on the terminal"
+    );
 }

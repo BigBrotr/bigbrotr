@@ -176,7 +176,7 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
     .map_err(|why| Failure::config("init has no seed list".into(), why, Vec::new()))?;
     let host = Host {
         version: env!("CARGO_PKG_VERSION"),
-        today: Date::today(),
+        today: crate::date::today(),
         cores: machine::cores(),
         memory: machine::memory(Path::new("/")).ok_or_else(|| {
             Failure::internal(

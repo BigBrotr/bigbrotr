@@ -3,7 +3,7 @@
 
 use bigbrotr_store::ops::backup::list::ListDoc;
 
-use super::form::{DASH, Listing, bytes, count};
+use super::form::{Columns, DASH, Listing, bytes, count};
 use super::inert::inert_cut;
 use crate::cli::Style;
 
@@ -59,7 +59,12 @@ pub(crate) fn list(doc: &ListDoc, style: &Style, listing: &mut Listing) -> Strin
         })
         .collect();
     let header = ["BACKUP", "TAG", "WRITTEN", "PIECES", "SHARED", "VERIFIED"];
-    listing.rows(&mut s, style, &header, &[2, 3, 4], &rows);
+    let columns = Columns {
+        header: &header,
+        right: &[2, 3, 4],
+        ..Columns::default()
+    };
+    listing.rows(&mut s, style, &columns, &rows);
     listing.next(&mut s, style, doc.next.as_ref());
     s
 }

@@ -12,6 +12,7 @@ use bigbrotr_store::ops::scrub::ScrubDoc;
 use bigbrotr_store::ops::{Marks, OpsReport};
 
 use self::form::Listing;
+use self::screen::Screen;
 use crate::cli::Style;
 
 pub(crate) mod backup;
@@ -23,10 +24,12 @@ pub(crate) mod inert;
 pub(crate) mod mark;
 pub(crate) mod migrate;
 pub(crate) mod plan;
+pub(crate) mod query;
 pub(crate) mod relay;
 pub(crate) mod screen;
 pub(crate) mod sql;
 pub(crate) mod status;
+pub(crate) mod upgrade;
 
 #[cfg(test)]
 mod examples;
@@ -122,6 +125,7 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
             ));
         }
         if let Some(inv) = &doc.invariants {
+            let kept = doc.events_kept_by_prune;
             sections.push((
                 "invariants",
                 inv.list()
@@ -133,6 +137,9 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
                             Item::count(key, n, Some(n == 0))
                         }
                     })
+                    .chain(kept.map(|n| {
+                        Item::noted("events_kept_by_prune", n, "with no sighting, not counted")
+                    }))
                     .collect(),
             ));
         }
@@ -165,6 +172,14 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
         } else {
             let _ = writeln!(s, "disk\tfree_bytes\t{}", doc.disk.free_bytes);
             let _ = writeln!(s, "disk\tfree_ratio\t{}", doc.disk.free_ratio);
+        }
+        // A gap is a choice of the user: no warning, and in no count.
+        let gaps = doc.setup.as_deref().unwrap_or_default();
+        let facts = status::setup_facts(gaps, env!("CARGO_PKG_VERSION"));
+        if !facts.is_empty() {
+            let mut line = Screen::new(style, 12);
+            line.row("setup", &[facts]);
+            s.push_str(&line.end());
         }
     }
     let summary = &doc.summary;
@@ -357,11 +372,13 @@ mod tests {
         tty: true,
         color: false,
         quiet: false,
+        width: 80,
     };
     const PIPE: Style = Style {
         tty: false,
         color: false,
         quiet: false,
+        width: 80,
     };
 
     fn quiet(style: Style) -> Style {
@@ -417,6 +434,7 @@ mod tests {
                 cursors_beyond_acknowledged: cursors,
                 ..Invariants::default()
             }),
+            events_kept_by_prune: None,
             invariants_checked_to: None,
             detached_parts: None,
             parts: None,
@@ -428,6 +446,7 @@ mod tests {
                 history_guard_bytes: Some(51_700_000_000),
             },
             backup: None,
+            setup: None,
             prune: None,
             findings,
             summary: Summary {
@@ -608,6 +627,24 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
         assert!(judged.contains("events without sighting 6 ✗"), "{judged}");
     }
 
+    // Property: the events that a prune kept with no sighting have a line of their own in the section, with their number
+    // and no mark; with none there is no line (`doctor_terminal_is_the_spec_example`). Source of truth:
+    // docs/spec/cli.md#doctor ("events kept by prune").
+    #[test]
+    fn doctor_names_the_events_kept() {
+        let doc = DoctorDoc {
+            events_kept_by_prune: Some(1_204),
+            ..doctor_doc(0)
+        };
+        let text = doctor(&doc, &TERMINAL);
+        let line =
+            "\n            events kept by prune 1,204 (with no sighting, not counted)\ndisk ";
+        assert!(text.contains(line), "{text}");
+        let pipe = doctor(&doc, &PIPE);
+        let row = "invariants\tevents_kept_by_prune\t1204\twith no sighting, not counted\n";
+        assert!(pipe.contains(row), "{pipe}");
+    }
+
     // Property: the result line of a prune has `✓` on a terminal and `ok` in a pipe. Source of truth: the example of
     // docs/spec/cli.md#prune ("✓ dropped 49 months · … · marker removed for 2020-11 → 2024-12") and the "Pipe or file"
     // row of docs/spec/cli.md#output.
@@ -620,6 +657,7 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             before: Some("2025-01".into()),
             kinds: Vec::new(),
             to: None,
+            import: None,
             author: None,
             event: None,
             dry_run: false,

@@ -9,11 +9,16 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
+use bigbrotr_replay::Rate;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::go_ahead;
+use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::collect_stop;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
-use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
+use bigbrotr_store::pg::rows::job;
+use bigbrotr_store::pg::rows::relay_status::{self, Refusal, Socket, Tick};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -30,6 +35,10 @@ fn bigbrotr(args: &[&str], env: &[(&str, &str)]) -> Output {
 
 /// `bigbrotr` with `-c config`.
 fn with_file(config: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
+    command(config, args, env).output().unwrap()
+}
+
+fn command(config: &str, args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
     cmd.arg("-c")
         .arg(config)
@@ -41,7 +50,7 @@ fn with_file(config: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.output().unwrap()
+    cmd
 }
 
 fn closed_port() -> u16 {
@@ -115,6 +124,51 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
         .unwrap();
 }
 
+/// The rows of a census with no round yet and of an idle maintain at `at`, with an `s3` backup target; and the alert
+/// rows of a `BackupLate` that fires, of a rule that ended `ended_h` hours ago for each, and of a sent alert.
+async fn other_roles(db: &TempDb, at: SystemTime, ended_h: [(&str, u64); 2]) {
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let hours = |h: u64| at - Duration::from_secs(h * 3_600);
+    let next = json!([ { "job": "backup", "at_ms": ms(at) + 7_800_000 } ]);
+    let gap = json!([ { "id": "heartbeat", "state": "off", "fix": ["docker compose up -d"] } ]);
+    for (role, state, fields) in [
+        (Role::Census, State::Running, json!({})),
+        (
+            Role::Maintain,
+            State::Idle,
+            json!({ "next": next, "setup": gap, "backup_target": "s3" }),
+        ),
+    ] {
+        c.upsert_role_status(&RoleStatus {
+            role,
+            at,
+            state,
+            since: hours(9),
+            fields: fields.as_object().unwrap().clone(),
+        })
+        .await
+        .unwrap();
+    }
+    let alert = |name: &str, since, resolved_at: Option<SystemTime>, value: &str| Alert {
+        alert: name.to_owned(),
+        severity: Severity::Warn,
+        state: if resolved_at.is_none() {
+            alert_state::State::Firing
+        } else {
+            alert_state::State::Resolved
+        },
+        since: Some(since),
+        value: Some(value.to_owned()),
+        resolved_at,
+        notified_at: None,
+        notify_error: None,
+        reading: None,
+    };
+    let mut alerts = vec![alert("BackupLate", hours(5), None, "last backup 31 h ago")];
+    alerts.extend(ended_h.map(|(name, h)| alert(name, hours(h + 1), Some(hours(h)), "x")));
+    c.put_alerts(&alerts).await.unwrap();
+}
+
 fn stdout(out: &Output) -> String {
     assert_eq!(
         out.status.code(),
@@ -170,6 +224,304 @@ async fn document_from_rows() {
     assert_eq!(doc["disk"]["free_bytes"], 212_118_002_176u64);
     assert_eq!(collect["ingest"]["received_per_s"], 43.1);
     assert_eq!(doc["disk"]["days_to_history_guard"], Value::Null);
+    for (role, whole) in [("census", "alerts"), ("maintain", "warnings")] {
+        assert_eq!(
+            (&doc["roles"][role], &doc[whole]),
+            (&Value::Null, &Value::Null)
+        );
+    }
+
+    // Every role, and the alerts of maintain.
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
+    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    let doc: Value = serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
+    assert_valid(&doc);
+    assert_eq!(
+        doc["verdict"],
+        json!({ "state": "warn", "reason": "BackupLate",
+                "fix": ["bigbrotr backup run", "bigbrotr backup list"] })
+    );
+    assert_eq!(doc["alerts"][0]["name"], "BackupLate");
+    let ended = doc["alerts_ended"].as_array().unwrap();
+    assert_eq!((ended.len(), &ended[0]["name"]), (1, &json!("RefusedHigh")));
+    let census = &doc["roles"]["census"];
+    assert_eq!(
+        (&census["state"], &census["last_check_ms"]),
+        (&json!("running"), &Value::Null)
+    );
+    assert_eq!(census["relays"]["up"], Value::Null);
+    assert_eq!(doc["backup"]["target"], "s3");
+    let quiet = stdout(&bigbrotr(&["status", "-q"], &env));
+    assert_eq!(quiet, "verdict\twarn\tBackupLate: last backup 31 h ago\n");
+
+    rows(&db, now, ms(now) - 31_000).await;
+    let doc: Value = serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
+    assert_valid(&doc);
+    assert_eq!(doc["roles"]["collect"]["state"], "stale");
+    assert_eq!(
+        (&doc["verdict"]["state"], &doc["verdict"]["reason"]),
+        (&json!("fail"), &json!("RoleDown"))
+    );
+}
+
+// status::relays_and_backup_parts. Property: `status relays` names a relay of the daily revisit, a paused host with the
+// answer that refused, and a relay in backoff with its last error, each in its own group, and `status backup` the error
+// of the last backup beside the one that is complete; both read PostgreSQL alone, in a session that may only read. A
+// relay with a live socket is in no group, and with an explicit list in `[collect] relays` only its relays are. The
+// relays of a paused host are under that host alone, whatever their own socket says: in the revisit, in backoff, and one
+// that joined the host after the pause; they are in their own group again when the pause has ended. Hostile:
+// a stored error with control characters prints inert. Source of truth: docs/spec/cli.md#status (the table "Parts") and
+// the rows written here.
+#[tokio::test]
+async fn relays_and_backup_parts() {
+    let db = TempDb::postgres_only().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
+    let pg = db.postgres();
+    let tick = async |url: &str, socket: Socket| {
+        let id = db
+            .store()
+            .relay_id(&canonical(url).unwrap(), "operator")
+            .await;
+        let id = i32::try_from(id.unwrap().0).unwrap();
+        let backoff = socket == Socket::Backoff;
+        Tick {
+            socket,
+            attempts: if backoff { 4 } else { 0 },
+            next_attempt: backoff.then(|| now + Duration::from_secs(3_600)),
+            last_error: backoff.then(|| "time\u{1b}[31mout\u{202e}".to_owned()),
+            ..Tick::new(id)
+        }
+    };
+    let mut ticks = Vec::new();
+    for (url, socket) in [
+        ("wss://small.example.net", Socket::Revisit),
+        ("wss://down.example.net", Socket::Backoff),
+        ("wss://paused.example.net", Socket::Refused),
+        ("wss://paused.example.net/revisit", Socket::Revisit),
+        ("wss://paused.example.net/backoff", Socket::Backoff),
+        ("wss://over.example.net", Socket::Revisit),
+    ] {
+        ticks.push(tick(url, socket).await);
+    }
+    relay_status::upsert_changed(pg, now, &ticks).await.unwrap();
+    let paused = ticks[2].relay;
+    // one pause that lasts, and one that has ended
+    for (relay, from, to) in [(paused, 0, 7_200), (ticks[5].relay, 7_200, 3_600)] {
+        let host: i32 = pg
+            .query_one("SELECT host FROM relay WHERE id = $1", &[&relay])
+            .await
+            .unwrap()
+            .get(0);
+        let from = now - Duration::from_secs(from);
+        relay_status::pause_host(pg, host, from, from + Duration::from_secs(to), 60)
+            .await
+            .unwrap();
+    }
+    let late = tick("wss://paused.example.net/late", Socket::Backoff).await;
+    relay_status::upsert_changed(pg, now, &[late])
+        .await
+        .unwrap();
+    relay_status::count_refusal(pg, paused, now, Refusal::Http429, false)
+        .await
+        .unwrap();
+    let run = json!({ "by": job::BACKUP_RUN, "id": "2027-05-12T0140Z" });
+    for (hours, error) in [(31, None), (7, Some("no room at the target"))] {
+        let at = now - Duration::from_secs(hours * 3_600);
+        let id = job::start(pg, job::BACKUP, &run, at).await.unwrap();
+        job::end_backup(pg, id, at, None, error).await.unwrap();
+    }
+
+    let read_only = format!(
+        "{}&options=-c%20default_transaction_read_only%3Don",
+        db.postgres_url()
+    );
+    let env = [("BIGBROTR_POSTGRES_URL", read_only.as_str())];
+    let file = |name: &str, relays: &str| {
+        let path = format!("{}/{}-{name}.toml", env!("CARGO_TARGET_TMPDIR"), db.name());
+        std::fs::write(
+            &path,
+            format!("[collect]\nrelays = {relays}\n[resources]\nmemory = \"8GB\"\n"),
+        )
+        .unwrap();
+        path
+    };
+    let discovered = file("discovered", "\"discovered\"");
+    let listed = file("listed", "[\"wss://down.example.net\"]");
+    let document = |name: &str| -> Value {
+        let doc = stdout(&with_file(&discovered, &["status", name, "--json"], &env));
+        let schema = stdout(&bigbrotr(
+            &["schema", "json", &format!("status.{name}")],
+            &[],
+        ));
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        let schema: Value = serde_json::from_str(&schema).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{name}: {errors:#?}\n{doc:#}");
+        doc
+    };
+    let doc = document("relays");
+    let revisit: Vec<&Value> = doc["revisit"].as_array().unwrap().iter().collect();
+    let urls: Vec<&Value> = revisit.iter().map(|r| &r["url"]).collect();
+    assert_eq!(urls, ["wss://small.example.net", "wss://over.example.net"]);
+    assert!(
+        revisit
+            .iter()
+            .all(|r| r["reason"] == "live_budget_or_address_cap")
+    );
+    assert_eq!(doc["paused"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        doc["paused"][0]["relays"],
+        json!([
+            "wss://paused.example.net",
+            "wss://paused.example.net/revisit",
+            "wss://paused.example.net/backoff",
+            "wss://paused.example.net/late"
+        ])
+    );
+    assert_eq!(doc["paused"][0]["host"], "paused.example.net");
+    assert_eq!(doc["paused"][0]["reasons"], json!(["429"]));
+    assert_eq!(doc["backoff"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["backoff"][0]["attempts"], 4);
+    let text = stdout(&with_file(&discovered, &["status", "relays"], &env));
+    for line in [
+        "revisit\twss://small.example.net\tbeyond the live budget or the per-address cap\n",
+        "paused\tpaused.example.net\tpaused (rate limit)\t429\tends in ",
+        "backoff\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(!text.contains("wss://relay.example.org"), "{text}");
+
+    let text = stdout(&with_file(&listed, &["status", "relays"], &env));
+    assert!(
+        text.starts_with("revisit\tnone\npaused\tnone\nbackoff\twss://down.example.net\t"),
+        "{text}"
+    );
+
+    let doc = document("backup");
+    assert_eq!(doc["target"], "s3");
+    assert_eq!(doc["last_ok"], "2027-05-12T0140Z");
+    assert_eq!(
+        (&doc["run"]["state"], &doc["run"]["error"]),
+        (&json!("failed"), &json!("no room at the target"))
+    );
+    assert_eq!(doc["fix"], json!(["bigbrotr backup run"]));
+    let text = stdout(&bigbrotr(&["status", "backup"], &env));
+    assert!(text.contains("\nerror\tno room at the target\n"), "{text}");
+    // While a run holds the job lock another one would only wait for it, so the way forward is not to start one.
+    job::start(pg, job::BACKUP, &run, now).await.unwrap();
+    let doc = document("backup");
+    assert_eq!(doc["running"]["command"], "backup run");
+    assert_eq!(
+        (&doc["run"]["state"], &doc["fix"]),
+        (&json!("failed"), &json!([]))
+    );
+    for path in [&discovered, &listed] {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+// Property: with a file in which every kind is `skip`, a missing `governor` row names maintain, which writes it, and a
+// relay with no row of collect names what measures it. With the row, `status` answers with no collect and the verdict
+// `ok`, and `status backup` and `status relays` answer too; the rows that a collect of an earlier file left (a relay in
+// the revisit, one in backoff) are no work of now, and a paused host stays. Each document is valid under its schema.
+// Source of truth: docs/spec/cli.md#status ("Where every kind of the file is `skip`"), docs/spec/flow.md#governor, and
+// the rows written here.
+#[tokio::test]
+async fn an_installation_with_no_collect() {
+    let db = TempDb::postgres_only().await;
+    let now = SystemTime::now();
+    let (pg, url) = (db.postgres(), db.postgres_url());
+    let env = [("BIGBROTR_POSTGRES_URL", url.as_str())];
+    let path = format!("{}/{}-monitor.toml", env!("CARGO_TARGET_TMPDIR"), db.name());
+    let file = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
+                [resources]\nmemory = \"8GB\"\n";
+    std::fs::write(&path, file).unwrap();
+    let run = |args: &[&str]| with_file(&path, args, &env);
+    let refused = |args: &[&str]| -> Value {
+        let out = run(&[args, &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["type"], "/docs/problems#no-status");
+        doc
+    };
+    for part in [
+        &["status"][..],
+        &["status", "backup"],
+        &["status", "relays"],
+    ] {
+        let doc = refused(part);
+        assert_eq!(doc["title"], "maintain has written no status row yet");
+        assert_eq!(doc["fix"], json!(["docker compose up -d maintain"]));
+    }
+
+    let mut ticks = Vec::new();
+    for (url, socket) in [
+        ("wss://small.example.net", Socket::Revisit),
+        ("wss://down.example.net", Socket::Backoff),
+        ("wss://paused.example.net", Socket::Refused),
+        ("wss://added.example.net/$(x)", Socket::Probe),
+    ] {
+        let url = canonical(url).unwrap();
+        let id = db.store().relay_id(&url, "operator").await.unwrap().0;
+        ticks.push(Tick {
+            socket,
+            ..Tick::new(i32::try_from(id).unwrap())
+        });
+    }
+    relay_status::upsert_changed(pg, now, &ticks[..3])
+        .await
+        .unwrap();
+    let sql = "SELECT host FROM relay WHERE id = $1";
+    let host = pg.query_one(sql, &[&ticks[2].relay]).await.unwrap().get(0);
+    let end = now + Duration::from_secs(7_200);
+    relay_status::pause_host(pg, host, now, end, 60)
+        .await
+        .unwrap();
+    let doc = refused(&["status", "relay", "wss://added.example.net/$(x)"]);
+    let title = "no collect runs, so this relay has no status row";
+    assert_eq!(doc["title"], title);
+    let show = "bigbrotr relay show 'wss://added.example.net/$(x)'";
+    assert_eq!(doc["fix"], json!([show]));
+
+    row::upsert(pg, &unread_row(now, None)).await.unwrap();
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
+    pg.execute("DELETE FROM alert_state WHERE alert = 'BackupLate'", &[])
+        .await
+        .unwrap();
+    let document = |args: &[&str], name: &str| -> Value {
+        let doc = stdout(&run(&[args, &["--json"]].concat()));
+        let schema = stdout(&bigbrotr(&["schema", "json", name], &[]));
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        let schema: Value = serde_json::from_str(&schema).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{name}: {errors:#?}\n{doc:#}");
+        doc
+    };
+    let doc = document(&["status"], "status");
+    assert_eq!(
+        (&doc["verdict"]["state"], &doc["collects"]),
+        (&json!("ok"), &json!(false)),
+        "{doc:#}"
+    );
+    assert_eq!(doc["roles"]["collect"], Value::Null);
+    assert_eq!(
+        document(&["status", "backup"], "status.backup")["target"],
+        "s3"
+    );
+    let doc = document(&["status", "relays"], "status.relays");
+    assert_eq!((&doc["revisit"], &doc["backoff"]), (&json!([]), &json!([])));
+    assert_eq!(doc["paused"][0]["host"], "paused.example.net");
+    let text = stdout(&run(&["status", "relays"]));
+    let head = "collect\tdoes not run: every kind is skip\npaused\tpaused.example.net\t";
+    assert!(text.starts_with(head), "{text}");
+    let text = stdout(&run(&["status"]));
+    assert!(!text.contains("collect\t"), "{text}");
+    std::fs::remove_file(&path).unwrap();
 }
 
 // Property: each part of `status` prints its own document, `bigbrotr.status.<part>/1`, valid under the schema that
@@ -234,6 +586,7 @@ async fn works_without_clickhouse() {
     let now = SystemTime::now();
     let stopped = ms(now) - 600_000;
     rows(&db, now - Duration::from_secs(300), stopped).await;
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
     let before = db
         .postgres()
         .query_one("SELECT stages::text, at FROM governor", &[])
@@ -253,6 +606,14 @@ async fn works_without_clickhouse() {
     ] {
         let text = stdout(&bigbrotr(&["status"], &env));
         assert!(text.contains("\ncollect\tstale\t"), "{text}");
+        // Each line of the table but those of a condition: no cap, no memory at its limit, no migration.
+        for line in [
+            "setup", "bigbrotr", "census", "maintain", "seen", "history", "disk", "backup",
+            "alerts", "notify",
+        ] {
+            let head = |l: &str| l.split(['\t', ' ']).next() == Some(line);
+            assert!(text.lines().any(head), "{line}: {text}");
+        }
         // 18 live, 1 connecting, 1 in backoff.
         assert!(text.contains("\t18 of 20 relays live\t"), "{text}");
         assert!(text.contains("\nhistory\t0 of 19 relays done\n"), "{text}");
@@ -1059,4 +1420,185 @@ async fn shows_pace_and_relay_quota() {
             "{stderr}"
         );
     }
+}
+
+/// `seen` of `bigbrotr status --json` on the PostgreSQL of `db`, with a ClickHouse that does not answer.
+fn seen(db: &TempDb) -> Value {
+    let closed = format!("http://bigbrotr:bigbrotr@127.0.0.1:{}", closed_port());
+    let pg = db.postgres_url();
+    let env = [
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_CLICKHOUSE_URL", closed.as_str()),
+    ];
+    let doc: Value = serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
+    doc["seen"].clone()
+}
+
+/// The events, the sightings and the relays with a sighting in the record.
+async fn record_counts(db: &TempDb) -> (u64, u64, u64) {
+    let one = async |sql: &str| common::role::count(db, sql).await;
+    (
+        one("SELECT uniqExact(id) FROM events").await,
+        one("SELECT count() FROM sightings FINAL").await,
+        one("SELECT uniqExact(relay) FROM sightings").await,
+    )
+}
+
+/// Publishes `events`, event `k` on every relay of `net` but relay `k` modulo their number, and waits until the
+/// acknowledged epochs hold `all` events and `sightings` sightings.
+async fn publish(
+    db: &TempDb,
+    c: &common::role::Collect,
+    net: &bigbrotr_replay::Handle,
+    events: &[bigbrotr_core::Event],
+    (all, sightings): (i64, i64),
+) {
+    let relays = net.urls().len();
+    for (k, e) in events.iter().enumerate() {
+        for r in (0..relays).filter(|r| *r != k % relays) {
+            net.publish(r, e.clone());
+        }
+    }
+    common::role::wait_until("the epochs of the copies are acknowledged", c, || async {
+        db.postgres()
+            .query_one(
+                "SELECT count(*) = 1 FROM seen WHERE events >= $1 AND sightings >= $2",
+                &[&all, &sightings],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    })
+    .await;
+}
+
+// Property: after at least 3 epochs with 1,000 new events, each on 4 of 5 relays, `seen` has 1,000 events, 4,000
+// sightings and 5 relays, the counts of the record, and all are of the days since the first epoch. Source of truth: the
+// events published here and the SQL of `record_counts` on the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seen_counts() {
+    let db = TempDb::new().await;
+    let net = common::role::replay(5, Vec::new(), Rate::off()).await;
+    let started = ms(SystemTime::now());
+    let c = common::role::Collect::start(&db, &common::role::urls(&net));
+    common::role::live_open(&db, &c, 5).await;
+    let events = common::role::recent(1_000);
+    let mut sent = 0;
+    for part in events.chunks(334) {
+        sent += i64::try_from(part.len()).unwrap();
+        publish(&db, &c, &net, part, (sent, sent * 4)).await;
+    }
+    assert!(common::role::epochs(&db).await >= 3);
+    let seen = seen(&db);
+    let n = |key: &str| seen[key].as_u64().unwrap();
+    assert_eq!(
+        (n("events"), n("sightings"), n("relays")),
+        (1_000, 4_000, 5)
+    );
+    assert_eq!(record_counts(&db).await, (1_000, 4_000, 5));
+    assert_eq!(n("events_today") + n("events_yesterday"), 1_000, "{seen}");
+    let since = seen["since_ms"].as_i64().unwrap();
+    assert!(started <= since && since <= ms(SystemTime::now()), "{seen}");
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+}
+
+// Property: a collect that starts again goes on from the stored counts and keeps `since_ms`; between the two, and with
+// ClickHouse stopped, `status` prints the line of the last acknowledged epoch. The second process asks for what came
+// while none ran, so it reads the events of the first one again: new sightings (`req`), no new events. Source of truth:
+// the events published here, the SQL of `record_counts`, docs/spec/cli.md#status (the line `seen`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seen_survives_restart() {
+    let db = TempDb::new().await;
+    let net = common::role::replay(2, Vec::new(), Rate::off()).await;
+    let events = common::role::recent(30);
+    let mut since = None;
+    for (run, part) in events.chunks(20).enumerate() {
+        let c = common::role::Collect::start(&db, &common::role::urls(&net));
+        // The sessions of the run before are closed.
+        common::role::live_open(&db, &c, 2).await;
+        let all = i64::try_from(run * 20 + part.len()).unwrap();
+        publish(&db, &c, &net, part, (all, all)).await;
+        let (status, log) = c.term().await;
+        assert_eq!(status.code(), Some(0), "{log}");
+        let seen = seen(&db);
+        let n = |key: &str| seen[key].as_u64().unwrap();
+        let (events, sightings, relays) = record_counts(&db).await;
+        assert_eq!(
+            (n("events"), n("sightings"), n("relays")),
+            (events, sightings, relays)
+        );
+        assert_eq!((events, relays), (all.cast_unsigned(), 2));
+        let first = seen["since_ms"].as_i64().unwrap();
+        assert_eq!(*since.get_or_insert(first), first);
+        let pg = db.postgres_url();
+        let text = stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
+        let line = format!("\nseen\t{all} events\t{sightings} sightings\ton 2 relays\t");
+        assert!(text.contains(&line), "{text}");
+    }
+}
+
+// Property: engines that `migrate` just made have no row `seen`, so `seen` is null and the text says "nothing yet" with
+// the commands of the first hours; an import of 500 events makes no row, and changes no count of one that is there.
+// Source of truth: docs/spec/cli.md#first-start, docs/spec/api.md#res-status (`seen`), the events written here. (That
+// `restore` finds such engines empty: `restore::refuses_non_empty` of the store.)
+#[tokio::test]
+async fn seen_nothing_yet_and_no_import() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let pg = db.postgres_url();
+    let text = || stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
+    assert_eq!(seen(&db), Value::Null);
+    let first = text();
+    assert!(first.contains("\nseen\tnothing yet\n"), "{first}");
+    assert_eq!(first.matches("\ntry\t").count(), 3, "{first}");
+
+    let home =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("seen_{}", db.name()));
+    std::fs::create_dir_all(&home).unwrap();
+    let config = home.join("bigbrotr.toml");
+    std::fs::write(
+        &config,
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n",
+    )
+    .unwrap();
+    // Without the lock of collect the import needs no go-ahead of its governor row.
+    db.postgres()
+        .batch_execute("DELETE FROM governor")
+        .await
+        .unwrap();
+    let events = common::role::recent(1_000);
+    let ch = common::role::clickhouse_admin_url(&db);
+    for (n, part) in events.chunks(500).enumerate() {
+        let dump = home.join(format!("dump{n}.jsonl"));
+        let lines: Vec<String> = part
+            .iter()
+            .map(|e| String::from_utf8(e.to_json()).unwrap())
+            .collect();
+        std::fs::write(&dump, lines.join("\n")).unwrap();
+        // `import` writes its rejected lines under the folder it runs in.
+        let out = command(
+            config.to_str().unwrap(),
+            &["import", dump.to_str().unwrap(), "--source", "x", "--json"],
+            &[
+                ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+                ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+            ],
+        )
+        .current_dir(&home)
+        .output()
+        .unwrap();
+        let doc: Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert_eq!(doc["events"]["new"], 500, "{doc}");
+        let count = "SELECT count(*), coalesce(max(events), 0) FROM seen";
+        let row = db.postgres().query_one(count, &[]).await.unwrap();
+        let want: (i64, i64) = if n == 0 { (0, 0) } else { (1, 7) };
+        assert_eq!((row.get(0), row.get(1)), want);
+        if n == 0 {
+            let one = "INSERT INTO seen VALUES (1, 7, 8, '{1}', now(), 20000, 7, 0)";
+            db.postgres().batch_execute(one).await.unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&home).unwrap();
 }

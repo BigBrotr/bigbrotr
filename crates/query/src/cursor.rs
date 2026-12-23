@@ -1,6 +1,7 @@
 //! The cursor of a page (docs/spec/api.md#pagination): base64url with no padding of `{"k": [<the sort key of the last
 //! item>, <its id>], "f": <the filter hash>}`. The server keeps no state: the cursor binds a position to one filter,
-//! and the filter always comes from the request, so a cursor made by hand can move the position and nothing else.
+//! and the filter always comes from the request. So a cursor made by hand can move the position, and the bounds that a
+//! filter measures from the request (`b`), and nothing else.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,7 +21,7 @@ pub const MAX_BYTES: usize = 512;
 const MAX_CHARS: usize = (MAX_BYTES * 4).div_ceil(3);
 
 /// The position of a page in its order: the sort key of the last item given (`created_at`, or the insert epoch with
-/// `order=arrival`) and its id.
+/// `sort=arrived_ms`) and its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key {
     pub(crate) at: u64,
@@ -32,22 +33,29 @@ pub(crate) struct Key {
 pub struct Cursor {
     key: Key,
     hash: [u8; 8],
+    /// The instants of `Filter::written` on page 1, in its order: every page of a walk has one window.
+    bounds: Vec<u64>,
 }
 
-/// The JSON of a cursor, every key required and no other.
+/// The JSON of a cursor and no other key; `b` is there when the filter has a bound measured from the request.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wire {
     k: (u64, String),
     f: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    b: Vec<u64>,
 }
 
 impl Cursor {
     /// The cursor of the item at `key` on a page of `filter`.
     pub(crate) fn after(filter: &Filter, key: Key) -> Cursor {
+        // `now` has no instant before its walk read the end of the data, which is the position of page 1.
+        let instant = |bound| filter.instant(bound).unwrap_or(key.at);
         Cursor {
             key,
             hash: filter.hash(),
+            bounds: filter.written.keys().map(|bound| instant(*bound)).collect(),
         }
     }
 
@@ -63,16 +71,28 @@ impl Cursor {
                 id: EventId(id),
             },
             hash,
+            bounds: wire.b,
         })
     }
 
     /// The position, when the cursor was made for `filter`; else `400 cursor-filter-mismatch`.
     pub(crate) fn key(&self, filter: &Filter) -> Result<Key, ReadError> {
-        if self.hash == filter.hash() {
-            Ok(self.key)
-        } else {
+        if self.hash != filter.hash() {
             Err(ReadError::CursorFilterMismatch)
+        } else if self.bounds.len() != filter.written.len() {
+            Err(not_one())
+        } else {
+            Ok(self.key)
         }
+    }
+
+    /// `filter`, for which the cursor was made, with the window of page 1.
+    pub(crate) fn window(&self, filter: &Filter) -> Filter {
+        let mut f = filter.clone();
+        for (bound, instant) in filter.written.keys().zip(&self.bounds) {
+            *f.instant_mut(*bound) = Some(*instant);
+        }
+        f
     }
 }
 
@@ -81,6 +101,7 @@ impl fmt::Display for Cursor {
         let wire = Wire {
             k: (self.key.at, hex::encode(self.key.id.0)),
             f: hex::encode(self.hash),
+            b: self.bounds.clone(),
         };
         f.write_str(&encode(&wire))
     }

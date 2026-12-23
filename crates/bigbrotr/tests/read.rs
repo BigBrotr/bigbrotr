@@ -1,4 +1,4 @@
-//! `bigbrotr event`, the `bigbrotr relay` commands and `bigbrotr backup list` as processes on the engines of
+//! `bigbrotr event`, the `bigbrotr relay` commands, `bigbrotr backup list`, `restore` and `upgrade` as processes on the engines of
 //! compose.yaml (docs/spec/cli.md#event, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test
 //! database, as the CLI reads it in an installation; the rows are written with the SQL of `common/record.rs`, never
 //! with product code.
@@ -11,10 +11,20 @@ mod common;
 mod event;
 #[path = "read/pages.rs"]
 mod pages;
+#[path = "read/query.rs"]
+mod query;
 #[path = "common/record.rs"]
 mod record;
 #[path = "read/relay.rs"]
 mod relay;
+#[path = "read/relay_check.rs"]
+mod relay_check;
+#[path = "read/relay_list.rs"]
+mod relay_list;
+#[path = "read/restore.rs"]
+mod restore;
+#[path = "read/upgrade.rs"]
+mod upgrade;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -576,7 +586,7 @@ async fn add_block_unblock() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["items"][0]["result"], "known", "{doc}");
-    assert_eq!(doc["items"][0]["relay"], id, "{doc}");
+    assert_eq!(doc["items"][0]["relay_id"], id, "{doc}");
     assert_eq!(
         net.counters(0).upgrades.len(),
         1,
@@ -594,7 +604,7 @@ async fn add_block_unblock() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
-        (doc["state"].clone(), doc["relay"].clone()),
+        (doc["state"].clone(), doc["relay_id"].clone()),
         (Value::from("dormant"), Value::from(id))
     );
     let row = db

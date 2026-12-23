@@ -5,12 +5,14 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::Selector;
-use bigbrotr_core::{Kind, KindPolicy, Level};
+use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::io::import::report::{
@@ -22,7 +24,9 @@ use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::interrupt;
+use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::ops::stop::Stop;
+use bigbrotr_store::ops::{Hooks, LOCATORS, repair};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::registry::{self as rows, Discovery};
 use bigbrotr_store::testkit::TempDb;
@@ -42,7 +46,7 @@ const MAX_LINE: usize = 3_072;
 
 /// An installation that imports: its database, and its folder with `imports/` and `rejects/`.
 pub(crate) struct Here {
-    db: TempDb,
+    pub(crate) db: TempDb,
     dir: Dir,
     writing: Writing,
 }
@@ -66,7 +70,7 @@ impl Here {
         }
     }
 
-    fn cmd(&self, path: &Path, source: Option<&str>) -> ImportCmd {
+    pub(crate) fn cmd(&self, path: &Path, source: Option<&str>) -> ImportCmd {
         ImportCmd {
             path: path.to_owned(),
             source: source.map(str::to_owned),
@@ -76,7 +80,7 @@ impl Here {
     }
 
     /// Runs `cmd` at `NOON` with the levels of `policy`, and gives the report and the text that it said.
-    async fn run_as(
+    pub(crate) async fn run_as(
         &self,
         cmd: ImportCmd,
         policy: &KindPolicy,
@@ -107,7 +111,7 @@ impl Here {
     }
 
     /// Runs `cmd` and ends it at its line of progress `nth`, as Ctrl-C does; gives the report of a run that ended before.
-    async fn stopped_at(&self, nth: usize, cmd: ImportCmd) -> Option<Report> {
+    pub(crate) async fn stopped_at(&self, nth: usize, cmd: ImportCmd) -> Option<Report> {
         let policy = KindPolicy::all(Level::Full);
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (mut stop, mut left) = (Some(stop), nth);
@@ -140,12 +144,12 @@ impl Here {
     }
 
     /// The lines of a ClickHouse query of one text column, sorted.
-    async fn ch(&self, sql: &str) -> Vec<String> {
+    pub(crate) async fn ch(&self, sql: &str) -> Vec<String> {
         lines(&self.db, sql).await
     }
 
     /// The lines of a PostgreSQL query of one text column, sorted.
-    async fn pg(&self, sql: &str) -> Vec<String> {
+    pub(crate) async fn pg(&self, sql: &str) -> Vec<String> {
         let rows = self.db.postgres().query(sql, &[]).await.unwrap();
         let mut rows: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
         rows.sort();
@@ -455,7 +459,7 @@ async fn waits_and_syncs() {
     assert!(batches().await.len() > before.len());
 }
 
-async fn session(db: &TempDb) -> Client {
+pub(crate) async fn session(db: &TempDb) -> Client {
     let (pg, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
         .unwrap();
@@ -464,7 +468,7 @@ async fn session(db: &TempDb) -> Client {
 }
 
 /// The session of collect: while it holds the collect lock, the go-ahead is the `governor` row.
-async fn collect(db: &TempDb) -> Client {
+pub(crate) async fn collect(db: &TempDb) -> Client {
     let pg = session(db).await;
     pg.batch_execute("SELECT pg_advisory_lock(x'6262636f6c6c6563'::bigint)")
         .await
@@ -494,7 +498,7 @@ async fn waiting(pg: &Client, table: &str) {
 }
 
 /// Writes a fresh `governor` row with the go-ahead `bulk`.
-async fn governor(pg: &Client, bulk: Bulk) {
+pub(crate) async fn governor(pg: &Client, bulk: Bulk) {
     let row = Governor {
         at: SystemTime::now(),
         credit: 0,
@@ -1609,13 +1613,104 @@ async fn a_stop_at_the_start() {
     }
 }
 
-/// The export of `events`, each with its relay of `RELAYS` or 8, the relay `import:unnamed`; 0: it has no sighting.
-async fn folder_of(events: &[(Stored, u32)]) -> (Dir, PathBuf) {
+/// The rows of each locator but their insert day, in the order of `LOCATORS`.
+async fn locators(here: &Here) -> [Vec<String>; 4] {
+    let mut rows = LOCATORS.map(|_| Vec::new());
+    for (rows, locator) in rows.iter_mut().zip(LOCATORS) {
+        let table = locator.as_str();
+        let sql = format!("SELECT hex(toString(tuple(* EXCEPT (ins)))) FROM {table} FINAL");
+        *rows = here.ch(&sql).await;
+    }
+    rows
+}
+
+// Property (fault injection, #2604): a second Ctrl-C while ClickHouse writes the bodies of a block leaves them with no
+// locator row, and the same command finds them known. The number of that block is released by that command, or by a tick
+// of maintain before it: from then on a lookup by id says that the index is incomplete, not that the event is not there,
+// and once maintain has rebuilt the marked days each locator has the rows of a run with no stop. Source of truth:
+// docs/spec/data.md#import, a second installation that read the same file at once, and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn second_ctrl_c_keeps_the_locators() {
+    let root = stored(1, NOV + 1, 1, &[], "root", CUT);
+    let cites: &[&[&str]] = &[&["e", &root.id()]];
+    let events = [
+        line(&root),
+        line(&stored(2, NOV + 2, 1, cites, "a reply", CUT)),
+        line(&stored(3, NOV + 3, 7, cites, "+", CUT)),
+    ];
+    let dump_in = |here: &Here| {
+        let dump = here.file("x.jsonl");
+        write_dump(&dump, &events);
+        dump
+    };
+    let at_once = Here::new().await;
+    at_once.import(&dump_in(&at_once), Some("x")).await.unwrap();
+    let whole = locators(&at_once).await;
+    assert!(whole.iter().all(|rows| !rows.is_empty()));
+
+    let policy = KindPolicy::all(Level::Full);
+    let id = Input::Hex(EventId(root.event.id.0));
+    for tick_before in [false, true] {
+        let here = Here::new().await;
+        let dump = dump_in(&here);
+        // The insert of the bodies waits on a lock of this test: a view of `events` writes into the locked table.
+        let (holder, watcher) = (session(&here.db).await, session(&here.db).await);
+        let make = "CREATE TABLE hold (n integer)";
+        holder.batch_execute(make).await.unwrap();
+        hold(&holder, "hold").await;
+        let pg: tokio_postgres::Config = here.db.postgres_url().parse().unwrap();
+        let password = String::from_utf8(pg.get_password().unwrap().to_vec()).unwrap();
+        let (name, user) = (here.db.name(), pg.get_user().unwrap());
+        for sql in [
+            format!(
+                "CREATE TABLE hold (n Int32) \
+                 ENGINE = PostgreSQL('postgres:5432', '{name}', 'hold', '{user}', '{password}')"
+            ),
+            "CREATE MATERIALIZED VIEW held TO hold AS SELECT 1 AS n FROM events".to_owned(),
+        ] {
+            exec(&here.db, &sql).await;
+        }
+        let mut waits = false;
+        let held = waiting(&watcher, "hold");
+        let twice = here.writing.stop(held, || waits = true, async {});
+        let mut said = |_: &Said<'_>| {};
+        let run = Box::pin(here.run_as(here.cmd(&dump, Some("x")), &policy, &mut said));
+        assert!(interrupt::until(twice, run).await.is_none());
+        assert!(waits);
+        holder.batch_execute("COMMIT").await.unwrap();
+        let store = here.db.store();
+        while !store.import_stopped(NonZeroU16::MIN).await.unwrap() {}
+        exec(&here.db, "DROP VIEW held").await;
+        assert_eq!(locators(&here).await.concat(), [""; 0]);
+
+        if tick_before {
+            let freed = store.free_stopped_writers(SystemTime::now()).await.unwrap();
+            assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
+        }
+        let (report, _) = here.import(&dump, Some("x")).await.unwrap();
+        assert_eq!((report.events.new, report.events.known), (0, 3));
+        let missed = lookup::event(store, &id, None, NOON).await;
+        assert!(
+            matches!(missed, Err(LookupError::IndexIncomplete(_))),
+            "{missed:?}"
+        );
+
+        let rebuilt = repair::rebuild_marked_with(store, None, Hooks::default()).await;
+        assert_eq!(rebuilt.unwrap().len(), LOCATORS.len());
+        assert_eq!(locators(&here).await, whole);
+        assert!(lookup::event(store, &id, None, NOON).await.is_ok());
+    }
+}
+
+/// The export of `events`, each with its relay of `RELAYS`, 8, the relay `import:unnamed`, or 9, an address that the URL
+/// rules refuse; 0: it has no sighting.
+pub(crate) async fn folder_of(events: &[(Stored, u32)]) -> (Dir, PathBuf) {
     let there = fixture::empty().await;
     name_placeholder(&there).await;
     exec(
         &there,
-        "INSERT INTO relays VALUES (8, 'import:unnamed', 'import', 0, 1, 0, 0, 'import:1')",
+        "INSERT INTO relays VALUES (8, 'import:unnamed', 'import', 0, 1, 0, 0, 'import:1'), \
+         (9, 'wss://user@h.example/', 'clearnet', 1, 1, 0, 0, 'seed')",
     )
     .await;
     let dir = Dir::new(&there);
@@ -1648,9 +1743,10 @@ fn seen_on(relay: u32, method: &'static str) -> fixture::Seen {
 }
 
 // Property: `written` and `placeholder` of a folder are the sightings that the record holds with `src` = N, those of the
-// folder and those that the import gave to an event with none; so also when two files of the folder hold the same rows,
-// and after `--again`, when the folder has sightings on `import:unnamed` itself and an event got a live sighting between
-// the two runs. The `imports` row has their sum. Source of truth: the rows written here, and SQL.
+// folder and those that the import gave to an event with none of its own or of collect; so also when two files of the
+// folder hold the same rows, and after `--again`, when the folder has sightings on `import:unnamed` itself and an event
+// got a live sighting between the two runs. The `imports` row has their sum. Source of truth: the rows written here, and
+// SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sightings_of_a_folder() {
     let here = Here::new().await;

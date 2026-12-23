@@ -1,5 +1,5 @@
-//! `bigbrotr export` and `bigbrotr import` (docs/spec/cli.md#export, #import): what the commands of `crates/jobs` take
-//! from the file of `-c`, the engines, Ctrl-C and the printed result.
+//! `bigbrotr export`, `import` and `refetch` (docs/spec/cli.md#export, #import, #refetch): what the commands of
+//! `crates/jobs` take from the file of `-c`, the engines, Ctrl-C and the printed result.
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -7,11 +7,11 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use bigbrotr_core::shell_word;
-use bigbrotr_jobs::io::{self, IoCmd, Name, export, import};
+use bigbrotr_jobs::io::{self, IoCmd, Name, export, import, refetch};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::{Error, Store, interrupt};
 
-use crate::cli::{Global, Out};
+use crate::cli::{Failure, Global, Out};
 use crate::render::inert;
 
 pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
@@ -28,6 +28,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
         Name::Import => {
             "import does not start: it needs [collect] and disk_free_min of [resources]"
         }
+        Name::Refetch => "refetch does not start: it needs the levels of [collect.kinds]",
     };
     let (config, _) = match crate::checked_file(global, out, without) {
         Ok(file) => file,
@@ -73,6 +74,27 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
                     None => interrupted(
                         format!("export stopped: with no MANIFEST.json {target} is not complete"),
                         format!("delete what it wrote in {target}, then {typed}"),
+                        out,
+                    ),
+                }
+            }
+            IoCmd::Refetch(cmd) => {
+                let run = refetch::Run {
+                    job,
+                    policy: config.kinds.policy(),
+                    now: SystemTime::now(),
+                };
+                let work = Box::pin(cmd.run(run));
+                match interrupt::until(interrupt::ctrl_c(), work).await {
+                    Some(Ok(doc)) => out.document(&doc, |_| text(&doc)),
+                    Some(Err(e)) => failed(&e, name, out),
+                    None => interrupted(
+                        if cmd.cancel {
+                            "refetch --cancel stopped: no refetch was cancelled".to_owned()
+                        } else {
+                            "refetch stopped: no refetch was started".to_owned()
+                        },
+                        typed,
                         out,
                     ),
                 }
@@ -143,12 +165,12 @@ fn text(said: &impl Display) -> String {
 fn failed(e: &io::Error, name: Name, out: &Out) -> u8 {
     match e {
         io::Error::Job(bigbrotr_jobs::Error::Store(e)) => store_failed(e, out),
-        e => out.problem(&e.problem(name), e.exit_code()),
+        e => Failure::exit(e.problem(name), e.exit_code()).print(out),
     }
 }
 
 fn store_failed(e: &Error, out: &Out) -> u8 {
-    out.problem(&crate::store_problem(e), crate::store_exit(e))
+    Failure::store(e).print(out)
 }
 
 fn interrupted(done: String, fix: String, out: &Out) -> u8 {

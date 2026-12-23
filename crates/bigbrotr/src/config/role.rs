@@ -48,7 +48,7 @@ pub(crate) fn start(
     seeds: Option<Result<Seeds, String>>,
     out: &Out,
 ) -> Result<Start, u8> {
-    for_role(path, service, Date::today(), seeds).map_err(|errors| {
+    for_role(path, service, crate::date::today(), seeds).map_err(|errors| {
         let fix = if errors.iter().any(|f| f.rule == NO_FILE) {
             "bigbrotr config env && docker compose up -d"
         } else {

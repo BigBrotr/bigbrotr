@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_query::ReadError;
 
 /// The class of a failure. `main::exit_code` is the one mapping to a code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +18,21 @@ pub(crate) enum Class {
     Check,
     /// The object does not exist, and the index that says so is complete.
     NotFound,
+    /// Ctrl-C.
+    Interrupted,
+}
+
+impl Class {
+    /// The class of the exit code that a crate under the binary gives its error.
+    fn of(exit: u8) -> Class {
+        match exit {
+            2 => Class::Usage,
+            3 => Class::Check,
+            4 => Class::NotFound,
+            130 => Class::Interrupted,
+            _ => Class::Runtime,
+        }
+    }
 }
 
 /// A failed command: the problem it prints and its class.
@@ -80,7 +96,7 @@ impl Failure {
     /// A command whose arguments this build reads but whose work is not in it yet: nothing done.
     pub(crate) fn unbuilt(command: &str) -> Failure {
         Failure::new(
-            Class::Runtime,
+            Class::Usage,
             ProblemType::Unbuilt,
             format!("bigbrotr {command} is not in this build"),
             format!(
@@ -92,15 +108,22 @@ impl Failure {
 
     /// An error of the store: its problem and the class of its exit code (`main::store_exit`).
     pub(crate) fn store(e: &bigbrotr_store::Error) -> Failure {
-        let class = match crate::store_exit(e) {
-            2 => Class::Usage,
-            3 => Class::Check,
-            4 => Class::NotFound,
-            _ => Class::Runtime,
-        };
+        Failure::exit(crate::store_problem(e), crate::store_exit(e))
+    }
+
+    /// An error of the query core.
+    pub(crate) fn read(e: &ReadError) -> Failure {
+        match e {
+            ReadError::Store(e) => Failure::store(e),
+            e => Failure::exit(e.problem(), e.exit_code()),
+        }
+    }
+
+    /// An error whose crate gives its problem and its exit code.
+    pub(crate) fn exit(problem: ProblemDoc, exit: u8) -> Failure {
         Failure {
-            class,
-            problem: Box::new(crate::store_problem(e)),
+            class: Class::of(exit),
+            problem: Box::new(problem),
         }
     }
 
@@ -176,6 +199,8 @@ pub(crate) struct Action<'a> {
     pub(crate) name: &'a str,
     /// A second name that the object has: the URL of a relay beside its host.
     pub(crate) also: Option<&'a str>,
+    /// What a person types: `the host`.
+    pub(crate) asks: &'a str,
 }
 
 /// What the confirmation of an action allows (docs/spec/cli.md#rules).
@@ -211,18 +236,23 @@ impl Action<'_> {
         }
     }
 
-    /// Prints `question` on stderr and reads the name typed after `prompt`. An answer that is not a name of the
-    /// object, or the end of the input, refuses: nothing is changed.
+    /// Prints `question` on stderr and reads the name typed after `Type the host to confirm: `. An answer that is not a
+    /// name of the object, or the end of the input, refuses: nothing is changed. No text repeats the answer.
     pub(crate) fn ask(
         &self,
         out: &crate::cli::Out,
         question: impl FnOnce(&crate::cli::Style) -> String,
-        prompt: &str,
     ) -> Result<(), Failure> {
-        match out.ask(question, prompt) {
-            Some(answer) => self.confirm_on(Some(&answer), true).map(|_| ()),
+        let answer = out.ask(question, &format!("Type {} to confirm: ", self.asks));
+        self.answered(answer.as_deref())
+    }
+
+    /// What the typed `answer` allows; `None` is the end of the input.
+    pub(crate) fn answered(&self, answer: Option<&str>) -> Result<(), Failure> {
+        match answer {
+            Some(answer) => self.confirm_on(Some(answer), true).map(|_| ()),
             None => Err(self.refused(
-                format!("{} needs the name to go on", self.title),
+                format!("{} needs {} to go on", self.title, self.asks),
                 "the input ended before an answer; nothing was changed".into(),
             )),
         }
@@ -256,6 +286,7 @@ mod tests {
             command: "bigbrotr relay block wss://h.example",
             name: "h.example",
             also: Some("wss://h.example"),
+            asks: "the host",
         };
         let whole = ["bigbrotr relay block wss://h.example --confirm=h.example"];
         for terminal in [false, true] {

@@ -83,9 +83,12 @@ problem_types! {
     ExportRefused = "export-refused", 400;
     ImportRefused = "import-refused", 400;
     PruneRefused = "prune-refused", 400;
+    RefetchRefused = "refetch-refused", 400;
     MigrateRefused = "migrate-refused", 400;
+    UpgradeRefused = "upgrade-refused", 400;
     SqlRefused = "sql-refused", 400;
     BackupFailed = "backup-failed", 503;
+    ReleaseUnavailable = "release-unavailable", 503;
     ExportFailed = "export-failed", 503;
     PruneRunning = "prune-running", 409;
     RebuildRunning = "rebuild-running", 409;
@@ -274,6 +277,8 @@ pub enum Sought {
     Backup,
     /// A name of the tokens file.
     Token,
+    /// A release of BigBrotr, or one of its files.
+    Release,
     /// A path of the HTTP surface.
     Route,
 }
@@ -289,6 +294,7 @@ impl Sought {
             Sought::Question => "question",
             Sought::Backup => "backup",
             Sought::Token => "token",
+            Sought::Release => "release",
             Sought::Route => "route",
         }
     }

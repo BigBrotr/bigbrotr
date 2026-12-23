@@ -4,23 +4,23 @@
 //! docs/spec/api.md (`crates/core/tests/golden/`).
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, RelayDoc, RelaysDoc, SessionsDoc, StatusDoc,
 };
 
 use super::ascii;
 use super::event::event;
-use super::examples::{absence, checks, golden, relays, sessions};
+use super::examples::{checks, event_relays, golden, relays, sessions};
 use super::relay::relay;
 use super::status::status;
-use crate::cli::{Style, dumb_terminal, utf8_locale};
+use crate::cli::{Style, dumb_terminal, terminal_width, utf8_locale};
 
 /// The text of each v0.3 read document of api.md in `style`, by command.
 fn texts(style: &Style) -> Vec<(&'static str, String)> {
-    let page: SightingsDoc = golden("sightings");
+    let page: EventRelaysDoc = golden("event_relays");
     vec![
         ("status", status(&golden::<StatusDoc>("status"), style)),
         ("event", event(&golden::<EventDoc>("event"), &page, style)),
-        ("event --absence", absence(&page, style)),
+        ("event --relays", event_relays(&page, style)),
         ("relay list", relays(&golden::<RelaysDoc>("relays"), style)),
         ("relay show", relay(&golden::<RelayDoc>("relay"), style)),
         (
@@ -35,11 +35,13 @@ const PIPE: Style = Style {
     tty: false,
     color: false,
     quiet: false,
+    width: 80,
 };
 const TTY: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    width: 80,
 };
 
 /// A number written with a thousands separator: a digit, a comma, three digits.
@@ -82,7 +84,7 @@ fn pipe_is_tab_separated_words() {
         "{relays_pipe}"
     );
     // The two tags of the event of api.md are two fields.
-    let event_pipe = event(&golden("event"), &golden("sightings"), &PIPE);
+    let event_pipe = event(&golden("event"), &golden("event_relays"), &PIPE);
     assert!(
         event_pipe.contains("\ntags\tt nostr\tt relays\n"),
         "{event_pipe}"
@@ -95,7 +97,8 @@ fn pipe_is_tab_separated_words() {
         assert!(line.contains('\t') || line == nothing_lost, "{line}");
     }
     assert!(
-        relay_pipe.contains("\naliases\twss://relay.example.com/inbox\twss://relay.example.com/nostr (their sightings count here)\n"),
+        relay_pipe
+            .contains("\naliases\twss://relay.example.com/inbox\twss://relay.example.com/nostr\n"),
         "{relay_pipe}"
     );
     assert!(
@@ -187,4 +190,26 @@ fn dumb_terminal_is_ascii() {
         status_ascii.contains("\nnotify    on | last alert sent 09:12 UTC | heartbeat off\n"),
         "{status_ascii}"
     );
+}
+
+/// Property: the width is `COLUMNS` when it is a number, else the size of the terminal, else 80, and a narrower
+/// terminal counts as 80. Source of truth: docs/spec/cli.md#first-screen, rule 1.
+#[test]
+fn width_of_the_terminal() {
+    for (columns, size, want) in [
+        (Some("132"), Some(100), 132),
+        (Some(""), Some(100), 100),
+        (Some("wide"), Some(100), 100),
+        (Some("0"), Some(100), 100),
+        (Some("-1"), None, 80),
+        (Some("40"), Some(100), 80),
+        (None, Some(100), 100),
+        (None, Some(20), 80),
+        // A terminal that knows no size says 0.
+        (None, Some(0), 80),
+        (None, None, 80),
+    ] {
+        let env = |name: &str| columns.filter(|_| name == "COLUMNS").map(str::to_owned);
+        assert_eq!(terminal_width(&env, size), want, "{columns:?} {size:?}");
+    }
 }

@@ -6,7 +6,8 @@ use std::fmt::Write;
 use serde_json::Value;
 
 use super::form::{
-    DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, runway, table, thousands,
+    Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, runway, table,
+    thousands,
 };
 use super::inert::wide;
 use super::plural;
@@ -718,7 +719,11 @@ fn kind_table(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         })
         .collect();
     let head = ["kind", "level", "rule", "origin", "class"];
-    table(s, style, "", &head, &[], &rows);
+    let columns = Columns {
+        header: &head,
+        ..Columns::default()
+    };
+    table(s, style, "", &columns, &rows);
     if let Some(f) = &doc.filters {
         summary(s, style, "filters", &filter_lines(f));
     }

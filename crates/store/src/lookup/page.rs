@@ -1,88 +1,66 @@
-//! `bigbrotr.sightings/1` (docs/spec/api.md#res-sightings) and the presence summary of an event: the words of
-//! `bb.presence_of` (every relay that collect read up to the instant) and `bb.presence` (one relay), the rows of
-//! `bb.sightings_of`, and the session of each sighting.
+//! `bigbrotr.event_relays/1` (docs/spec/api.md#res-event-relays) and the presence summary of an event: the words of
+//! `bb.presence_of` (every relay that collect read up to the instant) joined with the rows of `bb.sightings_of`, each
+//! with its session and the alias URL that it came by.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bigbrotr_core::doc::{
-    AbsentWord, Missing, MissingWord, Presence, PresenceCounts, Proof, ProofSession, Provenance,
-    SeenWord, Sighting, SightingsDoc, SightingsFormat, UnknownByReason, UnknownReason, UnknownWord,
+    EventRelay, EventRelaysDoc, EventRelaysFormat, Missing, MissingWord, Presence, PresenceCounts,
+    PresenceWord, Proof, Provenance, RelaySighting, UnknownByReason, UnknownReason,
 };
+use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, EventId, Method};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-use super::{Body, LookupError, Reads, cursor, lists};
+use super::cursor::{self, Place};
+use super::{Body, LookupError, Reads, lists};
 use crate::{Error, ch_error};
 
-/// The items of a page: by default the relays that served or announced the event, else the absent or the unknown
-/// ones (the parameter `presence` of docs/spec/api.md#res-sightings).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Word {
-    Seen,
-    Absent,
-    Unknown,
+/// The relays that a page lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventRelayFilter {
+    /// The relays with one of these words.
+    Words(Vec<PresenceWord>),
+    /// The relay of this URL (any address of it), whatever its word: one item.
+    Relay(RelayUrl),
 }
 
-impl Word {
-    fn name(self) -> &'static str {
-        match self {
-            Word::Seen => "seen",
-            Word::Absent => "absent",
-            Word::Unknown => "unknown",
-        }
+impl Default for EventRelayFilter {
+    fn default() -> EventRelayFilter {
+        EventRelayFilter::Words(vec![PresenceWord::Served, PresenceWord::Announced])
     }
 }
 
-/// What a page lists, as its cursors bind it: the event, the word, and the instant when the caller gives one (a walk
-/// with no instant follows `as_of`).
-pub(super) struct Filter {
-    id: String,
-    word: Word,
-    at_ms: Option<i64>,
+/// The sort key of an item: its first sighting, `None` when it has none, and its URL.
+pub(super) type Key = (Option<i64>, String);
+
+/// The relays with a sighting come first.
+fn order(a: &Key, b: &Key) -> Ordering {
+    (a.0.is_none(), a.0, &a.1).cmp(&(b.0.is_none(), b.0, &b.1))
 }
 
-/// The sort key of an item: (first time seen, relay, method, import run) for `served` and `announced`, the relay for the
-/// others. One page holds one of the two forms.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(untagged)]
-enum Key {
-    Seen(i64, String, String, u16),
-    Other(String),
-}
-
-impl Filter {
-    pub(super) fn of(id: &EventId, word: Word, at_ms: Option<i64>) -> Filter {
-        Filter {
-            id: hex::encode(id.0),
-            word,
-            at_ms,
+/// The place of the page of the event `id` and of `filter` that `cursor` asks for at `now_ms`. Its cursors bind the
+/// event, the filter, and the instant `at` when the caller gives one: a walk with none follows `as_of`.
+pub(super) fn place(
+    id: &EventId,
+    filter: &EventRelayFilter,
+    at: Option<Time>,
+    cursor: Option<&str>,
+    now_ms: i64,
+) -> Result<Place<Key, 1>, LookupError> {
+    let (name, asked) = match filter {
+        EventRelayFilter::Words(words) => {
+            let words: BTreeSet<PresenceWord> = words.iter().copied().collect();
+            let words: Vec<&str> = words.into_iter().map(PresenceWord::as_str).collect();
+            ("presence", words.into())
         }
-    }
-
-    fn hash(&self) -> String {
-        let mut f = cursor::Fields::new();
-        f.insert("id", self.id.clone().into());
-        f.insert("presence", self.word.name().into());
-        if let Some(t) = self.at_ms {
-            f.insert("at_ms", t.into());
-        }
-        cursor::hash(&f)
-    }
-
-    /// The key of a cursor of a page of this filter; a key of the other form is `Cursor`.
-    fn key(&self, text: &str) -> Result<Key, LookupError> {
-        let k: Key = cursor::key(text, &self.hash())?;
-        let form = matches!(
-            (self.word, &k),
-            (Word::Seen, Key::Seen(..)) | (Word::Absent | Word::Unknown, Key::Other(_))
-        );
-        if form {
-            Ok(k)
-        } else {
-            Err(LookupError::Cursor)
-        }
-    }
+        // One item has no next page, so no page gives a cursor of this filter.
+        EventRelayFilter::Relay(url) => ("relay", url.as_str().into()),
+    };
+    let fields = cursor::Fields::from([("id", hex::encode(id.0).into()), (name, asked)]);
+    Place::of(fields, [("at_ms", at)], cursor, now_ms)
 }
 
 /// One row of `bb.sightings_of`: a canonical relay, method, access and import run (`None`: this installation).
@@ -96,28 +74,14 @@ pub(super) struct Row {
     delay_ms: Option<i64>,
 }
 
-/// The sighting that proves `served` or `announced` (the proof of `bb.presence`).
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct First {
-    method: Method,
-    access: Access,
-    import_id: Option<u16>,
-}
-
-/// The word of one relay with what proves it.
-#[derive(Clone, Debug)]
-pub(super) enum Seen {
-    Served(First),
-    Announced(First),
-    Absent { as_of_ms: i64, proof: ProofSession },
-    Unknown(UnknownReason),
-}
-
-/// One row of `bb.presence_of` or `bb.presence`.
+/// The word of one relay with what proves it: `reason` with `unknown` alone, `absent` with the other two.
 #[derive(Clone, Debug)]
 pub(super) struct Answer {
     pub(super) relay: String,
-    pub(super) seen: Seen,
+    pub(super) word: PresenceWord,
+    reason: Option<UnknownReason>,
+    absent_as_of_ms: Option<i64>,
+    proof: Option<Proof>,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -128,19 +92,6 @@ struct WordRow {
     absent_as_of: Option<i64>,
     proof: String,
 }
-
-#[derive(Deserialize)]
-struct SightingProof {
-    sighting: First,
-}
-
-#[derive(Deserialize)]
-struct SessionProof {
-    session: ProofSession,
-}
-
-const WORDS: &str =
-    "relay, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, proof";
 
 /// `at` of the presence views: Unix seconds with three decimals, as a string. ClickHouse reads a bare number into
 /// `DateTime64(3)` by its digits (26.8: `999999999` as seconds, `1796860000000` as milliseconds, `0` refused), and
@@ -155,47 +106,51 @@ fn bad(view: &'static str, detail: String) -> LookupError {
 }
 
 impl WordRow {
-    fn answer(self, view: &'static str) -> Result<Answer, LookupError> {
-        let first = |proof: &str| {
-            serde_json::from_str::<SightingProof>(proof)
-                .map(|p| p.sighting)
-                .map_err(|e| bad(view, format!("proof {proof}: {e}")))
-        };
-        let seen = match (self.presence.as_str(), self.reason.as_deref()) {
-            ("served", None) => Seen::Served(first(&self.proof)?),
-            ("announced", None) => Seen::Announced(first(&self.proof)?),
-            ("absent", None) => {
-                let proof = serde_json::from_str::<SessionProof>(&self.proof)
-                    .map_err(|e| bad(view, format!("proof {}: {e}", self.proof)))?
-                    .session;
-                let as_of_ms = self
-                    .absent_as_of
-                    .ok_or_else(|| bad(view, "absent with no absent_as_of".to_owned()))?;
-                Seen::Absent { as_of_ms, proof }
+    fn answer(self) -> Result<Answer, LookupError> {
+        let bad = |detail: String| bad("bb.presence_of", detail);
+        let (mut reason, mut proof) = (None, None);
+        let word = match (self.presence.as_str(), self.reason.as_deref()) {
+            ("served", None) => PresenceWord::Served,
+            ("announced", None) => PresenceWord::Announced,
+            ("absent", None) if self.absent_as_of.is_some() => {
+                let read = serde_json::from_str(&self.proof);
+                proof = Some(read.map_err(|e| bad(format!("proof {}: {e}", self.proof)))?);
+                PresenceWord::Absent
             }
-            ("unknown", Some(reason)) => Seen::Unknown(match reason {
-                "not_asked" => UnknownReason::NotAsked,
-                "refused" => UnknownReason::Refused,
-                "not_provable" => UnknownReason::NotProvable,
-                "restricted_kind" => UnknownReason::RestrictedKind,
-                "removed" => UnknownReason::Removed,
-                other => return Err(bad(view, format!("reason {other}"))),
-            }),
-            (word, reason) => return Err(bad(view, format!("word {word} reason {reason:?}"))),
+            ("unknown", Some(why)) => {
+                reason = Some(match why {
+                    "not_asked" => UnknownReason::NotAsked,
+                    "refused" => UnknownReason::Refused,
+                    "not_provable" => UnknownReason::NotProvable,
+                    "restricted_kind" => UnknownReason::RestrictedKind,
+                    "removed" => UnknownReason::Removed,
+                    other => return Err(bad(format!("reason {other}"))),
+                });
+                PresenceWord::Unknown
+            }
+            (word, reason) => {
+                let as_of = self.absent_as_of;
+                return Err(bad(format!(
+                    "word {word} reason {reason:?} as of {as_of:?}"
+                )));
+            }
         };
         Ok(Answer {
             relay: self.relay,
-            seen,
+            word,
+            reason,
+            absent_as_of_ms: self.absent_as_of,
+            proof,
         })
     }
 }
 
-/// The rows of `bb.sightings_of` for `id`.
+/// The rows of `bb.sightings_of` for `id`, the first seen first.
 pub(super) async fn seen(reads: &Reads<'_>, id: &str) -> Result<Vec<Row>, Error> {
     reads
         .query(&format!(
             "SELECT relay, method, access, import_id, toUnixTimestamp64Milli(first_seen) AS first_seen_ms, delay_ms \
-             FROM bb.sightings_of(id = '{id}') ORDER BY relay, method, access, import_id"
+             FROM bb.sightings_of(id = '{id}') ORDER BY first_seen, relay, method, access, import_id"
         ))
         .fetch_all()
         .await
@@ -210,55 +165,38 @@ pub(super) async fn answers(
 ) -> Result<Vec<Answer>, LookupError> {
     let rows: Vec<WordRow> = reads
         .query(&format!(
-            "SELECT {WORDS} FROM bb.presence_of(id = '{id}', at = {}) ORDER BY relay",
+            "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, proof \
+             FROM bb.presence_of(id = '{id}', at = {}) ORDER BY relay",
             instant(at_ms)
         ))
         .fetch_all()
         .await
         .map_err(ch_error("read the presence of the event"))?;
-    rows.into_iter()
-        .map(|r| r.answer("bb.presence_of"))
-        .collect()
+    rows.into_iter().map(WordRow::answer).collect()
 }
 
 /// The presence summary of `answers`: the four words over the collected relays, `unknown` by reason; `gone` is
 /// `null` before the audit (v0.5).
 pub(super) fn summary(answers: &[Answer]) -> Result<Presence, LookupError> {
-    let mut c = PresenceCounts {
+    let of = |word| crate::count(answers.iter().filter(|a| a.word == word).count());
+    let by = |reason| crate::count(answers.iter().filter(|a| a.reason == Some(reason)).count());
+    Presence::try_from(PresenceCounts {
         relays: crate::count(answers.len()),
-        served: 0,
-        announced: 0,
-        absent: 0,
+        served: of(PresenceWord::Served),
+        announced: of(PresenceWord::Announced),
+        absent: of(PresenceWord::Absent),
         gone: None,
-        unknown: 0,
+        unknown: of(PresenceWord::Unknown),
         gone_by_cause: None,
         unknown_by_reason: UnknownByReason {
-            not_asked: 0,
-            refused: 0,
-            not_provable: 0,
-            restricted_kind: 0,
-            removed: 0,
+            not_asked: by(UnknownReason::NotAsked),
+            refused: by(UnknownReason::Refused),
+            not_provable: by(UnknownReason::NotProvable),
+            restricted_kind: by(UnknownReason::RestrictedKind),
+            removed: by(UnknownReason::Removed),
         },
-    };
-    for a in answers {
-        match &a.seen {
-            Seen::Served(_) => c.served += 1,
-            Seen::Announced(_) => c.announced += 1,
-            Seen::Absent { .. } => c.absent += 1,
-            Seen::Unknown(reason) => {
-                c.unknown += 1;
-                let r = &mut c.unknown_by_reason;
-                *match reason {
-                    UnknownReason::NotAsked => &mut r.not_asked,
-                    UnknownReason::Refused => &mut r.refused,
-                    UnknownReason::NotProvable => &mut r.not_provable,
-                    UnknownReason::RestrictedKind => &mut r.restricted_kind,
-                    UnknownReason::Removed => &mut r.removed,
-                } += 1;
-            }
-        }
-    }
-    Presence::try_from(c).map_err(|e| bad("bb.presence_of", e.to_string()))
+    })
+    .map_err(|e| bad("bb.presence_of", e.to_string()))
 }
 
 fn method(text: &str) -> Result<Method, LookupError> {
@@ -271,64 +209,41 @@ fn method(text: &str) -> Result<Method, LookupError> {
     }
 }
 
-/// One `served` or `announced` item: a relay, method and import run (`src`, 0 for this installation), with the first
-/// time seen over its accesses.
-struct Item {
-    relay: String,
-    word: SeenWord,
-    method: Method,
-    src: u16,
-    first_seen_ms: i64,
-    delay_ms: Option<i64>,
-}
-
-/// The `served` and `announced` items of `rows` at `at_ms`: one per relay, method and import run of a relay whose word
-/// is one of the two, with the first time seen up to `at_ms`.
-fn items(rows: &[Row], answers: &[Answer], at_ms: i64) -> Result<Vec<Item>, LookupError> {
-    let mut out: BTreeMap<(String, String, u16), Item> = BTreeMap::new();
-    for r in rows.iter().filter(|r| r.first_seen_ms <= at_ms) {
-        let word = match answers.iter().find(|a| a.relay == r.relay).map(|a| &a.seen) {
-            Some(Seen::Served(_)) => SeenWord::Served,
-            Some(Seen::Announced(_)) => SeenWord::Announced,
-            _ => continue,
-        };
-        let src = r.import_id.unwrap_or(0);
-        let key = (r.relay.clone(), r.method.clone(), src);
-        let item = Item {
-            relay: r.relay.clone(),
-            word,
-            method: method(&r.method)?,
-            src,
-            first_seen_ms: r.first_seen_ms,
-            delay_ms: r.delay_ms,
-        };
-        match out.get(&key) {
-            Some(old) if old.first_seen_ms <= item.first_seen_ms => {}
-            _ => {
-                out.insert(key, item);
-            }
-        }
+fn access(text: &str) -> Result<Access, LookupError> {
+    match text {
+        "anon" => Ok(Access::Anon),
+        "auth" => Ok(Access::Auth),
+        other => Err(bad("bb.sightings_of", format!("access {other}"))),
     }
-    Ok(out.into_values().collect())
 }
 
-/// The session of each item: the session of its relay (any address of it) and method that was open at its first
-/// time seen, the one that started last when two were; 0 when none was (an imported sighting has no session here).
-async fn sessions(reads: &Reads<'_>, items: &[Item]) -> Result<Vec<u64>, Error> {
-    let (Some(from), Some(to)) = (
-        items.iter().map(|i| i.first_seen_ms).min(),
-        items.iter().map(|i| i.first_seen_ms).max(),
-    ) else {
-        return Ok(Vec::new());
-    };
-    let relays: BTreeSet<&str> = items.iter().map(|i| i.relay.as_str()).collect();
-    let mut rows: Vec<(String, String, u64, i64, i64, bool)> = Vec::new();
-    for list in lists(relays) {
-        rows.extend(
-            reads
+/// A session of a relay (any address of it) and method.
+struct Session {
+    id: u64,
+    access: String,
+    started: i64,
+    /// `None` while it is open.
+    ended: Option<i64>,
+}
+
+/// The sessions of this installation, by relay and method.
+struct Sessions(HashMap<(String, String), Vec<Session>>);
+
+impl Sessions {
+    /// Those that were open between the first and the last of `rows`, on their relays. An imported row has none.
+    async fn of(reads: &Reads<'_>, rows: &[&Row]) -> Result<Sessions, Error> {
+        let local = || rows.iter().filter(|r| r.import_id.is_none());
+        let times = || local().map(|r| r.first_seen_ms);
+        let mut found = Sessions(HashMap::new());
+        let (Some(from), Some(to)) = (times().min(), times().max()) else {
+            return Ok(found);
+        };
+        let relays: BTreeSet<&str> = local().map(|r| r.relay.as_str()).collect();
+        for list in lists(relays) {
+            let rows = reads
                 .query(
-                    "SELECT r.url, toString(s.method), s.id, toUnixTimestamp64Milli(s.started), \
-                       toUnixTimestamp64Milli(s.ended), s.status = 'open' \
+                    "SELECT r.url, toString(s.method), toString(s.access), s.id, toUnixTimestamp64Milli(s.started), \
+                       if(s.status = 'open', NULL, toUnixTimestamp64Milli(s.ended)) \
                      FROM bigbrotr.sessions AS s FINAL \
                      INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r \
                              ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
@@ -339,200 +254,187 @@ async fn sessions(reads: &Reads<'_>, items: &[Item]) -> Result<Vec<u64>, Error> 
                 .bind(list)
                 .bind(to)
                 .bind(from)
-                .fetch_all::<(String, String, u64, i64, i64, bool)>()
+                .fetch_all::<(String, String, String, u64, i64, Option<i64>)>()
                 .await
-                .map_err(ch_error("read the sessions of the sightings"))?,
-        );
-    }
-    Ok(items
-        .iter()
-        .map(|i| {
-            rows.iter()
-                .filter(|(relay, m, _, started, ended, open)| {
-                    *relay == i.relay
-                        && m == i.method.as_str()
-                        && *started <= i.first_seen_ms
-                        && (*open || *ended >= i.first_seen_ms)
-                })
-                .max_by_key(|(_, _, id, started, _, _)| (*started, *id))
-                .map_or(0, |(_, _, id, _, _, _)| *id)
-        })
-        .collect())
-}
-
-fn seen_items(items: Vec<Item>, sessions: Vec<u64>) -> Vec<Sighting> {
-    items
-        .into_iter()
-        .zip(sessions)
-        .map(|(i, session)| Sighting::Seen {
-            relay: i.relay,
-            presence: i.word,
-            method: i.method,
-            src: i.src,
-            first_seen_ms: i.first_seen_ms,
-            delay_ms: i.delay_ms,
-            session,
-            transitions: Vec::new(),
-        })
-        .collect()
-}
-
-fn other_item(a: &Answer) -> Option<Sighting> {
-    match &a.seen {
-        Seen::Absent { as_of_ms, proof } => Some(Sighting::Absent {
-            relay: a.relay.clone(),
-            presence: AbsentWord::Absent,
-            absent_as_of_ms: *as_of_ms,
-            proof: Proof::Session { session: *proof },
-        }),
-        Seen::Unknown(reason) => Some(Sighting::Unknown {
-            relay: a.relay.clone(),
-            presence: UnknownWord::Unknown,
-            reason: *reason,
-        }),
-        Seen::Served(_) | Seen::Announced(_) => None,
-    }
-}
-
-/// The key of an item in the order of its page.
-fn key(item: &Sighting) -> Key {
-    match item {
-        Sighting::Seen {
-            relay,
-            method,
-            src,
-            first_seen_ms,
-            ..
-        } => Key::Seen(
-            *first_seen_ms,
-            relay.clone(),
-            method.as_str().to_owned(),
-            *src,
-        ),
-        Sighting::Absent { relay, .. } | Sighting::Unknown { relay, .. } => {
-            Key::Other(relay.clone())
+                .map_err(ch_error("read the sessions of the sightings"))?;
+            for (relay, method, access, id, started, ended) in rows {
+                found.0.entry((relay, method)).or_default().push(Session {
+                    id,
+                    access,
+                    started,
+                    ended,
+                });
+            }
         }
+        Ok(found)
+    }
+
+    /// The session that held `row`: a sighting row keeps none, so the one that was open at its first time seen, with
+    /// its access before another, the one that started last when two were.
+    fn at(&self, row: &Row) -> Option<u64> {
+        if row.import_id.is_some() {
+            return None;
+        }
+        let key = (row.relay.clone(), row.method.clone());
+        self.0
+            .get(&key)?
+            .iter()
+            .filter(|s| {
+                s.started <= row.first_seen_ms && s.ended.is_none_or(|end| row.first_seen_ms <= end)
+            })
+            .max_by_key(|s| (s.access == row.access, s.started, s.id))
+            .map(|s| s.id)
     }
 }
 
-/// The page of `filter` of the event `body` at `at_ms`: at most `limit` items, at least 1 (a page of none would give
-/// a `next` that a walk follows for ever), after the item of the cursor `after`.
-pub(super) async fn sightings(
+/// The key of a row of `bb.sightings_of`.
+type RowKey = (String, String, String, Option<u16>);
+
+/// The alias URL of each row of `bb.sightings_of` for `body` whose first sighting came by another URL of the relay than
+/// its own: the view gives the relay alone.
+async fn aliases(reads: &Reads<'_>, body: &Body) -> Result<BTreeMap<RowKey, String>, Error> {
+    let rows: Vec<(String, String, String, Option<u16>, String)> = reads
+        .query(&format!(
+            "WITH urls AS (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) \
+             SELECT r.url AS own, replaceOne(toString(s.method), '_auth', '') AS how, \
+                    if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access, \
+                    nullIf(s.src, 0) AS import_id, argMin(a.url, (s.first_seen, a.id != r.id, a.url)) AS came_by \
+             FROM bigbrotr.sightings AS s \
+             INNER JOIN urls AS a ON a.id = s.relay \
+             INNER JOIN urls AS r ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
+             WHERE s.created_at = {} AND s.id = unhex('{}') \
+             GROUP BY own, how, access, import_id HAVING came_by != own",
+            body.created_at, body.id
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the aliases of the sightings"))?;
+    let of_key =
+        |(relay, method, access, import_id, alias)| ((relay, method, access, import_id), alias);
+    Ok(rows.into_iter().map(of_key).collect())
+}
+
+/// The page of the relays of the event `body` at `at_ms` that `filter` names: at most `limit` items, at least 1 (a page
+/// of none would give a `next` that a walk follows for ever), after the key of `place`.
+pub(super) async fn relays(
     reads: &Reads<'_>,
     body: &Body,
     at_ms: i64,
-    filter: &Filter,
+    filter: &EventRelayFilter,
+    place: &Place<Key, 1>,
     limit: usize,
-    after: Option<&str>,
-) -> Result<SightingsDoc, LookupError> {
-    let (word, limit) = (filter.word, limit.max(1));
-    let after = after.map(|c| filter.key(c)).transpose()?;
+) -> Result<EventRelaysDoc, LookupError> {
     let provenance = reads.provenance(body).await?;
-    let as_of_ms = reads.as_of().await?;
-    let empty = |provenance, presence, missing| SightingsDoc {
-        format: SightingsFormat::V1,
+    let mut doc = EventRelaysDoc {
+        format: EventRelaysFormat::V1,
         at_ms,
-        items: Vec::new(),
         provenance,
-        presence,
-        missing: Missing(missing),
+        presence: None,
+        items: Vec::new(),
+        missing: Missing::default(),
         next: None,
         plan: super::Plan::IdIndex.as_str().to_owned(),
-        as_of_ms,
+        as_of_ms: reads.as_of().await?,
+    };
+    let answers = answers(reads, &body.id, at_ms).await?;
+    let one = match filter {
+        EventRelayFilter::Words(_) => None,
+        EventRelayFilter::Relay(url) => Some(collected(reads, url, &answers).await?),
     };
     if provenance == Provenance::Off {
-        let missing = vec![("presence".to_owned(), MissingWord::NotRecorded)];
-        return Ok(empty(Provenance::Off, None, missing));
+        let missing = ["presence", "items"].map(|f| (f.to_owned(), MissingWord::NotRecorded));
+        doc.missing = Missing(missing.into());
+        return Ok(doc);
     }
-    let answers = answers(reads, &body.id, at_ms).await?;
-    let presence = summary(&answers)?;
-    let mut all: Vec<Sighting> = match word {
-        Word::Seen => {
-            let mut items = items(&seen(reads, &body.id).await?, &answers, at_ms)?;
-            items.sort_by(|a, b| {
-                (a.first_seen_ms, &a.relay, a.method.as_str(), a.src).cmp(&(
-                    b.first_seen_ms,
-                    &b.relay,
-                    b.method.as_str(),
-                    b.src,
-                ))
-            });
-            let sessions = sessions(reads, &items).await?;
-            seen_items(items, sessions)
-        }
-        Word::Absent | Word::Unknown => answers
-            .iter()
-            .filter(|a| match word {
-                Word::Absent => matches!(a.seen, Seen::Absent { .. }),
-                _ => matches!(a.seen, Seen::Unknown(_)),
-            })
-            .filter_map(other_item)
-            .collect(),
+    doc.presence = Some(summary(&answers)?);
+    let rows = seen(reads, &body.id).await?;
+    let mut sightings: HashMap<&str, Vec<&Row>> = HashMap::new();
+    for row in rows.iter().filter(|r| r.first_seen_ms <= at_ms) {
+        sightings.entry(&row.relay).or_default().push(row);
+    }
+    let of = |relay: &str| sightings.get(relay).map_or(&[][..], Vec::as_slice);
+    let is_asked = |a: &&Answer| match filter {
+        EventRelayFilter::Words(words) => words.contains(&a.word),
+        EventRelayFilter::Relay(_) => one.as_ref() == Some(&a.relay),
     };
-    if let Some(after) = &after {
-        all.retain(|i| key(i) > *after);
+    let key = |a: &Answer| {
+        (
+            of(&a.relay).first().map(|r| r.first_seen_ms),
+            a.relay.clone(),
+        )
+    };
+    let mut page: Vec<(Key, &Answer)> = answers
+        .iter()
+        .filter(is_asked)
+        .map(|a| (key(a), a))
+        .collect();
+    page.sort_by(|a, b| order(&a.0, &b.0));
+    if let Some(after) = &place.after {
+        page.retain(|(k, _)| order(k, after).is_gt());
     }
-    all.truncate(limit.saturating_add(1));
-    let next = (all.len() > limit)
-        .then(|| {
-            all.get(limit - 1)
-                .map(|last| cursor::next(key(last), &filter.hash()))
+    let limit = limit.max(1);
+    let has_more = page.len() > limit;
+    page.truncate(limit);
+    if let (true, Some((last, _))) = (has_more, page.last()) {
+        doc.next = Some(place.next(last.clone()));
+    }
+    let listed: Vec<&Row> = page
+        .iter()
+        .flat_map(|(_, a)| of(&a.relay))
+        .copied()
+        .collect();
+    let sessions = Sessions::of(reads, &listed).await?;
+    let aliases = if listed.is_empty() {
+        BTreeMap::new()
+    } else {
+        aliases(reads, body).await?
+    };
+    let sighting = |r: &&Row| -> Result<RelaySighting, LookupError> {
+        let key = (
+            r.relay.clone(),
+            r.method.clone(),
+            r.access.clone(),
+            r.import_id,
+        );
+        Ok(RelaySighting {
+            method: method(&r.method)?,
+            access: access(&r.access)?,
+            import_id: r.import_id,
+            first_seen_ms: r.first_seen_ms,
+            delay_ms: r.delay_ms,
+            session: sessions.at(r),
+            alias: aliases.get(&key).cloned(),
         })
-        .flatten();
-    all.truncate(limit);
-    let mut doc = empty(Provenance::All, Some(presence), Vec::new());
-    doc.items = all;
-    doc.next = next;
+    };
+    for ((first_seen_ms, relay), a) in page {
+        let sightings = of(&relay).iter().map(sighting).collect::<Result<_, _>>()?;
+        doc.items.push(EventRelay {
+            relay,
+            presence: a.word,
+            reason: a.reason,
+            absent_as_of_ms: a.absent_as_of_ms,
+            first_seen_ms,
+            sightings,
+            // no audit writes one before v0.5
+            transitions: Vec::new(),
+            proof: a.proof.clone(),
+        });
+    }
     Ok(doc)
 }
 
-/// The item of the relay `relay` at `at_ms`, from `bb.presence` (`lookup::presence`).
-pub(super) async fn one(
+/// The canonical relay of `url` when it is one of `answers`; `NoRelay` for one that collect did not read up to their
+/// instant.
+async fn collected(
     reads: &Reads<'_>,
-    body: &Body,
-    relay: &RelayUrl,
-    at_ms: i64,
-) -> Result<Sighting, LookupError> {
-    let rows: Vec<WordRow> = reads
-        .query(&format!(
-            "SELECT {WORDS} FROM bb.presence(relay = {{relay:String}}, id = '{}', at = {})",
-            body.id,
-            instant(at_ms)
-        ))
-        .param("relay", relay.as_str())
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the presence on one relay"))?;
-    let answer = match rows.into_iter().next() {
-        Some(row) => row.answer("bb.presence")?,
-        None => return Err(LookupError::NoRelay),
-    };
-    let first = match &answer.seen {
-        Seen::Served(f) | Seen::Announced(f) => f.clone(),
-        _ => return other_item(&answer).ok_or(LookupError::NoRelay),
-    };
-    let rows = seen(reads, &body.id).await?;
-    let mut items = items(&rows, std::slice::from_ref(&answer), at_ms)?;
-    // The proof is one row of the view: its method and import run, over its accesses.
-    let access = match first.access {
-        Access::Anon => "anon",
-        Access::Auth => "auth",
-    };
-    let proven = rows.iter().any(|r| {
-        r.relay == answer.relay
-            && r.method == first.method.as_str()
-            && r.access == access
-            && r.import_id == first.import_id
-    });
-    items.retain(|i| proven && i.method == first.method && i.src == first.import_id.unwrap_or(0));
-    let sessions = sessions(reads, &items).await?;
-    seen_items(items, sessions)
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            bad(
-                "bb.sightings_of",
-                format!("no row for the proof of {}", answer.relay),
-            )
-        })
+    url: &RelayUrl,
+    answers: &[Answer],
+) -> Result<String, LookupError> {
+    let url = url.as_str().to_owned();
+    let relays = reads
+        .canonical_relays(&BTreeSet::from([url.clone()]))
+        .await?;
+    let relay = relays.get(&url).unwrap_or(&url);
+    let found = answers.iter().find(|a| a.relay == *relay);
+    found.map(|a| a.relay.clone()).ok_or(LookupError::NoRelay)
 }

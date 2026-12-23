@@ -1,20 +1,25 @@
 //! `bigbrotr status` (docs/spec/cli.md#status): the first screen, each line a field of `bigbrotr.status/1`, and in the
 //! modules below the parts, each from its own document. Ages are counted to `as_of_ms`, so a text depends on its
-//! document alone. A line is left out when its field is null, but `seen` and a collect that never ran, which say so.
+//! document alone. A line is left out when its field is null, but `seen` and a collect that never ran, which say so
+//! where the file runs a collect.
 
+mod backup;
 mod collect;
 mod disk;
 mod history;
 mod relay;
+mod relays;
 
+pub(crate) use backup::backup as backup_part;
 pub(crate) use collect::collect;
 pub(crate) use disk::disk;
 pub(crate) use history::history;
 pub(crate) use relay::relay;
+pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus, MemoryUse, RoleState,
-    StatusDoc, VerdictState,
+    SetupGap, StatusDoc, VerdictState,
 };
 
 use super::form::{
@@ -39,9 +44,10 @@ pub(super) const NOTHING_LOST: &str = "Nothing was deleted. No acknowledged epoc
 /// The text of `status`; `-q`: the verdict line alone.
 pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
-    let first = doc
-        .seen
-        .is_none_or(|n| doc.as_of_ms.saturating_sub(n.since_ms) < FIRST_MS);
+    let first = doc.collects
+        && doc
+            .seen
+            .is_none_or(|n| doc.as_of_ms.saturating_sub(n.since_ms) < FIRST_MS);
     verdict(&mut s, doc, first);
     setup(&mut s, doc);
     version(&mut s, doc);
@@ -78,7 +84,7 @@ const TRY: [&str; 3] = [
     "bigbrotr status --watch",
 ];
 /// The parts of this build.
-const MORE: &str = "bigbrotr status collect|history|census|disk";
+const MORE: &str = "bigbrotr status collect|history|relays|census|disk|backup";
 
 /// The command that starts a role again.
 pub(crate) fn start(role: &str) -> [String; 1] {
@@ -125,15 +131,21 @@ fn inert_all(texts: &[String]) -> Vec<String> {
     texts.iter().map(|t| super::inert(t)).collect()
 }
 
-/// `heartbeat off · how: https://bigbrotr.com/docs/0.5/setup`: the open gaps, and the page that says how to close each.
 fn setup(s: &mut Screen<'_>, doc: &StatusDoc) {
-    let gaps = doc.setup.as_deref().unwrap_or_default();
-    if gaps.is_empty() {
-        return;
+    let facts = setup_facts(doc.setup.as_deref().unwrap_or_default(), &doc.bigbrotr);
+    if !facts.is_empty() {
+        s.row("setup", &[facts]);
     }
+}
+
+/// `heartbeat off · how: https://bigbrotr.com/docs/0.5/setup`: the open gaps, and the page that says how to close each;
+/// empty with none. `status` and `doctor` print the same line.
+pub(super) fn setup_facts(gaps: &[SetupGap], version: &str) -> Vec<String> {
     let mut facts: Vec<String> = gaps.iter().map(gap).collect();
-    facts.push(format!("how: {}", docs(&doc.bigbrotr, "setup")));
-    s.row("setup", &[facts]);
+    if !facts.is_empty() {
+        facts.push(format!("how: {}", docs(version, "setup")));
+    }
+    facts
 }
 
 /// The page of the documentation of the release `version`: `https://bigbrotr.com/docs/0.5/setup`.
@@ -188,8 +200,13 @@ pub(super) fn runs(state: RoleState) -> bool {
     !matches!(state, RoleState::Stopped | RoleState::Stale)
 }
 
-/// The line of a collect that never gave a tick, and the command that starts it.
-pub(super) fn no_state(s: &mut Screen<'_>) {
+/// The line of a collect that never gave a tick, and the command that starts it; with `collects` false none is to run.
+pub(super) fn no_state(s: &mut Screen<'_>, collects: bool) {
+    if !collects {
+        let why = "does not run: every kind is skip";
+        s.row("collect", &[vec![why.to_owned()]]);
+        return;
+    }
     s.state(
         "collect",
         Mark::Dotted,
@@ -207,7 +224,8 @@ pub(super) fn last_tick(age_s: u64) -> String {
 fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
     match &r.collect {
-        None => no_state(s),
+        None if doc.collects => no_state(s, true),
+        None => {}
         Some(c) => role(
             s,
             "collect",
@@ -314,16 +332,17 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
         return vec![vec!["no round has ended yet".to_owned()]];
     };
     let r = &c.relays;
-    let n = |v: u32| count(style, v.into());
-    let mut health = vec![
-        format!("up {}", n(r.up)),
-        format!("flaky {}", n(r.flaky)),
-        format!("down {}", n(r.down)),
-    ];
-    if r.unknown > 0 {
-        health.push(format!("unknown {}", n(r.unknown)));
-    }
-    health.push(format!("refuse {}", n(r.refusing)));
+    let some = |name: &str, v: Option<u32>| v.map(|n| format!("{name} {}", count(style, n.into())));
+    let health = [
+        some("up", r.up),
+        some("flaky", r.flaky),
+        some("down", r.down),
+        some("unknown", r.unknown.filter(|n| *n > 0)),
+        some("refuse", r.refusing),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     vec![
         vec![format!(
             "last check {} ago",
@@ -400,7 +419,9 @@ fn migration(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 /// What collect has written: rounded with `about`; exact, with the time of the start, in the first hours.
 fn seen(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let Some(n) = &doc.seen else {
-        s.row("seen", &[vec!["nothing yet".to_owned()]]);
+        if doc.collects {
+            s.row("seen", &[vec!["nothing yet".to_owned()]]);
+        }
         return;
     };
     let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
@@ -562,11 +583,16 @@ fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let v = &b.verify;
     let n = |v: u32| count(style, v.into());
     let mut facts = vec![inert_line(target), last];
-    let mut cycle = vec![format!(
-        "verified {} of {} partitions",
-        n(v.cycle_done),
-        n(v.cycle_total)
-    )];
+    let mut cycle: Vec<String> = (v.cycle_total > 0)
+        .then(|| {
+            format!(
+                "verified {} of {} partitions",
+                n(v.cycle_done),
+                n(v.cycle_total)
+            )
+        })
+        .into_iter()
+        .collect();
     if late {
         facts[1] = format!("{} {}", facts[1], style.attention());
     } else {

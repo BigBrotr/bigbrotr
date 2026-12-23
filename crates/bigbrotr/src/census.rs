@@ -6,7 +6,7 @@
 mod heartbeat;
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
@@ -20,24 +20,27 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::{Error, Store, engine_hosts};
 use tokio::sync::oneshot;
 
 use crate::cli::{Failure, Global, Out, Role};
-use crate::collect::{Resolver, Signals, Stopped, engine_addresses, no_address};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Relays, Service};
 use crate::date::now_ms;
+use crate::host::{Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts};
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
-/// that `config check` refuses, before any engine or relay is reached; 1 when another census holds the database (one
+/// that `config check` refuses, before ClickHouse or a relay is reached; 1 when another census holds the database (one
 /// line on stderr), when the lock is lost while it runs, or when an engine does not answer. The lock is taken before
 /// the metrics port is bound: a second census binds nothing and prints nothing else. The role paces its opens at the
 /// census gap of the file, which its start line logs, enters the seed list of this release, and with `relays =
 /// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope). Its
-/// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`.
+/// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`, and a start
+/// ends that word first of all (`host::starts`).
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
+    let since = starts(role_status::Role::Census);
     let seeds = Seeds::load();
     let list = urls(seeds.as_ref());
     let config = match config::start(&global.config, Service::Census, seeds, out) {
@@ -52,15 +55,14 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     let hosts = match engine_hosts(&ch, &pg) {
         Ok(hosts) => hosts,
-        Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(e) => return Failure::store(&e).print(out),
     };
     let started = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
         let of = Installation::read(&store).await?;
         let held = cycle::start(&store, &Wall, of).await?;
         let coordination = Coordination::connect(&pg).await?;
-        let heartbeat =
-            Heartbeat::connect(&pg, SystemTime::now(), held.fields(), WRITE_WAIT).await?;
+        let heartbeat = Heartbeat::connect(&pg, since, held.fields(), WRITE_WAIT).await?;
         Ok::<_, Error>((store, held, coordination, heartbeat))
     });
     let (store, held, coordination, heartbeat) = match started {
@@ -69,7 +71,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             out.line(&format!("error: {e}"));
             return e.exit_code();
         }
-        Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(e) => return Failure::store(&e).print(out),
     };
     crate::metrics::serving(Role::Census, out, |handles| {
         runtime.block_on(async {
@@ -169,7 +171,7 @@ pub(crate) fn net<R: Resolve>(
 fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
     use bigbrotr_census::Error as E;
     match e {
-        E::Store(e) => out.problem(&crate::store_problem(e), crate::store_exit(e)),
+        E::Store(e) => Failure::store(e).print(out),
         E::LockLost => Failure::unavailable(
             ProblemType::CensusLockLost,
             "the census lost its lock".into(),
@@ -195,16 +197,25 @@ pub(crate) fn pools(config: &config::Config) -> Pools {
     Pools::new(&config.census.canary, &urls(Seeds::load().as_ref()))
 }
 
+/// What the file turns on: the write probe and publication.
+pub(crate) fn outward(config: &config::Config) -> status::Outward {
+    status::Outward {
+        probe: config.census.write_probe,
+        publish: config.publish.enabled,
+    }
+}
+
 /// `bigbrotr.status.census/1` as of now (`status census`), with the canary pool that `pools` gives.
 pub(crate) async fn document(
     ch: &str,
     pg: &str,
     pools: &mut Pools,
+    outward: status::Outward,
 ) -> Result<status::CensusStatusDoc, LookupError> {
     let store = Store::connect(ch, pg).await?;
     let read = store.census_status().await?;
     let as_of = now_ms();
-    let beside = status::beside(&store, &read, pools, as_of).await?;
+    let beside = status::beside(&store, &read, pools, outward, as_of).await?;
     Ok(status::document(&read, &beside, as_of))
 }
 
@@ -215,13 +226,13 @@ pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
         format!(
             "census is not reachable: {}: {}",
             crate::store_problem(&e).title,
-            crate::collect::cause(&e)
+            cause(&e)
         )
     })?;
     let read = store
         .census_status()
         .await
-        .map_err(|e| format!("census is not ready: {}", crate::collect::cause(&e)))?;
+        .map_err(|e| format!("census is not ready: {}", cause(&e)))?;
     status::ready(&read).map_err(|why| format!("census is not ready: {why}"))
 }
 

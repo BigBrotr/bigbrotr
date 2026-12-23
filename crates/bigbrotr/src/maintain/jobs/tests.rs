@@ -52,7 +52,7 @@ async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
 async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
     let url = db.postgres_url();
     let mut m = maintain(db, &url, courier(None, None)).await;
-    m.target = facts.backup_url.is_some();
+    m.target = facts.backup_url.is_some().then_some("file");
     m.jobs = Jobs::new(
         &TABLE,
         db.store_as(&name(db)).await,
@@ -511,6 +511,21 @@ async fn no_heavy_step_without_go_ahead() {
     }
     let ids = s3.target.children("backups").await.unwrap();
     assert_eq!(ids.len(), 1, "{ids:?}");
+    // The rows of maintain are `daily`, by which a busy command names it; `by` stays the command.
+    let by: Vec<(String, bool)> = db
+        .postgres()
+        .query(
+            "SELECT args ->> 'by', (args ->> 'daily')::boolean FROM job \
+             WHERE name = 'backup' AND args IS NOT NULL ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let daily = |by: &str| (by.to_owned(), true);
+    assert_eq!(by, [daily("backup run"), daily("backup verify")]);
     let manifest = format!("backups/{}/BACKUP.json", ids[0]);
     let manifest = s3.target.get(&manifest).await.unwrap().unwrap();
     let manifest: Value = serde_json::from_slice(&manifest).unwrap();
@@ -642,10 +657,10 @@ async fn a_lost_lock_holds_back_no_alert() {
     assert_eq!(row.state, alert_state::State::Firing);
 }
 
-// maintain::locators_after_a_restore. Property: a restore into new engines leaves the four locators open: an event of an
+// maintain::locators_after_a_restore. Property: a restore into new engines leaves the five locators open: an event of an
 // insert day before the backup, and an id that no event has, answer "index incomplete". The ticks of a maintain with a
 // go-ahead rebuild them with no command, `id_index` first: the event is then found and the unknown id is "not found",
-// while the three others wait. A backup that is due goes between two of them. At the end each is `ok` and no day is
+// while the four others wait. A backup that is due goes between two of them. At the end each is `ok` and no day is
 // marked, those that the restore and the backup marked included. Source of truth: docs/spec/deploy.md#restore (step 8),
 // docs/spec/code.md#maintain-jobs (the order of the table), the events written here, the rows of `derived` and
 // `marked_day`.
@@ -716,7 +731,7 @@ async fn locators_after_a_restore() {
         names
     });
     assert_eq!(first.await, ["relay_map", "keep", "day_checks", "locators"]);
-    assert_eq!(open().await, ["by_author", "by_time", "tags"]);
+    assert_eq!(open().await, ["by_arrival", "by_author", "by_time", "tags"]);
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
 
@@ -730,6 +745,7 @@ async fn locators_after_a_restore() {
             "day_checks",
             "backup",
             "backup_verify",
+            "locators",
             "locators",
             "locators",
             "locators",
@@ -1066,6 +1082,45 @@ async fn daily_jobs() {
         [-900, -600, -300, -1, 15, 20, 60, 120, 179, 300, 530]
     );
     assert_eq!(logged(&db, RELOAD).await.len(), 1);
+}
+
+// Property: a refetch that waits runs in steps, one at a tick and beside the other jobs: it goes on while the bulk work
+// pauses, no job after it is held back, and with no refetch it is no job of the status row. The record is empty, so its
+// job ends at its first step; one with a row in `wanted` goes on until the row is gone. Source of truth:
+// docs/spec/code.md#maintain-jobs, and the `job` rows by SQL.
+#[tokio::test]
+async fn a_refetch_goes_in_steps() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let mut m = working(&db, no_target()).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let (started, now) = until_idle(&mut m, NOW).await;
+    assert!(!started.contains(&"refetch"), "{started:?}");
+    assert!(next(&db).await.iter().all(|(job, _)| job != "refetch"));
+    db.postgres()
+        .batch_execute(
+            r#"INSERT INTO job (name, args, state) VALUES ('refetch:7', '{"level":"full","since":0}', 'queued');
+               INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source)
+                 VALUES ('wss://r1', 1, 'clearnet', 'active', now(), now(), 'operator');
+               INSERT INTO wanted (id, relay, at, job) SELECT decode(repeat('ab', 32), 'hex'), r.id, now(), j.id FROM relay r, job j WHERE j.name = 'refetch:7'"#,
+        )
+        .await
+        .unwrap();
+    let state = async || -> String {
+        let sql = "SELECT state FROM job WHERE name = 'refetch:7'";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
+    for n in 0..3 {
+        assert_eq!(step(&mut m, now + n * TICK_MS).await, Some("refetch"));
+        assert_eq!(state().await, "running");
+    }
+    db.postgres()
+        .batch_execute("DELETE FROM wanted")
+        .await
+        .unwrap();
+    assert_eq!(step(&mut m, now + 3 * TICK_MS).await, Some("refetch"));
+    assert_eq!(state().await, "done");
+    assert_eq!(step(&mut m, now + 4 * TICK_MS).await, None);
 }
 
 // Property: a backup that fails each time (its credentials file is not there) stops neither the tick nor the other

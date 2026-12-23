@@ -106,6 +106,8 @@ pub struct Run {
     pub lock_wait: Duration,
     /// `[resources] disk_free_min`: the history guard of the room check before each piece read.
     pub disk_free_min: DiskFreeMin,
+    /// The daily run of maintain, which the busy message of another command names.
+    pub daily: bool,
 }
 
 impl BackupCmd {
@@ -116,28 +118,7 @@ impl BackupCmd {
     pub async fn run(self, store: &Store, begin: Begin<'_>) -> Result<Report, Error> {
         match self {
             BackupCmd::Run { tag, facts } => {
-                let checked = facts.config("backup run")?;
-                let target = facts.target()?;
-                let mut config = vec![ConfigFile {
-                    name: "bigbrotr.toml",
-                    bytes: read_again(&checked.path)?,
-                }];
-                if let Some(bytes) = read_env(Path::new(".env"))? {
-                    config.push(ConfigFile {
-                        name: "env",
-                        bytes: env_lines(&String::from_utf8_lossy(&bytes)).into_bytes(),
-                    });
-                }
-                let at = SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-                let plan = Run {
-                    at,
-                    tag,
-                    config,
-                    lock_wait: LOCK_WAIT,
-                    disk_free_min: checked.disk_free_min,
-                };
+                let (target, plan) = refused(store, planned(tag, &facts)).await?;
                 run(store, &target, plan).await.map(Report::Run)
             }
             BackupCmd::Verify { id, all, facts } => {
@@ -146,6 +127,7 @@ impl BackupCmd {
                     disk_free_min: facts.config("backup verify")?.disk_free_min,
                     lock_wait: LOCK_WAIT,
                     sample: verify::SAMPLE,
+                    daily: facts.daily,
                 };
                 let target = facts.target()?;
                 let stop = all.then(verify::stop);
@@ -170,6 +152,47 @@ impl BackupCmd {
             }
         }
     }
+}
+
+/// The target and the run of `backup run`, from the checked file, the target and the `.env` of `facts`.
+fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
+    let checked = facts.config("backup run")?;
+    let target = facts.target()?;
+    let mut config = vec![ConfigFile {
+        name: "bigbrotr.toml",
+        bytes: read_again(&checked.path)?,
+    }];
+    if let Some(bytes) = read_env(Path::new(".env"))? {
+        config.push(ConfigFile {
+            name: "env",
+            bytes: env_lines(&String::from_utf8_lossy(&bytes)).into_bytes(),
+        });
+    }
+    let at = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let plan = Run {
+        at,
+        tag,
+        config,
+        lock_wait: LOCK_WAIT,
+        disk_free_min: checked.disk_free_min,
+        daily: facts.daily,
+    };
+    Ok((target, plan))
+}
+
+/// The `result` of a check of `backup run` before the job lock. A refusal gets a `failed` row, so `status backup` names
+/// the error of a daily backup that never starts. An installation with no target has no backup to fail.
+async fn refused<T>(store: &Store, result: Result<T, Error>) -> Result<T, Error> {
+    if let Err(e) = &result
+        && !matches!(e, Error::NoBackupTarget)
+        && let Err(e) =
+            job::backup_refused(store.postgres(), SystemTime::now(), &e.to_string()).await
+    {
+        tracing::warn!(error = %e, "the refusal of the backup was not written: `status backup` does not show it");
+    }
+    result
 }
 
 /// The document of a backup command.
@@ -328,6 +351,8 @@ pub struct RunDoc {
     /// The pieces that the manifest names, and how many of them earlier backups wrote.
     pub pieces: u64,
     pub pieces_shared: u64,
+    /// The bytes that this run wrote: its own pieces, the PostgreSQL files and the config files.
+    pub bytes_written: u64,
     pub expiry_after: Expired,
     pub elapsed_s: u64,
 }
@@ -462,13 +487,23 @@ async fn act(
 ) -> Result<RunDoc, Error> {
     let started = Instant::now();
     if matches!(target, Target::File { .. }) {
-        refuse_same_file_system(store).await?;
+        refused(store, refuse_same_file_system(store).await).await?;
     }
     let (id, cutoff) = ids(store, run.at).await?;
-    let lock = Lock::take(store, run.lock_wait, "backup run", &id, run.tag.as_deref()).await?;
+    let lock = Lock::take(
+        store,
+        run.lock_wait,
+        job::BACKUP_RUN,
+        run.daily,
+        &id,
+        run.tag.as_deref(),
+    )
+    .await?;
     let result = backup(store, target, &run, &id, &cutoff, &lock, &mut hooks).await;
-    let ended = lock.end(result.is_ok()).await;
-    let mut doc = result.map_err(|e| match e {
+    let ended = lock
+        .end(result.as_ref().err(), result.as_ref().ok().map(|(_, m)| m))
+        .await;
+    let (mut doc, _) = result.map_err(|e| match e {
         // A failure after the first write says what is left at the target.
         Error::BackupFailed { detail, fix } if !detail.contains("nothing was") => Error::BackupFailed {
             detail: format!(
@@ -554,11 +589,13 @@ pub(crate) struct Lock {
 }
 
 impl Lock {
-    /// `by`: the command, as the busy message of another command names it; `id`: the backup it works on.
+    /// `by`: the command, as the busy message of another command names it, and `daily`: maintain runs it; `id`: the
+    /// backup it works on.
     pub(crate) async fn take(
         store: &Store,
         wait: Duration,
         by: &str,
+        daily: bool,
         id: &str,
         tag: Option<&str>,
     ) -> Result<Lock, Error> {
@@ -575,7 +612,10 @@ impl Lock {
         // A running row whose lock nobody held belongs to a dead process.
         let now = SystemTime::now();
         job::fail_running(pg, job::BACKUP, now).await?;
-        let args = serde_json::json!({ "by": by, "id": id, "tag": tag });
+        let mut args = serde_json::json!({ "by": by, "id": id, "tag": tag });
+        if daily {
+            args["daily"] = true.into();
+        }
         lock.job = Some(job::start(pg, job::BACKUP, &args, now).await?);
         Ok(lock)
     }
@@ -593,13 +633,30 @@ impl Lock {
         &self.lock.pg
     }
 
-    /// The `job` row of the run gets its end; the lock ends with the session.
-    pub(crate) async fn end(self, ok: bool) -> Result<(), Error> {
+    /// The `job` row of the run gets its end with what `status` shows of it, from PostgreSQL alone: the `error`, and the
+    /// verify cycle on `newest`, the newest complete backup, which only a holder of this lock changes. The lock ends
+    /// with the session.
+    pub(crate) async fn end(
+        self,
+        error: Option<&Error>,
+        newest: Option<&Manifest>,
+    ) -> Result<(), Error> {
         let Some(id) = self.job else {
             return Ok(());
         };
-        job::end(self.pg(), &[id], ok, SystemTime::now()).await?;
-        Ok(())
+        let cycle = match newest {
+            None => None,
+            Some(m) => {
+                let (cycle, done) = verify::cycle_of(self.pg(), m).await?;
+                Some(job::Cycle {
+                    cycle,
+                    done,
+                    total: u64::try_from(m.tables.len()).unwrap_or(u64::MAX),
+                })
+            }
+        };
+        let error = error.map(Error::to_string);
+        job::end_backup(self.pg(), id, SystemTime::now(), cycle, error.as_deref()).await
     }
 }
 
@@ -610,13 +667,21 @@ async fn busy(pg: &tokio_postgres::Client, wait: Duration) -> Error {
         .ok()
         .flatten()
     {
-        Some(h) => format!(
-            "{} holds the job lock backup (backup {}, started {} UTC, {} min ago)",
-            h.by.as_deref().unwrap_or("a process"),
-            h.id.as_deref().unwrap_or_default(),
-            h.started.as_deref().unwrap_or("?"),
-            h.minutes.unwrap_or(0)
-        ),
+        Some(h) => {
+            let by = h.by.as_deref().unwrap_or("a process");
+            let (who, what) = if h.daily {
+                let what = if by == job::BACKUP_RUN { "backup" } else { by };
+                ("maintain", format!("daily {what}"))
+            } else {
+                (by, "backup".to_owned())
+            };
+            format!(
+                "{who} holds the job lock backup ({what} {}, started {} UTC, {} min ago)",
+                h.id.as_deref().unwrap_or_default(),
+                h.started.as_deref().unwrap_or("?"),
+                h.minutes.unwrap_or(0)
+            )
+        }
         None => "another process holds the job lock backup".to_owned(),
     };
     Error::BackupFailed {
@@ -756,7 +821,7 @@ async fn backup(
     cutoff: &str,
     lock: &Lock,
     hooks: &mut Hooks<'_, Point>,
-) -> Result<RunDoc, Error> {
+) -> Result<(RunDoc, Manifest), Error> {
     let ch = store.clickhouse();
     target.write_collection(ch).await?;
     drain(store, target).await?;
@@ -835,7 +900,7 @@ async fn backup(
     // After the manifest: a run that stops before it leaves the marks, and the next one starts the new bases again.
     backup_proof::end_marks(lock.pg()).await?;
     let expiry_after = expire(target, cutoff).await?;
-    Ok(RunDoc {
+    let doc = RunDoc {
         format: RunFormat::V1,
         ok: true,
         id: id.to_owned(),
@@ -847,9 +912,11 @@ async fn backup(
         config,
         pieces: u64::try_from(named.len()).unwrap_or(u64::MAX),
         pieces_shared: u64::try_from(pieces_shared).unwrap_or(u64::MAX),
+        bytes_written: manifest.bytes_written,
         expiry_after,
         elapsed_s: 0,
-    })
+    };
+    Ok((doc, manifest))
 }
 
 /// The PostgreSQL table that no backup holds: its block ranges are those of this ClickHouse, and `RESTORE` gives each
