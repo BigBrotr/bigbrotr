@@ -471,7 +471,7 @@ Line 1 is `relay_list`. Line 2 is `found_on` and the field of q-142. Line 3 is `
 | Relays per event, 90 days | the author's events of 90 days by the number of relays seen holding them, as a distribution; two numbers: on one relay only, on no declared relay | the field of q-142 | v0.4 |
 | Deletion requests and what followed | the latest requests of the author: the request, its targets, and per target the relays that did not return it when asked after the request, those that still served it, and the unknown ones; each target links to its event page | `deletions` (q-143) | v0.8 |
 | Events by kind | kind, name, events, storage level of the kind, what is kept | `kinds` (`author_kind`) | v0.4 |
-| What is kept of this key | the words below | `kinds`; `levels` in the periods of `collect`, `marked` and `[identity]` of `/v1/meta` | v0.4 |
+| What is kept of this key | the words below | `kinds`; `levels` in the periods of `collect` and `[identity]` of `/v1/meta` | v0.4 |
 | Activity | events per month by `created_at` | `months` (`by_author`) | v0.4 |
 | Latest events | a page of the author's events | `/v1/events?authors=` (`by_author`) | v0.4 |
 | Profile | the "about" text, the date of the profile version and the number of stored versions | `profile` (`current`) | v0.4 |
@@ -493,7 +493,7 @@ installation, and every reader gets it as it is stored, with the mark.
 The operator of this installation: Example Observatory, ops@example.org
 ```
 
-  The kinds and levels come from `kinds`; when `marked` of `/v1/meta` is `lean` or `meta`, the paragraph on deletion requests ends "Its content is not kept once the day on which it was marked has closed; an event marked before this rule was set can still be whole" ([config.md#marked](config.md#marked)); the last line is `[identity]` and is not printed when none is set. The project handles no removal requests ([product.md#out-of-scope](product.md#out-of-scope)); the contact is the operator's.
+  The kinds and levels come from `kinds`; the paragraph on deletion requests is the same on every installation ([config.md#marked](config.md#marked)); the last line is `[identity]` and is not printed when none is set. The project handles no removal requests ([product.md#out-of-scope](product.md#out-of-scope)); the contact is the operator's.
 
 - **Words.** "events seen", never "all events of this key": the installation sees a part. "expected", with its three conditions said once in the head of the block. "not returned when asked on D", never "deleted from the relay". "still served on D", never "ignored the deletion": a relay may never have received the request.
 - A kind stored `lean` says "counts are exact, content is not kept". A gift-wrap key (`gift_wrap_key`) says "every event of this key is a kind 1059 gift wrap: it is in no author statistic".
@@ -603,7 +603,7 @@ Release: v0.6.
 
 The configuration in force and the values the binary derived from it at start (memory shares, connections, socket reserve, permit pool, disk guards, kinds stored, history start). The page does not change anything. Secrets come from secret files and are never shown. Each role's loaded hash is listed (`config_loaded` of its status row). The page does not say `not applied`: serve reads its own file and sees neither `bigbrotr.toml` nor the install folder, so `config_applied` is `null` on `/v1/status` ([api.md#res-status](api.md#res-status)); `bigbrotr status` and `bigbrotr config check` say it. At the bottom, how to change it: edit the file, then the one way of [config.md#reload](config.md#reload) (`bigbrotr config check`, then `bigbrotr config env && docker compose up -d`).
 
-One block answers the operator who opens the installation to others: "What an anonymous reader can open". It holds the access mode, the public pages and resources, the budget of one anonymous request and the quota per address ([api.md#budget](api.md#budget), [api.md#access](api.md#access)), that events marked deleted, vanished or expired are served, with the level at which they are kept ([config.md#marked](config.md#marked)), whether the relay interface is on, and whether a contact is set. In `private` mode it says "Nothing. Every page needs a token."
+One block answers the operator who opens the installation to others: "What an anonymous reader can open". It holds the access mode, the public pages and resources, the budget of one anonymous request and the quota per address ([api.md#budget](api.md#budget), [api.md#access](api.md#access)), that events marked deleted, vanished or expired are served as they are stored, with their marks ([config.md#marked](config.md#marked)), whether the relay interface is on, and whether a contact is set. In `private` mode it says "Nothing. Every page needs a token."
 
 Release: v0.6.
 
@@ -614,7 +614,7 @@ The fixed place for what the other pages do not repeat: who runs the installatio
 
 1. **Who and from where.** The operator's identity (`[identity] name` and `contact`, when set: the same contact that the `User-Agent` sends to relays, [product.md](product.md)); "one BigBrotr installation" with its version; the network, the AS and the area it reads from (fields provisional: `vantage` of `/v1/meta`, under the rule of `[census.publish] vantage`; not printed when that key is empty); the access mode.
 2. **How to read a number here.** Words only: every number is what this installation saw on the relays it collects from; what "seen", "covered", "absent" and "unknown" mean; a count of a month can still grow; another installation sees other numbers. With links to [#coverage](#coverage) and to "How it is counted" of the statistics.
-3. **What it collects.** The scope of relays, the storage levels per kind and of marked events, the provenance periods, the imports.
+3. **What it collects.** The scope of relays, the storage levels per kind, the provenance periods, the imports.
 4. **For relay operators.** The `User-Agent`, what the installation asks of a relay and how often, how to limit or block it, the contact, the link to the operators page ([config.md#identity](config.md#identity)).
 5. **How to cite and reuse.** The cite line of a statistic, the API reference, the SQL views, the export; the licence of the software.
 6. **Surfaces and state.** The surfaces enabled, census and geo on or off, the text index state, statistics complete to, the request budget.

@@ -661,7 +661,7 @@ A partition is copied when it changed since the backup of the newest complete ma
 2. The needed pieces: the union of every piece and every chain member that a kept manifest names.
 3. Delete the manifests outside the kept set first, then every piece outside the needed set, the pieces that no manifest names included.
 
-A piece is deleted only when no kept backup needs it, so an old month that receives no rows keeps its one base piece for as long as any kept backup names it. A crash between two steps leaves extra pieces, never a kept manifest without its pieces; the next run deletes them. The two tagged backups keep what a later prune or `[collect] marked` took out of the record, at any age: a new backup with a tag of the same sort (`backup run --tag <name>`) takes the place of the older one.
+A piece is deleted only when no kept backup needs it, so an old month that receives no rows keeps its one base piece for as long as any kept backup names it. A crash between two steps leaves extra pieces, never a kept manifest without its pieces; the next run deletes them. The two tagged backups keep what a later prune took out of the record, at any age: a new backup with a tag of the same sort (`backup run --tag <name>`) takes the place of the older one.
 
 Tests: `backup::new_base_after_compaction` (v0.5). `backup_expiry_keeps_bases`: 40 simulated days with one partition unchanged since day 1, and one partition dropped by `prune --before` on day 20; on day 36 and day 40 every kept backup restores, partition by partition; no manifest after day 20 names the dropped partition, and its pieces are gone once no kept manifest names it. `backup_after_killed_piece`: a backup killed in the middle of a piece; the next backup chains on the piece of the newest complete manifest and passes; expiry deletes the unnamed piece; a restore of the new backup passes. `backup_lock_single_writer`: `backup run` started during maintain's backup waits, then exits 1 with the holder's name. `backup::failed_run_keeps_the_newest`: one backup 36 days old with no tag; a run that fails after its expiry leaves it complete at the target, and the next run that passes chains on it and then removes it.
 
@@ -709,8 +709,7 @@ Release: v0.3 (the daily step, proven on a small data set); v1.0 (a whole cycle 
 
 The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back.
 
-**A restore brings back what was removed after the backup.** The record is as the backup holds it, so the rows of each later `prune` are there again, `prune --marked` included: `restore` ends with a line that says so, and the operator runs those prunes again. What `[collect] marked` lowered needs no command: the day job goes on from the `done_ins` that the backup holds for the step `marked` and lowers the days after it, and a request that collect fetches again lowers its events when that day closes ([data.md#marked-level](data.md#marked-level)).
-
+**A restore brings back what was removed after the backup.** The record is as the backup holds it, so the rows of each later `prune` are there again, `prune --marked` included: `restore` ends with a line that says so, and the operator runs those prunes again.
 After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: `bigbrotr.toml.restored` holds `[census.publish] enabled = false` and, from v0.10, `[rank.publish] enabled = false`, each with a comment line that names the restore ([security.md#secrets](security.md#secrets)).
 
 **Rollback on the same host** (after an upgrade that went wrong). The live data stays untouched until the rollback is proven:
@@ -881,7 +880,7 @@ The peer address is never a security boundary: inside a container, a remote clie
 To make the pages public, with HTTPS from Caddy:
 
 1. In `.env`: `BIGBROTR_DOMAIN=bigbrotr.example.org` and `COMPOSE_PROFILES=proxy`. The name must point to the host, and ports 80 and 443 must reach it. `config check` exits 2 when the profile is on and the domain is empty.
-2. In `bigbrotr.toml`: `[serve] access = "public"`; `bigbrotr config check`. Its block `exposed` says what an anonymous reader gets and what needs a token, the limits that protect the machine, and what is left of an event marked deleted, vanished or expired ([config.md#config-check](config.md#config-check)): read it before step 3.
+2. In `bigbrotr.toml`: `[serve] access = "public"`; `bigbrotr config check`. Its block `exposed` says what an anonymous reader gets and what needs a token, the limits that protect the machine, and that an event marked deleted, vanished or expired is served as it is stored, with the command that takes its content out ([config.md#config-check](config.md#config-check)): read it before step 3.
 3. `bigbrotr config env`, then `docker compose up -d`. Caddy gets the certificate by itself and forwards to serve over the `edge` network.
 4. Check from another network: `curl -sI https://bigbrotr.example.org/` gives 200, and `curl -s https://bigbrotr.example.org/v1/status` gives 401.
 
