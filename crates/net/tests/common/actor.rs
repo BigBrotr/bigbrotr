@@ -527,16 +527,16 @@ fn spawn_auth_parts(at: SocketAddr, parts: Parts, signer: Option<Signer>) -> Run
     )
 }
 
-/// The actor of the relay at `at` (both parts, with the start of its live gap) under the default policy of collect,
-/// that lists the kinds of `live` in its live `REQ` and reports its evidence.
+/// The actor of the relay at `at` (both parts) under the default policy of collect, that lists the kinds of `live` in
+/// its live `REQ`, reports its evidence, and answers NIP-42 with `signer`.
 pub(crate) fn spawn_listing(
     at: SocketAddr,
-    gap_from_ms: Option<i64>,
+    signer: Option<Signer>,
     live: watch::Receiver<Arc<LiveLists>>,
 ) -> Run {
     spawn_shared(
         Some(at),
-        Parts::Both(gap_from_ms),
+        Parts::Both(None),
         limits(),
         "ws://replay.test",
         Guard::default(),
@@ -546,6 +546,7 @@ pub(crate) fn spawn_listing(
             Arc::new(|_| None),
         ),
         Asks {
+            auth: signer.map(Arc::new),
             evidence: true,
             live: Some(live),
             ..Asks::default()

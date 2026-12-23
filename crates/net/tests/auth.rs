@@ -10,9 +10,11 @@ mod common;
 
 // The tests sit in `mod auth` so that their names are `auth::<name>`, the names of the issue.
 mod auth {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use bigbrotr_core::policy::{KindList, LiveLists};
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::sign::Signer;
@@ -30,7 +32,7 @@ mod auth {
     use tokio_tungstenite::tungstenite::Message;
 
     use super::common::actor::{
-        BASE_MS, Run, config, replay, spawn_auth, spawn_history_auth, turn, unix_s,
+        BASE_MS, Run, config, replay, spawn_auth, spawn_history_auth, spawn_listing, turn, unix_s,
     };
     use super::common::log::Lines;
     use super::common::raw::{Conn, Raw, frame};
@@ -431,6 +433,50 @@ mod auth {
             assert!(matches!(next, Report::Fetched { .. }), "{case}: {next:?}");
             assert_eq!(sent(&tap, 0, "REQ").len(), 1, "case {case}");
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "case {case}");
+        }
+    }
+
+    /// With `auth = "on"` a list of kinds that the relay closes with `auth-required:` goes out once more after an
+    /// accepted `AUTH`, and gives way to the next filter on the same socket when the relay does not accept it: by an
+    /// `OK false` at once, by silence after `OK_WAIT`. Then the live session is anonymous. Source of truth: the frames;
+    /// docs/spec/collect.md#live-filter, #auth.
+    #[tokio::test(start_paused = true)]
+    async fn unaccepted_auth_gets_the_next_filter() {
+        let lists = LiveLists::of(&KindPolicy::new(&[], Level::Full).unwrap(), []).unwrap();
+        let asked = |list: &KindList| {
+            let kinds: Vec<String> = list.kinds().iter().map(|k| k.0.to_string()).collect();
+            format!(
+                r#"["REQ","live",{{"kinds":[{}],"limit":0}}]"#,
+                kinds.join(",")
+            )
+        };
+        let cases: [(Option<bool>, &KindList, Access); 3] = [
+            (Some(true), &lists.known, Access::Auth),
+            (Some(false), &lists.public, Access::Anon),
+            (None, &lists.public, Access::Anon),
+        ];
+        for (accepted, next, access) in cases {
+            let relay = Raw::bind().await;
+            let (_tx, rx) = tokio::sync::watch::channel(Arc::new(lists.clone()));
+            let mut run = spawn_listing(relay.addr, Some(signer()), rx);
+            let mut conn = challenged(&relay, "c").await;
+            assert_eq!(hear(&mut conn).await, asked(&lists.known));
+            say(&mut conn, r#"["CLOSED","live","auth-required: kind 4"]"#).await;
+            let auth = hear(&mut conn).await;
+            if let Some(accepted) = accepted {
+                say(&mut conn, &ok(&auth, accepted, "")).await;
+            }
+            assert_eq!(hear(&mut conn).await, asked(next), "{accepted:?}");
+            say(&mut conn, r#"["EOSE","live"]"#).await;
+            let open = loop {
+                if let Report::SessionOpen(o) = run.next().await
+                    && o.filter.contains(r#""start""#)
+                {
+                    break o;
+                }
+            };
+            assert_eq!(open.access, access, "{accepted:?}");
+            assert!(open.filter.contains(next.name()), "{accepted:?}");
         }
     }
 
