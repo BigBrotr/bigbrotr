@@ -44,12 +44,23 @@ const WRITTEN: [&str; 2] = ["kind_day", "seen_day"];
 pub(super) struct Reads<'q> {
     pub(super) q: &'q Query,
     pub(super) rest: Rest,
+    /// What a client changes when a read does not fit the budget.
+    pub(super) fix: &'static [&'static str],
 }
 
 impl<'q> Reads<'q> {
     pub(super) fn new(q: &'q Query, budget: Budget) -> Reads<'q> {
-        let rest = Rest::of(budget);
-        Reads { q, rest }
+        Reads {
+            q,
+            rest: Rest::of(budget),
+            fix: &["a shorter since/until", USE_SQL],
+        }
+    }
+
+    /// The reads of a part of a document that takes no period.
+    pub(super) fn of_part(q: &'q Query, rest: Rest) -> Reads<'q> {
+        let fix = &[USE_SQL];
+        Reads { q, rest, fix }
     }
 
     /// The rows of `sql`, the read of `what`, inside the budget of the request.
@@ -64,12 +75,12 @@ impl<'q> Reads<'q> {
     }
 
     /// What `read` gives, inside the budget of the request.
-    async fn within<T>(
+    pub(super) async fn within<T>(
         &self,
         read: impl Future<Output = Result<T, LookupError>>,
     ) -> Result<T, ReadError> {
         self.rest.within(read).await.map_err(|e| {
-            let fix = vec!["a shorter since/until".to_owned(), USE_SQL.to_owned()];
+            let fix = self.fix.iter().map(|fix| (*fix).to_owned()).collect();
             refused(e, Sought::Relay, Some(self.rest.budget), fix)
         })
     }
@@ -379,20 +390,20 @@ async fn states(r: Reads<'_>, names: &[&[&str]]) -> Result<BTreeMap<String, Stat
     Ok(states.into_iter().map(|s| (s.tbl.clone(), s)).collect())
 }
 
-/// The last insert day of the daily table `table`, and whether each month of the last `days` days up to it is
-/// recorded.
+/// The last insert day of the daily table `table`, and the months from `first` of that day up to it that are not
+/// recorded, as `first_off` gives them. `None` before the first closed day.
 pub(super) async fn newest(
     r: Reads<'_>,
     table: &'static str,
-    days: u16,
-) -> Result<(u16, bool), ReadError> {
+    first: impl FnOnce(u16) -> u32,
+) -> Result<Option<(u16, BTreeMap<u32, u16>)>, ReadError> {
     let off = r.within(r.q.unrecorded_days(r.rest)).await?;
     let tables = [&[table][..], written(&off)].concat();
-    let day = r.within(r.q.last_day(&tables, r.rest)).await?;
-    let day = day.map_err(|table| ReadError::NoStatistics { table })?;
-    let months = (month_of(day.saturating_sub(days - 1)), month_of(day));
-    let is_recorded = first_off(r, &off, months, day).await?.is_empty();
-    Ok((day, is_recorded))
+    let Ok(day) = r.within(r.q.last_day(&tables, r.rest)).await? else {
+        return Ok(None);
+    };
+    let months = (first(day), month_of(day));
+    Ok(Some((day, first_off(r, &off, months, day).await?)))
 }
 
 /// The recorded months from `from` to `to` that `table`, one of the job of a month, holds, each with the insert day of

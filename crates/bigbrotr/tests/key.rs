@@ -360,3 +360,61 @@ fn show_holds_no_secret() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// Property: a write that the disk refuses leaves no secret file of `init --secrets` behind and no byte of another
+// changes, so the next run writes each one whole: no empty password and no half key. Source of truth: the sentence that
+// the command prints, and docs/spec/security.md#secrets ("Key file format"). A file size limit of 0 makes a write fail
+// after the file is made, as a full disk does.
+#[test]
+fn full_disk_leaves_no_half_secret() {
+    let dir = install("full");
+    write(&dir, "bigbrotr.toml", "", 0o644);
+    write(&dir, "secrets/ch_admin", "mine\n", 0o600);
+    let files = || -> Vec<(String, u64)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir.join("secrets"))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|e| {
+                (
+                    e.file_name().into_string().unwrap(),
+                    e.metadata().unwrap().len(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before = files();
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 0; exec \"$0\" init --secrets",
+        ])
+        .arg(env!("CARGO_BIN_EXE_bigbrotr"))
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("what this run made is taken away again"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(files(), before);
+
+    let out = bigbrotr(&dir, &["init", "--secrets"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let after = files();
+    assert_eq!(after.len(), 7, "{after:?}");
+    for (name, bytes) in after {
+        // 64 hex digits or `nsec1` and 58 characters, then one newline; the file that was there is as it was.
+        let whole = match name.as_str() {
+            "ch_admin" => 5,
+            "identity_key" => 64,
+            _ => 65,
+        };
+        assert_eq!(bytes, whole, "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

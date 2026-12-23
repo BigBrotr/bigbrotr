@@ -14,6 +14,7 @@ use bigbrotr_core::relay_state::Words;
 use serde::Serialize;
 
 use super::addresses::{self, Newest};
+use super::collection::Collections;
 use super::evidence::{self, Facts, Rows};
 use super::registry::{self, Collect, Registered};
 use super::relay::{self, relay_path};
@@ -191,7 +192,8 @@ fn any<T: PartialEq>(set: &[T], v: &T) -> bool {
     set.is_empty() || set.contains(v)
 }
 
-/// The page of `filter` at `now_ms`: at most `limit` items, at least 1, after the item of the cursor `after`.
+/// The page of `filter` at `now_ms`: at most `limit` items, at least 1, after the item of the cursor `after`. The fields
+/// of the record come from `collections`, before the filter, the sort and the cut.
 pub(super) async fn relays(
     door: Door<'_>,
     collect: &Collect,
@@ -199,12 +201,11 @@ pub(super) async fn relays(
     limit: usize,
     after: Option<&str>,
     now_ms: i64,
+    collections: Option<&Collections>,
 ) -> Result<RelaysDoc, LookupError> {
     let limit = limit.max(1);
     let hash = filter.hash();
-    let after: Option<Key> = after
-        .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
-        .transpose()?;
+    let after: Option<Key> = after.map(|c| cursor::key(c, &hash)).transpose()?;
     let reads = Reads::of(door).await?;
     let registry = registry::all(door.store).await?;
     let candidates = registry::candidates(door.store).await?;
@@ -221,7 +222,7 @@ pub(super) async fn relays(
             let facts = facts.get(&r.id);
             let host_active = active_on.get(&r.host.0).copied().unwrap_or(0);
             let health = relay::health(r, facts, host_active, now_ms);
-            let i = item(r, health, facts, collect);
+            let i = item(r, health, facts, collect, collections);
             filter.matches(r, &i).then_some(i)
         })
         .collect();
@@ -345,10 +346,16 @@ fn counts(
     }
 }
 
-/// The item of one relay, with the `health` that the list shows. The fields of the record are `null` before v0.4
-/// (`events_30d`, `seen_on_no_other`) and v0.5 (`removals`, NIP-11 and `geo`), and for a relay that is not collected,
-/// with `not_collected` in `missing`.
-fn item(r: &Registered, health: Health, facts: Option<&Facts>, collect: &Collect) -> RelayItem {
+/// The item of one relay, with the `health` that the list shows. The fields of the record are those of `collections`,
+/// `null` with none of them, and for a relay that is not collected `null` with `not_collected` in `missing`; those of
+/// v0.5 (`removals`, NIP-11 and `geo`) are `null`.
+fn item(
+    r: &Registered,
+    health: Health,
+    facts: Option<&Facts>,
+    collect: &Collect,
+    collections: Option<&Collections>,
+) -> RelayItem {
     let collected = r.is_collected(collect);
     let missing = if collected {
         Vec::new()
@@ -358,7 +365,7 @@ fn item(r: &Registered, health: Health, facts: Option<&Facts>, collect: &Collect
             .map(|k| (k.to_owned(), MissingWord::NotCollected))
             .collect()
     };
-    RelayItem {
+    let mut item = RelayItem {
         url: r.url.clone(),
         network: r.network,
         state: r.state,
@@ -384,5 +391,9 @@ fn item(r: &Registered, health: Health, facts: Option<&Facts>, collect: &Collect
         links: SelfLink {
             self_: relay_path(&r.url),
         },
+    };
+    if let Some(collections) = collections.filter(|_| collected) {
+        collections.fill(&mut item, r.id);
     }
+    item
 }

@@ -8,15 +8,15 @@ mod common;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{CountBy, MissingWord, Period};
+use bigbrotr_core::doc::{CountBy, Period};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
-    self, AuthorsAsk, DeletionsAsk, Events30d, EventsAsk, OverlapAsk, Paging, Range, RelayAsk,
-    ReplicationAsk, When,
+    self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
+    When,
 };
-use bigbrotr_query::{Collect, Query, ReadError, Relays, Rest};
+use bigbrotr_query::{Collect, Query, ReadError, Relays};
 use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -910,9 +910,6 @@ async fn months_not_recorded() {
     let events = whole(&db, &q, "events").await;
     assert_eq!(events.get("not_recorded"), None);
     assert_eq!(events["items"].as_array().unwrap().len(), 8);
-    let days = stats::events_30d(&q, Rest::of(ANSWER)).await.unwrap();
-    assert_eq!(days.of[&1], Err(MissingWord::NotRecorded));
-    assert_eq!(days.of[&6], Err(MissingWord::NotCollected));
 
     // up to the day before, all was recorded
     let earlier = whole(&db, &q, "replication --as-of 2026-12-08").await;
@@ -1478,33 +1475,6 @@ async fn kept_month_note() {
     }
 }
 
-// Property: the 30-day count of a relay that collect reads is the events dated on the 30 days that end with the cut, 0
-// when there are none; a relay that the installation knows and does not read has no count; an address of another relay
-// and an import are no relay of the list. Source of truth: the rows of `relay_rows`, with events on the day before the
-// first one and on the day after the last one.
-#[tokio::test]
-async fn relay_list_events_30d() {
-    let db = world().await;
-    let all = |of: [Option<u64>; 5]| -> BTreeMap<u32, Result<u64, MissingWord>> {
-        let of = of.map(|n| n.ok_or(MissingWord::NotCollected));
-        [1, 2, 3, 5, 6].into_iter().zip(of).collect()
-    };
-    let count = async |q: &Query| stats::events_30d(q, Rest::of(ANSWER)).await.unwrap();
-    let q = query(&db).await;
-    let found = count(&q).await;
-    assert_eq!(found.as_of, D);
-    assert_eq!(found.of, all([Some(23), Some(4), Some(8), Some(3), None]));
-    assert_eq!(Events30d::LABEL, "seen by this installation");
-    let listed = |runs| Collect {
-        runs,
-        relays: Relays::List(vec![url(A), url(DORMANT)]),
-    };
-    let q = query_of(&db, listed(true)).await;
-    assert_eq!(count(&q).await.of, all([None, Some(4), None, None, None]));
-    let q = query_of(&db, listed(false)).await;
-    assert_eq!(count(&q).await.of, all([None; 5]));
-}
-
 // Property: a question whose table keeps only its last state refuses every `as_of`, also the newest day, with the
 // recipe that computes it from the record; one kept per insert day refuses a day before the first one, before what
 // `keep` left and after the newest one, and says which days it has. Each is `cut-not-kept`, exit 2. Source of truth:
@@ -1928,10 +1898,6 @@ async fn before_the_first_day() {
             ("statistics-unavailable", &json!(503))
         );
     }
-    assert_eq!(
-        refused(stats::events_30d(&q, Rest::of(ANSWER)).await).0,
-        "statistics-unavailable"
-    );
 
     let documented = include_str!("../../core/tests/problems.jsonl").lines();
     let mut documented = documented.map(|line| serde_json::from_str::<Value>(line).unwrap());
@@ -2015,8 +1981,6 @@ async fn before_the_first_day() {
     }
     let events = whole(&db, &q, "events").await;
     assert_eq!(events["coverage"], json!([]));
-    let answer = stats::events_30d(&q, Rest::of(ANSWER)).await;
-    assert_eq!(refused(answer).0, "statistics-unavailable");
 
     // closed days with no event at all: the newest one is the only day that is known to be kept
     run(&db, "TRUNCATE TABLE kind_day").await;

@@ -318,7 +318,7 @@ mod tests {
     // of docs/spec/config.md#shares, by hand. Restricted: a machine that holds less than half of the relays live.
     #[test]
     fn live_first_under_memory() {
-        let share = config::Split::of(8_000_000_000).collect;
+        let share = config::Split::of(8_000_000_000, false).collect;
         let auto = config::Connections::Auto;
         let share = config::Collect::of(share, 1_812, 3_000_000, Some(5_000_000), auto);
         let sockets = Sockets::of(&share).split(1_812);

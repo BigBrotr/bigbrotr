@@ -20,6 +20,7 @@ mod monthly;
 mod overlap;
 mod pass;
 mod prune;
+mod query;
 mod rebuild;
 mod relay_list_stats;
 mod relays;

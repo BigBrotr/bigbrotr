@@ -210,9 +210,11 @@ impl TryFrom<RemovalFields> for Removals {
 /// The relay's `req` and `neg` sessions in short.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct History {
-    /// The oldest `created_at` covered by an `ok` session; null with none.
+    /// The oldest `created_at` that a closed session covered; null with none.
     pub t_from: Option<u64>,
-    pub covered_share: f64,
+    /// The part of the window from `[collect] since` to now that closed sessions covered; null when `since` asks for no
+    /// history.
+    pub covered_share: Option<f64>,
     /// The status of the latest closed history session.
     pub last_status: Status,
 }
@@ -868,15 +870,19 @@ pub struct OpenSuccess {
     pub unknown: u64,
 }
 
-/// From the statistics tables, with provenance `all` (v0.4).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// What the record has of the relay: the statistics tables and, for `history`, the sessions (v0.4).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Collection {
-    pub events_30d: u64,
+    /// Null, as `days`, without provenance and before the first closed insert day.
+    pub events_30d: Option<u64>,
+    /// Null also for a relay with no event of the month.
     pub seen_on_no_other: Option<SeenOnNoOther>,
+    /// v0.5.
     pub removals: Option<Removals>,
+    /// Null for a relay that was never asked.
     pub history: Option<History>,
-    /// New (event, relay) pairs per `created_at` day, the last 30 days.
-    pub days: Vec<DayEvents>,
+    /// New (event, relay) pairs per `created_at` day, the last 30 days; a day with none is absent.
+    pub days: Option<Vec<DayEvents>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

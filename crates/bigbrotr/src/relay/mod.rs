@@ -54,13 +54,17 @@ fn file(
 }
 
 /// `relay list`: the pages of `bigbrotr.relays/1` (docs/spec/api.md#res-relays), all at one instant. The flags that
-/// this command does not map to the lookup yet (`--socket`, `--requires`, `--candidates`) refuse, so no list says less
+/// this command does not map to the lookup yet (`unread`) refuse, so no list says less
 /// than it was asked.
 pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     let unread = [
         (!args.socket.is_empty(), "relay list --socket"),
         (args.requires.is_some(), "relay list --requires"),
         (args.candidates, "relay list --candidates"),
+        (
+            args.sort == Some(Sort::UnexplainedShare),
+            "relay list --sort unexplained_share",
+        ),
     ];
     if let Some((_, what)) = unread.iter().find(|(asked, _)| *asked) {
         return Failure::unbuilt(what).print(out);
@@ -109,7 +113,8 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         requires: None,
         q: None,
         sort: match args.sort {
-            Some(Sort::Events30d) | None => lookup::Sort::Events30d,
+            // `list` refused `UnexplainedShare`.
+            Some(Sort::Events30d | Sort::UnexplainedShare) | None => lookup::Sort::Events30d,
             Some(Sort::Url) => lookup::Sort::Url,
             Some(Sort::OpenP50Ms) => lookup::Sort::OpenP50Ms,
             Some(Sort::LastCheckMs) => lookup::Sort::LastCheckMs,
@@ -253,7 +258,7 @@ fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
                 None => "bigbrotr relay list --scope known".into(),
             }],
         ),
-        LookupError::Cursor => Failure::cursor(),
+        LookupError::Cursor | LookupError::NoCursor => Failure::cursor(),
         LookupError::Store(e) => Failure::store(e),
         _ => Failure::internal("a lookup gave no document".into(), e.to_string()),
     }
