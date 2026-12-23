@@ -1,5 +1,6 @@
 //! A test database as the day job finds it, and the rows of the record that a test writes with SQL.
 
+use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_jobs::Error;
@@ -8,7 +9,11 @@ use bigbrotr_jobs::stats::monthly::{self, Run, Table};
 use bigbrotr_jobs::stats::run::{Job, Limits, Session};
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::{Bulk, Disk, Live};
+use bigbrotr_store::pg::rows::governor::{self, Governor};
 use bigbrotr_store::testkit::TempDb;
+
+use crate::day_job::session;
 
 /// The first insert day of the tests: 2026-12-09.
 pub(crate) const D: i32 = 20_796;
@@ -107,6 +112,56 @@ impl Rig {
         }
     }
 
+    /// `work` beside a collect that ticks each second: a session of the test holds the collect lock, and its row gives the
+    /// go-ahead. So a statement of a job reads that row, as beside a live collection; with no collect each one takes a
+    /// whole tick of the governor, whose reads of the engine take most of the time of a run on a few rows.
+    pub(crate) async fn beside_collect<T>(&self, work: impl Future<Output = T>) -> T {
+        const LOCK: &str = "x'6262636f6c6c6563'::bigint";
+        let pg = session(self).await;
+        let took: bool = pg
+            .query_one(&format!("SELECT pg_try_advisory_lock({LOCK})"), &[])
+            .await
+            .unwrap()
+            .get(0);
+        if !took {
+            // The collect of the test itself.
+            return work.await;
+        }
+        let ticks = async {
+            loop {
+                let row = Governor {
+                    at: SystemTime::now(),
+                    credit: 0,
+                    cap: 1,
+                    epoch_ms: 2_000,
+                    live: Live::Reading,
+                    bulk: Bulk::MayStart,
+                    guard: Disk::None,
+                    p: None,
+                    m: None,
+                    l: None,
+                    delayed: 0,
+                    rejected: 0,
+                    disk_free: 1,
+                    wanted: 0,
+                    reason: "test".to_owned(),
+                    stages: serde_json::json!({}),
+                };
+                governor::upsert(&pg, &row).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let out = tokio::select! {
+            out = work => out,
+            () = ticks => unreachable!("collect ticks on"),
+        };
+        // The end of the session frees it too, but some moments later.
+        pg.execute(&format!("SELECT pg_advisory_unlock({LOCK})"), &[])
+            .await
+            .unwrap();
+        out
+    }
+
     /// The `batch` row of an epoch of `rows` rows on the insert day `ins`: a pass is cut by these numbers.
     pub(crate) async fn epoch(&self, ins: i32, rows: i64) {
         self.pg(&format!(
@@ -177,7 +232,8 @@ impl Rig {
         let mut all = Report::default();
         loop {
             let due = day::due(self.job(), after(day)).await.unwrap();
-            let report = day::run(self.job(), after(day), limits).await.unwrap();
+            let run = day::run(self.job(), after(day), limits);
+            let report = self.beside_collect(run).await.unwrap();
             let report = report.unwrap_or_else(|| panic!("another run holds the working tables"));
             assert_eq!(due, !report.days.is_empty() || !report.failed.is_empty());
             all.closed = report.closed;
