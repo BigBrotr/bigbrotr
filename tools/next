@@ -108,8 +108,8 @@ start   = RED and READY issues a worker starts now: up to the workers of tools/p
           first goes on, the others are merged into it.
           "#N+#M (lane)": a bundle, one worker: a READY issue N and up to BUNDLE - 1 more, none started, each with
           no lane that N lacks (a head of two lanes takes the issues of each of its lanes and of both; an issue of
-          two lanes never joins a head of one; in the phase build an issue that names SHARED or more sections of the
-          specification or code files that the bundle names too brings its lanes in, each with room), while the boxes of the bundle, N included, are at most BOXES (a box:
+          two lanes never joins a head of one; in the phase build an issue that names a section of the
+          specification or a code file that the bundle names too, or that waits only for its issues, brings its lanes in, each with room), while the boxes of the bundle, N included, are at most BOXES (a box:
           a "- [ ]" line of the body; an issue with none counts 1; a head over BOXES starts alone), each with a place
           up to the stage after the start stage (an issue with a later place starts alone), no
           Hardening, RED, Close or Run: issue; first those of the earlier stage, and of one stage first those linked to
@@ -184,7 +184,7 @@ READY   = dependencies closed, lanes free, locks free, and a place up to the sta
           The order of READY: correctness first as above, then the longest chain of open issues that starts at the
           issue (it frees the most work in sequence), then the order above: the earlier place, critical, blocks N.
 held    = "<- after T": a place after the stage T (v1.0); RED and correctness issues are never held so. Else as above.
-bundle  = the issues in the lanes of the bundle, or with SHARED sections or files in common, of any stage up to T:
+bundle  = the issues in the lanes of the bundle, or with a section or file in common, or that wait only for its issues, of any stage up to T:
           first one linked to the bundle, then the one with the most sections and files in common, then in
           the order of READY above; BUNDLE, BOXES and every other rule of a bundle as above.
 start   = every free worker takes the next READY item of that order; no worker slot is kept. A replan line has an
@@ -213,10 +213,9 @@ import argparse, contextlib, datetime, glob, io, json, os, re, subprocess, sys, 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository: git reads it
 
 STALE_HOURS = 6       # a choice, not a measurement
-BUNDLE = 12           # issues in one PR (the owner, 2026-12-17; 8 from 2026-12-18; two stages from 2026-12-19; 12 from 2026-12-20): a choice
-BOXES = 24            # boxes of one bundle, its first issue included (16 from 2026-12-20, 24 from 2026-12-23): a choice. Measured on 3 days: the PRs
+BUNDLE = 20           # issues in one PR (the owner; 12 until 2026-12-23): a choice
+BOXES = 40            # boxes of one bundle, its first issue included (the owner, 2026-12-23; 16 until then): a choice. Measured on 3 days: the PRs
                       # that closed 3 issues or more held 3 to 19 boxes (median 10); the claims of 29 to 34 boxes were given back in part
-SHARED = 2            # sections or files in common that let an issue bring a new lane into a bundle (2026-12-23): a choice
 STARTABLE_DAYS = 3    # a choice
 SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two sweeps: choices
 SOAK_HOURS = 6        # hours between two soak passes: a choice
@@ -577,7 +576,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
             nums, room = {t["number"] for t in team}, BOXES - sum(boxes(t) for t in team)
             held_lanes, named = {l for t in team for l in lanes_of(t)}, set().union(*map(cites, team))
             same = lambda o: cites(o) & named
-            fits = lambda o: (o["number"] not in taken | nums and joins(o) and (set(lanes_of(o)) <= held_lanes or last and len(same(o)) >= SHARED) and boxes(o) <= room
+            fits = lambda o: (o["number"] not in taken | nums and joins(o) and (set(lanes_of(o)) <= held_lanes or last and (same(o) or o["open"])) and boxes(o) <= room
                               and all(name in load.get(k, []) or not full(k, load) for k in keys(o)))
             chain = lambda r: (r[0] == "blocked" and r[1].get("open") and set(r[1]["open"]) <= nums and not r[1].get("replaced")
                                and not labels(r[1]) & {"blocked", *WAITS} and all(d in known for d in needs(r[1])))
@@ -1433,13 +1432,13 @@ def self_test():
     print("--- lane_cap: a lane takes up to its cap of bundles at once, store-schema 1, a lock 1; an open PR of a FLIGHT issue counts once")
     cap = {"default": 2, "store-schema": 1}
     lane = lambda n, body, **more: dict({"number": n, "title": "t%d" % n, "body": body, "labels": [], "milestone": M1}, **more)
-    capped = [lane(n, "Lane: app") for n in range(120, 145)] + [
+    capped = [lane(n, "Lane: app") for n in range(120, 161)] + [
               lane(103, "Lane: store-schema"), lane(104, "Lane: store-schema", milestone=M2), lane(105, "Lane: core\nLocks: deps"),
               lane(106, "Lane: io\nLocks: deps"), lane(107, "Lane: web", assignees=[{"login": "a"}]), lane(108, "Lane: web"),
               lane(109, "Lane: store-schema, io")]
     got = {r[1]["number"]: (r[0], r[2]) for r in plan(capped, set(), "v0.1", [], now, cap=cap, stages=["v0.1", "v0.2"])}
-    assert [got[n] for n in range(120, 145)] == [("READY", "")] + [("READY", "  <- bundle #120")] * 11 + [("READY", "")] + \
-        [("READY", "  <- bundle #132")] * 11 + [("held", "  <- queue lane app: #120 #132")], "25 issues of one lane: two bundles of 12, the cap; one waits"
+    assert [got[n] for n in range(120, 161)] == [("READY", "")] + [("READY", "  <- bundle #120")] * 19 + [("READY", "")] + \
+        [("READY", "  <- bundle #140")] * 19 + [("held", "  <- queue lane app: #120 #140")], "41 issues of one lane: two bundles of 20, the cap; one waits"
     assert [got[n][0] for n in range(103, 110)] == ["READY", "READY", "READY", "held", "FLIGHT", "READY", "held"], got
     assert got[104][1] == "  <- bundle #103" and got[106][1] == "  <- queue lock deps: #105", "the next stage: in the bundle of its lane; another lane: no bundle"
     assert got[109][1] == "  <- queue lane store-schema: #103", "two lanes: in no bundle of one lane, behind the cap of store-schema"
@@ -1509,16 +1508,16 @@ def self_test():
             lane(163, "Lane: app"), lane(164, "Lane: app"), lane(165, "Lane: app\nLocks: x"), lane(166, "Lane: app\nDepends on: #160, #167"),
             lane(167, "Lane: app\nDepends on: #160"), lane(168, "Lane: app\nDepends on: #169"), lane(169, "Lane: io"),
             lane(170, "Lane: app", title="Hardening v0.1: app"), lane(171, "Lane: app", milestone=M2),
-            lane(172, "Lane: app"), lane(173, "Lane: app"), lane(174, "Lane: app")] + [lane(n, "Lane: app") for n in range(156, 160)]
+            lane(172, "Lane: app"), lane(173, "Lane: app"), lane(174, "Lane: app")] + [lane(n, "Lane: app") for n in range(148, 160)]
     rows = plan(pick, set(), "v0.1", [], now, cap=cap, stages=["v0.1", "v0.2"])
     got = {r[1]["number"]: (r[0], r[2], r[1].get("team")) for r in rows}
-    assert got[160][2] == [160, 165, 167, 166, 156, 157, 158, 159, 161, 162, 163, 164], "the lock x, then the chain 167, 166, then the order, up to 12: %s" % got[160][2]
+    assert got[160][2] == [160, 165, 167, 166, *range(148, 160), 161, 162, 163, 164], "the lock x, then the chain 167, 166, then the order, up to 20: %s" % got[160][2]
     assert got[172] == ("READY", "", [172, 173, 174, 171]) and got[173][1] == got[174][1] == "  <- bundle #172", got
     assert got[168][:2] == ("blocked", "  <- #169") and got[170][0] == "blocked", "it waits for #169 of no bundle; Hardening at the end"
     assert got[171][:2] == ("READY", "  <- bundle #172"), "the next stage: the last of a bundle of its lane, not behind the cap"
     models = dict(PROFILE["models"], critical="opus/high", workers="opus/medium")
     assert act(rows, prof={"models": models}, branches={165: "165-x", 161: "161-y"})[0] == \
-        "start   #160+#165+#167+#166+#156+#157+#158+#159+#161+#162+#163+#164 (app) model=opus/high branch=165-x branch=161-y, #169 (io), #172+#173+#174+#171 (app)  <- workers 3, 0 in flight", \
+        "start   #160+#165+#167+#166+#148+#149+#150+#151+#152+#153+#154+#155+#156+#157+#158+#159+#161+#162+#163+#164 (app) model=opus/high branch=165-x branch=161-y, #169 (io), #172+#173+#174+#171 (app)  <- workers 3, 0 in flight", \
         "one worker per bundle; a critical issue sets the model; the pushed branch of each issue of the bundle: none is lost"
     print("--- a bundle holds the start stage and the stage after it: the start stage first; never a later stage or a Hardening issue")
     M3, M4, defect = {"title": "v0.3"}, {"title": "v0.4"}, [{"name": "correctness"}]
@@ -1542,10 +1541,10 @@ def self_test():
     assert [r[1]["team"] for r in rows if r[1].get("team")] == [[193, 191, 192], [206], [190]], \
         "Hardening v0.2, READY: no head and no member of a bundle; the v0.4 defect: no member of the bundle of the v0.3 defect"
     assert act(rows, first=True) == ["start   #193 (app), #206 (app)  <- fixes first"], "fixes first: the v0.3 defect starts without its bundle"
-    full = [lane(n, "Lane: app", milestone=M3) for n in (195, 196)] + [lane(n, "Lane: app", milestone=M2) for n in range(197, 209)]
+    full = [lane(n, "Lane: app", milestone=M3) for n in (195, 196)] + [lane(n, "Lane: app", milestone=M2) for n in range(197, 217)]
     rows = plan(full, set(), "v0.2", [], now, cap={"default": 1}, stages=["v0.2", "v0.3"])
     got = {r[1]["number"]: (r[0], r[2]) for r in rows}
-    assert next(r[1]["team"] for r in rows if r[1].get("team")) == list(range(197, 209)), "12 issues of the start stage fill the bundle before the next stage"
+    assert next(r[1]["team"] for r in rows if r[1].get("team")) == list(range(197, 217)), "20 issues of the start stage fill the bundle before the next stage"
     assert got[195] == got[196] == ("held", "  <- queue lane app: #197"), "a full bundle: the next stage waits behind the lane cap"
     own = [{"number": 200, "closingIssuesReferences": [{"number": 107}]}]
     assert {r[1]["number"]: r[0] for r in plan(capped, set(), "v0.1", own, now, touched={"lane web": ["PR #200"]}, cap=cap)}[108] == "READY", \
@@ -1617,16 +1616,16 @@ def self_test():
     print("--- a bundle is capped by its boxes, the first issue included; an issue with no box counts 1; one that does not fit is passed over")
     box = lambda n, k, body="Lane: app", **more: lane(n, body + "\n\n**Acceptance**\n" + "- [ ] a box\n" * k, **more)
     teams = lambda wave, **k: [r[1]["team"] for r in plan(wave, set(), "v0.1", [], now, **k) if r[1].get("team")]
-    assert BOXES == 24 and [boxes(i) for i in (box(1, 3), box(1, 0), lane(1, "Lane: a\n* [x] done\n  - [X] nested\n- [] no box\ntext - [ ] no box"))] == [3, 1, 2]
-    sized = [box(220, 9), box(221, 8), box(222, 9), box(223, 6), box(224, 1), box(225, 0), box(226, 1)]
+    assert BOXES == 40 and [boxes(i) for i in (box(1, 3), box(1, 0), lane(1, "Lane: a\n* [x] done\n  - [X] nested\n- [] no box\ntext - [ ] no box"))] == [3, 1, 2]
+    sized = [box(220, 16), box(221, 13), box(222, 16), box(223, 10), box(224, 1), box(225, 0), box(226, 1)]
     assert teams(sized, cap={"default": 2}) == [[220, 221, 223, 224], [222, 225, 226]], \
-        "9 + 8 + 6 + 1 = 24 boxes: #222 (9) is passed over twice and #225 has no room; they are the next bundle\n%s" % teams(sized, cap={"default": 2})
-    assert teams([box(230, 25), box(231, 1)], cap={"default": 2}) == [[230], [231]], "a head over 24 boxes starts alone"
-    assert teams([box(230, 24), box(231, 1)], cap={"default": 2}) == [[230], [231]] and teams([box(230, 23), box(231, 1)]) == [[230, 231]], "24 with the head"
-    long = [box(232, 12), box(233, 15, "Lane: app\nDepends on: #232"), box(234, 12, "Lane: app\nDepends on: #232")]
+        "16 + 13 + 10 + 1 = 40 boxes: #222 (16) is passed over twice and #225 has no room; they are the next bundle\n%s" % teams(sized, cap={"default": 2})
+    assert teams([box(230, 41), box(231, 1)], cap={"default": 2}) == [[230], [231]], "a head over 40 boxes starts alone"
+    assert teams([box(230, 40), box(231, 1)], cap={"default": 2}) == [[230], [231]] and teams([box(230, 39), box(231, 1)]) == [[230, 231]], "40 with the head"
+    long = [box(232, 20), box(233, 25, "Lane: app\nDepends on: #232"), box(234, 20, "Lane: app\nDepends on: #232")]
     got = {r[1]["number"]: (r[0], r[2]) for r in plan(long, set(), "v0.1", [], now)}
     assert got[233] == ("blocked", "  <- #232") and got[234] == ("READY", "  <- bundle #232"), "a chain joins only inside the box cap: #233 waits for the merge\n%s" % got
-    assert len(teams([box(n, 1) for n in range(300, 320)], cap={"default": 2})[0]) == BUNDLE, "small issues: the cap of 12 issues acts first"
+    assert len(teams([box(n, 1) for n in range(300, 330)], cap={"default": 2})[0]) == BUNDLE, "small issues: the cap of 20 issues acts first"
     print("--- a member may have a subset of the lanes of its head: a head of two lanes takes the issues of its lanes")
     duo = [lane(240, "Lane: store, store-schema"), lane(241, "Lane: store"), lane(242, "Lane: store-schema"), lane(243, "Lane: store-schema, store"),
            lane(244, "Lane: store, app"), lane(245, "Lane: app")]
@@ -1639,8 +1638,8 @@ def self_test():
         "lane store: #240", "lane store-schema: #240", "lane store: #241", "lane store-schema: #242"], "in flight: one worker, one place in each lane"
     assert teams([lane(250, "Lane: store"), lane(251, "Lane: store, store-schema"), lane(252, "Lane: store")], cap={"default": 2}) == [[250, 252], [251]], \
         "a head of one lane never takes an issue of two: that would take a place of a lane the bundle does not hold"
-    assert teams([box(253, 14, "Lane: store, app"), box(254, 6, "Lane: app"), box(255, 6, "Lane: store"), box(256, 4, "Lane: app")]) == [[253, 254, 256]], \
-        "the box cap holds for a head of two lanes: 14 + 6 + 4 = 24, and #255 (6) waits behind the place of the bundle in lane store"
+    assert teams([box(253, 24, "Lane: store, app"), box(254, 10, "Lane: app"), box(255, 10, "Lane: store"), box(256, 6, "Lane: app")]) == [[253, 254, 256]], \
+        "the box cap holds for a head of two lanes: 24 + 10 + 6 = 40, and #255 (10) waits behind the place of the bundle in lane store"
     print("--- a reporter issue has the Lane line of its reporter: the lane of the file of its failing test, or of the path of its job")
     with tempfile.TemporaryDirectory() as tmp:
         tree = {"crates/store/Cargo.toml": '[package]\nname = "bb-store"\n[[test]]\nname = "odd"\npath = "checks/odd.rs"\n', "crates/store/src/lib.rs": "",
@@ -1813,28 +1812,32 @@ def self_test():
         "chains of one length: the earlier stage is the head, and the later ones join it\n%s" % seen(rows)
     linked = [lane(750, "Lane: app", milestone=M2), lane(751, "Lane: app", milestone=v09), lane(752, "Lane: io\nDepends on: #751", milestone=v09),
               lane(753, "Lane: io\nDepends on: #752", milestone=v010), lane(754, "Lane: io\nDepends on: #751", milestone=v010),
-              lane(755, "Lane: app\nDepends on: #751", milestone=v010), box(756, 24, body="Lane: app", milestone=M2, labels=[{"name": "critical"}])]
-    linked += [box(757, 24, body="Lane: app", milestone=M2)] + [lane(n, "Lane: io\nDepends on: #757", milestone=M2) for n in range(758, 763)]  # 5 wait for it, a chain of 2
-    rows = built(linked, "v0.2", cap={"default": 1})
-    assert [r[1]["number"] for r in rows if r[1].get("team")] == [751] and rows[0][1]["team"] == [751, 755, 750], \
+              lane(755, "Lane: app\nDepends on: #751", milestone=v010), box(756, 40, body="Lane: app", milestone=M2, labels=[{"name": "critical"}])]
+    linked += [box(757, 40, body="Lane: app", milestone=M2)] + [lane(n, "Lane: io\nDepends on: #757", milestone=M2) for n in range(758, 763)]  # 5 wait for it, a chain of 2
+    busy_io = [lane(798, "Lane: io", milestone=M2, assignees=[{"login": "a"}])]  # no room there: the chain stays in its lane
+    rows = built(linked + busy_io, "v0.2", cap={"default": 1})
+    assert [r[1]["team"] for r in rows if r[1].get("team")] == [[751, 755, 750]], \
         "the head of the longest chain before an earlier stage and before critical; the issue that waits for it joins first\n%s" % seen(rows)
+    assert [(r[1]["team"][0], sorted(r[1]["team"])) for r in built(linked, "v0.2", cap={"default": 1}) if r[1].get("team")] == [(751, list(range(750, 756)))], \
+        "room in lane io: the whole chain of #751 is one bundle, across lanes, and #750 fills it\n%s" % seen(built(linked, "v0.2", cap={"default": 1}))
     assert [r[1]["number"] for r in plan(linked, set(), "v0.2", [], now, cap={"default": 1}, stages=long) if r[1].get("team")][0] == 756, \
         "no phase build: the earlier stage and critical first, as today"
-    room = [box(770, 8, body="Lane: app", milestone=v09), lane(771, "Lane: io\nDepends on: #770", milestone=v09), lane(772, "Lane: io\nDepends on: #771", milestone=v09),
-            box(773, 12, body="Lane: app", milestone=M2), box(774, 12, body="Lane: app", milestone=v09), lane(775, "Lane: io\nDepends on: #774", milestone=v09)]
-    assert [r[1]["team"] for r in built(room, "v0.2", cap={"default": 1}) if r[1].get("team")] == [[770, 774]], "room for one more: the longer chain, not the earlier stage"
+    room = [box(770, 14, body="Lane: app", milestone=v09), lane(771, "Lane: io\nDepends on: #770", milestone=v09), lane(772, "Lane: io\nDepends on: #771", milestone=v09),
+            box(773, 20, body="Lane: app", milestone=M2), box(774, 20, body="Lane: app", milestone=v09), lane(775, "Lane: io\nDepends on: #774", milestone=v09)]
+    assert [r[1]["team"] for r in built(room + busy_io, "v0.2", cap={"default": 1}) if r[1].get("team")] == [[770, 774]], "room for one more: the longer chain, not the earlier stage"
     ring = [lane(780, "Lane: app", milestone=M2), lane(781, "Lane: io\nDepends on: #780, #782", milestone=M2), lane(782, "Lane: io\nDepends on: #781", milestone=M2)]
     assert [(r[1]["number"], r[0]) for r in built(ring, "v0.2", cap={"default": 1})] == [(780, "READY"), (781, "blocked"), (782, "blocked")], "a Depends on cycle ends the chain"
     print("--- the phase build: a bundle takes first what names the same sections and files, and such an issue may bring its lane in")
     cite = lambda n, of, names: lane(n, "Lane: %s\n\n**Context.** %s" % (of, ", ".join("`%s`" % c for c in names)), milestone=M2)
     a, b, c = "docs/spec/cli.md#init", "crates/app/src/init.rs", "docs/spec/api.md#cut"
-    alike = [cite(800, "app", [a, b]), box(801, 12, body="Lane: app", milestone=M2), cite(802, "app", [c]), cite(803, "app", [a]),
-             cite(804, "io", [a, b]), cite(805, "io", [a]), box(806, 12, body="Lane: app\nSee `%s`" % a, milestone=M2)]
+    alike = [cite(800, "app", [a, b]), box(801, 20, body="Lane: app", milestone=M2), cite(802, "app", [c]), cite(803, "app", [a]),
+             cite(804, "io", [a, b]), cite(805, "io", [a]), box(806, 20, body="Lane: app\nSee `%s`" % a, milestone=M2)]
     first = lambda rows: next(r[1]["team"] for r in rows if r[1]["number"] == 800)
     assert first(built(alike, "v0.2", cap={"default": 9}))[:2] == [800, 804], "two in common, of another lane: the first to join"
     assert set(first(built(alike, "v0.2", cap={"default": 9}))) == {800, 802, 803, 804, 805, 806}, \
-        "#806 takes the room before #801 (the same size, nothing in common); #805 (one in common) joins in the lane that #804 brought\n%s" % first(built(alike, "v0.2", cap={"default": 9}))
-    assert first(built([i for i in alike if i["number"] != 804], "v0.2", cap={"default": 9})) == [800, 803, 806, 802], "one in common brings no lane"
+        "#806 takes the room before #801 (the same size, nothing in common)\n%s" % first(built(alike, "v0.2", cap={"default": 9}))
+    assert first(built([cite(800, "app", [a]), cite(807, "io", [a]), cite(808, "io", [c])], "v0.2", cap={"default": 9})) == [800, 807, 808], "one in common brings its lane, and the lane its other issues"
+    assert first(built([cite(800, "app", [a]), cite(808, "web", [c])], "v0.2", cap={"default": 9})) == [800], "nothing in common brings no lane"
     full_io = [lane(799, "Lane: io", milestone=M2, assignees=[{"login": "a"}])] + alike
     assert 804 not in first(built(full_io, "v0.2", cap={"default": 9, "io": 1})), "no room in its lane: it does not join"
     assert 804 not in next(r[1]["team"] for r in plan(alike, set(), "v0.2", [], now, cap={"default": 9}) if r[1]["number"] == 800), "no phase build: as today"
