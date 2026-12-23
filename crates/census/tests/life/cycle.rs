@@ -651,12 +651,12 @@ async fn refused_never_judges() {
 
 // Property: after 7 days of HTTP 403 alone the pause of the host is 24 h, written into the rows of all its relays, so a
 // relay gets one connection a day from the census. The stand-in for collect dials only when the test says so: that
-// collect drops the actors of the host, which else dial at the end of each pause, is #645. The line reads "(HTTP 403;
-// one connection a day)", and with `cf-mitigated` "blocked by the CDN's bot protection". A relay of the same host keeps
-// the live socket of collect, which delivers, stays `up` and has no such line. The first 101 ends the pause and the run
-// of refusals of the host: the next refusal pauses the host for 60 s, not for the wait that the run had reached. A
-// first answer of 429 that asks for 24 h ends the rule too, and its pause is the relay's own: the judgement of that
-// round does not take it away, and the next refusal doubles its wait, up to 6 h.
+// collect drops the actors of the host is a property of collect (docs/spec/collect.md#backoff, rule 7). The line reads
+// "(HTTP 403; one connection a day)", and with `cf-mitigated` "blocked by the CDN's bot protection". A relay of the
+// same host keeps the live socket of collect, which delivers, stays `up` and has no such line. The first 101 ends the
+// pause and the run of refusals of the host: the next refusal pauses the host for 60 s, not for the wait that the run
+// had reached. A first answer of 429 that asks for 24 h ends the rule too, and its pause is the relay's own: the
+// judgement of that round does not take it away, and the next refusal doubles its wait, up to 6 h.
 // Source of truth: docs/spec/census.md#exit-tests (`cycle::blocked_403_daily`), #refusals, docs/spec/collect.md#backoff
 // (rule 7, "no quiet time"); the pause read with SQL and the connections that the replay relays counted.
 #[tokio::test]
