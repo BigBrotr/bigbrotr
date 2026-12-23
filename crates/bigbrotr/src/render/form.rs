@@ -20,12 +20,107 @@ pub(crate) const DASH: &str = "—";
 /// The separator between the parts of a line.
 pub(crate) const DOT: &str = " · ";
 
+/// The columns of a terminal that every text fits (docs/spec/cli.md#first-screen).
+pub(crate) const WIDTH: usize = 80;
+
+/// The most characters of one item of `first_items`.
+const ITEM: usize = 60;
+
 const DAY_MS: i64 = 86_400_000;
 
 /// `3.0 M`.
 pub(crate) fn millions(n: u64) -> String {
     let tenths = (n + 50_000) / 100_000;
     format!("{}.{} M", tenths / 10, tenths % 10)
+}
+
+/// An estimate of a count: two digits, with `k`, `M` or `billion`: `3.0 M`, `26 M`, `530 k`.
+pub(crate) fn about(n: u64) -> String {
+    two_digits(
+        n,
+        &[
+            (1_000_000_000, " billion"),
+            (1_000_000, " M"),
+            (1_000, " k"),
+        ],
+        "",
+    )
+}
+
+/// An estimate of a size: two digits: `2.2 TB`, `530 GB`.
+pub(crate) fn about_bytes(n: u64) -> String {
+    let units = [
+        (1_000_000_000_000, " TB"),
+        (1_000_000_000, " GB"),
+        (1_000_000, " MB"),
+        (1_000, " KB"),
+    ];
+    two_digits(n, &units, " B")
+}
+
+/// `n` rounded half up to two digits, in the largest of `units` that it reaches; below them all in `least`.
+fn two_digits(n: u64, units: &[(u64, &str)], least: &str) -> String {
+    let mut step = 1_u64;
+    while n / step >= 100 {
+        step *= 10;
+    }
+    let n = (n / step + u64::from(n % step >= step.div_ceil(2))).saturating_mul(step);
+    match units.iter().find(|(unit, _)| n >= *unit) {
+        Some((unit, name)) if n < 10 * unit => {
+            format!("{}.{}{name}", n / unit, n % unit / (unit / 10))
+        }
+        Some((unit, name)) => format!("{}{name}", thousands(n / unit)),
+        None => format!("{n}{least}"),
+    }
+}
+
+/// A list on a terminal: its count and its first three items, `200 relays: a, b, c … 197 more`; `--json` and a pipe
+/// have it whole.
+pub(crate) fn first_items(noun: &str, items: &[&str]) -> String {
+    let shown: Vec<String> = items.iter().take(3).map(|i| inert_cut(i, ITEM)).collect();
+    let plural = if items.len() == 1 { "" } else { "s" };
+    let mut text = format!(
+        "{} {noun}{plural}: {}",
+        thousands_of(items.len()),
+        shown.join(", ")
+    );
+    if items.len() > shown.len() {
+        let _ = write!(text, " … {} more", thousands_of(items.len() - shown.len()));
+    }
+    text
+}
+
+fn thousands_of(n: usize) -> String {
+    thousands(u64::try_from(n).unwrap_or(u64::MAX))
+}
+
+/// `text` in lines of at most `width` characters, broken at its spaces; a word that is wider, such as a path, goes on
+/// in the next line, so no character is lost.
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut column = 0;
+    for word in text.split(' ') {
+        let chars = word.chars().count();
+        if column > 0 && column + 1 + chars > width {
+            lines.push(String::new());
+            column = 0;
+        }
+        if let Some(line) = lines.last_mut().filter(|_| column > 0) {
+            line.push(' ');
+            column += 1;
+        }
+        for c in word.chars() {
+            if column == width {
+                lines.push(String::new());
+                column = 0;
+            }
+            if let Some(line) = lines.last_mut() {
+                line.push(c);
+            }
+            column += 1;
+        }
+    }
+    lines
 }
 
 /// Bytes as GB with two decimals, the form of the shares table (docs/spec/config.md#shares).
@@ -358,8 +453,8 @@ impl Listing {
 #[cfg(test)]
 mod tests {
     use super::{
-        Style, between, bytes, first_width, gb, gb_short, gb1, milli, millions, second, size, span,
-        thousands, window,
+        Style, about, about_bytes, between, bytes, first_items, first_width, gb, gb_short, gb1,
+        milli, millions, second, size, span, thousands, window, wrap,
     };
 
     // Property: sizes and counts round to their last digit, half up, in the units of 10^3: GB = 10^9 B. Source of truth:
@@ -378,6 +473,52 @@ mod tests {
         assert_eq!(millions(2_950_000), "3.0 M");
         assert_eq!(thousands(1_234_567), "1,234,567");
         assert_eq!(thousands(999), "999");
+    }
+
+    // Property: an estimate has two digits, rounded half up, also where the rounding reaches the next unit, at 0 and at
+    // u64::MAX. Source of truth: docs/spec/cli.md#first-screen (`about 2.2 TB`) and #output (`k`, `M`, then "billion";
+    // KB = 10^3 B), by hand.
+    #[test]
+    fn estimates_have_two_digits() {
+        for (n, want) in [
+            (0, "0"),
+            (42, "42"),
+            (456, "460"),
+            (996, "1.0 k"),
+            (2_549, "2.5 k"),
+            (26_400_000, "26 M"),
+            (3_000_000, "3.0 M"),
+            (999_999, "1.0 M"),
+            (1_710_000_000, "1.7 billion"),
+        ] {
+            assert_eq!(about(n), want, "{n}");
+        }
+        assert_eq!(about_bytes(2_209_000_000_000), "2.2 TB");
+        assert_eq!(about_bytes(534_999_999_999), "530 GB");
+        assert_eq!(about_bytes(7), "7 B");
+        assert_eq!(about_bytes(u64::MAX), "18,000,000 TB");
+    }
+
+    // Property: a line holds at most `width` characters and the lines joined with spaces are the text; a word wider than
+    // a line starts on a line of its own and goes on in the next ones, with every character. A list shows its count and
+    // at most three items, each cut at 60 characters. Source of truth: docs/spec/cli.md#first-screen, rule 1 and its
+    // example, counted by hand.
+    #[test]
+    fn lines_and_lists_fit() {
+        assert_eq!(wrap("a → bc de", 6), ["a → bc", "de"]);
+        assert_eq!(wrap("a /long/paths b", 5), ["a", "/long", "/path", "s b"]);
+        assert_eq!(wrap("abcde f", 5), ["abcde", "f"]);
+        assert_eq!(wrap("àèìòù→", 5), ["àèìòù", "→"]);
+        assert_eq!(wrap("", 5), [""]);
+        assert_eq!(first_items("relay", &["a"]), "1 relay: a");
+        assert_eq!(first_items("relay", &["a", "b", "c"]), "3 relays: a, b, c");
+        assert_eq!(
+            first_items("relay", &["a", "b", "c", "d", "e"]),
+            "5 relays: a, b, c … 2 more"
+        );
+        let long = "x".repeat(61);
+        let shown = first_items("relay", &[&long]);
+        assert_eq!(shown, format!("1 relay: {}…", "x".repeat(59)));
     }
 
     // Property: the first column of a list of URLs is as wide as its longest text in characters, not in bytes, and at

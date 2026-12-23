@@ -62,8 +62,7 @@ use tokio::time::Instant;
 
 use crate::cli::{Failure, Out};
 use crate::config::kinds::{self, Kinds, Left};
-use crate::config::{self, Config, Relays, seeds::Seeds};
-use crate::date::Date;
+use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
 use crate::metrics::Handles;
 
 pub(crate) use health::{cause, health, readiness};
@@ -124,21 +123,18 @@ impl From<Error> for Ended {
 /// valid for it; 1 when the database has another collect or an engine stays unreachable (docs/spec/cli.md#short-commands).
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
-    let checked = config::check(path, Date::today(), Seeds::load());
-    let Some((config, derived)) = checked.valid else {
-        let detail: Vec<String> = checked.errors.iter().map(|f| f.message.clone()).collect();
-        return Failure::config(
-            format!("{} is not valid", path.display()),
-            detail.join("; "),
-            vec![format!("bigbrotr config check {}", path.display())],
-        )
-        .print(out);
+    let Start { config, derived } = match config::start(path, Service::Collect, Seeds::load(), out)
+    {
+        Ok(start) => start,
+        Err(code) => return code,
     };
-    // `config check` gives a "discovered" file as `unbuilt`, never as `valid` (`config::build::refusal`), and refuses
-    // every rule set that core's resolver refuses, so the `else` never runs.
-    let (Relays::Listed(list), Ok(policy)) = (&config.relays, policy(&config.kinds)) else {
+    // The start refuses a "discovered" file (`config::build::refusal`) and every rule set that core's resolver refuses,
+    // and collect reads `relays` and `memory`, so the `else` never runs.
+    let (Relays::Listed(list), Ok(policy), Some(derived)) =
+        (&config.relays, policy(&config.kinds), derived)
+    else {
         return Failure::internal(
-            "a valid file gives no relay list or kind policy".into(),
+            "a valid file gives no relay list, kind policy or shares".into(),
             String::new(),
         )
         .print(out);
@@ -177,7 +173,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     let tally = stages::Tally::new(
         crate::date::now_ms(),
-        &stages::since_text(config.since),
+        &config.since.to_string(),
         derived.split.collect,
     );
     match runtime.block_on(run(
@@ -1117,7 +1113,7 @@ fn logged(config: &Config, listed: &[RelayUrl], since: Option<u64>) -> ConfigSta
         ("networks", networks.into()),
         ("provenance", serde_json::json!(provenance)),
         ("relays", relays.into()),
-        ("since", stages::since_text(config.since).into()),
+        ("since", config.since.to_string().into()),
     ]
     .into();
     ConfigStart {
@@ -1578,7 +1574,7 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let checked = config::check(
             &path,
-            Date::parse_day("2027-01-21").unwrap(),
+            crate::date::Date::parse_day("2027-01-21").unwrap(),
             Some(Ok(seeds)),
         );
         std::fs::remove_file(&path).unwrap();

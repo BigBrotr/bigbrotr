@@ -300,6 +300,7 @@ dependencies = [
  "bigbrotr-store",
  "clap",
  "clickhouse",
+ "hex",
  "serde",
  "serde_json",
  "tokio",

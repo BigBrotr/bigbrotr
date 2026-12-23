@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::{RelayId, unix_ms};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{Client, GenericClient};
 
@@ -277,7 +277,7 @@ async fn checkpoint(store: &Store) -> Result<Option<Checkpoint>, Error> {
 
 /// Writes `c` into the newest job row `canon`, or into a new one when there is none.
 async fn set_checkpoint(store: &Store, c: Checkpoint) -> Result<(), Error> {
-    let at = UNIX_EPOCH + Duration::from_millis(c.at_ms.unsigned_abs());
+    let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(c.at_ms).unwrap_or(0));
     job::set_position(store.postgres(), JOB, &serde_json::json!(c), at).await
 }
 
@@ -367,9 +367,7 @@ pub async fn reload(
 /// alias decision of the user newer than the loaded version. Triggers 2 and 3 (an import, `rebuild`) belong
 /// to their callers.
 pub async fn daily(store: &Store, now: SystemTime) -> Result<Daily, Error> {
-    let now_ms = now
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let now_ms = unix_ms(now);
     // `max(version)` first, then the written map up to it: a version that another writer adds between the two reads
     // is not taken as loaded.
     let (newest, _) = version(store).await?;

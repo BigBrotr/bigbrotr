@@ -327,7 +327,7 @@ fn at(t: u64, n: usize) -> Vec<u64> {
 #[test]
 fn slices_pack_hours() {
     const H: u64 = 3600;
-    let slice = |a, b| Slice { a, b };
+    let slice = Slice::new;
     let cases: [Case; 7] = [
         ("no row", vec![], vec![]),
         (

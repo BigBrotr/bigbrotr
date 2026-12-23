@@ -13,11 +13,19 @@ use crate::alerts::Previous;
 use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Failure, Global, Out};
 use crate::collect::{Signals, Stopped};
-use crate::{config, date};
+use crate::config;
 use tick::Maintain;
 
 /// The tick of maintain, as the tick of every role (docs/spec/code.md#roles).
 const TICK: Duration = Duration::from_secs(10);
+
+/// The name of the installation in notifications (docs/spec/config.md#identity). `folder` is `BIGBROTR_INSTANCE`:
+/// `init` writes the name of the install folder; a hand-made `.env` without it still names the installation.
+pub(crate) fn instance(config: &config::Config, folder: Option<String>) -> String {
+    let name = config.identity.name.clone();
+    name.or_else(|| folder.filter(|f| !f.trim().is_empty()))
+        .unwrap_or_else(|| "bigbrotr".to_owned())
+}
 
 /// The role: the targets of the alerts and the configuration first, so a broken secret file or `bigbrotr.toml`
 /// stops it with exit 2 before any engine is asked (docs/spec/security.md#secrets); then the start, and one tick
@@ -36,39 +44,21 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             .print(out);
         }
     };
-    let checked = config::check(
-        &global.config,
-        date::Date::today(),
-        config::seeds::Seeds::load(),
-    );
-    let Some((config, derived)) = checked.valid.or(checked.unbuilt) else {
-        return Failure::config(
-            format!(
-                "{} has an error, so maintain does not start",
-                global.config.display()
-            ),
-            checked
-                .errors
-                .first()
-                .map_or_else(String::new, |f| f.message.clone()),
-            vec![format!(
-                "bigbrotr config check -c {}",
-                global.config.display()
-            )],
-        )
-        .print(out);
+    let seeds = config::seeds::Seeds::load();
+    let config::Start { config, derived } =
+        match config::start(&global.config, config::Service::Maintain, seeds, out) {
+            Ok(start) => start,
+            Err(code) => return code,
+        };
+    // maintain reads `relays` and `memory`, so the `else` never runs.
+    let Some(derived) = derived else {
+        return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    // `init` writes the name of the install folder; a hand-made `.env` without it still names the installation.
-    let instance = config
-        .identity
-        .name
-        .clone()
-        .or_else(|| env("BIGBROTR_INSTANCE").filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| "bigbrotr".to_owned());
+    let instance = instance(&config, env("BIGBROTR_INSTANCE"));
     let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN) {
         Ok(c) => c,
         Err(why) => {
