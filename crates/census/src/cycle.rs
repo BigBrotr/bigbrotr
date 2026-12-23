@@ -67,6 +67,8 @@ pub const SLICE_MS: i64 = 300_000;
 /// docs/spec/census.md#health-evidence): collect writes the `live` row of a slice once the slice has ended, and the
 /// `read` row of a connection when its answer came, each in an epoch of up to 10 s.
 pub const EVIDENCE_WAIT_MS: i64 = 60_000;
+/// How often the loop looks whether the clock was set back.
+const BACK_EVERY: Duration = Duration::from_secs(1);
 /// The first wait before the last reads of a judged round are made again; each next one doubles, up to `RETRY_MAX`.
 const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_MAX: Duration = Duration::from_secs(5);
@@ -87,6 +89,14 @@ pub fn next_start(finished: i64, now_ms: i64) -> i64 {
         finished
     } else {
         now_ms
+    }
+}
+
+/// Ends when `clock` stands more than a slice before `started`, the start of the open round: it was ahead and is set
+/// right. Each wait of the round is for a time of the clock before, which can be hours away.
+async fn set_back(clock: &dyn Clock, started: i64) {
+    while clock.now_ms() >= started.saturating_sub(SLICE_MS) {
+        tokio::time::sleep(BACK_EVERY).await;
     }
 }
 
@@ -135,6 +145,8 @@ pub async fn rounds<R: Resolve + Sync>(
     let mut judge = Judge::default();
     let seeds = canary.seeds().to_vec();
     let mut tor_works = true;
+    // Whether the clock was right in the round before, as far as the census knows.
+    let mut right = true;
     let mut started = clock.now_ms();
     // The rows of the last probe: their time is after the end of the round that it ended.
     let mut probed: Vec<CheckRow> = Vec::new();
@@ -250,6 +262,17 @@ pub async fn rounds<R: Resolve + Sync>(
         };
         let closed = tokio::select! {
             () = &mut stop => return Ok(()),
+            () = set_back(clock, started) => {
+                tracing::warn!(
+                    "census round {number}: the clock was set back: this round is not stored, the next one starts now"
+                );
+                // What is known of the rounds before has the times of the clock before.
+                (judge, right) = (Judge::default(), true);
+                net.clock_set_back();
+                probed.clear();
+                started = clock.now_ms();
+                continue;
+            }
             closed = closed => closed,
         };
         // From the write of the changes on, the round is stored: a stop does not cut the write, nor does a failed read
@@ -283,6 +306,12 @@ pub async fn rounds<R: Resolve + Sync>(
         let clock_offset_s = net.clock_offset_s();
         if let Some(s) = clock_offset_s.filter(|_| !may_sign(clock_offset_s)) {
             tracing::warn!("census round {number}: clock off by {s} s: nothing is signed");
+        }
+        // The checks have the times of that clock, and those of the round after can come from before it was set right:
+        // no 30166 tells them.
+        let was_right = std::mem::replace(&mut right, may_sign(clock_offset_s));
+        if !(right && was_right) {
+            judge.forget();
         }
         let place = vantage.clone();
         let row = RoundRow {

@@ -298,7 +298,8 @@ impl Monitor {
         let rounds = store.rounds(from, system_time(now_ms)).await?;
         let unknown_rounds: HashSet<u32> = rounds
             .iter()
-            .filter(|r| r.unknown)
+            // A wrong clock is a fault of this host too: the checks of such a round have wrong times.
+            .filter(|r| r.unknown || !may_sign(r.clock_offset_s))
             .map(|r| r.round)
             .collect();
         let due: Vec<Observed<'_>> = registry
@@ -331,7 +332,9 @@ impl Monitor {
             .collect();
         for part in due.chunks(PART) {
             let keys: Vec<_> = part.iter().map(|r| (r.id, r.host)).collect();
-            let facts = store.published_facts(&keys, from, &editions).await?;
+            let mut facts = store.published_facts(&keys, from, &editions).await?;
+            // A clock that was ahead left rows of a time that is still to come.
+            facts.checks.retain(|c| c.at_ms <= now_ms);
             let of_edition = |edition: &Option<String>| -> Vec<IpInfoRow> {
                 let rows = facts.ip_info.iter();
                 let rows = rows.filter(|i| edition.as_ref() == Some(&i.edition));

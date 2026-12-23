@@ -42,7 +42,7 @@ pub const AGAIN_MS: i64 = 3_600_000;
 /// A discovery source that names an `expired` candidate this much after it expired makes it `waiting` again (start value,
 /// docs/spec/census.md#validation).
 pub const MENTION_MS: i64 = 30 * 86_400_000;
-/// The candidates of one pass at most: the oldest due ones first.
+/// The candidates of one network in one pass at most: the oldest due ones first.
 pub const PASS_MAX: u32 = 1_000;
 /// The Tor hosts of a pass at once: half of the places on Tor stay with the checks of the rounds, for which a full
 /// queue of attempts, of up to 40 s each, would be a wait of minutes.
@@ -258,12 +258,16 @@ pub async fn pass<A: Asks>(
     clock: &dyn chain::Clock,
 ) -> Result<Tally, Error> {
     let start = clock.now_ms();
-    let networks = [Network::Clearnet, Network::Tor].into_iter();
-    let networks: Vec<Network> = networks.filter(|n| tester.asks.dials(*n)).collect();
-    let due = store
-        .due_candidates(system_time(start), &networks, PASS_MAX)
-        .await
-        .map_err(Error::Store)?;
+    let mut due = Vec::new();
+    // Each network by itself: an attempt on Tor can take 40 s, and a backlog of them would leave no place to clearnet.
+    for network in [Network::Clearnet, Network::Tor] {
+        if tester.asks.dials(network) {
+            let read = store
+                .due_candidates(system_time(start), &[network], PASS_MAX)
+                .await;
+            due.extend(read.map_err(Error::Store)?);
+        }
+    }
     if due.is_empty() {
         return Ok(Tally::default());
     }

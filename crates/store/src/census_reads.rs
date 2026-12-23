@@ -115,6 +115,7 @@ pub struct Round {
     pub v6: bool,
     pub vantage: String,
     pub vantage_asn: Option<u32>,
+    pub clock_offset_s: Option<i64>,
 }
 
 /// The census `read` rows of one relay with one result, in a range: the counts that choose the canary pool.
@@ -427,6 +428,7 @@ impl Store {
             families_word: String,
             vantage: String,
             vantage_asn: Option<u32>,
+            clock_offset_s: Option<i64>,
         }
         let at = "read the rounds of a range";
         let rows: Vec<R> = ch
@@ -434,7 +436,7 @@ impl Store {
                 "SELECT round, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(finished) AS finished_ms, toString(canary) AS canary_word, \
                    toString(status) AS status_word, subjects, toString(families) AS families_word, vantage, \
-                   vantage_asn \
+                   vantage_asn, clock_offset_s \
                  FROM rounds \
                  WHERE started < fromUnixTimestamp64Milli(?) AND finished > fromUnixTimestamp64Milli(?) \
                  ORDER BY round",
@@ -458,6 +460,7 @@ impl Store {
                 v6: r.families_word.contains("v6"),
                 vantage: r.vantage,
                 vantage_asn: r.vantage_asn,
+                clock_offset_s: r.clock_offset_s,
             })
             .collect())
     }

@@ -244,6 +244,11 @@ impl<R> Net<R> {
         self.offsets.seconds(self.clock.now())
     }
 
+    /// The clock of this host was set back: its offset is not known until enough hosts say a time again.
+    pub(crate) fn clock_set_back(&self) {
+        self.offsets.clear();
+    }
+
     /// The key of the write probe, when it is on.
     pub(crate) fn probe_key(&self) -> Option<&Signer> {
         self.probe.as_ref()

@@ -822,7 +822,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.9 | `search::analyzer_v1_vectors` | [api.md#search](api.md#search) |
 | v0.9 | `config::search_cost`, `search::memory_stop` | [config.md#search-cost](config.md#search-cost), [config.md#search-guard](config.md#search-guard) |
 | v0.5 | `own_events::one_per_address`, `own_events::retry_same_bytes`, `own_events::send_gives_up_event_stays`, `own_events::expired_removed`, `own_events::a_rest_for_each_publication`, `own_events::earlier_key_is_gone` | [nip66.md#own-events](nip66.md#own-events) |
-| v0.5 | `own_events::no_signing_when_off`, `probe::no_write_when_clock_off`, `clock::offset_from_dates` | [census.md#clock](census.md#clock) |
+| v0.5 | `own_events::no_signing_when_off`, `own_events::a_wrong_time_is_never_signed`, `own_events::signs_again_once_the_clock_is_set_back`, `probe::no_write_when_clock_off`, `clock::offset_from_dates` | [census.md#clock](census.md#clock) |
 | v0.9 | `own_events::served_equals_pushed`, `own_events_not_writable` | [api.md#archive-relay](api.md#archive-relay) |
 | v0.10 | `follow_span_equals_direct`, `author_counts_equals_direct`, `zap_amount_vectors`, `zap_month_equals_direct`, `rank_equals_reference`, `rank_at_past_cut`, `rank::threads_same_bytes`, `rank_no_output_without_convergence`, `rank_over_bound_does_not_run`, `rank::walk_vectors`, `rank::walks_threads_same_counts` | [statistics.md#v010](statistics.md#v010) |
 | v0.10 | `nip85::derivation_vectors`, `nip85::event_vector`, `nip85::changed_only`, `nip85::leave_floor_deletes`, `nip85::served_equals_pushed`, `nip85::floor_set_complete`, `nip85::no_event_below_floor`, `nip85::off_signs_nothing`, `nip85::key_separation`, `nip85::seed_change_new_key` | [nip85.md#tests](nip85.md#tests) |

@@ -309,7 +309,8 @@ async fn hosts_behind(w: &World, net: &Handle, from: usize, off_s: i64) {
 }
 
 // Property: while the hosts that the census asks say that its clock is 61 s ahead, no own event is signed, and the
-// `rounds` rows hold the offset; an event signed before still goes out. At 60 s the next judged round signs all of them.
+// `rounds` rows hold the offset; an event signed before still goes out. At 60 s the next judged round signs what says no
+// time of a check, and each 30166 comes with the next check of its relay.
 // Source of truth: docs/spec/nip66.md#enable ("The clock"), docs/spec/census.md#clock; the times that the replay relays
 // say, the rows read with SQL.
 #[tokio::test]
@@ -336,18 +337,104 @@ async fn no_signing_when_off() {
     w.judge(T0 + 2 * SLICE_MS).await;
     w.judge(T0 + 3 * SLICE_MS).await;
     let signed = stored(&w, key(KEY)).await;
-    let reports = signed.keys().filter(|a| a.starts_with("30166:ws://h"));
-    assert_eq!(reports.count(), 24, "{:?}", signed.keys());
     for addr in ["0:", "10002:", "10166:"] {
         assert!(signed.contains_key(addr), "{addr}");
     }
+    assert_eq!(reports(&w).await, []);
+    // The next check of each relay is 30 min after the first ones.
+    w.judge(T0 + 6 * SLICE_MS).await;
+    w.judge(T0 + 7 * SLICE_MS).await;
+    assert_eq!(reports(&w).await.len(), 24);
     let offsets: Vec<Option<i64>> =
         w.db.clickhouse()
             .query("SELECT clock_offset_s FROM rounds ORDER BY round")
             .fetch_all()
             .await
             .unwrap();
-    assert_eq!(offsets, [Some(61), Some(61), Some(60)]);
+    assert_eq!(offsets, [61, 61, 60, 60, 60].map(Some));
+    w.stop().await;
+}
+
+/// The 30166 of `key(KEY)` as they are stored: the host of the relay and the `created_at` of each.
+async fn reports(w: &World) -> Vec<(String, i64)> {
+    let signed = stored(w, key(KEY)).await;
+    let reports = signed.iter().filter(|(a, _)| a.starts_with("30166:ws://h"));
+    let host = |a: &str| {
+        a["30166:ws://".len()..]
+            .split('.')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    reports
+        .map(|(a, e)| (host(a), e.created_at.cast_signed()))
+        .collect()
+}
+
+// Property: once a clock that was 2 h behind is set right, no event tells a check of the wrong time: the 30166 that are
+// signed are those of the relays checked since, at the time of these checks. Source of truth: docs/spec/nip66.md#enable
+// ("The clock": `created_at` would be wrong), docs/spec/census.md#clock; the times written here.
+#[tokio::test]
+async fn a_wrong_time_is_never_signed() {
+    let mut w = World::new().await;
+    let net = Server::spawn(replay(25, Vec::new())).await.unwrap();
+    let out = publish_relay(&w, &net, 24, "out.test");
+    hosts_behind(&w, &net, 0, -7_200).await;
+    w.publish = Some((KEY, settings(&[&out])));
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    assert!(stored(&w, key(KEY)).await.is_empty(), "the clock is off");
+
+    // A new relay is checked at once, the first 12 at their next point, 25 min later.
+    let right = T0 + 2 * HOUR + SLICE_MS;
+    hosts_behind(&w, &net, 12, 0).await;
+    w.judge(right).await;
+    w.judge(right + SLICE_MS).await;
+    let signed = reports(&w).await;
+    let old: Vec<_> = signed
+        .iter()
+        .filter(|(_, at)| *at < right / 1_000)
+        .collect();
+    assert!(old.is_empty(), "signed with a time 2 h ago: {old:?}");
+    assert_eq!(signed.len(), 12);
+    w.stop().await;
+}
+
+// Property: a clock that was 2 h ahead and is set right, so 2 h back, ends the open round: the next one starts at the
+// right time, judges also the relays that the wrong time validated, and its events are signed with the right time.
+// Source of truth: docs/spec/census.md#clock and docs/spec/deploy.md ("Clock offset": the census signs again after one
+// round with the right clock); the times written here.
+#[tokio::test]
+async fn signs_again_once_the_clock_is_set_back() {
+    let mut w = World::new().await;
+    let net = Server::spawn(replay(25, Vec::new())).await.unwrap();
+    let out = publish_relay(&w, &net, 24, "out.test");
+    hosts_behind(&w, &net, 0, 7_200).await;
+    w.publish = Some((KEY, settings(&[&out])));
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    assert!(stored(&w, key(KEY)).await.is_empty(), "the clock is off");
+
+    let right = T0 + SLICE_MS + MIN - 2 * HOUR;
+    hosts_behind(&w, &net, 12, 0).await;
+    w.clock.set(right);
+    w.opened(T0 + 2 * SLICE_MS - 2 * HOUR).await;
+    w.judge(T0 + 2 * SLICE_MS - 2 * HOUR).await;
+    let signed = reports(&w).await;
+    let of_right = |at: i64| (right / 1_000..=right / 1_000 + 300).contains(&at);
+    assert!(signed.iter().all(|(_, at)| of_right(*at)), "{signed:?}");
+    assert_eq!(signed.len(), 12);
+
+    // The first 12 have rows of a time that is still to come: no event tells them.
+    w.judge(T0 - 90 * MIN).await;
+    w.judge(T0 - 90 * MIN + SLICE_MS).await;
+    assert_eq!(reports(&w).await.len(), 24);
+    for (addr, event) in stored(&w, key(KEY)).await {
+        let told = event.tags.iter().filter(|t| t[0] == "c");
+        for time in told.filter_map(|t| t.get(3)?.parse::<u64>().ok()) {
+            assert!(time <= event.created_at + 300, "{addr}: {:?}", event.tags);
+        }
+    }
     w.stop().await;
 }
 

@@ -217,6 +217,19 @@ mod monitor {
         }
     }
 
+    /// A clock that goes on by 10 s each time it is read.
+    struct Passing(AtomicI64);
+
+    impl chain::Clock for Passing {
+        fn now_ms(&self) -> i64 {
+            self.0.fetch_add(10_000, Ordering::SeqCst)
+        }
+
+        fn until(&self, _at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
     async fn dialer(
         db: &TempDb,
         clock: &Manual,
@@ -788,6 +801,34 @@ mod monitor {
         assert_eq!(checked.unwrap().rows.iter().filter(opened).count(), 60);
         assert_eq!(tally.passed, 30);
         assert_eq!(proxy.open().1, 20);
+    }
+
+    // Property: a backlog of Tor candidates, as a time with Tor off leaves it, holds back no clearnet candidate: with
+    // 1,000 older ones due, as many as a pass takes, the next pass validates it. Source of truth:
+    // docs/spec/census.md#networks ("Tor off by default": they stay due); the tally of the pass.
+    #[tokio::test]
+    async fn tor_backlog_beside_clearnet() {
+        let net = replay(1).await;
+        let proxy = Proxy::to(net.addr(0)).await;
+        let w = World::new(tor(&proxy), "").await;
+        // Each dial ends at once: no proxy takes it.
+        drop(proxy);
+        w.hosts.set("new.test", &[Ipv4Addr::LOCALHOST]);
+        let new = canonical(&format!("ws://new.test:{}", net.addr(0).port())).unwrap();
+        w.candidates(&[new]).await;
+        let onions: Vec<String> = (0..1_000).map(|n| onion(n).as_str().to_owned()).collect();
+        let before = SystemTime::UNIX_EPOCH + Duration::from_millis((T0 - HALF).cast_unsigned());
+        let sql = "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, \
+              next_attempt_at, status) SELECT unnest($1::text[]), 'tor', $2, 'seed', $2, $2, 'waiting'";
+        w.db.postgres()
+            .execute(sql, &[&onions, &before])
+            .await
+            .unwrap();
+        // The pass ends after 30 attempts: each one takes 10 s, as one on Tor can.
+        let clock = Passing(AtomicI64::new(T0));
+        let tester = Tester::new(&w.net);
+        let tally = validate::pass(&tester, &w.store, w.held.lock(), &clock).await;
+        assert_eq!(tally.unwrap().passed, 1);
     }
 
     // Property: a database that the census may not open is read as soon as it may, though the time of the file is the same:

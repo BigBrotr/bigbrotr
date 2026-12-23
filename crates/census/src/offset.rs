@@ -33,6 +33,12 @@ impl Offsets {
         hosts.insert(host.to_owned(), (now, offset_ms));
     }
 
+    /// The clock of this host was set to another time: what the hosts said beside the one before counts no more.
+    pub(crate) fn clear(&self) {
+        let mut hosts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        hosts.clear();
+    }
+
     /// The offset at `now` in whole seconds, above 0 when the clock of this host is ahead; `None`: too few hosts said a
     /// time, so it is not known.
     pub(crate) fn seconds(&self, now: Duration) -> Option<i64> {
