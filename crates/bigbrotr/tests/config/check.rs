@@ -628,6 +628,69 @@ fn refusals_exit_2() {
     assert_eq!(doc["ok"], false);
 }
 
+/// Property: no message and no row of `config check` shows the secret path of a relay, in the text and in the document: in
+/// a list that is right, a URL written twice, a list that is no list, an entry that is no text, and an entry that the URL
+/// rules refuse, whose path is not shown at all. A path that is no secret stays. Source of truth: rule R11 of
+/// docs/spec/census.md#url-rules and "No message shows a credential" of docs/spec/config.md#errors; the token is
+/// written here.
+#[test]
+fn secret_relay_path_is_not_shown() {
+    const TOKEN: &str = "k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad";
+    let url = format!("wss://nwc.example.com/{TOKEN}");
+    let hidden = "wss://nwc.example.com/…";
+    for (name, relays, code, said) in [
+        (
+            "right",
+            format!("[\"{url}\", \"wss://a.example.com/room\"]"),
+            0,
+            "wss://a.example.com/room",
+        ),
+        (
+            "twice",
+            format!("[\"{url}\", \"{url}/\"]"),
+            0,
+            "the second is ignored",
+        ),
+        ("text", format!("\"{url}\""), 2, "wrong type"),
+        ("nested", format!("[[\"{url}\"]]"), 2, "wrong type"),
+        ("table", format!("[{{ url = \"{url}\" }}]"), 2, "wrong type"),
+        (
+            "port",
+            format!("[\"wss://nwc.example.com:99999/{TOKEN}\"]"),
+            2,
+            "port out of range",
+        ),
+        (
+            "scheme",
+            format!("[\"https://nwc.example.com/?key={TOKEN}\"]"),
+            2,
+            "scheme not allowed",
+        ),
+        (
+            "login",
+            format!("[\"wss://me:pw@nwc.example.com/{TOKEN}\"]"),
+            2,
+            "credentials",
+        ),
+    ] {
+        let path = file(
+            &format!("secret-relay-{name}"),
+            &format!("[collect]\nrelays = {relays}\n[resources]\nmemory = \"6GB\"\n"),
+        );
+        let (got, doc) = check(&path, &[]);
+        assert_eq!(got, code, "{name}: {doc}");
+        let all = format!("{doc}{}", shown(&path, &[]).1);
+        assert!(all.contains(said), "{name}: {all}");
+        assert!(
+            !all.contains(TOKEN) && !all.contains("pw@"),
+            "{name}: {all}"
+        );
+        if ["right", "twice", "text"].contains(&name) {
+            assert!(all.contains(hidden), "{name}: {all}");
+        }
+    }
+}
+
 /// Property: phase one reports every error of the file at once. Source of truth: "All errors of a phase come out
 /// together" (docs/spec/config.md#errors); three independent errors written here.
 #[test]

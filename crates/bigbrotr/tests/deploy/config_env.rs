@@ -741,7 +741,22 @@ fn stale_after_each_input() {
     let install = Install::new();
     let check = |stale: Option<&str>, case: &str| {
         let (code, text) = install.run(&["config", "check", "--strict"]);
-        assert_eq!(code, if stale.is_some() { 3 } else { 0 }, "{case}: {text}");
+        let (_, json) = install.run(&["config", "check", "--json"]);
+        let doc: Value = serde_json::from_str(&json).unwrap();
+        let warnings = doc["warnings"].as_array().unwrap();
+        assert_eq!(
+            code,
+            if warnings.is_empty() { 0 } else { 3 },
+            "{case}: {text}"
+        );
+        // A host with less RAM than `memory` has one more warning.
+        let rules: Vec<&str> = warnings
+            .iter()
+            .filter_map(|w| w["rule"].as_str())
+            .filter(|rule| *rule != "available-memory")
+            .collect();
+        let want = stale.map(|_| "generated-files");
+        assert_eq!(rules, Vec::from_iter(want), "{case}: {text}");
         assert_eq!(
             text.contains("generated files stale"),
             stale.is_some(),
@@ -753,12 +768,11 @@ fn stale_after_each_input() {
             "{case}"
         );
         if let Some(what) = stale {
-            let warning = text.lines().find(|l| l.starts_with("warning:")).unwrap();
+            let of_files = |l: &&str| l.starts_with("warning:") && l.contains("generated files");
+            let warning = text.lines().find(of_files).unwrap();
             assert!(warning.contains(what), "{case}: {warning}");
             assert!(warning.ends_with("bigbrotr config env && docker compose up -d"));
         }
-        let (_, json) = install.run(&["config", "check", "--json"]);
-        let doc: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(doc["files"]["generated_current"], stale.is_none(), "{case}");
         assert!(doc["files"]["free_bytes"].as_u64().unwrap() > 0, "{case}");
     };

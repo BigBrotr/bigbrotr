@@ -232,9 +232,18 @@ async fn refused_size_window_goes_to_req() {
     .await;
     steps_on(&mut role, 5).await;
     role.stop().await;
-    let rows = rows(&db, relay).await;
+    let mut rows = rows(&db, relay).await;
     let top = rows[0].3;
     assert!(top >= START_S, "{rows:?}");
+    // Each later hour asks its last 48 h by NIP-77 again, and is refused, or ended by the stop of the role.
+    rows.retain(|(m, s, f, t)| {
+        let revisit = *t > top;
+        assert!(
+            !revisit || (m == "neg" && f == t && (s == "refused_size" || s == "interrupted")),
+            "{m} {s} {f} {t}"
+        );
+        !revisit
+    });
     let want = |m: &str, s: &str, f: u64, t: u64| (m.to_owned(), s.to_owned(), f, t);
     assert_eq!(
         rows,
@@ -321,6 +330,7 @@ async fn refused_size_window_asked_in_the_hold() {
         tls: false,
         status: Status::RefusedSize,
         compared: 0,
+        missing_known: 0,
     });
     let mut writer = db.writer().await;
     testkit::seal(&mut epoch, start_ms, start_ms);
@@ -369,7 +379,7 @@ pub(super) async fn live_ends(db: &TempDb, relay: RelayId) -> Vec<i64> {
 /// `t_to`, `found`), oldest first. No other row has that shape, a live recovery has it
 /// (docs/spec/collect.md#live, "The session of a recovery"); the tests count the recovery requests in the request
 /// log of the relay (`gap_reqs`) to show it.
-async fn recoveries(db: &TempDb, relay: RelayId) -> Vec<(u64, u64, u64)> {
+pub(super) async fn recoveries(db: &TempDb, relay: RelayId) -> Vec<(u64, u64, u64)> {
     db.clickhouse()
         .query(
             "SELECT JSONExtractUInt(filter, 'since'), t_to, found FROM sessions FINAL WHERE relay = ? \
@@ -396,7 +406,7 @@ fn gap_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
 
 /// The history `REQ`s with an `until` and no `ids` that replay relay `i` received, as `[since, until]`, in order:
 /// the pages of the walks; a spot check asks by `ids`.
-fn walk_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
+pub(super) fn walk_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
     net.counters(i)
         .reqs
         .into_iter()
@@ -410,7 +420,7 @@ fn walk_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
 /// A live gap of replay relay `i`, whose actor is `relay`: the relay stops until its live session is closed, the
 /// events that `gap` makes from the end of that session (Unix seconds, the plan clock) are stored on it, and it starts
 /// again, so its actor asks the gap with a live recovery. Returns the events.
-async fn live_gap(
+pub(super) async fn live_gap(
     role: &mut Role,
     db: &TempDb,
     net: &bigbrotr_replay::Handle,
@@ -811,7 +821,12 @@ pub(super) async fn runner_alone(
         ),
         admit::fingerprints(&map),
         // No stage reads the reports, so no NIP-77 session waits for samples that nobody gives.
-        (None, Duration::ZERO, false),
+        (
+            None,
+            Duration::ZERO,
+            false,
+            bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
+        ),
         (Arc::new(TokioClock::default()), &NetMetrics::default()),
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
@@ -867,6 +882,8 @@ pub(super) async fn runner_alone(
             provenance: true,
             kinds: None,
             every: Duration::from_millis(200),
+            visit: Duration::MAX,
+            slow: Duration::MAX,
             clock: Arc::new(std::time::SystemTime::now),
             room: ROOM,
             wanted: WantedRows::of(u64::MAX),
@@ -1008,6 +1025,7 @@ async fn fetch_at_credit_0_is_no_credit() {
         tls: false,
         status: Status::Ok,
         compared: 0,
+        missing_known: 0,
     });
     let mut writer = db.writer().await;
     testkit::seal(&mut epoch, start_ms, start_ms);
@@ -1046,12 +1064,7 @@ async fn fetch_at_credit_0_is_no_credit() {
         .want(relay, std::time::SystemTime::now(), &need)
         .await
         .unwrap();
-    runner
-        .toward(Toward::Needed {
-            session: end.session,
-            wanted: need.clone(),
-        })
-        .await;
+    runner.parts.hub.wants(end.session, &need, false);
     runner.parts.credit.set(0);
     runner.toward(Toward::End(end.clone())).await;
     let fetched = loop {
@@ -1146,6 +1159,7 @@ pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u6
         tls: false,
         status: Status::Ok,
         compared: 0,
+        missing_known: 0,
     });
     let mut writer = db.writer().await;
     testkit::seal(&mut epoch, start_ms, start_ms);
@@ -1153,7 +1167,7 @@ pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u6
 }
 
 /// The next report of an actor of `runner_alone`, with a guard against a hang.
-async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report {
+pub(super) async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report {
     tokio::time::timeout(DEADLINE, reports.recv())
         .await
         .expect("a report of the actor")
@@ -1240,6 +1254,15 @@ fn violation_wait(runner: &Runner, relay: RelayId) -> (bool, bool) {
     )
 }
 
+/// The delete of the void rows of `session`, before its final row: no row of `relay` is left.
+async fn void_rows_deleted(runner: &mut Runner, relay: RelayId, session: SessionId) {
+    let deleted = tokio::time::timeout(DEADLINE, runner.deleted_rx.recv());
+    assert_eq!(deleted.await.expect("the delete ends"), Some(session));
+    let rows = runner.parts.store.wanted_count(relay).await.unwrap();
+    assert_eq!(rows, 0, "a violation voids the rows of its session");
+    runner.deleted(session).await;
+}
+
 // Property (#2046, the record review of `verification` on #612): a body request of a NEG session to its own relay that
 // breaks the 1% rule ends the session `violation`, which covers nothing, and gives the relay the violation wait, as a
 // session that breaks it does (docs/spec/collect.md#verification, #history-wait). F covers down to 2023-11, so the plan
@@ -1272,12 +1295,7 @@ async fn fetch_violation_ends_session() {
         .want(relay, std::time::SystemTime::now(), &need)
         .await
         .unwrap();
-    runner
-        .toward(Toward::Needed {
-            session: end.session,
-            wanted: need,
-        })
-        .await;
+    runner.parts.hub.wants(end.session, &need, false);
     runner.toward(Toward::End(end.clone())).await;
     let (fetched, rejected) = fetched_of(&mut reports, relay).await;
     let Toward::Fetched { violation, .. } = &fetched else {
@@ -1286,6 +1304,7 @@ async fn fetch_violation_ends_session() {
     assert!(*violation);
     assert_eq!(rejected, BTreeMap::from([("bad_sig".to_owned(), 10)]));
     runner.toward(fetched).await;
+    void_rows_deleted(&mut runner, relay, end.session).await;
     let Some(Report::SessionEnd(last)) = finals.recv().await else {
         panic!("want the final row of the session");
     };
@@ -1329,6 +1348,45 @@ async fn sweep_violation_waits() {
     assert_eq!(rejected, BTreeMap::from([("bad_sig".to_owned(), 10)]));
     assert_eq!(violation_wait(&runner, relay), (false, false));
     runner.toward(fetched).await;
+    assert_eq!(violation_wait(&runner, relay), (true, false));
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// Property: a hold of the memory does not hide what stopped a session before it: F broke the 1% rule in one body request
+// of its session, whose other request is still open when the hold comes. The session ends in the hold, `violation`, and
+// F gets the violation wait. Race: the hold comes between the two requests. Source of truth:
+// docs/spec/flow.md#history-memory ("The hold"), docs/spec/collect.md#sessions (the status `violation`), #history-wait
+// and the first wait of `core::retry::violation`, 15 min ± 20%.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_keeps_a_violation() {
+    let db = TempDb::new().await;
+    let (mut runner, mut reports, relay, corpus, _net) = forging_relay(&db, NOV_1).await;
+    let (stage, mut finals) = mpsc::channel(16);
+    runner.parts.stage = stage;
+    runner.step().await;
+    let end = loop {
+        match next_report(&mut reports).await {
+            Report::SessionEnd(e) if e.method == Method::Neg => break e,
+            _ => {}
+        }
+    };
+    let wanted: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
+    let now = std::time::SystemTime::now();
+    runner.parts.store.want(relay, now, &wanted).await.unwrap();
+    let session = end.session;
+    runner.parts.hub.wants(session, &wanted, false);
+    runner.toward(Toward::End(end)).await;
+    assert_eq!(runner.asked.len(), 1, "a body request in flight");
+    runner.violated(session, relay);
+    runner.give_up().await;
+    void_rows_deleted(&mut runner, relay, session).await;
+    let Some(Report::SessionEnd(last)) = finals.recv().await else {
+        panic!("want the final row of the session");
+    };
+    assert_eq!((last.session, last.status), (session, Status::Violation));
+    assert!(last.window.is_empty(), "a violation covers nothing");
     assert_eq!(violation_wait(&runner, relay), (true, false));
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);

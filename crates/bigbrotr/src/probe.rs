@@ -27,6 +27,7 @@ use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
 use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Table, TokioClock};
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::{Error, engine_hosts};
 use schemars::JsonSchema;
@@ -295,6 +296,8 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         clock,
         ids: Arc::new(LocalIds::default()),
         limits: Limits::start(MAX_EVENT_SIZE),
+        // Room for the largest set of a window (`neg::SET_MAX`): this is the one reconciliation of the process.
+        lists: ListRoom::of_rest(1 << 30),
         policy: Arc::new(KindPolicy::all(Level::Full)),
         fingerprints: Arc::new(|_| None),
         verify: bigbrotr_net::verify::Verify::per_core(),

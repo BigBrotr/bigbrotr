@@ -823,7 +823,8 @@ async fn flagged_relay_has_no_live_req() {
 /// `REQ` got the store, and so does step 1 of the probe: `since` beside `limit:0`. (b) At the next probe the relay
 /// keeps to it: `limit:0` alone. (c) Only step 1 of a probe gets the store: `since` again. Two probes tell nothing, and
 /// the `since` stays: (d) the relay refuses step 3, so there is no result; (e) the relay dropped the history socket,
-/// so step 1 does not go out. Source of truth: the live `REQ`s at the tap.
+/// so step 1 does not go out. The status of the actor says the same (`Status::limit_zero_ignored`). Source of truth: the
+/// live `REQ`s at the tap.
 #[tokio::test(start_paused = true)]
 async fn limit_zero_is_measured_again() {
     let net = replay(config(old_events(200), 1, Vec::new())).await;
@@ -863,6 +864,7 @@ async fn limit_zero_is_measured_again() {
         ignores.store(ignored, Ordering::SeqCst);
         let got = probed(&run, Vec::new()).await;
         assert_eq!(got.map(|p| numbers(&p.steps)), steps, "{case}");
+        assert_eq!(run.actor.status().limit_zero_ignored, from_now, "{case}");
         // The relay keeps to `limit:0` at each later live `REQ`: only the probe can tell the actor otherwise.
         ignores.store(false, Ordering::SeqCst);
         net.closed(0, "error: the relay starts again");

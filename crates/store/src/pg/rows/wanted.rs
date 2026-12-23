@@ -7,14 +7,14 @@ use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
-use super::{Id, get};
+use super::get;
 use crate::{Error, pg_error};
 
 /// The attempt that removes an id: the third failed one (docs/spec/data.md#postgresql).
 pub const ATTEMPTS: i16 = 3;
 
 /// One id announced by one relay.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key {
     pub id: [u8; 32],
     pub relay: i32,
@@ -64,32 +64,20 @@ pub async fn delete_in(c: &impl GenericClient, keys: &[Key]) -> Result<u64, Erro
     .map_err(pg_error("delete wanted rows"))
 }
 
-/// Counts one failed fetch of each of `keys`. A row whose attempts reach `ATTEMPTS` is deleted, and its key is
-/// returned, in key order: the session counts it in `missing`.
-pub async fn attempt(c: &impl GenericClient, keys: &[Key]) -> Result<Vec<Key>, Error> {
-    let (ids, relays) = columns(keys);
-    let limit = i32::from(ATTEMPTS);
-    // The two parts read the same snapshot and touch disjoint rows: one statement, no row changed twice.
-    let rows = c
-        .query(
-            "WITH d AS (SELECT DISTINCT id, relay FROM unnest($1::bytea[], $2::integer[]) AS u(id, relay)), \
-             gone AS (DELETE FROM wanted w USING d WHERE w.id = d.id AND w.relay = d.relay \
-                        AND w.attempts + 1 >= $3 RETURNING w.id, w.relay), \
-             kept AS (UPDATE wanted w SET attempts = w.attempts + 1 FROM d \
-                        WHERE w.id = d.id AND w.relay = d.relay AND w.attempts + 1 < $3) \
-             SELECT id, relay FROM gone ORDER BY id, relay",
-            &[&ids, &relays, &limit],
-        )
-        .await
-        .map_err(pg_error("count wanted attempts"))?;
-    rows.iter()
-        .map(|r| {
-            Ok(Key {
-                id: get::<Id>(r, 0, "read wanted rows")?.0,
-                relay: get(r, 1, "read wanted rows")?,
-            })
-        })
-        .collect()
+/// Writes the attempts of each of `rows`.
+pub async fn set_attempts(c: &impl GenericClient, rows: &[(Key, i16)]) -> Result<(), Error> {
+    let keys: Vec<Key> = rows.iter().map(|(key, _)| *key).collect();
+    let attempts: Vec<i16> = rows.iter().map(|(_, n)| *n).collect();
+    let (ids, relays) = columns(&keys);
+    c.execute(
+        "UPDATE wanted w SET attempts = d.attempts \
+         FROM unnest($1::bytea[], $2::integer[], $3::smallint[]) AS d(id, relay, attempts) \
+         WHERE w.id = d.id AND w.relay = d.relay",
+        &[&ids, &relays, &attempts],
+    )
+    .await
+    .map_err(pg_error("count wanted attempts"))?;
+    Ok(())
 }
 
 /// Counts the rows of `wanted` themselves and writes `wanted_count` new: one read of the whole table, so only at the

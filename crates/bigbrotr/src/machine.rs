@@ -47,9 +47,14 @@ pub(crate) fn memory(root: &Path) -> Option<Memory> {
 /// The number in the file `name` of the cgroup of this process (cgroup v2); `None` for `max`, which is no limit, and
 /// where there is no such file.
 pub(crate) fn cgroup(root: &Path, name: &str) -> Option<u64> {
+    let text = fs::read_to_string(cgroup_folder(root).join(name)).ok();
+    number(text.as_deref())
+}
+
+/// The folder of the cgroup of this process.
+pub(crate) fn cgroup_folder(root: &Path) -> PathBuf {
     let own = fs::read_to_string(root.join("proc/self/cgroup")).ok();
-    let path = cgroup_dir(own.as_deref()).join(name);
-    number(fs::read_to_string(root.join(path)).ok().as_deref())
+    root.join(cgroup_dir(own.as_deref()))
 }
 
 /// A cgroup file of one number; `max`, no limit, is none.

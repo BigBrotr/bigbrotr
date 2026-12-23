@@ -3,6 +3,7 @@
 //! socket (rule 6 of docs/spec/code.md#dependency-rules). Only the HTTP upgrade comes from tokio-tungstenite.
 
 use std::io;
+use std::ops::Range;
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use serde_json::Value;
@@ -17,6 +18,9 @@ const OP_TEXT: u8 = 0x1;
 const OP_CLOSE: u8 = 0x8;
 const OP_PING: u8 = 0x9;
 const OP_PONG: u8 = 0xa;
+const FIN: u8 = 0x80;
+/// The first byte of a text message in one frame.
+pub(crate) const TEXT: u8 = FIN | OP_TEXT;
 
 /// One complete message from the client.
 pub(crate) enum Incoming {
@@ -99,34 +103,64 @@ fn protocol(what: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
-/// One unmasked frame with FIN set: a server never masks (RFC 6455 section 5.1).
-fn frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(payload.len() + 10);
-    out.push(0x80 | opcode);
+/// One frame with the first byte `first` (RFC 6455, section 5.2). A client masks each one with a key, and a server never
+/// does (section 5.1).
+pub(crate) fn frame(first: u8, mask: Option<[u8; 4]>, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 14);
+    out.push(first);
+    let masked = if mask.is_some() { 0x80 } else { 0 };
     let n = payload.len();
     if let Ok(small @ 0..=125) = u8::try_from(n) {
-        out.push(small);
+        out.push(masked | small);
     } else if let Ok(mid) = u16::try_from(n) {
-        out.push(126);
+        out.push(masked | 126);
         out.extend_from_slice(&mid.to_be_bytes());
     } else {
-        out.push(127);
+        out.push(masked | 127);
         out.extend_from_slice(&u64::try_from(n).unwrap_or(u64::MAX).to_be_bytes());
     }
-    out.extend_from_slice(payload);
+    match mask {
+        Some(key) => {
+            out.extend_from_slice(&key);
+            out.extend(payload.iter().zip(key.iter().cycle()).map(|(b, k)| b ^ k));
+        }
+        None => out.extend_from_slice(payload),
+    }
     out
 }
 
+/// The place of the payload in the frame that starts `bytes`, and its key: zeros with no mask. `None`: its head is not
+/// whole yet.
+pub(crate) fn extent(bytes: &[u8]) -> Option<(Range<usize>, [u8; 4])> {
+    let second = *bytes.get(1)?;
+    let (length, at) = match second & 0x7f {
+        126 => (u64::from(u16::from_be_bytes(array(bytes, 2)?)), 4),
+        127 => (u64::from_be_bytes(array(bytes, 2)?), 10),
+        n => (u64::from(n), 2),
+    };
+    let (mask, start) = if second & 0x80 == 0 {
+        ([0; 4], at)
+    } else {
+        (array(bytes, at)?, at + 4)
+    };
+    let end = start.saturating_add(usize::try_from(length).unwrap_or(usize::MAX));
+    Some((start..end, mask))
+}
+
+fn array<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+    bytes.get(at..at + N)?.try_into().ok()
+}
+
 pub(crate) fn text_frame(text: &[u8]) -> Vec<u8> {
-    frame(OP_TEXT, text)
+    frame(TEXT, None, text)
 }
 
 pub(crate) fn pong_frame(payload: &[u8]) -> Vec<u8> {
-    frame(OP_PONG, payload)
+    frame(FIN | OP_PONG, None, payload)
 }
 
 pub(crate) fn close_frame() -> Vec<u8> {
-    frame(OP_CLOSE, &[])
+    frame(FIN | OP_CLOSE, None, &[])
 }
 
 /// A NIP-01 filter of the fields replay serves. An absent field matches every event; a present list matches the

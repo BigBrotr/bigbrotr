@@ -33,6 +33,7 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::date::Date;
+use crate::init::answers::shown;
 use crate::key::KeyFile;
 pub(crate) use census::{Census, Directory, Publish};
 #[cfg(test)]
@@ -687,6 +688,30 @@ impl File {
         format!("{scheme}{slashes}…@{host}")
     }
 
+    /// An entry of a relay list, or a value in place of the list, as a message shows it: the path of a secret URL is
+    /// `/…`, and so is any path of one that the URL rules refuse, because those rules find the secret.
+    fn written_relay(&self, item: &Item<'_>) -> String {
+        let text = match item.get_ref() {
+            DeValue::String(text) => text,
+            DeValue::Array(_) => return "[…]".to_owned(),
+            DeValue::Table(_) => return "{…}".to_owned(),
+            _ => return self.written(item),
+        };
+        let written = self.written(item);
+        match url::canonical(text) {
+            Ok(url) if url.secret_path() => format!("\"{}\"", shown(&url)),
+            Ok(_) => written,
+            Err(_) => {
+                let host = written.find("://").map_or(0, |at| at + 3);
+                let path = written[host..].find(['/', '?', '#']).map(|at| host + at);
+                match path {
+                    Some(at) => format!("{}/…\"", &written[..at]),
+                    None => written,
+                }
+            }
+        }
+    }
+
     fn line_of(&self, at: usize) -> u32 {
         self.position(at).0
     }
@@ -874,7 +899,7 @@ impl File {
                 let other = if relays { "\"discovered\", or " } else { "" };
                 let message = format!(
                     "{short} = {}: wrong type; write {other}a list of relay URLs, {short} = [\"wss://…\"]",
-                    self.written(item)
+                    self.written_relay(item)
                 );
                 self.error_at(key, at, "type", message);
                 return None;
@@ -897,7 +922,7 @@ impl File {
         for (i, entry) in list.iter().enumerate() {
             let entry_key = format!("{key}[{i}]");
             let at = entry.span().start;
-            let written = self.written(entry);
+            let written = self.written_relay(entry);
             let DeValue::String(text) = entry.get_ref() else {
                 self.error_at(
                     &entry_key,
@@ -921,8 +946,9 @@ impl File {
                 Ok(u) => match first.get(&u) {
                     Some(j) => {
                         let message = format!(
-                            "{short}[{i}] = {written} is {short}[{j}] after normalization ({u}); the second is \
-                             ignored"
+                            "{short}[{i}] = {written} is {short}[{j}] after normalization ({}); the second is \
+                             ignored",
+                            shown(&u)
                         );
                         let f = self.finding(&entry_key, Some(at), "duplicate-relay", message);
                         self.warnings.push(f);

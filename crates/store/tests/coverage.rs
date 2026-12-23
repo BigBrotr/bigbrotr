@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Method, RelayId, Window};
+use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::coverage::{HistorySum, Refused};
 use bigbrotr_store::testkit::TempDb;
@@ -781,6 +781,35 @@ const IMPORT: u32 = 10;
 const HELD_FROM: u64 = 1_796_688_000;
 const HELD_TO: u64 = HELD_FROM + 86_400;
 
+// Property: `kinds` gives the kind of each id asked that the relay gave this installation, once whatever the number of
+// its methods and epochs, and no other id of its second: not of another relay, not of an import, none that is not asked.
+// 10,001 ids of as many seconds need two statements. Read as the SQL user `collect`. Source of truth: the rows by hand.
+#[tokio::test]
+async fn kinds_of_the_ids_of_a_relay() {
+    let db = TempDb::new().await;
+    let t = HELD_FROM;
+    sight(&db, 1, t, 1, ASKED, "live", 0).await;
+    sight(&db, 1, t, 1, ASKED, "req", 0).await;
+    sight(&db, 2, t, 1059, ASKED, "neg", 0).await;
+    sight(&db, 3, t, 7, ASKED, "live", 0).await;
+    sight(&db, 4, t, 1, OTHER_B, "live", 0).await;
+    sight(&db, 5, t + 1, 1, ASKED, "import", 1).await;
+    sight(&db, 6, t + 10_100, 30_023, ASKED, "req", 0).await;
+    let id = |n| EventId(held_id(n));
+    let mut asked = vec![(t, id(1)), (t, id(2)), (t, id(4)), (t + 1, id(5))];
+    asked.extend((100..10_100).map(|n| (t + n, id(9))));
+    asked.push((t + 10_100, id(6)));
+    let collect = db.store_as("collect").await;
+    let got = collect.kinds(RelayId(ASKED), &asked).await.unwrap();
+    let want = [
+        (t, id(1), Kind(1)),
+        (t, id(2), Kind(1059)),
+        (t + 10_100, id(6), Kind(30_023)),
+    ];
+    assert_eq!(got, want);
+    assert!(collect.kinds(RelayId(ASKED), &[]).await.unwrap().is_empty());
+}
+
 // Property: the ids held elsewhere for `relay` and a window are the ids of the window that this installation got from
 // other relays (`src = 0`) and never from `relay`, each with its kind, `created_at` and the number of relays that gave
 // it, the most replicated first, at most the count asked; an import is no copy, an id of the restricted set is never
@@ -945,6 +974,7 @@ fn written_row(
         tls: false,
         status,
         compared: 0,
+        missing_known: 0,
     }
 }
 
@@ -1413,6 +1443,111 @@ async fn history_sums_while_sessions_close() {
     };
     let ((), seen) = tokio::join!(write, read);
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+}
+
+// Property: a revisit, the row whose `filter` says `"revisit":true`, is told from a history session by that note alone.
+// Refused, it is no refused session, also when its top lies inside the window of a later live recovery; it counts in
+// no sum; what it covers is covered; it is an end of its relay with its mark. The last revisit of a relay is its newest
+// closed one by its start, with the asked window of its filter also when it covered a part; an open one, one that ended
+// before the instant and one whose filter names no window are not it. A note that is no `true` marks nothing. Read as the
+// user `collect`. Source of truth: the rows below, by hand from docs/spec/collect.md#sessions and #recent-walk.
+#[tokio::test]
+async fn revisits_apart() {
+    use bigbrotr_store::coverage::Revisited;
+    let db = TempDb::new().await;
+    let at_s = u64::try_from(AT / 1000).unwrap();
+    let hour = |h: u64| at_s - h * 3_600;
+    let asked = |mark: &str, since: u64, until: u64| {
+        format!(r#"{{"since":{since},"until":{until}{mark}}}"#)
+    };
+    let mark = r#","revisit":true"#;
+    // A session that asked `[from, to)` hours before `AT` and started at `to`.
+    let row = |id, relay, mark: &str, (from, to): (u64, u64), t_from: u64, status| Row {
+        filter: asked(mark, hour(from), hour(to) - 1),
+        started_ms: AT - i64::try_from(to).unwrap() * H,
+        ended_ms: AT - i64::try_from(to).unwrap() * H + 60_000,
+        ..req(id, relay, t_from, hour(to), 0, status)
+    };
+    let rows = [
+        // Relay 1: history refused at 90 h; then three revisits, the newest one stopped at 20 h.
+        row(1, 1, "", (900, 90), hour(90), "refused_age"),
+        row(2, 1, mark, (100, 52), hour(100), "ok"),
+        row(3, 1, mark, (53, 28), hour(28), "refused_auth"),
+        row(4, 1, mark, (29, 4), hour(20), "interrupted"),
+        // Relay 2: a refused revisit whose top is inside the recovery window [10 h, 6 h), and a later one still open.
+        row(5, 2, mark, (56, 8), hour(8), "refused_size"),
+        Row {
+            started_ms: AT - 6 * H - 1_000,
+            ..row(6, 2, "", (10, 6), hour(6), "interrupted")
+        },
+        Row {
+            ended_ms: 0,
+            ..row(7, 2, mark, (50, 2), hour(2), "open")
+        },
+        // Relay 3: no mark, a revisit too old for the read, and one that names no window.
+        row(
+            8,
+            3,
+            r#","revisit":false"#,
+            (60, 12),
+            hour(12),
+            "refused_age",
+        ),
+        row(9, 3, mark, (120, 72), hour(120), "ok"),
+        Row {
+            filter: r#"{"revisit":true}"#.to_owned(),
+            ..row(10, 3, mark, (60, 11), hour(11), "interrupted")
+        },
+    ];
+    insert_unmerged(&db, &rows).await;
+    let collect = db.store_as("collect").await;
+
+    let tops = |r: Vec<Refused>| r.iter().map(|r| r.t_to).collect::<Vec<u64>>();
+    let refused: BTreeMap<RelayId, Vec<u64>> = (collect.refused().await.unwrap())
+        .into_iter()
+        .map(|(relay, r)| (relay, tops(r)))
+        .collect();
+    assert_eq!(
+        refused,
+        BTreeMap::from([(RelayId(1), vec![hour(90)]), (RelayId(3), vec![hour(12)])])
+    );
+    assert_eq!(collect.covered().await.unwrap(), covered(&rows));
+    assert_eq!(covered(&rows)[&RelayId(1)].len(), 2);
+    let sessions = |relay| {
+        let of = |m: BTreeMap<u32, HistorySum>| m.values().map(|s| s.sessions).sum::<u64>();
+        let sums = collect.history_sums();
+        async move { sums.await.unwrap().remove(&RelayId(relay)).map(of) }
+    };
+    assert_eq!(sessions(1).await, Some(1));
+    assert_eq!(sessions(2).await, None);
+
+    let since = UNIX_EPOCH + Duration::from_secs(hour(60));
+    let ends: Vec<(u64, bool)> = (collect.history_ends(RelayId(1), UNIX_EPOCH).await.unwrap())
+        .iter()
+        .map(|e| (e.asked.t_to, e.revisit))
+        .collect();
+    let marks = [(90, false), (52, true), (28, true), (4, true)];
+    assert_eq!(ends, marks.map(|(h, revisit)| (hour(h), revisit)));
+    let last = |status, (from, reached, to)| Revisited {
+        status,
+        asked: Window {
+            t_from: hour(from),
+            t_to: hour(to),
+        },
+        written: Window {
+            t_from: hour(reached),
+            t_to: hour(to),
+        },
+        started: hour(to),
+        ended: hour(to) + 60,
+    };
+    assert_eq!(
+        collect.revisits(since).await.unwrap(),
+        BTreeMap::from([
+            (RelayId(1), last(Status::Interrupted, (29, 20, 4))),
+            (RelayId(2), last(Status::RefusedSize, (56, 8, 8))),
+        ])
+    );
 }
 
 /// The authors of the deletion tests: each its pubkey, one byte 32 times.

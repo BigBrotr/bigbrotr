@@ -1,8 +1,8 @@
 //! The end of a NIP-77 session by its unserved ids (docs/spec/collect.md#nip77, "Unserved ids"). No I/O and no clock:
 //! the role gives the `Tally` of a session the size of each `need` list, its wanted ids, each id whose third attempt
 //! failed and each sighting on its relay that the chain holds, and writes the `End` as its final row. `Tallies` holds
-//! the Tally of every open NEG session, so that the third failure of an id reaches each session that holds it, on
-//! every relay, and a sighting the sessions of its relay.
+//! the Tally of every open NEG session, so that the third failure of an id reaches each session that holds it and whose
+//! relay was asked for it, and a sighting the sessions of its relay.
 //!
 //! The count is made once, at the end, from two facts and not from their order: an id counts when it failed and has
 //! no acked sighting then. So a body and the third failure never race. The Tally keeps the facts only for its wanted
@@ -15,6 +15,12 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, RelayId, SessionId, Window};
 use prometheus_client::metrics::counter::Counter;
 
+use crate::collect::memory::{Charge, FIRST};
+
+/// What a wanted id of a running session takes in RAM while it is open or failed (docs/spec/flow.md#history-memory): its
+/// slot here and its places in the body fetch (`fetch::Fetch`: the entry with its three sets, the set of its session,
+/// the queue).
+pub(crate) const WANTED_BYTES: u64 = 500;
 /// The failed ids that a session keeps. A failed id frees its wanted row, so the wanted cap does not bound them; a
 /// failure above this counts with no id kept (docs/spec/collect.md#nip77).
 pub(crate) const FAILED_KEPT: usize = 1_000_000;
@@ -40,6 +46,10 @@ pub(crate) struct Tally {
     order: u64,
     /// `wanted` had no room for one of its need ids, so nobody asks its body.
     cut: bool,
+    /// It held an id at some time.
+    wants: bool,
+    /// What `ids` take in RAM.
+    charge: Charge,
 }
 
 /// The final row of the session, as far as its unserved ids decide it.
@@ -63,7 +73,23 @@ impl Tally {
     /// A need id without a body, which the session gives to `Store::want`, also when an earlier session left its row.
     /// An id it holds already keeps its state.
     pub(crate) fn wanted(&mut self, id: EventId) {
-        self.ids.entry(id).or_insert(None);
+        self.wants = true;
+        self.ids.entry(id).or_default();
+    }
+
+    /// It wanted an id at some time.
+    pub(crate) fn wants(&self) -> bool {
+        self.wants
+    }
+
+    /// What its ids take in RAM.
+    fn bytes(&self) -> u64 {
+        u64::try_from(self.ids.len()).unwrap_or(u64::MAX) * WANTED_BYTES
+    }
+
+    /// Its charge follows its ids. The runner charged the first ones at the start of the session (`FIRST`).
+    fn weigh(&mut self) {
+        self.charge.set(self.bytes().saturating_sub(FIRST));
     }
 
     /// `id` is wanted and has neither failed nor been sighted.
@@ -145,9 +171,9 @@ impl Tally {
     }
 }
 
-/// The Tally of each open NEG session, with its relay. The third failure of an id deletes every `wanted` row of the
-/// id, so it fails in every Tally that holds the id open, whatever its relay; a sighting reaches only the Tallies of
-/// its relay (docs/spec/collect.md#nip77, "Unserved ids").
+/// The Tally of each open NEG session, with its relay. The third failure of an id is one for each session that holds
+/// the id open and whose relay was asked for it; a sighting reaches only the Tallies of its relay
+/// (docs/spec/collect.md#nip77, "Unserved ids").
 #[derive(Debug, Default)]
 pub(crate) struct Tallies {
     of: HashMap<SessionId, (RelayId, Tally)>,
@@ -156,16 +182,20 @@ pub(crate) struct Tallies {
 }
 
 impl Tallies {
-    /// The NEG session `session` of `relay` starts with an empty Tally.
-    pub(crate) fn start(&mut self, session: SessionId, relay: RelayId) {
-        if self.of.insert(session, (relay, Tally::default())).is_none() {
+    /// The NEG session `session` of `relay` starts with an empty Tally, whose ids `charge` counts.
+    pub(crate) fn start(&mut self, session: SessionId, relay: RelayId, charge: Charge) {
+        let tally = Tally {
+            charge,
+            ..Tally::default()
+        };
+        if self.of.insert(session, (relay, tally)).is_none() {
             self.by_relay.entry(relay).or_default().push(session);
         }
     }
 
-    /// `session` is an open NEG session.
-    pub(crate) fn holds(&self, session: SessionId) -> bool {
-        self.of.contains_key(&session)
+    /// What the wanted ids of `session` take in RAM.
+    pub(crate) fn bytes(&self, session: SessionId) -> u64 {
+        self.of.get(&session).map_or(0, |(_, t)| t.bytes())
     }
 
     /// One piece of `session` reconciled `n` need ids.
@@ -175,12 +205,14 @@ impl Tallies {
         }
     }
 
-    /// Need ids of `session` without a body: its `Store::want` comes after this, so no failure misses them.
+    /// Need ids of `session` without a body. Its `Store::want` comes after this, so a failure that finds a row of them
+    /// finds the session too (`holding`).
     pub(crate) fn wanted(&mut self, session: SessionId, ids: &[EventId]) {
         if let Some((_, t)) = self.of.get_mut(&session) {
             for id in ids {
                 t.wanted(*id);
             }
+            t.weigh();
         }
     }
 
@@ -191,11 +223,27 @@ impl Tallies {
         tally.is_some_and(|t| !std::mem::replace(&mut t.cut, true))
     }
 
-    /// The third attempt of each of `ids` failed: it fails in every Tally that holds it open.
-    pub(crate) fn failed(&mut self, ids: &[EventId]) {
-        for (_, t) in self.of.values_mut() {
-            for id in ids {
+    /// `session` dropped a need id (`cut`), so it covers nothing.
+    pub(crate) fn is_cut(&self, session: SessionId) -> bool {
+        self.of.get(&session).is_some_and(|(_, t)| t.cut)
+    }
+
+    /// Each session that holds one of `ids` open, with its relay and that id.
+    pub(crate) fn holding(&self, ids: &[EventId]) -> Vec<(SessionId, RelayId, EventId)> {
+        let of = self.of.iter();
+        of.flat_map(|(n, (relay, t))| {
+            let open = ids.iter().filter(|id| t.is_open(id));
+            open.map(|id| (*n, *relay, *id))
+        })
+        .collect()
+    }
+
+    /// The last attempt of each id failed for its session.
+    pub(crate) fn failed(&mut self, ids: &[(SessionId, EventId)]) {
+        for (session, id) in ids {
+            if let Some((_, t)) = self.of.get_mut(session) {
                 t.failed(*id);
+                t.weigh();
             }
         }
     }
@@ -208,6 +256,7 @@ impl Tallies {
         for s in sessions {
             if let Some((_, t)) = self.of.get_mut(s) {
                 t.sighted(*id);
+                t.weigh();
             }
         }
     }
@@ -215,6 +264,13 @@ impl Tallies {
     /// Some Tally holds `id` open: a relay has a `wanted` row of it that a session waits on.
     pub(crate) fn is_open(&self, id: &EventId) -> bool {
         self.of.values().any(|(_, t)| t.is_open(id))
+    }
+
+    /// The ids that the Tally of `session` holds open.
+    pub(crate) fn open(&self, session: SessionId) -> Vec<EventId> {
+        let ids = self.of.get(&session).map(|(_, t)| t.ids.iter());
+        let open = ids.into_iter().flatten().filter(|(_, n)| n.is_none());
+        open.map(|(id, _)| *id).collect()
     }
 
     /// The Tally of `session` holds `id` open: it wanted the id, and no third failure has come for it since.
@@ -266,6 +322,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{End, FAILED_KEPT, Tallies, Tally};
+    use crate::collect::memory::Charge;
     use crate::collect::scheduler::fetch::{self, Fetch, Wanted};
     use crate::collect::scheduler::ways::Ways;
 
@@ -401,11 +458,12 @@ mod tests {
         }
     }
 
-    /// One call to `Tallies`, over 6 sessions of 3 relays (session `s` is of relay `s % 3`) and 40 ids.
+    /// One call to `Tallies`, over 6 sessions of 3 relays (session `s` is of relay `s % 3`) and 40 ids. `Failed`: the
+    /// last attempt of an id, for the sessions of one relay or of all but it.
     #[derive(Clone, Copy, Debug)]
     enum Routed {
         Wanted(u64, u32),
-        Failed(u32),
+        Failed(u32, u32, bool),
         Sighted(u32, u32),
         Take(u64),
     }
@@ -413,7 +471,7 @@ mod tests {
     fn routed() -> impl Strategy<Value = Routed> {
         prop_oneof![
             (0..6u64, 0..40u32).prop_map(|(s, i)| Routed::Wanted(s, i)),
-            (0..40u32).prop_map(Routed::Failed),
+            (0..40u32, 0..3u32, any::<bool>()).prop_map(|(i, r, of)| Routed::Failed(i, r, of)),
             (0..3u32, 0..40u32).prop_map(|(r, i)| Routed::Sighted(r, i)),
             (0..6u64).prop_map(Routed::Take),
         ]
@@ -426,18 +484,19 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        /// unserved::tallies_route. Race: the third failure of an id, a sighting and the end of a session come in any
-        /// order, also for ids that no session wants and for sessions that ended. The third failure reaches every open
-        /// session that holds the id, whatever its relay; a sighting only the open sessions of its relay; a session
-        /// that ended gets nothing more, and a second end of it finds nothing. Source of truth: that rule of
-        /// docs/spec/collect.md#nip77 ("the id has failed in every open NEG session that has it open, on each relay
-        /// that announced it"; "no acked sighting on the session's relay"), applied here to one `Tally` per session.
+        /// unserved::tallies_route. Race: the last failure of an id, a sighting and the end of a session come in any
+        /// order, also for ids that no session wants and for sessions that ended. A failure finds every open session
+        /// that holds the id open, whatever its relay, and reaches those that it names; a sighting only the open
+        /// sessions of its relay; a session that ended gets nothing more, and a second end of it finds nothing. Source
+        /// of truth: that rule of docs/spec/collect.md#nip77 ("the id has failed in every open NEG session that has it
+        /// open and whose relay was asked for it"; "no acked sighting on the session's relay"), applied here to one
+        /// `Tally` per session.
         #[test]
         fn tallies_route(calls in prop::collection::vec(routed(), 0..1_500)) {
             let mut all = Tallies::default();
             let mut own: BTreeMap<SessionId, Tally> = BTreeMap::new();
             for s in 0..6 {
-                all.start(SessionId(s), relay_of(s));
+                all.start(SessionId(s), relay_of(s), Charge::default());
                 own.insert(SessionId(s), Tally::default());
             }
             let counter = Counter::default();
@@ -449,10 +508,19 @@ mod tests {
                             t.wanted(id(i));
                         }
                     }
-                    Routed::Failed(i) => {
-                        all.failed(&[id(i)]);
-                        for t in own.values_mut() {
-                            t.failed(id(i));
+                    Routed::Failed(i, r, of) => {
+                        let mut holding = all.holding(&[id(i)]);
+                        holding.sort_unstable();
+                        let open = own.iter().filter(|(_, t)| t.is_open(&id(i)));
+                        let open: Vec<_> = open.map(|(s, _)| (*s, relay_of(s.0), id(i))).collect();
+                        prop_assert_eq!(&holding, &open);
+                        let named = |relay| (relay == RelayId(r)) == of;
+                        let failed = holding.iter().filter(|(_, relay, _)| named(*relay));
+                        all.failed(&failed.map(|(s, _, id)| (*s, *id)).collect::<Vec<_>>());
+                        for (s, t) in &mut own {
+                            if named(relay_of(s.0)) {
+                                t.failed(id(i));
+                            }
                         }
                     }
                     Routed::Sighted(r, i) => {
@@ -467,7 +535,7 @@ mod tests {
                         let got = all.take(SessionId(s)).map(|t| t.end(Status::Ok, WINDOW, &counter));
                         let want = own.remove(&SessionId(s)).map(|t| t.end(Status::Ok, WINDOW, &counter));
                         prop_assert_eq!(got, want, "session {}", s);
-                        prop_assert!(!all.holds(SessionId(s)));
+                        prop_assert!(all.take(SessionId(s)).is_none());
                     }
                 }
                 for i in 0..40 {
@@ -476,7 +544,6 @@ mod tests {
                 }
             }
             for (s, t) in own {
-                prop_assert!(all.holds(s));
                 let got = all.take(s).map(|t| t.end(Status::Ok, WINDOW, &counter));
                 prop_assert_eq!(got, Some(t.end(Status::Ok, WINDOW, &counter)));
             }
@@ -587,8 +654,8 @@ mod tests {
     // Property: race. Two sessions of two relays hold one wanted id and end in the same step: its third failure, as
     // `fetch` reports it once for each session that holds it, counts in both; a body sighted on one relay first
     // takes it out of that session only.
-    // Source of truth: docs/spec/collect.md#nip77 ("the third failure counts in every open NEG session that has the
-    // id open, on each relay that announced it").
+    // Source of truth: docs/spec/collect.md#nip77 ("the id fails in every open NEG session that has it open and whose
+    // relay was asked for it"): the step asks each of the two relays.
     #[test]
     fn shared_id_fails_in_both() {
         let (a, b) = (RelayId(1), RelayId(2));
@@ -616,7 +683,7 @@ mod tests {
             }
             ended.extend(step.ended);
             for r in step.requests {
-                f.report(r.no, &r.ids, &[], false);
+                f.report(r.no, &r.ids, &[], fetch::End::Interrupted);
             }
         }
         assert_eq!(ended, [(sa, fetch::End::Done), (sb, fetch::End::Done)]);

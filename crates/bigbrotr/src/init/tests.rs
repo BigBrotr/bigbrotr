@@ -26,7 +26,8 @@ fn empty(name: &str) -> PathBuf {
     dir
 }
 
-/// The machine of docs/spec/config.md#init-tests.
+/// The machine of docs/spec/config.md#init-tests, with the user that runs the test: `config env` refuses the files of
+/// another one.
 fn host(seeds: &Seeds) -> Host<'_> {
     Host {
         version: "0.3.0",
@@ -43,8 +44,8 @@ fn host(seeds: &Seeds) -> Host<'_> {
             kind: Some("NVMe"),
             free: 3_600 * GB,
         }),
-        uid: 1000,
-        gid: 1000,
+        uid: rustix::process::geteuid().as_raw(),
+        gid: rustix::process::getegid().as_raw(),
         instance: "bigbrotr".into(),
         seeds,
     }
@@ -62,6 +63,15 @@ fn args(args: &[&str]) -> InitArgs {
 struct Shown {
     text: String,
     doc: Result<InitDoc, Failure>,
+}
+
+/// `text` of uid and gid 1000, those of the golden copies and of the sessions of the specification, with the ones of
+/// `host`.
+fn of_user(text: &str, host: &Host<'_>) -> String {
+    let (uid, gid) = (host.uid, host.gid);
+    text.replace("_UID=1000\n", &format!("_UID={uid}\n"))
+        .replace("_GID=1000\n", &format!("_GID={gid}\n"))
+        .replace("uid 1000 · gid 1000", &format!("uid {uid} · gid {gid}"))
 }
 
 /// `init FLAGS` on `host` with `answers` typed at its questions, in the working folder.
@@ -388,7 +398,7 @@ fn enter_at_every_question() {
     );
 
     assert_eq!(text_of("bigbrotr.toml"), golden("discovered.toml"));
-    assert_eq!(own_env(), golden("env"));
+    assert_eq!(own_env(), of_user(&golden("env"), &host));
     assert_eq!(text_of("README"), golden("README"));
     let wrapper = spec("deploy.md");
     assert!(
@@ -840,7 +850,7 @@ fn session_text() {
             text.push_str(&format!("$ echo $?\n{}\n", crate::exit_code(failure.class)));
         }
         let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-        assert_eq!(lines.join("\n"), example.join("\n"));
+        assert_eq!(lines.join("\n"), of_user(&example.join("\n"), &host));
         for line in lines {
             assert!(line.chars().count() <= 80, "{line}");
         }

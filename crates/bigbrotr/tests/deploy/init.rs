@@ -195,11 +195,7 @@ fn wrapper_from_any_folder() {
         binary
     );
 
-    let check = answer(project.run(
-        &wrapper,
-        &["config", "check", "--strict", "--json"],
-        Path::new("/"),
-    ));
+    let check = answer(project.run(&wrapper, &["config", "check", "--json"], Path::new("/")));
     let doc: Value = serde_json::from_str(&check.1).unwrap();
     assert_eq!(
         (check.0, doc["files"]["generated_current"].as_bool()),
