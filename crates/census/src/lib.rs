@@ -19,6 +19,7 @@ pub mod judge;
 pub mod metrics;
 pub mod monitor;
 pub mod nip11;
+pub mod probe;
 pub mod refusal;
 pub mod status;
 pub mod validate;

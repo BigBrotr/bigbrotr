@@ -10,7 +10,6 @@ pub(super) fn not_applied(key: &str) -> Option<&'static str> {
         "collect.auth" => Some("collect answers no AUTH challenge (#756)"),
         "identity.nip05" => Some("the census of this build publishes nothing (#751)"),
         "census.directories" => Some("the census of this build reads no directory (#749)"),
-        "census.write_probe" => Some("the census of this build writes no probe (#738)"),
         "census.geo_database" | "census.asn_database" => {
             Some("the census of this build checks no country and no network (#729)")
         }

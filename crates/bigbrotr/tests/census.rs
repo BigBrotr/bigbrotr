@@ -1658,3 +1658,130 @@ async fn role_paced_and_seeded() {
     let (status, log) = role.term().await;
     assert_eq!(status.code(), Some(0), "{log}");
 }
+
+/// The key file `name` with the secret of 32 times `byte` in hex, as the user of the test, mode 0600.
+fn key_file(name: &str, byte: u8) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = file(name, &format!("{}\n", hex::encode([byte; 32])));
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+    path
+}
+
+// Property: a census with an identity key and a probe key, publishing and the write probe on, writes its probe event with
+// the probe key to a relay whose slot begins, to no relay that is not in the registry, and reads it back. Its log holds the npub of
+// both keys, and neither secret in any form: hex, nsec or the list of its bytes.
+// Source of truth: docs/EXIT.md#v0.5, row 7; docs/spec/census.md#write-probe and #keys; NIP-19 by `bigbrotr_core`, whose
+// own tests hold the vectors; the events that the replay relays received.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secrets_not_logged() {
+    use bigbrotr_core::RelayId;
+    use bigbrotr_core::nip19::{Input, encode};
+    use bigbrotr_core::sign::Signer;
+    use bigbrotr_replay::{Config, Rate, Server};
+    use common::role::{RELAYS_AT, hosts, urls};
+
+    const IDENTITY: u8 = 0x5e;
+    const PROBE: u8 = 0x6d;
+    const SLOT_MS: i64 = 6 * 3_600_000;
+    const SLOTS_AFTER_CHECKS_MS: i64 = 15 * 60_000;
+
+    let db = TempDb::new().await;
+    let net = Server::spawn_on(
+        RELAYS_AT,
+        Config {
+            corpus: Vec::new(),
+            relays: 4,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap();
+    let urls = urls(&net);
+    // The id of a relay gives the time of its slot. Three slots begin one after the other, so a slow start of the census
+    // misses the first ones only.
+    let of = Installation::read(db.store()).await.unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = i64::try_from(now.as_millis()).unwrap();
+    for (relay, after_s) in [(0, 30), (1, 70), (2, 110)] {
+        let due = now + after_s * 1_000;
+        let id = (1..=i32::MAX.unsigned_abs())
+            .find(|id| {
+                let start = of.offset(RelayId(*id), 4 * SLOT_MS) + SLOTS_AFTER_CHECKS_MS;
+                (start - due).rem_euclid(SLOT_MS) < 5_000
+            })
+            .unwrap();
+        let url = bigbrotr_core::url::canonical(&urls[relay]).unwrap();
+        db.postgres()
+            .execute(
+                "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id) \
+                 INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+                   discovered_source) OVERRIDING SYSTEM VALUE \
+                 SELECT $2, $3, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM h",
+                &[&url.host(), &id.cast_signed(), &url.as_str()],
+            )
+            .await
+            .unwrap();
+    }
+    let config = file(
+        &format!("{}-keys.toml", db.name()),
+        &format!(
+            "[collect]\nrelays = {:?}\n[resources]\nmemory = \"8GB\"\n[census]\ncanary = [{:?}]\n\
+             write_probe = true\n[census.publish]\nenabled = true\nrelays = [{:?}]\n",
+            &urls[..3],
+            urls[3],
+            urls[3]
+        ),
+    );
+    let key = |name: &str, byte| {
+        let path = key_file(&format!("{}-{name}", db.name()), byte);
+        path.display().to_string()
+    };
+    let mut env = env(&db);
+    env.retain(|(k, _)| *k != "BIGBROTR_CONFIG");
+    env.extend([
+        ("BIGBROTR_CONFIG", config.display().to_string()),
+        ("BIGBROTR_IDENTITY_KEY_FILE", key("identity", IDENTITY)),
+        ("BIGBROTR_PROBE_KEY_FILE", key("probe", PROBE)),
+        ("BB_TEST_HOSTS", hosts(&urls)),
+    ]);
+    let role = Role::role("census", &env, &[], Stdio::null());
+    started(&role).await;
+    until("the probe event is read back", || async {
+        assert!(!role.ended(), "the census ended:\n{}", role.log());
+        (0..3).any(|i| {
+            let relay = net.counters(i);
+            // The read-back asks by the id of the event.
+            relay.events.first().is_some_and(|e| {
+                let ids = |r: &bigbrotr_replay::Req| {
+                    let of = |f: &bigbrotr_replay::Filter| f.ids.as_deref() == Some(&[e.id][..]);
+                    r.filters.iter().any(of)
+                };
+                relay.reqs.iter().any(ids)
+            })
+        })
+    })
+    .await;
+    let signer = |byte| Signer::from_secret([byte; 32]).unwrap();
+    for i in 0..3 {
+        for e in net.counters(i).events {
+            assert_eq!(e.pubkey, signer(PROBE).public_key());
+        }
+    }
+    assert_eq!(net.counters(3).events, []);
+    let (status, log) = role.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+    for byte in [IDENTITY, PROBE] {
+        let npub = encode(&Input::Author(signer(byte).public_key()));
+        assert!(log.contains(&npub), "{npub} is not in the log:\n{log}");
+        let bytes = format!("{byte}, {byte}, {byte}");
+        for secret in [hex::encode([byte; 8]), "nsec1".to_owned(), bytes] {
+            let found = log.to_lowercase().contains(&secret);
+            assert!(!found, "a secret is in the log");
+        }
+    }
+}

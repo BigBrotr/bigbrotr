@@ -84,8 +84,14 @@ pub async fn publish(
     resolver: &impl Resolve,
     table: &Table,
 ) -> Ack {
-    match open(url, bytes, guard, resolver, table).await {
-        Ok((event, socket)) => exchange(&event, socket, auth, url, table).await,
+    let opened = match Outgoing::of(bytes) {
+        Ok(event) => open(url, guard, resolver, table)
+            .await
+            .map(|opened| (event, opened)),
+        Err(invalid) => Err(invalid),
+    };
+    match opened {
+        Ok((event, opened)) => opened.send(&event, auth, url, table).await.0,
         Err(first) => Ack {
             first,
             after_auth: None,
@@ -94,24 +100,38 @@ pub async fn publish(
 }
 
 /// The event as it goes out twice at most: its frame, and the id that its `OK` names.
-struct Outgoing {
+pub struct Outgoing {
     id: EventId,
     frame: String,
 }
 
-/// The event of `bytes` and the connection to send it on; `Err` with why nothing goes out.
-async fn open(
+impl Outgoing {
+    /// The event whose JSON is `bytes`; `Err`: they are no event.
+    pub fn of(bytes: &[u8]) -> Result<Outgoing, Answer> {
+        let invalid = || Answer::failed(CheckReason::Invalid);
+        let id = bigbrotr_core::parse(bytes).map_err(|_| invalid())?.event.id;
+        let json = std::str::from_utf8(bytes)
+            .map_err(|_| invalid())?
+            .to_owned();
+        let frame = ClientMsg::Event { json }.encode();
+        Ok(Outgoing { id, frame })
+    }
+}
+
+/// A connection of its own to one relay, for one event (`Opened::send`) or one read of it (`crate::read_back`), with
+/// the NIP-42 state of its socket.
+pub struct Opened {
+    pub(crate) socket: Socket,
+    pub(crate) nip42: Nip42,
+}
+
+/// Opens the connection through `guard` and the per-address `table`; `Err` with why there is none.
+pub async fn open(
     url: &RelayUrl,
-    bytes: &[u8],
     guard: &Guard,
     resolver: &impl Resolve,
     table: &Table,
-) -> Result<(Outgoing, Socket), Answer> {
-    let invalid = || Answer::failed(CheckReason::Invalid);
-    let id = bigbrotr_core::parse(bytes).map_err(|_| invalid())?.event.id;
-    let json = std::str::from_utf8(bytes)
-        .map_err(|_| invalid())?
-        .to_owned();
+) -> Result<Opened, Answer> {
     if !guard.dials(url.network()) {
         return Err(Answer::failed(CheckReason::NotApplicable));
     }
@@ -129,28 +149,47 @@ async fn open(
         .socket;
     // A pause that another connection to the host met while this one opened.
     paused()?;
-    let frame = ClientMsg::Event { json }.encode();
-    Ok((Outgoing { id, frame }, socket))
+    Ok(Opened {
+        socket,
+        nip42: Nip42::default(),
+    })
 }
 
-/// The event on its open connection, and the retry after AUTH; then the socket closes.
-async fn exchange(
-    event: &Outgoing,
-    mut socket: Socket,
-    auth: Option<&Signer>,
-    url: &RelayUrl,
-    table: &Table,
-) -> Ack {
-    let mut nip42 = Nip42::default();
-    let first = send(&mut socket, &mut nip42, event, url, table).await;
-    let mut after_auth = None;
-    if let Some(signer) = auth.filter(|_| first.wants_auth())
-        && authenticate(&mut socket, &mut nip42, signer, url, table).await
-    {
-        after_auth = Some(send(&mut socket, &mut nip42, event, url, table).await);
+impl Opened {
+    /// Sends `event` and reads its `OK` as `publish` does, then closes the connection. Also the milliseconds from the
+    /// last `EVENT` to its `OK`; `None` with no `OK`.
+    pub async fn send(
+        mut self,
+        event: &Outgoing,
+        auth: Option<&Signer>,
+        url: &RelayUrl,
+        table: &Table,
+    ) -> (Ack, Option<u32>) {
+        let mut sent = Instant::now();
+        let first = send(&mut self.socket, &mut self.nip42, event, url, table).await;
+        let mut ms = took(&first, sent);
+        let mut after_auth = None;
+        if let Some(signer) = auth.filter(|_| first.wants_auth())
+            && authenticate(&mut self.socket, &mut self.nip42, signer, url, table).await
+        {
+            sent = Instant::now();
+            let again = send(&mut self.socket, &mut self.nip42, event, url, table).await;
+            ms = took(&again, sent);
+            after_auth = Some(again);
+        }
+        self.close().await;
+        (Ack { first, after_auth }, ms)
     }
-    let _ = tokio::time::timeout(CLOSE_WAIT, socket.ws.close(None)).await;
-    Ack { first, after_auth }
+
+    pub(crate) async fn close(mut self) {
+        let _ = tokio::time::timeout(CLOSE_WAIT, self.socket.ws.close(None)).await;
+    }
+}
+
+/// The time from `sent` to `answer`, when it is an `OK`.
+fn took(answer: &Answer, sent: Instant) -> Option<u32> {
+    matches!(answer, Answer::Ok { .. })
+        .then(|| u32::try_from(sent.elapsed().as_millis()).unwrap_or(u32::MAX))
 }
 
 /// The event and its answer, read until `ACK_WAIT`: the `OK` of its id, or a `NOTICE` of the refused class before it,
@@ -199,7 +238,7 @@ async fn send(
 
 /// The one `AUTH` of the socket, when the relay sent a challenge on it. Whether the relay accepted it within
 /// `auth::OK_WAIT`.
-async fn authenticate(
+pub(crate) async fn authenticate(
     socket: &mut Socket,
     nip42: &mut Nip42,
     signer: &Signer,
@@ -224,7 +263,10 @@ async fn authenticate(
 /// The next text frame before `deadline`. `Err`: `timeout` when it passed, `protocol` when the socket ended or failed.
 /// Other frames are read past: a close frame ends the socket at the next read, a binary message is a mark of a message
 /// above the limit (`limit::Limit`), and tungstenite answers a ping.
-async fn next_text(socket: &mut Socket, deadline: Instant) -> Result<String, CheckReason> {
+pub(crate) async fn next_text(
+    socket: &mut Socket,
+    deadline: Instant,
+) -> Result<String, CheckReason> {
     loop {
         match tokio::time::timeout_at(deadline, socket.ws.next()).await {
             Err(_) => return Err(CheckReason::Timeout),

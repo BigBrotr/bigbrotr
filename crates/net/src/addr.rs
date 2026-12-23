@@ -846,6 +846,11 @@ impl Table {
         self.inner.clock.unix_ms()
     }
 
+    /// Ends when the monotonic clock of the table has moved by `wait`.
+    pub(crate) async fn sleep(&self, wait: Duration) {
+        self.inner.clock.sleep(wait).await;
+    }
+
     /// The counters of the process, for the actors: the table is the one handle that every actor holds.
     pub(crate) fn metrics(&self) -> &NetMetrics {
         &self.inner.metrics

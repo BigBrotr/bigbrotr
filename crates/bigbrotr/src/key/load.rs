@@ -123,6 +123,12 @@ impl Keys {
             tracing::info!(key = file.word(), npub, "key loaded");
         }
     }
+
+    /// The key of `file`, when a value of the role needs it.
+    pub(crate) fn take(&mut self, file: KeyFile) -> Option<Signer> {
+        let at = self.0.iter().position(|(held, _)| *held == file)?;
+        Some(self.0.swap_remove(at).1)
+    }
 }
 
 impl Needs {

@@ -1446,6 +1446,31 @@ fn kind_allow_list() {
     assert_eq!(doc, want);
 }
 
+/// Property: a `RefuseWrites` relay answers each write with `OK false` and its text and holds nothing. A `LateRead` relay
+/// answers `OK true`, serves the event to no reader before `Handle::index`, and serves it then by `ids`. Both count each
+/// `EVENT` that came. Source of truth: the events signed here.
+#[test]
+fn refused_and_late_writes() {
+    let rt = runtime();
+    let text = "blocked: not on the list";
+    let modes = vec![Hostile::RefuseWrites(text), Hostile::LateRead];
+    let handle = spawn_hostile(&rt, Vec::new(), modes);
+    let (e, _) = probe_event(6);
+    let read = |relay: usize| {
+        let mut reader = connect_at(handle.addr(relay), "/");
+        req(&mut reader, "id", &[ids_filter(&[&e])])
+    };
+    for (relay, answer) in [(0, (false, text.to_owned())), (1, (true, String::new()))] {
+        let mut writer = connect_at(handle.addr(relay), "/");
+        assert_eq!(write(&mut writer, &e), answer);
+        assert_eq!(read(relay), []);
+        handle.index(relay);
+        assert_eq!(handle.counters(relay).events, [e.clone()]);
+    }
+    assert_eq!(read(0), []);
+    assert_eq!(read(1), [e.id]);
+}
+
 /// The three forms of `NoReadChallenge` that the read-back of the write probe meets.
 const NO_READ_CHALLENGE: [(WriteGate, bool); 3] = [
     (WriteGate::Open, true),

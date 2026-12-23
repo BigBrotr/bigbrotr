@@ -250,10 +250,11 @@ pub async fn rounds<R: Resolve + Sync>(
     }
 }
 
-/// The relays of the failed `open` and `read` rows of `rows`.
+/// The relays of the failed `open` and `read` rows of `rows`, the evidence of a round.
 fn failures(rows: &[CheckRow]) -> HashSet<RelayId> {
     rows.iter()
-        .filter(|r| r.status == CheckStatus::Fail && r.kind != CheckKind::Nip11)
+        .filter(|r| r.status == CheckStatus::Fail)
+        .filter(|r| matches!(r.kind, CheckKind::Open | CheckKind::Read))
         .map(|r| RelayId(r.relay))
         .collect()
 }
