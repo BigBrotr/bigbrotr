@@ -1235,8 +1235,8 @@ mod tests {
         ];
         let mut rows = Vec::new();
         for (relay, (open, nip11, _)) in (1..).zip(cases) {
-            rows.push(CheckRow::new(CheckKind::Nip11, relay, 1, 0, nip11));
-            rows.push(CheckRow::new(CheckKind::Open, relay, 1, 0, open));
+            rows.push(CheckRow::new(CheckKind::Nip11, 1, relay, 0, nip11));
+            rows.push(CheckRow::new(CheckKind::Open, 1, relay, 0, open));
         }
         unreached(&mut rows);
         let got: Vec<CheckStatus> = rows.iter().step_by(2).map(|r| r.status).collect();

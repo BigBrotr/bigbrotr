@@ -521,7 +521,7 @@ mod nip11 {
             pool.push(canonical(&format!("ws://{name}.test:{}", net.addr(i).port())).unwrap());
         }
         let probe = [CheckKind::Open, CheckKind::Read]
-            .map(|kind| CheckRow::new(kind, ids[0].0, 1, T0 + HALF, CheckStatus::Ok));
+            .map(|kind| CheckRow::new(kind, 1, ids[0].0, T0 + HALF, CheckStatus::Ok));
 
         let mut checks = w.checks();
         checks.pool(&pool);
