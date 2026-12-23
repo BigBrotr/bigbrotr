@@ -169,7 +169,8 @@ async fn sessions(rig: &Rig, rows: &[Asked<'_>]) {
 
 const EPHEMERAL: &str = r#""skipped":[[20000,29999]]"#;
 
-/// Runs the step of `table` for the days from `D` on again, in slices of `k` rows, then rebuilds it: no row changes.
+/// Runs the step of `table` for the days from `D` on again, in slices of `k` rows, then rebuilds it: no row changes. With
+/// the `k` of a test the events of one burst, or of one bucket, lie in two slices or more.
 async fn runs_again(rig: &Rig, table: &str, rows: &str, last: i32, k: u64) {
     let before = rig.read(rows).await;
     rig.checkpoint(table, D - 1, "ok").await;
@@ -453,7 +454,6 @@ async fn delay_first_late_classes() {
     expected.sort();
     assert_eq!(sorted().await, expected);
     assert_eq!(rig.read(DELAYS).await, rig.read(DELAYS_DIRECT).await);
-    // 40 rows are 20 arrivals: each burst lies in two slices or more.
     runs_again(&rig, "delay_first", DELAYS, D + 1, 40).await;
 }
 
@@ -560,7 +560,7 @@ async fn relay_lag_declared_only() {
     expected.push(row(5, 202_612, 27, D + 1, 1));
     assert_eq!(rig.read(LAGS).await, expected);
     assert_eq!(rig.read(LAGS_DIRECT).await, expected);
-    runs_again(&rig, "relay_lag", LAGS, D + 1, 7).await;
+    runs_again(&rig, "relay_lag", LAGS, D + 1, 20).await;
 }
 
 // Property: a day with events and no live copy leaves both tables as they are and is done for them, as a day with no
@@ -763,7 +763,7 @@ async fn the_list_before_a_removed_one_holds_again() {
     assert_eq!(rig.read(LAGS).await, [on_a.as_str(), &new_on_a]);
 }
 
-// Property: a day of 40,000 events, whose join of the working tables does not fit one statement, gives both tables the
+// Property: a day of 60,000 events, whose join of the working tables does not fit one statement, gives both tables the
 // rows of a run with no limit: the whole slice fails with code 241, and the statements that end well name parts that do
 // not overlap. Source of truth: the run with no limit, the two direct queries, and `system.query_log`.
 #[tokio::test]
@@ -776,13 +776,13 @@ async fn a_join_over_the_limit_is_cut() {
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
          SELECT 1, unhex('{}'), {T} - 40 * (number % 9000), toFixedString(unhex(hex(sipHash128(number))), 32), 1, 'full', {D} \
-         FROM numbers(40000)",
+         FROM numbers(60000)",
         hex32(1, 1)
     ))
     .await;
     rig.ch(&format!(
         "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-         SELECT created_at, id, arrayJoin([1, 5]) AS relay, 'live', 0, \
+         SELECT created_at, id, arrayJoin(if(id < unhex('80'), [1, 5], [1])) AS relay, 'live', 0, \
                 fromUnixTimestamp64Milli(toInt64({T} * 1000 + cityHash64(id, relay) % 86400000)), {D}, 1 \
          FROM events WHERE kind = 1"
     ))
@@ -798,9 +798,9 @@ async fn a_join_over_the_limit_is_cut() {
         whole.push(rows);
     }
 
-    // Measured with no limit: the whole slice takes 31 MB for `delay_first` and 46 MB for `relay_lag`, a slice of one
-    // second 9 MB. This limit is far from both. Near 40 MB the statement of `delay_first` ends well in some runs.
-    let store = limited(&rig, &memory(20_000_000)).await;
+    // Measured: the whole slice of either table fails in each run up to 27 MB, and that of `delay_first` ends well at 28.
+    // Most of the time goes to the cuts of the day pass, whose `day_pairs` takes 85 MB: a lower limit makes more of them.
+    let store = limited(&rig, &memory(22_000_000)).await;
     let report = day::run(rig.job_on(&store), after(D), ONE).await;
     let failed = report.unwrap().unwrap().failed;
     assert!(failed.is_empty(), "{failed:?}");
