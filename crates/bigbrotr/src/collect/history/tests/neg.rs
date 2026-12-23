@@ -734,18 +734,20 @@ async fn ok_neg_rows(db: &TempDb) -> Vec<OkNeg> {
 
 // neg::need_ids_sighted_or_counted. Property, hostile and restricted: for every `ok` `neg` row of `sessions FINAL`
 // each need id of its session has a sighting on its relay or is in `unserved`, and `missing` is at least the need ids
-// without one; an id that no relay serves counts in the rows of all its announcers, also in the row of a session
-// whose actor still reconciled when the id failed. Five NIP-77 replay relays: H, A and two more announce the same 6 ids
+// without one; an id that no relay serves counts in the rows of all its announcers, and one that failed while the
+// actor of a relay still reconciled counts for that relay only when it does not serve it either. Five NIP-77 replay
+// relays: H, A and two more announce the same 6 ids
 // of 2023-11 (5 of them, one of kind 1059, published later; F never) and serve none by id: H holds them and answers each
 // request by id with `CLOSED auth-required:` (`Hostile::AuthIds`), the others hold none; B holds them out of its NIP-77
 // set. The tap holds the ends of the four NEG sessions; the 5 bodies come on B's live socket in an order drawn from a
 // seed: some while the sessions wait, some while the first body request of H's session is held, the rest after H's
 // session ended. The two more end after that request, so the three attempts are of H and of them. A's session end stays
-// held until then, so F and the late ids fail while its actor has ended and its runner holds nothing of it in the
-// fetch. A relay gets the `neg` sighting of a body that comes while its session
-// waits for its end only at that end, which passes its samples (docs/spec/collect.md#nip77, "Announced is not
-// served"). As the user `collect`. Oracles: the need lists that the tap saw,
-// `sightings` and `sessions FINAL`, read with SQL of this test; the rule of docs/spec/collect.md#nip77.
+// held until then, so F and the late ids fail while A was never asked for them: A keeps the late ids and gets their
+// `neg` sightings with the bodies, and fails F alone, which it is asked for. A relay gets the `neg` sighting of a body
+// that comes while its session waits for its end only at that end, which passes its samples
+// (docs/spec/collect.md#nip77, "Announced is not served"). As the user `collect`. Oracles: the need lists that the tap
+// saw, `sightings` and `sessions FINAL`, read with SQL of this test; the rule of docs/spec/collect.md#nip77, "Unserved
+// ids".
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn need_ids_sighted_or_counted() {
     let db = TempDb::new().await;
@@ -923,24 +925,27 @@ async fn need_ids_sighted_or_counted() {
         checked.insert(*relay);
     }
     assert_eq!(checked, all.map(|r| r.0).into(), "seed {seed}: {rows:?}");
-    // Exactly: F and the bodies of the last phase count in every row; each earlier body is announced by all.
-    let late: BTreeSet<String> = phases[2]
-        .iter()
-        .map(|x| hex::encode(x.id.0))
-        .chain([hex::encode(f.id.0)])
-        .collect();
+    // Exactly: F counts in every row, the bodies of the last phase in those of the relays that failed them before they
+    // came; each earlier body is announced by all, and the last ones by A too.
+    let only_f = BTreeSet::from([hex::encode(f.id.0)]);
+    let mut late: BTreeSet<String> = phases[2].iter().map(|x| hex::encode(x.id.0)).collect();
+    late.extend(only_f.clone());
     for relay in all {
+        let late = if relay == a { &only_f } else { &late };
         let (status, found, missing, unserved) = november_neg(&db, relay).await.unwrap();
         let unserved: BTreeSet<String> = unserved.split(',').map(str::to_owned).collect();
         assert_eq!(
             (status.as_str(), found, missing, &unserved),
-            ("ok", 0, u64::try_from(late.len()).unwrap(), &late),
+            ("ok", 0, u64::try_from(late.len()).unwrap(), late),
             "seed {seed}: relay {}",
             relay.0
         );
     }
     for x in phases[0].iter().chain(&phases[1]) {
         assert!(announced_by(x, &all).await, "seed {seed}");
+    }
+    for x in &phases[2] {
+        assert!(announced_by(x, &[a]).await, "seed {seed}");
     }
     assert!(sightings_of(&db, &f.id).await.is_empty(), "seed {seed}");
 }
