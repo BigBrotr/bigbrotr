@@ -81,7 +81,7 @@ pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
     let session = Session::open(rig.job()).await.unwrap();
     let mut ran = Vec::new();
     for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
-        let run = monthly::run(rig.job(), &session, &tables, month, ONE);
+        let run = Box::pin(monthly::run(rig.job(), &session, &tables, month, ONE));
         let run = rig.beside_collect(run).await.unwrap();
         assert!(run.failed.is_empty(), "{:?}", run.failed);
         // One step writes the two tables of the absences.
@@ -90,7 +90,7 @@ pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
     }
     for table in whole::TABLES {
         if whole::due(&session, table).await.unwrap() {
-            let run = whole::run(rig.job(), &session, table, &[], ONE);
+            let run = Box::pin(whole::run(rig.job(), &session, table, &[], ONE));
             rig.beside_collect(run).await.unwrap().unwrap();
             ran.push(table.name);
         }
@@ -100,7 +100,7 @@ pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
 
 /// Rebuilds `tables` at 00:15 UTC after the insert day `day`, and none of them fails.
 async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64) -> Report {
-    let report = rebuild::run(rig.job(), tables, removed, after(day), k);
+    let report = Box::pin(rebuild::run(rig.job(), tables, removed, after(day), k));
     let report = rig.beside_collect(report).await.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(report.day, day);
@@ -219,15 +219,10 @@ pub(crate) async fn every_table(rig: &Rig) {
     .await;
 }
 
-// Property: a rebuild of each table gives the rows that the day job wrote over three insert days, and the monthly job
-// after them, though each table is empty before it; an event with no sighting, a late sighting of an old event, a second
-// address of a relay and a local row that came after an imported one are in them. Each checkpoint is at the last closed
-// insert day, with the loaded relay map and the next epoch, in ClickHouse too, and no table of the rebuild stays. The
-// first build of an installation, with no `derived` row and no run of a month, gives the same rows by the trigger, and
-// the day job and the jobs of the month end have nothing left to do. Source of truth: the rows of the jobs, which the other tests of this binary
-// compare with the record.
-#[tokio::test]
-async fn equals_day_job() {
+/// Three insert days with a row for every table, as the day job and the jobs of the month end left them, and those rows:
+/// an event with no sighting, a late sighting of an old event, a second address of a relay and a local row that came
+/// after an imported one are in them.
+async fn days_and_months() -> (Rig, BTreeMap<&'static str, Vec<String>>) {
     let rig = rig().await;
     every_table(&rig).await;
     // The day job counts a spread eight days after the first live arrival, so it begins with that day. The days
@@ -262,15 +257,26 @@ async fn equals_day_job() {
     one_each.remove("selective_absence_author");
     assert_eq!(ran, one_each);
     let before = every_row(&rig).await;
-    let empty = async || {
-        for table in all() {
-            rig.ch(&format!("TRUNCATE TABLE {table}")).await;
-        }
-    };
     for (table, rows) in &before {
         assert!(!rows.is_empty(), "{table} has no row to compare");
     }
-    empty().await;
+    (rig, before)
+}
+
+async fn empty(rig: &Rig) {
+    for table in all() {
+        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+    }
+}
+
+// Property: a rebuild of each table gives the rows that the day job wrote over three insert days, and the monthly job
+// after them, though each table is empty before it. Each checkpoint is at the last closed insert day, with the loaded
+// relay map and the next epoch, in ClickHouse too, and no table of the rebuild stays. Source of truth: the rows of the
+// jobs, which the other tests of this binary compare with the record.
+#[tokio::test]
+async fn equals_day_job() {
+    let (rig, before) = days_and_months().await;
+    empty(&rig).await;
     let report = run(&rig, &all(), Removed::Keep, D + 2, ONE).await;
     let read: Vec<u32> = report.months.iter().map(|m| m.0).collect();
     assert_eq!(read, [0, 202_609, 202_610, 202_611, 202_612, 1]);
@@ -290,8 +296,16 @@ async fn equals_day_job() {
         "SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ({made})"
     );
     assert_eq!(rig.read(&left).await, Vec::<String>::new());
+}
 
-    empty().await;
+// Property: the first build of an installation, with no `derived` row and no run of a month, gives by the trigger the
+// rows that the day job wrote over three insert days, and the monthly job after them, though each table is empty before
+// it; then the day job and the jobs of the month end have nothing left to do. Source of truth: the rows of the jobs,
+// which the other tests of this binary compare with the record.
+#[tokio::test]
+async fn first_build_equals_day_job() {
+    let (rig, before) = days_and_months().await;
+    empty(&rig).await;
     rig.pg("DELETE FROM derived; DELETE FROM job").await;
     let report = trigger(&rig, D + 2).await.unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -343,7 +357,6 @@ async fn author_relay_sums_months() {
 async fn month_in_slices() {
     let rig = rig().await;
     crate::seen_only::many(&rig).await;
-    rig.run(D).await;
     let report = run(&rig, &all(), Removed::Keep, D, ONE).await;
     assert_eq!(
         report.months.len(),
@@ -1124,7 +1137,7 @@ pub(crate) async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
     };
     let working = queued().await;
     let due = rebuild::due(rig.job(), after(day)).await.unwrap();
-    let report = rebuild::trigger(rig.job(), after(day), ONE);
+    let report = Box::pin(rebuild::trigger(rig.job(), after(day), ONE));
     let report = rig.beside_collect(report).await.unwrap();
     assert_eq!(due, working || report.is_some());
     report

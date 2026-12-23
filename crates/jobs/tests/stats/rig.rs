@@ -110,9 +110,10 @@ impl Rig {
         }
     }
 
-    /// `work` beside a collect that ticks each second: a session of the test holds the collect lock, and its row gives the
-    /// go-ahead. So a statement of a job reads that row, as beside a live collection; with no collect each one takes a
-    /// whole tick of the governor, whose reads of the engine take most of the time of a run on a few rows.
+    /// `work` beside a collect that ticks each second: a session of the test holds the collect lock, and its row gives
+    /// the go-ahead. So a statement of a job reads that row, as beside a live collection; with no collect each one takes
+    /// a whole tick of the governor, whose reads of the engine take most of the time of a run on a few rows. The caller
+    /// boxes a job: its future is large.
     pub(crate) async fn beside_collect<T>(&self, work: impl Future<Output = T>) -> T {
         const LOCK: &str = "x'6262636f6c6c6563'::bigint";
         let (pg, connection) = tokio_postgres::connect(&self.url, tokio_postgres::NoTls)
@@ -233,7 +234,7 @@ impl Rig {
         let mut all = Report::default();
         loop {
             let due = day::due(self.job(), after(day)).await.unwrap();
-            let run = day::run(self.job(), after(day), limits);
+            let run = Box::pin(day::run(self.job(), after(day), limits));
             let report = self.beside_collect(run).await.unwrap();
             let report = report.unwrap_or_else(|| panic!("another run holds the working tables"));
             assert_eq!(due, !report.days.is_empty() || !report.failed.is_empty());
