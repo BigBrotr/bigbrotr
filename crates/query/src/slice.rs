@@ -205,7 +205,7 @@ impl Epochs {
         }
     }
 
-    /// The older half of `s`, down to one epoch; before a slice is read, one epoch too is halved, by the value of
+    /// The older half of `s`, down to one epoch; while the slices took no row, one epoch too is halved, by the value of
     /// `id8`: it can be larger than the budget. `None` when nothing is left to halve.
     pub(crate) fn halved(&self, s: &Span) -> Option<Span> {
         if s.len() > 1 {

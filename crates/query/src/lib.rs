@@ -91,7 +91,7 @@ impl Query {
 
     /// The page of the events of `f` after the cursor `after`, by the first path that `f` allows
     /// (docs/spec/api.md#res-events), refused with `422 query-too-broad` when its estimate is over `budget`. A page by
-    /// arrival always has a `next` (docs/spec/api.md#arrival).
+    /// arrival with `items` always has a `next` (docs/spec/api.md#arrival).
     pub async fn events(
         &self,
         f: &Filter,
