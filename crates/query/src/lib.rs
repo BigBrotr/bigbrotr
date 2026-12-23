@@ -53,6 +53,9 @@ use filter::invalid;
 pub struct Budget {
     pub max_rows_to_read: u64,
     pub max_time: Duration,
+    /// The profile of the ClickHouse user holds these limits itself, and refuses every setting of a statement
+    /// (`readonly = 1`), so the core sends none.
+    pub in_profile: bool,
 }
 
 impl Budget {
@@ -60,6 +63,14 @@ impl Budget {
     pub const OPERATOR: Budget = Budget {
         max_rows_to_read: 200_000_000,
         max_time: Duration::from_secs(10),
+        in_profile: false,
+    };
+
+    /// A request without a token in `public` mode, as `reader_public`: the values of its profile `bb_public`.
+    pub const ANONYMOUS: Budget = Budget {
+        max_rows_to_read: 20_000_000,
+        max_time: Duration::from_secs(5),
+        in_profile: true,
     };
 }
 

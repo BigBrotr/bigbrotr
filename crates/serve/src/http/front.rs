@@ -1,12 +1,13 @@
 //! What every request meets before the router, and every answer after it: the request id, the limits of the head, the
-//! relay of the path, the shared headers, the body of a problem, and the line of the request log. It is one layer, so
-//! no route can miss a part of it.
+//! access check, the relay of the path, the shared headers, the body of a problem, and the line of the request log. It
+//! is one layer, so no route can miss a part of it.
 
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, Request};
+use axum::body::to_bytes;
+use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, Request, State};
 use axum::http::request::Parts;
 use axum::http::uri::PathAndQuery;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
@@ -15,15 +16,18 @@ use axum::response::{IntoResponse, Response};
 use bigbrotr_core::url::RelayUrl;
 use tracing::Instrument;
 
+use super::caller::App;
 use super::conn::Peer;
 use super::document;
 use super::problem::Problem;
 use super::relay_path;
-use crate::web;
+use crate::web::{self, Reader};
 
 /// The largest request target and the largest header block (docs/spec/security.md#input-limits).
 const MAX_TARGET: usize = 8 * 1024;
 const MAX_HEADERS: usize = 16 * 1024;
+/// The most bytes of the text of a library in the log.
+const MAX_CAUSE: usize = 1024;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// The time of the data of an answer, from its `as_of_ms`.
@@ -54,6 +58,10 @@ impl<S: Sync> FromRequestParts<S> for Relay {
     }
 }
 
+/// On an answer with an error status whose body a handler of this crate wrote: a form that says what was wrong with it.
+#[derive(Clone)]
+pub(crate) struct OwnPage;
+
 /// The template of the route that a request met, `/v1/relays/{relay}`, on its way back to the log.
 #[derive(Clone)]
 struct Template(MatchedPath);
@@ -66,7 +74,11 @@ pub(super) async fn template(route: MatchedPath, request: Request, next: Next) -
 }
 
 /// The one layer around the router.
-pub(super) async fn front(mut request: Request, next: Next) -> Response {
+pub(super) async fn front(
+    State(app): State<Arc<App>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let started = Instant::now();
     let peer = request
         .extensions_mut()
@@ -76,30 +88,46 @@ pub(super) async fn front(mut request: Request, next: Next) -> Response {
     let _answering = peer.as_ref().map(Peer::answering);
     let id = request_id();
     let span = tracing::info_span!("request", id = %id);
-    let caller = Caller {
+    // The head first: its limits bound the work of the check. The check comes before the path is read, so in `private`
+    // mode a stranger learns nothing of which paths exist.
+    let admitted = refused(&request).map_or_else(
+        || app.admit(request.headers(), request.uri().path(), now_ms() / 1000),
+        Err,
+    );
+    let caller = admitted.as_ref().ok().and_then(Option::as_ref);
+    let token = caller.and_then(|c| c.name()).map(str::to_owned);
+    let head = Head {
         method: request.method().clone(),
         api: is_api(request.uri().path()),
         headers: conditional(request.headers()),
+        reader: caller.map_or_else(|| app.nobody(), |c| c.reader()),
     };
     if let Some(peer) = &peer {
         tracing::debug!(parent: &span, client = %peer.addr(), "request");
     }
 
-    let response = match refused(&request).or_else(|| take_relay(&mut request)) {
-        Some(problem) => problem.into_response(),
-        None => next.run(request).instrument(span.clone()).await,
+    let admitted = admitted.and_then(|caller| take_relay(&mut request).map_or(Ok(caller), Err));
+    let response = match admitted {
+        Err(problem) => problem.into_response(),
+        Ok(caller) => {
+            request.extensions_mut().insert(head.reader);
+            caller.map(|caller| request.extensions_mut().insert(caller));
+            next.run(request).instrument(span.clone()).await
+        }
     };
-    let response = caller.finish(response, &id);
+    let response = head.finish(response, &id).instrument(span.clone()).await;
 
-    // The template and never the path, the query string or a header: they hold tokens and the bytes of strangers.
+    // The template and never the path, the query string or a header: they hold tokens and the bytes of strangers. A
+    // token is its name.
     let route = response
         .extensions()
         .get::<Template>()
         .map_or("none", |t| t.0.as_str());
     tracing::info!(
         parent: &span,
-        method = known(&caller.method),
+        method = known(&head.method),
         route,
+        token,
         status = response.status().as_u16(),
         ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         "answered"
@@ -107,21 +135,32 @@ pub(super) async fn front(mut request: Request, next: Next) -> Response {
     response
 }
 
-/// What the answer needs of its request, which the router takes.
-struct Caller {
+/// What the answer needs of the head of its request, which the router takes.
+struct Head {
     method: Method,
     /// The API answers with a problem document; a page of the web interface with a page.
     api: bool,
     headers: HeaderMap,
+    reader: Reader,
 }
 
-impl Caller {
+impl Head {
     /// The body of a problem, `304`, and the headers of every answer (docs/spec/api.md#conventions).
-    fn finish(&self, response: Response, id: &str) -> Response {
+    async fn finish(&self, response: Response, id: &str) -> Response {
         let status = response.status();
-        let problem = response.extensions().get::<Arc<Problem>>().cloned();
         let failed = status.is_client_error() || status.is_server_error();
-        let problem = problem.or_else(|| failed.then(|| Problem::of_status(status).into()));
+        let (response, problem) = match response.extensions().get::<Arc<Problem>>().cloned() {
+            Some(problem) => (response, Some(problem)),
+            None if failed && response.extensions().get::<OwnPage>().is_none() => {
+                let response = if status.is_server_error() {
+                    log_cause(response).await
+                } else {
+                    response
+                };
+                (response, Some(Problem::of_status(status).into()))
+            }
+            None => (response, None),
+        };
         let mut response = match problem {
             Some(problem) => self.explain(response, &problem, id),
             None if matches!(self.method, Method::GET | Method::HEAD) => {
@@ -168,8 +207,7 @@ impl Caller {
             let body = serde_json::to_vec(&doc).unwrap_or_default();
             ("application/problem+json", body)
         } else {
-            // Until the access rules name the reader of a request, the page offers what everyone may open.
-            let page = web::error::page(&doc, problem.retry_after_s(), web::Reader::default());
+            let page = web::error::page(&doc, problem.retry_after_s(), self.reader);
             (web::HTML, page.as_str().as_bytes().to_vec())
         };
         parts
@@ -185,6 +223,16 @@ impl Caller {
         };
         Response::from_parts(parts, body)
     }
+}
+
+/// The text of a library that failed, in the log: the problem sends the reader there. Escaped, for it can hold bytes of
+/// the request. The answer goes on without it.
+async fn log_cause(response: Response) -> Response {
+    let (parts, body) = response.into_parts();
+    let cause = to_bytes(body, MAX_CAUSE).await;
+    let cause = cause.as_deref().map(String::from_utf8_lossy);
+    tracing::error!(cause = ?cause.unwrap_or_default(), "a request failed outside its handler");
+    Response::from_parts(parts, Body::empty())
 }
 
 /// Whether a path belongs to the API; every other path is a page.

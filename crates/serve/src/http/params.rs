@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{FromRequest, Request};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use bigbrotr_core::doc::ProblemField;
 use bigbrotr_core::unix_ms;
 use bigbrotr_query::{Cursor, Filter, ReadError};
@@ -61,7 +61,7 @@ fn refused(field: &str, reason: &str) -> ReadError {
 }
 
 /// The body of a request, whole. A length over the limit is refused before a byte of the body is read.
-async fn read(headers: &axum::http::HeaderMap, body: Body) -> Result<Bytes, Problem> {
+pub(crate) async fn read(headers: &HeaderMap, body: Body) -> Result<Bytes, Problem> {
     let length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())

@@ -4,6 +4,7 @@
 //! router, its shared rules and the listener; `web` holds the pages; `settings` are the values of `[serve]`
 //! and `tokens` the file of the tokens.
 
+pub mod access;
 pub mod http;
 pub mod settings;
 pub mod tokens;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 
 use axum::Router;
 
-use http::{App, Routes};
+use http::{App, Pages, Routes};
 use settings::Surface;
 
 /// `bigbrotr serve`, the role. It takes no argument besides the global options (docs/spec/cli.md#short-commands).
@@ -31,9 +32,9 @@ pub fn router(app: Arc<App>, surfaces: &[Surface]) -> Router {
         app,
         on(Surface::Api).then(Routes::default),
         if on(Surface::Web) {
-            web::router()
+            web::pages()
         } else {
-            Router::new()
+            Pages::default()
         },
     )
 }
