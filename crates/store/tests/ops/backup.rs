@@ -1880,6 +1880,43 @@ async fn hidden_rows_are_counted() {
     clean(&target).await;
 }
 
+// Property: a piece with a part that no read of the parts gave is removed and copied again, so `rows` is never a guess:
+// the run ends well with two `BACKUP`s of the partition, and the piece that stays restores to its `rows`. The test gives
+// a part another name in the list of files of the first copy, as if the part had come and gone between the two reads.
+// Sources of truth: `system.backups`, the rows inserted here and ClickHouse's RESTORE.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_part_is_copied_again() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 7, 0).await;
+    let t0 = start();
+    let piece = format!("pieces/events/202412/{}", id_of(&db, t0).await);
+    let list = format!("{piece}/.backup");
+    let other_name = async {
+        let text = String::from_utf8(target.get(&list).await.unwrap().unwrap()).unwrap();
+        let other = text.replace("/events/202412_", "/events/202412_9");
+        assert_ne!(other, text);
+        target.put(&list, other.into_bytes()).await.unwrap();
+    };
+    let hooks = Hooks::awaiting(Point::Copied("events"), other_name);
+    let done = run_with(db.store(), &target, plan(t0), hooks)
+        .await
+        .unwrap();
+    let m = manifest(&target, &done.id).await;
+    let e = entry(&m, "events", "202412");
+    assert_eq!((&e.piece, e.rows), (&piece, 7));
+    assert_eq!(restored(&db, &piece, "r_again").await, 7);
+    let sql = "SELECT count() FROM system.backups WHERE position(name, ?) > 0 AND status = 'BACKUP_CREATED'";
+    let copies = db.clickhouse().query(sql);
+    let copies: u64 = copies
+        .bind(format!("{}/{piece}", db.name()))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(copies, 2);
+    clean(&target).await;
+}
+
 // Property (race): while inserts, lightweight deletes and forced merges of one partition go on, each run ends with a
 // manifest whose `rows` are those that a restore of its pieces gives, whatever part was replaced between the reads of
 // the parts and the `BACKUP`. Source of truth: ClickHouse's RESTORE of each piece. The writer goes on until the last
