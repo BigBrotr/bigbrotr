@@ -402,8 +402,9 @@ async fn removed_months() {
     months(&rig).await;
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
-    // Eight of them are those of `author_volume_month`: two rows for each of the four groups of the kind.
-    assert_eq!(before.len(), 34, "{before:#?}");
+    // Eight of them are those of `author_volume_month`: two rows for each of the four groups of the kind. One is that of
+    // `no_holder_left`: no audit covers the two events.
+    assert_eq!(before.len(), 35, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
