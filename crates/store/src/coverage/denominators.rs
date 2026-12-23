@@ -37,9 +37,10 @@ struct Found {
 }
 
 /// The denominators of `counts`, those of one answer (at most a page of 1,000), at the cut `cut`: an insert day that
-/// `coverage_month` holds, or an earlier one, computed from the sessions again. One statement reads them all. A count
-/// that is not in the result has a month outside the time window that the configuration asked for at the cut, or a
-/// number that names no month from 1970 on.
+/// `relay_day` and `coverage_month` have closed. At a day before the last one of `coverage_month`, or while that table
+/// has none, the coverage is computed from the sessions. One statement reads them all. A count that is not in the
+/// result has a month outside the time window that the configuration asked for at the cut, or a number that names no
+/// month from 1970 on.
 pub async fn denominators(
     door: impl Into<Door<'_>>,
     counts: &[Count],
