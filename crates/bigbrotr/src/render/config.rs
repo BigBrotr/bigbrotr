@@ -6,10 +6,10 @@ use std::fmt::Write;
 use serde_json::Value;
 
 use super::form::{
-    Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, runway, table,
-    thousands,
+    Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, minute, runway,
+    table, thousands,
 };
-use super::inert::wide;
+use super::inert::{inert, wide};
 use super::mark::Mark;
 use super::plural;
 use super::screen::{WIDTH, words};
@@ -26,6 +26,8 @@ use crate::doc::{
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
 const VALUE: usize = 16;
 const ORIGIN: usize = 58;
+/// The column of the values of a change, whose key has its table: `collect.kinds."30000-30099"` fits.
+const CHANGE: usize = 30;
 /// The column of the text of a summary line, after its label.
 const SUMMARY: usize = 12;
 /// The most characters of an origin in the table of `--kinds`: `bigbrotr.toml:999`.
@@ -43,6 +45,9 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         } else {
             kind_table(&mut s, doc, style);
         }
+        changes(&mut s, doc, style);
+        apply(&mut s, doc, style);
+        then(&mut s, doc, style);
     }
     for f in &doc.errors {
         finding(&mut s, style, &style.error(), "error:", doc, f);
@@ -99,21 +104,16 @@ fn paragraph(s: &mut String, style: &Style, head: &str, indent: usize, text: &st
 fn header(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     let set = doc.values.iter().filter(|v| v.set).count();
     let hash = doc.hash.as_deref().unwrap_or_default();
+    let roles = (!doc.not_applied.is_empty())
+        .then(|| format!("not applied: {}", doc.not_applied.join(", ")));
     if style.tty {
-        let text = format!(
-            "{}{DOT}hash {hash}{DOT}{} set, every other one a default",
-            file(doc, style),
-            plural(set, "key"),
-        );
+        let what = roles
+            .unwrap_or_else(|| format!("{} set, every other one a default", plural(set, "key")));
+        let text = format!("{}{DOT}hash {hash}{DOT}{what}", file(doc, style));
         paragraph(s, style, &format!("{} ", style.ok()), 2, &text);
     } else {
-        let _ = writeln!(
-            s,
-            "{}\t{}\thash {hash}\t{} set",
-            style.ok(),
-            doc.file,
-            plural(set, "key")
-        );
+        let what = roles.unwrap_or_else(|| format!("{} set", plural(set, "key")));
+        let _ = writeln!(s, "{}\t{}\thash {hash}\t{what}", style.ok(), doc.file);
     }
 }
 
@@ -158,29 +158,29 @@ fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
                 .iter()
                 .map(|why| format!("not applied in this build: {why}")),
         );
-        row(s, key, &value, origin, &below);
+        row(s, key, VALUE, &value, origin, &below);
     }
 }
 
-/// One value on a terminal. A key that is wider than its column stands on a line of its own.
-fn row(s: &mut String, key: &str, value: &str, origin: &str, below: &[String]) {
+/// One value on a terminal, from the column `at`. A key that is wider than its column stands on a line of its own.
+fn row(s: &mut String, key: &str, at: usize, value: &str, origin: &str, below: &[String]) {
     let mut key = format!("  {key}");
-    if key.chars().count() >= VALUE {
+    if key.chars().count() >= at {
         let _ = writeln!(s, "{key}");
         key.clear();
     }
-    let width = ORIGIN - VALUE;
+    let width = ORIGIN - at;
     let origin = end_of(origin, WIDTH - ORIGIN);
     for (i, line) in words(value, width - 2).iter().enumerate() {
         // `{:<width$}` counts a wide character as one column.
         let width = width - line.chars().filter(|c| wide(*c)).count();
         let _ = match i {
-            0 => writeln!(s, "{key:<VALUE$}{line:<width$}{origin}"),
-            _ => writeln!(s, "{:VALUE$}{line}", ""),
+            0 => writeln!(s, "{key:<at$}{line:<width$}{origin}"),
+            _ => writeln!(s, "{:at$}{line}", ""),
         };
     }
-    for line in below.iter().flat_map(|b| words(b, WIDTH - VALUE)) {
-        let _ = writeln!(s, "{:VALUE$}{line}", "");
+    for line in below.iter().flat_map(|b| words(b, WIDTH - at)) {
+        let _ = writeln!(s, "{:at$}{line}", "");
     }
 }
 
@@ -223,6 +223,7 @@ fn value_text(v: &Setting, relays: &str, style: &Style) -> (String, Vec<String>)
             return (v.written.clone(), vec![kinds]);
         }
         ("ephemeral kinds", Value::String(level)) => format!("{level} → 20000-29999"),
+        ("resources.cores", _) if v.written == "auto" => "every core but one".to_owned(),
         ("resources.connections", _) => format!(
             "{} → {} live + {} history",
             n("sockets"),
@@ -426,6 +427,103 @@ fn rounded(n: u64) -> String {
             || thousands(n),
             |(unit, sign)| format!("{} {sign}", n / unit),
         )
+}
+
+/// Each key that changes against the file of the last `config env`, and what the change does; no line with none.
+fn changes(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    if let Some(since) = doc.collect_since_ms.filter(|_| style.tty) {
+        let _ = writeln!(s, "  collect has run since {} UTC", minute(since));
+    }
+    if !doc.changes.is_empty() && style.tty {
+        let _ = writeln!(s, "changes since the last bigbrotr config env");
+    }
+    for change in &doc.changes {
+        let values = format!("{} → {}", side(&change.old), side(&change.new));
+        if !style.tty {
+            let effects = change.effects.iter();
+            let effects = effects.flat_map(|e| [Some(e.text.as_str()), e.run.as_deref()]);
+            let effects: Vec<&str> = effects.flatten().collect();
+            let _ = writeln!(
+                s,
+                "change\t{}\t{values}\t{}\t{}",
+                change.key,
+                change.origin,
+                effects.join(DOT)
+            );
+            continue;
+        }
+        row(s, &change.key, CHANGE, &values, &change.origin, &[]);
+        for effect in &change.effects {
+            paragraph(s, style, &format!("{:6}", ""), 6, &effect.text);
+            if let Some(run) = &effect.run {
+                paragraph(s, style, &format!("{:8}", ""), 8, run);
+            }
+        }
+    }
+}
+
+/// One side of a change: a text bare, a list with more than one item as its count.
+fn side(value: &Value) -> String {
+    match value {
+        Value::Null => "not set".to_owned(),
+        Value::String(text) if text.is_empty() => "not set".to_owned(),
+        Value::String(text) => inert(text),
+        Value::Array(list) => match list.as_slice() {
+            [] => "none".to_owned(),
+            [Value::String(one)] => inert(one),
+            _ => plural(list.len(), "item"),
+        },
+        other => other.to_string(),
+    }
+}
+
+/// The one way to apply the file, and what it starts again; no line with nothing to apply.
+fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    if doc.apply.is_empty() {
+        return;
+    }
+    let mut lines = vec![doc.apply.join(" && ")];
+    if let Some((last, others)) = doc.not_applied.split_last() {
+        let roles = if others.is_empty() {
+            last.clone()
+        } else {
+            format!("{} and {last}", others.join(", "))
+        };
+        // Only collect holds live sockets.
+        let gap = if doc.not_applied.iter().any(|r| r == "collect") {
+            ": live sockets close for a few seconds, and the gap is fetched again as req"
+        } else {
+            ""
+        };
+        lines.push(format!("it restarts {roles}{gap}"));
+    }
+    if style.tty {
+        for (i, line) in lines.iter().enumerate() {
+            let head = if i == 0 { "apply   " } else { "        " };
+            paragraph(s, style, head, head.len(), line);
+        }
+    } else {
+        summary(s, style, "apply", &[lines.join(DOT)]);
+    }
+}
+
+/// The checks from another network after `apply`: each command whole, for a copy.
+fn then(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    let from = "from another network:";
+    let checks = doc.then.iter().map(|p| (inert(&p.run), p.status));
+    let checks: Vec<(String, u16)> = checks.collect();
+    let Some(width) = checks.iter().map(|(run, _)| run.chars().count()).max() else {
+        return;
+    };
+    if !style.tty {
+        let checks: Vec<String> = checks.iter().map(|(r, n)| format!("{r} → {n}")).collect();
+        let _ = writeln!(s, "then\t{from} {}", checks.join(DOT));
+        return;
+    }
+    let _ = writeln!(s, "then    {from}");
+    for (run, status) in checks {
+        let _ = writeln!(s, "{:10}{run:<width$} → {status}", "");
+    }
 }
 
 /// Whether the generated files are those of this file, and who owns the folders that the services write in.

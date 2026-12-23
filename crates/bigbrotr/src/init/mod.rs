@@ -22,8 +22,9 @@ use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
 use crate::config::kinds::level_name;
 use crate::config::seeds::Seeds;
-use crate::config::{Helpers, SMALLEST_MEMORY, best_list};
+use crate::config::{Helpers, QuietHour, SMALLEST_MEMORY, best_list};
 use crate::date::Date;
+use crate::deploy::env::Toml;
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
 use crate::render::form::{gb_short, gb1};
@@ -39,7 +40,7 @@ const WINDOWS: [u32; 5] = [365, 180, 90, 30, 7];
 pub(crate) struct Host<'a> {
     pub(crate) version: &'a str,
     pub(crate) today: Date,
-    pub(crate) cores: usize,
+    pub(crate) cores: u64,
     pub(crate) memory: Memory,
     /// The data folder, as `.env` names it.
     pub(crate) data: String,
@@ -49,6 +50,8 @@ pub(crate) struct Host<'a> {
     pub(crate) gid: u32,
     /// The name of the install folder.
     pub(crate) instance: String,
+    /// The quiet hour at the offset of the host from UTC, which the command of the installation gives as `TZ`.
+    pub(crate) quiet_hour: QuietHour,
     pub(crate) seeds: &'a Seeds,
 }
 
@@ -189,6 +192,10 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         data,
         uid: rustix::process::geteuid().as_raw(),
         gid: rustix::process::getegid().as_raw(),
+        quiet_hour: std::env::var("TZ")
+            .ok()
+            .and_then(|zone| QuietHour::at_offset(&zone))
+            .unwrap_or_default(),
         instance: machine::folder_name().unwrap_or_else(|| "bigbrotr".into()),
         seeds: &seeds,
     };
@@ -227,13 +234,16 @@ fn run(
     let files = files::plan(&answers, &draft, host, args.backup.as_deref())?;
     // What the answers gave and what the file says are one: the file is read back as every role will.
     let checked = crate::config::check_text(files.toml.clone(), host.today, host.seeds);
-    if let Some(error) = checked.errors.first() {
-        return Err(Failure::internal(
+    let toml = Toml::of(&checked).ok_or_else(|| {
+        let error = checked.errors.first();
+        Failure::internal(
             "init made a file with an error".into(),
-            format!("line {}: {}", error.line.unwrap_or(0), error.rule),
-        ));
-    }
-    let installed = files::write(&files, compose, &draft)?;
+            error.map_or(String::new(), |e| {
+                format!("line {}: {}", e.line.unwrap_or(0), e.rule)
+            }),
+        )
+    })?;
+    let installed = files::write(&files, compose, &toml)?;
     Ok(document(args, host, &answers, &draft, backup, installed))
 }
 
@@ -274,7 +284,7 @@ fn document(
         format: InitFormat::V1,
         ok: true,
         machine: MachineDoc {
-            cores: u64::try_from(host.cores).unwrap_or(u64::MAX),
+            cores: host.cores,
             memory_bytes: host.memory.total,
             memory_available_bytes: host.memory.available,
         },
@@ -568,7 +578,7 @@ fn secrets(out: &Out) -> Result<u8, Failure> {
     Ok(out.document(&doc, |style: &Style| text::secrets(&doc, style)))
 }
 
-fn cores_text(cores: usize) -> String {
+fn cores_text(cores: u64) -> String {
     format!("{cores} core{}", if cores == 1 { "" } else { "s" })
 }
 

@@ -110,6 +110,7 @@ services:
     # this VM, unless the environment sets another.
     user: "${BIGBROTR_UID:-1000}:${BIGBROTR_GID:-1000}"
     secrets: [ch_collect, ch_census, ch_reader, ch_reader_public]
+    configs: [{source: migrate-config, target: /etc/bigbrotr/bigbrotr.toml}]
     restart: "no"
     depends_on:
       clickhouse: {condition: service_healthy}
@@ -161,6 +162,13 @@ secrets:
 # The storage policies that every table of docs/spec/data.md#conventions names. On this one disk each is one volume
 # on the disk default; an installation defines its own disks (v0.3). Inline, so no path of a checkout is bound.
 configs:
+  # The file of migrate, which sets the reader limits of the engine from its memory (docs/spec/flow.md#reader-limits).
+  # Every test shares this engine, so not the memory of collect in config/tracer.toml: with this one the limits of a
+  # query are those of the schema file.
+  migrate-config:
+    content: |
+      [resources]
+      memory = "200GB"
   clickhouse-storage:
     content: |
       <clickhouse>

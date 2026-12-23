@@ -23,6 +23,11 @@ use crate::date::Date;
 /// A fixed reading time, so no case reads the clock.
 pub(crate) const NOW: i64 = 1_810_112_043_000;
 
+/// The path of a `-c` with no file: the roles are compared with nothing.
+pub(crate) fn no_file() -> &'static Path {
+    Path::new("no-file.toml")
+}
+
 /// The limits of the shipped example file, with a two-line seed list.
 pub(crate) fn derived() -> Derived {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml");
@@ -742,7 +747,7 @@ async fn renders_from_document() {
         let mut g = governor(NOW - 1_000, Some(part(at_ms)));
         g.p = Some(412.0);
         row::upsert(db.postgres(), &g).await.unwrap();
-        let v = view(&url, &d, NOW).await.ok().unwrap();
+        let v = view(&url, &d, no_file(), NOW).await.ok().unwrap();
         for style in [PIPE, TTY] {
             for text in [
                 saved(&v.doc, |doc| text::status(doc, &style)),
@@ -838,7 +843,13 @@ async fn seen_days() {
         w.commit(&e).await.unwrap();
     };
     let days = async |now_ms: i64| {
-        let seen = view(&url, &d, now_ms).await.ok().unwrap().doc.seen.unwrap();
+        let seen = view(&url, &d, no_file(), now_ms)
+            .await
+            .ok()
+            .unwrap()
+            .doc
+            .seen
+            .unwrap();
         (seen.events_today, seen.events_yesterday, seen.events)
     };
     let midnight = NOW.div_euclid(DAY_MS) * DAY_MS + DAY_MS;
@@ -893,7 +904,7 @@ async fn one_tick_per_read() {
     let reads = async {
         let mut seen = Vec::new();
         for _ in 0..100 {
-            let v = view(&url, &d, NOW).await.ok().unwrap();
+            let v = view(&url, &d, no_file(), NOW).await.ok().unwrap();
             let role = v.doc.roles.collect.unwrap();
             let version = i64::from(role.relays.live);
             assert_eq!(v.governor.credit, unsigned(version));
@@ -976,7 +987,10 @@ async fn thresholds_of_the_governor_row() {
         ("prune", prune),
     ] {
         row::upsert(db.postgres(), &g).await.unwrap();
-        let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+        let v = view(&db.postgres_url(), &d, no_file(), NOW)
+            .await
+            .ok()
+            .unwrap();
         let disk = v.doc.disk;
         assert_eq!(
             (
@@ -1011,7 +1025,7 @@ async fn chain_row_shows_the_seal_time() {
         .await
         .unwrap();
     let chain = async || {
-        let v = view(&db.postgres_url(), &derived(), NOW)
+        let v = view(&db.postgres_url(), &derived(), no_file(), NOW)
             .await
             .ok()
             .unwrap();
@@ -1260,7 +1274,10 @@ async fn alert_targets() {
             .await
             .unwrap();
         c.put_alerts(rows).await.unwrap();
-        view(&db.postgres_url(), &d, NOW).await.ok().unwrap()
+        view(&db.postgres_url(), &d, no_file(), NOW)
+            .await
+            .ok()
+            .unwrap()
     };
     let delivery = |on, last_sent_ms, last_error: Option<&str>| {
         Some(Delivery {
@@ -1270,7 +1287,10 @@ async fn alert_targets() {
         })
     };
 
-    let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+    let v = view(&db.postgres_url(), &d, no_file(), NOW)
+        .await
+        .ok()
+        .unwrap();
     assert_eq!(
         (&v.doc.setup, &v.doc.notify, &v.doc.heartbeat),
         (&None, &None, &None)
@@ -1397,7 +1417,10 @@ async fn migration_line() {
             row.fields.insert(MIGRATION.to_owned(), value);
         }
         c.upsert_role_status(&row).await.unwrap();
-        let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+        let v = view(&db.postgres_url(), &d, no_file(), NOW)
+            .await
+            .ok()
+            .unwrap();
         let shown = v.doc.roles.maintain.as_ref().unwrap().migration.clone();
         let text = text::status(&v.doc, style);
         let lines: Vec<String> = text
@@ -1703,7 +1726,7 @@ async fn disk_growth() {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let shown = async |now: i64| {
         // The part of collect is of `NOW`: only the growth is of `now`.
-        let v = view(&db.postgres_url(), &derived(), now)
+        let v = view(&db.postgres_url(), &derived(), no_file(), now)
             .await
             .ok()
             .unwrap();

@@ -12,6 +12,16 @@ pub(crate) mod schema;
 pub(crate) mod seed_list;
 pub(crate) mod terminal;
 
+/// The two copies that `config env` leaves for a backup in the install folder `dir` (docs/spec/deploy.md#install-files).
+#[allow(dead_code)]
+pub(crate) fn copies(dir: &std::path::Path) {
+    let folder = dir.join("deploy/config");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["bigbrotr.toml", "env"] {
+        std::fs::write(folder.join(name), "# a copy\n").unwrap();
+    }
+}
+
 /// The rates whose fixture this process wrote.
 static WRITTEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 

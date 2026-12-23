@@ -124,9 +124,9 @@ pub use stats::{
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryUse, NextJob, RankRun,
-    RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc,
-    StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
+    RankRun, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState,
+    StatusDoc, StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
     every_key_required,
 };
 

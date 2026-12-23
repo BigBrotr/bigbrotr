@@ -47,11 +47,15 @@ pub struct StatusDoc {
     pub verdict: Verdict,
     /// The parts of the installation that are not set up; they never set the verdict. `[]`: read, and none.
     pub setup: Option<Vec<SetupGap>>,
+    /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three
+    /// after it are null outside an install folder.
     pub config_hash: Option<String>,
-    /// The running roles use the configuration of `config_hash`.
+    /// The files are applied to every role that is compared; null with none to compare.
     pub config_applied: Option<bool>,
     /// No input of `config env` changed after its last run.
     pub generated_current: Option<bool>,
+    /// The one way to apply the files; `[]`: nothing to do (docs/spec/config.md#reload).
+    pub config_fix: Option<Vec<String>>,
     pub schema: SchemaVersions,
     /// The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is
     /// null because none is to run.
@@ -123,11 +127,11 @@ pub enum SetupState {
     Off,
 }
 
-/// The last migration applied to each engine.
+/// The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads
+/// it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct SchemaVersions {
-    pub clickhouse: Option<u32>,
     pub postgres: Option<u32>,
 }
 
@@ -163,8 +167,11 @@ pub enum RoleState {
 
 /// The `governor` row of collect (docs/spec/flow.md#governor).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct CollectStatus {
     pub state: RoleState,
+    /// The role runs the files of the install folder; null when it is stopped or stale: it is not compared.
+    pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
     pub relays: CollectRelays,
@@ -214,8 +221,11 @@ pub struct Traffic {
 
 /// The status row of the census: its last check and the health of the active relays.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct CensusStatus {
     pub state: RoleState,
+    /// The role runs the files of the install folder; null when it is stopped or stale: it is not compared.
+    pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
     /// Null before the first check.
@@ -240,8 +250,11 @@ pub struct CensusRelays {
 
 /// The status row of serve.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct ServeStatus {
     pub state: RoleState,
+    /// The role runs the files of the install folder; null when it is stopped or stale: it is not compared.
+    pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
     pub listen: String,
@@ -259,8 +272,11 @@ pub enum AccessMode {
 
 /// The status row of maintain: its next jobs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct MaintainStatus {
     pub state: RoleState,
+    /// The role runs the files of the install folder; null when it is stopped or stale: it is not compared.
+    pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
     pub next: Vec<NextJob>,
@@ -437,12 +453,18 @@ pub struct Disk {
     pub days_to_history_guard: Option<u32>,
 }
 
-/// The cgroup reading and the limit per service: the three services are always present, each with its limit.
+/// The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Memory {
     pub collect: MemoryUse,
-    pub clickhouse: MemoryUse,
-    pub postgres: MemoryUse,
+    pub clickhouse: MemoryLimit,
+    pub postgres: MemoryLimit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryLimit {
+    /// The share of `memory` of the service (docs/spec/config.md#shares).
+    pub limit_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

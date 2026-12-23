@@ -22,6 +22,10 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
+#[path = "status/applied.rs"]
+mod applied;
+#[path = "status/changes.rs"]
+mod changes;
 mod common;
 
 fn example() -> String {
@@ -993,10 +997,8 @@ const NEVER_READ: &[&str] = &[
     "/setup",
     "/config_hash",
     "/config_applied",
+    "/config_fix",
     "/generated_current",
-    "/schema/clickhouse",
-    "/memory/clickhouse/used_bytes",
-    "/memory/postgres/used_bytes",
     "/backup",
     "/notify",
     "/heartbeat",
@@ -1207,7 +1209,7 @@ fn last_postgres_migration() -> u64 {
 // Property: `schema.postgres` is the version of the last PostgreSQL migration, read from the ledger; a user without
 // the grant on the ledger gets `null` there and the rest of the document; a ledger read that fails for another
 // cause prints no document (exit 1), never a version. `memory` has `collect`, `clickhouse` and `postgres`, the last two with
-// `used_bytes` null and `limit_bytes` the shares that `config check --json` gives for the same file. Source of truth:
+// `limit_bytes` alone, the shares that `config check --json` gives for the same file. Source of truth:
 // the files of migrations/postgres/, the output of `bigbrotr config check --json`, docs/spec/api.md#res-status.
 #[tokio::test]
 async fn schema_and_memory_keys() {
@@ -1220,8 +1222,10 @@ async fn schema_and_memory_keys() {
         &[("BIGBROTR_POSTGRES_URL", &pg)],
     )))
     .unwrap();
-    assert_eq!(doc["schema"]["postgres"], last_postgres_migration());
-    assert_eq!(doc["schema"]["clickhouse"], Value::Null);
+    assert_eq!(
+        doc["schema"],
+        json!({ "postgres": last_postgres_migration() })
+    );
     let check: Value =
         serde_json::from_str(&stdout(&bigbrotr(&["config", "check", "--json"], &[]))).unwrap();
     let memory = doc["memory"].as_object().unwrap();
@@ -1230,10 +1234,10 @@ async fn schema_and_memory_keys() {
         ["clickhouse", "collect", "postgres"]
     );
     for service in ["clickhouse", "postgres"] {
-        assert_eq!(memory[service]["used_bytes"], Value::Null, "{service}");
+        let limit = &check["memory"][format!("{service}_bytes")];
         assert_eq!(
-            memory[service]["limit_bytes"],
-            check["memory"][format!("{service}_bytes")],
+            memory[service],
+            json!({ "limit_bytes": limit }),
             "{service}"
         );
     }

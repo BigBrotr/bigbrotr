@@ -3,8 +3,7 @@
 
 use std::ops::Range;
 
-/// The marks of the block. A line is a mark when it starts with one of them: `backup run` leaves out the same lines
-/// (`ops::backup::env_lines`).
+/// The marks of the block. A line is a mark when it starts with one of them.
 const BEGIN: &str = "# >>> bigbrotr config env";
 const END: &str = "# <<< bigbrotr config env";
 const BEGIN_LINE: &str = "# >>> bigbrotr config env · generated · do not edit between these lines";
@@ -63,9 +62,13 @@ impl DotEnv {
         !self.text.is_empty() && !self.text.ends_with('\n')
     }
 
-    /// The operator's lines, one line end each: what the hash of `.env` is taken from.
+    /// The operator's lines, one line end each: what the hash of `.env` is taken from, and what a backup holds.
     pub(super) fn own_lines(&self) -> String {
-        bigbrotr_store::ops::backup::env_lines(&self.text)
+        let mut text = self.text.clone();
+        if let Some(block) = &self.block {
+            text.replace_range(block.clone(), "");
+        }
+        text.lines().map(|line| format!("{line}\n")).collect()
     }
 
     /// The value of `key`; empty when no line sets it. As in Compose, the last line of a key is the one that holds.
@@ -262,9 +265,8 @@ mod tests {
 
     // Property: the block goes in the place of the old one, or after the last line, and every byte outside the marks
     // stays, also with the line ends of Windows, with no line end at the end of the file and in an empty file; a second
-    // write of the same lines changes nothing. `backup run` takes exactly the lines outside the block for those of the
-    // operator. Sources of truth: the bytes of each input before and after its marks, and
-    // `bigbrotr_store::ops::backup::env_lines`.
+    // write of the same lines changes nothing. The lines of the operator are exactly those outside the block. Source of
+    // truth: the bytes of each input before and after its marks.
     #[test]
     fn the_block_replaces_only_itself() {
         let lines = ["A=1".to_owned(), "B=2".to_owned()];

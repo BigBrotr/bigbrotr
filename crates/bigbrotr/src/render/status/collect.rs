@@ -1,10 +1,10 @@
 //! `bigbrotr status collect` (docs/spec/flow.md#status): each stage of the flow and the bottleneck, then what the
 //! engine feels of it.
 
-use bigbrotr_core::doc::MemoryUse;
+use bigbrotr_core::doc::{MemoryLimit, MemoryUse};
 
 use super::super::form::{
-    DASH, age, age_between, bytes, clock, count, float, or_dash, percent, percent_whole, ratio,
+    DASH, age, age_between, bytes, clock, count, float, gb, or_dash, percent, percent_whole, ratio,
     whole, word,
 };
 use super::super::inert::{inert, inert_line};
@@ -448,13 +448,15 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
         };
         vec![format!("{name} {}{high}", memory_use(m))]
     };
+    let limit =
+        |name: &str, m: MemoryLimit| vec![format!("{name} at most {} GB", gb(m.limit_bytes))];
     let m = &doc.memory;
     s.row(
         "memory",
         &[
             memory("collect", &m.collect),
-            memory("clickhouse", &m.clickhouse),
-            memory("postgres", &m.postgres),
+            limit("clickhouse", m.clickhouse),
+            limit("postgres", m.postgres),
         ],
     );
 }

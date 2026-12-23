@@ -15,6 +15,7 @@ use bigbrotr_core::doc::thousands;
 use bigbrotr_core::{Kind, KindPolicy, Level};
 use bigbrotr_store::Store;
 use bigbrotr_store::config_log::policy;
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::ops::prune::KindList;
 use bigbrotr_store::pg::rows::job::State;
 use bigbrotr_store::pg::rows::wanted;
@@ -281,7 +282,7 @@ impl RefetchCmd {
                     kind.0,
                     name(*level)
                 ),
-                "apply the file first: bigbrotr config env && docker compose up -d",
+                format!("apply the file first: {APPLY}"),
             )),
             None => Ok(()),
         }

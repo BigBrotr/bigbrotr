@@ -2,11 +2,14 @@
 //! type that `bigbrotr schema json` prints: core's, each `*Cmd`'s, and these.
 
 use bigbrotr_core::doc::{self as core_doc, Document};
+use bigbrotr_store::applied::Applied;
+use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::{StoreCmd, disk};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::around::Around;
+use crate::config::edit::{Change, Probe, probes};
 use crate::config::exposed::ExposedDoc;
 use crate::config::{
     self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays,
@@ -234,6 +237,20 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) relays_see: String,
     /// What the installation serves and sends with these values; `null` when the file has an error.
     pub(crate) exposed: Option<ExposedDoc>,
+    /// Every role that runs has loaded what the install folder gives it now; `null` with no role to compare.
+    pub(crate) config_applied: Option<bool>,
+    /// The roles that run something else, which the command of `apply` starts again.
+    pub(crate) not_applied: Vec<String>,
+    /// The start of the collect that runs something else; `null` when it does not, or no collect is compared.
+    pub(crate) collect_since_ms: Option<i64>,
+    /// Each key whose value is another than in the file that the last `config env` read. Empty outside an install
+    /// folder.
+    pub(crate) changes: Vec<Change>,
+    /// The one way to apply the file; empty when every role runs it and the generated files are current.
+    pub(crate) apply: Vec<String>,
+    /// The checks from another network once `apply` has run, when the file makes the installation public and it has a
+    /// public name; else empty.
+    pub(crate) then: Vec<Probe>,
     /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
     pub(crate) setup: Vec<String>,
     /// The install folder around the file; `null` when the working folder is not the one of this file, or when the file
@@ -243,6 +260,15 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code.
     pub(crate) notes: Vec<String>,
+}
+
+/// The install folder around the file, for `config check`.
+pub(crate) struct Install {
+    pub(crate) files: FilesPlan,
+    pub(crate) applied: Applied,
+    pub(crate) changes: Vec<Change>,
+    /// `deploy::env::public_name`.
+    pub(crate) public_name: Option<String>,
 }
 
 /// What `keep` takes from the record (docs/spec/config.md#keep).
@@ -545,8 +571,8 @@ pub(crate) struct TrafficPlan {
 }
 
 impl ConfigCheckDoc {
-    /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`);
-    /// `files`: `deploy::check`. The caller adds `exposed`.
+    /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`).
+    /// The caller adds `exposed`.
     pub(crate) fn new(
         file: String,
         checked: Checked,
@@ -554,8 +580,14 @@ impl ConfigCheckDoc {
         strict: bool,
         asked: &[u16],
         setup: Vec<String>,
-        files: Option<FilesPlan>,
+        install: Option<Install>,
     ) -> ConfigCheckDoc {
+        let (files, roles, changes, public) = match install {
+            Some(i) => (Some(i.files), i.applied, i.changes, i.public_name),
+            None => (None, Applied::default(), Vec::new(), None),
+        };
+        let not_applied = roles.not_applied();
+        let stale = files.as_ref().is_some_and(|f| !f.generated_current);
         let name = std::path::Path::new(&file)
             .file_name()
             .map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
@@ -660,6 +692,20 @@ impl ConfigCheckDoc {
             kinds,
             relays_see,
             exposed: None,
+            config_applied: roles.all(),
+            collect_since_ms: roles
+                .collect_since_ms
+                .filter(|_| roles.collect == Some(false)),
+            then: read.map_or_else(Vec::new, |(config, _)| {
+                probes(&changes, &config.serve, public.as_deref())
+            }),
+            changes,
+            apply: if stale || !not_applied.is_empty() {
+                apply_steps()
+            } else {
+                Vec::new()
+            },
+            not_applied: not_applied.into_iter().map(str::to_owned).collect(),
             setup,
             files,
             errors: checked.errors,

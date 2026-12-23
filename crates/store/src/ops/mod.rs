@@ -31,7 +31,7 @@ use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
 use crate::pg::Again;
 use crate::pg::rows::marked_day::Locator;
-use crate::{Error, Store, interrupt, pg_error};
+use crate::{Error, Store, applied, interrupt, pg_error};
 
 pub use crate::pg::rows::marked_day::LOCATORS;
 
@@ -45,13 +45,19 @@ pub const REBUILT: [Locator; 5] = [
     Locator::ByArrival,
 ];
 
+/// The one way to apply a change of `bigbrotr.toml`, of `.env` or of the secret files (docs/spec/config.md#reload).
+pub const APPLY: &str = "bigbrotr config env && docker compose up -d";
+
+/// `APPLY` as the steps of a document.
+pub fn apply_steps() -> Vec<String> {
+    APPLY.split(" && ").map(str::to_owned).collect()
+}
+
 /// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
 /// found no error (docs/spec/deploy.md#backup): its path, its `[resources] disk_free_min` and the ClickHouse share of
-/// its `memory`. One value, so `backup run` copies the file whose `disk_free_min` it runs with: the `BIGBROTR_CONFIG`
-/// of the process names another file when `-c` is given.
+/// its `memory`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
-    pub path: PathBuf,
     pub disk_free_min: DiskFreeMin,
     /// The ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares): `doctor` reads the record
     /// checks with half of it as their memory limit, at most 8 GB (docs/spec/data.md#write-chain).
@@ -69,6 +75,8 @@ pub struct Facts {
     /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
     /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
+    /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
+    pub file: Option<Box<applied::File>>,
     /// Serve answers without a token and nothing stands in front of it (docs/spec/security.md#public-mode), as the app
     /// reads it from the file and `.env`: a warning of `doctor`.
     pub public_without_proxy: bool,
@@ -80,6 +88,9 @@ pub struct Facts {
     pub backup_url: Option<String>,
     /// The S3 credentials file: `BIGBROTR_BACKUP_CREDENTIALS_FILE`, by default `/run/secrets/backup_credentials`.
     pub credentials: PathBuf,
+    /// The folder with the copies of the files of the installation, which a backup holds: that of the container of
+    /// maintain where it exists, else the one of the install folder (docs/spec/deploy.md#install-files).
+    pub copies: PathBuf,
     /// The folder of the secret files `ch_<user>`: `BIGBROTR_SECRETS_DIR`, by default `/run/secrets`
     /// (docs/spec/deploy.md#secrets).
     pub secrets: PathBuf,
@@ -96,10 +107,14 @@ impl Default for Facts {
     fn default() -> Facts {
         Facts {
             config: None,
+            file: None,
             public_without_proxy: false,
             setup: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
+            copies: Some(PathBuf::from(backup::COPIES_MOUNTED))
+                .filter(|folder| folder.is_dir())
+                .unwrap_or_else(|| PathBuf::from(backup::COPIES)),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
                 .map_or_else(|| PathBuf::from("/run/secrets"), PathBuf::from),
             users: migrations::users::USERS.map(str::to_owned).to_vec(),
@@ -329,7 +344,7 @@ impl OpsCmd {
                     if let Some(stop) = &stop {
                         begin(&Plan::Stop(stop.clone()));
                     }
-                    doctor::run(store, full, &facts).await
+                    Box::pin(doctor::run(store, full, &facts)).await
                 })
                 .await?;
                 doc.ok &= !strict || doc.summary.warn == 0;

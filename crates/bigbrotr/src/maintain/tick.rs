@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_jobs::io::keep;
+use bigbrotr_store::applied::LOADED;
 use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
@@ -50,6 +51,8 @@ pub(crate) struct Maintain<'a> {
     /// The boot id of the host; `None` when this host gives none, so the repair check does not run.
     pub(crate) boot_id: Option<String>,
     pub(crate) since: SystemTime,
+    /// The hash of what this maintain runs (`config::Start`).
+    pub(crate) config: String,
     /// The state of the rules after the last evaluation, and the targets of their posts.
     pub(crate) previous: Previous,
     pub(crate) courier: Courier,
@@ -453,6 +456,7 @@ impl Maintain<'_> {
         let keep = self.coordination.queued_args(keep::JOB).await?;
         fields.insert(KEEP.into(), serde_json::json!(keep));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
+        fields.insert(LOADED.into(), serde_json::json!(self.config));
         let row = RoleStatus {
             role: Role::Maintain,
             at: now,

@@ -30,7 +30,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
-use super::{Hooks, LOCATORS, Marks, gigabytes, thousands};
+use super::{APPLY, Hooks, LOCATORS, Marks, gigabytes, thousands};
 use crate::calendar::{BEFORE_2020, FROM_2040, partition_name};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
@@ -857,10 +857,7 @@ fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Er
              Change [collect.kinds] first, then run prune",
             named.join(" and ")
         ),
-        fix: format!(
-            "{}   (then: bigbrotr config check, docker compose restart collect)",
-            rules.join(", ")
-        ),
+        fix: format!("{}\nthen: {APPLY}", rules.join(", ")),
     })
 }
 
@@ -901,9 +898,7 @@ fn collected(month: Month, since: History, also: &str) -> Result<(), Error> {
                 "bigbrotr.toml still collects this period: {also}{written} history for months before {month}. \
                  Deleting them now would let history fetch them again. Move since forward first, then run prune"
             ),
-            fix: format!(
-                "since = \"{month}-01\"   (then: bigbrotr config check, docker compose restart collect)"
-            ),
+            fix: format!("since = \"{month}-01\"\nthen: {APPLY}"),
         }),
         None => Ok(()),
     }
@@ -2464,7 +2459,7 @@ mod tests {
 
     use super::{
         Action, Args, FIRST, Form, History, KindList, Level, Month, Plan, Poorer, Rewrite, Select,
-        first_kept, kept_from, refuse, span,
+        collected, first_kept, kept_from, refuse, span,
     };
     use crate::Error;
     use crate::ops::Marks;
@@ -2638,6 +2633,34 @@ mod tests {
         assert!(refuse(&id, None, true).is_ok());
     }
 
+    // Property: a prune that the file would undo, `--before` and `--kinds`, ends with the key to change and the one way
+    // to apply it. Source of truth: docs/spec/config.md#reload, the example of docs/spec/cli.md#prune.
+    #[test]
+    fn fix_names_the_one_way() {
+        let kinds = Action::Kinds {
+            list: KindList::parse("7").unwrap(),
+            to: None,
+            before: None,
+            stores: vec![Level::Meta],
+        };
+        let refusals = [
+            (
+                collected(Month::new(2025, 1), History::All, ""),
+                "since = \"2025-01-01\"",
+            ),
+            (refuse(&kinds, Some("7"), false), "\"7\" = \"skip\""),
+        ];
+        for (refused, key) in refusals {
+            let Err(Error::PruneRefused { fix, .. }) = refused else {
+                panic!("not refused: {key}")
+            };
+            assert_eq!(
+                fix,
+                format!("{key}\nthen: bigbrotr config env && docker compose up -d")
+            );
+        }
+    }
+
     // Property: the refusal of a list names each kind that the file stores richer than the target, with its level,
     // consecutive ones as a range, and gives the rule of each; a kind at the target is not named; another order or
     // another spelling of the list confirms nothing. Source of truth: docs/spec/config.md#prune (the stop of
@@ -2672,8 +2695,8 @@ mod tests {
         assert!(!reason.contains("1059"), "{reason}");
         assert_eq!(
             fix,
-            "\"4\" = \"meta\", \"30000-30001\" = \"meta\"   (then: bigbrotr config check, docker compose restart \
-             collect)"
+            "\"4\" = \"meta\", \"30000-30001\" = \"meta\"\n\
+             then: bigbrotr config env && docker compose up -d"
         );
         let meta = list(vec![Level::Meta; 5]);
         assert!(refuse(&meta, Some("4,1059,30000-30002"), false).is_ok());

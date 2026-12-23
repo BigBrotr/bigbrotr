@@ -50,11 +50,13 @@ relays = ["wss://relay.example.org"] # your relay
 
 [resources]
 memory = "6GB"                       # the whole installation; computed need for these answers: 5.1 GB; the smallest supported memory
+# cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is unknown until 24 h of collection
 # connections = "auto"               # now 2: live first, one per active relay, then 1 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
+# quiet_hour = "03:00"               # the daily backup and checks start here; UTC, or "03:00+09:00"
 
 [serve]
 # access = "private"                 # every request needs a token (bigbrotr open); "public": anonymous reads of pages and /v1

@@ -22,6 +22,8 @@ use bigbrotr_core::doc::{
     SetupGap, StatusDoc, VerdictState,
 };
 
+use bigbrotr_store::applied::left;
+
 use super::form::{
     age, age_between, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute, or_dash,
     rounded, thousands, word,
@@ -51,6 +53,7 @@ pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     verdict(&mut s, doc, first);
     setup(&mut s, doc);
     version(&mut s, doc);
+    config(&mut s, style, doc);
     roles(&mut s, style, doc);
     seen(&mut s, style, doc, first);
     if let Some(c) = &doc.roles.collect {
@@ -185,6 +188,37 @@ fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
     facts.push(format!("{} UTC", minute(doc.as_of_ms)));
     // The label and its version are one name.
     s.name(&format!("bigbrotr {}", inert_line(&doc.bigbrotr)), &facts);
+}
+
+/// What the files of the installation still wait for: the roles that do not run them, then the generated files, each on
+/// a line of its own, and the one way under them; no line with nothing to do (docs/spec/config.md#reload).
+fn config(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let r = &doc.roles;
+    let roles = [
+        ("collect", r.collect.as_ref().and_then(|c| c.config_applied)),
+        ("census", r.census.as_ref().and_then(|c| c.config_applied)),
+        ("serve", r.serve.as_ref().and_then(|c| c.config_applied)),
+        (
+            "maintain",
+            r.maintain.as_ref().and_then(|m| m.config_applied),
+        ),
+    ];
+    let roles: Vec<&str> = roles
+        .into_iter()
+        .filter(|(_, applied)| *applied == Some(false))
+        .map(|(role, _)| role)
+        .collect();
+    let left = left(&roles, doc.generated_current);
+    if !left.is_empty() {
+        let lines: Vec<Vec<String>> = left
+            .iter()
+            .map(|words| vec![format!("{words} {}", style.attention())])
+            .collect();
+        s.row("config", &lines);
+        // The steps are one line to copy.
+        let way = inert_all(doc.config_fix.as_deref().unwrap_or_default());
+        s.fix(LABEL, &[way.join(" && ")]);
+    }
 }
 
 /// The mark of a role: full while it works, a ring while it does not.
@@ -615,20 +649,12 @@ fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("backup", &[facts, cycle, failure.into_iter().collect()]);
 }
 
-/// The services above 90 % of their limit, each with `!`; no line with none.
+/// Collect above 90 % of its limit, with `!`; else no line. No role reads the memory of an engine.
 fn memory(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let m = &doc.memory;
-    let high: Vec<Vec<String>> = [
-        ("collect", &m.collect),
-        ("clickhouse", &m.clickhouse),
-        ("postgres", &m.postgres),
-    ]
-    .into_iter()
-    .filter(|(_, m)| memory_high(m))
-    .map(|(name, m)| vec![format!("{name} {} {}", memory_use(m), style.attention())])
-    .collect();
-    if !high.is_empty() {
-        s.row("memory", &high);
+    if memory_high(&m.collect) {
+        let high = format!("collect {} {}", memory_use(&m.collect), style.attention());
+        s.row("memory", &[vec![high]]);
     }
 }
 

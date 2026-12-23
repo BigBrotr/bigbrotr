@@ -24,6 +24,7 @@ use bigbrotr_net::dial::{Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::{self, Wall};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::registry::{ADD_HOLD, Added, Validation};
 use bigbrotr_store::{Error, engine_hosts};
 use schemars::JsonSchema;
@@ -498,7 +499,7 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
         };
         s.push_str(&format!(
             "{} collect reads [collect] relays in {}, a list of {} URLs. To collect the new {noun},\n  add {line} to \
-             that list and restart collect:\n",
+             that list:\n",
             style.attention(),
             inert_line(&l.file),
             count(style, l.relays)
@@ -506,7 +507,7 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
         for url in &l.add {
             s.push_str(&format!("    \"{}\",\n", inert_line(url)));
         }
-        s.push_str("  bigbrotr config check shows the change before the restart.\n");
+        s.push_str(&format!("  then: {APPLY}\n"));
     }
     s
 }

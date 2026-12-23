@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use clap::Parser;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cli::{Cli, Command, ConfigCmd, Style};
 use crate::config::seeds::Seeds;
@@ -121,14 +121,16 @@ fn dir() -> PathBuf {
 }
 
 /// The root folder of a machine with `available` kB of `MemAvailable` and, in the cgroup of the process, `memory.max`.
-fn machine(name: &str, available: u64, limit: Option<&str>) -> PathBuf {
+/// A machine with `total` kB of RAM, half of it free, and the limit of the cgroup of this process.
+fn machine(name: &str, total: u64, limit: Option<&str>) -> PathBuf {
     let root = dir().join(format!("machine-{name}"));
     let write = |path: &str, text: String| {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     };
-    let info = format!("MemTotal: 2000000000 kB\nMemAvailable: {available} kB\n");
+    let free = total / 2;
+    let info = format!("MemTotal: {total} kB\nMemAvailable: {free} kB\n");
     write("proc/meminfo", info);
     write("proc/self/cgroup", "0::/\n".into());
     if let Some(limit) = limit {
@@ -303,6 +305,82 @@ fn new_connections_pace_is_checked() {
         assert_eq!(errors[0]["key"], "resources.new_connections_per_second");
         assert_eq!(errors[0]["rule"], "type");
         assert_eq!(errors[0]["line"], 5);
+    }
+}
+
+// Property: `[resources] cores` and `quiet_hour` have their defaults, take each form that docs/spec/config.md#resources
+// names, and refuse every other text or number with one `type` error on the key and its line (exit 2). Source of truth:
+// the row of each key there, #cores and #quiet-hour.
+#[test]
+fn cores_and_quiet_hour_are_checked() {
+    let head = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n";
+    let value = |doc: &Value, key: &str| {
+        let values = doc["values"].as_array().unwrap();
+        let row = values.iter().find(|v| v["key"] == key).unwrap();
+        (row["value"].clone(), row["origin"].clone())
+    };
+    let (code, doc) = check(&named("machine-default", head), &[]);
+    assert_eq!(code, 0, "{doc}");
+    for (key, default) in [
+        ("resources.cores", "auto"),
+        ("resources.quiet_hour", "03:00"),
+    ] {
+        assert_eq!(value(&doc, key), (json!(default), json!("default")));
+    }
+    for (n, (key, written, read)) in [
+        ("cores", "1", json!(1)),
+        ("cores", "1024", json!(1024)),
+        ("cores", "\"auto\"", json!("auto")),
+        ("quiet_hour", "\"00:00\"", json!("00:00")),
+        ("quiet_hour", "\"23:59-14:00\"", json!("23:59-14:00")),
+        ("quiet_hour", "\"03:00+05:45\"", json!("03:00+05:45")),
+        ("quiet_hour", "\"03:00+0900\"", json!("03:00+09:00")),
+        ("quiet_hour", "\"03:00+00:00\"", json!("03:00")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{head}{key} = {written}\n");
+        let (code, doc) = check(&named(&format!("machine-{n}"), &text), &[]);
+        assert_eq!(code, 0, "{text}: {doc}");
+        let line = json!("bigbrotr.toml:5");
+        assert_eq!(
+            value(&doc, &format!("resources.{key}")),
+            (read, line),
+            "{text}"
+        );
+    }
+    for (n, (key, written)) in [
+        ("cores", "0"),
+        ("cores", "-1"),
+        ("cores", "1025"),
+        ("cores", "2.5"),
+        ("cores", "\"4\""),
+        ("quiet_hour", "3"),
+        ("quiet_hour", "\"\""),
+        ("quiet_hour", "\"24:00\""),
+        ("quiet_hour", "\"03:60\""),
+        ("quiet_hour", "\"3:00\""),
+        ("quiet_hour", "\"03:00 UTC\""),
+        ("quiet_hour", "\"03:00+15:00\""),
+        ("quiet_hour", "\"03:00+é\""),
+        ("quiet_hour", "\"03:00 Europe/Rome\""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{head}{key} = {written}\n");
+        let (code, doc) = check(&named(&format!("machine-wrong-{n}"), &text), &[]);
+        assert_eq!(code, 2, "{text}: {doc}");
+        let errors = doc["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{text}: {doc}");
+        let error = (&errors[0]["key"], &errors[0]["rule"], &errors[0]["line"]);
+        let want = (
+            &json!(format!("resources.{key}")),
+            &json!("type"),
+            &json!(5),
+        );
+        assert_eq!(error, want, "{text}");
     }
 }
 
@@ -511,6 +589,7 @@ fn example_file_passes_with_origins() {
         ("rank.seeds", "default".to_owned()),
         ("rank.publish.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
+        ("resources.cores", "default".to_owned()),
         (
             "resources.connections",
             "computed: listed relays, bandwidth".to_owned(),
@@ -522,6 +601,7 @@ fn example_file_passes_with_origins() {
         ("resources.bandwidth", "default".to_owned()),
         ("resources.transfer_per_month", "default".to_owned()),
         ("resources.new_connections_per_second", "default".to_owned()),
+        ("resources.quiet_hour", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -2117,21 +2197,17 @@ fn keep_lines() {
     assert_eq!(announced, 0);
 }
 
-/// Property: a `memory` above the memory of the machine is a warning with both values, at it and below it there is
-/// none; the limit of the container counts when it is the smaller, and `max` is no limit; without `/proc/meminfo`
+/// Property: a `memory` above the RAM of the machine is a warning with both values, at it and below it there is none;
+/// neither the free part of the RAM nor the limit of the container of this command counts; without `/proc/meminfo`
 /// there is a note. Source of truth: docs/spec/config.md#detection; the files of the machine are written by hand.
 #[test]
 fn memory_above_ram() {
     // 20,000,000,000 B = 19,531,250 kB.
     let cases = [
-        (
-            "available",
-            machine("available", 19_531_250, None),
-            Some("20.0 GB"),
-        ),
+        ("total", machine("total", 19_531_250, None), Some("20.0 GB")),
         (
             "limit",
-            machine("limit", 58_000_000, Some("20000000000")),
+            machine("limit", 19_531_250, Some("300000000")),
             Some("20.0 GB"),
         ),
         (
@@ -2181,7 +2257,7 @@ fn memory_above_ram() {
         let warning = &doc["warnings"][0];
         assert_eq!(
             (&warning["rule"], &warning["line"]),
-            (&"available-memory".into(), &4.into())
+            (&"machine-memory".into(), &4.into())
         );
         let message = warning["message"].as_str().unwrap();
         assert!(
