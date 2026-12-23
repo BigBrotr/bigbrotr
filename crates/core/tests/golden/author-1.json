@@ -47,9 +47,9 @@
     {
       "relay": "wss://relay.damus.io",
       "marker": "",
-      "seen": 59,
+      "seen": 54,
       "expected": 61,
-      "share": 0.9672131147540983,
+      "share": 0.8852459016393442,
       "reason": null,
       "declared_since": 1672531201
     },

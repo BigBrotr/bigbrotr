@@ -923,7 +923,7 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
   "follows": 412,
   "gift_wrap_key": false,
   "last": "90d",
-  "relay_list": [ { "relay": "wss://relay.damus.io", "marker": "", "seen": 59, "expected": 61, "share": 0.9672131147540983, "reason": null, "declared_since": 1672531201 },
+  "relay_list": [ { "relay": "wss://relay.damus.io", "marker": "", "seen": 54, "expected": 61, "share": 0.8852459016393442, "reason": null, "declared_since": 1672531201 },
                   { "relay": "wss://inbox.example.org", "marker": "read", "seen": null, "expected": null, "share": null, "reason": "not_declared_for_writes", "declared_since": null },
                   { "relay": "wss://paid.example.net", "marker": "write", "seen": 0, "expected": 0, "share": null, "reason": "not_covered", "declared_since": 1780272000 } ],
   "found_on": [ { "relay": "wss://relay.damus.io", "events": 1771, "declared": true, "declared_share": 0.62, "first_insert_day": "2026-10-02" }, … ],
