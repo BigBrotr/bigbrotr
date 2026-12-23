@@ -75,7 +75,7 @@ Release: v0.1
 | `id_index` | ClickHouse | derived | id prefix → key of `events` | 1 | 16.3 (measured) | v0.1 |
 | `tags` | ClickHouse | derived | one single-letter tag → key of `events` | 2.86 (measured) | 37 (measured) | v0.1 |
 | `by_time`, `by_author` | ClickHouse | derived | feed locators | 1 each | 11.2, 11.3 (measured) | v0.3 |
-| `by_arrival` | ClickHouse | derived, synced | a body row in acknowledged order ([#locators](#locators)) | 1 | about 11 (estimate) | v0.4 |
+| `by_arrival` | ClickHouse | derived, synced | a body row in acknowledged order ([#locators](#locators)) | 1 | 15.6 (measured) | v0.4 |
 | `relay_latest` | ClickHouse | derived | latest check per relay and type | — | — | v0.3 |
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
@@ -900,7 +900,7 @@ Rules:
 - **`tags` holds single-letter tags only.** Multi-letter tags (`expiration`, `client`, `bolt11`) are read from the body. The third element of a tag (NIP-10 marker, relay hint) stays in the body: a thread is a multi-hop read anyway.
 - **Prefix collisions.** A prefix only narrows the range. `pk4` collides (about 11,600 pairs at 10 M authors, estimate), so the full pubkey and id in `events` decide.
 
-**`by_arrival`** (v0.4) is the locator of the walk `sort=arrived_ms` ([api.md#arrival](api.md#arrival)): one row per body row of every writer, keyed by `(epoch, id8)`, with the number of the epoch that holds the row ([flow.md#epoch-number](flow.md#epoch-number)). It is never skipped. The chain of collect writes it in the step of `events`, before them and synced, and an epoch is not acknowledged without it ([flow.md#epoch](flow.md#epoch), step 2). A block of an import writes it in the same way: its `by_arrival` rows first, then its bodies ([#import](#import)). So no body is stored before its row, the bodies of an import are on the walk as those of collect, and a client that keeps its cursor gets every row once, also across a skip of the other locators and across a power loss. Cost: about 11 B per event and one more synced part per epoch or block. A rebuild (only after the engine sets a part aside, or a migration) cannot know the epoch of an old row, so it keys each row with the last epoch of its insert day `ins` (from `batch`, of any writer): a client then gets rows of the rebuilt days again; the rows of a broken part whose day is behind a client's cursor do not reach that client, and the rebuild report says which days. Test `arrival_walk_survives_locator_skip` (v0.4): force a skip of the other locators and a crash, and check that a client that polled across them got every id once ([code.md#tests](code.md#tests)).
+**`by_arrival`** (v0.4) is the locator of the walk `sort=arrived_ms` ([api.md#arrival](api.md#arrival)): one row per body row of every writer, keyed by `(epoch, id8)`, with the number of the epoch that holds the row ([flow.md#epoch-number](flow.md#epoch-number)). It is never skipped. The chain of collect writes it in the step of `events`, before them and synced, and an epoch is not acknowledged without it ([flow.md#epoch](flow.md#epoch), step 2). A block of an import writes it in the same way: its `by_arrival` rows first, then its bodies ([#import](#import)). So no body is stored before its row, the bodies of an import are on the walk as those of collect, and a client that keeps its cursor gets every row once, also across a skip of the other locators and across a power loss. Cost: 15.6 B per event (measured on 2.6 M events of the test corpus with under one row an epoch; a longer epoch costs less) and one more synced part per epoch or block. A rebuild (only after the engine sets a part aside, or a migration) cannot know the epoch of an old row, so it keys each row with the last epoch of its insert day `ins` (from `batch`, of any writer): a client then gets rows of the rebuilt days again; the rows of a broken part whose day is behind a client's cursor do not reach that client, and the rebuild report says which days. Test `arrival_walk_survives_locator_skip` (v0.4): force a skip of the other locators and a crash, and check that a client that polled across them got every id once ([code.md#tests](code.md#tests)).
 
 ```sql
 CREATE TABLE bigbrotr.by_arrival (               -- body rows in acknowledged order (v0.4)
@@ -915,7 +915,7 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
          storage_policy = 'derived';
 ```
 
-Open: the bytes per event of `by_arrival` (about 11 B, estimate from `by_time`), the chain time it adds with fsync and the read cost of an arrival page are measured before v0.4.
+The read cost of an arrival page: [api.md#arrival](api.md#arrival), "Cost". Open: the chain time that `by_arrival` adds with fsync, measured before v0.4.
 
 Release: `id_index`, `tags` v0.1; `by_time`, `by_author` v0.3; `by_arrival` v0.4. Locators are not frozen: a change is a drop and a rebuild.
 

@@ -25,9 +25,10 @@ const ECHO_CHARS: usize = 256;
 pub enum TooBroad {
     /// No path of this build answers the filter.
     NoPath,
-    /// The request would read more rows than the budget.
+    /// The next read alone takes more rows than the budget; the estimate is that of the read.
     OverBudget(Estimate),
-    /// The next read is under the budget and over what the request has left for it.
+    /// The next read is under the budget and over what the request has left for it: earlier reads took a part, and a
+    /// part is kept for later ones. The estimate is that of the read.
     OverRest(Estimate),
     /// ClickHouse counted a read over the row limit of the user: it refused to estimate the read, or stopped a lookup
     /// (`None`), or it stopped the read, after reads of this estimate.
@@ -63,8 +64,8 @@ impl fmt::Display for TooBroad {
             ),
             TooBroad::OverRest(e) => write!(
                 f,
-                "the next read of the plan {} takes about {} rows, more than this request has left for it (a quarter \
-                 of the budget is kept for the reads that follow)",
+                "the next read of the plan {} takes about {} rows, more than this request has left for it (all the \
+                 reads of a request share its budget)",
                 e.plan.as_str(),
                 e.rows
             ),
@@ -101,7 +102,8 @@ pub enum ReadError {
     SearchUnavailable,
     /// `400 cursor-filter-mismatch`: a cursor of another filter.
     CursorFilterMismatch,
-    /// `422 query-too-broad`. `fix` names what to change: fields to add, fewer values of a field, a lower `limit`.
+    /// `422 query-too-broad`. `fix` names what to change: fields to add, fewer values of a field, a lower `limit`; or
+    /// the same request again, where the time of a walk by arrival ended.
     QueryTooBroad {
         /// `None`: a scan, which has the limits of SQL in place of a budget (docs/spec/api.md#budget).
         budget: Option<Budget>,
@@ -480,8 +482,8 @@ mod tests {
             (
                 TooBroad::OverRest(e(73_728)),
                 Some(73_728),
-                "the next read of the plan by_author takes about 73728 rows, more than this request has left for it (a \
-                 quarter of the budget is kept for the reads that follow)",
+                "the next read of the plan by_author takes about 73728 rows, more than this request has left for it \
+                 (all the reads of a request share its budget)",
             ),
             (
                 TooBroad::RowLimit(None),
