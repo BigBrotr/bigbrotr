@@ -2026,7 +2026,7 @@ The relays as a population, per ended UTC day: how many relays have each value o
 | `requires` | one row per stated requirement: `auth`, `payment`, `restricted_writes`, `pow` | a document | `docs.facts` |
 | `retention_declared` | `yes`, `no`: the document states a retention entry | a document | `docs.facts` |
 | `read` | the status and reason of the latest `read` check (`ok`, `auth-required`, `payment-required`, `restricted`, another reason) | a `read` check | `checks` |
-| `write` | the status and reason of the latest write probe (`ok`, `ok after-auth`, `auth-required`, `payment-required`, `pow`, `restricted`, another reason), and `stored` and `retained` as their own values | a write of the probe | `checks` |
+| `write` | the status and reason of the latest write probe (`ok`, `ok after-auth`, `auth-required`, `payment-required`, `pow`, `restricted`, another reason), and `stored` and `retained` as their own values, read together by the table of [census.md#write-probe](census.md#write-probe): a `stored` `missing` whose event `retained` finds is "stored, readable late" | a write of the probe | `checks` |
 | `tls_verify`, `tls_issuer` | the `verify` result and the issuer organisation of the latest `ssl` check of the host | an `ssl` check (`wss` relays) | `checks`, `certs` |
 | `operator` | the `pubkey` that the document states, for a key that at least 2 relays state; `''` for the keys of one relay | a stated key | `docs.facts` |
 | `operator_relays` | the number of relays of one stated key; 20: 20 or more | `relays` and `counted` count stated keys here, not relays | `docs.facts` |

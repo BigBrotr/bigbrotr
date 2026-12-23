@@ -8,6 +8,7 @@ use bigbrotr_core::url::RelayUrl;
 
 use super::kinds::{self, Rule};
 use super::{Config, Connections, Directory, DiskFreeMin, File, Item, Quantity, Relays, size};
+use crate::key::npub_text as npub;
 
 /// A service that runs on keys of the file. `serve` joins with its release (v0.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,6 +372,42 @@ pub(crate) const KEYS: &[Key] = &[
         },
         write: |c| Some(string(c.publish.vantage.text())),
     },
+    Key {
+        table: "rank",
+        name: "seeds",
+        readers: &[Maintain, Collect, Migrate],
+        read: |file, item, config| {
+            if let Some(seeds) = file.seeds(item) {
+                config.rank.seeds = seeds;
+            }
+        },
+        write: |c| {
+            let npubs: Vec<String> = c.rank.seeds.iter().map(|k| npub(*k)).collect();
+            Some(list(npubs.iter().map(String::as_str)))
+        },
+    },
+    Key {
+        table: "rank.publish",
+        name: "enabled",
+        readers: &[Maintain, Census],
+        read: |file, item, config| {
+            if let Some(flag) = file.flag("rank.publish.enabled", item) {
+                config.rank.publish.enabled = flag;
+            }
+        },
+        write: |c| Some(c.rank.publish.enabled.to_string()),
+    },
+    Key {
+        table: "rank.publish",
+        name: "relays",
+        readers: &[Maintain, Census],
+        read: |file, item, config| {
+            if let Some(list) = file.relay_list("rank.publish.relays", item, false) {
+                config.rank.publish.relays = list.unwrap_or_default();
+            }
+        },
+        write: |c| Some(urls(&c.rank.publish.relays)),
+    },
 ];
 
 /// The keys and the tables (`[name]`) of later releases, each with its release: an error that names the release, not an
@@ -378,7 +415,6 @@ pub(crate) const KEYS: &[Key] = &[
 /// writes it with commented keys only.
 pub(super) const LATER: &[(&str, &str)] = &[
     ("collect.marked", "v0.5"),
-    ("[rank]", "v0.10"),
     ("[serve]", "v0.6"),
     ("[search]", "v0.9"),
 ];

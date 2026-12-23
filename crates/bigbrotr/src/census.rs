@@ -33,6 +33,7 @@ use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Directory, Relays, Service};
 use crate::date::now_ms;
 use crate::host::{Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts};
+use crate::key::KeyFile;
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
@@ -48,10 +49,12 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Census);
     let seeds = Seeds::load();
     let list = urls(seeds.as_ref());
-    let config = match config::start(&global.config, Service::Census, seeds, out) {
-        Ok(start) => start.config,
+    // The keys of publication are loaded and not used: the census of this build publishes nothing (#751).
+    let (config, mut keys) = match config::start(&global.config, Service::Census, seeds, out) {
+        Ok((start, keys)) => (start.config, keys),
         Err(code) => return code,
     };
+    let probe = keys.take(KeyFile::Probe);
     let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
     let places = places(&config);
@@ -106,7 +109,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             };
             let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
             let guard = config.identity.guard(engines);
-            let net = net(guard, resolver, clock, &handles.net, coordination, gap);
+            let net =
+                net(guard, resolver, clock, &handles.net, coordination, gap).with_probe(probe);
             let (clean, stopped) = oneshot::channel();
             let heartbeat =
                 tokio::spawn(heartbeat.run(bigbrotr_store::governor::Every::new(), stopped));

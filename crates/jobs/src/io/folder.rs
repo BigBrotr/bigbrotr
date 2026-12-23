@@ -454,7 +454,7 @@ pub const TABLES: [Table; 6] = [
             col(
                 "auth_challenge",
                 "BOOLEAN",
-                "read: true when an AUTH challenge arrived.",
+                "read: true when an AUTH challenge arrived; write: true when the result is the answer after AUTH.",
             ),
             col(
                 "events",

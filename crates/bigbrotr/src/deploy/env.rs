@@ -20,7 +20,7 @@ use super::dotenv::{Broken, DotEnv};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
 use crate::cli::{Class, Failure};
-use crate::config::{CENSUS, GB, MAINTAIN, Split};
+use crate::config::{CENSUS, GB, Split};
 
 const ENV: &str = ".env";
 const DEPLOY: &str = "deploy";
@@ -599,7 +599,7 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         limit("POSTGRES", split.postgres),
         limit("COLLECT", split.collect),
         limit("CENSUS", CENSUS),
-        limit("MAINTAIN", MAINTAIN),
+        limit("MAINTAIN", split.maintain),
         limit("SERVE", split.serve),
     ];
     lines.extend(input.npub.as_ref().map(|npub| format!("{NPUB}={npub}")));

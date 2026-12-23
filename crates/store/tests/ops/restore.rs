@@ -2298,3 +2298,53 @@ async fn interrupted_restore_says_what_it_left() {
     );
     clean(&target).await;
 }
+
+// Property (test `restore::rank_publication_off`): a backup taken with a publication on restores to a
+// `bigbrotr.toml.restored` with it off, below a line that names the restore, and every other byte as it was; the
+// document and its text name NIP-85 and the table that turns it on again. The file at the target stays as the backup took
+// it. That a file with publication off comes back unchanged is `publications_are_off`, and the files of the other tests
+// here. Source of truth: the text written here and docs/spec/deploy.md#restore.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rank_publication_off() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let before = "[rank]\nseeds = [\"npub1x\"]\n[rank.publish]\nenabled = true\nrelays = [\"wss://out.example.com\"]\n";
+    let mut taken = plan(start());
+    taken.config[0].bytes = before.as_bytes().to_vec();
+    let backup = run(a.store(), &target, taken).await.unwrap();
+
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let doc = restore_into(&b, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
+    let after = before.replace(
+        "enabled = true\n",
+        &format!(
+            "# turned off by restore {}: set to true to publish again\nenabled = false\n",
+            backup.id
+        ),
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), after);
+    let off: Vec<(&str, &str)> = doc
+        .publication_off
+        .iter()
+        .map(|p| (p.name.as_str(), p.table.as_str()))
+        .collect();
+    assert_eq!(off, [("NIP-85", "[rank.publish]")]);
+    let text = doc.render(Marks::PIPE);
+    assert!(
+        text.contains(
+            "off after the restore: NIP-85; to publish again: enabled = true in [rank.publish]"
+        ),
+        "{text}"
+    );
+    let stored = format!("backups/{}/config/bigbrotr.toml", backup.id);
+    let stored = target.get(&stored).await.unwrap().unwrap();
+    assert_eq!(stored, before.as_bytes());
+    clean(&target).await;
+}

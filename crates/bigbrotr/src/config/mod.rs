@@ -12,6 +12,7 @@ mod identity;
 mod keys;
 pub(crate) mod kinds;
 mod phase_two;
+mod rank;
 mod role;
 pub(crate) mod seeds;
 pub(crate) mod size;
@@ -21,10 +22,10 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use bigbrotr_core::Level;
 use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
+use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -35,7 +36,7 @@ use toml::de::{DeTable, DeValue};
 
 use crate::date::Date;
 use crate::init::answers::shown;
-use crate::key::KeyFile;
+use crate::key::{KeyFile, Needs};
 #[cfg(test)]
 pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
@@ -44,15 +45,16 @@ pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR,
-    SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
+    CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, Helpers, MAINTAIN, MESSAGE_POOL,
+    POOL_FLOOR, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload};
 use filters::Filters;
-pub(crate) use identity::{Identity, identity};
+pub(crate) use identity::{Identity, identity, needs};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
+pub(crate) use rank::Rank;
 pub(crate) use role::{Start, for_role, start};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
@@ -96,6 +98,7 @@ pub(crate) struct Config {
     pub(crate) identity: Identity,
     pub(crate) census: Census,
     pub(crate) publish: Publish,
+    pub(crate) rank: Rank,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
     pub(crate) memory: Option<u64>,
     pub(crate) disk_free_min: DiskFreeMin,
@@ -122,6 +125,7 @@ impl Default for Config {
             identity: Identity::default(),
             census: Census::default(),
             publish: Publish::default(),
+            rank: Rank::default(),
             memory: None,
             disk_free_min: DiskFreeMin::Auto,
             bandwidth: Some(BANDWIDTH),
@@ -136,6 +140,14 @@ impl Config {
     /// The Tor proxy runs: `"tor"` is in `networks`.
     pub(crate) fn tor(&self) -> bool {
         self.networks.contains(&Network::Tor)
+    }
+
+    /// What takes memory before the shares.
+    pub(crate) fn helpers(&self) -> Helpers {
+        Helpers {
+            tor: self.tor(),
+            rank: !self.rank.seeds.is_empty(),
+        }
     }
 
     /// Some kind is stored. With every kind `skip` collect does not run, and the census measures the relays of
@@ -245,7 +257,7 @@ pub(crate) struct Derived {
 
 impl Derived {
     fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
-        let split = Split::of(memory, config.tor());
+        let split = Split::of(memory, config.helpers());
         let load = match &config.relays {
             Relays::Discovered => Load::discovered(seeds),
             Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
@@ -265,7 +277,7 @@ impl Derived {
             need: derived::need(
                 derived::sockets_of_need(load.relays, config.bandwidth),
                 load.events_per_day,
-                config.tor(),
+                config.helpers(),
             ),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
@@ -296,7 +308,7 @@ pub(crate) struct Finding {
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
     /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
     /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
-    /// `publish-relays`, `key-file`, `vantage`.
+    /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -325,20 +337,26 @@ pub(crate) struct Checked {
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code (encrypted content not stored).
     pub(crate) notes: Vec<String>,
-    /// The key files that the values need, each with the error of an installation that does not have it.
-    needs: Vec<(KeyFile, Finding)>,
+    /// The keys that the values need.
+    needs: Needs,
+    /// The service key of the view of `[rank] seeds`, when `[rank.publish]` is on and `key_files` read its secret.
+    pub(crate) service_key: Option<PubKey>,
     pub(crate) valid: Option<(Config, Derived)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
 }
 
 impl Checked {
-    /// Makes an error of each key file that the values need and `present` does not find
-    /// (docs/spec/config.md#errors).
-    pub(crate) fn key_files(&mut self, present: impl Fn(KeyFile) -> bool) {
-        for (file, error) in std::mem::take(&mut self.needs) {
-            if !present(file) {
-                self.errors.push(error);
+    /// Reads the key files of this installation as its roles do: a value whose key cannot be used and two files with
+    /// one key are errors (docs/spec/config.md#errors). `env` reads a variable.
+    pub(crate) fn key_files(&mut self, env: impl Fn(&str) -> Option<String>) {
+        match self.needs.load(env) {
+            Ok(mut keys) => {
+                let service = keys.take(KeyFile::Nip85);
+                self.service_key = service.map(|signer| signer.public_key());
+            }
+            Err(errors) => {
+                self.errors.extend(errors);
                 self.valid = None;
                 self.values.clear();
             }
@@ -434,7 +452,7 @@ struct File {
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
     notes: Vec<String>,
-    needs: Vec<(KeyFile, Finding)>,
+    needs: Needs,
     /// The byte offset of the value of each key written in the file: an origin names its line, a finding about
     /// the value its line and column.
     origins: HashMap<String, Origin>,
@@ -508,7 +526,7 @@ impl File {
             errors: Vec::new(),
             warnings: Vec::new(),
             notes: Vec::new(),
-            needs: Vec::new(),
+            needs: Needs::default(),
             origins: HashMap::new(),
             today,
             service,
@@ -568,6 +586,7 @@ impl File {
         seeds: Option<Result<Seeds, String>>,
     ) -> Option<Derived> {
         self.outward(config);
+        self.ranking(config);
         if !self.reads(&["collect.relays"]) {
             return None;
         }
@@ -615,6 +634,7 @@ impl File {
             warnings: File::sorted(self.warnings),
             notes: self.notes,
             needs: self.needs,
+            service_key: None,
             valid,
         }
     }
@@ -1739,7 +1759,7 @@ pub(crate) mod tests {
     fn cold_per_relay_is_a_part_of_the_total() {
         let of = |memory: u64, relays: u64, events: u64| {
             Collect::of(
-                Split::of(memory, false).collect,
+                Split::of(memory, Helpers::default()).collect,
                 relays,
                 events,
                 Some(BANDWIDTH),
@@ -1780,7 +1800,7 @@ pub(crate) mod tests {
             let relays = first(inputs[1]) as u64;
             let bandwidth = (first(inputs[2]) * 1e6) as u64;
             let events = (first(inputs[3]) * 1e6) as u64;
-            let split = Split::of(memory, false);
+            let split = Split::of(memory, Helpers::default());
             let c = Collect::of(
                 split.collect,
                 relays,
@@ -1852,7 +1872,7 @@ pub(crate) mod tests {
                 Some(share) => (first(share) * 30_000.0).round() as u64,
                 None => (first(rate) * 1e6) as u64,
             };
-            let split = Split::of(memory, false);
+            let split = Split::of(memory, Helpers::default());
             let c = Collect::of(
                 split.collect,
                 relays,
@@ -1883,7 +1903,7 @@ pub(crate) mod tests {
         assert_eq!(checked, 8, "the worked cases of config.md#shares");
 
         // A cap takes from the history pool first, down to the floor, then from live.
-        let split = Split::of(24 * GB, false);
+        let split = Split::of(24 * GB, Helpers::default());
         let cap = |n| {
             let c = Collect::of(
                 split.collect,

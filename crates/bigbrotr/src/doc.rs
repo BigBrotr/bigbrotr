@@ -171,6 +171,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) estimate: Option<EstimateDoc>,
     /// `null` with `keep = "off"`, or when the file has an error.
     pub(crate) keep: Option<KeepPlan>,
+    /// `null` with no `[rank] seeds`, or when the file has an error.
+    pub(crate) rank: Option<RankPlan>,
     /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
     pub(crate) filters: Option<FilterPlan>,
     /// The level of each kind of `--kinds`, and the rule that decides it; empty without `--kinds`.
@@ -209,6 +211,41 @@ pub(crate) struct KeepPlan {
     pub(crate) free_at_size_bytes: Option<u64>,
     /// The free space at which history stops when the largest partition is a month of these events.
     pub(crate) history_guard_bytes: Option<u64>,
+}
+
+/// The ranking from the seeds of the file, and its NIP-85 publication (docs/spec/config.md#rank).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RankPlan {
+    /// The seed keys, each counted once.
+    pub(crate) seeds: u64,
+    /// `rank_runs.seeds_hash`, 64 hex digits: the SHA-256 of the seed keys in byte order.
+    pub(crate) seeds_sha256: String,
+    pub(crate) algorithm: u16,
+    /// The most memory of the ranking job, a part of what maintain has.
+    pub(crate) bound_bytes: u64,
+    /// The newest run that converged, by any seeds; `null`: there is none, or the runs were not read.
+    pub(crate) last_run: Option<u32>,
+    /// The keys above the uniform score in it.
+    pub(crate) floor: Option<u64>,
+    /// `null` with `enabled = false` in `[rank.publish]`.
+    pub(crate) publish: Option<RankPublishPlan>,
+}
+
+/// Who signs the NIP-85 assertions and where they go (docs/spec/nip85.md#enable).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RankPublishPlan {
+    /// The permission bits of the file `nip85_key`, as `0600`.
+    pub(crate) secret_mode: Option<String>,
+    /// The npub that signs the assertions of the view of these seeds.
+    pub(crate) service_key: String,
+    /// Why it is not the service key of the newest run that has one; `null`: it is the same, or the runs were not read.
+    pub(crate) service_key_new: Option<String>,
+    /// The relays that the census pushes to; `[]`: the relay interface alone serves them.
+    pub(crate) relays: Vec<String>,
+    /// The events of the first push, by the floor set of `last_run`; `null`: it is not known, or nothing is pushed.
+    pub(crate) first_push_events: Option<u64>,
+    /// Their bytes (estimate).
+    pub(crate) first_push_bytes: Option<u64>,
 }
 
 /// One kind of `--kinds` (docs/spec/config.md#filters).
@@ -251,10 +288,12 @@ pub(crate) enum ConfigCheckFormat {
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct MemorySplit {
     pub(crate) memory_bytes: u64,
-    /// census and maintain, 1 GiB each, and the Tor proxy.
+    /// census and maintain, 1 GiB each, the bound of the ranking and the Tor proxy.
     pub(crate) fixed_bytes: u64,
     /// The part of the Tor proxy in it: 256 MiB with `"tor"` in `networks`, else 0.
     pub(crate) tor_bytes: u64,
+    /// The bound of the ranking job in the part of maintain: 1/16 of `memory` with `[rank] seeds`, else 0.
+    pub(crate) rank_bytes: u64,
     pub(crate) clickhouse_bytes: u64,
     pub(crate) collect_bytes: u64,
     pub(crate) serve_bytes: u64,
@@ -497,6 +536,7 @@ impl ConfigCheckDoc {
                     memory_bytes: d.memory,
                     fixed_bytes: d.split.fixed,
                     tor_bytes: if c.tor() { config::TOR } else { 0 },
+                    rank_bytes: d.split.maintain - config::MAINTAIN,
                     clickhouse_bytes: d.split.clickhouse,
                     collect_bytes: d.split.collect,
                     serve_bytes: d.split.serve,
@@ -548,6 +588,7 @@ impl ConfigCheckDoc {
             values: checked.values,
             registry_relays: around.relays,
             keep: around.keep,
+            rank: around.rank,
             memory,
             collect,
             disk,

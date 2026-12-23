@@ -121,7 +121,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             return none("its turn came too long after the round");
         }
         let kept = self.kept(r.url.as_str(), s.at_ms);
-        let mut row = match self.budget(r, s.at_ms, kept).await {
+        let mut row = match self.net.budget(r, s.at_ms, kept).await {
             Ok(_) => {
                 let net = self.net;
                 let shaken = ssl::handshake(&r.url, &net.guard, &net.resolver, &net.table);

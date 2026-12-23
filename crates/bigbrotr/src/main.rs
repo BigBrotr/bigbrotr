@@ -228,7 +228,7 @@ fn config_check(
     kinds: &[u16],
 ) -> ConfigCheckDoc {
     let mut checked = config::check(path, date::today(), seeds);
-    checked.key_files(|file| key::exists(file, &env));
+    checked.key_files(&env);
     let around = around::compare(&mut checked, &env, root);
     let (setup, secret_files) = config::setup_gaps(env);
     let setup = setup.iter().map(render::form::gap).collect();
@@ -350,9 +350,9 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
     let path = &global.config;
     let errors = match config::for_role(path, Service::Migrate, date::today(), None) {
         Ok(start) => {
-            let tor = start.config.tor();
+            let helpers = start.config.helpers();
             return start.config.memory.map(|memory| Machine {
-                clickhouse_share: config::Split::of(memory, tor).clickhouse,
+                clickhouse_share: config::Split::of(memory, helpers).clickhouse,
                 cores: std::thread::available_parallelism()
                     .map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX)),
             });

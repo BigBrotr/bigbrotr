@@ -139,8 +139,10 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let Start {
         mut config,
         derived,
+        ..
     } = match config::start(path, Service::Collect, seeds.clone(), out) {
-        Ok(start) => start,
+        // This build answers no AUTH challenge (#756), so the identity key signs nothing here yet.
+        Ok((start, _)) => start,
         Err(code) => return code,
     };
     if !config.collects() {

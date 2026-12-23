@@ -388,7 +388,8 @@ CREATE TABLE IF NOT EXISTS checks (
   retry_after LowCardinality(Nullable(String)) CODEC(LZ4), -- open, answer other than 101: kept headers, at most 64 chars
   cf_mitigated LowCardinality(Nullable(String)) CODEC(LZ4),
   via         LowCardinality(Nullable(String)) CODEC(LZ4),
-  auth_challenge UInt8 CODEC(LZ4),               -- read: 1 when an AUTH challenge arrived
+  auth_challenge UInt8 CODEC(LZ4),               -- read: 1 when an AUTH challenge arrived; write: 1 when
+                                                 -- the result is the answer after AUTH
   events      Nullable(UInt32) CODEC(LZ4),       -- read: events before EOSE; live: EVENT messages in the bucket
   last_at     Nullable(DateTime64(3)) CODEC(LZ4), -- live: last message or pong of the bucket (at = the first)
   doc         Nullable(FixedString(32)) CODEC(LZ4), -- nip11: sha256 of the raw body -> docs
