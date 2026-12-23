@@ -6,7 +6,7 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::NoParams;
+use super::{DelayMeaning, NoParams};
 use crate::doc::{Citation, Complete, Missing, RuleError, StatsPage};
 
 format_word!(StatsDelayFormat, "bigbrotr.stats.delay/1");
@@ -15,8 +15,7 @@ format_word!(StatsDelayFormat, "bigbrotr.stats.delay/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsDelayDoc {
     pub format: StatsDelayFormat,
-    /// The sentence that says what the numbers count, on which axis and among what.
-    pub meaning: String,
+    pub meaning: DelayMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     pub items: Vec<DelayBucket>,

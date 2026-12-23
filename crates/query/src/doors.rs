@@ -115,15 +115,67 @@ impl Query {
         what: &str,
         rest: Rest,
     ) -> Result<Vec<T>, LookupError> {
+        self.read_with(sql, &[], what, rest).await
+    }
+
+    /// `read` of a statement with parameters, each its name and its value as text.
+    pub(crate) async fn read_with<T: clickhouse::RowOwned + clickhouse::RowRead>(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+        what: &str,
+        rest: Rest,
+    ) -> Result<Vec<T>, LookupError> {
         let left = rest.ends.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(late(what));
         }
         let log = format!("query {what}");
-        self.statement(sql, left, Some(rest.budget.max_rows_to_read), log)
+        let query = self.statement(sql, left, Some(rest.budget.max_rows_to_read), log);
+        params
+            .iter()
+            .fold(query, |query, (name, value)| query.param(name, value))
             .fetch_all()
             .await
             .map_err(|source| unread(what, source))
+    }
+
+    /// The last insert day that the statistics job has ended for each of `tables`, or the first of them that has none.
+    pub(crate) async fn last_day(
+        &self,
+        tables: &[&'static str],
+        rest: Rest,
+    ) -> Result<Result<u16, &'static str>, LookupError> {
+        let sql = format!(
+            "SELECT toString(tbl), done_ins FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
+            tables.join("', '")
+        );
+        let done: Vec<(String, u16)> = self.read(&sql, "last day of the tables", rest).await?;
+        let day = |table: &&'static str| {
+            let of = done.iter().find(|(name, day)| name == table && *day > 0);
+            of.map(|(_, day)| *day).ok_or(*table)
+        };
+        Ok(tables
+            .iter()
+            .map(day)
+            .try_fold(u16::MAX, |last, day| Ok(last.min(day?))))
+    }
+
+    /// The registry number and the URL of the canonical relay of `url`, any address of it; `NoRelay` for one that the
+    /// registry does not hold.
+    pub(crate) async fn canonical(
+        &self,
+        url: &RelayUrl,
+        rest: Rest,
+    ) -> Result<(u32, String), LookupError> {
+        let sql = "SELECT id, argMax(url, discovered_at) FROM bigbrotr.relays WHERE id IN (\
+                   SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays \
+                   WHERE url = {relay:String}) GROUP BY id";
+        let params = [("relay", url.as_str())];
+        let found = self
+            .read_with(sql, &params, "canonical relay", rest)
+            .await?;
+        found.into_iter().next().ok_or(LookupError::NoRelay)
     }
 
     /// The store of a lookup inside `rest`.
@@ -152,6 +204,16 @@ impl Rest {
         Rest {
             budget,
             ends: Instant::now() + budget.max_time,
+        }
+    }
+
+    /// The first half of the time that is left, for reads that an answer can do without.
+    pub(crate) fn half(self) -> Rest {
+        let now = Instant::now();
+        let left = self.ends.saturating_duration_since(now);
+        Rest {
+            budget: self.budget,
+            ends: now + left / 2,
         }
     }
 
@@ -195,7 +257,12 @@ pub(crate) fn rows(limit: u16) -> Result<usize, ReadError> {
 }
 
 /// `refused` for a read under the relay of `url`.
-fn of_relay(e: LookupError, url: &RelayUrl, budget: Budget, fix: Vec<String>) -> ReadError {
+pub(crate) fn of_relay(
+    e: LookupError,
+    url: &RelayUrl,
+    budget: Budget,
+    fix: Vec<String>,
+) -> ReadError {
     match e {
         LookupError::NoRelay => ReadError::NoRelay { url: url.clone() },
         e => refused(e, Sought::Relay, Some(budget), fix),

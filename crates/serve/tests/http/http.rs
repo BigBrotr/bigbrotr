@@ -381,12 +381,13 @@ async fn problem_types() {
         assert!(!answer.text().contains("secret-of-the-record"));
         met.insert((name.to_owned(), answer.status));
     }
-    // no answer has these types yet: there is no token scope, no text index and no ranking
+    // no answer has these types yet: there is no token scope, no text index, no ranking and no route of a statistic
     let mut documented = documented_types();
     for (later, status) in [
         ("token-scope", 403),
         ("search-building", 503),
         ("rank-unavailable", 503),
+        ("statistics-unavailable", 503),
     ] {
         assert!(
             documented.remove(&(later.to_owned(), status)),

@@ -22,14 +22,15 @@ use bigbrotr_core::doc::{
     CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, ClaimedAbsentAnswers, Complete,
     CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
     DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventsDoc, GoneByCause, KBand,
-    Late, Limited, LimitedRounds, MonthRelayCounts, MonthRelays, MonthRow, Network, Nip85Surface,
-    NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page,
-    Phases, Presence, PresenceCounts, ProblemDoc, ProblemType, Proof, Question, RankDoc, RankState,
-    RankSurface, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals,
-    ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
-    Sighting, SightingsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit,
-    StatsDelayDoc, StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason,
-    WriteRelayCounts, WriteRelays, ZapsDoc, keys, params_slot,
+    Late, Limited, LimitedRounds, MEANINGS, MonthRelayCounts, MonthRelays, MonthRow, Network,
+    Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace,
+    PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemType, Proof, Question,
+    RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc,
+    RemovalCause, Removals, Replication, ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc,
+    SelectiveAbsenceParams, SessionsDoc, Sighting, SightingsDoc, Source, SpotChecksDoc,
+    SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsPage,
+    StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys,
+    params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -430,8 +431,18 @@ fn v04_names_of_the_vocabulary() {
         ("author", "/found_on/0", "relay", "url"),
         ("author", "/counts", "notes", "posts"),
         ("coverage", "/items/0", "weighted_share", "weighted_ratio"),
-        ("stats.replication", "/items/0", "relays_min", "relays_from"),
-        ("stats.replication", "/items/0", "relays_max", "relays_to"),
+        (
+            "stats.replication",
+            "/items/0/buckets/0",
+            "relays_min",
+            "relays_from",
+        ),
+        (
+            "stats.replication",
+            "/items/0/buckets/0",
+            "relays_max",
+            "relays_to",
+        ),
         ("stats.deletions", "/targets", "coordinate", "address"),
         (
             "stats.deletions",
@@ -514,18 +525,25 @@ fn v04_names_of_the_vocabulary() {
 }
 
 /// Property: every statistics document has its keys in the one order of docs/spec/api.md#res-stats: `meaning` and
-/// `params` after `format`, the fields of the question before its `items`, `kept` on the three month questions and on
-/// no other, no `as_of_ms`. Source of truth: the order and the fields of each question, written here by hand from
+/// `params` after `format`, the fields of the question before its `items`, `kept` on the questions that read a table of
+/// the monthly job and on no other, no `as_of_ms`. Source of truth: the order and the fields of each question, written here by hand from
 /// that section.
 #[test]
 fn statistics_keys_in_order() {
     let covered = ["events", "replication", "authors"];
-    let month = ["deletion_compliance", "no_holder_left", "selective_absence"];
+    let monthly = [
+        "replication",
+        "overlap",
+        "relay",
+        "deletion_compliance",
+        "no_holder_left",
+        "selective_absence",
+    ];
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
-        ("replication", &["count_by"][..]),
+        ("replication", &["count_by", "not_recorded"][..]),
         ("authors", &["gift_wrap_keys"]),
         ("deletions", &["targets", "marked"]),
-        ("overlap", &["groups", "not_stored"]),
+        ("overlap", &["groups", "not_stored", "not_recorded"]),
         (
             "relay",
             &[
@@ -537,7 +555,9 @@ fn statistics_keys_in_order() {
                 "arrival_delay",
                 "removals",
                 "overlap",
+                "not_stored",
                 "reach",
+                "not_recorded",
             ],
         ),
         ("selective_absence", &["authors", "explanations"]),
@@ -558,7 +578,7 @@ fn statistics_keys_in_order() {
             want.push("coverage");
         }
         want.extend(["missing", "complete_to", "rebuilding"]);
-        if month.contains(&question) {
+        if monthly.contains(&question) {
             want.push("kept");
         }
         want.extend(["cut", "cite"]);
@@ -597,7 +617,13 @@ fn statistics_keys_in_order() {
             kept["as_of"].as_str().unwrap()
         ))
     );
-    for name in ["stats.deletion_compliance", "stats.selective_absence"] {
+    for name in [
+        "stats.replication",
+        "stats.overlap",
+        "stats.relay",
+        "stats.deletion_compliance",
+        "stats.selective_absence",
+    ] {
         let doc: Value = serde_json::from_str(&golden(name)).unwrap();
         assert_eq!(doc["kept"], json!([]), "{name}");
         let mut null = doc.clone();
@@ -1033,7 +1059,7 @@ fn presence_counts_add_up() {
 /// `0` and never absent.
 #[test]
 fn value_without_source_is_null() {
-    let cases: [(&str, &[&str]); 7] = [
+    let cases: [(&str, &[&str]); 8] = [
         (
             "status",
             &[
@@ -1104,7 +1130,11 @@ fn value_without_source_is_null() {
             ],
         ),
         ("author", &["/rank", "/counts", "/follows_change"]),
-        ("stats.relay", &["/arrival_delay", "/removals", "/reach"]),
+        (
+            "stats.relay",
+            &["/since", "/arrival_delay", "/removals", "/reach"],
+        ),
+        ("stats.authors", &["/gift_wrap_keys"]),
     ];
     for (name, paths) in cases {
         let mut doc: Value = serde_json::from_str(&golden(name)).unwrap();
@@ -2195,8 +2225,9 @@ fn quoted_value(text: &str, key: &str) -> String {
 }
 
 /// Property: `Cut::cite` writes the one `cite` format of api.md#cut, character for character, with and without
-/// `canon_removed`; the command ends with `--as-of <as_of>` only for a question kept per insert day; the slot of a
-/// v0.8 question is its `params` as `name value` pairs, or `params none`.
+/// `canon_removed`; the command ends with `--as-of <as_of>` only for a question kept per insert day; months that were
+/// counted on more than one day have the first and the last one; the slot of a v0.8 question is its `params` as
+/// `name value` pairs, or `params none`.
 /// Source of truth: the example cut and its `cite` line in the text of api.md#cut, the two `cite` lines of
 /// cli.md#stats, the template `map <canon>[ (removed months <canon_removed>)]` and the table of the denominator slot
 /// of api.md#cut.
@@ -2213,6 +2244,7 @@ fn cite_format() {
         question: Question::Replication(CountBy::SeenAtAnyTime),
         filter: "2026-11, kinds 1",
         args: "--month 2026-11 --kinds 1",
+        oldest_run: None,
         denominator: Denominator::Covered {
             covered: 1301,
             collected: 1482,
@@ -2238,6 +2270,7 @@ fn cite_format() {
         question: Question::Events,
         filter: "2026-11-28..2026-11-30, kinds 1",
         args: "--period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
+        oldest_run: None,
         denominator: Denominator::Covered {
             covered: 1294,
             collected: 1482,
@@ -2292,6 +2325,7 @@ fn cite_format() {
         question: Question::Overlap,
         filter: "",
         args: "",
+        oldest_run: None,
         denominator: Denominator::None,
     };
     assert_eq!(
@@ -2301,6 +2335,16 @@ fn cite_format() {
              e67d23e7820c · schema 8 · denominator none · bigbrotr stats overlap",
             cut.source
         )
+    );
+    let runs = cut.cite(&Cited {
+        oldest_run: Some("2026-11-08"),
+        ..overlap
+    });
+    let days = between(&text, "their days are `", "`");
+    assert_eq!(days, "as of insert days 2026-11-08 to 2026-12-09");
+    assert!(
+        runs.contains(&format!(" · overlap · {days} · map 14 · ")),
+        "{runs}"
     );
     let two = Cut {
         imports: vec![1, 301],
@@ -2355,6 +2399,7 @@ fn cite_format() {
             question: Question::SpotChecks,
             filter: "",
             args: "",
+            oldest_run: None,
             denominator: Denominator::Params(&min_answers),
         })
         .ends_with(" · schema 8 · min_answers 20 · bigbrotr stats spot-checks --as-of 2026-12-09")
@@ -2370,6 +2415,7 @@ fn cite_format() {
                 question: Question::Authors,
                 filter: "2026-10..2026-11, period month",
                 args: "--period month --since 2026-10 --until 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Covered {
                     covered: 1294,
                     collected: 1482,
@@ -2382,6 +2428,7 @@ fn cite_format() {
                 question: Question::Delay,
                 filter: "2026-11, kinds 1",
                 args: "--month 2026-11 --kinds 1",
+                oldest_run: None,
                 denominator: Denominator::None,
             },
         ),
@@ -2391,6 +2438,7 @@ fn cite_format() {
                 question: Question::Deletions,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::None,
             },
         ),
@@ -2400,6 +2448,7 @@ fn cite_format() {
                 question: Question::Overlap,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::None,
             },
         ),
@@ -2409,6 +2458,7 @@ fn cite_format() {
                 question: Question::Relay,
                 filter: "wss://relay.example.com 2026-10..2026-11",
                 args: "wss://relay.example.com --since 2026-10 --until 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Covered {
                     covered: 1294,
                     collected: 1482,
@@ -2421,6 +2471,7 @@ fn cite_format() {
                 question: Question::ArrivalSpread,
                 filter: "2026-10..2026-11, kinds 1",
                 args: "--since 2026-10 --until 2026-11 --kinds 1",
+                oldest_run: None,
                 denominator: Denominator::Params(&none),
             },
         ),
@@ -2430,6 +2481,7 @@ fn cite_format() {
                 question: Question::SpotChecks,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Params(&min_answers),
             },
         ),
@@ -2439,6 +2491,7 @@ fn cite_format() {
                 question: Question::DeletionCompliance,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Params(&none),
             },
         ),
@@ -2448,6 +2501,7 @@ fn cite_format() {
                 question: Question::NoHolderLeft,
                 filter: "2026-09..2026-11",
                 args: "--since 2026-09 --until 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Params(&none),
             },
         ),
@@ -2457,6 +2511,7 @@ fn cite_format() {
                 question: Question::SelectiveAbsence,
                 filter: "2026-11",
                 args: "--month 2026-11",
+                oldest_run: None,
                 denominator: Denominator::Params(&shares),
             },
         ),
@@ -2466,6 +2521,7 @@ fn cite_format() {
                 question: Question::RelayReach,
                 filter: "2026-11-10..2026-12-09",
                 args: "--days 30 --min-checks 5 --network clearnet",
+                oldest_run: None,
                 denominator: Denominator::Params(&clearnet),
             },
         ),
@@ -2475,6 +2531,7 @@ fn cite_format() {
                 question: Question::Zaps,
                 filter: "2026-11, target_type p",
                 args: "--month 2026-11 --target-type p",
+                oldest_run: None,
                 denominator: Denominator::Params(&none),
             },
         ),
@@ -2549,6 +2606,7 @@ mod cut {
                     question,
                     filter: "2026-11",
                     args: "--month 2026-11",
+                    oldest_run: None,
                     denominator: Denominator::None,
                 });
                 let rest = line
@@ -2614,6 +2672,16 @@ fn v04_examples_of_api_md() {
             fills(&elided(&text), &serde_json::from_str(&whole).unwrap(), name)
                 .unwrap_or_else(|e| panic!("{name}: the golden document is not the example: {e}"));
             text = whole;
+        }
+        // The examples of the statistics leave out their sentence: `core` has it.
+        if let Some((_, sentence)) = MEANINGS
+            .iter()
+            .find(|(question, _)| name.strip_prefix("stats.") == Some(question))
+        {
+            text = text.replace(
+                r#""meaning": "…""#,
+                &format!(r#""meaning": {}"#, json!(sentence)),
+            );
         }
         let back = round_trip(name, &text).unwrap_or_else(|e| panic!("{anchor} {name}: {e}"));
         assert_eq!(
@@ -2782,9 +2850,10 @@ fn last_state_null(name: &str, cited: &Cited<'_>, paths: &[&str], missing: &str)
 /// Property: every count of `AuthorDoc`, `CoverageDoc` and the statistics documents that the spec allows to be
 /// unknown is `null` with a reason, never `0`. Source of truth, each with its reason:
 /// - api.md#res-author: `seen`, `expected` and `share` of a `relay_list` row are `null` with `reason`
-///   (`not_declared_for_writes`, `not_collected`), or `0`, `0` and `null` with `reason` (`no_events`, `not_covered`,
-///   `below_retention`), by the reason table; `follows` and `relay_list` are `null` when no kind 3 or 10002 is
-///   stored at `full` or `lean`, and `found_on` needs provenance `all`: `missing` names them (api.md#conventions).
+///   (`not_declared_for_writes`, `not_collected`), or `0`, `0` and `null` with `reason` (`no_events`, `not_recorded`,
+///   `removed`, `not_covered`, `below_retention`), by the reason table; `follows` and `relay_list` are `null` when no
+///   kind 3 or 10002 is stored at `full` or `lean`, `found_on` needs provenance `all`, `events` and `kinds` a closed
+///   insert day: `missing` names them (api.md#conventions).
 /// - api.md#cut: `targets` and `marked` of `deletions`, `seen_on_no_other` and `overlap` of `stats relay` are `null`
 ///   in an answer whose `as_of` is before the current cut, named `not_kept_per_insert_day` (the `missing` of the
 ///   example of api.md#cut), and the `relay` slot of its `cite` is `denominator none`.
@@ -2841,6 +2910,8 @@ fn unknown_is_never_zero() {
             json!("not_collected"),
         ),
         ("", json!(0), json!(0), json!(null), json!("no_events")),
+        ("", json!(0), json!(0), json!(null), json!("not_recorded")),
+        ("write", json!(0), json!(0), json!(null), json!("removed")),
         (
             "write",
             json!(0),
@@ -2871,6 +2942,7 @@ fn unknown_is_never_zero() {
         "not_measured",
     );
     null_with_word("author", |_| {}, &["/found_on"], "not_recorded");
+    null_with_word("author", |_| {}, &["/events", "/kinds"], "not_measured");
     null_with_word(
         "events",
         |d| {
@@ -2893,6 +2965,7 @@ fn unknown_is_never_zero() {
             question: Question::Deletions,
             filter: "2026-11",
             args: "--month 2026-11",
+            oldest_run: None,
             denominator: Denominator::None,
         },
         &["/targets", "/marked"],
@@ -2904,6 +2977,7 @@ fn unknown_is_never_zero() {
             question: Question::Relay,
             filter: "wss://relay.example.com 2026-10..2026-11",
             args: "wss://relay.example.com --since 2026-10 --until 2026-11",
+            oldest_run: None,
             denominator: Denominator::None,
         },
         &["/seen_on_no_other", "/overlap"],
@@ -4268,6 +4342,101 @@ fn v08_words_of_their_sections() {
     );
 }
 
+/// Property: `core` has one list of the sentences: each statistics document, and no other question, is in it once, with
+/// the `meaning` that the document prints; the sentences of the questions of the first sets are those of the
+/// specification. A document with another sentence is refused. Source of truth: the names of the documents, and the table
+/// of docs/spec/statistics.md#reads ("The sentence of each document").
+#[test]
+fn meanings_are_one_list() {
+    let documents: BTreeSet<&str> = DOCUMENTS
+        .iter()
+        .filter_map(|d| d.name.strip_prefix("stats."))
+        .collect();
+    let listed: BTreeSet<&str> = MEANINGS.iter().map(|(question, _)| *question).collect();
+    assert_eq!(listed, documents);
+    assert_eq!(MEANINGS.len(), documents.len());
+    let specified: BTreeMap<String, String> = section("statistics.md", "reads")
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `stats."))
+        .map(|row| {
+            let (question, sentence) = row.split_once("` | ").unwrap();
+            let sentence = sentence.strip_suffix(" |").unwrap().replace('`', "");
+            (question.to_owned(), sentence)
+        })
+        .collect();
+    assert_eq!(specified.len(), 7, "{specified:?}");
+    for (question, sentence) in MEANINGS {
+        let name = format!("stats.{question}");
+        let doc: Value = serde_json::from_str(&golden(&name)).unwrap();
+        assert_eq!(doc["meaning"], *sentence, "{name}");
+        if let Some(specified) = specified.get(*question) {
+            assert_eq!(specified, sentence, "{name}");
+        }
+        let mut other = doc.clone();
+        other["meaning"] = json!("Events.");
+        assert!(round_trip(&name, &other.to_string()).is_err(), "{name}");
+    }
+}
+
+/// Property: the item of a month and kind has the numbers of the histogram that it prints: the total, the mean, the
+/// nearest-rank median and 90th percentile, the events on one relay and their share; a bucket with no event is not
+/// printed, and a histogram with no event is no item. Source of truth: the numbers by hand, and the golden document,
+/// whose numbers were computed from its buckets with Python.
+#[test]
+fn replication_numbers_from_the_histogram() {
+    let of = |histogram: &[(u32, u64)]| {
+        Replication::of(
+            "2026-11".to_owned(),
+            "2026-12-09".to_owned(),
+            1,
+            &histogram.iter().copied().collect(),
+        )
+    };
+    let numbers = |histogram: &[(u32, u64)]| {
+        let r = of(histogram).unwrap();
+        (
+            r.events,
+            r.relays_mean,
+            (r.relays_p50, r.relays_p90),
+            (r.one_relay, r.one_relay_share),
+        )
+    };
+    // Four events on 1, 1, 2 and 7 relays: rank 2 of 4 is the second one, rank 3.6 rounds up to the fourth.
+    assert_eq!(
+        numbers(&[(1, 2), (2, 1), (7, 1)]),
+        (4, 2.75, (1, 7), (2, 0.5))
+    );
+    // Ten events: rank 5 and rank 9, the last ones of their buckets.
+    assert_eq!(
+        numbers(&[(2, 5), (3, 4), (9, 1)]),
+        (10, 3.1, (2, 3), (0, 0.0))
+    );
+    assert_eq!(numbers(&[(1, 1)]), (1, 1.0, (1, 1), (1, 1.0)));
+    let gap = of(&[(1, 0), (2, 3), (4, 0)]).unwrap();
+    assert_eq!(gap.buckets.len(), 1);
+    assert_eq!((gap.one_relay, gap.relays_p90), (0, 2));
+    assert_eq!(of(&[]), None);
+    assert_eq!(of(&[(1, 0)]), None);
+
+    let doc: ReplicationDoc = serde_json::from_str(&golden("stats.replication")).unwrap();
+    let item = &doc.items.unwrap()[0];
+    let histogram = item
+        .buckets
+        .iter()
+        .map(|b| (b.relays_max, b.events))
+        .collect();
+    assert_eq!(
+        Replication::of(
+            item.month.clone(),
+            item.as_of.clone(),
+            item.kind,
+            &histogram
+        )
+        .as_ref(),
+        Some(item)
+    );
+}
+
 /// Property: the statistics documents have the keys of the one sentence of api.md#res-stats, in its order: every key
 /// that the sentence leaves to no question is in each document, and the fields of the questions, `coverage` and
 /// `kept` are in the documents that the section names; also the keys of `stated_limit` and of a cell of `authors`.
@@ -4300,10 +4469,10 @@ fn v08_keys_of_api_md() {
     );
     let kept = quoted(between(
         &text,
-        "`kept` is on the three month questions of v0.8 only (",
+        "`kept` is on the questions that read a table of the monthly job (",
         ")",
     ));
-    assert_eq!(kept.len(), 3, "{kept:?}");
+    assert_eq!(kept.len(), 6, "{kept:?}");
     for doc in DOCUMENTS.iter().filter(|d| d.name.starts_with("stats.")) {
         let word = doc.name["stats.".len()..].replace('_', "-");
         let keys = keys_in_order(&golden(doc.name));

@@ -2,6 +2,8 @@
 //! core picks the read path, estimates its cost against the `Budget` before it reads, and gives the document of the
 //! answer: a page with a cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
 
+mod author;
+mod coverage;
 pub mod cursor;
 pub mod denominator;
 mod doors;
@@ -9,14 +11,17 @@ mod error;
 pub mod filter;
 pub mod plan;
 mod presence;
+mod provenance;
+pub mod resolve;
 mod slice;
+pub mod stats;
 mod walk;
 
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
     CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, Missing, MissingWord, Page,
-    ProblemField, Sought,
+    ProblemField, Sought, Source,
 };
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::{Kind, Level};
@@ -31,6 +36,7 @@ use tokio::sync::Mutex;
 pub use bigbrotr_store::lookup::{
     CheckFilter, Collect, RelayFilter, Relays, Requires, Scope, SessionFilter, Sort, Word,
 };
+pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::Rest;
 pub use error::{Estimate, ReadError, TooBroad};
@@ -64,6 +70,8 @@ pub struct Query {
     collect: Collect,
     /// The storage level of each kind (`[collect.kinds]`).
     kinds: KindPolicy,
+    /// The name of the installation in the cut of a statistic.
+    source: Source,
     /// The looks at the locators and the end of the walk by arrival; one connection for every request.
     coordination: Mutex<Coordination>,
 }
@@ -72,13 +80,14 @@ impl Query {
     /// `store` and `reader` are the same user in the same database: `store` runs the key reads of `store::lookup`,
     /// `reader` the other paths, until the store opens a read door of its own to this crate (the finding on #2113).
     /// `coordination` says which locators are complete and where the walk by arrival ends; `collect` says which relays
-    /// the installation collects, `kinds` which kinds it never stores.
+    /// the installation collects, `kinds` which kinds it never stores; `source` names it.
     pub async fn new(
         store: Store,
         reader: clickhouse::Client,
         coordination: Coordination,
         collect: Collect,
         kinds: KindPolicy,
+        source: Source,
     ) -> Result<Query, ReadError> {
         let target = Target::of(&reader).await?;
         Ok(Query {
@@ -87,6 +96,7 @@ impl Query {
             target,
             collect,
             kinds,
+            source,
             coordination: Mutex::new(coordination),
         })
     }

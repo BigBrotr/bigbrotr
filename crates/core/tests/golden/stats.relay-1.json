@@ -25,6 +25,7 @@
   "seen_on_no_other": [
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "events": 152816,
       "share": 0.004,
       "declared": {
@@ -68,6 +69,7 @@
   "overlap": [
     {
       "month": "2026-11",
+      "as_of": "2026-12-09",
       "relay": "wss://relay.example.net",
       "shared": 30881204,
       "jaccard": 0.71,
@@ -76,10 +78,13 @@
       "form": "table"
     }
   ],
+  "not_stored": [],
   "reach": null,
+  "not_recorded": [],
   "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
+  "kept": [],
   "cut": {
     "as_of": "2026-12-09",
     "source": {

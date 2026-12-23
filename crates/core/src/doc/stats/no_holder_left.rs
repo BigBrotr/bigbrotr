@@ -7,15 +7,12 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AnalyticsError, Items, MonthRow, NoParams, NotRecorded, PageItem, sum};
+use super::{
+    AnalyticsError, Items, MonthRow, NoHolderLeftMeaning, NoParams, NotRecorded, PageItem, sum,
+};
 use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
 format_word!(NoHolderLeftFormat, "bigbrotr.stats.no_holder_left/1");
-
-sentence!(
-    NoHolderLeftMeaning,
-    "\"No audited holder still has it\": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there."
-);
 
 /// A page of the events per month and kind whose copy no audited holder still has, beside those with a holder never
 /// audited and those gone for a stated cause.
