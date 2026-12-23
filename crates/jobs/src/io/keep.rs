@@ -26,9 +26,9 @@ const DAY_MS: i64 = 86_400_000;
 const LATE_MS: i64 = 7 * DAY_MS;
 /// The newest months, which never go.
 const NEWEST: u32 = 3;
-/// A month that came back goes once it holds this part of the bytes of the newest months: a tenth of a month
-/// (docs/spec/config.md#keep).
-const WORTH: u64 = 30;
+/// A month is small below this part of the bytes of the newest months: a tenth of a month (docs/spec/config.md#keep). A
+/// removal pauses collect and builds the locators again whatever it frees.
+const SMALL: u64 = 30;
 /// Months are numbered from the year 0. The record has a partition for each month from 2020-01 to 2039-12
 /// (docs/spec/data.md#partitions).
 const EPOCH: u32 = 1970 * 12;
@@ -64,15 +64,17 @@ pub struct Removal {
 /// What `keep` asks of the record at a time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// The first month that stays once every month that `keep` asks for is gone; of the months before it, one that came
-    /// back with few rows stays too. `None` with `off`.
+    /// The first month that stays once every month that goes is gone; small months before it stay too. `None` with
+    /// `off`, and with a size while the record holds no month.
     pub first_kept: Option<Month>,
     /// `None` when no month goes and no date is known.
     pub next: Option<Removal>,
     /// The month of `next` goes now, so a round announces it. Else `next` is the day on which the duration will have
     /// passed.
     pub asked: bool,
-    /// The bytes of the newest months, which never go, when they alone are above the size: `keep` removes nothing.
+    /// With a size: the bytes by which the data stays above it once every month that goes is gone. A person must act.
+    pub above: Option<u64>,
+    /// Why no month goes: the bytes of the newest months, which never go, when they alone are above the size.
     pub newest_bytes: Option<u64>,
 }
 
@@ -165,88 +167,166 @@ async fn read(
     keep: &Keep,
     now: SystemTime,
 ) -> Result<Plan, Error> {
-    if let Limit::Months(n) = keep.limit
-        && n < NEWEST
-    {
-        return Err(Error::Store(bigbrotr_store::Error::PruneRefused {
-            reason: format!(
-                "keep = \"{}\" is below {NEWEST} months, and the {NEWEST} newest months are never removed",
-                keep.written
-            ),
-            fix: format!("keep = \"{NEWEST} months\" or longer"),
-        }));
-    }
-    let store = job.store;
-    let partitions = disk::partitions(store).await?;
-    let held = held(&partitions);
-    let reached = reached(job, &held).await?;
-    let running = running(now);
-    let calendar = running.saturating_sub(NEWEST - 1);
-    // The first of the months that never go: the 3 newest of the calendar, and the 3 newest of the record. With none that
-    // the record reached, no month goes.
-    let newest = match reached.last().or(held.first()) {
-        Some(&third) => third.min(calendar),
-        None => calendar,
-    };
-    let (first_kept, newest_bytes) = match keep.limit {
+    let (go, plan) = match keep.limit {
         Limit::Off => return Ok(Plan::default()),
-        // A month goes when all of it is older than the duration, so the first one kept is the month `n` months back.
-        // Counted from the month after the newest one of the record when the clock is later than that: a record that no
-        // longer grows keeps what it has, and a clock that is years ahead does not empty it.
-        Limit::Months(n) => {
-            let end = reached.first().map_or(running, |&m| running.min(m + 1));
-            (end.saturating_sub(n).min(newest), None)
+        Limit::Months(n) if n < NEWEST => {
+            return Err(Error::Store(bigbrotr_store::Error::PruneRefused {
+                reason: format!(
+                    "keep = \"{}\" is below {NEWEST} months, and the {NEWEST} newest months are never removed",
+                    keep.written
+                ),
+                fix: format!("keep = \"{NEWEST} months\" or longer"),
+            }));
         }
-        Limit::Size(size) => {
-            let bytes = newest_bytes(store, newest).await?;
-            if bytes > size {
-                (held.first().copied().unwrap_or(newest), Some(bytes))
-            } else {
-                let total = partitions.iter().map(|p| p.bytes).sum();
-                (by_size(store, &held, newest, total, size).await?, None)
-            }
-        }
+        Limit::Months(n) => by_duration(job, &Record::read(job, now).await?, n, now).await?,
+        Limit::Size(size) => by_size(job, &Record::read(job, now).await?, size).await?,
     };
-    let asked: Vec<u32> = held.iter().copied().filter(|&m| m < first_kept).collect();
-    let go = go(job, &asked, newest).await?;
-    let next = if let Some(&first) = go.first() {
-        let announced = announced(session, now).await?;
-        Some(match announced.filter(|(m, _)| go.contains(m)) {
-            Some((m, at_ms)) => Removal {
-                month: month(m)?,
-                at_ms,
-            },
-            None => Removal {
-                month: month(first)?,
-                at_ms: unix_ms(now).saturating_add(DAY_MS),
-            },
-        })
-    } else if let (Limit::Months(n), Some(&oldest)) =
-        (keep.limit, held.iter().find(|&&m| m >= first_kept))
-    {
-        falls_out(oldest, n).filter(|next| next.at_ms > unix_ms(now))
-    } else {
-        None
+    let Some(&first) = go.first() else {
+        return Ok(plan);
+    };
+    let announced = announced(session, now).await?;
+    let next = match announced.filter(|(m, _)| go.contains(m)) {
+        Some((m, at_ms)) => Removal {
+            month: month(m)?,
+            at_ms,
+        },
+        None => Removal {
+            month: month(first)?,
+            at_ms: unix_ms(now).saturating_add(DAY_MS),
+        },
     };
     Ok(Plan {
-        first_kept: Some(month(first_kept.max(EPOCH))?),
-        next,
-        asked: !go.is_empty(),
-        newest_bytes,
+        next: Some(next),
+        asked: true,
+        ..plan
     })
 }
 
-/// The months of the record, oldest first: those that hold an event. The two overflow partitions are no months.
-fn held(partitions: &[disk::PartitionSize]) -> Vec<u32> {
-    let mut held: Vec<u32> = partitions
-        .iter()
-        .filter(|p| p.table == "events")
-        .filter_map(|p| p.partition.parse().ok())
-        .map(number)
-        .filter(|m| (FIRST..END).contains(m))
-        .collect();
-    held.sort_unstable();
-    held
+/// The months of the record at a time.
+struct Record {
+    /// Those that hold an event, oldest first. The two overflow partitions are no months.
+    held: Vec<u32>,
+    /// The first of the months that never go: the 3 newest of the calendar, and the 3 newest of the record.
+    newest: u32,
+    /// The month that a duration counts back from: the running one, or the one after the newest month of the record when
+    /// the clock is later than that. A record that no longer grows keeps what it has, and a clock that is years ahead
+    /// does not empty it.
+    end: u32,
+    /// The bytes on disk of all tables.
+    bytes: u64,
+}
+
+impl Record {
+    async fn read(job: Job<'_>, now: SystemTime) -> Result<Record, Error> {
+        let partitions = disk::partitions(job.store).await?;
+        let mut held: Vec<u32> = partitions
+            .iter()
+            .filter(|p| p.table == "events")
+            .filter_map(|p| p.partition.parse().ok())
+            .map(number)
+            .filter(|m| (FIRST..END).contains(m))
+            .collect();
+        held.sort_unstable();
+        let reached = reached(job, &held).await?;
+        let running = running(now);
+        let calendar = running.saturating_sub(NEWEST - 1);
+        // With no month that the record reached, none goes.
+        let newest = match reached.last().or(held.first()) {
+            Some(&third) => third.min(calendar),
+            None => calendar,
+        };
+        let end = reached.first().map_or(running, |&m| running.min(m + 1));
+        Ok(Record {
+            held,
+            newest,
+            end,
+            bytes: partitions.iter().map(|p| p.bytes).sum(),
+        })
+    }
+
+    /// The bytes of the months that never go.
+    async fn newest_bytes(&self, store: &Store) -> Result<u64, Error> {
+        let before = bytes_before(store, self.newest.max(FIRST)).await?;
+        Ok(bytes_before(store, END).await?.saturating_sub(before))
+    }
+}
+
+/// The months that go by a duration, the first one in front, and the plan without them. A month goes when all of it is
+/// older than the duration, whatever it holds, the oldest first. A month that came back goes only when none of these is
+/// left, the largest first, and not while it is small: events of a removed month arrive again, live, at any time, so the
+/// removals would never end.
+async fn by_duration(
+    job: Job<'_>,
+    record: &Record,
+    n: u32,
+    now: SystemTime,
+) -> Result<(Vec<u32>, Plan), Error> {
+    let first_kept = record.end.saturating_sub(n).min(record.newest);
+    let (old, kept): (Vec<u32>, Vec<u32>) = record.held.iter().partition(|&&m| m < first_kept);
+    let mut plan = Plan {
+        first_kept: Some(month(first_kept.max(EPOCH))?),
+        ..Plan::default()
+    };
+    if !old.is_empty() {
+        let removed = run::removed(job, FROM_EVENTS).await?;
+        let (back, due): (Vec<u32>, Vec<u32>) = old
+            .iter()
+            .partition(|&&m| removed.iter().any(|&(value, _)| number(value) == m));
+        if !due.is_empty() {
+            return Ok((due, plan));
+        }
+        let mut large = large(job.store, &back, record.newest_bytes(job.store).await?).await?;
+        if !large.is_empty() {
+            large.sort_unstable_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+            return Ok((large.into_iter().map(|(m, _)| m).collect(), plan));
+        }
+    }
+    plan.next = kept
+        .first()
+        .and_then(|&oldest| falls_out(oldest, n))
+        .filter(|next| next.at_ms > unix_ms(now));
+    Ok((Vec::new(), plan))
+}
+
+/// The months that go by a size, the first one in front, and the plan without them: the oldest first until the rest
+/// fits, and none while the newest ones alone do not fit. A small month frees nothing that counts, so it stays, whether a
+/// round removed it before or not: with these months first, one a day, the disk fills before a month goes that frees
+/// space.
+async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, Plan), Error> {
+    let newest = record.newest_bytes(job.store).await?;
+    let mut left = record.bytes;
+    let mut go = Vec::new();
+    if left > size && newest <= size {
+        let old = record.held.iter().copied().filter(|&m| m < record.newest);
+        for (m, bytes) in large(job.store, &old.collect::<Vec<_>>(), newest).await? {
+            if left <= size {
+                break;
+            }
+            go.push(m);
+            left = left.saturating_sub(bytes);
+        }
+    }
+    let first_kept = record.held.iter().find(|&m| go.last() < Some(m));
+    let plan = Plan {
+        first_kept: first_kept.map(|&m| month(m)).transpose()?,
+        above: (left > size).then(|| left - size),
+        newest_bytes: (newest > size).then_some(newest),
+        ..Plan::default()
+    };
+    Ok((go, plan))
+}
+
+/// The months of `months` that are not small beside the bytes of the newest ones, each with its bytes.
+async fn large(store: &Store, months: &[u32], newest: u64) -> Result<Vec<(u32, u64)>, Error> {
+    let mut large = Vec::new();
+    for &m in months {
+        let before = bytes_before(store, m).await?;
+        let bytes = bytes_before(store, m + 1).await?.saturating_sub(before);
+        if bytes >= newest / SMALL {
+            large.push((m, bytes));
+        }
+    }
+    Ok(large)
 }
 
 /// The newest months of the record, newest first, at most 3, by what arrived: a month counts when an event of it came in
@@ -273,63 +353,11 @@ async fn reached(job: Job<'_>, held: &[u32]) -> Result<Vec<u32>, Error> {
     Ok(reached)
 }
 
-/// The bytes of the months from `newest` on, which never go.
-async fn newest_bytes(store: &Store, newest: u32) -> Result<u64, Error> {
-    let before = bytes_before(store, newest.max(FIRST)).await?;
-    Ok(bytes_before(store, END).await?.saturating_sub(before))
-}
-
-/// The first month that `size` keeps of the `total` bytes: the months before it go, the oldest first, until the rest
-/// fits, and none from `newest` on.
-async fn by_size(
-    store: &Store,
-    held: &[u32],
-    newest: u32,
-    total: u64,
-    size: u64,
-) -> Result<u32, Error> {
-    let overflow = bytes_before(store, FIRST).await?;
-    for &m in held.iter().filter(|&&m| m < newest) {
-        let freed = bytes_before(store, m).await?.saturating_sub(overflow);
-        if total.saturating_sub(freed) <= size {
-            return Ok(m);
-        }
-    }
-    Ok(newest)
-}
-
 /// The bytes on disk that go with every month before `m` and with the partition before 2020: the plan of `prune
 /// --before`, so the tables of a month have one list, that of the prune.
 async fn bytes_before(store: &Store, m: u32) -> Result<u64, Error> {
     let plan = prune::before(store, month(m)?, History::LiveOnly, None, true).await?;
     Ok(plan.bytes)
-}
-
-/// The months of `asked` that go, the first one in front: those that no prune removed before, the oldest first. Only with
-/// none of these a month that came back, the largest first, and only one that is worth it: events of a removed month
-/// arrive again, live, at any time, and a removal pauses collect and builds the locators again whatever it frees.
-async fn go(job: Job<'_>, asked: &[u32], newest: u32) -> Result<Vec<u32>, Error> {
-    if asked.is_empty() {
-        return Ok(Vec::new());
-    }
-    let removed = run::removed(job, FROM_EVENTS).await?;
-    let (back, due): (Vec<u32>, Vec<u32>) = asked
-        .iter()
-        .partition(|&&m| removed.iter().any(|&(value, _)| number(value) == m));
-    if !due.is_empty() {
-        return Ok(due);
-    }
-    let worth = newest_bytes(job.store, newest).await? / WORTH;
-    let mut large = Vec::new();
-    for m in back {
-        let before = bytes_before(job.store, m).await?;
-        let bytes = bytes_before(job.store, m + 1).await?.saturating_sub(before);
-        if bytes >= worth {
-            large.push((bytes, m));
-        }
-    }
-    large.sort_unstable_by(|a, b| b.cmp(a));
-    Ok(large.into_iter().map(|(_, m)| m).collect())
 }
 
 /// The end of the 24 h that `oldest` is announced for from the day on which all of it is older than `n` months; `None`

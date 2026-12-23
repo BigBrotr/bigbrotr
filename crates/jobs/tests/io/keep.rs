@@ -154,6 +154,20 @@ impl Rig {
         self.db.writer().await.commit(&epoch).await.unwrap();
     }
 
+    /// Merges every table, so that no merge of the engine changes the bytes between a read of the test and a round.
+    async fn merged(&self) {
+        let tables: Vec<String> = self
+            .db
+            .clickhouse()
+            .query("SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'")
+            .fetch_all()
+            .await
+            .unwrap();
+        for table in tables {
+            self.ch(&format!("OPTIMIZE TABLE `{table}` FINAL")).await;
+        }
+    }
+
     /// Takes the months `names` out of the record, with no trace of a prune.
     async fn drop(&self, names: &[&str]) {
         for table in ["events", "sightings", "samples"] {
@@ -637,8 +651,11 @@ async fn short_and_small() {
     assert_eq!(three.first_kept, Some(month("2026-04")));
 
     let newest = rig.bytes_of(&["202604", "202605", "202606"]).await;
+    rig.merged().await;
+    let total = rig.bytes().await;
     for bytes in [0, newest - 1] {
         let plan = rig.quiet(&size(bytes), JULY).await;
+        assert_eq!(plan.above, Some(total - bytes));
         assert_eq!((plan.asked, plan.next), (false, None));
         assert_eq!(plan.newest_bytes, Some(newest));
         assert_eq!(plan.first_kept, Some(month("2026-01")));
@@ -702,9 +719,9 @@ async fn removed_id_comes_back() {
 }
 
 // Property: with a duration the removals end. A month that came back with some rows stays, whatever number of rounds
-// asks, and no round announces it, also with a size that it alone would bring the data under. It goes once it holds a
-// tenth of a month, the largest one first, with its 24 h; never before a month that no round removed yet, which takes
-// its place also when it was announced. Source of truth: docs/spec/config.md#keep; the bytes that SQL of the test reads,
+// asks, and no round announces it; with a size that it alone would bring the data under, the next month goes. It goes
+// once it holds a tenth of a month, the largest one first, with its 24 h; never before a month that no round removed yet,
+// which takes its place also when it was announced. Source of truth: docs/spec/config.md#keep; the bytes that SQL of the test reads,
 // after a merge: the part of one event takes 6 KB whatever it holds, so the months here are larger than in the others.
 #[tokio::test]
 async fn few_rows_stay() {
@@ -721,16 +738,15 @@ async fn few_rows_stay() {
     for day in 3..10 {
         rig.arrive("202601", synthetic_at(1, january + day), SEAL_MS)
             .await;
-        for table in ["events", "sightings"] {
-            rig.ch(&format!("OPTIMIZE TABLE {table} PARTITION 202601 FINAL"))
-                .await;
-        }
+        rig.merged().await;
         assert!(rig.bytes_of(&["202601"]).await < tenth);
         assert_eq!(rig.quiet(&four, JULY + day * DAY).await, plan);
         assert_eq!(rig.announced().await, None);
     }
     let over = size(rig.bytes().await - 1);
-    assert_eq!(rig.quiet(&over, JULY + 9 * DAY).await.next, None);
+    rig.quiet(&over, JULY + 9 * DAY).await;
+    let row = announced("2026-03", JULY + 10 * DAY, &over);
+    assert_eq!(rig.announced().await, row);
 
     rig.arrive("202601", synthetic_at(100, january + DAY), SEAL_MS)
         .await;
@@ -752,6 +768,84 @@ async fn few_rows_stay() {
     rig.removes(&four, at + 4 * DAY, "2026-01").await;
     assert_eq!(rig.announced().await, None);
     rig.holds_all_but(&["202601", "202602"]).await;
+}
+
+// Property: with a size, a month below a tenth of a month stays and counts as not freed, whether a round removed it before
+// or not: with four small months of each kind before 2026-01, and the data above the size by half of what the eight hold,
+// the round takes 2026-01, and the next one none. A larger month goes in its order, the oldest first, also when it came
+// back. Once only small months are left before the 3 newest, no round takes one, and the plan gives the bytes that stay
+// above the size, already while the last ones are announced. With a duration the four that no round removed go, one a
+// round, and the others stay. Source of truth: docs/spec/config.md#keep, and the bytes that SQL of the test reads, merged.
+#[tokio::test]
+async fn small_months_free_nothing() {
+    const OLD: [(&str, &str); 8] = [
+        ("202501", "2025-01"),
+        ("202502", "2025-02"),
+        ("202503", "2025-03"),
+        ("202504", "2025-04"),
+        ("202505", "2025-05"),
+        ("202506", "2025-06"),
+        ("202507", "2025-07"),
+        ("202508", "2025-08"),
+    ];
+    let mut rig = Rig::of(600).await;
+    for (_, text) in &OLD[4..] {
+        let once = synthetic_at(1, month(text).start_s());
+        rig.arrive("once", once, SEAL_MS).await;
+        prune::keep(rig.db.store(), month(text)).await.unwrap();
+    }
+    for (name, text) in OLD {
+        let one = synthetic_at(1, month(text).start_s() + DAY);
+        rig.arrive(name, one, SEAL_MS).await;
+    }
+    rig.merged().await;
+    let newest = rig.bytes_of(&["202604", "202605", "202606"]).await;
+    let small = rig.bytes_of(&OLD.map(|(name, _)| name)).await;
+    assert!(small / 8 < newest / 30);
+
+    let keep = size(rig.bytes().await - small / 2);
+    let plan = rig.quiet(&keep, JULY).await;
+    assert_eq!(plan.next, removal("2026-01", JULY + DAY));
+    assert_eq!(plan.first_kept, Some(month("2026-02")));
+    assert_eq!(plan.above, None);
+    let plan = rig.removes(&keep, JULY + DAY, "2026-01").await;
+    assert_eq!((plan.next, plan.above), (None, None));
+
+    let many = synthetic_at(100, month("2025-06").start_s() + 2 * DAY);
+    rig.arrive("202506", many, SEAL_MS).await;
+    rig.merged().await;
+    let keep = size(rig.bytes().await - 1);
+    rig.quiet(&keep, JULY + 2 * DAY).await;
+    rig.removes(&keep, JULY + 3 * DAY, "2025-06").await;
+
+    let keep = size(newest);
+    rig.merged().await;
+    let stays = rig.bytes().await - rig.bytes_of(&["202602", "202603"]).await;
+    let plan = rig.quiet(&keep, JULY + 4 * DAY).await;
+    assert_eq!(plan.next, removal("2026-02", JULY + 5 * DAY));
+    assert_eq!(plan.above, Some(stays - newest));
+    rig.removes(&keep, JULY + 5 * DAY, "2026-02").await;
+    rig.removes(&keep, JULY + 6 * DAY, "2026-03").await;
+    rig.merged().await;
+    let over = rig.bytes().await - newest;
+    let plan = rig.quiet(&keep, JULY + 7 * DAY).await;
+    assert_eq!((plan.asked, plan.next), (false, None));
+    assert_eq!((plan.above, plan.newest_bytes), (Some(over), None));
+    assert_eq!(rig.announced().await, None);
+    let mut gone = vec!["once", "202506", "202601", "202602", "202603"];
+    rig.holds_all_but(&gone).await;
+
+    let keep = months(3);
+    let at = JULY + 8 * DAY;
+    rig.quiet(&keep, at).await;
+    for (day, (name, text)) in (1..).zip(&OLD[..4]) {
+        rig.removes(&keep, at + day * DAY, text).await;
+        gone.push(name);
+    }
+    let plan = rig.quiet(&keep, at + 5 * DAY).await;
+    assert_eq!((plan.asked, plan.above), (false, None));
+    assert_eq!(plan.next, removal("2026-04", JULY + 32 * DAY));
+    rig.holds_all_but(&gone).await;
 }
 
 // Property: events with a date in the future, which anyone can write, move neither the end of the record nor its 3
@@ -777,7 +871,7 @@ async fn stopped_record() {
     rig.removes(&keep, NOW + DAY, "2026-01").await;
     rig.removes(&keep, NOW + 2 * DAY, "2026-02").await;
     for day in 3..6 {
-        rig.quiet(&keep, NOW + day * DAY).await;
+        assert_eq!(rig.quiet(&keep, NOW + day * DAY).await.next, None);
         assert_eq!(rig.announced().await, None);
     }
     rig.holds_all_but(&["202601", "202602"]).await;
