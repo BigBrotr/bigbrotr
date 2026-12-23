@@ -2,6 +2,7 @@
 //! committed schema.
 
 use bigbrotr_core::Event;
+use bigbrotr_core::Level;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic;
@@ -17,7 +18,7 @@ use bigbrotr_store::ops::doctor::{
     run_with,
 };
 use bigbrotr_store::ops::prune::{self, History};
-use bigbrotr_store::ops::{Hooks, OpsCmd, OpsReport};
+use bigbrotr_store::ops::{Hooks, OpsCmd, OpsReport, compact};
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
@@ -1711,6 +1712,63 @@ async fn uncovered_part_range() {
         .unwrap();
     let (report, doc) = doctor(&db).await;
     assert_eq!((report.exit_code(), uncovered(&doc)), (3, 1));
+}
+
+// Property: a prune by kind empties each part of the record that held only that kind, and the merge then drops it: no
+// range is uncovered, with a daily snapshot from before the prune and with one from between the prune and the merge.
+// The other partitions keep their ranges, so a part lost there is still a problem (exit 3). Source of truth: the
+// `system.parts` rows after the merge (none of `events` and `sightings`), the samples part dropped here by hand, and
+// docs/spec/data.md#postgresql (`part_snapshot`).
+#[tokio::test]
+async fn an_emptied_part_is_not_lost() {
+    for again in [false, true] {
+        let db = TempDb::new().await;
+        record(&db, &synthetic(6)).await;
+        let feb = super::prune::month("2025-02").start_s();
+        sample(&db, feb + 10).await;
+        compact::snapshot(db.store()).await.unwrap();
+        prune::apply(
+            db.store(),
+            super::prune::kinds("0-65535", None, None, Level::Skip),
+            Some("0-65535"),
+            false,
+        )
+        .await
+        .unwrap();
+        if again {
+            compact::snapshot(db.store()).await.unwrap();
+        }
+        let sql = "SELECT count(*) FROM part_snapshot WHERE tbl IN ('events', 'sightings')";
+        let named: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
+        assert_eq!(named, 0, "{again}");
+        for table in ["events", "sightings"] {
+            db.clickhouse()
+                .query(&format!("OPTIMIZE TABLE {table} FINAL"))
+                .execute()
+                .await
+                .unwrap();
+        }
+        let left: u64 = db
+            .clickhouse()
+            .query(
+                "SELECT count() FROM system.parts WHERE database = currentDatabase() AND active AND rows > 0 \
+                 AND table IN ('events', 'sightings')",
+            )
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+        let (report, doc) = doctor(&db).await;
+        assert_eq!((report.exit_code(), uncovered(&doc)), (0, 0), "{again}");
+
+        db.clickhouse()
+            .query("ALTER TABLE samples DROP PARTITION ID '202502'")
+            .execute()
+            .await
+            .unwrap();
+        let (report, doc) = doctor(&db).await;
+        assert_eq!((report.exit_code(), uncovered(&doc)), (3, 1), "{again}");
+    }
 }
 
 // Property (race): a merge or a prune while doctor reads leaves no range uncovered. Merges run in a loop beside 20
