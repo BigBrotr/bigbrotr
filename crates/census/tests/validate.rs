@@ -1023,12 +1023,13 @@ fn opens(checked: &Checked) -> Vec<(RelayId, CheckStatus, Option<CheckReason>, u
 }
 
 // Property: two census connections to one host from two passes that run at once, the check of a relay in a round and
-// the validation attempt of a candidate or the test of step 1 of the alias test, start at least `HOST_GAP` (1 s) apart,
+// the validation attempt of a candidate or the test of step 1 of the alias test, start at least the gap apart (1 s, that
+// of the CLI, for this dialer),
 // but the two of one comparison, whichever comes first: on one listener, and on two listeners of the host at two ports (a host that spreads its relays
 // over ports gets no more starts). With a gap inside each pass only, the second would start one pace turn (200 ms)
 // after the first. Each reaches its relay: the checks are `ok`, the candidate passes, the endpoint is catch-all. Source
-// of truth: docs/spec/census.md#pace, rule 2 ("at least 1 s between two connection starts", host names compared after
-// the URL rules, so with no port); the instants of the upgrades that the listeners of the host counted, on tokio's
+// of truth: docs/spec/census.md#pace, rule 2 ("in turns", "The CLI keeps 1 s", host names compared after the URL rules,
+// so with no port); the instants of the upgrades that the listeners of the host counted, on tokio's
 // paused clock.
 #[tokio::test]
 async fn one_host_gap_across_passes() {
@@ -1689,4 +1690,64 @@ async fn no_dial_waits_for_the_next_hour() {
     to_ms.store(next, Ordering::SeqCst);
     assert_eq!(attempt("one.test", "/c", full).await, NOT_FOUND);
     assert_eq!((refused(), clock.now()), (74, next));
+}
+
+// Property: the candidates of hosts with no room hold up no other host. 1,250 due candidates on 5 hosts, beside a
+// collect: the first pass makes 10 attempts on each host, its part of the hour, and leaves 1,200, more than a pass reads.
+// The next pass reads past them and validates the one candidate of a free host, which is newer than all of them. In
+// the next hour the full hosts go on. Source of truth: docs/spec/census.md#host-part ("No room") and #exit-tests
+// (`validate::pass_skips_full_hosts`); the rows read with SQL.
+#[tokio::test]
+async fn pass_skips_full_hosts() {
+    let db = TempDb::new().await;
+    let net = Server::spawn_with_paths(
+        config(1, vec![not_found()]),
+        vec![vec![(At::Exact("/free".into()), 0), (At::Default, 1)]],
+    )
+    .await
+    .unwrap();
+    let port = net.addr(0).port();
+    let mut hosts = Fixed::default();
+    let names = (1..=5).map(|i| format!("full{i}.test"));
+    for name in names.chain(["free.test".to_owned()]) {
+        let local = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+        hosts.0.insert(name, local);
+    }
+    let mut census = Census::new(&db, hosts).await;
+    census.net = census.net.in_role(true);
+    // The oldest ones of each host first, in turn.
+    db.postgres()
+        .execute(
+            "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, attempts, \
+               next_attempt_at, status) \
+             SELECT 'ws://full' || h || '.test:' || $1::text || '/' || n, 'clearnet', $2, 'event', $2, 0, \
+               $2::timestamptz - (1000 - n) * interval '1 second', 'waiting' \
+             FROM generate_series(1, 250) n, generate_series(1, 5) h",
+            &[&port.to_string(), &at(T0)],
+        )
+        .await
+        .unwrap();
+    let free = canonical(&format!("ws://free.test:{port}/free")).unwrap();
+    census.candidates(&[free.clone()], "0.5.0", T0).await;
+
+    let failed = |n| validate::Tally {
+        failed: n,
+        ..validate::Tally::default()
+    };
+    let first = census.pass_at(T0).await;
+    assert_eq!((first.passed, first.failed), (0, 50));
+    let due = "SELECT count(*) FROM candidate WHERE attempts = 0 AND url LIKE 'ws://full%'";
+    let left: i64 = db.postgres().query_one(due, &[]).await.unwrap().get(0);
+    assert_eq!(left, 1_200);
+    let second = census.pass_at(T0 + 5 * MIN).await;
+    assert_eq!(
+        second,
+        validate::Tally {
+            passed: 1,
+            ..failed(0)
+        }
+    );
+    assert!(relay(&db, &free).await.is_some());
+    let next = census.pass_at(T0 + 65 * MIN).await;
+    assert_eq!(next.failed, 50);
 }

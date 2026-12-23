@@ -19,7 +19,7 @@ use bigbrotr_replay::{At, Config, Handle, Rate, Server};
 use bigbrotr_store::chain;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
 use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::CheckKind;
+use bigbrotr_store::writer::{CheckKind, CheckRow};
 
 use super::*;
 
@@ -116,8 +116,8 @@ async fn pass(time: Manual, steps: mpsc::UnboundedSender<oneshot::Sender<()>>, t
     time.set(to.max(time.now()));
 }
 
-/// Collect at its most: at each step it reads the budget, then opens connections to every relay until the table
-/// lets no more through.
+/// Collect at its most: at each step it opens connections to every relay until the table lets no more through, just
+/// before it reads the budget and again after it.
 struct Collect {
     budget: Budget,
     table: Table,
@@ -127,22 +127,31 @@ struct Collect {
 impl Collect {
     async fn run(mut self, mut steps: mpsc::UnboundedReceiver<oneshot::Sender<()>>) {
         while let Some(done) = steps.recv().await {
+            self.opens(Kind::Other).await;
             self.budget.read().await;
-            for url in &self.urls {
-                while opened(&self.table, url).await {}
-            }
-            while let Ok(new) = self.budget.opened.try_recv() {
-                self.budget.count(new).await;
-            }
+            self.opens(Kind::Other).await;
             done.send(()).unwrap();
         }
+    }
+
+    /// Opens all that the table lets through and counts it; how many they are.
+    async fn opens(&mut self, kind: Kind) -> usize {
+        for url in &self.urls {
+            while opened(&self.table, url, kind).await {}
+        }
+        let mut n = 0;
+        while let Ok(new) = self.budget.opened.try_recv() {
+            self.budget.count(new).await;
+            n += 1;
+        }
+        n
     }
 }
 
 /// Dials `url` once; `false`: the budget of the hour has no connection left for it.
-async fn opened(table: &Table, url: &RelayUrl) -> bool {
+async fn opened(table: &Table, url: &RelayUrl, kind: Kind) -> bool {
     let guard = Guard::default();
-    let mut dialed = pin!(dial(url, &guard, &Loopback, table, Kind::Other, 1 << 20));
+    let mut dialed = pin!(dial(url, &guard, &Loopback, table, kind, 1 << 20));
     loop {
         tokio::select! {
             biased;
@@ -210,12 +219,13 @@ mod host {
     use super::*;
 
     // Property: one replay host with 40 relays, both roles, 2 simulated hours: collect opens at every 10 s all that its
-    // table lets through, the census runs its rounds of 5 min, and in each UTC hour no relay gets more than 12
-    // connections and the host no more than 60, all of them in `conns_hour`. Neither role takes it all: the census
-    // makes at least the 10 that collect leaves it, its `GET`s among them. Source of truth: the upgrades and the `GET`s
-    // that each replay relay counted, the ceilings of docs/spec/collect.md#limits, `relay_status` read back. Race: both
-    // roles take the budget between two reads of collect, and at the first instant of an hour. Hostile to the budget: a
-    // collect whose every relay reconnects without end.
+    // table lets through, just before and after its read, the census runs its rounds of 5 min, and in each UTC hour no
+    // relay gets more than 12 connections and the host no more than 60, all of them in `conns_hour`. Neither role takes
+    // it all: the census makes every check of its plan, 5 or 6 an hour at 7.5 h for 40 relays, with their first `GET`s
+    // its part of 10. Source of truth: the upgrades and the `GET`s that each replay relay counted, the ceilings of
+    // docs/spec/collect.md#limits, the part of docs/spec/census.md#host-part, `relay_status` read back. Race: both roles
+    // take the budget between two reads of collect, and at the first instant of an hour. Hostile to the budget: a collect
+    // whose every relay reconnects without end.
     #[tokio::test]
     async fn budget_enforced() {
         const SLICE: i64 = 300_000;
@@ -244,7 +254,8 @@ mod host {
             clock.clone(),
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Duration::from_millis(200),
-        );
+        )
+        .in_role(true);
         let mut checks = Checks::new(&census, Installation::new(1), None);
         let store = db.store_as("census").await;
         let connections = || -> Vec<usize> {
@@ -258,15 +269,17 @@ mod host {
             let from = T0 + hour * HOUR_MS;
             let mut of_census = 0;
             for started in (0..12).map(|k| from + k * SLICE) {
-                let checked = checks
+                let mut checked = checks
                     .round(&store, &*clock, started, started + SLICE)
                     .await
                     .unwrap();
-                of_census += checked
-                    .rows
-                    .iter()
-                    .filter(|r| r.kind != CheckKind::Read && r.status != CheckStatus::Skip)
-                    .count();
+                let made = |r: &&CheckRow| {
+                    matches!(r.kind, CheckKind::Open | CheckKind::Nip11)
+                        && r.status != CheckStatus::Skip
+                };
+                of_census += checked.rows.iter().filter(made).count();
+                checks.settle(&store, &mut checked).await.unwrap();
+                checks.stored(checked.seen);
                 // The hour is read before its last instant ends: at the next one both roles open again.
                 let end = (started + SLICE).min(from + HOUR_MS - 1);
                 pass(time.clone(), steps.clone(), end).await;
@@ -277,9 +290,8 @@ mod host {
             assert!(got.iter().all(|&n| n <= PER_RELAY), "hour {hour}: {got:?}");
             assert!(all <= PER_HOST, "hour {hour}: {all}: {got:?}");
             // The budget is there to be used: what one role leaves the other takes.
-            assert!(all >= PER_HOST - CENSUS_PER_READ, "hour {hour}: {got:?}");
-            assert!(of_census >= CENSUS_PER_READ, "hour {hour}: {of_census}");
-            assert!(of_census < all, "hour {hour}: {of_census} of {all}");
+            assert!(all >= PER_HOST - 1, "hour {hour}: {got:?}");
+            assert_eq!(of_census, CENSUS_PER_HOST, "hour {hour}: {got:?}");
             let rows = rows(&db).await;
             for (url, n) in urls.iter().zip(&got) {
                 let counted = rows.get(url.as_str()).map_or(0, |r| {
@@ -298,6 +310,82 @@ mod host {
         drop(census);
         drop(clock);
         collect.await.unwrap();
+    }
+
+    // Property: beside a census that opens its part, a history that asks all the time opens 20 of the 60 of a host, and
+    // the sockets of live that drop after it at least 26 more: the two that the census can have opened since the last
+    // read cost them no more. No hour passes 60. Source of truth: docs/spec/collect.md#limits ("The part of live"); the
+    // connections of the replay relays.
+    #[tokio::test]
+    async fn live_after_a_history_that_asks() {
+        let db = TempDb::new().await;
+        let (net, urls) = one_host(&db, 40).await;
+        let time = Manual::new(T0);
+        let census = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let (budget, table) = budget(&db, &time, &urls).await;
+        table.history_pool(8);
+        let mut collect = Collect {
+            budget,
+            table,
+            urls: urls.clone(),
+        };
+        let mut history = 0;
+        for k in 0..60 {
+            time.set(T0 + k * READ_MS);
+            // One connection of the census a minute, its 10 in the first 10 min.
+            if k % 6 == 5 {
+                let url = &urls[usize::try_from(k / 6).unwrap()];
+                census.count_url(url, at(time.now())).await.unwrap();
+            }
+            history += collect.opens(Kind::Other).await;
+            collect.budget.read().await;
+        }
+        assert_eq!(history, 20);
+        let live = collect.opens(Kind::Live).await;
+        assert!((26..=30).contains(&live), "{live}");
+        let reached: usize = (0..40).map(|i| net.counters(i).upgrades.len()).sum();
+        assert_eq!(reached, history + live);
+        assert!(reached + CENSUS_PER_HOST <= PER_HOST, "{reached}");
+    }
+
+    // Property: a collect that starts in the hour after one that had opened 35 connections keeps the host at 60 with a
+    // census that opens its part while the host has room: the new one opens 23, all but the 35 and the two that the
+    // census can open before its next read, and the census those two. Source of truth: docs/spec/collect.md#limits (60 an
+    // hour of all roles; collect counts max(what it read + 2, 10) for the others at a host); the connections of the replay
+    // relays and `relay_status` read back.
+    #[tokio::test]
+    async fn restart_in_the_hour() {
+        let db = TempDb::new().await;
+        let (net, urls) = one_host(&db, 40).await;
+        let time = Manual::new(T0 + 60_000);
+        let others = Coordination::connect(&db.postgres_url()).await.unwrap();
+        for url in &urls[..35] {
+            others.count_url(url, at(time.now())).await.unwrap();
+        }
+        let (budget, table) = budget(&db, &time, &urls).await;
+        let mut collect = Collect {
+            budget,
+            table,
+            urls: urls.clone(),
+        };
+        let mut opened = collect.opens(Kind::Other).await;
+        let mut of_census = 0;
+        for (k, url) in (0..).zip(&urls[..CENSUS_PER_HOST]) {
+            time.set(T0 + 120_000 + k * READ_MS);
+            let (_, host) = others.url_host(url, at(time.now())).await.unwrap().unwrap();
+            if usize::try_from(host.conns_hour).unwrap() < PER_HOST {
+                others.count_url(url, at(time.now())).await.unwrap();
+                of_census += 1;
+            }
+            opened += collect.opens(Kind::Other).await;
+            collect.budget.read().await;
+            opened += collect.opens(Kind::Other).await;
+        }
+        let reached: usize = (0..40).map(|i| net.counters(i).upgrades.len()).sum();
+        assert_eq!((opened, reached, of_census), (23, 23, 2));
+        let rows = rows(&db).await;
+        let counted: i32 = rows.values().map(|r| i32::from(r.conns_hour)).sum();
+        assert_eq!(counted, 60);
     }
 
     // Property: a collect that starts in an hour in which other processes opened connections counts them before its
@@ -324,7 +412,7 @@ mod host {
             .add(bigbrotr_core::RelayId(3), urls[2].clone(), 0);
         budget.told().tell([&urls[2]]);
         for url in &urls {
-            while opened(&table, url).await {}
+            while opened(&table, url, Kind::Other).await {}
         }
         let got = |i: usize| net.counters(i).upgrades.len();
         assert_eq!([got(0), got(1), got(2)], [0, 0, 9]);
@@ -352,7 +440,7 @@ mod host {
         time.set(T0 + HOUR_MS);
         budget.read().await;
         for url in &urls {
-            while opened(&table, url).await {}
+            while opened(&table, url, Kind::Other).await {}
         }
         assert_eq!([got(0), got(1), got(2)], [9, 9, 18]);
     }

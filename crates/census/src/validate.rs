@@ -125,7 +125,8 @@ pub(crate) async fn budget<R>(
     if room != Budget::Dial {
         return room;
     }
-    net.parts.count(url.host(), share, bigbrotr_core::unix_ms(at));
+    net.parts
+        .count(url.host(), share, bigbrotr_core::unix_ms(at));
     match net.coordination.count_url(url, at).await {
         Ok(_) => Budget::Dial,
         Err(e) => {
@@ -327,14 +328,15 @@ async fn host<A: Asks>(
     until: i64,
 ) -> Result<Tally, Error> {
     let mut tally = Tally::default();
-    for c in candidates {
+    let mut left = candidates.into_iter();
+    while let Some(c) = left.next() {
         let at_ms = clock.now_ms();
         if at_ms >= until {
             break;
         }
         // With no room for one attempt the host has none for the next one.
         let Some(_unit) = tester.asks.unit(c.url.host(), Use::Validation) else {
-            tally.late += 1;
+            tally.late += u64::try_from(1 + left.len()).unwrap_or(u64::MAX);
             break;
         };
         let mut outcome = tester.asks.attempt(&c.url, at_ms).await;

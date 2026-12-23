@@ -2064,13 +2064,12 @@ mod line {
         for i in 20..40 {
             dormant.push(w.relay(i, "dormant", "down").await);
         }
-        let host: i32 = w
-            .db
-            .postgres()
-            .query_one("SELECT id FROM host", &[])
-            .await
-            .unwrap()
-            .get(0);
+        let host: i32 =
+            w.db.postgres()
+                .query_one("SELECT id FROM host", &[])
+                .await
+                .unwrap()
+                .get(0);
         let sql = "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, attempts, \
                      next_attempt_at, status) \
                    SELECT $1 || n, 'clearnet', $2, 'event', $2, 0, $2, 'waiting' FROM generate_series(1, 2000) n";

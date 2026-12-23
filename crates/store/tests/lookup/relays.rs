@@ -2431,7 +2431,10 @@ async fn relay_pace_and_alerts() {
     let held = doc("wss://big.example/p43", discovered()).await;
     assert_eq!(pace(&held).map(|p| (p.0, p.1)), Some((900, 27_000)));
     let live = doc("wss://live.example", discovered()).await;
-    assert_eq!(pace(&live).map(|p| (p.0, p.1, p.2)), Some((7_200, 7_200, false)));
+    assert_eq!(
+        pace(&live).map(|p| (p.0, p.1, p.2)),
+        Some((7_200, 7_200, false))
+    );
     let cut = doc("wss://cut.example", discovered()).await;
     assert_eq!(pace(&cut).map(|p| p.0), Some(1_800));
     let alerts: Vec<(&str, i64, &str)> = big
