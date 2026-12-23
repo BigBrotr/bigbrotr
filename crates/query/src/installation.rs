@@ -18,6 +18,8 @@ pub struct Frame {
     pub name: Option<String>,
     /// The hash of what this serve loaded (docs/spec/config.md#reload).
     pub config_hash: String,
+    /// What relays read in each connection and request (docs/spec/config.md#identity).
+    pub user_agent: String,
     /// The first screen of `bigbrotr status` for a document.
     pub screen: fn(&StatusDoc) -> Vec<ScreenLine>,
 }
@@ -55,6 +57,10 @@ impl Installation {
 
     pub fn config_hash(&self) -> &str {
         &self.frame.config_hash
+    }
+
+    pub fn user_agent(&self) -> &str {
+        &self.frame.user_agent
     }
 
     /// The lines of `bigbrotr status` for `doc`.

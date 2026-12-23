@@ -465,6 +465,17 @@ pub enum Health {
     Unknown,
 }
 
+impl Health {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Health::Up => "up",
+            Health::Flaky => "flaky",
+            Health::Down => "down",
+            Health::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Network {
@@ -472,6 +483,17 @@ pub enum Network {
     Tor,
     I2p,
     Loki,
+}
+
+impl Network {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Network::Clearnet => "clearnet",
+            Network::Tor => "tor",
+            Network::I2p => "i2p",
+            Network::Loki => "loki",
+        }
+    }
 }
 
 impl From<crate::url::Network> for Network {

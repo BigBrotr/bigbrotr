@@ -581,7 +581,6 @@ fn sql(filter: &Filter) -> Option<String> {
     if has_no_view || lists.into_iter().chain(tags).any(|n| n > IN_SQL) {
         return None;
     }
-    let quoted = |text: &str| format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"));
     let list = |values: Vec<String>| values.join(", ");
     let kinds = list(filter.kinds.iter().map(u16::to_string).collect());
     let mut conditions = Vec::new();
@@ -589,7 +588,7 @@ fn sql(filter: &Filter) -> Option<String> {
         [key] => format!("bb.events_of(author = '{}', kinds = [{kinds}])", hex(key.0)),
         authors => {
             if !authors.is_empty() {
-                let keys = authors.iter().map(|key| quoted(&hex(key.0)));
+                let keys = authors.iter().map(|key| format!("'{}'", hex(key.0)));
                 conditions.push(format!("pubkey IN ({})", list(keys.collect())));
             }
             if !kinds.is_empty() {
@@ -599,11 +598,11 @@ fn sql(filter: &Filter) -> Option<String> {
         }
     };
     if !filter.ids.is_empty() {
-        let ids = filter.ids.iter().map(|id| quoted(&hex(id.0)));
+        let ids = filter.ids.iter().map(|id| format!("'{}'", hex(id.0)));
         conditions.push(format!("id IN ({})", list(ids.collect())));
     }
     for (letter, values) in &filter.tags {
-        let values = list(values.iter().map(|value| quoted(value)).collect());
+        let values = list(values.iter().map(|value| fmt::sql_text(value)).collect());
         conditions.push(format!(
             "arrayExists(t -> t[1] = '{letter}' AND t[2] IN ({values}), tags)"
         ));
@@ -614,11 +613,10 @@ fn sql(filter: &Filter) -> Option<String> {
         true => String::new(),
         false => format!("\nWHERE {}", conditions.join("\n  AND ")),
     };
-    let sql = format!(
+    Some(format!(
         "SELECT id, kind, created_at, level, content\nFROM {from}{conditions}\nORDER BY created_at DESC, id ASC\nLIMIT {}",
         filter.limit
-    );
-    (fmt::visible_json(&sql) == sql).then_some(sql)
+    ))
 }
 
 /// The refusal of a filter over the budget, with the form open and each change that brings it below as a link.
@@ -821,11 +819,9 @@ mod tests {
             "SELECT id, kind, created_at, level, content\nFROM bb.event\nWHERE kind IN (1)\n  AND arrayExists(t -> t[1] \
              = 't' AND t[2] IN ('a\\')\\\\'), tags)\n  AND created_at >= 5\nORDER BY created_at DESC, id ASC\nLIMIT 100"
         );
-        for query in [
-            "relay=wss://r1.example",
-            "sort=arrived_ms",
-            "%23t=a%E2%80%AEb",
-        ] {
+        let hidden = of("%23t=a%E2%80%AEb").unwrap();
+        assert!(hidden.contains("('a\\xE2\\x80\\xAEb')"), "{hidden}");
+        for query in ["relay=wss://r1.example", "sort=arrived_ms"] {
             assert_eq!(of(query), None, "{query}");
         }
     }

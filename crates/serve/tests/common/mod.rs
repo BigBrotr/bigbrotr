@@ -75,7 +75,8 @@ async fn open_to_all(db: &TempDb, user: &str) -> App {
     // each on the heap: together they are more than a future of a test may hold
     let operator = Box::pin(query(db, user)).await;
     let visitor = Box::pin(query(db, user)).await;
-    let installation = Box::pin(installation(&db.postgres_url())).await;
+    let mut installation = Box::pin(installation(&db.postgres_url())).await;
+    installation.about.access_mode = AccessMode::Public;
     App::public(access(), operator, visitor, installation).limited(HOUR)
 }
 
@@ -130,10 +131,15 @@ pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
     let frame = Frame {
         name: name.map(str::to_owned),
         config_hash: CONFIG_HASH.to_owned(),
+        user_agent: AGENT.to_owned(),
         screen,
     };
     Installation::new(coordination, limits, loaded(), about(), frame)
 }
+
+/// What relays read of the installation of `about`.
+pub(crate) const AGENT: &str =
+    "bigbrotr/0.6.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)";
 
 /// The build and the file of a private serve with both surfaces.
 fn about() -> About {

@@ -28,12 +28,21 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    /// The `User-Agent` that relays see, in the words of `config check`.
-    pub(crate) fn relays_see(&self) -> String {
+    /// The `User-Agent` that relays see.
+    pub(crate) fn user_agent(&self) -> String {
         let agent = bigbrotr_net::user_agent(self.contact.as_deref());
-        match (&self.contact, agent.as_ref().map(|agent| agent.to_str())) {
-            (Some(_), Ok(Ok(agent))) => agent.to_owned(),
-            _ => format!("{}, no operator contact", bigbrotr_net::USER_AGENT),
+        match agent.as_ref().map(|agent| agent.to_str()) {
+            Ok(Ok(agent)) => agent.to_owned(),
+            // The parser took only a contact that the header can carry.
+            _ => bigbrotr_net::USER_AGENT.to_owned(),
+        }
+    }
+
+    /// The same in the words of `config check`.
+    pub(crate) fn relays_see(&self) -> String {
+        match self.contact {
+            Some(_) => self.user_agent(),
+            None => format!("{}, no operator contact", self.user_agent()),
         }
     }
 }

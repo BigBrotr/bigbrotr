@@ -5,11 +5,13 @@
 //! values of `fmt` and the words of `state`. Its handler takes a `Visit`, which asks the query core for the reader and
 //! makes the `Page`. A template escapes each value but an `Html`, which only a template makes.
 
+mod about;
 mod address;
 mod assets;
 pub mod avatar;
 pub mod blocks;
 pub mod chart;
+mod config;
 mod coverage;
 mod crawl;
 pub(crate) mod error;
@@ -44,10 +46,12 @@ pub fn pages() -> Pages {
         .public("/static/{build}/{*file}", get(assets::file))
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
+        .public(about::PATH, get(about::about))
         .public(coverage::PATH, get(coverage::coverage))
         .public(events::PATH, get(events::events))
         .public(event::PATH, get(event::event))
         .ops(status::PATH, get(status::status))
+        .ops(config::PATH, get(config::config))
         .public("/robots.txt", get(crawl::robots))
         .public("/sitemap.xml", get(crawl::sitemap))
 }

@@ -229,6 +229,10 @@ impl Shares {
         }
     }
 
+    pub(super) fn limits(&self) -> Limits {
+        self.limits
+    }
+
     /// The rows of a minute of one anonymous address, and its requests at once.
     pub(super) fn of_address(&self) -> (u64, usize) {
         (self.limits.address_rows, self.limits.address_open)

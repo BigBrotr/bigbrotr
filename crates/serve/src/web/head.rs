@@ -7,7 +7,7 @@ use askama::Template;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, header};
-use bigbrotr_core::doc::Verdict;
+use bigbrotr_core::doc::{CallerLimits, Verdict};
 use bigbrotr_query::{Budget, Query};
 
 use super::fmt::{self, To};
@@ -135,6 +135,10 @@ impl Visit {
 
     pub fn budget(&self) -> Budget {
         self.caller.budget()
+    }
+
+    pub(super) fn limits(&self) -> CallerLimits {
+        self.caller.limits()
     }
 
     pub fn context(&self) -> &Context {

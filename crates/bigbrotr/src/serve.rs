@@ -228,6 +228,7 @@ async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> 
                 Service::Serve,
                 &config::Given::default(),
             ),
+            user_agent: start.config.identity.user_agent(),
             screen: crate::render::status::lines,
         },
     ))

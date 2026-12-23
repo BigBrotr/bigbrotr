@@ -12,10 +12,11 @@ use axum::response::{IntoResponse, Response};
 use bigbrotr_core::unix_ms;
 
 use super::blocks::Title;
+use super::fmt;
 use super::head::Context;
 use super::html::Html;
 use super::page::{Page, Reader};
-use crate::access::end_session;
+use crate::access::{SESSION_S, end_session};
 use crate::http::{App, Client, Problem, params};
 
 pub(super) const PATH: &str = "/login";
@@ -27,6 +28,8 @@ struct LoginPage {
     title: Html,
     /// The token of the request opens nothing.
     refused: bool,
+    /// The life of a session.
+    hours: String,
 }
 
 /// `GET /login`: the form, or with `token=` (the link of `bigbrotr open`) the session.
@@ -106,15 +109,16 @@ fn home() -> Response {
 fn page(context: Context, refused: bool) -> Html {
     Html::of(&LoginPage {
         page: Page {
-            title: "Log in".to_owned(),
+            title: "Operator login".to_owned(),
             context,
             ..Page::default()
         },
         title: Title {
-            kind: "Log in".to_owned(),
+            kind: "Operator login".to_owned(),
             ..Title::default()
         }
         .into(),
         refused,
+        hours: (SESSION_S / 3600).to_string(),
     })
 }

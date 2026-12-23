@@ -20,6 +20,19 @@ pub(super) fn visible_json(json: &str) -> String {
     escaped(json, |out, c| write!(out, "\\u{:04x}", u32::from(c)))
 }
 
+/// The same as a string literal of ClickHouse, quotes included.
+pub(super) fn sql_text(text: &str) -> String {
+    let text = text.replace('\\', "\\\\").replace('\'', "\\'");
+    let text = escaped(&text, |out, c| {
+        let mut bytes = [0; 4];
+        let bytes = c.encode_utf8(&mut bytes).bytes();
+        bytes
+            .into_iter()
+            .try_for_each(|b| write!(out, "\\x{b:02X}"))
+    });
+    format!("'{text}'")
+}
+
 /// The controls, and the bidirectional and invisible characters of docs/spec/security.md#output with their kin: the
 /// Arabic letter mark, the line separators, the joiners, the byte order mark. A line feed and a tab are layout.
 fn escaped(text: &str, escape: impl Fn(&mut String, char) -> std::fmt::Result) -> String {
@@ -106,7 +119,8 @@ pub fn quantity(value: &str, unit: &str) -> Html {
 
 /// `12.4 k`, `24.2 M`, `1.28 billion`, with the exact count in the title: only where the place is short. A count under
 /// 10,000 is as short in full.
-pub fn rounded(n: u64) -> Html {
+pub fn rounded(n: impl Whole) -> Html {
+    let n = n.whole();
     let exact = count(n);
     // (one unit, its decimals, its word), each up to the count that would read as 1,000 of it
     for (unit, scale, word, below) in [
@@ -210,6 +224,28 @@ pub(super) fn ratio(part: u64, whole: u64) -> f64 {
 )]
 pub(super) fn whole(v: f64) -> u64 {
     v as u64
+}
+
+/// A number that somebody chose, so it is round and exact: `20 M`, `2 billion`. Another one is in full.
+pub(super) fn chosen(n: impl Whole) -> Html {
+    let n = n.whole();
+    let units = [(1_000_000_000, "billion"), (1_000_000, "M")];
+    let unit = units
+        .iter()
+        .find(|(unit, _)| n > 0 && n.is_multiple_of(*unit));
+    unit.map_or_else(
+        || number(n),
+        |(unit, word)| quantity(&count(n / unit), word),
+    )
+}
+
+/// The time that a request may take: `5 s`, `1,500 ms`.
+pub(super) fn limit(ms: u64) -> Html {
+    if ms.is_multiple_of(1000) {
+        quantity(&count(ms / 1000), "s")
+    } else {
+        quantity(&count(ms), "ms")
+    }
 }
 
 /// How exact the source of an instant is.
@@ -379,7 +415,8 @@ pub fn said(text: &str) -> Html {
 }
 
 /// A size on a disk or in memory: `3.19 TB`, `412 GB`, `2.4 GB`, `41 MB`, with the exact bytes in the title.
-pub fn bytes(n: u64) -> Html {
+pub fn bytes(n: impl Whole) -> Html {
+    let n = n.whole();
     const GB: u64 = 1_000_000_000;
     let two = |n: u64, unit: u64| {
         let hundredths = n / (unit / 100) + u64::from(n % (unit / 100) >= unit / 200);
