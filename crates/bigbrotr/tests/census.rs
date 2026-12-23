@@ -613,10 +613,7 @@ mod status {
             ("publish", publish, [false, true]),
         ] {
             let doc = document(&["status", "census"], &with_census(&db, name, census));
-            for (key, count, on) in [
-                ("probe", "relays_24h", on[0]),
-                ("publish", "signed_24h", on[1]),
-            ] {
+            for (key, count, on) in [("probe", "relays_24h", on[0]), ("publish", "events", on[1])] {
                 assert_eq!(doc[key]["on"], on, "{name}: {doc}");
                 let count = &doc[key][count];
                 assert_eq!(

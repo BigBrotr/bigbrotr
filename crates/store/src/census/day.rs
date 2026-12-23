@@ -1,6 +1,6 @@
 //! What `status census` counts since a time, the 24 h before its read (docs/spec/census.md#reading): discovery and the
-//! life cycle, the median open of a set of relays, the write probe and the own events. `health census` asks for
-//! `Store::census_status` every few seconds, so these reads are doors of their own.
+//! life cycle, the median open of a set of relays and the write probe; and the own events kept at the read. `health
+//! census` asks for `Store::census_status` every few seconds, so these reads are doors of their own.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -123,17 +123,10 @@ impl Store {
             .map_err(ch_error("count the rows of the write probe"))
     }
 
-    /// The own events signed and the sends acknowledged since `since`, and the sends that wait at `now`
-    /// (`own_events::counts`).
-    pub async fn own_events_since(
-        &self,
-        since: SystemTime,
-        now: SystemTime,
-    ) -> Result<own_events::Counts, Error> {
-        self.postgres_run(Again::Always, |pg| async move {
-            own_events::counts(pg, since, now).await
-        })
-        .await
+    /// The own events of the NIP-66 publication and their sends at `now` (`own_events::counts`).
+    pub async fn own_events(&self, now: SystemTime) -> Result<own_events::Counts, Error> {
+        self.postgres_run(Again::Always, |pg| own_events::counts(pg, now))
+            .await
     }
 }
 

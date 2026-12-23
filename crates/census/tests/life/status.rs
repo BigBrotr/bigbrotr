@@ -2,10 +2,11 @@
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::{self, Outward};
+use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Try};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use crate::world::{DAY, HOUR, T0};
+use crate::world::{self, DAY, HOUR, T0};
 
 /// The start of the 24 h: a row at it counts, one a millisecond before does not.
 const EDGE: i64 = T0 - DAY;
@@ -305,9 +306,11 @@ async fn last_24h() {
 
 // Property: each of the write probe and publication that is off says so and has no count, also with rows of a time
 // when it was on; on, it has a count of each, 0 with no row. The probe counts the relays with a `write` row of 24 h
-// and these rows by status, never a read-back; publication the events kept that were signed and the sends answered
-// `OK true` in the 24 h, and the sends that wait now: not one done, nor one of an event past its end. Source of truth:
-// docs/spec/census.md#reading, docs/spec/nip66.md#own-events, the SQL of this test, and the counts worked out by hand.
+// and these rows by status, never a read-back. Publication counts the NIP-66 events kept now, of any age, their sends
+// answered `OK true`, and those that wait: not one of an event past its end. An event that a newer one replaced and a
+// 30166 that expired are in no count, nor are their acknowledged sends, nor the events of a NIP-85 service key and of
+// the probe key. Source of truth: docs/spec/census.md#reading, docs/spec/nip66.md#own-events, the SQL of this test, and
+// the counts worked out by hand.
 #[tokio::test]
 async fn probe_and_publish() {
     let db = TempDb::new().await;
@@ -315,8 +318,7 @@ async fn probe_and_publish() {
     let no_probe = json!({
         "on": false, "relays_24h": null, "ok_24h": null, "fail_24h": null, "skip_24h": null, "unknown_24h": null,
     });
-    let no_publish =
-        json!({"on": false, "signed_24h": null, "acknowledged_24h": null, "waiting": null});
+    let no_publish = json!({"on": false, "events": null, "acknowledged": null, "waiting": null});
     let none = document(&db, on(true, true)).await;
     assert_eq!(
         none["probe"],
@@ -326,7 +328,7 @@ async fn probe_and_publish() {
     );
     assert_eq!(
         none["publish"],
-        json!({"on": true, "signed_24h": 0, "acknowledged_24h": 0, "waiting": 0})
+        json!({"on": true, "events": 0, "acknowledged": 0, "waiting": 0})
     );
 
     checks(
@@ -344,48 +346,63 @@ async fn probe_and_publish() {
         ],
     )
     .await;
-    // The event `n` signed at `signed`, whose sends give up at `until`, with its sends: `sent_at` and `next_try_at`.
-    type Send = (Option<i64>, Option<i64>);
-    let own = |n: u8, signed: i64, until: Option<i64>, sends: &[Send]| {
-        let time = |t: Option<i64>| t.map_or("NULL".to_owned(), at);
-        let mut sql = format!(
-            "INSERT INTO own_events (pubkey, addr, id, kind, created_at, event, send_until) \
-             VALUES ('\\x01', '30166:{n}', '\\x{n:02x}', 30166, {}, 'x', {});",
-            signed / 1_000,
-            time(until)
-        );
-        for (i, (sent, next)) in sends.iter().enumerate() {
-            sql += &format!(
-                "INSERT INTO own_event_send (event, relay_url, sent_at, attempts, next_try_at) \
-                 VALUES ('\\x{n:02x}', 'wss://p{i}.example.com', {}, 1, {});",
-                time(*sent),
-                time(*next)
-            );
+    // The events by the functions that the census writes them with: each with its tries, `None` for none yet.
+    let (identity, service, probe_key) = (1, 2, 3);
+    let pg = db.postgres();
+    let put = async |key: u8, addr: &str, n: u8, signed: i64, tries: &[Option<Try>]| {
+        let e = OwnEvent {
+            pubkey: [key; 32],
+            addr: addr.to_owned(),
+            id: [n; 32],
+            kind: addr.split(':').next().unwrap().parse().unwrap(),
+            created_at: signed / 1_000,
+            event: b"x".to_vec(),
+            // The sends of a NIP-66 event give up 8 h after it, those of a NIP-85 event never.
+            send_until: (key != service).then(|| world::at(signed + 8 * HOUR)),
+        };
+        let relays: Vec<String> = (0..tries.len())
+            .map(|i| format!("wss://p{i}.example.com"))
+            .collect();
+        assert!(own_events::put(pg, &e, &relays).await.unwrap());
+        for (relay, done) in relays.iter().zip(tries) {
+            if let Some(done) = done {
+                let tried = own_events::tried(pg, &e.id, relay, "", *done).await;
+                assert!(tried.unwrap());
+            }
         }
-        sql
     };
-    let life = 8 * HOUR;
-    let sent = |t| (Some(t), None);
-    let sql = [
-        // Sent, not tried yet, and a retry to come.
-        own(
-            1,
-            T0 - HOUR,
-            Some(T0 - HOUR + life),
-            &[sent(T0 - HOUR), (None, None), (None, Some(T0 + HOUR))],
-        ),
-        // At the edge, one second and one send before it, and an end that is now.
-        own(2, EDGE, Some(T0), &[sent(EDGE), (None, Some(T0 - 1))]),
-        own(
-            3,
-            EDGE - 1_000,
-            Some(EDGE + life),
-            &[sent(EDGE - 1), (None, Some(EDGE))],
-        ),
-        // Older, with no end.
-        own(4, T0 - 30 * DAY, None, &[(None, Some(T0 - 1))]),
-    ];
-    pg(&db, &sql.concat()).await;
+    let sent = |at| Some(Try::Sent(world::at(at)));
+    let again = |at| Some(Try::Again(world::at(at)));
+    // Kept for 30 days, its second send given up; and one whose sends give up at the read.
+    let old = T0 - 30 * DAY;
+    put(identity, "10166:", 1, old, &[sent(old), again(old)]).await;
+    put(identity, "10002:", 2, T0 - 8 * HOUR, &[again(T0 - 1)]).await;
+    // Replaced by the event of the next hour; and expired. Each had an acknowledged send.
+    put(
+        identity,
+        "30166:a",
+        3,
+        T0 - 2 * HOUR,
+        &[sent(T0 - 2 * HOUR), None],
+    )
+    .await;
+    let tries = [sent(T0 - HOUR), None, again(T0 + HOUR)];
+    put(identity, "30166:a", 4, T0 - HOUR, &tries).await;
+    put(
+        identity,
+        "30166:b",
+        5,
+        T0 - 4 * HOUR,
+        &[sent(T0 - 4 * HOUR), again(T0)],
+    )
+    .await;
+    let before = (T0 - 3 * HOUR) / 1_000;
+    let expired = own_events::expire(pg, &[identity; 32], 30_166, before).await;
+    assert_eq!(expired.unwrap(), 1);
+    // A NIP-85 publication, and the profile of the probe key.
+    put(service, "0:", 6, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
+    put(service, "30382:k", 7, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
+    put(probe_key, "0:", 8, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
 
     let doc = document(&db, on(false, false)).await;
     assert_eq!((&doc["probe"], &doc["publish"]), (&no_probe, &no_publish));
@@ -417,23 +434,22 @@ async fn probe_and_publish() {
     let n = numbers(
         &db,
         &format!(
-            "SELECT (SELECT count(*) FROM own_events WHERE created_at >= {}), \
-               (SELECT count(*) FROM own_event_send WHERE sent_at BETWEEN {} AND {now}), \
-               (SELECT count(*) FROM own_event_send WHERE sent_at IS NULL AND event NOT IN \
-                  (SELECT id FROM own_events WHERE send_until <= {now}))",
-            EDGE / 1_000,
-            at(EDGE),
-            now = at(T0)
+            "SELECT (SELECT count(*) FROM own_events WHERE pubkey = {key}), \
+               count(*) FILTER (WHERE sent_at IS NOT NULL), \
+               count(*) FILTER (WHERE sent_at IS NULL AND send_until > {}) \
+             FROM own_event_send JOIN own_events ON id = event WHERE pubkey = {key}",
+            at(T0),
+            key = "decode(repeat('01', 32), 'hex')"
         ),
     )
     .await;
-    assert_eq!(n, [2, 2, 3]);
+    assert_eq!(n, [3, 2, 2]);
     let doc = document(&db, on(false, true)).await;
     assert_eq!(
         (&doc["probe"], &doc["publish"]),
         (
             &no_probe,
-            &json!({"on": true, "signed_24h": n[0], "acknowledged_24h": n[1], "waiting": n[2]})
+            &json!({"on": true, "events": n[0], "acknowledged": n[1], "waiting": n[2]})
         )
     );
 }

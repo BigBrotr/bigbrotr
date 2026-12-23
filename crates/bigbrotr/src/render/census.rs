@@ -304,8 +304,8 @@ pub(super) mod tests {
             },
             publish: Publish {
                 on: false,
-                signed_24h: None,
-                acknowledged_24h: None,
+                events: None,
+                acknowledged: None,
                 waiting: None,
             },
         }

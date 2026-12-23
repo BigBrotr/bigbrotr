@@ -1,6 +1,6 @@
 //! `bigbrotr.status.census/1` (docs/spec/census.md#reading, docs/spec/cli.md#status): the census loop, the registry
 //! counts by state, health and network, the addresses of the latest `open` of the `active` and the `dormant` relays,
-//! the vantage, the canary, and over 24 h discovery, the life cycle, the write probe and publication. And the fields
+//! the vantage, the canary, over 24 h discovery, the life cycle and the write probe, and publication. And the fields
 //! of the census in `bigbrotr.status/1` (`role_fields`), which the role keeps in its `role_status` row.
 
 use std::time::Duration;
@@ -103,7 +103,7 @@ pub async fn beside(
         false => None,
     };
     let own_events = match outward.publish {
-        true => Some(store.own_events_since(since, now).await?),
+        true => Some(store.own_events(now).await?),
         false => None,
     };
     Ok(Beside {
@@ -328,8 +328,8 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
         },
         publish: Publish {
             on: own_events.is_some(),
-            signed_24h: own_events.map(|c| c.signed),
-            acknowledged_24h: own_events.map(|c| c.acknowledged),
+            events: own_events.map(|c| c.events),
+            acknowledged: own_events.map(|c| c.acknowledged),
             waiting: own_events.map(|c| c.waiting),
         },
     }
@@ -501,17 +501,17 @@ pub struct Probe {
     pub unknown_24h: Option<u64>,
 }
 
-/// The publication of NIP-66 events (docs/spec/nip66.md#own-events): `[census.publish] enabled`, and the events kept.
-/// Each count is null while it is off.
+/// The publication of NIP-66 events (docs/spec/nip66.md#own-events): `[census.publish] enabled`, and the events kept
+/// now, which are not those of a time: a newer event replaces the one of its address, and the event of a relay leaves
+/// 3 h after it was made. Each count is null while it is off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Publish {
     pub on: bool,
-    /// The addresses whose event was signed in the last 24 h: a newer event replaces the one of its address, so a relay
-    /// that is announced each hour counts once.
-    pub signed_24h: Option<u64>,
-    /// The sends of the events kept that a relay answered with `OK true` in the last 24 h.
-    pub acknowledged_24h: Option<u64>,
-    /// The sends that wait now for their first try or a retry.
+    /// The events kept, one per address: a relay that is announced each hour counts once.
+    pub events: Option<u64>,
+    /// Their sends that a relay answered with `OK true`.
+    pub acknowledged: Option<u64>,
+    /// Their sends that wait for a first try or a retry.
     pub waiting: Option<u64>,
 }
 
