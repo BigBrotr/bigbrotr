@@ -299,12 +299,13 @@ fn next_release(machine: &Machine) {
     machine.done("0:0", &["sh", "-c", make]);
 }
 
-/// Property: `init` as root makes an installation of the user of the image: every folder and file that it made belongs to
-/// uid 65532, the secrets with mode 0600, a file that was there and the folder itself keep their owner, every service
-/// runs as that uid, and the screen says it. As root `config env`, `key new`, `init --secrets` and `upgrade` then write
-/// files of that uid too, the old key and the old `compose.yaml` among them; that uid reads all of it, and writes there after the printed `chown`. Any other uid is
-/// refused as before. Where the owner cannot be changed `init` ends with an error and leaves the folder empty. Source of truth: `USER` of the Dockerfile, `find` in the
-/// container, and `docker compose config`.
+/// Property: `init` as root makes an installation of the user of the image: every folder and file that it made
+/// belongs to uid 65532, the secrets with mode 0600, a file that was there and the folder itself keep their owner,
+/// every service runs as that uid, and the screen says it. As root `config env`, `key new`, `init --secrets` and
+/// `upgrade` then write files of that uid too, the old key and the old `compose.yaml` among them; that uid reads
+/// all of it, and writes there after the printed `chown`. Any other uid is refused as before. Where the owner
+/// cannot be changed `init` ends with an error and leaves the folder empty. Source of truth: `USER` of the
+/// Dockerfile, `find` in the container, and `docker compose config`.
 #[test]
 fn as_root() {
     const IMAGE: &str = "65532:65532";
@@ -410,7 +411,7 @@ fn as_root() {
     for key in ["probe", "nip85"] {
         machine.done("0:0", &[BIN, "-c", "bigbrotr.toml", "key", "new", key]);
     }
-    let probe = "printf '\\n[census]\\nwrite_probe = true\\n' >> bigbrotr.toml";
+    let probe = "sed -i 's/^# write_probe = false/write_probe = true/' bigbrotr.toml && grep '^write_probe' bigbrotr.toml";
     machine.done("0:0", &["sh", "-c", probe]);
     machine.done("0:0", &env);
     let shown = machine.done("0:0", &[BIN, "-c", "bigbrotr.toml", "key", "show"]);
@@ -458,11 +459,12 @@ fn as_root() {
     assert_eq!(machine.paths().len(), 1, "{:?}", machine.paths());
 }
 
-/// Property: whatever the user of the installation puts in place of a folder or a file of it, a command of root goes
-/// through no symbolic link: it names the link, ends with an error, and makes, changes and gives away nothing, in the
-/// install folder and in the folder of root that the link names. One case for each kind of path that root writes: the
-/// data folder and one of its folders, the folder of your own rules, the backup folder, `deploy` and one of its folders,
-/// `.env`, `secrets` for each command that writes it, and `compose.yaml`, of which `upgrade` keeps a copy. Source of truth: `find` in the container, before and after.
+/// Property: whatever the user of the installation puts in place of a folder or a file of it, a command of root
+/// goes through no symbolic link: it names the link, ends with an error, and makes, changes and gives away nothing,
+/// in the install folder and in the folder of root that the link names. One case for each kind of path that root
+/// writes: the data folder and one of its folders, the folder of your own rules, the backup folder, `deploy` and
+/// one of its folders, `.env`, `secrets` for each command that writes it, and `compose.yaml`, of which `upgrade`
+/// keeps a copy. Source of truth: `find` in the container, before and after.
 #[test]
 fn root_follows_no_link() {
     const USER: &str = "65532:65532";

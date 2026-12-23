@@ -2473,7 +2473,7 @@ async fn delta_reads_as_one() {
             .unwrap();
         manifest.unwrap()
     };
-    // an audit of the day `day` on the address 3, which is an alias of A here and one of B at the last cut
+    // an audit of the day `day` on the address 5, a relay of its own here and an alias of B at the last cut
     let audit = async |day: i32, change: &str, session: u64| {
         let at = format!(
             "fromUnixTimestamp64Milli({})",
@@ -2481,14 +2481,14 @@ async fn delta_reads_as_one() {
         );
         rig.ch(&format!(
             "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             VALUES ({}, unhex('{}'), 3, {at}, '{change}', {session})",
+             VALUES ({}, unhex('{}'), 5, {at}, '{change}', {session})",
             views::NOV + 200,
             id(81)
         ))
         .await;
         rig.ch(&format!(
             "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-             VALUES (3, {at}, {session}, 'anon', {DEC} - 9, {DEC}, {session})"
+             VALUES (5, {at}, {session}, 'anon', {DEC} - 9, {DEC}, {session})"
         ))
         .await;
     };
