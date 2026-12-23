@@ -10,10 +10,13 @@ mod tests;
 
 use bigbrotr_core::doc::{self as d, RelayState, Sought};
 use bigbrotr_core::shell_word;
+use bigbrotr_core::time::{Axis, DayOrMonth};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::{self, CheckFilter, LookupError, RelayFilter, SessionFilter};
+use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::registry::{Unblocked, Was};
 use bigbrotr_store::{Error, Store};
 use schemars::JsonSchema;
@@ -22,7 +25,7 @@ use serde::Serialize;
 pub(crate) use add::{AddDoc, command as add};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
-use crate::cli::args::{CheckType, Health, Network, Scope, Sort, State};
+use crate::cli::args::{CheckType, Health, Network, Requires, Scope, Socket, Sort, State};
 use crate::cli::{
     Action, Confirm, Failure, Global, Out, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
     RelayShowArgs, RelaySyncArgs, Style, relay_reference,
@@ -34,7 +37,7 @@ use crate::render::inert::inert_line;
 
 /// What `[collect] relays` of the file of `-c` says of the relays: collect runs in every v0.3 installation (a
 /// monitor-only installation comes with v0.5, docs/spec/census.md#scope).
-fn collect(relays: &Relays) -> lookup::Collect {
+pub(crate) fn collect(relays: &Relays) -> lookup::Collect {
     lookup::Collect {
         runs: true,
         relays: match relays {
@@ -53,27 +56,26 @@ fn file(
     crate::checked_file(global, out, &format!("{command} does not run"))
 }
 
-/// `relay list`: the pages of `bigbrotr.relays/1` (docs/spec/api.md#res-relays), all at one instant. The flags that
-/// this command does not map to the lookup yet (`unread`) refuse, so no list says less
-/// than it was asked.
+/// `relay list`: the pages of `bigbrotr.relays/1` (docs/spec/api.md#res-relays), all at one instant, or those of
+/// `bigbrotr.candidates/1`.
 pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
-    let unread = [
-        (!args.socket.is_empty(), "relay list --socket"),
-        (args.requires.is_some(), "relay list --requires"),
-        (args.candidates, "relay list --candidates"),
-        (
-            args.sort == Some(Sort::UnexplainedShare),
-            "relay list --sort unexplained_share",
-        ),
-    ];
-    if let Some((_, what)) = unread.iter().find(|(asked, _)| *asked) {
-        return Failure::unbuilt(what).print(out);
+    if args.candidates {
+        return candidates(&args.page, out);
+    }
+    if args.sort == Some(Sort::UnexplainedShare) {
+        return Failure::unbuilt("relay list --sort unexplained_share").print(out);
     }
     let (config, _) = match file(global, out, "relay list") {
         Ok(file) => file,
         Err(code) => return code,
     };
     let filter = filter(args);
+    // The two questions about the socket: what the filter of the socket gives, and why a relay is down.
+    let text = if !args.socket.is_empty() || args.health == [Health::Down] {
+        render::relay::sockets
+    } else {
+        render::relay::relays
+    };
     crate::with_store(out, async |store| {
         let (collect, now_ms) = (collect(&config.relays), crate::date::now_ms());
         out.pages(
@@ -84,7 +86,25 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
                     .map_err(|e| refused(&e, None))
             },
             |page| page.next.as_ref(),
-            render::relay::relays,
+            text,
+        )
+        .await
+    })
+    .unwrap_or_else(|code| code)
+}
+
+/// `relay list --candidates`: the queue of the URLs that wait for validation.
+fn candidates(page: &Page, out: &Out) -> u8 {
+    crate::with_store(out, async |store| {
+        out.pages(
+            page,
+            async |cursor| {
+                lookup::candidates(&store, page.rows(), cursor)
+                    .await
+                    .map_err(|e| refused(&e, None))
+            },
+            |page| page.next.as_ref(),
+            render::relay::candidates,
         )
         .await
     })
@@ -106,11 +126,14 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         scope,
         state,
         health: args.health.iter().map(|h| health(*h)).collect(),
-        socket: Vec::new(),
+        socket: args.socket.iter().map(|s| socket(*s)).collect(),
         network: args.network.iter().map(|n| network(*n)).collect(),
         nip: args.nip,
         software: args.software.clone(),
-        requires: None,
+        requires: args.requires.map(|r| match r {
+            Requires::Auth => lookup::Requires::Auth,
+            Requires::Payment => lookup::Requires::Payment,
+        }),
         q: None,
         sort: match args.sort {
             // `list` refused `UnexplainedShare`.
@@ -137,6 +160,16 @@ fn health(h: Health) -> d::Health {
         Health::Flaky => d::Health::Flaky,
         Health::Down => d::Health::Down,
         Health::Unknown => d::Health::Unknown,
+    }
+}
+
+fn socket(s: Socket) -> relay_status::Socket {
+    match s {
+        Socket::Probe => relay_status::Socket::Probe,
+        Socket::Connected => relay_status::Socket::Connected,
+        Socket::Backoff => relay_status::Socket::Backoff,
+        Socket::Refused => relay_status::Socket::Refused,
+        Socket::Revisit => relay_status::Socket::Revisit,
     }
 }
 
@@ -217,22 +250,27 @@ pub(crate) async fn shown(
     cursor: Option<&str>,
 ) -> Result<Shown, Failure> {
     let limit = args.page.rows();
-    // No check is older than 1970.
-    let second = |ms: i64| u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
     let shown = if args.sessions {
-        lookup::sessions(store, url, &SessionFilter::default(), limit, cursor)
+        let filter = SessionFilter::default();
+        lookup::sessions(store, url, &filter, limit, cursor, now_ms)
             .await
             .map(|p| Shown::Sessions(Box::new(p)))
     } else if args.checks {
+        // A later page has the window of page 1, which was in order: now a span can count back to after a date.
+        if cursor.is_none() {
+            let [since, until] =
+                [args.since, args.until].map(|t| Some(t?.resolve(Axis::Clock, now_ms)));
+            crate::read::in_order(since, until, ["since", "until"])?;
+        }
         let filter = CheckFilter {
             kind: args.check_type.map(|t| match t {
                 CheckType::Open => d::CheckType::Open,
                 CheckType::Read => d::CheckType::Read,
             }),
-            since: args.since.map(|t| second(t.first_ms(now_ms))),
-            until: args.until.map(|t| second(t.last_ms(now_ms))),
+            since: args.since,
+            until: args.until,
         };
-        lookup::checks(store, url, &filter, limit, cursor)
+        lookup::checks(store, url, &filter, limit, cursor, now_ms)
             .await
             .map(|p| Shown::Checks(Box::new(p)))
     } else {
@@ -340,7 +378,8 @@ pub(crate) fn alias(args: &RelayAliasArgs) -> Result<u8, Failure> {
 /// `relay sync <relay>` with one window: this build reads its arguments and does not queue the job yet.
 pub(crate) fn sync(args: &RelaySyncArgs, out: &Out) -> u8 {
     let (since, until) = args.window().unzip();
-    if let Err(failure) = crate::read::starts_before_end(since, until, ["since", "until"]) {
+    let ends = (since.map(DayOrMonth::first), until.map(DayOrMonth::last));
+    if let Err(failure) = crate::read::in_order(ends.0, ends.1, ["since", "until"]) {
         return failure.print(out);
     }
     match relay_reference(&args.relay, out) {
@@ -365,6 +404,7 @@ pub(crate) fn block(args: &RelayBlockArgs, out: &Out) -> u8 {
         command: &command,
         name: url.host(),
         also: Some(url.as_str()),
+        asks: "the host",
     };
     let ask = match action.confirm(args.confirm.as_deref()) {
         _ if args.dry_run => false,
@@ -379,7 +419,7 @@ pub(crate) fn block(args: &RelayBlockArgs, out: &Out) -> u8 {
         if args.dry_run || plan.was == BLOCKED {
             return out.document(&plan, |style| block_text(&plan, style));
         }
-        let asked = action.ask(out, |_| question(&plan), "Type the host to confirm: ");
+        let asked = action.ask(out, |_| question(&plan));
         if let Err(failure) = asked {
             return failure.print(out);
         }

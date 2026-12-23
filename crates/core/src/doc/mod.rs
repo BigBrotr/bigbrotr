@@ -90,9 +90,9 @@ pub use rank::{
 pub use relay::{
     AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
     Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
-    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, NetCheck, Nip11Check, OpenCheck,
-    OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck, Received,
-    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
+    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck, Nip11Check,
+    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck,
+    Received, Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
     RelayLinks, RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError,
     SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
     WriteProbe, YesNoUnknown,

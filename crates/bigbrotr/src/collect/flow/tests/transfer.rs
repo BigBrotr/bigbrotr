@@ -5,7 +5,7 @@ use bigbrotr_core::Class;
 use bigbrotr_replay::Class as ReplayClass;
 
 use super::*;
-use crate::date::Date;
+use crate::date::today;
 
 /// The history events of the relay, each `EVENT_BYTES` long. The relay writes one message a second (`Hostile::Slow`
 /// at `EVENT_BYTES` a second), so the walk of 20 MB still runs at the tick that ends the day's quota. A page of these
@@ -83,7 +83,7 @@ async fn day_quota_counts_socket_bytes() {
     .unwrap();
     let (relay, url) = relays(&db, &net, 1).await.remove(0);
     // Noon of today, UTC: the ticks of the test stay in one day.
-    let today = Date::today();
+    let today = today();
     let noon =
         UNIX_EPOCH + Duration::from_secs(u64::try_from(today.days()).unwrap() * 86_400 + 43_200);
     let days_left = u64::try_from(today.next_month().days() - today.days()).unwrap();
@@ -222,8 +222,8 @@ async fn traffic_counts_what_no_session_has() {
     .await
     .unwrap();
     let (relay, url) = relays(&db, &net, 1).await.remove(0);
-    let noon = UNIX_EPOCH
-        + Duration::from_secs(u64::try_from(Date::today().days()).unwrap() * 86_400 + 43_200);
+    let noon =
+        UNIX_EPOCH + Duration::from_secs(u64::try_from(today().days()).unwrap() * 86_400 + 43_200);
     let limits = governor::Limits {
         max: CAP,
         disk_free_min: disk::DiskFreeMin::Bytes(0),

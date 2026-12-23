@@ -324,7 +324,7 @@ async fn act(
     };
     let result = interrupt::until(stop, Box::pin(work)).await;
     let result = result.unwrap_or_else(|| Err(stopped(&doc)));
-    let ended = lock.end(result.is_ok()).await;
+    let ended = lock.end(result.as_ref().err(), all.last()).await;
     let wait = result?;
     ended?;
     Ok(match wait {

@@ -40,6 +40,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "time_value"
+path = "fuzz_targets/time_value.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "nip19"
 path = "fuzz_targets/nip19.rs"
 test = false
