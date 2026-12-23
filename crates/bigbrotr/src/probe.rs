@@ -940,10 +940,10 @@ mod tests {
     use bigbrotr_core::RelayId;
     use bigbrotr_core::refusal::Refusal;
     use bigbrotr_core::url::canonical;
-    use bigbrotr_core::{Class, EventId};
+    use bigbrotr_core::{Class, EventId, Kind};
     use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
-    use bigbrotr_replay::fixtures::synthetic_at;
+    use bigbrotr_replay::fixtures::{self, synthetic_at};
     use bigbrotr_replay::{
         Class as ReplayClass, Config, Hostile, Over, Rate, Refusal as Mode, Server,
     };
@@ -951,7 +951,7 @@ mod tests {
     use bigbrotr_store::testkit::TempDb;
     use tokio::time::Instant;
 
-    use super::{DEADLINE, NoClass, ProbeDoc, Sent, admitted, document, guarded, probe};
+    use super::{DEADLINE, NoClass, ProbeDoc, Sent, admitted, document, guarded, probe, step_ids};
 
     /// Every name has `ip`: the replay relays listen on loopback, which the URL rules refuse as a literal.
     struct At(IpAddr);
@@ -1272,6 +1272,52 @@ mod tests {
             (got.class, got.broad_filters_refused),
             (Class::Live, Some(true))
         );
+    }
+
+    // Property: a relay that gave this installation only replaceable and addressable events, and that answers every broad
+    // filter with an empty EOSE and serves by id, is flagged `broad filters refused`: step 4 asks the newest event that it
+    // gave, whatever its kind, and not an id of another relay, which it does not hold. Not flagged, it would get live
+    // sessions and walks that claim what it never sent. Source of truth: the replay mode `EmptyAnswer`, the ids of its
+    // corpus and docs/spec/collect.md#class, step 4 ("the newest known id of that relay").
+    #[tokio::test]
+    async fn broad_filters_refused_with_versions_only() {
+        let db = TempDb::new().await;
+        let (other, key) = (old(3), &fixtures::keys()[0]);
+        let start = other[0].created_at;
+        let versions: Vec<Event> = (start..)
+            .zip([0, 3, 10_002, 30_023])
+            .map(|(at, k)| fixtures::signed(key, at, Kind(k), Vec::new(), String::new()))
+            .collect();
+        let of = |relay: u32| {
+            move |e: &Event| {
+                let (at, id, kind) = (e.created_at, hex::encode(e.id.0), e.kind.0);
+                format!("({at}, unhex('{id}'), {relay}, 'req', 0, now64(3), 20796, {kind})")
+            }
+        };
+        let rows: Vec<String> = versions
+            .iter()
+            .map(of(1))
+            .chain(other.iter().map(of(2)))
+            .collect();
+        db.clickhouse()
+            .query(&format!("INSERT INTO sightings VALUES {}", rows.join(", ")))
+            .execute()
+            .await
+            .unwrap();
+        let store = db.store_as("collect").await;
+        let ids = step_ids(&store, Some(RelayId(1)), SystemTime::now(), 7)
+            .await
+            .unwrap();
+        let newest = versions[3].id;
+
+        let hostile = Some(Hostile::EmptyAnswer);
+        let net = relay(versions, hostile, ReplayClass::Paged, Rate::off()).await;
+        let got = run(&net, ids.clone()).await.unwrap();
+        assert_eq!(
+            (got.class, got.broad_filters_refused),
+            (Class::Live, Some(true))
+        );
+        assert_eq!(ids, [newest]);
     }
 
     // Property: a hostile relay gives a class or a probe with no class, never a panic, and the probe ends inside

@@ -12,8 +12,8 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{Kind, Method, Window};
 
 use super::{
-    Actor, Cause, Conn, EOSE_WAIT, GAP, LIVE, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE,
-    THRASH_PASSES, THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
+    Actor, Cause, Conn, GAP, LIVE, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE, THRASH_PASSES,
+    THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
 };
 use crate::actor::status::{LiveFilter, Socket as SocketState};
 use crate::actor::{Running, unix_s};
@@ -262,7 +262,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     /// The relay took the filter of the last live `REQ`: an `EOSE` or an event of it came.
-    pub(super) fn took(&mut self, asks: LiveFilter) {
+    pub(super) fn took(&mut self, c: &mut Conn) {
+        let asks = c.live.asks;
+        c.live.taken = true;
         self.taken = Some(asks);
         self.ctx.note(|s| s.live_filter = Some(asks));
     }
@@ -279,12 +281,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.live.listed.is_some()
     }
 
-    /// The relay refused the live `REQ` at the clock time `at`. When it lists kinds and the refusal answers it (it came
-    /// before `EOSE_WAIT`), the next filter goes out on the same socket, with a recovery from the time of that `REQ`:
-    /// no event between the two is lost. Whether it does.
-    pub(super) fn list_refused(&mut self, c: &mut Conn, at: Duration) -> bool {
-        let answers = at.saturating_sub(c.live.asked_at) < EOSE_WAIT;
-        if !answers || !self.next_filter(c) {
+    /// The relay ended the live `REQ`, or left it with no answer. When it lists kinds and the relay did not take it, the
+    /// next filter goes out on the same socket, with a recovery from the time of that `REQ`: no event between the two
+    /// is lost. Whether it does.
+    pub(super) fn list_refused(&mut self, c: &mut Conn) -> bool {
+        if c.live.taken || !self.next_filter(c) {
             return false;
         }
         tracing::debug!(
@@ -306,8 +307,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.live.unanswered = 0;
         c.live.subscribed = false;
         close_live_sub(c).await?;
-        let at = c.live.asked_at;
-        self.list_refused(c, at);
+        self.list_refused(c);
         Ok(())
     }
 

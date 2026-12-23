@@ -83,9 +83,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// `REQ` that lists kinds gets the next filter, any other ends the socket (`closed_socket`); a refused recovery
     /// alone leaves its gap for the next connection, and the socket reads on anonymously.
     pub(super) async fn auth_failed(&mut self, c: &mut Conn, at: i64) -> Option<After> {
-        let wait = c.auth_wait.take()?;
-        let closed = wait.live?;
-        if self.list_refused(c, wait.at) {
+        let closed = c.auth_wait.take()?.live?;
+        if self.list_refused(c) {
             return None;
         }
         self.settle(c);

@@ -208,7 +208,7 @@ struct Live {
     /// Which filter it is, and its list of kinds (`Actor::filter`).
     asks: LiveFilter,
     listed: Option<KindList>,
-    /// An event of the last `REQ` came: the relay took its filter.
+    /// An `EOSE` or an event of the last `REQ` came: the relay took its filter.
     taken: bool,
     /// The clock time of the first `NOTICE` after the last `REQ` that refused nothing.
     noticed: Option<Duration>,
@@ -251,13 +251,10 @@ impl Live {
             && now.saturating_sub(self.asked_at) < EOSE_WAIT
     }
 
-    /// The last `REQ` waits for its first answer: no `EOSE`, no `CLOSED`, no event, and no `NOTICE` that refused it.
+    /// The last `REQ` waits for its first answer: no `EOSE`, no `CLOSED`, no event. A `NOTICE` that reads as a refusal
+    /// does not end the wait: it names no request, and one about the kinds of a list can have the same words.
     fn waits(&self) -> bool {
-        self.subscribed
-            && self.unanswered > 0
-            && self.session.is_none()
-            && !self.taken
-            && !self.refused
+        self.subscribed && self.unanswered > 0 && self.session.is_none() && !self.taken
     }
 
     /// The last `REQ` lists kinds and waits: the relay did not take the list yet.

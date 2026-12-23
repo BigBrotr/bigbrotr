@@ -2722,9 +2722,10 @@ async fn frame_limit_halves() {
     halves_to_floor(play).await;
 }
 
-/// Property: as `frame_limit_halves`, with a relay that answers such a frame with a `NOTICE` and drops it: the
-/// session ends `interrupted` at the silence that follows, and the next one sends half.
-/// Source of truth: as `frame_limit_halves`.
+/// Property: a relay that answers a frame of ours over 8,192 B with a `NOTICE` and drops it: every later frame is at most
+/// half the limit before, down to 4,096 B, in the session itself, which asks the silent piece again in shorter ones and
+/// covers its window, and in the next session.
+/// Source of truth: as `frame_limit_halves`; docs/spec/collect.md#nip77 ("Windows": a piece without an answer is cut).
 #[tokio::test(start_paused = true)]
 async fn notice_halves_frame_limit() {
     let play = Play {
@@ -2737,7 +2738,34 @@ async fn notice_halves_frame_limit() {
         }),
         ..Play::pass()
     };
-    halves_to_floor(play).await;
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let local = local_of(&spread(5_000, w, 7));
+    let (_net, tap, mut run) = nip77(spread(5_000, w, 6), 1_000_000, play, limits()).await;
+    let mut limit = 500_000;
+    for n in 0..2 {
+        let seen = tap.log().len();
+        let id = SessionId(101 + n);
+        run.actor
+            .history(w, Class::Nip77, id, Some(LocalSet(local.clone())));
+        let got = session(&mut run, id).await;
+        for f in &tap.log()[seen..] {
+            if !f.out || !matches!(f.head().0, "NEG-OPEN" | "NEG-MSG") {
+                continue;
+            }
+            let payload = (f.len - envelope(f)) / 2;
+            assert!(payload <= limit, "session {n}: {payload} B above {limit} B");
+            if f.len > REFUSED_ABOVE {
+                limit = (limit / 2).max(4_096);
+            }
+        }
+        assert!(limit < 500_000, "no frame was refused");
+        assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+        assert_eq!(got.end.remote_ids, 5_000);
+        assert_eq!(got.have.len(), 5_000);
+    }
 }
 
 /// Property: a rate `NOTICE` right after the `NEG-OPEN` refuses the session and leaves the frame limit, as a refusal

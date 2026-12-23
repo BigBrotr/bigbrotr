@@ -383,14 +383,18 @@ mod live {
     enum Says {
         Closed(&'static str),
         Notice,
+        /// A `NOTICE` with a word of the refused class: it pauses the host too.
+        Limit,
         Nothing,
     }
 
     /// A relay that does not take the list of kinds gets the next filter on the same socket: the public kinds, then all.
     /// Its `CLOSED`, `NOTICE` or silence is no refusal: no host pause, no first answer, no session row, no failure. An
     /// event that is published while a filter is refused comes by the recovery, which asks from the first `REQ` with
-    /// the kinds of the filter that the relay took. A relay that refuses only the open filter keeps the list. Source of
-    /// truth: the frames of the scripted relay and docs/spec/collect.md#live-filter.
+    /// the kinds of the filter that the relay took. A relay that refuses only the open filter keeps the list. A `NOTICE`
+    /// that reads as a refusal of any request (`limit`) pauses the host, and the list is still not taken: the next filter
+    /// goes out after the silence and the pause. Source of truth: the frames of the scripted relay and
+    /// docs/spec/collect.md#live-filter.
     #[tokio::test(start_paused = true)]
     async fn refused_list_falls_back() {
         const MANY: Says = Says::Closed("error: too many kinds in filter: 10");
@@ -399,7 +403,7 @@ mod live {
         let (known, public) = (registry(&[]), public(&[]));
         assert!(public.len() < known.len());
         // The answers to the lists before the one that the relay takes, and how long the actor waits for each.
-        let cases: [(&[Says], u64); 9] = [
+        let cases: [(&[Says], u64); 11] = [
             (&[], 0),
             (&[AUTH], 0),
             (&[MANY, MANY], 0),
@@ -409,6 +413,8 @@ mod live {
             (&[Says::Nothing], 30),
             (&[Says::Nothing, Says::Nothing], 30),
             (&[AUTH, Says::Nothing], 30),
+            (&[Says::Limit], 30),
+            (&[Says::Limit, Says::Limit], 30),
         ];
         for (says, wait_s) in cases {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -434,9 +440,14 @@ mod live {
                     Says::Closed(text) => {
                         write(&mut relay, &format!(r#"["CLOSED","{sub}","{text}"]"#)).await;
                     }
-                    Says::Notice | Says::Nothing => {
-                        if matches!(says, Says::Notice) {
-                            write(&mut relay, r#"["NOTICE","filter is too large"]"#).await;
+                    Says::Notice | Says::Limit | Says::Nothing => {
+                        let text = match says {
+                            Says::Notice => Some("filter is too large"),
+                            Says::Limit => Some("too many kinds in filter, the limit is 100"),
+                            _ => None,
+                        };
+                        if let Some(text) = text {
+                            write(&mut relay, &format!(r#"["NOTICE","{text}"]"#)).await;
                         }
                         assert_eq!(
                             read(&mut relay).await,
@@ -463,6 +474,7 @@ mod live {
                     Report::SessionOpen(o) if o.method == Method::Live => open.push(o),
                     // The recovery beside an open filter, which waits for no answer.
                     Report::SessionOpen(_) | Report::Dial(_) => {}
+                    Report::Refused { .. } if matches!(says.first(), Some(Says::Limit)) => {}
                     other => panic!("{says:?}: {other:?}"),
                 }
             }
@@ -507,6 +519,33 @@ mod live {
             );
             run.stop(Stop::Clean).await;
         }
+    }
+
+    /// A list that the relay took, by its `EOSE` or by an event of it, and closes 10 s after the `REQ` ends its session as
+    /// any other: no other filter goes out, the socket ends, and the next connection asks the same list. Source of truth:
+    /// the frames; docs/spec/collect.md#live-filter ("before any `EOSE` or event of it").
+    #[tokio::test(start_paused = true)]
+    async fn a_taken_list_is_not_refused() {
+        let known = registry(&[]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+        let run = spawn_listing(listener.local_addr().unwrap(), None, rx);
+        let event = event_msg("live", &fixtures::synthetic(1)[0]);
+        for taken in [r#"["EOSE","live"]"#, event.as_str()] {
+            let mut relay = accept(&listener).await;
+            assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
+            write(&mut relay, taken).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            write(&mut relay, r#"["CLOSED","live","error: shutting down"]"#).await;
+            while let Some(Ok(frame)) = relay.next().await {
+                let live = matches!(&frame, Message::Text(t) if !t.starts_with(r#"["REQ","gap""#));
+                assert!(!live, "{frame:?}");
+            }
+            assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Known));
+        }
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
+        run.stop(Stop::Clean).await;
     }
 
     /// Hostile: a relay that closes every filter gets the three of one connection, then nothing until the wait of a

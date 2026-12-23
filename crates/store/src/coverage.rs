@@ -250,19 +250,19 @@ impl Store {
     }
 
     /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
-    /// `until`, of a kind that a check can ask (`CHECKED`), the largest id on a tie: the "newest known id of that relay"
-    /// of the class probe, step 4 (docs/spec/collect.md#class). An imported sighting is no proof that the relay served
-    /// the id here, and no probe samples a restricted kind (docs/spec/collect.md#restricted, rule 1). `None`: the relay has
-    /// no such sighting. The statement reads `sightings` backwards on its key order from `until` and stops at
-    /// the first match: it reads the rows of other relays newer than the answer, and for a relay with none the whole
-    /// table below `until`, once per probe.
+    /// `until`, of a kind outside the restricted set, the largest id on a tie: the "newest known id of that relay" of
+    /// the class probe, step 4 (docs/spec/collect.md#class). A kind with versions too: a relay can be known by such ids
+    /// alone. An imported sighting is no proof that the relay served the id here, and no probe samples a restricted kind
+    /// (docs/spec/collect.md#restricted, rule 1). `None`: the relay has no such sighting. The statement reads
+    /// `sightings` backwards on its key order from `until` and stops at the first match: it reads the rows of other
+    /// relays newer than the answer, and for a relay with none the whole table below `until`, once per probe.
     pub async fn newest_id(&self, relay: RelayId, until: u64) -> Result<Option<EventId>, Error> {
         let row: Option<Id> = self
             .clickhouse()
-            .query(&format!(
-                "SELECT id FROM sightings WHERE created_at <= ? AND relay = ? AND src = 0 AND {CHECKED} \
+            .query(
+                "SELECT id FROM sightings WHERE created_at <= ? AND relay = ? AND src = 0 AND kind NOT IN ? \
                  ORDER BY created_at DESC, id DESC LIMIT 1",
-            ))
+            )
             .bind(until)
             .bind(relay.0)
             .bind(RESTRICTED.map(|k| k.0))

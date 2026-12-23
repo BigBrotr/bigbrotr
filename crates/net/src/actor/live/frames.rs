@@ -318,8 +318,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         at: i64,
     ) -> Option<&'c mut Running> {
         if sub == c.live.sub && !c.live.taken {
-            c.live.taken = true;
-            self.took(c.live.asks);
+            self.took(c);
         }
         match sub {
             _ if sub == c.live.sub && c.live.session.is_some() => c.live.session.as_mut(),
@@ -445,7 +444,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             // answer to the new `REQ`.
             _ if sub == c.live.sub && c.live.unanswered > 0 => {
                 self.success();
-                self.took(c.live.asks);
+                self.took(c);
                 c.live.unanswered -= 1;
                 if c.live.session.is_none()
                     && let Some(early) = c.live.early.as_mut()
@@ -527,8 +526,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 c.live.subscribed = false;
                 unwant_live(c);
                 // A list of kinds that the relay does not take is no refusal of a read: the next filter goes out.
-                let now = self.ctx.shared.clock.now();
-                let next = status != Status::Refused && !auth && self.list_refused(c, now);
+                let next = status != Status::Refused && !auth && self.list_refused(c);
                 let ends_socket = status != Status::Refused && !auth && !next;
                 if ends_socket {
                     self.settle(c);

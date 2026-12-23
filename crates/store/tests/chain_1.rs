@@ -1048,16 +1048,17 @@ fn of_kind(base: &Event, created_at: u64, n: usize, kind: u16) -> Event {
     e
 }
 
-/// Kinds that no check asks: the restricted ones, as docs/spec/collect.md#restricted lists them, and the ends of the
-/// ranges of NIP-01 whose newest version alone a relay keeps.
-const UNASKED_KINDS: [u16; 10] = [4, 78, 1059, 30078, 0, 3, 10000, 19999, 30000, 39999];
+/// The restricted kinds, as docs/spec/collect.md#restricted lists them.
+const RESTRICTED_KINDS: [u16; 4] = [4, 78, 1059, 30078];
 
 /// The answer of `Store::newest_id` by its definition, a fold over the copies that the writer stored: the largest
-/// (`created_at`, id) of `relay` at or below `until` of a kind that a check asks.
+/// (`created_at`, id) of `relay` at or below `until` of a kind outside the restricted set.
 fn newest_of(stored: &[(Event, RelayId)], relay: RelayId, until: u64) -> Option<EventId> {
     stored
         .iter()
-        .filter(|(e, r)| *r == relay && e.created_at <= until && !UNASKED_KINDS.contains(&e.kind.0))
+        .filter(|(e, r)| {
+            *r == relay && e.created_at <= until && !RESTRICTED_KINDS.contains(&e.kind.0)
+        })
         .map(|(e, _)| (e.created_at, e.id))
         .max()
         .map(|(_, id)| id)
@@ -1091,15 +1092,14 @@ async fn imported(db: &TempDb, created_at: u64, id: EventId, relay: RelayId, src
 }
 
 // Property: `Store::newest_id(relay, until)` is the id of the newest sighting of `relay` with `src = 0` at or below
-// `until` of a kind that a check asks, the largest id on a tie of `created_at`, for every `until` at and
+// `until` of a kind outside the restricted set, the largest id on a tie of `created_at`, for every `until` at and
 // around each stored time: across both overflow partitions and several months, for a relay with none (`None`), one
-// with only imported sightings and own sightings of `UNASKED_KINDS` (`None`), one whose newer sightings are above
+// with only imported sightings and own sightings of restricted kinds (`None`), one whose newer sightings are above
 // `until` (the answer goes back), and with a newer imported sighting (`src` 1), a newer own sighting of each
-// of `UNASKED_KINDS` and a newer sighting of another relay beside it, which are never the answer. The stores of the
+// restricted kind and a newer sighting of another relay beside it, which are never the answer. The stores of the
 // roles `collect` and `census`, with their real grants, read the same answer. Source of truth: a fold over the copies
 // the test gave the writer (`newest_of`), docs/spec/collect.md#class, step 4 ("the newest known id of that relay"),
-// #spot-checks ("Only kinds without versions") and #restricted, rule 1 (no spot check samples them, "not in the
-// probe").
+// and docs/spec/collect.md#restricted, rule 1 (no spot check samples them, "not in the probe").
 #[tokio::test]
 async fn newest_id_is_the_newest_own_sighting() {
     let db = TempDb::without_fsync().await;
@@ -1108,8 +1108,8 @@ async fn newest_id_is_the_newest_own_sighting() {
     let base = synthetic(1).remove(0);
     const T1: u64 = 1_700_000_000;
     const T2: u64 = 1_750_000_000;
-    // (relay, created_at, kind): kind 1 is allowed; a's and `none`'s rows of the restricted kinds are newer than
-    // each allowed row near them.
+    // (relay, created_at, kind): every kind but the restricted ones is allowed, one with versions too; a's and `none`'s
+    // rows of the restricted kinds are newer than each allowed row near them.
     let times = [
         (a, 1_500_000_000, 1),
         (a, T1, 1),
@@ -1121,10 +1121,10 @@ async fn newest_id_is_the_newest_own_sighting() {
         (a, T2 + 2, 78),
         (a, T2 + 3, 1059),
         (a, T2 + 4, 30078),
-        (a, 2_300_000_000, 1),
+        (a, 2_300_000_000, 30_023),
         (a, 2_300_000_100, 1059),
-        (b, T2 + 10, 1),
-        (b, T1 - 10, 1),
+        (b, T2 + 10, 0),
+        (b, T1 - 10, 10_002),
         (none, T2 + 20, 1059),
         (none, T1, 4),
     ];
@@ -1161,7 +1161,7 @@ async fn newest_id_is_the_newest_own_sighting() {
         }
     }
     // The tie at T1 gives the largest of its three ids, below a newer kind 4 row; above the rows of the four
-    // restricted kinds, a's kind 1 row at T2; the newest row of a, of kind 1059, is passed for the kind 1 row below it;
+    // restricted kinds, a's kind 1 row at T2; the newest row of a, of kind 1059, is passed for the kind 30023 row below it;
     // the relay with only imported sightings and restricted kinds has none.
     let tie = stored[1..4].iter().map(|(e, _)| e.id).max();
     assert_eq!(db.store().newest_id(a, T2 - 1).await.unwrap(), tie);
