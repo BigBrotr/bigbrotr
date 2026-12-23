@@ -8,7 +8,6 @@ use bigbrotr_jobs::io::keep::Limit;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
-use crate::init::answers::shown;
 use crate::render::form::{gb, gb_short, gb1, millions, thousands};
 
 use super::kinds::{Left, Rule};
@@ -400,7 +399,7 @@ impl File {
         };
         // A value that is the same in the file, in the document and in the text.
         let plain = |key: &str, value: Value| setting(key, value, origin(key));
-        let urls = |list: &[RelayUrl]| json!(list.iter().map(shown).collect::<Vec<_>>());
+        let urls = |list: &[RelayUrl]| json!(list.iter().map(RelayUrl::shown).collect::<Vec<_>>());
         let (relays, inputs) = match &config.relays {
             Relays::Discovered => (json!("discovered"), "active relays"),
             Relays::Listed(list) => (urls(list), "listed relays"),

@@ -1,0 +1,119 @@
+//! The documents for a reader who sees no secret relay path (docs/spec/api.md#access): every caller of serve without an
+//! `ops` token. What an event holds stays as its author signed it.
+
+use std::cmp::Reverse;
+
+use super::{
+    AuthorDoc, ChecksDoc, CoverageDoc, CoverageItems, EventRelaysDoc, OverlapDoc, RelayDoc,
+    RelaysDoc, SessionsDoc, StatsRelayDoc,
+};
+use crate::url::canonical;
+
+/// A document that names relays.
+pub trait NamesRelays {
+    /// Writes each relay with a secret path in its `/…` form and takes its links away. A list in the order of the URLs
+    /// gets the order of what it shows, for the place of an item would tell a part of its path.
+    fn hide_paths(&mut self);
+}
+
+/// Whether `url` had a secret path.
+fn hide(url: &mut String) -> bool {
+    match canonical(url) {
+        Ok(relay) if relay.secret_path() => {
+            *url = relay.shown();
+            true
+        }
+        _ => false,
+    }
+}
+
+fn hide_all<'a>(urls: impl IntoIterator<Item = &'a mut String>) {
+    for url in urls {
+        hide(url);
+    }
+}
+
+/// The addresses of a relay. A relay with a secret path has no document for this reader, so `url` and the links
+/// hold none.
+impl NamesRelays for RelayDoc {
+    fn hide_paths(&mut self) {
+        hide_all(&mut self.aliases);
+        self.aliases.sort_unstable();
+        hide_all(self.twin.iter_mut().chain(&mut self.alias_of));
+    }
+}
+
+impl NamesRelays for RelaysDoc {
+    fn hide_paths(&mut self) {
+        for item in &mut self.items {
+            if hide(&mut item.url) {
+                item.links = None;
+            }
+        }
+    }
+}
+
+impl NamesRelays for ChecksDoc {
+    fn hide_paths(&mut self) {
+        hide(&mut self.relay);
+    }
+}
+
+impl NamesRelays for SessionsDoc {
+    fn hide_paths(&mut self) {
+        hide(&mut self.relay);
+    }
+}
+
+impl NamesRelays for EventRelaysDoc {
+    fn hide_paths(&mut self) {
+        for item in &mut self.items {
+            hide(&mut item.relay);
+            hide_all(item.sightings.iter_mut().filter_map(|s| s.alias.as_mut()));
+        }
+    }
+}
+
+impl NamesRelays for AuthorDoc {
+    fn hide_paths(&mut self) {
+        // The order of `relay_list` stays: the list itself is an event, which everybody reads.
+        let list = self.relay_list.iter_mut().flatten();
+        hide_all(list.map(|declared| declared.relay_mut()));
+        if let Some(found_on) = &mut self.found_on {
+            hide_all(found_on.iter_mut().map(|f| &mut f.relay));
+            found_on.sort_by(|a, b| {
+                (Reverse(a.events), &a.relay).cmp(&(Reverse(b.events), &b.relay))
+            });
+        }
+    }
+}
+
+impl NamesRelays for CoverageDoc {
+    fn hide_paths(&mut self) {
+        if let CoverageItems::Relays(items) = &mut self.items {
+            hide_all(items.iter_mut().map(|i| &mut i.relay));
+        }
+    }
+}
+
+impl NamesRelays for StatsRelayDoc {
+    fn hide_paths(&mut self) {
+        hide(&mut self.relay);
+        hide_all(self.overlap.iter_mut().flatten().map(|o| &mut o.relay));
+    }
+}
+
+impl NamesRelays for OverlapDoc {
+    fn hide_paths(&mut self) {
+        for pair in self.items.iter_mut().flatten() {
+            hide_all([&mut pair.relay_a, &mut pair.relay_b]);
+        }
+        for month in &mut self.groups.months {
+            for group in &mut month.joined {
+                hide_all(&mut *group);
+                group.sort_unstable();
+            }
+            month.joined.sort_unstable();
+        }
+    }
+}

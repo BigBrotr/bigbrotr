@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, Sought, Stored};
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_store::locator::Look;
 use bigbrotr_store::lookup::Limit;
@@ -47,9 +48,6 @@ const READ: &str = "read";
 /// The most bytes of one form field of the engine (`http_max_field_value_size`, its default): the text of a statement
 /// with parameters, and each parameter (docs/spec/api.md#query-core).
 const FIELD_BYTES: usize = 131_072;
-/// `FINAL` merges only inside a partition, as every view of a body does.
-const FINAL: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
-
 /// A row of `events` with its sort key.
 pub(crate) trait Item: clickhouse::RowOwned + clickhouse::RowRead {
     /// The columns of the row, read from `events AS e`.
@@ -656,7 +654,7 @@ impl<'q> Reads<'q> {
                     ),
                     at: "e.created_at",
                     id: "e.id",
-                    tail: format!(" {FINAL}"),
+                    tail: String::new(),
                     in_order: false,
                     bytes: 32,
                     locator: None,
@@ -1073,7 +1071,7 @@ impl<'q> Reads<'q> {
                 "SELECT e.kind AS kind, lower(hex(e.pubkey)) AS pk, e.created_at AS created_at, \
                  lower(hex(e.id)) AS id, e.ins AS ins, \
                  arrayFirst(t -> t[1] = 'd', e.tags)[2] AS d \
-                 FROM bigbrotr.events AS e FINAL WHERE {} {FINAL}",
+                 FROM bigbrotr.events AS e FINAL WHERE {}",
                 ranges.join(" OR ")
             );
             self.estimate(&sql, f).await?;
@@ -1167,8 +1165,13 @@ impl<'q> Reads<'q> {
     }
 
     /// The registry ids of every address of the relay of `f`: the addresses that the relay map counts as its
-    /// canonical relay. A URL that the registry does not hold is `404`.
+    /// canonical relay. A URL that the registry does not hold is `404`, and so is one whose secret path the core hides.
     async fn relay_addresses(&self, f: &Filter) -> Result<Vec<u32>, ReadError> {
+        if self.q.hides_paths && f.relay.as_ref().is_some_and(RelayUrl::secret_path) {
+            return Err(ReadError::NotFound {
+                what: Sought::Relay,
+            });
+        }
         let canonical = "dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id)";
         let ids: Vec<u32> = self
             .fetch(
@@ -1379,7 +1382,7 @@ fn body_reads<T: Item>(
         };
         format!(
             "SELECT {} FROM bigbrotr.events AS e FINAL WHERE ({}){member} AND {} \
-             ORDER BY created_at DESC, id {FINAL}",
+             ORDER BY created_at DESC, id",
             T::COLUMNS,
             terms.join(" OR "),
             exact(f, page, plan)

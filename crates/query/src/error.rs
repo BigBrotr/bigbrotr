@@ -239,7 +239,7 @@ impl ReadError {
                 Vec::new(),
             ),
             ReadError::NoRelay { url } => {
-                let url: String = url.as_str().chars().take(ECHO_CHARS).collect();
+                let url: String = url.shown().chars().take(ECHO_CHARS).collect();
                 ProblemDoc::not_found(
                     Sought::Relay,
                     "Not found".to_owned(),

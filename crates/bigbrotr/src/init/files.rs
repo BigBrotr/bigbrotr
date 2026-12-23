@@ -8,12 +8,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_serve::tokens::{self, Scope};
 use bigbrotr_store::migrations::users::USERS;
 
 use super::Host;
-use super::answers::{Answers, Draft, Which, kind_list, shown};
+use super::answers::{Answers, Draft, Which, kind_list};
 use crate::cli::{Class, Failure};
 use crate::config::kinds::{self, Left, level_name};
 use crate::config::{self, Config, Relays, SMALLEST_MEMORY, Since};
@@ -137,7 +138,7 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     let relays = match &answers.which {
         Which::Discovered => "discovered".to_owned(),
         Which::Seeds(n) => format!("seeds:{n}"),
-        Which::Own(own) => own.iter().map(shown).collect::<Vec<_>>().join(" "),
+        Which::Own(own) => own.iter().map(RelayUrl::shown).collect::<Vec<_>>().join(" "),
     };
     let mut said = vec![
         format!("relays {relays}"),

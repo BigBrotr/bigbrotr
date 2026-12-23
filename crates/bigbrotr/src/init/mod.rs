@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::path::{Component, Path};
 
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Level, shell_word};
 use bigbrotr_store::ops::backup::target::Address;
 use schemars::JsonSchema;
@@ -26,7 +27,7 @@ use crate::date::Date;
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
 use crate::render::form::{gb_short, gb1};
-use answers::{Answers, Draft, Which, kind_list, shown};
+use answers::{Answers, Draft, Which, kind_list};
 use session::{Given, Session};
 
 /// The `compose.yaml` of the release in its image (docs/spec/deploy.md#compose).
@@ -288,7 +289,7 @@ fn document(
             relays: match &answers.which {
                 Which::Discovered => "discovered".into(),
                 Which::Seeds(n) => format!("seeds:{n}"),
-                Which::Own(own) => own.iter().map(shown).collect::<Vec<_>>().join(" "),
+                Which::Own(own) => own.iter().map(RelayUrl::shown).collect::<Vec<_>>().join(" "),
             },
             store: answers.store_name().into(),
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
