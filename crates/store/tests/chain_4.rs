@@ -7,8 +7,6 @@ mod chain_common;
 #[path = "../../replay/tests/common/rounds.rs"]
 mod rounds;
 
-use std::collections::HashSet;
-
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Access, Event, RelayId};
 use bigbrotr_replay::fixtures::synthetic;
@@ -27,7 +25,7 @@ mod chain {
     use bigbrotr_store::dedupe::Map;
     use bigbrotr_store::pg::rows::wanted;
     use bigbrotr_store::testkit::Manual;
-    use bigbrotr_store::writer::{Hot, Writer};
+    use bigbrotr_store::writer::{Cold, Hot, Writer};
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -975,11 +973,13 @@ mod chain {
         }
     }
 
+    /// The relays of the random epochs.
+    const RELAYS: usize = 10;
     /// The months of the random epochs: two hot, five cold.
     const RANDOM_MONTHS: [u32; 7] = [
         202_612, 202_611, 202_301, 202_302, 202_303, 202_304, 202_305,
     ];
-    /// The steps that a random epoch can refuse.
+    /// The steps that a random epoch can refuse, in the order of the chain.
     const FAULTS: [&str; 7] = [
         "by_arrival",
         "events",
@@ -1006,42 +1006,43 @@ mod chain {
         /// One of the 4 newest events again, often still in a cold buffer, from the relay this many places after the
         /// one that brought it: a copy, or a `neg` announcement when true.
         Again(prop::sample::Index, usize, bool),
-        /// The hot history month becomes this cold month, or none.
-        Hot(Option<usize>),
+        /// The hot history months become these cold months.
+        Hot(Vec<u32>),
     }
 
     fn op() -> impl Strategy<Value = Op> {
         prop_oneof![
-            3 => (0..3usize, 0..RANDOM_MONTHS.len()).prop_map(|(k, m)| Op::Copy(k, m)),
-            3 => (any::<prop::sample::Index>(), 1..3usize, any::<bool>())
+            3 => (0..RELAYS, 0..RANDOM_MONTHS.len()).prop_map(|(k, m)| Op::Copy(k, m)),
+            3 => (any::<prop::sample::Index>(), 1..RELAYS, any::<bool>())
                 .prop_map(|(i, off, neg)| Op::Again(i, off, neg)),
-            2 => prop::option::of(2..RANDOM_MONTHS.len()).prop_map(Op::Hot),
+            2 => prop::sample::subsequence(RANDOM_MONTHS[2..].to_vec(), 0..=2).prop_map(Op::Hot),
         ]
     }
 
+    /// One random epoch. An insert costs the same for one row as for many, so an epoch carries several bursts of rows
+    /// and refuses several steps; an epoch with no burst shows what the epoch before it, or a crash, left.
     #[derive(Clone, Debug)]
-    struct Random {
-        ops: Vec<Op>,
-        /// Per relay: 1 opens a session, 2 ends the open one, 0 neither.
-        sessions: Vec<u8>,
+    struct Random<T> {
+        /// Each burst: its steps, then its session rows, each drawn as a `T`.
+        bursts: Vec<(Vec<Op>, Vec<T>)>,
         advance_ms: i64,
-        fault: Option<usize>,
+        faults: Vec<&'static str>,
         crash: bool,
     }
 
-    fn random() -> impl Strategy<Value = Random> {
+    fn random<T: Clone + std::fmt::Debug>(
+        sessions: impl Strategy<Value = Vec<T>>,
+    ) -> impl Strategy<Value = Random<T>> {
         (
-            prop::collection::vec(op(), 0..20),
-            prop::collection::vec(0..3u8, 3),
+            prop::collection::vec((prop::collection::vec(op(), 0..20), sessions), 0..6),
             prop_oneof![Just(2_000i64), 0..400_000i64],
-            prop::option::weighted(0.3, 0..FAULTS.len()),
-            prop::bool::weighted(0.03),
+            prop::sample::subsequence(FAULTS.to_vec(), 0..=3),
+            prop::bool::weighted(0.2),
         )
-            .prop_map(|(ops, sessions, advance_ms, fault, crash)| Random {
-                ops,
-                sessions,
+            .prop_map(|(bursts, advance_ms, faults, crash)| Random {
+                bursts,
                 advance_ms,
-                fault,
+                faults,
                 crash,
             })
     }
@@ -1075,265 +1076,157 @@ mod chain {
         }
     }
 
-    /// The checks of a random epoch, after a refused commit and after an acknowledged one: no final row before a row
-    /// of its relay received in its window; each `neg` announcement `(id, relay)` keeps its `wanted` row or has its
-    /// sighting; after an acknowledgement, each `pinned` is the oldest row of its relay that is neither in the record
-    /// nor lost; `doctor` finds no session beyond data, no cursor beyond acknowledged data, no sighting without its
-    /// body.
-    async fn random_checks(
-        db: &TempDb,
-        relays: &[RelayId],
-        sent: &[Sent],
-        announced: &[(String, usize)],
-        acked: bool,
-        at: &str,
-    ) {
-        let present: HashSet<(String, u32)> = db
-            .clickhouse()
-            .query("SELECT DISTINCT hex(id), relay FROM sightings")
-            .fetch_all()
-            .await
-            .unwrap()
-            .into_iter()
-            .collect();
-        let finals: Vec<(u32, i64, i64)> = db
-            .clickhouse()
-            .query(
-                "SELECT relay, toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(ended) FROM sessions FINAL \
-                 WHERE status != 'open'",
-            )
-            .fetch_all()
-            .await
-            .unwrap();
-        let wanted = wanted_keys(db).await;
-        for (id, k) in announced {
-            let key = (id.clone(), relays[*k].0);
-            assert!(
-                wanted.contains(&key) || present.contains(&key),
-                "{at}: the announcement {key:?} has neither its wanted row nor its sighting"
-            );
-        }
-        for (relay, started, ended) in finals {
-            for s in sent.iter().filter(|s| relays[s.relay].0 == relay) {
-                if (started..ended).contains(&s.recv) {
-                    assert!(
-                        present.contains(&(s.id.clone(), relay)),
-                        "{at}: a final row of relay {relay} ending at {ended} before its row at {}",
-                        s.recv
-                    );
-                }
-            }
-        }
-        if acked {
-            for (k, &relay) in relays.iter().enumerate() {
-                let oldest = sent
+    /// A final row of `sessions`, its times in Unix ms.
+    #[derive(clickhouse::Row, serde::Deserialize)]
+    struct Final {
+        id: u64,
+        relay: u32,
+        started_ms: i64,
+        ended_ms: i64,
+        t_from: u64,
+        t_to: u64,
+    }
+
+    /// A row of `cursor`: relay, stream, `pos`, `pinned`.
+    type CursorRow = (u32, String, Option<i64>, Option<i64>);
+
+    /// What the random epochs left on the engines, read at once, with no writer at work.
+    struct Facts {
+        /// The keys `(id, relay)` of `sightings`, the id as upper hex, each with whether `events` holds its body.
+        present: BTreeMap<(String, u32), bool>,
+        finals: Vec<Final>,
+        wanted: BTreeSet<(String, u32)>,
+        cursors: Vec<CursorRow>,
+        /// The `w` of the newest `batch` row, 0 before the first.
+        w: i64,
+    }
+
+    impl Facts {
+        async fn read(db: &TempDb) -> Facts {
+            let present = db
+                .clickhouse()
+                .query(
+                    "SELECT DISTINCT hex(id), relay, (created_at, id) IN (SELECT created_at, id FROM events) \
+                     FROM sightings",
+                )
+                .fetch_all::<(String, u32, bool)>();
+            let finals = db
+                .clickhouse()
+                .query(
+                    "SELECT id, relay, toUnixTimestamp64Milli(started) AS started_ms, \
+                       toUnixTimestamp64Milli(ended) AS ended_ms, t_from, t_to \
+                     FROM sessions FINAL WHERE status != 'open'",
+                )
+                .fetch_all::<Final>();
+            let cursors = async {
+                db.postgres()
+                    .query("SELECT relay, stream, pos, pinned FROM cursor", &[])
+                    .await
+                    .unwrap()
                     .iter()
-                    .filter(|s| {
-                        s.relay == k && !s.lost && !present.contains(&(s.id.clone(), relay.0))
+                    .map(|r| {
+                        let relay = u32::try_from(r.get::<_, i32>(0)).unwrap();
+                        (relay, r.get(1), r.get(2), r.get(3))
                     })
-                    .map(|s| s.recv)
-                    .min();
-                assert_eq!(pinned_of(db, relay).await, oldest, "{at}: relay {k}");
+                    .collect()
+            };
+            let w = pg_count(
+                db,
+                "SELECT coalesce((SELECT (extract(epoch FROM w) * 1000)::bigint FROM batch \
+                 ORDER BY epoch DESC LIMIT 1), 0)",
+            );
+            let (present, finals, wanted, cursors, w) =
+                tokio::join!(present, finals, wanted_keys(db), cursors, w);
+            let present = present.unwrap().into_iter();
+            Facts {
+                present: present
+                    .map(|(id, relay, body)| ((id, relay), body))
+                    .collect(),
+                finals: finals.unwrap(),
+                wanted,
+                cursors,
+                w,
             }
         }
-        // A final row of an epoch whose transaction failed ends after the W committed: doctor counts it until the
-        // retry commits, as it counts any session of an open epoch transaction.
-        let invariants = invariants(db).await;
-        let names: &[&str] = if acked {
-            &[
-                "sessions_beyond_data",
-                "cursors_beyond_acknowledged",
-                "sightings_without_event",
-            ]
-        } else {
-            &["cursors_beyond_acknowledged", "sightings_without_event"]
-        };
-        for &name in names {
-            assert!(
-                invariants.contains(&(name, 0)),
-                "{at}: {name}: {invariants:?}"
-            );
+
+        fn cursor(&self, relay: RelayId, stream: &str) -> (Option<i64>, Option<i64>) {
+            self.cursors
+                .iter()
+                .find(|c| c.0 == relay.0 && c.1 == stream)
+                .map_or((None, None), |c| (c.2, c.3))
+        }
+
+        /// Three invariants of docs/spec/data.md#write-chain: each sighting has its body; a live `pos` lies at or
+        /// before W, and the window of a final row of its relay holds a history `pos`; no final row ends after W. The
+        /// last one only when the newest epoch is acknowledged: its final rows are written before its W.
+        fn assert_invariants(&self, acked: bool, at: &str) {
+            for (key, body) in &self.present {
+                assert!(*body, "{at}: the sighting {key:?} has no body");
+            }
+            for (relay, stream, pos, _) in &self.cursors {
+                let Some(pos) = *pos else { continue };
+                let held = if stream == "live" {
+                    pos <= self.w
+                } else {
+                    let pos = u64::try_from(pos).unwrap();
+                    self.finals
+                        .iter()
+                        .any(|f| f.relay == *relay && (f.t_from..f.t_to).contains(&pos))
+                };
+                assert!(
+                    held,
+                    "{at}: the {stream} cursor of relay {relay} at {pos} is beyond the record, W {}",
+                    self.w
+                );
+            }
+            for f in &self.finals {
+                assert!(
+                    !acked || f.ended_ms <= self.w,
+                    "{at}: the final row {} ends at {}, after W {}",
+                    f.id,
+                    f.ended_ms,
+                    self.w
+                );
+            }
         }
     }
 
-    // Property: the order of `cold_flush_and_session_order` over 200 random epochs (`rounds::rounds`) of hot and cold
-    // rows, known copies and `neg` announcements of earlier events, sessions and moves, with a hot month that turns on
-    // and off inside an epoch, a refused step or none and some crashes: a final row is never in the record before a
-    // row of its relay received in its window, `pinned` is the receive time of the oldest row of its relay not in the
-    // record, and `doctor` finds no session beyond data, no cursor beyond acknowledged data and no sighting without
-    // its body. Source of truth: the rows the test sent, the rows read by SQL, and the invariants of `bigbrotr doctor`
-    // (lane store-ops).
-    #[tokio::test]
-    async fn random_epochs() {
-        let db = TempDb::without_fsync().await;
-        let relays = relays(&db, 3).await;
-        let starts = month_starts(&db, &RANDOM_MONTHS).await;
-        let base = synthetic(1).remove(0);
-        let (mut w, mut cold) = random_writer(&db).await;
-        let mut runner = draws();
-        let strategy = random();
-        let mut sent: Vec<Sent> = Vec::new();
-        // Each `neg` announcement `(id, relay)`: its `wanted` row, written first, is deleted by a move after it.
-        let mut announced: Vec<(String, usize)> = Vec::new();
-        // Each event sent new, and the relay that brought it.
-        let mut bodies: Vec<(Event, usize)> = Vec::new();
-        let mut map = Map::new();
-        let mut open: [Option<(u64, i64)>; 3] = [None; 3];
-        let (mut now, mut recv, mut number, mut next_session) = (CLOCK0, RECV0, 0, 300);
-        // Not 50: two seeded bugs of the cold buffers (a buffer that waits while its month is hot, a `pinned` time that
-        // no epoch clears after a crash) each got through 50 rounds in 2 runs of 8.
-        let rounds = rounds::rounds(200);
-        for step in 0..rounds {
-            let c = strategy.new_tree(&mut runner).unwrap().current();
-            let at = format!("step {step}: {c:?}");
-            let before = sent.len();
-            number += 1;
-            now += c.advance_ms;
-            let mut epoch = testkit::epoch(number);
-            for op in &c.ops {
-                let (e, k, neg) = match op {
-                    &Op::Copy(k, m) => {
-                        let e = month_event(&base, starts[m], bodies.len(), 40);
-                        bodies.push((e.clone(), k));
-                        (e, k, false)
-                    }
-                    Op::Again(i, off, neg) if !bodies.is_empty() => {
-                        let (e, first) = &bodies[bodies.len() - 1 - i.index(bodies.len().min(4))];
-                        (e.clone(), (first + off) % 3, *neg)
-                    }
-                    Op::Again(..) => continue,
-                    Op::Hot(m) => {
-                        let m = m.map(|m| RANDOM_MONTHS[m]);
-                        cold.set_hot(Hot::History(m.into_iter().collect()));
-                        continue;
-                    }
-                };
-                // A relay that already has a sighting of the id, not lost, adds no row.
-                let id = id_hex(&e);
-                if sent.iter().any(|s| s.id == id && s.relay == k && !s.lost) {
-                    continue;
-                }
-                recv += 1;
-                if neg {
-                    let Some(known) = map.known_id(&e.id) else {
-                        continue;
-                    };
-                    let relay = relays[k];
-                    wanted::insert(
-                        db.postgres(),
-                        i32::try_from(relay.0).unwrap(),
-                        std::time::SystemTime::UNIX_EPOCH,
-                        &[e.id.0],
-                    )
-                    .await
-                    .unwrap();
-                    cold.announced(&mut epoch, known, relay, Access::Anon, recv, now);
-                    cold.cursor(
-                        &mut epoch,
-                        CursorMove {
-                            relay,
-                            stream: Stream::History,
-                            pos: Change::Keep,
-                            pinned: Change::Keep,
-                            wanted: vec![e.id],
-                        },
-                    );
-                    announced.push((id.clone(), k));
-                } else {
-                    let a = known_copy(&e, relays[k], recv);
-                    let seen = map.enter(&a, number, bigbrotr_store::dedupe::Hold::Arrival);
-                    cold.copy(&mut epoch, a, seen, permit(), now);
-                }
-                sent.push(Sent {
-                    id,
-                    relay: k,
-                    recv,
-                    lost: false,
-                });
-            }
-            for (k, &what) in c.sessions.iter().enumerate() {
-                match (what, open[k]) {
-                    (1, None) => {
-                        recv += 1;
-                        next_session += 1;
-                        open[k] = Some((next_session, recv));
-                        cold.session(
-                            &mut epoch,
-                            SessionRow {
-                                started_ms: recv,
-                                ..session(next_session, relays[k], 0, 1, Status::Open)
-                            },
-                            Change::Keep,
-                        );
-                    }
-                    (2, Some((id, started))) => {
-                        recv += 1;
-                        let t_from = 1_700_000_000 + id;
-                        cold.session(
-                            &mut epoch,
-                            SessionRow {
-                                started_ms: started,
-                                ended_ms: recv,
-                                ..session(id, relays[k], t_from, t_from + 1, Status::Ok)
-                            },
-                            Change::Keep,
-                        );
-                        cold.cursor(&mut epoch, history(relays[k], t_from));
-                        open[k] = None;
-                    }
-                    _ => {}
-                }
-            }
-            cold.fill(&mut epoch, now, false);
-            testkit::seal(&mut epoch, now, recv);
-            if let Some(f) = c.fault {
-                refuse_step(&db, FAULTS[f], true).await;
-                let _ = w.commit(&epoch).await;
-                random_checks(&db, &relays, &sent, &announced, false, &at).await;
-                refuse_step(&db, FAULTS[f], false).await;
-            }
-            // One run of 440 draws no crash, and a crash can lose no row: until one did, the first epoch of the second
-            // half that has rows of its own and no refused step crashes too.
-            let due = step >= rounds / 2 && !sent.iter().any(|s| s.lost);
-            if c.crash || due && c.fault.is_none() && sent.len() > before {
-                // The writer dies with the sealed epoch and the cold rows: what the record lacks now is lost.
-                let present: HashSet<(String, u32)> = db
-                    .clickhouse()
-                    .query("SELECT DISTINCT hex(id), relay FROM sightings")
-                    .fetch_all()
-                    .await
-                    .unwrap()
-                    .into_iter()
-                    .collect();
-                for s in &mut sent {
-                    s.lost = !present.contains(&(s.id.clone(), relays[s.relay].0));
-                }
-                drop((w, cold));
-                (w, cold) = random_writer(&db).await;
-                map = Map::new();
-                w.close_open_sessions().await.unwrap();
-                open = [None; 3];
-                random_checks(&db, &relays, &sent, &announced, false, &at).await;
-                // Above the last `batch` and `epoch_journal` row: this writer completes no journal row of the cut epoch,
-                // and no writer commits an epoch of its number.
-                number = u64::try_from(
-                    pg_count(
-                        &db,
-                        "SELECT greatest((SELECT coalesce(max(epoch), 0) FROM batch), \
-                         (SELECT coalesce(max(epoch), 0) FROM epoch_journal))",
-                    )
-                    .await,
-                )
-                .unwrap();
-                continue;
-            }
-            w.commit(&epoch).await.unwrap();
-            map.confirm(number);
-            random_checks(&db, &relays, &sent, &announced, true, &at).await;
+    /// Sends `epoch` once for each step of `faults`, refused at that step, with `check` after each try and whether it
+    /// was acknowledged all the same: a step with no row refuses nothing. The next try goes on where the last one was
+    /// refused. Returns how many tries failed.
+    async fn refused(
+        db: &TempDb,
+        w: &mut Writer,
+        epoch: &Epoch,
+        faults: &[&str],
+        mut check: impl FnMut(&Facts, bool),
+    ) -> usize {
+        let mut failed = 0;
+        for step in faults {
+            refuse_step(db, step, true).await;
+            let acked = w.commit(epoch).await.is_ok();
+            check(&Facts::read(db).await, acked);
+            refuse_step(db, step, false).await;
+            failed += usize::from(!acked);
         }
-        // At least one epoch: after a crash in the last round, the first epoch of the new writer clears `pinned`.
+        failed
+    }
+
+    /// The highest epoch number that a dead writer used. Above it, the next writer completes no journal row of the cut
+    /// epoch, and no writer commits an epoch of its number.
+    async fn last_number(db: &TempDb) -> u64 {
+        let last = pg_count(
+            db,
+            "SELECT greatest((SELECT coalesce(max(epoch), 0) FROM batch), \
+             (SELECT coalesce(max(epoch), 0) FROM epoch_journal))",
+        );
+        u64::try_from(last.await).unwrap()
+    }
+
+    /// Commits epochs from `number` on until no row is cold or held. At least one: after a crash in the last round, the
+    /// first epoch of the new writer clears `pinned`.
+    async fn drain(w: &mut Writer, cold: &mut Cold, mut number: u64, now: i64, recv: i64) {
         loop {
-            number += 1;
             let mut epoch = testkit::epoch(number);
             cold.fill(&mut epoch, now, true);
             testkit::seal(&mut epoch, now, recv);
@@ -1341,11 +1234,228 @@ mod chain {
             if cold.is_empty() {
                 break;
             }
+            number += 1;
         }
-        random_checks(&db, &relays, &sent, &announced, true, "drained").await;
+    }
+
+    /// The checks of a random epoch, after a refused commit and after an acknowledged one: no final row before a row
+    /// of its relay received in its window; each `neg` announcement `(id, relay)` keeps its `wanted` row or has its
+    /// sighting; after an acknowledgement, each `pinned` is the oldest row of its relay that is neither in the record
+    /// nor lost; and the invariants of `Facts`.
+    fn random_checks(
+        facts: &Facts,
+        relays: &[RelayId],
+        sent: &[Sent],
+        announced: &[(String, usize)],
+        acked: bool,
+        at: &str,
+    ) {
+        for (id, k) in announced {
+            let key = (id.clone(), relays[*k].0);
+            assert!(
+                facts.wanted.contains(&key) || facts.present.contains_key(&key),
+                "{at}: the announcement {key:?} has neither its wanted row nor its sighting"
+            );
+        }
+        // The receive times of the rows of each relay that are not in the record, each with whether a crash lost it.
+        let mut absent: Vec<Vec<(i64, bool)>> = vec![Vec::new(); relays.len()];
+        for s in sent {
+            let key = (s.id.clone(), relays[s.relay].0);
+            if !facts.present.contains_key(&key) {
+                absent[s.relay].push((s.recv, s.lost));
+            }
+        }
+        for (relay, rows) in relays.iter().zip(&absent) {
+            for f in facts.finals.iter().filter(|f| f.relay == relay.0) {
+                for (recv, _) in rows {
+                    assert!(
+                        !(f.started_ms..f.ended_ms).contains(recv),
+                        "{at}: the final row {} of {relay:?}, which ends at {}, before its row at {recv}",
+                        f.id,
+                        f.ended_ms
+                    );
+                }
+            }
+            if acked {
+                let oldest = rows.iter().filter(|r| !r.1).map(|r| r.0).min();
+                let pinned = facts.cursor(*relay, "live").1;
+                assert_eq!(pinned, oldest, "{at}: the pinned time of {relay:?}");
+            }
+        }
+        facts.assert_invariants(acked, at);
+    }
+
+    // Property: the order of `cold_flush_and_session_order` over random epochs (`rounds::rounds`) of hot and cold rows,
+    // known copies and `neg` announcements of earlier events, sessions and moves, with hot months that turn on and off
+    // inside an epoch, up to three refused steps and some crashes: a final row is never in the record before a row of its
+    // relay received in its window, `pinned` is the receive time of the oldest row of its relay not in the record, no
+    // session ends beyond W, no cursor is beyond the record and no sighting is without its body; at the end `doctor`
+    // finds nothing broken. Source of truth: the rows the test sent, the rows read by SQL with the rules of
+    // docs/spec/data.md#write-chain, and `bigbrotr doctor` (lane store-ops).
+    #[tokio::test]
+    async fn random_epochs() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, RELAYS).await;
+        let starts = month_starts(&db, &RANDOM_MONTHS).await;
+        let base = synthetic(1).remove(0);
+        let (mut w, mut cold) = random_writer(&db).await;
+        let mut runner = draws();
+        // Per relay: whether its open session ends, or one opens.
+        let strategy = random(prop::collection::vec(any::<bool>(), RELAYS));
+        let mut sent: Vec<Sent> = Vec::new();
+        // Each `neg` announcement `(id, relay)`: its `wanted` row, written first, is deleted by a move after it.
+        let mut announced: Vec<(String, usize)> = Vec::new();
+        // Each event sent new, and the relay that brought it.
+        let mut bodies: Vec<(Event, usize)> = Vec::new();
+        let mut map = Map::new();
+        let mut open: [Option<(u64, i64)>; RELAYS] = [None; RELAYS];
+        // As collect takes them: `doctor` holds the ids of `sessions` against the sequence.
+        let mut ids = w.session_ids();
+        let (mut now, mut recv, mut number) = (CLOCK0, RECV0, 0);
+        let mut failed = 0;
+        // Not 40: the rarest seeded bug, a `pinned` time that no epoch clears after a crash, comes up once in 10 rounds
+        // (16 seeds, the latest in round 26); a buffer that waits while its month is hot, once in 4.
+        let rounds = rounds::rounds(80);
+        for step in 0..rounds {
+            let c = strategy.new_tree(&mut runner).unwrap().current();
+            let at = format!("step {step}: {c:?}");
+            let before = sent.len();
+            number += 1;
+            now += c.advance_ms;
+            let mut epoch = testkit::epoch(number);
+            // Per relay: the ids that it announces in this epoch.
+            let mut wants: [Vec<[u8; 32]>; RELAYS] = Default::default();
+            for (ops, sessions) in &c.bursts {
+                for op in ops {
+                    let (e, k, neg) = match op {
+                        &Op::Copy(k, m) => {
+                            let e = month_event(&base, starts[m], bodies.len(), 40);
+                            bodies.push((e.clone(), k));
+                            (e, k, false)
+                        }
+                        Op::Again(i, off, neg) if !bodies.is_empty() => {
+                            let (e, first) =
+                                &bodies[bodies.len() - 1 - i.index(bodies.len().min(4))];
+                            (e.clone(), (first + off) % RELAYS, *neg)
+                        }
+                        Op::Again(..) => continue,
+                        Op::Hot(months) => {
+                            cold.set_hot(Hot::History(months.iter().copied().collect()));
+                            continue;
+                        }
+                    };
+                    // A relay that already has a sighting of the id, not lost, adds no row.
+                    let id = id_hex(&e);
+                    if sent.iter().any(|s| s.id == id && s.relay == k && !s.lost) {
+                        continue;
+                    }
+                    let relay = relays[k];
+                    recv += 1;
+                    if neg {
+                        let Some(known) = map.known_id(&e.id) else {
+                            continue;
+                        };
+                        wants[k].push(e.id.0);
+                        cold.announced(&mut epoch, known, relay, Access::Anon, recv, now);
+                        cold.cursor(
+                            &mut epoch,
+                            CursorMove {
+                                relay,
+                                stream: Stream::History,
+                                pos: Change::Keep,
+                                pinned: Change::Keep,
+                                wanted: vec![e.id],
+                            },
+                        );
+                        announced.push((id.clone(), k));
+                    } else {
+                        let a = known_copy(&e, relay, recv);
+                        let seen = map.enter(&a, number, bigbrotr_store::dedupe::Hold::Arrival);
+                        cold.copy(&mut epoch, a, seen, permit(), now);
+                    }
+                    sent.push(Sent {
+                        id,
+                        relay: k,
+                        recv,
+                        lost: false,
+                    });
+                }
+                for k in (0..RELAYS).filter(|&k| sessions[k]) {
+                    recv += 1;
+                    let Some((id, started)) = open[k].take() else {
+                        let id = ids.next().await.unwrap().0;
+                        open[k] = Some((id, recv));
+                        let row = SessionRow {
+                            started_ms: recv,
+                            ..session(id, relays[k], 0, 1, Status::Open)
+                        };
+                        cold.session(&mut epoch, row, Change::Keep);
+                        continue;
+                    };
+                    let t_from = 1_700_000_000 + id;
+                    let row = SessionRow {
+                        started_ms: started,
+                        ended_ms: recv,
+                        ..session(id, relays[k], t_from, t_from + 1, Status::Ok)
+                    };
+                    cold.session(&mut epoch, row, Change::Keep);
+                    cold.cursor(&mut epoch, history(relays[k], t_from));
+                }
+            }
+            for (relay, want) in relays
+                .iter()
+                .zip(&wants)
+                .filter(|(_, want)| !want.is_empty())
+            {
+                let relay = i32::try_from(relay.0).unwrap();
+                wanted::insert(
+                    db.postgres(),
+                    relay,
+                    std::time::SystemTime::UNIX_EPOCH,
+                    want,
+                )
+                .await
+                .unwrap();
+            }
+            cold.fill(&mut epoch, now, false);
+            testkit::seal(&mut epoch, now, recv);
+            failed += refused(&db, &mut w, &epoch, &c.faults, |facts, acked| {
+                random_checks(facts, &relays, &sent, &announced, acked, &at);
+            })
+            .await;
+            // A run can draw no crash, and a crash can lose no row: until one did, the first epoch of the second half
+            // that has rows of its own and no refused step crashes too.
+            let due = step >= rounds / 2 && !sent.iter().any(|s| s.lost);
+            if c.crash || due && c.faults.is_empty() && sent.len() > before {
+                // The writer dies with the sealed epoch and the cold rows: what the record lacks now is lost.
+                let present = Facts::read(&db).await.present;
+                for s in &mut sent {
+                    s.lost = !present.contains_key(&(s.id.clone(), relays[s.relay].0));
+                }
+                drop((w, cold));
+                (w, cold) = random_writer(&db).await;
+                ids = w.session_ids();
+                map = Map::new();
+                w.close_open_sessions().await.unwrap();
+                open = [None; RELAYS];
+                let facts = Facts::read(&db).await;
+                random_checks(&facts, &relays, &sent, &announced, false, &at);
+                number = last_number(&db).await;
+                continue;
+            }
+            w.commit(&epoch).await.unwrap();
+            map.confirm(number);
+            let facts = Facts::read(&db).await;
+            random_checks(&facts, &relays, &sent, &announced, true, &at);
+        }
+        drain(&mut w, &mut cold, number + 1, now, recv).await;
+        let facts = Facts::read(&db).await;
+        random_checks(&facts, &relays, &sent, &announced, true, "drained");
+        assert_eq!(broken(&db).await, []);
         assert!(sent.iter().any(|s| s.lost), "no crash lost a row");
         assert!(sent.len() > bodies.len(), "no event came again");
         assert!(!announced.is_empty(), "no neg announcement");
+        assert!(failed > 0, "no refused step");
     }
 
     /// The live `pos` of `relay` by SQL: `None` with no position or no cursor row.
@@ -1507,246 +1617,190 @@ mod chain {
         assert_eq!(broken(&db).await, []);
     }
 
-    /// The changes that the test sent for one cursor column, in order, after the value before any change (`None`),
-    /// and the place of the committed one.
+    /// The changes that the test sent for one cursor column, in order, each with the session whose final row brings it,
+    /// and how many of them are committed.
+    #[derive(Default)]
     struct Column {
-        sent: Vec<Option<i64>>,
-        at: usize,
+        sent: Vec<(u64, Option<i64>)>,
+        committed: usize,
     }
 
     impl Column {
-        fn new() -> Column {
-            Column {
-                sent: vec![None],
-                at: 0,
+        /// The committed value `value` is the last committed change, NULL before the first. An acknowledged epoch
+        /// (`acked`) commits the changes of the final rows it wrote, so then the final rows in the record are an
+        /// unbroken first part of those sent.
+        fn check(&mut self, finals: &BTreeSet<u64>, value: Option<i64>, acked: bool, what: &str) {
+            if acked {
+                let written = |c: &(u64, Option<i64>)| finals.contains(&c.0);
+                self.committed = self.sent.iter().take_while(|c| written(c)).count();
+                if let Some(c) = self.sent[self.committed..].iter().find(|c| written(c)) {
+                    let first = self.sent[self.committed];
+                    panic!("{what}: the change {c:?} passed {first:?}, sent before it");
+                }
             }
-        }
-
-        /// The committed value: a change at or after the one committed before, never an earlier one. A NULL takes the
-        /// first clear that fits, so a later set that went back would find no place.
-        fn committed(&mut self, value: Option<i64>, what: &str) {
-            let at = (self.at..self.sent.len())
-                .find(|&i| self.sent[i] == value)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{what}: {value:?} is not a change at or after {} of {:?}",
-                        self.at, self.sent
-                    )
-                });
-            self.at = at;
+            let last = self.sent[..self.committed].last().and_then(|c| c.1);
+            assert_eq!(value, last, "{what}, after {} changes", self.committed);
         }
 
         /// A crash: the changes after the committed one are lost.
         fn crashed(&mut self) {
-            self.sent.truncate(self.at + 1);
+            self.sent.truncate(self.committed);
         }
     }
 
-    /// The final rows of a random epoch: (relay, what, how far its `ended` lies before the newest receive time). What:
-    /// 0 a live gap start, 1 a live clear, 2 a history session and its history move.
-    #[derive(Clone, Debug)]
-    struct Moves {
-        ops: Vec<Op>,
-        finals: Vec<(usize, u8, i64)>,
-        advance_ms: i64,
-        fault: Option<usize>,
-        crash: bool,
+    /// A final row of a random epoch: (relay, what, how far its `ended` lies before the newest receive time). What: 0 a
+    /// live gap start, 1 a live clear, 2 a history session and its history move.
+    fn finals() -> impl Strategy<Value = Vec<(usize, u8, i64)>> {
+        prop::collection::vec((0..RELAYS, 0..3u8, 0..40i64), 0..16)
     }
 
-    fn moves() -> impl Strategy<Value = Moves> {
-        (
-            prop::collection::vec(op(), 0..12),
-            prop::collection::vec((0..3usize, 0..3u8, 0..40i64), 0..6),
-            prop_oneof![Just(2_000i64), 0..400_000i64],
-            prop::option::weighted(0.3, 0..FAULTS.len()),
-            prop::bool::weighted(0.03),
-        )
-            .prop_map(|(ops, finals, advance_ms, fault, crash)| Moves {
-                ops,
-                finals,
-                advance_ms,
-                fault,
-                crash,
-            })
-    }
-
-    // Property: over 200 random epochs (`rounds::rounds`) of hot and cold rows, with a refused step or none and some
+    // Property: over random epochs (`rounds::rounds`) of hot and cold rows, with up to three refused steps and some
     // crashes, final rows that move the live `pos` (each set with its own value, or a clear) or a history cursor,
     // whose `ended` lies up to 40 ms before the newest row (so a later row often has the earlier `ended`, and rows
-    // wait for cold rows), the committed value of each cursor column never goes back to an earlier change; after the
-    // last epoch, with no row held, it is the last change sent. A crash loses only the changes after the committed
-    // one. After each acknowledgement `doctor` finds no session beyond data and no cursor beyond acknowledged data.
-    // Restricted: the writer is the user `collect`. Source of truth: the list of changes that the test sent, in its
-    // order (docs/spec/flow.md#move-order), against the `cursor` rows read by SQL; the invariants of `bigbrotr
-    // doctor`.
+    // wait for cold rows), the final rows in the record are for each cursor column an unbroken first part of those
+    // sent, and its committed value is the change of the last of them, so it never goes back to an earlier change;
+    // after the last epoch, with no row held, it is the last change sent. A crash loses only the changes after the
+    // committed one. No session ends beyond W, no cursor is beyond the record and no sighting is without its body; at
+    // the end `doctor` finds nothing broken. Restricted: the writer is the user `collect`. Source of truth: the list of
+    // changes that the test sent, in its order (docs/spec/flow.md#move-order), against the `sessions` and `cursor` rows
+    // read by SQL; the rows read by SQL with the rules of docs/spec/data.md#write-chain, and `bigbrotr doctor` (lane
+    // store-ops).
     #[tokio::test]
     async fn moves_never_go_back() {
         let db = TempDb::without_fsync().await;
-        let relays = relays(&db, 3).await;
+        let relays = relays(&db, RELAYS).await;
         let starts = month_starts(&db, &RANDOM_MONTHS).await;
         let base = synthetic(1).remove(0);
         let (mut w, mut cold) = random_writer(&db).await;
         let mut runner = draws();
-        let strategy = moves();
-        let mut live: Vec<Column> = (0..3).map(|_| Column::new()).collect();
-        let mut hist: Vec<Column> = (0..3).map(|_| Column::new()).collect();
-        let mut last_end = [i64::MIN; 3];
-        let (mut bodies, mut crashes, mut passed, mut behind) = (Vec::new(), 0, 0, 0);
-        let (mut now, mut recv, mut number, mut next_session, mut t_from) =
-            (CLOCK0, RECV0, 0, 300, 1_700_000_000);
+        let strategy = random(finals());
+        let mut live: [Column; RELAYS] = Default::default();
+        let mut hist: [Column; RELAYS] = Default::default();
+        let mut last_end = [i64::MIN; RELAYS];
+        let (mut bodies, mut crashes, mut passed, mut behind, mut failed) =
+            (Vec::new(), 0, 0, 0, 0);
+        let mut ids = w.session_ids();
+        let (mut now, mut recv, mut number, mut t_from) = (CLOCK0, RECV0, 0, 1_700_000_000);
 
-        // Reads each column by SQL and checks it against the changes sent.
-        async fn check(
-            db: &TempDb,
-            relays: &[RelayId],
-            live: &mut [Column],
-            hist: &mut [Column],
-            at: &str,
-        ) {
-            for (k, &relay) in relays.iter().enumerate() {
-                live[k].committed(live_pos(db, relay).await, &format!("{at}: live {k}"));
-                let h = db.store().cursor(relay, Stream::History).await.unwrap();
-                hist[k].committed(h, &format!("{at}: history {k}"));
-            }
-        }
+        // Checks each column against the changes sent, and the invariants of `Facts`.
+        let check =
+            |facts: &Facts, live: &mut [Column], hist: &mut [Column], acked: bool, at: &str| {
+                let finals = facts.finals.iter().map(|f| f.id).collect();
+                for (k, &relay) in relays.iter().enumerate() {
+                    let (pos, _) = facts.cursor(relay, "live");
+                    live[k].check(&finals, pos, acked, &format!("{at}: live {k}"));
+                    let (pos, _) = facts.cursor(relay, "history");
+                    hist[k].check(&finals, pos, acked, &format!("{at}: history {k}"));
+                }
+                facts.assert_invariants(acked, at);
+            };
 
-        // Not 50: a held row that passes an earlier one of its cursor (two seeded bugs) got through 50 rounds in 2 runs
-        // of 6.
-        let rounds = rounds::rounds(200);
+        // Not 30: a held live row that passes an earlier one of its cursor, seeded, comes up once in 7 rounds (16 seeds,
+        // the latest in round 13).
+        let rounds = rounds::rounds(60);
         for step in 0..rounds {
             let c = strategy.new_tree(&mut runner).unwrap().current();
             let at = format!("step {step}: {c:?}");
             number += 1;
             now += c.advance_ms;
             let mut epoch = testkit::epoch(number);
-            for op in &c.ops {
-                let (e, k) = match op {
-                    &Op::Copy(k, m) => {
-                        let e = month_event(&base, starts[m], bodies.len(), 40);
-                        bodies.push((e.clone(), k));
-                        (e, k)
-                    }
-                    Op::Again(i, off, _) if !bodies.is_empty() => {
-                        let (e, first) = &bodies[bodies.len() - 1 - i.index(bodies.len().min(4))];
-                        (e.clone(), (first + off) % 3)
-                    }
-                    Op::Again(..) => continue,
-                    Op::Hot(m) => {
-                        let m = m.map(|m| RANDOM_MONTHS[m]);
-                        cold.set_hot(Hot::History(m.into_iter().collect()));
+            for (ops, finals) in &c.bursts {
+                for op in ops {
+                    let (e, k) = match op {
+                        &Op::Copy(k, m) => {
+                            let e = month_event(&base, starts[m], bodies.len(), 40);
+                            bodies.push((e.clone(), k));
+                            (e, k)
+                        }
+                        Op::Again(i, off, _) if !bodies.is_empty() => {
+                            let (e, first) =
+                                &bodies[bodies.len() - 1 - i.index(bodies.len().min(4))];
+                            (e.clone(), (first + off) % RELAYS)
+                        }
+                        Op::Again(..) => continue,
+                        Op::Hot(months) => {
+                            cold.set_hot(Hot::History(months.iter().copied().collect()));
+                            continue;
+                        }
+                    };
+                    recv += 1;
+                    let a = known_copy(&e, relays[k], recv);
+                    cold.copy(&mut epoch, a, Seen::New, permit(), now);
+                }
+                for &(k, what, back) in finals {
+                    recv += 1;
+                    let id = ids.next().await.unwrap().0;
+                    let ended = recv - back;
+                    if what == 2 {
+                        t_from += 1;
+                        let row = SessionRow {
+                            started_ms: ended - 1,
+                            ended_ms: ended,
+                            ..session(id, relays[k], t_from, t_from + 1, Status::Ok)
+                        };
+                        cold.session(&mut epoch, row, Change::Keep);
+                        cold.cursor(&mut epoch, history(relays[k], t_from));
+                        hist[k]
+                            .sent
+                            .push((id, Some(i64::try_from(t_from).unwrap())));
                         continue;
                     }
-                };
-                recv += 1;
-                cold.copy(
-                    &mut epoch,
-                    known_copy(&e, relays[k], recv),
-                    Seen::New,
-                    permit(),
-                    now,
-                );
-            }
-            for &(k, what, back) in &c.finals {
-                recv += 1;
-                next_session += 1;
-                let ended = recv - back;
-                if what == 2 {
-                    t_from += 1;
+                    if ended < last_end[k] {
+                        passed += 1;
+                    }
+                    last_end[k] = last_end[k].max(ended);
+                    let pos = if what == 0 {
+                        Change::Set(recv)
+                    } else {
+                        Change::Clear
+                    };
                     let row = SessionRow {
                         started_ms: ended - 1,
-                        ended_ms: ended,
-                        ..session(next_session, relays[k], t_from, t_from + 1, Status::Ok)
+                        ..live_final(id, relays[k], ended)
                     };
-                    cold.session(&mut epoch, row, Change::Keep);
-                    cold.cursor(&mut epoch, history(relays[k], t_from));
-                    hist[k].sent.push(Some(i64::try_from(t_from).unwrap()));
-                    continue;
+                    cold.session(&mut epoch, row, pos);
+                    live[k].sent.push((id, (what == 0).then_some(recv)));
                 }
-                if ended < last_end[k] {
-                    passed += 1;
-                }
-                last_end[k] = last_end[k].max(ended);
-                let pos = if what == 0 {
-                    Change::Set(recv)
-                } else {
-                    Change::Clear
-                };
-                cold.session(
-                    &mut epoch,
-                    SessionRow {
-                        started_ms: ended - 1,
-                        ..live_final(next_session, relays[k], ended)
-                    },
-                    pos,
-                );
-                live[k].sent.push((what == 0).then_some(recv));
             }
             cold.fill(&mut epoch, now, false);
             testkit::seal(&mut epoch, now, recv);
-            if let Some(f) = c.fault {
-                refuse_step(&db, FAULTS[f], true).await;
-                let _ = w.commit(&epoch).await;
-                check(&db, &relays, &mut live, &mut hist, &at).await;
-                refuse_step(&db, FAULTS[f], false).await;
-            }
-            // One run of 440 draws no crash, so one crash is sure.
+            failed += refused(&db, &mut w, &epoch, &c.faults, |facts, acked| {
+                check(facts, &mut live, &mut hist, acked, &at);
+            })
+            .await;
+            // A run can draw no crash, so one crash is sure.
             if c.crash || crashes == 0 && step == rounds / 2 {
                 // The writer dies with the sealed epoch and its held rows: the changes not committed are lost.
-                check(&db, &relays, &mut live, &mut hist, &at).await;
+                let facts = Facts::read(&db).await;
+                check(&facts, &mut live, &mut hist, false, &at);
                 for col in live.iter_mut().chain(hist.iter_mut()) {
                     col.crashed();
                 }
                 crashes += 1;
                 drop((w, cold));
                 (w, cold) = random_writer(&db).await;
-                number = u64::try_from(
-                    pg_count(
-                        &db,
-                        "SELECT greatest((SELECT coalesce(max(epoch), 0) FROM batch), \
-                         (SELECT coalesce(max(epoch), 0) FROM epoch_journal))",
-                    )
-                    .await,
-                )
-                .unwrap();
+                ids = w.session_ids();
+                number = last_number(&db).await;
                 continue;
             }
             w.commit(&epoch).await.unwrap();
-            check(&db, &relays, &mut live, &mut hist, &at).await;
+            let facts = Facts::read(&db).await;
+            check(&facts, &mut live, &mut hist, true, &at);
             behind += live
                 .iter()
                 .chain(&hist)
-                .filter(|col| col.at + 1 < col.sent.len())
+                .filter(|col| col.committed < col.sent.len())
                 .count();
-            let invariants = invariants(&db).await;
-            for name in ["sessions_beyond_data", "cursors_beyond_acknowledged"] {
-                assert!(
-                    invariants.contains(&(name, 0)),
-                    "{at}: {name}: {invariants:?}"
-                );
-            }
         }
-        // At least one epoch: after a crash in the last round, the first epoch of the new writer clears `pinned`.
-        loop {
-            number += 1;
-            let mut epoch = testkit::epoch(number);
-            cold.fill(&mut epoch, now, true);
-            testkit::seal(&mut epoch, now, recv);
-            w.commit(&epoch).await.unwrap();
-            if cold.is_empty() {
-                break;
-            }
-        }
-        check(&db, &relays, &mut live, &mut hist, "drained").await;
+        drain(&mut w, &mut cold, number + 1, now, recv).await;
+        let facts = Facts::read(&db).await;
+        check(&facts, &mut live, &mut hist, true, "drained");
         for (k, col) in live.iter().chain(&hist).enumerate() {
-            assert_eq!(
-                col.sent[col.at],
-                *col.sent.last().unwrap(),
-                "column {k}: {:?}",
-                col.sent
-            );
+            assert_eq!(col.committed, col.sent.len(), "column {k}: {:?}", col.sent);
         }
         assert_eq!(broken(&db).await, []);
         assert!(crashes > 0, "no crash");
+        assert!(failed > 0, "no refused step");
         assert!(
             passed > 0,
             "no live row with an earlier end than a row sent before it"
