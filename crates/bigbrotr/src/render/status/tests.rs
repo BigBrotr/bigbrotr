@@ -113,6 +113,7 @@ pub(in crate::render) fn stages() -> CollectDoc {
         live_pool_bytes: 152_000_000,
         cold_quota_bytes: 512_000_000,
         new_connections_per_s: 20,
+        wanted_max: 2_308_752,
     };
     doc
 }
@@ -125,6 +126,7 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
     let store = &mut g.stages["store"];
     store["disk_free_min_bytes"] = json!(31_000_000_000_u64);
     store["delayed_inserts"] = json!(0);
+    store["wanted_max"] = json!(2_308_752);
     store["credit_zero_since_ms"] = json!(NOW - 41 * 60_000);
     store["most_parts"] = json!({ "table": "sightings", "partition": "202705" });
     let mut doc = build(&rows(g), &derived(), NOW).unwrap().history_part();
@@ -377,6 +379,7 @@ fn largest_stages() -> CollectDoc {
     doc.epoch = i64::try_from(LARGEST).ok();
     (doc.credit_bytes, doc.marked_days) = (1, LARGEST);
     doc.collect.as_mut().unwrap().governor.wanted = LARGEST;
+    doc.limits.wanted_max = LARGEST;
     doc
 }
 
@@ -417,7 +420,7 @@ fn first_screen_fits() {
     let c = months.collect.as_mut().unwrap();
     (c.state, c.heartbeat_age_s) = (RoleState::Stale, LARGEST);
     let mut held = slow_history();
-    held.wanted = LARGEST;
+    (held.wanted, held.wanted_max) = (LARGEST, LARGEST);
     held.held_by = vec![Input::Transfer];
     // Live alone uses the rest of the month: the longest sentence.
     held.transfer = Some(DayTransfer {

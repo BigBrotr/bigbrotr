@@ -14,9 +14,7 @@ use super::{LABEL, last_tick, memory_high, memory_use, no_state, runs, start, st
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
-use crate::status::stages::{
-    DEDUPE_FALLBACK, PARTS_HOT, PARTS_STOP, Stages, WANTED_HOT, at_bandwidth,
-};
+use crate::status::stages::{DEDUPE_FALLBACK, PARTS_HOT, PARTS_STOP, Stages, at_bandwidth};
 
 /// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
 const COLUMNS: [usize; 4] = [10, 18, 8, 18];
@@ -185,7 +183,11 @@ fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
                 one(&or_dash(wanted, |w| {
                     format!("{} ids/s", n(whole(w.fetch_per_s)))
                 })),
-                meter(style, ratio(g.wanted, WANTED_HOT), &n(WANTED_HOT)),
+                meter(
+                    style,
+                    ratio(g.wanted, doc.limits.wanted_max),
+                    &n(doc.limits.wanted_max),
+                ),
             ],
         ));
     }
@@ -398,14 +400,14 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
         &[vec![
             format!(
                 "admission {}",
-                or_dash(lag.admit_s, |v| format!("{v:.2} s"))
+                or_dash(lag.admit_s, |v| format!("{v:.2} s (p95)"))
             ),
             format!(
                 "locators {}",
-                or_dash(lag.derived_s, |v| format!("{v:.1} s"))
+                or_dash(lag.derived_s, |v| format!("{v:.1} s (p95)"))
             ),
             format!(
-                "live {} behind (p95)",
+                "live {} behind",
                 or_dash(lag.live_p95_s, |v| format!("{v:.1} s"))
             ),
         ]],

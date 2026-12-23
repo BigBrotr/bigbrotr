@@ -298,7 +298,7 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
         } else {
             String::new()
         };
-        format!("live {lag:.1} s behind (p95){late}")
+        format!("live {lag:.1} s behind{late}")
     });
     let work = std::iter::once(format!("{:.1} events/s new", c.ingest.events_per_s))
         .chain(lag)

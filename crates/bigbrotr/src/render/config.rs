@@ -197,7 +197,7 @@ fn value_text(v: &Setting, relays: u64, style: &Style) -> (String, Vec<String>) 
             format!("{} → from {day}", v.written)
         }
         ("collect.kinds.encrypted", _) => {
-            let kinds = format!("→ {}", kinds::runs(kinds::ENCRYPTED));
+            let kinds = format!("→ {}", kinds::encrypted());
             return (v.written.clone(), vec![kinds]);
         }
         ("ephemeral kinds", Value::String(level)) => format!("{level} → 20000-29999"),

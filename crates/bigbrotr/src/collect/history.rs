@@ -39,7 +39,8 @@
 //! is of an earlier run.
 //!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
-//! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
+//! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session,
+//! and puts a window that failed its check after the others of its relay (`Ladder::turn`).
 //!
 //! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) also reads its
 //! history sessions that ended refused or covered a window and the asked windows of its closed live recoveries: from
@@ -92,7 +93,7 @@ use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::registry;
 use super::spot;
 use super::stages;
-use crate::config;
+use crate::config::{self, WantedRows};
 use crate::date::{now_ms, unix_ms, unix_s};
 
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
@@ -159,6 +160,7 @@ pub(super) struct Setup {
     pub(super) every: Duration,
     pub(super) clock: Clock,
     pub(super) room: Room,
+    pub(super) wanted: WantedRows,
 }
 
 /// What the dedupe map may hold, in bytes: two rows of the collector share (docs/spec/flow.md#permits, "How the
@@ -224,12 +226,29 @@ struct Sweep {
     gave: bool,
     /// A request of the sweep went out with an id since that pass began.
     sent: bool,
+    /// That pass found rows of relays that collect does not read: the next one starts without a rest, as those rows
+    /// go.
+    left: bool,
     /// The end of the last pass on the plan clock, plus `SWEEP_REST`: unless that pass `gave` and a request was
-    /// `sent`, no pass starts before.
+    /// `sent`, or it `left` rows, no pass starts before.
     rest: Option<SystemTime>,
     /// One session for each relay, for the life of the runner: the stage deletes the rows of each body of it
     /// (`Hub::sweep`).
     sessions: HashMap<RelayId, SessionId>,
+    /// The rows of relays that collect does not read, as the pages of this step found them.
+    unread: BTreeMap<RelayId, Vec<EventId>>,
+    /// The delete of such rows, on a task of its own, and its relays: none of them gets an actor before it ends, as it
+    /// would take the rows of a new session (`Store::unwant`, "The order of the caller").
+    delete: JoinSet<()>,
+    deletes: BTreeSet<RelayId>,
+}
+
+impl Sweep {
+    /// The delete of the rows of relays that collect does not read runs.
+    fn deleting(&mut self) -> bool {
+        while self.delete.try_join_next().is_some() {}
+        !self.delete.is_empty()
+    }
 }
 
 /// A window that the dedupe map holds for the plan.
@@ -326,6 +345,8 @@ pub(super) struct Runner {
     served: BTreeMap<RelayId, u64>,
     /// The relays that walk no history at the last read of the registry (`plan::walked_by_reference`).
     walked: HashSet<RelayId>,
+    /// The relays that collect reads by the last read of the registry; `None` before the first.
+    collected: Option<HashSet<RelayId>>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
     sweep: Sweep,
@@ -362,6 +383,7 @@ impl Runner {
             written: HashMap::new(),
             served: BTreeMap::new(),
             walked: HashSet::new(),
+            collected: None,
             ready: Vec::new(),
             sweep: Sweep::default(),
             now: SystemTime::UNIX_EPOCH,
@@ -450,10 +472,10 @@ impl Runner {
             // After the plan: a relay whose NEG session starts now keeps its rows for it.
             let sweep = &mut self.sweep;
             if sweep.at.is_none()
-                && ((sweep.gave && sweep.sent) || sweep.rest.is_none_or(|t| now >= t))
+                && (sweep.left || (sweep.gave && sweep.sent) || sweep.rest.is_none_or(|t| now >= t))
             {
                 sweep.at = Some(None);
-                (sweep.gave, sweep.sent) = (false, false);
+                (sweep.gave, sweep.sent, sweep.left) = (false, false, false);
             }
             self.sweep().await;
         }
@@ -512,6 +534,10 @@ impl Runner {
         let at_u = u64::try_from(at).unwrap_or(0);
         for stop in registry::stops(&running, &states, at_u) {
             self.stop_relay(stop).await;
+        }
+        self.collected = Some(start.iter().map(|(relay, ..)| *relay).collect());
+        if self.sweep.deleting() {
+            start.retain(|(relay, ..)| !self.sweep.deletes.contains(relay));
         }
         let new: Vec<RelayId> = {
             let actors = read_actors(&self.parts.actors);
@@ -766,7 +792,14 @@ impl Runner {
                 .and_then(|p| u64::try_from(p).ok())
                 .into_iter()
                 .chain(self.pos.get(&relay).copied())
-                .min();
+                .min()
+                // A failed window held the cursor back before a restart (`Ladder::failed_above`): a session covered
+                // seconds that no live recovery asked, and moved nothing. The range goes up to the clock again, also
+                // when an older window was refused.
+                .or_else(|| {
+                    let asked = recovered.get(&relay).map_or(&[][..], Vec::as_slice);
+                    plan::newest_gap(covered.get(&relay)?, asked).map(|_| clock)
+                });
             if let Some(c) = cursor {
                 self.pos.insert(relay, c);
             }
@@ -814,6 +847,9 @@ impl Runner {
             credit: self.parts.credit.get(),
             slots: read_actors(&self.parts.actors).len(),
             nip77: *self.parts.neg.borrow() == Neg::MayStart,
+            // Half the cap: a session at the cap adds no row and covers nothing (`admit::Bounds`), so each one starts
+            // with room for as many rows as its relay has.
+            wanted_start: self.setup.wanted.per_relay.div_ceil(2),
             memory: self.memory_left(),
             floor: plan::floor(self.setup.room.windows, self.cut, clock),
             density: Vec::new(),
@@ -832,7 +868,13 @@ impl Runner {
         self.parts
             .tally
             .history(inputs.relays.iter().map(|r| r.id).collect(), left, &holding);
-        inputs.relays.retain(|r| asked.contains(&r.id));
+        let mut relays = std::mem::take(&mut inputs.relays);
+        relays.retain(|r| asked.contains(&r.id));
+        for r in &mut relays {
+            self.ladder
+                .turn(r, &inputs, u64::try_from(now_ms).unwrap_or(0));
+        }
+        inputs.relays = relays;
         for step in self.windows_of(&mut inputs).await? {
             if let Assign::History {
                 relay,
@@ -1161,10 +1203,7 @@ impl Runner {
             let mut set = match held {
                 Some(set) => set,
                 // The plan's window was loaded before this relay had a session in it.
-                None => {
-                    let (store, map) = (&self.parts.store, &self.parts.map);
-                    relay_set(store, map, window, relay, self.setup.provenance).await?
-                }
+                None => relay_set(&self.parts.store, window, relay).await?,
             };
             if let Some(kinds) = &self.setup.kinds {
                 // The map holds the kind of each id of a loaded window; an id of no known kind stays, as before.
@@ -1381,9 +1420,10 @@ impl Runner {
     }
 
     /// Ends a session that waits on its wanted ids `interrupted` at `at_ms`: its open ids keep their rows. So does a
-    /// session that waits on the delete of its void rows: the delete stops first, as no statement of it may run
+    /// session that waits on the delete of its void rows: the delete stops first, as no statement of it may start
     /// after the final row, and the rows that it left stay, as those of any session that ends `interrupted`. A
-    /// statement that the store had sent still ends on its connection, before any later write of the store.
+    /// statement that the store had sent still ends; the relay has no actor then, and gets one at the earliest at the
+    /// next read of the registry.
     async fn interrupt(&mut self, session: SessionId, at_ms: i64) {
         let Some(run) = self.runs.get_mut(&session) else {
             return;
@@ -1448,20 +1488,20 @@ impl Runner {
                     started_ms: e.started_ms,
                 });
         }
+        let low = self
+            .refused
+            .get(&run.relay)
+            .into_iter()
+            .flatten()
+            .map(|r| r.top)
+            .chain(self.refused_low.get(&run.relay).copied())
+            .min();
+        let top = plan::top(self.pos.get(&run.relay).copied(), low, unix_s(self.now));
         if covered {
             self.written.entry(run.relay).or_default().push(e.window);
             // The cursor moves only down, to the bottom of a written window that starts below the top of the range:
             // a session on a recovery window at or above it moves nothing (docs/spec/collect.md#recovery-windows).
-            let low = self
-                .refused
-                .get(&run.relay)
-                .into_iter()
-                .flatten()
-                .map(|r| r.top)
-                .chain(self.refused_low.get(&run.relay).copied())
-                .min();
-            let top = plan::top(self.pos.get(&run.relay).copied(), low, unix_s(self.now));
-            if e.window.t_from < top {
+            if e.window.t_from < top && !self.ladder.failed_above(run.relay, e.window, top) {
                 self.pos.insert(run.relay, e.window.t_from);
                 moves.push(CursorMove {
                     relay: run.relay,
@@ -1471,6 +1511,12 @@ impl Runner {
                     wanted: Vec::new(),
                 });
             }
+        } else if matches!(e.status, Status::Violation | Status::Inconsistent)
+            && run.window.t_to <= top
+        {
+            // The range of a relay with no cursor ends at its first session (docs/spec/collect.md#history-asks): with
+            // no top in RAM, the seconds since would be a window to ask at each step, before the failed one.
+            self.pos.entry(run.relay).or_insert(run.window.t_to);
         }
         tracing::info!(
             relay = run.relay.0,
@@ -1503,6 +1549,7 @@ impl Runner {
                 ladder::End {
                     at_ms,
                     status,
+                    asked: run.window,
                     covered,
                     own_close: run.own_close,
                     spread,
@@ -1548,6 +1595,7 @@ impl Runner {
             ladder::End {
                 at_ms,
                 status: Status::Violation,
+                asked: Window::EMPTY,
                 covered: false,
                 own_close: false,
                 spread,
@@ -1635,9 +1683,34 @@ impl Runner {
     async fn sweep(&mut self) {
         for _ in 0..SWEEP_READS {
             if !self.sweep_page().await {
-                return;
+                break;
             }
         }
+        if !self.sweep.unread.is_empty() {
+            self.delete_unread();
+        }
+    }
+
+    /// Deletes the rows of relays that collect does not read, which the pages of this step found: nobody asks their
+    /// bodies, and `wanted` at its bound holds the NIP-77 sessions of every other relay (docs/spec/flow.md#wanted-share).
+    /// No session that they came from covered its window, so a session of the relay, active again, names their ids
+    /// again. One delete at a time: the rows that a page finds meanwhile stay for the next pass.
+    fn delete_unread(&mut self) {
+        let unread = std::mem::take(&mut self.sweep.unread);
+        let store = Arc::clone(&self.parts.store);
+        self.sweep.deletes = unread.keys().copied().collect();
+        self.sweep.delete.spawn(async move {
+            for (relay, ids) in unread {
+                match store.unwant(relay, &ids).await {
+                    Ok(rows) => {
+                        tracing::info!(relay = relay.0, rows, "wanted rows of a relay not collected deleted");
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, relay = relay.0, "wanted rows of a relay not collected stay for the next pass");
+                    }
+                }
+            }
+        });
     }
 
     /// One page of the sweep, when a pass runs, the history credit is above 0, its open rows are fewer than a page and
@@ -1647,7 +1720,8 @@ impl Runner {
     /// actor and no host pause, one open row each, so the fetch asks them in its usual order. An id is left to a NEG
     /// session of one of its relays, which may want it; to the fetch that holds it; and to a delete on the way
     /// (`Hub::leave`): so the sweep asks no body twice for one row. A page ends before its last id, whose rows may go
-    /// on in the next one; a short page ends the pass, and the next one may rest first (`SWEEP_REST`).
+    /// on in the next one; a short page ends the pass, and the next one may rest first (`SWEEP_REST`). The rows of an
+    /// id that only relays announced which collect does not read go (`delete_unread`).
     async fn sweep_page(&mut self) -> bool {
         let Some(after) = self.sweep.at else {
             return false;
@@ -1657,9 +1731,7 @@ impl Runner {
         }
         // `leave` before the waiting keys: the writer publishes its waiting keys before the Ack that takes a relay out
         // of `leave`, so a key that a delete left waiting is in one of the two reads.
-        let Some(leave) = self.parts.hub.leave() else {
-            return false;
-        };
+        let leave = self.parts.hub.leave();
         if self.parts.keys.borrow().waiting > 0 {
             return false;
         }
@@ -1709,6 +1781,9 @@ impl Runner {
                     .is_some_and(|u| self.parts.table.paused(&u).is_none())
         };
         let mut by_relay: BTreeMap<RelayId, Vec<Wanted>> = BTreeMap::new();
+        let deleting = self.sweep.deleting();
+        let mut unread = std::mem::take(&mut self.sweep.unread);
+        let mut left = false;
         let mut given = 0usize;
         for rows in page.chunk_by(|a, b| a.key.id == b.key.id) {
             let id = EventId(rows[0].key.id);
@@ -1722,6 +1797,16 @@ impl Runner {
                     .iter()
                     .any(|r| busy.contains(r) || leave.relays.contains(r))
             {
+                continue;
+            }
+            let collected = self.collected.as_ref();
+            if collected.is_some_and(|c| !relays.iter().any(|r| c.contains(r))) {
+                left = true;
+                if !deleting {
+                    for relay in relays {
+                        unread.entry(relay).or_default().push(id);
+                    }
+                }
                 continue;
             }
             let holders: Vec<RelayId> = relays.into_iter().filter(askable).collect();
@@ -1739,6 +1824,8 @@ impl Runner {
             }
         }
         tracing::debug!(rows = read, given, "sweep page");
+        self.sweep.unread = unread;
+        self.sweep.left |= left;
         self.sweep.gave |= given > 0;
         if ends {
             self.sweep.rest = Some(self.now + SWEEP_REST);
@@ -1802,7 +1889,7 @@ impl Checker {
             return Ok(Vec::new());
         }
         let window = check.stretch.window;
-        let known = relay_set(&self.store, &self.map, window, check.relay, true).await?;
+        let known = relay_set(&self.store, window, check.relay).await?;
         let map = super::admit::read_map(&self.map);
         let seed = self.spread.hash_one((check.session.0, window.t_from));
         Ok(spot::missing_known(
@@ -1815,8 +1902,8 @@ impl Checker {
 }
 
 /// The spans that `relay_set` reads `window` in, in order: each `KNOWN_READ_S` long, or 1/`KNOWN_READS` of a longer
-/// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. Every month is read by days, so a
-/// read holds the ids of one day; the window before 2020 (`plan::month`), 18,262 days that hold 1,026,522 ids in the
+/// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. Every month is read by days, so no
+/// read is longer than one of a day; the window before 2020 (`plan::month`), 18,262 days that hold 1,026,522 ids in the
 /// corpus, fewer than its worst day, is read in 32 spans: a read for each day kept the runner on empty reads for
 /// most of a minute.
 fn read_spans(window: Window) -> impl Iterator<Item = Window> {
@@ -1842,7 +1929,7 @@ fn read_length(window: Window) -> u64 {
 }
 
 /// The most that sessions in the open window `w` read beside it at once: two reads of `relay_set`, one for the start of
-/// a session and one for a spot check, each with the list of the densest span of `density`.
+/// a session and one for a spot check, each of the densest span of `density`, as if one relay gave every id of it.
 fn beside(density: &[(Window, u64)], w: Window) -> u64 {
     let length = read_length(w);
     let starts = density
@@ -1859,26 +1946,18 @@ fn beside(density: &[(Window, u64)], w: Window) -> u64 {
     (densest / (ENTRY + LISTED) * LISTED).saturating_mul(2)
 }
 
-/// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: its local set,
-/// from one read of each span of `read_spans`, which closes at once. A read holds every id of its span, of any relay,
-/// until it returns (48 B each, docs/spec/collect.md#dedupe-map), one read at a time: at most two run at once, one of
-/// the runner and one of its `Checker`. The set holds 40 B per id of the relay. The ids enter the map, where the
-/// plan's window that covers them keeps them anyway. With provenance `off`: every id of the window.
+/// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: its local set, from
+/// one read of each span of `read_spans`, which gets the rows of this relay alone (`dedupe::relay_ids`), 40 B per id. At
+/// most two run at once, one of the runner and one of its `Checker`. Only with provenance `all`: with `off` the set of
+/// each relay is every id of the open window, which the map holds.
 async fn relay_set(
     store: &Store,
-    map: &SharedMap,
     window: Window,
     relay: RelayId,
-    provenance: bool,
 ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
     let mut set = Vec::new();
     for span in read_spans(window) {
-        let read =
-            dedupe::Window::read(store, span.t_from, span.t_to, &[relay], provenance).await?;
-        let mut map = super::admit::write_map(map);
-        let id = map.load_window(read);
-        set.extend(map.local_set(id, relay).unwrap_or_default());
-        map.close_window(id);
+        set.extend(dedupe::relay_ids(store, span.t_from, span.t_to, relay).await?);
     }
     Ok(set)
 }

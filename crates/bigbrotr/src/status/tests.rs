@@ -220,6 +220,43 @@ async fn stale_collect() {
     }
 }
 
+// Property: `status` prints and judges `wanted` against the bound of the governor row, which collect takes from its
+// PostgreSQL share: one row above it is the bottleneck and holds the NIP-77 sessions, never the credit; at the bound it
+// is neither. A row of a build that wrote no bound: 5,000,000. Source of truth: docs/spec/flow.md#status ("The
+// bottleneck", step 2) and #neg; the bound of a `memory` of 9 GB in the table of #wanted-share.
+#[test]
+fn wanted_against_the_bound_of_the_row() {
+    const HOLDS: &str = "no new NIP-77 session starts until wanted ids are fetched";
+    let d = derived();
+    let at = |bound: Option<u64>, wanted: i64| {
+        let mut g = governor(NOW, Some(part(NOW)));
+        g.wanted = wanted;
+        if let Some(rows) = bound {
+            g.stages["store"]["wanted_max"] = json!(rows);
+        }
+        let v = build(&rows(g), &d, NOW).unwrap();
+        let stages = text::collect(&v.collect_part(), &PIPE);
+        let credit = text::history(&v.history_part(), &PIPE);
+        (v.doc.roles.collect.unwrap().bottleneck, stages, credit)
+    };
+    for (bound, max) in [(Some(1_142_086), 1_142_086), (None, 5_000_000)] {
+        let (bottleneck, stages, credit) = at(bound, max + 1);
+        assert_eq!(bottleneck, "wanted");
+        assert!(stages.contains(&format!("of {max}")), "{stages}");
+        let line = format!(
+            "wanted\t{}\tno new NIP-77 session above {max}\twarning:",
+            max + 1
+        );
+        assert!(credit.contains(&line), "{credit}");
+        assert!(credit.contains(HOLDS), "{credit}");
+
+        let (bottleneck, _, credit) = at(bound, max);
+        assert_eq!(bottleneck, "sockets");
+        assert!(!credit.contains(HOLDS), "{credit}");
+        assert!(credit.contains("nothing holds the credit"), "{credit}");
+    }
+}
+
 // Property: `status history` marks exactly the inputs past their threshold, and gives for each cause a sentence and a
 // command; with the cold total at its quota it names the cold rows. Source of truth: docs/spec/cli.md#status (the
 // example: parts 412 and merges 0.94 marked, chain, wanted and disk not) and docs/spec/flow.md#cold-quota.

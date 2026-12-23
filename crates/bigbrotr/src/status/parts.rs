@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::View;
-use super::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, WANTED_HOT, above};
+use super::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above};
 use crate::config::{DiskFreeMin, size};
 use crate::date::Date;
 use crate::render::form::{float, whole};
@@ -47,7 +47,8 @@ pub(crate) struct CollectDoc {
 }
 format_word!(CollectFormat, "bigbrotr.status.collect/1");
 
-/// The limits of the configuration that the stages are compared with.
+/// The limits that the stages are compared with: those of the configuration, and the bound on `wanted` that the governor
+/// of the row ran with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct StageLimits {
@@ -56,6 +57,7 @@ pub(crate) struct StageLimits {
     pub(crate) live_pool_bytes: u64,
     pub(crate) cold_quota_bytes: u64,
     pub(crate) new_connections_per_s: u64,
+    pub(crate) wanted_max: u64,
 }
 
 /// `bigbrotr.status.history/1`: how far history is, and which input of the governor holds its credit.
@@ -93,6 +95,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) delayed_inserts: Option<u64>,
     /// Ids announced by NIP-77 whose body is still missing.
     pub(crate) wanted: u64,
+    /// Above it no new NIP-77 session starts.
+    pub(crate) wanted_max: u64,
     pub(crate) disk_free_bytes: u64,
     pub(crate) history_guard_bytes: u64,
     /// The rows that wait in RAM for a cold month; null before the first tick of collect.
@@ -260,6 +264,7 @@ impl View {
                 cold_quota_bytes: self.limits.cold_quota,
                 new_connections_per_s: u64::try_from(self.limits.new_connections_per_second)
                     .unwrap_or(u64::MAX),
+                wanted_max: self.governor.wanted_max,
             },
         }
     }
@@ -285,7 +290,7 @@ impl View {
             (Input::Merges, above(g.merges, MERGES_HOT)),
             (Input::Chain, above(g.chain, CHAIN_HOT)),
             (Input::Delayed, g.delayed.is_some_and(|d| d > 0)),
-            (Input::Wanted, g.wanted > WANTED_HOT),
+            (Input::Wanted, g.wanted > g.wanted_max),
             (Input::Disk, g.guard != "none"),
             (Input::Cold, self.inputs().is_some_and(|i| i.cold_full())),
             (
@@ -317,6 +322,7 @@ impl View {
             epoch_s: float(g.epoch_ms) / 1000.0,
             delayed_inserts: g.delayed,
             wanted: g.wanted,
+            wanted_max: g.wanted_max,
             disk_free_bytes: g.disk_free,
             history_guard_bytes: g.guards().history,
             cold_bytes: c.map(|c| c.stages.writer.cold_bytes),

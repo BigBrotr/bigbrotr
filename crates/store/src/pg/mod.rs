@@ -144,8 +144,7 @@ impl Store {
     /// one row. Returns the rows added. The ids go in statements of `WANT_STATEMENT_IDS`, each one committed alone: on
     /// an error the earlier statements are kept, and the same call again adds only the rest. A statement whose
     /// connection ended runs again on a new one: when the first run committed, its rows count as kept, not added.
-    /// Every new pair is kept, also above 1,000,000 rows of the relay: that cap acts through the NIP-77 credit
-    /// (docs/spec/collect.md#limits).
+    /// Every new pair is kept: the caller holds the caps of `wanted` (docs/spec/collect.md#wanted-room).
     pub async fn want(
         &self,
         relay: RelayId,

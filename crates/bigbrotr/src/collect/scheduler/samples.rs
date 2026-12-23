@@ -210,13 +210,12 @@ mod tests {
     use bigbrotr_core::{Class, EventId, Kind, Method, Window};
     use proptest::prelude::*;
 
-    use bigbrotr_core::policy::{ENCRYPTED, Selector};
+    use bigbrotr_core::kinds::{ENCRYPTED, RESTRICTED};
+    use bigbrotr_core::policy::Selector;
     use bigbrotr_core::{KindPolicy, Level};
 
     use super::{After, Ended, Held, Known, Reservoir, class_after, elsewhere, probe_pool, random};
 
-    /// The restricted set as the table of docs/spec/collect.md#restricted lists it, not the constant of `core`.
-    const RESTRICTED: [u16; 4] = [4, 78, 1059, 30078];
     const NOW: u64 = 1_797_336_000;
     const DAY: u64 = 86_400;
 
@@ -229,7 +228,7 @@ mod tests {
     /// Kinds around the restricted set: each restricted kind, its neighbours, and common kinds.
     fn kind() -> impl Strategy<Value = Kind> {
         prop_oneof![
-            prop::sample::select(vec![4_u16, 78, 1059, 30078]),
+            prop::sample::select(RESTRICTED.map(|k| k.0).to_vec()),
             prop::sample::select(vec![
                 0_u16, 1, 3, 5, 7, 77, 79, 1058, 1060, 30077, 30079, 65535
             ]),
@@ -317,7 +316,7 @@ mod tests {
             .collect();
         let want: HashSet<EventId> = ids
             .iter()
-            .filter(|k| !RESTRICTED.contains(&k.kind.0))
+            .filter(|k| !RESTRICTED.contains(&k.kind))
             .map(|k| k.id)
             .collect();
         assert_eq!(want.len(), kinds.len() - 4);
@@ -342,7 +341,7 @@ mod tests {
         // eligible only through another entry with a kept kind: the input lists may repeat an id.
         #[test]
         fn never_restricted(ids in known(), others in held(), seed in any::<u64>(), at in 0..4 * DAY) {
-            let restricted = |k: Kind| RESTRICTED.contains(&k.0);
+            let restricted = |k: Kind| RESTRICTED.contains(&k);
             for got in [random(&ids, seed)] {
                 let eligible = ids.iter().filter(|k| !restricted(k.kind)).map(|k| k.id).collect();
                 check("random", &got, &eligible)?;

@@ -58,7 +58,7 @@ pub enum History {
 pub enum Poorer {
     /// No content; id, author, time, tags and signature stay
     Lean,
-    /// No content, tags or signature; id, author and time stay
+    /// No content, signature or tags but d and expiration; id, author, kind and time stay
     Meta,
 }
 
@@ -1146,7 +1146,7 @@ impl Form {
     }
 
     /// The locators whose rows the action changes, which maintain rebuilds (docs/spec/data.md#prune): every one after
-    /// a removal of events; `tags` after `--to meta`, whose rows keep no tags; none when only sightings or content go.
+    /// a removal of events; `tags` after `--to meta`, whose rows keep only `d`; none when only sightings or content go.
     fn locators(&self) -> &'static [Locator] {
         match self {
             Form::Months(_) | Form::Keys(_) => &LOCATORS,
@@ -1686,7 +1686,7 @@ impl PruneDoc {
                 s,
                 "         {}",
                 if to == "meta" {
-                    "content, tags and signature removed; id, author and time stay"
+                    "content, signature and tags but d and expiration removed; id, author, kind and time stay"
                 } else {
                     "content removed; id, author, time, tags and signature stay"
                 }

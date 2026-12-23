@@ -9,7 +9,7 @@ use super::{LABEL, history_done, runs, start};
 use crate::cli::Style;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
-    CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP, WANTED_HOT,
+    CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP,
 };
 
 /// The column of the values of the inputs, after an indent of two spaces.
@@ -121,7 +121,7 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             Input::Wanted,
             "wanted",
             Some(n(doc.wanted)),
-            format!("no new NIP-77 session above {}", n(WANTED_HOT)),
+            format!("no new NIP-77 session above {}", n(doc.wanted_max)),
         ),
         (
             Input::Disk,

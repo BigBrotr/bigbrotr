@@ -297,7 +297,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | arrival | the first time an event entered this installation, by any relay or by an import; the order of a follower | `arrived_ms`; `sort=arrived_ms`; `arrived_since` | "arrived" | `--sort arrived_ms` | A C | "inserted", "received" (per relay) |
 | delay | first live sighting minus `created_at`; for `live` only | `delay_ms`; `stats.delay` | "after created_at"; "< 2 s" under 2 s | head `after created_at` | A C W S | "latency" (a check has it), "lag" (the pipeline has it) |
 | arrival delay (of a relay) | the first live arrival on a relay minus the first live arrival anywhere | `arrival_delay[] {from_ms, to_ms, events}`; `bb.arrival_delay` | "arrival delay on this relay, measured from this host" | `stats relay` | A C W S | `relay_lag` (the table), "slowness" |
-| lag | how far a stage of this installation is behind | `lag {admit_s, epoch_s, chain_s, derived_s, live_p95_s}` | "live 1.9 s behind (p95)" | the line `collect` | A C L | "delay" |
+| lag | how far a stage of this installation is behind | `lag {admit_s, epoch_s, chain_s, derived_s, live_p95_s}` | "live 1.9 s behind" | the line `collect` | A C L | "delay" |
 
 **Numbers**
 

@@ -287,19 +287,39 @@ fn precedence_table() {
     }
 }
 
-/// The group is a storage group only: at each level it moves exactly the kinds of the table of config.md#encrypted, and
-/// the restricted set of collect.md#restricted keeps its four kinds, of which 4 and 1059 are in both lists.
+/// The kinds of the table of config.md#encrypted.
+const ENCRYPTED_TABLE: [u16; 12] = [
+    4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,
+];
+
+/// The two sets that `core::policy` takes from the kind registry are the lists of the specification: under
+/// `encrypted = "lean"` a kind is `lean` when it is in the encrypted table and only then, and only 4, 78, 1059 and 30078
+/// are restricted, so 4 and 1059 are in both sets and 78 and 30078 keep the default level.
+#[test]
+fn sets_from_registry() {
+    assert_eq!(ENCRYPTED.map(|k| k.0), ENCRYPTED_TABLE);
+    assert_eq!(RESTRICTED.map(|k| k.0), [4, 78, 1059, 30078]);
+    let p = KindPolicy::new(&[(Selector::Encrypted, Lean)], Full).unwrap();
+    for n in 0..=u16::MAX {
+        let want = match n {
+            _ if ENCRYPTED_TABLE.contains(&n) => Lean,
+            20000..=29999 => Skip,
+            _ => Full,
+        };
+        assert_eq!(p.level(Kind(n)), want, "kind {n}");
+        let restricted = matches!(n, 4 | 78 | 1059 | 30078);
+        assert_eq!(Kind(n).is_restricted(), restricted, "kind {n}");
+    }
+}
+
+/// The group is a storage group only: at each level it moves exactly the kinds of the table of config.md#encrypted.
 #[test]
 fn encrypted_group_is_storage_only() {
-    let table: [u16; 12] = [
-        4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,
-    ];
-    assert_eq!(ENCRYPTED.map(|k| k.0), table);
     for level in [Full, Lean, Meta, Skip] {
         let p = KindPolicy::new(&[(Selector::Encrypted, level)], Full).unwrap();
         let base = KindPolicy::new(&[], Full).unwrap();
         for n in 0..=u16::MAX {
-            let want = if table.contains(&n) {
+            let want = if ENCRYPTED_TABLE.contains(&n) {
                 level
             } else {
                 base.level(Kind(n))
@@ -307,13 +327,68 @@ fn encrypted_group_is_storage_only() {
             assert_eq!(p.level(Kind(n)), want, "{level:?}: kind {n}");
         }
     }
-    let restricted: Vec<u16> = RESTRICTED.iter().map(|k| k.0).collect();
-    assert_eq!(restricted, [4, 78, 1059, 30078]);
-    let both: Vec<u16> = table
-        .into_iter()
-        .filter(|n| Kind(*n).is_restricted())
-        .collect();
-    assert_eq!(both, [4, 1059]);
+}
+
+/// The tags of data.md#levels: `full` and `lean` keep every tag as it is; `meta` keeps the first `d` of an addressable
+/// kind, then the first `expiration` of any kind, each cut to its name and value, whatever the value is; `skip` keeps
+/// none.
+#[test]
+fn tags_of_a_level() {
+    type Tags = Vec<Vec<String>>;
+    let tags = |list: &[&[&str]]| -> Tags {
+        list.iter()
+            .map(|t| t.iter().map(|s| (*s).to_owned()).collect())
+            .collect()
+    };
+    let all = tags(&[
+        &["e", "aa"],
+        &["expiration", "1796774400", "x"],
+        &[],
+        &["d", "a", "y", "z"],
+        &["d", "b"],
+        &["p", "bb"],
+        &["expiration", "9"],
+    ]);
+    for (kind, level, want) in [
+        (30023, Full, all.clone()),
+        (30023, Lean, all.clone()),
+        (
+            30023,
+            Meta,
+            tags(&[&["d", "a"], &["expiration", "1796774400"]]),
+        ),
+        (
+            39999,
+            Meta,
+            tags(&[&["d", "a"], &["expiration", "1796774400"]]),
+        ),
+        (1, Meta, tags(&[&["expiration", "1796774400"]])),
+        (10002, Meta, tags(&[&["expiration", "1796774400"]])),
+        (29999, Meta, tags(&[&["expiration", "1796774400"]])),
+        (40000, Meta, tags(&[&["expiration", "1796774400"]])),
+        (30023, Skip, tags(&[])),
+    ] {
+        assert_eq!(level.tags(Kind(kind), &all), want, "{kind} at {level:?}");
+    }
+    let long = "x".repeat(500_000);
+    for (what, list, want) in [
+        ("no tag", tags(&[]), tags(&[])),
+        ("neither", tags(&[&["e", "aa"], &["D", "a"]]), tags(&[])),
+        (
+            "a d with no value",
+            tags(&[&["d"], &["d", "b"]]),
+            tags(&[&["d"]]),
+        ),
+        ("an empty d", tags(&[&["d", ""]]), tags(&[&["d", ""]])),
+        ("a long d", tags(&[&["d", &long]]), tags(&[&["d", &long]])),
+        (
+            "an expiration that is no number",
+            tags(&[&["expiration", "soon"]]),
+            tags(&[&["expiration", "soon"]]),
+        ),
+    ] {
+        assert_eq!(Meta.tags(Kind(30000), &list), want, "{what}");
+    }
 }
 
 /// NIP-01: regular for `1000 <= n < 10000 || 4 <= n < 45 || n == 1 || n == 2`, replaceable for

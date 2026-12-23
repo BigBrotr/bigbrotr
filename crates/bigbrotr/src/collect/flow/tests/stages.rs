@@ -199,7 +199,7 @@ async fn relay_counts_from_rows() {
 }
 
 /// The receive time of the copy of `e` from `relay`, Unix ms, once its sighting is in the record.
-async fn received_by_sql(db: &TempDb, relay: RelayId, e: &bigbrotr_core::Event) -> i64 {
+pub(super) async fn received_by_sql(db: &TempDb, relay: RelayId, e: &bigbrotr_core::Event) -> i64 {
     let of = |what: &str| {
         db.clickhouse()
             .query(&format!(
@@ -219,7 +219,7 @@ async fn received_by_sql(db: &TempDb, relay: RelayId, e: &bigbrotr_core::Event) 
 }
 
 /// Ticks every 10 s after `at` until the gauge of the live lag is 0; the time of the last tick.
-async fn lag_gone(role: &mut Role, mut at: SystemTime) -> SystemTime {
+pub(super) async fn lag_gone(role: &mut Role, mut at: SystemTime) -> SystemTime {
     loop {
         at += Duration::from_secs(10);
         role.tick(at).await;
@@ -230,15 +230,15 @@ async fn lag_gone(role: &mut Role, mut at: SystemTime) -> SystemTime {
     }
 }
 
-// stages::live_lag_is_the_oldest_wait (#2158). Property: at each tick the gauge of the live lag is the age of the oldest
-// live copy that no acknowledged epoch covers: 0 before the first tick and with no copy, the time since the receipt
-// while the epoch of a copy is held and while the stage holds one for its fallback read, then 0 again. The tick is
-// 100 s after the copy: the p95 of the summary, of the copies acknowledged in the last minute, is 0 there. The gauge of
-// the dedupe map is the ratio of the summary: 1 while no copy needed a read, 0 once the only copy of a known id did.
-// Source of truth: docs/spec/flow.md#metrics (the lag of the stage `record`: received to epoch confirmed, the oldest
-// item, 0 when none waits); docs/spec/api.md#res-status (`dedupe_hit_share`); the receive time by SQL
-// (`sightings.first_seen`), the time of each tick by hand. Restricted: PostgreSQL refuses the `batch` row of the epoch,
-// then ClickHouse refuses the read of `events` to the user `collect`.
+// stages::live_lag_is_the_oldest_wait (#2158). Property: at each tick the gauge of the live lag is the age of the
+// oldest live copy that no acknowledged epoch covers: 0 before the first tick and with no copy, the time since the
+// receipt while the epoch of a copy is held and while the stage holds one for its fallback read, then 0 again. The tick
+// is 100 s after the copy: the p95 of the copies acknowledged in the last minute is 0 there, so the live lag of the
+// summary is the gauge. The gauge of the dedupe map is the ratio of the summary: 1 while no copy needed a read, 0 once
+// the only copy of a known id did. Source of truth: docs/spec/flow.md#metrics (the lag of the stage `record`: received
+// to epoch confirmed, the oldest item, 0 when none waits); docs/spec/api.md#res-status (`dedupe_hit_share`); the
+// receive time by SQL (`sightings.first_seen`), the time of each tick by hand. Restricted: PostgreSQL refuses the
+// `batch` row of the epoch, then ClickHouse refuses the read of `events` to the user `collect`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_lag_is_the_oldest_wait() {
     let db = TempDb::new().await;
@@ -294,7 +294,7 @@ async fn live_lag_is_the_oldest_wait() {
         role.tick(at).await;
         let held = gauges.live_lag_seconds.get();
         assert_eq!(gauges.dedupe_hit_ratio.get(), 1.0);
-        assert_eq!(part(&db).await.lag.live_p95_s, 0.0);
+        assert_eq!(part(&db).await.lag.live_p95_s, held);
         if i == 0 {
             db.allow_insert_postgres("batch").await;
         } else {

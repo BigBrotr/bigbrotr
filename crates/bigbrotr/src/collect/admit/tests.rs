@@ -159,7 +159,8 @@ impl Run {
         hub: Option<Hub>,
     ) -> Run {
         let store = Arc::new(db.store_as("collect").await);
-        let (role_read, role_want) = (read_of(Arc::clone(&store)), want_of(Arc::clone(&store)));
+        let role_read = read_of(Arc::clone(&store));
+        let (role_want, announcers) = wanted_of(db.store_as("collect").await);
         let read_gate = gate.clone();
         let read: Read = Arc::new(move |keys| {
             let (role, gate) = (Arc::clone(&role_read), read_gate.clone());
@@ -176,7 +177,7 @@ impl Run {
                 if let Some(g) = gate {
                     drop(g.acquire().await.unwrap());
                 }
-                role(relay, ids).await;
+                role(relay, ids).await
             })
         });
         let map: SharedMap = Arc::default();
@@ -202,7 +203,8 @@ impl Run {
             Admission {
                 read,
                 want,
-                announcers: announcers_of(Arc::clone(&store)),
+                announcers,
+                bounds: Bounds::default(),
                 metrics: metrics.clone(),
                 queue_max,
                 map: Arc::clone(&map),
@@ -398,8 +400,9 @@ async fn runner_rows_with(provenance: bool) {
         acks_rx,
         Admission {
             read: Arc::new(|_| Box::pin(async { Vec::new() })),
-            want: Arc::new(|_, _| Box::pin(async {})),
+            want: Arc::new(|_, _| Box::pin(async { 0 })),
             announcers,
+            bounds: Bounds::default(),
             metrics: AdmitMetrics::default(),
             queue_max: 8,
             map: Arc::clone(&map),
@@ -554,8 +557,9 @@ fn hub_stage_read(
         HashMap::new(),
         Admission {
             read: Arc::new(|_| Box::pin(async { Vec::new() })),
-            want: Arc::new(|_, _| Box::pin(async {})),
+            want: Arc::new(|_, _| Box::pin(async { 0 })),
             announcers,
+            bounds: Bounds::default(),
             metrics: AdmitMetrics::default(),
             queue_max: 8,
             map: Arc::clone(map),
@@ -609,15 +613,20 @@ fn neg_end(n: u64, relay: RelayId, status: Status) -> Report {
     end
 }
 
-/// The sightings and deletes that went to the chain, then those of `returned`, with each id as its place in
-/// `events`: `neg R n` and `move R [n, ..]`.
-fn seen(chain: &mut mpsc::Receiver<Item>, returned: Vec<Item>, events: &[Event]) -> Vec<String> {
+/// `bodies` came: the stage reads their announcers and sends their rows.
+async fn come(s: &mut Stage, bodies: Vec<Body>) {
+    s.rows(|_| (bodies, Vec::new()));
+    assert!(s.line_out().await.is_ok());
+}
+
+/// The sightings and deletes that went to the chain, with each id as its place in `events`: `neg R n` and
+/// `move R [n, ..]`.
+fn seen(chain: &mut mpsc::Receiver<Item>, events: &[Event]) -> Vec<String> {
     let name = |id: &EventId| events.iter().position(|e| e.id == *id).unwrap();
     let mut out = Vec::new();
     while let Ok(item) = chain.try_recv() {
         out.push(item);
     }
-    out.extend(returned);
     out.iter()
         .filter_map(|i| match i {
             Item::Announced { id, relay, .. } => {
@@ -677,22 +686,22 @@ async fn arrival_waits_for_samples() {
     need_of(&mut s, 8, &ids(&[0, 1, 3])).await;
     known(&map, &events[..3]);
     let body = |n: usize| body_of(&events[n], server);
-    let before = s.bodies(vec![body(0)]).await;
+    come(&mut s, vec![body(0)]).await;
     assert_eq!(
-        seen(&mut chain, before, &events),
+        seen(&mut chain, &events),
         ["neg 3 0", "move 3 [0]", "move 9 [0]"]
     );
     assert_eq!(hub.void_rows(SessionId(8)), None);
     assert!(s.report(neg_end(8, d, Status::Violation)).await.is_ok());
     // The body that D's session held gives D no sighting: its row is void, with every row that the session wanted.
-    assert_eq!(seen(&mut chain, Vec::new(), &events), ["move 2 [0]"]);
+    assert_eq!(seen(&mut chain, &events), ["move 2 [0]"]);
     let mut void = ids(&[0, 1, 3]);
     void.sort_unstable();
     assert_eq!(hub.void_rows(SessionId(8)).as_deref(), Some(&void[..]));
     // The runner deletes D's void rows: a body that comes meanwhile gives D no sighting.
-    let between = s.bodies(vec![body(1)]).await;
+    come(&mut s, vec![body(1)]).await;
     assert_eq!(
-        seen(&mut chain, between, &events),
+        seen(&mut chain, &events),
         ["neg 3 1", "move 2 [1]", "move 3 [1]", "move 9 [1]"]
     );
     // The rows are deleted: the runner takes D's Tally and sends D's final row, past W.
@@ -702,16 +711,16 @@ async fn arrival_waits_for_samples() {
     s.w_ms = i64::MAX;
     assert!(s.report(neg_end(8, d, Status::Violation)).await.is_ok());
     assert!(!s.sessions.contains_key(&SessionId(8)));
-    assert_eq!(seen(&mut chain, Vec::new(), &events), Vec::<String>::new());
+    assert_eq!(seen(&mut chain, &events), Vec::<String>::new());
     assert!(s.report(neg_end(7, a, Status::Ok)).await.is_ok());
     assert_eq!(
-        seen(&mut chain, Vec::new(), &events),
+        seen(&mut chain, &events),
         ["neg 1 0", "neg 1 1", "move 1 [0, 1]"]
     );
     // D's row of the third body is not of the failed session: D gets its sighting.
-    let after = s.bodies(vec![body(2)]).await;
+    come(&mut s, vec![body(2)]).await;
     assert_eq!(
-        seen(&mut chain, after, &events),
+        seen(&mut chain, &events),
         [
             "neg 1 2",
             "neg 2 2",
@@ -727,9 +736,9 @@ async fn arrival_waits_for_samples() {
     neg_session(&mut s, &hub, 11, d).await;
     need_of(&mut s, 11, &ids(&[3])).await;
     known(&map, &events[3..]);
-    let last = s.bodies(vec![body(3)]).await;
+    come(&mut s, vec![body(3)]).await;
     assert_eq!(
-        seen(&mut chain, last, &events),
+        seen(&mut chain, &events),
         [
             "neg 1 3",
             "neg 3 3",
@@ -739,10 +748,7 @@ async fn arrival_waits_for_samples() {
         ]
     );
     assert!(s.report(neg_end(11, d, Status::Ok)).await.is_ok());
-    assert_eq!(
-        seen(&mut chain, Vec::new(), &events),
-        ["neg 2 3", "move 2 [3]"]
-    );
+    assert_eq!(seen(&mut chain, &events), ["neg 2 3", "move 2 [3]"]);
 }
 
 // Property: the void of a failed NEG session holds for a body whose announcers are read while the void ends. The
@@ -766,34 +772,38 @@ async fn void_ends_while_announcers_are_read() {
     assert!(s.report(neg_end(8, d, Status::Inconsistent)).await.is_ok());
     assert!(hub.void_rows(SessionId(8)).is_some());
     known(&map, &events);
-    let body = s.bodies(vec![body_of(&events[0], server)]).await;
+    come(&mut s, vec![body_of(&events[0], server)]).await;
     assert_eq!(
         hub.void_rows(SessionId(8)),
         None,
         "the void ended at the read"
     );
     assert_eq!(
-        seen(&mut chain, body, &events),
+        seen(&mut chain, &events),
         ["neg 3 0", "move 2 [0]", "move 3 [0]", "move 9 [0]"]
     );
 }
 
-// Property: a session is ending from the runner's end of it until the stage has read the announcers of its bodies,
-// and the delivery of another session does not make it so: a window that waited for each delivery of the stage would
-// stay open on a busy one. Race: the read of the announcers, which finds the bodies by their ids in the map, runs.
-// Source of truth: docs/spec/collect.md#dedupe-map ("The ids of a closed window").
+// Property: a session is ending from the runner's end of it until the stage has taken the map's names of its bodies,
+// which their sightings need; the read of their announcers finds it ended, so a slow PostgreSQL keeps no window open,
+// and the bodies whose window closed meanwhile still get their sightings. The end of another session changes nothing.
+// Race: the window closes while the read runs. Source of truth: docs/spec/collect.md#dedupe-map ("The ids of a closed
+// window"); the items this test reads off the chain's channel.
 #[tokio::test]
-async fn ending_until_its_bodies_are_delivered() {
+async fn ending_until_its_bodies_are_named() {
     let events = synthetic(2);
     let map: SharedMap = Arc::default();
     let both = |hub: &Hub| [7, 8].map(|n| hub.ending(SessionId(n)));
     let reads: Arc<std::sync::Mutex<Vec<[bool; 2]>>> = Arc::default();
     let at_read = {
-        let reads = Arc::clone(&reads);
-        move |hub: &Hub| reads.lock().unwrap().push(both(hub))
+        let (reads, map) = (Arc::clone(&reads), Arc::clone(&map));
+        move |hub: &Hub| {
+            reads.lock().unwrap().push(both(hub));
+            *write_map(&map) = Map::default();
+        }
     };
-    let (a, d) = (RelayId(1), RelayId(2));
-    let (mut s, _chain, hub, _toward) = hub_stage_read(&map, vec![a, d], at_read);
+    let (a, d, f) = (RelayId(1), RelayId(2), RelayId(3));
+    let (mut s, mut chain, hub, _toward) = hub_stage_read(&map, vec![f], at_read);
     known(&map, &events);
     neg_session(&mut s, &hub, 7, a).await;
     neg_session(&mut s, &hub, 8, d).await;
@@ -804,9 +814,16 @@ async fn ending_until_its_bodies_are_delivered() {
     s.w_ms = i64::MAX;
     assert!(s.report(neg_end(7, a, Status::Ok)).await.is_ok());
     assert_eq!(both(&hub), [false, true]);
+    assert!(s.line_out().await.is_ok());
+    known(&map, &events[1..]);
     assert!(s.report(neg_end(8, d, Status::Ok)).await.is_ok());
     assert_eq!(both(&hub), [false, false]);
-    assert_eq!(*reads.lock().unwrap(), [[true, true], [false, true]]);
+    assert!(s.line_out().await.is_ok());
+    assert_eq!(*reads.lock().unwrap(), [[false, true], [false, false]]);
+    assert_eq!(
+        seen(&mut chain, &events),
+        ["neg 3 0", "move 3 [0]", "neg 3 1", "move 3 [1]"]
+    );
 }
 
 /// A copy of `e`, of a kind at `skip`, that net reports (`Report::Skipped`).
@@ -857,10 +874,11 @@ async fn skipped_forged_id_not_held() {
         assert!(state.tallies.is_open(&kept.id), "K is wanted and fetched");
         assert!(!state.tallies.is_open(&skipped.id), "S is present");
     }
-    assert_eq!(seen(&mut chain, Vec::new(), &names), Vec::<String>::new());
+    assert_eq!(seen(&mut chain, &names), Vec::<String>::new());
     assert!(s.report(skipped_copy(&late, r, 1, now)).await.is_ok());
+    assert!(s.line_out().await.is_ok());
     assert!(read_map(&map).skipped(&late.id));
-    assert_eq!(seen(&mut chain, Vec::new(), &names), ["move 2 [2]"]);
+    assert_eq!(seen(&mut chain, &names), ["move 2 [2]"]);
 }
 
 // Property: the end of a NEG session of the runner that failed a check, which the actor reports after the runner
@@ -913,15 +931,12 @@ async fn arrival_goes_to_first_waiting_session() {
         need_of(&mut s, 21, &[events[0].id]).await;
         need_of(&mut s, 20, &[events[0].id]).await;
         known(&map, &events);
-        let held = s.bodies(vec![body_of(&events[0], server)]).await;
-        assert_eq!(seen(&mut chain, held, &events), ["move 9 [0]"]);
+        come(&mut s, vec![body_of(&events[0], server)]).await;
+        assert_eq!(seen(&mut chain, &events), ["move 9 [0]"]);
         assert!(s.report(neg_end(21, r, Status::Ok)).await.is_ok());
-        assert_eq!(seen(&mut chain, Vec::new(), &events), Vec::<String>::new());
+        assert_eq!(seen(&mut chain, &events), Vec::<String>::new());
         assert!(s.report(neg_end(20, r, Status::Ok)).await.is_ok());
-        assert_eq!(
-            seen(&mut chain, Vec::new(), &events),
-            ["neg 5 0", "move 5 [0]"]
-        );
+        assert_eq!(seen(&mut chain, &events), ["neg 5 0", "move 5 [0]"]);
     }
 }
 
@@ -945,11 +960,11 @@ async fn arrival_row_goes_on_every_end() {
         neg_session(&mut s, &hub, n, t).await;
         need_of(&mut s, n, &[events[0].id]).await;
         known(&map, &events[..1]);
-        let held = s.bodies(vec![body_of(&events[0], server)]).await;
-        assert_eq!(seen(&mut chain, held, &events), ["move 9 [0]"]);
+        come(&mut s, vec![body_of(&events[0], server)]).await;
+        assert_eq!(seen(&mut chain, &events), ["move 9 [0]"]);
         assert!(s.report(neg_end(n, t, status)).await.is_ok());
         assert_eq!(
-            seen(&mut chain, Vec::new(), &events),
+            seen(&mut chain, &events),
             ["neg 4 0", "move 4 [0]"],
             "{status:?}"
         );
@@ -960,18 +975,17 @@ async fn arrival_row_goes_on_every_end() {
     need_of(&mut s, 31, &[events[2].id]).await;
     known(&map, &events[1..]);
     // The row of the second body is of an earlier session of T: its sighting and delete go now.
-    let held = s
-        .bodies(vec![
-            body_of(&events[1], server),
-            body_of(&events[2], server),
-        ])
-        .await;
+    come(
+        &mut s,
+        vec![body_of(&events[1], server), body_of(&events[2], server)],
+    )
+    .await;
     assert_eq!(
-        seen(&mut chain, held, &events),
+        seen(&mut chain, &events),
         ["neg 4 1", "move 4 [1]", "move 9 [1, 2]"]
     );
     assert!(s.report(neg_end(31, t, Status::Inconsistent)).await.is_ok());
-    assert_eq!(seen(&mut chain, Vec::new(), &events), ["move 4 [2]"]);
+    assert_eq!(seen(&mut chain, &events), ["move 4 [2]"]);
 }
 
 // Property: with provenance `off` the end of a NEG session sends no `neg` item for the body that it held, as the
@@ -997,11 +1011,11 @@ async fn held_arrival_with_provenance_off() {
     );
     need_of(&mut s, 50, &[events[0].id]).await;
     known(&map, &events);
-    let held = s.bodies(vec![body_of(&events[0], server)]).await;
-    assert_eq!(seen(&mut chain, held, &events), ["move 9 [0]"]);
+    come(&mut s, vec![body_of(&events[0], server)]).await;
+    assert_eq!(seen(&mut chain, &events), ["move 9 [0]"]);
     assert!(hub.open_in(SessionId(50), &events[0].id));
     assert!(s.report(neg_end(50, t, Status::Ok)).await.is_ok());
-    assert_eq!(seen(&mut chain, Vec::new(), &events), ["move 4 [0]"]);
+    assert_eq!(seen(&mut chain, &events), ["move 4 [0]"]);
     assert!(!hub.open_in(SessionId(50), &events[0].id));
 }
 
@@ -1060,8 +1074,9 @@ async fn final_rows_wait_for_w() {
 fn bare() -> Admission {
     Admission {
         read: Arc::new(|_| Box::pin(async { Vec::new() })),
-        want: Arc::new(|_, _| Box::pin(async {})),
+        want: Arc::new(|_, _| Box::pin(async { 0 })),
         announcers: Arc::new(|_| Box::pin(async { Vec::new() })),
+        bounds: Bounds::default(),
         metrics: AdmitMetrics::default(),
         queue_max: 8,
         map: Arc::default(),
@@ -2366,14 +2381,12 @@ async fn start_load_held_by_arrival() {
 // Property: the need list of a NIP-77 piece splits by the dedupe map. An id whose body is stored (the start
 // loaded it, as the user `collect`) or in an epoch not yet acknowledged is one `KnownId` held by its session, with
 // the `created_at` and kind of its body; a skipped id is present and gets nothing; every other id is one `wanted`
-// row of the session's relay, also when the list names it twice, on disk before the stage takes its next report.
+// row of the session's relay, also when the list names it twice, written by the line and not by the report.
 // No `neg` sighting goes to the chain before the session's samples: the need sample asks the held ids, and its
 // `ok` end gives each its `neg` sighting, at the end of the session.
 // Source of truth: docs/spec/collect.md#nip77 ("need", "Announced is not served"), #dedupe-map (a skipped id: no
 // `neg` sighting, no wanted row), docs/spec/code.md#interfaces (`KnownId`), the `wanted` rows read back, and the
 // ids this test sends.
-// One thread: a write that the stage starts and does not await cannot end before `report` returns, so the flag
-// that the end of the write sets tells "on disk before the next report" from "on disk later".
 #[tokio::test]
 async fn need_split() {
     let db = TempDb::new().await;
@@ -2404,13 +2417,14 @@ async fn need_split() {
     // live copy is written at once, so the map knows it before the next report.
     let (items, mut rows) = mpsc::channel(64);
     let written = Arc::new(AtomicU64::new(0));
-    let write = want_of(Arc::clone(&store));
+    let (write, announcers) = wanted_of(db.store_as("collect").await);
     let ended = Arc::clone(&written);
     let want: Want = Arc::new(move |relay, ids| {
         let (write, ended) = (Arc::clone(&write), Arc::clone(&ended));
         Box::pin(async move {
-            write(relay, ids).await;
+            let added = write(relay, ids).await;
             ended.fetch_add(1, Ordering::SeqCst);
+            added
         })
     });
     let mut s = Stage::new(
@@ -2419,7 +2433,8 @@ async fn need_split() {
         Admission {
             read: read_of(Arc::clone(&store)),
             want,
-            announcers: announcers_of(Arc::clone(&store)),
+            announcers,
+            bounds: Bounds::default(),
             metrics: AdmitMetrics::default(),
             queue_max: 0,
             map: Arc::new(RwLock::new(map)),
@@ -2450,11 +2465,9 @@ async fn need_split() {
         ids: vec![stored.id, unknown, fresh.id, skipped.id, made_up, unknown],
     };
     assert!(s.report(need).await.is_ok());
-    assert_eq!(
-        written.load(Ordering::SeqCst),
-        1,
-        "one write, ended when report returns"
-    );
+    assert_eq!(written.load(Ordering::SeqCst), 0, "no report waits");
+    assert!(s.line_out().await.is_ok());
+    assert_eq!(written.load(Ordering::SeqCst), 1, "one write");
     let mut wanted: Vec<(EventId, i16)> = store
         .wanted(a, &[stored.id, unknown, fresh.id, skipped.id, made_up])
         .await
@@ -2560,6 +2573,8 @@ async fn need_written_through_a_stop() {
     );
     assert_eq!(count(&db, "SELECT count() FROM sightings").await, 0);
 }
+
+mod line;
 
 /// The hold of each copy in the dedupe map by its method and its session (docs/spec/collect.md#dedupe-map, fill
 /// rules 1 and 2; #2070).
