@@ -954,9 +954,10 @@ async fn coverage_view_from_spans() {
     ];
     rig.ch(&format!(
         "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES {}, \
-         (90, 1, 'anon', 'req', '{{\"limit\":0}}', 0, 0, {T}, {}, 'ok')",
+         (90, 1, 'anon', 'req', '{{\"limit\":0}}', 0, 0, {T}, {end}, 'ok'), \
+         (91, 2, 'anon', 'req', '{{\"limit\":0}}', 0, 0, {T}, {end}, 'refused_auth')",
         sessions.join(", "),
-        T + 9
+        end = T + 9
     ))
     .await;
     let ev = |kind: u16, at: u64, n: u64, day: i32| Ev::new(kind, &author(1), at, &id(n), day);
@@ -971,13 +972,14 @@ async fn coverage_view_from_spans() {
             .seen(2, "live", NEXT, LAST),
         ev(1, NOV - DAY, 6, D).unseen().seen(2, "live", T, D),
         ev(1, NOV + 2 * HOUR, 9, D),
+        ev(1, NOV + 60 * HOUR, 10, D),
     ])
     .await;
     rig.ch("INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events")
         .await;
     let presence = async || {
         let mut out = Vec::new();
-        for n in [1, 2, 3, 4, 5, 6, 9] {
+        for n in [1, 2, 3, 4, 5, 6, 9, 10] {
             let columns = "id, relay, presence, reason, absent_as_of, proof";
             let of = format!(
                 "SELECT {columns} FROM bb.presence_of(id = '{}', at = '2027-01-01 00:00:00.000')",
@@ -1060,6 +1062,8 @@ async fn coverage_view_from_spans() {
     said(2, A, "unknown not_provable");
     said(3, A, "unknown not_asked");
     said(9, B, "unknown refused");
+    // the refused session of a live REQ asked no window
+    said(10, B, "unknown not_asked");
     said(5, A, "absent");
 
     // the prune of October, and its insert day
