@@ -3,9 +3,11 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
+use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
+use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -41,6 +43,7 @@ pub(crate) fn at(ms: i64) -> SystemTime {
 pub(crate) fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
+        "no_other": { "since_ms": at_ms - 3_600_000, "enough": true },
         "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "paused": 9,
                     "refusing": 3, "history": 1812, "history_done": 1211 },
         "ingest": { "events_per_s": 34.7, "copies_per_s": 336.0, "dedupe_hit_ratio": 0.996,
@@ -100,6 +103,7 @@ pub(crate) fn rows(g: Governor) -> Rows {
         marked_days: 0,
         postgres_schema: Some(5),
         roles: Vec::new(),
+        alerts: Vec::new(),
     }
 }
 
@@ -717,4 +721,227 @@ fn store_part_without_sizes() {
     let mut g = governor(NOW, None);
     g.stages.as_object_mut().unwrap().remove("store");
     assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("record_bytes")));
+}
+
+/// The `alert_state` row `alert`: started at `since`, ended at `resolved`, its last request at `sent` with its error.
+fn alert(
+    alert: &str,
+    since: Option<i64>,
+    resolved: Option<i64>,
+    sent: Option<(i64, Option<&str>)>,
+) -> Alert {
+    Alert {
+        alert: alert.to_owned(),
+        severity: alert_state::Severity::Warn,
+        state: if since.is_some() && resolved.is_none() {
+            alert_state::State::Firing
+        } else {
+            alert_state::State::Resolved
+        },
+        since: since.map(at),
+        value: None,
+        resolved_at: resolved.map(at),
+        notified_at: sent.map(|(t, _)| at(t)),
+        notify_error: sent.and_then(|(_, e)| e.map(str::to_owned)),
+        reading: None,
+    }
+}
+
+/// The `role_status` row of maintain with `setup` as its gaps.
+fn maintain(setup: Option<Value>) -> RoleStatus {
+    let mut fields = serde_json::Map::new();
+    if let Some(gaps) = setup {
+        fields.insert(SETUP.to_owned(), gaps);
+    }
+    RoleStatus {
+        role: Role::Maintain,
+        at: at(NOW),
+        state: role_status::State::Running,
+        since: at(NOW - 60_000),
+        fields,
+    }
+}
+
+/// The `notify` line of the default text of `status` in a pipe; `None`: no such line.
+fn notify_line(v: &View) -> Option<String> {
+    text::status(v, Variant::Lines, &PIPE)
+        .lines()
+        .find_map(|l| l.strip_prefix("notify\t"))
+        .map(str::to_owned)
+}
+
+// status::alert_targets. Property: `setup`, `notify` and `heartbeat` come from the row of maintain and the rows of
+// `alert_state`, written and read through PostgreSQL: on is a target with no gap, with its last delivery; the time of a
+// target that fails is that of the first change that no request delivered since the last answered one, so the line says
+// since when; a failure before an answered request is over; a target that is off shows no old delivery; the heartbeat
+// has its own row, whose error is no error of `notify_url`. With no maintain, or with a row that holds no such list (an
+// older build, or hostile bytes), the three are `null` and the text has no line. An error with control characters
+// prints inert. Source of truth: docs/spec/api.md#res-status (`setup`, `notify`, `heartbeat`; not read is `null`),
+// docs/spec/cli.md#status (the notify line), docs/spec/flow.md#alerts ("notify failed since"), the rows written here.
+#[tokio::test]
+async fn alert_targets() {
+    let db = TempDb::new().await;
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let d = derived();
+    row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let gaps = |backup, notify, heartbeat| Some(json!(setup_gaps(backup, notify, heartbeat)));
+    let read_back = async |fields: Option<Value>, rows: &[Alert]| {
+        c.upsert_role_status(&maintain(fields)).await.unwrap();
+        db.postgres()
+            .batch_execute("DELETE FROM alert_state")
+            .await
+            .unwrap();
+        c.put_alerts(rows).await.unwrap();
+        view(&db.postgres_url(), &d, NOW).await.ok().unwrap()
+    };
+    let delivery = |on, last_sent_ms, last_error: Option<&str>| {
+        Some(Delivery {
+            on,
+            last_sent_ms,
+            last_error: last_error.map(str::to_owned),
+        })
+    };
+
+    let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+    assert_eq!(
+        (&v.doc.setup, &v.doc.notify, &v.doc.heartbeat),
+        (&None, &None, &None)
+    );
+    assert_eq!(notify_line(&v), None, "no maintain ever ran");
+    let none_on = read_back(gaps(false, false, false), &[]).await;
+    let ids: Vec<SetupId> = none_on
+        .doc
+        .setup
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|g| g.id)
+        .collect();
+    assert_eq!(ids, [SetupId::Backup, SetupId::Notify, SetupId::Heartbeat]);
+    assert_eq!(
+        notify_line(&none_on).as_deref(),
+        Some("off · heartbeat off")
+    );
+
+    let sent = NOW - 600_000;
+    let beat = alert(
+        HEARTBEAT,
+        None,
+        None,
+        Some((NOW - 10_000, Some("HTTP 500"))),
+    );
+    let failed = Some("HTTP 503");
+    let first_failed = alert("DiskLow", Some(sent), None, Some((sent + 900_000, failed)));
+    for (rows, want, line) in [
+        (vec![], delivery(true, None, None), "on · nothing sent yet"),
+        (
+            vec![
+                alert("BackupLate", Some(sent), None, Some((sent, None))),
+                alert(
+                    "DiskLow",
+                    Some(sent - 1),
+                    Some(sent),
+                    Some((sent - 5, failed)),
+                ),
+                alert("ChainSlow", None, None, None),
+            ],
+            delivery(true, Some(sent), None),
+            "on · last alert sent 2027-05-12 08:44 UTC ok",
+        ),
+        (
+            vec![
+                alert(
+                    "BackupLate",
+                    Some(sent - 60_000),
+                    None,
+                    Some((sent - 60_000, None)),
+                ),
+                alert(
+                    "ChainSlow",
+                    Some(sent - 9),
+                    Some(sent + 5),
+                    Some((sent + 5, failed)),
+                ),
+                first_failed.clone(),
+            ],
+            delivery(true, Some(sent), failed),
+            "on · last alert failed since 2027-05-12 08:44 UTC error: HTTP 503",
+        ),
+    ] {
+        let rows: Vec<Alert> = rows.into_iter().chain([beat.clone()]).collect();
+        let v = read_back(gaps(true, true, false), &rows).await;
+        assert_eq!(v.doc.notify, want);
+        assert_eq!(v.doc.heartbeat, delivery(false, None, None));
+        let line = format!("{line} · heartbeat off");
+        assert_eq!(notify_line(&v).as_deref(), Some(line.as_str()));
+        let v = read_back(gaps(true, false, true), &rows).await;
+        assert_eq!(v.doc.notify, delivery(false, None, None));
+        assert_eq!(
+            v.doc.heartbeat,
+            delivery(true, Some(NOW - 10_000), Some("HTTP 500"))
+        );
+        assert_eq!(
+            notify_line(&v).as_deref(),
+            Some(
+                "off · heartbeat on · last heartbeat failed since 2027-05-12 08:53 UTC error: HTTP 500"
+            )
+        );
+    }
+
+    for fields in [
+        None,
+        Some(json!("all set")),
+        Some(json!([{ "id": "\u{1b}[31m", "state": "off", "fix": [] }])),
+        Some(json!(null)),
+    ] {
+        let v = read_back(fields.clone(), std::slice::from_ref(&first_failed)).await;
+        assert_eq!(
+            (&v.doc.setup, &v.doc.notify, &v.doc.heartbeat),
+            (&None, &None, &None),
+            "{fields:?}"
+        );
+        assert_eq!(notify_line(&v), None, "{fields:?}");
+    }
+    let hostile = alert(
+        "DiskLow",
+        Some(sent),
+        None,
+        Some((sent, Some("a\u{1b}[31m\nb\u{202e}"))),
+    );
+    let v = read_back(gaps(true, true, true), &[hostile]).await;
+    for style in [&PIPE, &TTY] {
+        let text = text::status(&v, Variant::Lines, style);
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
+    }
+}
+
+// status::maintain_down_printed. Property: a fresh part of collect that names maintain down gives the verdict line with
+// the fix for maintain, alone with `-q` and as the first line of the default text, and nothing of the stored value,
+// which a foreign writer of the row may have made; an old part says nothing of maintain: the reason is collect's own
+// `RoleDown`; without the value no verdict line opens the default text. Source of truth: docs/spec/flow.md#alerts
+// (collect evaluates `RoleDown` for maintain; its fix) and docs/spec/cli.md#status (the verdict line is the first).
+#[test]
+fn maintain_down_printed() {
+    let quiet = Style {
+        quiet: true,
+        ..PIPE
+    };
+    let line = "verdict\tfail · RoleDown · fix: docker compose ps; docker compose logs maintain\n";
+    let ok = build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
+    assert!(text::status(&ok, Variant::Lines, &PIPE).starts_with("collect\t"));
+    let mut p = part(NOW - 1_000);
+    let down = "maintain status row 31 s old\u{1b}[31m wss://hostile.example";
+    p["maintain"] = json!({ "down": down, "restarts": 0 });
+    let view = build(&rows(governor(NOW, Some(p.clone()))), &derived(), NOW).unwrap();
+    assert_eq!(text::status(&view, Variant::Lines, &quiet), line);
+    let lines = text::status(&view, Variant::Lines, &PIPE);
+    assert!(lines.starts_with(line), "{lines}");
+    assert!(
+        !lines.contains("hostile") && !lines.contains('\u{1b}'),
+        "{lines}"
+    );
+    let old = build(&rows(governor(NOW, Some(p))), &derived(), NOW + 30_001).unwrap();
+    assert_eq!(old.doc.verdict.fix, ["docker compose up -d collect"]);
 }

@@ -139,6 +139,7 @@ fn role(role: &'static str, age_ms: i64) -> RoleRow {
         stopped: false,
         since_ms: NOW,
         restarts: 0,
+        restarts_known: true,
     }
 }
 
@@ -156,7 +157,7 @@ const PROBES: [(&str, usize, Set); 11] = [
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
     ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v)),
     ("SeenOnNoOtherHigh", 0, |i, v| {
-        i.seen_on_no_other = Some((7, v))
+        i.shares = BTreeMap::from([(7, Some(v))])
     }),
     ("RoleDown", 0, |i, v| {
         i.roles = vec![role("collect", (v * 1000.0) as i64)]
@@ -208,12 +209,14 @@ const BY_HAND: [(&str, Edit, Edit); 6] = [
         |i| {
             i.backup = Some(Backup {
                 age_ms: Some(26 * 3_600_000),
+                none_done: false,
                 chain_bad: None,
             })
         },
         |i| {
             i.backup = Some(Backup {
                 age_ms: Some(26 * 3_600_000 + 1),
+                none_done: false,
                 chain_bad: None,
             })
         },
@@ -233,12 +236,14 @@ const BY_HAND: [(&str, Edit, Edit); 6] = [
         |i| {
             i.backup = Some(Backup {
                 age_ms: Some(0),
+                none_done: false,
                 chain_bad: Some(0),
             })
         },
         |i| {
             i.backup = Some(Backup {
                 age_ms: Some(0),
+                none_done: false,
                 chain_bad: Some(1),
             })
         },
@@ -438,8 +443,8 @@ fn conditions_at_start_values() {
         ),
         (
             "SeenOnNoOtherHigh",
-            |i| i.seen_on_no_other = Some((912, 0.2501)),
-            |i| i.seen_on_no_other = Some((912, 0.25)),
+            |i| i.shares = BTreeMap::from([(7, Some(0.2)), (912, Some(0.2501)), (913, None)]),
+            |i| i.shares = BTreeMap::from([(7, Some(0.2)), (912, Some(0.25)), (913, None)]),
             "relay 912: seen on no other 25.0%",
         ),
         (
@@ -486,7 +491,7 @@ fn conditions_at_start_values() {
         rejected_inserts: None,
         repeated_bodies: None,
         clock_offset_s: None,
-        seen_on_no_other: None,
+        shares: BTreeMap::from([(912, None)]),
         roles: Vec::new(),
         parts: None,
         chain: None,
@@ -542,6 +547,14 @@ fn insert_rejected_reads_the_column() {
         (rule("InsertRejected").condition)(&i).as_deref(),
         Some("rejected inserts since the last tick: 2")
     );
+}
+
+/// What maintain reads beside the rows when collect asks each of `relays`.
+pub(super) fn asked(relays: &[Listed]) -> Beside {
+    Beside {
+        collected: relays.iter().map(|l| l.row.tick.relay).collect(),
+        ..Beside::default()
+    }
 }
 
 /// A relay of the registry with `share` as its seen-on-no-other share.
@@ -606,12 +619,12 @@ async fn inputs_from_status_rows() {
     let (rows, relays) = got.unwrap();
     assert_eq!(relays.len(), 3);
     let hostile = relays.iter().find(|l| l.url == hostile.as_str()).unwrap();
-    let i = inputs(&rows, &relays, &derived(), &Beside::default(), NOW).unwrap();
+    let i = inputs(&rows, &relays, &derived(), &asked(&relays), NOW).unwrap();
     let ages: Vec<(&str, i64)> = i.roles.iter().map(|r| (r.role, r.age_ms)).collect();
     assert_eq!(
-        (i.seen_on_no_other, ages, i.rejected_total),
+        (i.shares[&hostile.row.tick.relay], ages, i.rejected_total),
         (
-            Some((hostile.row.tick.relay, f64::from(0.004_f32))),
+            Some(f64::from(0.004_f32)),
             vec![("collect", 2_000)],
             Some(1)
         )
@@ -630,10 +643,10 @@ async fn inputs_from_status_rows() {
 // Property: the hostile and the race case of the inputs. A part of collect that `status` refuses gives no inputs. A
 // relay row with a share that is not a number hides no other relay: the highest share names its relay by id, with no
 // byte of any URL. A job's governor tick renews the row and keeps the part of a collect that stopped: `RoleDown` reads
-// the age of the part, never of the row, and holds exactly when `status` calls collect stale. A governor row with no
-// part of collect gives no role, so no `RoleDown`. Source of truth: docs/spec/flow.md#seen-on-no-other,
-// docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale"; a governor that no collect feeds keeps the
-// part), docs/spec/security.md#outbound (`notify_has_no_relay_bytes`).
+// the age of the part, never of the row, and holds exactly when `status` calls collect stale; the shares are then not
+// read. A governor row with no part of collect gives no role, so no `RoleDown`. Source of truth:
+// docs/spec/flow.md#seen-on-no-other, docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale"; a governor
+// that no collect feeds keeps the part), docs/spec/security.md#outbound (`notify_has_no_relay_bytes`).
 #[tokio::test]
 async fn inputs_hostile_and_race() {
     // A part of collect that no collect writes: no inputs, as no status.
@@ -683,13 +696,16 @@ async fn inputs_hostile_and_race() {
             view.doc.roles.collect.unwrap().state == RoleState::Stale,
             stale
         );
-        let i = inputs(&rows, &relays, &d, &Beside::default(), NOW).unwrap();
-        let mut want = vec!["SeenOnNoOtherHigh"];
+        let i = inputs(&rows, &relays, &d, &asked(&relays), NOW).unwrap();
+        let value = (rule("SeenOnNoOtherHigh").condition)(&i);
         if stale {
-            want.push("RoleDown");
+            // The share is one that nobody renews.
+            assert_eq!(holding(&i), ["RoleDown"], "part at {part_ms}");
+            assert_eq!((value, i.shares[&flood]), (None, None));
+            continue;
         }
-        assert_eq!(holding(&i), want, "part at {part_ms}");
-        let value = (rule("SeenOnNoOtherHigh").condition)(&i).unwrap();
+        assert_eq!(holding(&i), ["SeenOnNoOtherHigh"], "part at {part_ms}");
+        let value = value.unwrap();
         assert_eq!(value, format!("relay {flood}: seen on no other 61.0%"));
         for url in [hostile.as_str(), "wss://flood.example.net"] {
             assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
@@ -700,41 +716,41 @@ async fn inputs_hostile_and_race() {
 // Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live
 // made new put about 470 ids in the sample of 1 in 64: no relay has a share, the column is NULL and no alert fires.
 // 100,000 put about 1,560 there: the relay alone on each of them has 100%, the other relay 0%, and one alert fires,
-// `warn`, with that relay as its subject, also while no socket of it is live. A tick that finds the sample under its
-// floor again makes the column NULL and ends the alert. Source of truth: docs/spec/flow.md#seen-on-no-other (1 id in
-// 64, no share under 1,000 sampled ids), docs/spec/flow.md#alerts (above 25%, its severity), the counts by hand.
+// `warn`, with that relay as its subject, also while no socket of it is live. The NULL of a new sample (30,000 bodies
+// after a start of collect) does not end it: no share is known yet. The NULL of a sample whose 100,000 bodies are 24 h
+// old does: the flood is over. Source of truth: docs/spec/flow.md#seen-on-no-other (1 id in 64, no share under 1,000
+// sampled ids, when an alert ends), docs/spec/flow.md#alerts (above 25%, its severity), the counts by hand.
 #[tokio::test]
 async fn seen_on_no_other_fires() {
     let db = TempDb::new().await;
     let alone = relay(&db, "wss://alone.example.net", None).await;
     let other = relay(&db, "wss://other.example.org", None).await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
-    row::upsert(db.postgres(), &governor(NOW - 1_000, Some(part(NOW))))
-        .await
-        .unwrap();
     let mut prev = Previous::default();
-    for (n, bodies, shares, change) in [
-        (0, 30_000, [None, None], None),
-        (
-            1,
-            100_000,
-            [Some(1.0), Some(0.0)],
-            Some(alert_state::State::Firing),
-        ),
-        (2, 30_000, [None, None], Some(alert_state::State::Resolved)),
+    let (firing, resolved) = (alert_state::State::Firing, alert_state::State::Resolved);
+    for (n, bodies, ago_ms, shares, change) in [
+        (0, 30_000, 0, [None, None], None),
+        (1, 100_000, 0, [Some(1.0), Some(0.0)], Some(firing)),
+        (2, 30_000, 0, [None, None], None),
+        (3, 100_000, DAY_MS, [None, None], Some(resolved)),
     ] {
         let now = NOW + n * 10_000;
-        crate::collect::tick_after_live(&db, alone, other, bodies, at(now)).await;
+        let collect = crate::collect::Collecting::start(&db).await;
+        collect.live(&[alone], bodies, at(now - ago_ms));
+        let sample = collect.tick(&[alone, other], at(now)).await;
+        let mut g = governor(now, Some(part(now)));
+        g.stages["collect"]["no_other"] = serde_json::to_value(sample).unwrap();
+        row::upsert(db.postgres(), &g).await.unwrap();
         let relays = c.relay_statuses().await.unwrap();
         let of = |relay: i32| relays.iter().find(|l| l.row.tick.relay == relay).unwrap();
         assert_eq!(
             [alone, other].map(|r| of(r).row.tick.seen_on_no_other),
             shares,
-            "{bodies} bodies"
+            "tick {n}"
         );
         assert_eq!(of(alone).row.tick.socket, relay_status::Socket::Backoff);
         let rows = read(&mut c).await.unwrap();
-        let i = inputs(&rows, &relays, &derived(), &Beside::default(), now).unwrap();
+        let i = inputs(&rows, &relays, &derived(), &asked(&relays), now).unwrap();
         let e = evaluate(&i, &prev, now);
         let changes: Vec<_> = e
             .changes
@@ -745,8 +761,8 @@ async fn seen_on_no_other_fires() {
             .map(|state| ("SeenOnNoOtherHigh", "warn", state))
             .into_iter()
             .collect();
-        assert_eq!(changes, want, "{bodies} bodies");
-        if change == Some(alert_state::State::Firing) {
+        assert_eq!(changes, want, "tick {n}");
+        if change == Some(firing) {
             assert_eq!(
                 e.changes[0].row.value,
                 Some(format!("relay {alone}: seen on no other 100.0%"))
@@ -959,7 +975,7 @@ fn rules_file_matches_code() {
 // Property: `ListedRelayDown` names each listed relay that is `flaky` or `down` by its id and health, and no input of the
 // rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte; an `up` or
 // `unknown` relay holds nothing. Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
-// docs/spec/flow.md#alerts (`ListedRelayDown`), the review of PR #2052 (must-fix 3).
+// docs/spec/flow.md#alerts (`ListedRelayDown`).
 #[test]
 fn listed_relay_down_names_the_id() {
     use bigbrotr_core::doc::Health;

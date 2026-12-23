@@ -401,7 +401,7 @@ fn november(out: &Path) -> ExportCmd {
     }
 }
 
-/// Where a Parquet file names the ClickHouse `version` that wrote it, the last value of its footer.
+/// Where a Parquet file names the ClickHouse `version` that wrote it, the last text of its footer.
 fn writer(file: &[u8], version: &str) -> Range<usize> {
     let (release, _) = version.rsplit_once('.').unwrap();
     let name = format!("ClickHouse version {release} (build ");

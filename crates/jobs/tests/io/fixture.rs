@@ -427,7 +427,7 @@ pub(crate) async fn close_day(db: &TempDb, day: u16) {
         exec(
             db,
             &format!(
-                "INSERT INTO derived_state VALUES ('{tbl}', {done}, 1, 1, 0, [], 'ok', now64(3))"
+                "INSERT INTO derived_state VALUES ('{tbl}', {done}, 1, 1, NULL, [], 'ok', now64(3))"
             ),
         )
         .await;

@@ -10,6 +10,8 @@ use tokio_postgres::GenericClient;
 use tokio_postgres::types::{FromSql, Type};
 
 use super::{BoxError, Json, get, text_enum};
+use crate::coordination::Coordination;
+use crate::pg::Again;
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -98,4 +100,16 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<RoleStatus>, Error> {
         })
     })
     .collect()
+}
+
+impl Coordination {
+    /// Every row, in role order. One statement on this table alone: a lock on `batch`, which holds the chain, never
+    /// holds this read as it holds `snapshot`, so collect can ask at each of its ticks.
+    pub async fn role_statuses(&self) -> Result<Vec<RoleStatus>, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = list(&c).await;
+            (c, rows)
+        })
+        .await
+    }
 }

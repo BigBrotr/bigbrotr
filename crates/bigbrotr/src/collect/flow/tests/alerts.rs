@@ -28,6 +28,7 @@ async fn evaluated(db: &TempDb, prev: &mut Previous, at: SystemTime) -> Option<S
         marked_days: 0,
         postgres_schema: None,
         roles: Vec::new(),
+        alerts: Vec::new(),
     };
     let (derived, now) = (status::tests::derived(), unix_ms(at));
     let inputs = alerts::inputs(&rows, &[], &derived, &Beside::default(), now).unwrap();
