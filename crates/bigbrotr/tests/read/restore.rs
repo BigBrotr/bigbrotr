@@ -18,7 +18,7 @@ use super::{bigbrotr, problem, text};
 const TAG: &str = "pre-0.3.0";
 const QUESTION: &str = "Type the backup id to confirm: ";
 
-/// A record with one event, its tagged backup, and the empty engines of a new host.
+/// A record, its tagged backup, and the empty engines of a new host.
 struct Hosts {
     old: TempDb,
     new: TempDb,
@@ -30,11 +30,16 @@ struct Hosts {
 }
 
 impl Hosts {
+    /// The record holds one event.
     async fn new() -> Hosts {
         let old = record::database().await;
         let now = record::now_ms();
         record::registry(&old, &[R::active(1, "wss://r001.example", 1, "up")], now).await;
         one_event(&old, now).await;
+        Hosts::of(old).await
+    }
+
+    async fn of(old: TempDb) -> Hosts {
         let new = TempDb::unmigrated().await;
         let dir =
             PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("restore-{}", new.name()));
@@ -130,7 +135,7 @@ fn secret(dir: &Path, name: &str, value: &str) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// One event of an hour before `now`, seen on relay 1. Its signature holds nothing: no test here lets a restore through.
+/// One event of an hour before `now`, seen on relay 1. Its signature holds nothing: no test here restores it.
 async fn one_event(db: &TempDb, now: i64) {
     let e = Ev {
         id: record::hex_of(1, 1),
@@ -145,16 +150,15 @@ async fn one_event(db: &TempDb, now: i64) {
 }
 
 // Property: on a terminal `restore <tag>` prints the plan (the id, the tag, the partitions and the size), then asks for
-// the backup id; the id starts the restore, and the plan is not printed a second time. A folder in the place of
-// `bigbrotr.toml.restored`, the first thing that a restore writes after its checks, ends it there: a whole one takes
-// minutes on loaded engines, and `cli::restore_sets_each_user_from_its_file` does it with this id as `--confirm`. Source
-// of truth: docs/spec/cli.md#backup (the example) and the plan document of `--dry-run`.
+// the backup id; the id restores the backup, whose result ends the text with its id and exit 0, and the plan is not
+// printed a second time. The record has no event: the time of a restore is that of its schema and of its rows. Source of
+// truth: docs/spec/cli.md#backup (the example) and #exit-codes, the plan document of `--dry-run`, and the tables of the
+// new host.
 #[tokio::test]
 async fn asks_on_terminal() {
-    let hosts = Hosts::new().await;
-    std::fs::create_dir(hosts.dir.join("bigbrotr.toml.restored")).unwrap();
+    let hosts = Hosts::of(record::database().await).await;
     let (code, shown) = hosts.restore(&hosts.new, TAG, &format!("{}\n", hosts.id));
-    assert_eq!(code, Some(2), "{shown}");
+    assert_eq!(code, Some(0), "{shown}");
     let (plan, result) = shown.split_once(QUESTION).unwrap();
     let head = format!(
         "Restore backup {} ({TAG}, {} partitions, ",
@@ -165,11 +169,14 @@ async fn asks_on_terminal() {
         plan.contains(" MB)") && plan.contains("Both are empty"),
         "{shown}"
     );
+    assert!(!result.contains("Restore backup"), "{shown}");
+    assert!(result.contains("sample of 0 events"), "{shown}");
+    let last = result.trim_end().lines().last().unwrap();
     assert!(
-        result.contains("bigbrotr.toml.restored cannot be written"),
+        last.contains(&format!("restored {} · next: ", hosts.id)),
         "{shown}"
     );
-    assert!(!result.contains("Restore backup"), "{shown}");
+    assert_ne!(hosts.tables().await, (0, 0));
 }
 
 // Property: an answer that is not the id leaves the engines empty and exits 2 with the whole command as the way
