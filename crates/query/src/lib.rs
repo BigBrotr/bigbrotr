@@ -11,6 +11,7 @@ mod error;
 pub mod filter;
 pub mod plan;
 mod presence;
+pub mod resolve;
 mod slice;
 mod walk;
 

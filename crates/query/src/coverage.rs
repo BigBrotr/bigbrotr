@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::cursor::{self, Fields};
 use crate::denominator::{Denominator, month_kindless, month_of};
-use crate::doors::{Rest, USE_SQL, of_relay, refused, rows, share};
+use crate::doors::{Rest, USE_SQL, of_relay, refused, rows, share, text};
 use crate::error::date;
 use crate::filter::invalid;
 use crate::{Budget, Query, ReadError};
@@ -466,11 +466,6 @@ impl Query {
         let rows: Vec<(u32, u64)> = self.read(&sql, "events of the months", rest).await?;
         Ok(rows.into_iter().collect())
     }
-}
-
-/// `value` as a string of SQL: hex, so that no byte of a URL ends it.
-fn text(value: &str) -> String {
-    format!("unhex('{}')", hex::encode(value))
 }
 
 /// `[from, to)` on the `created_at` axis.

@@ -80,21 +80,41 @@ impl Query {
     /// The author `pubkey` (`bigbrotr author`, `GET /v1/authors/{pubkey}`). A key with no stored event is `404
     /// not-found` when `by_author` is complete, else `503 index-incomplete`.
     pub async fn author(&self, pubkey: &PubKey, budget: Budget) -> Result<AuthorDoc, ReadError> {
-        let (hex, rest) = (hex::encode(pubkey.0), Rest::of(budget));
-        let author = Author {
-            q: self,
-            key: format!("unhex('{hex}')"),
-            pk8: format!("unhex('{}')", hex.get(..16).unwrap_or_default()),
-            rest,
-        };
+        let rest = Rest::of(budget);
         let as_of_ms = self.as_of().await?;
-        rest.within(author.document(hex, as_of_ms))
+        let author = Author::of(self, pubkey, rest);
+        rest.within(author.document(hex::encode(pubkey.0), as_of_ms))
             .await
             .map_err(|e| refused(e, Sought::Author, Some(budget), vec![USE_SQL.to_owned()]))
     }
+
+    /// Whether an event of `pubkey` is stored; `503 index-incomplete` when a miss would prove nothing.
+    pub(crate) async fn has_author(&self, pubkey: &PubKey, rest: Rest) -> Result<bool, ReadError> {
+        let author = Author::of(self, pubkey, rest);
+        match rest.within(author.stored()).await {
+            Ok(_) => Ok(true),
+            Err(LookupError::NotFound) => Ok(false),
+            Err(e) => Err(refused(
+                e,
+                Sought::Author,
+                Some(rest.budget),
+                vec![USE_SQL.to_owned()],
+            )),
+        }
+    }
 }
 
-impl Author<'_> {
+impl<'a> Author<'a> {
+    fn of(q: &'a Query, pubkey: &PubKey, rest: Rest) -> Author<'a> {
+        let hex = hex::encode(pubkey.0);
+        Author {
+            q,
+            key: format!("unhex('{hex}')"),
+            pk8: format!("unhex('{}')", hex.get(..16).unwrap_or_default()),
+            rest,
+        }
+    }
+
     async fn document(&self, pubkey: String, as_of_ms: i64) -> Result<AuthorDoc, LookupError> {
         let stored = self.stored().await?;
         let gift_wrap_key = stored.iter().eq([&GIFT_WRAP]);

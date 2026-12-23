@@ -541,238 +541,233 @@ async fn provenance_off_is_no_miss() {
     );
 }
 
-mod document {
-    use super::*;
+// Property: a key with only kind 1059 events is a gift-wrap key and still shows its kinds; any other key is counted
+// without them. A key with no stored event is `404`, and `503` while `by_author` can lack rows, also when the key
+// shares its first 8 bytes with a stored author. `declared_since` is the version from which each list named the
+// relay, `first_insert_day` the first day of a sighting on it. Source of truth: the events written here, and a
+// direct query over the sightings.
+#[tokio::test]
+async fn gift_wrap_key() {
+    let db = database().await;
+    relays(&db, [1, 2]).await;
+    let wraps = [0xbb; 32];
+    for n in 1..=3 {
+        event(&db, n, wraps, 1059, ago(n.into()), TAGS).await;
+    }
+    event(&db, 0x11, A, 10_002, ago(70), "[['r', 'wss://r1.example']]").await;
+    event(&db, 0x12, A, 10_002, ago(40), "[['r', 'wss://r2.example']]").await;
+    event(
+        &db,
+        0x13,
+        A,
+        10_002,
+        ago(10),
+        "[['r', 'wss://r1.example'], ['r', 'wss://r2.example']]",
+    )
+    .await;
+    event(&db, 0x14, A, 1059, ago(9), TAGS).await;
+    event(&db, 0x15, A, 1, ago(200), TAGS).await;
+    // r1 left the list and came back
+    let versions: &[(u64, u8, &[u32])] = &[
+        (ago(70), 0x11, &[1]),
+        (ago(40), 0x12, &[2]),
+        (ago(10), 0x13, &[1, 2]),
+    ];
+    lists(&db, A, versions, &[]).await;
+    for (n, relay, ins) in [
+        (0x11, 1, D - 3),
+        (0x12, 1, D - 8),
+        (0x13, 1, D),
+        (0x15, 2, D - 1),
+    ] {
+        seen(&db, n, relay, ins).await;
+    }
+    run(
+        &db,
+        "INSERT INTO author_relay SELECT substring(e.pubkey, 1, 8), s.relay, s.ins, count() \
+         FROM sightings AS s INNER JOIN events AS e ON e.id = s.id GROUP BY 1, 2, 3",
+    )
+    .await;
+    close(&db, D).await;
+    rebuild_by_author(&db).await;
+    let q = query(&db).await;
 
-    // Property: a key with only kind 1059 events is a gift-wrap key and still shows its kinds; any other key is counted
-    // without them. A key with no stored event is `404`, and `503` while `by_author` can lack rows, also when the key
-    // shares its first 8 bytes with a stored author. `declared_since` is the version from which each list named the
-    // relay, `first_insert_day` the first day of a sighting on it. Source of truth: the events written here, and a
-    // direct query over the sightings.
-    #[tokio::test]
-    async fn gift_wrap_key() {
-        let db = database().await;
-        relays(&db, [1, 2]).await;
-        let wraps = [0xbb; 32];
-        for n in 1..=3 {
-            event(&db, n, wraps, 1059, ago(n.into()), TAGS).await;
-        }
-        event(&db, 0x11, A, 10_002, ago(70), "[['r', 'wss://r1.example']]").await;
-        event(&db, 0x12, A, 10_002, ago(40), "[['r', 'wss://r2.example']]").await;
-        event(
-            &db,
-            0x13,
-            A,
-            10_002,
-            ago(10),
-            "[['r', 'wss://r1.example'], ['r', 'wss://r2.example']]",
+    let doc = author(&q, wraps).await;
+    assert!(doc.gift_wrap_key);
+    let kinds = |doc: &AuthorDoc| -> Vec<(u16, u64, Option<Stored>)> {
+        let kinds = doc.kinds.iter().flatten();
+        kinds.map(|k| (k.kind, k.events, k.level)).collect()
+    };
+    assert_eq!(kinds(&doc), [(1059, 3, Some(Stored::Full))]);
+    assert_eq!(doc.events.unwrap().total, 3);
+    assert_eq!(doc.months.as_ref().unwrap()[0].events, 3);
+    // no statistic holds its relays, which is not "found nowhere"
+    assert_eq!(doc.found_on, None);
+    assert_eq!(missing(&doc), [("found_on", MissingWord::NotMeasured)]);
+
+    let doc = author(&q, A).await;
+    assert!(!doc.gift_wrap_key);
+    assert_eq!(
+        kinds(&doc),
+        [(10_002, 3, Some(Stored::Full)), (1, 1, Some(Stored::Full))]
+    );
+    let events = doc.events.unwrap();
+    assert_eq!(
+        (
+            events.total,
+            events.first_created_at,
+            events.last_created_at
+        ),
+        (4, ago(200), ago(10))
+    );
+    let since: Vec<Option<u64>> = doc
+        .relay_list
+        .iter()
+        .flatten()
+        .map(|r| r.declared_since)
+        .collect();
+    assert_eq!(since, [Some(ago(10)), Some(ago(40))]);
+    let first: Vec<(String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT concat('wss://r', toString(relay), '.example'), toString(toDate(min(ins))) FROM sightings \
+             GROUP BY relay ORDER BY relay",
         )
-        .await;
-        event(&db, 0x14, A, 1059, ago(9), TAGS).await;
-        event(&db, 0x15, A, 1, ago(200), TAGS).await;
-        // r1 left the list and came back
-        let versions: &[(u64, u8, &[u32])] = &[
-            (ago(70), 0x11, &[1]),
-            (ago(40), 0x12, &[2]),
-            (ago(10), 0x13, &[1, 2]),
-        ];
-        lists(&db, A, versions, &[]).await;
-        for (n, relay, ins) in [
-            (0x11, 1, D - 3),
-            (0x12, 1, D - 8),
-            (0x13, 1, D),
-            (0x15, 2, D - 1),
-        ] {
-            seen(&db, n, relay, ins).await;
-        }
-        run(
-            &db,
-            "INSERT INTO author_relay SELECT substring(e.pubkey, 1, 8), s.relay, s.ins, count() \
-             FROM sightings AS s INNER JOIN events AS e ON e.id = s.id GROUP BY 1, 2, 3",
-        )
-        .await;
-        close(&db, D).await;
-        rebuild_by_author(&db).await;
-        let q = query(&db).await;
-
-        let doc = author(&q, wraps).await;
-        assert!(doc.gift_wrap_key);
-        let kinds = |doc: &AuthorDoc| -> Vec<(u16, u64, Option<Stored>)> {
-            let kinds = doc.kinds.iter().flatten();
-            kinds.map(|k| (k.kind, k.events, k.level)).collect()
-        };
-        assert_eq!(kinds(&doc), [(1059, 3, Some(Stored::Full))]);
-        assert_eq!(doc.events.unwrap().total, 3);
-        assert_eq!(doc.months.as_ref().unwrap()[0].events, 3);
-        // no statistic holds its relays, which is not "found nowhere"
-        assert_eq!(doc.found_on, None);
-        assert_eq!(missing(&doc), [("found_on", MissingWord::NotMeasured)]);
-
-        let doc = author(&q, A).await;
-        assert!(!doc.gift_wrap_key);
-        assert_eq!(
-            kinds(&doc),
-            [(10_002, 3, Some(Stored::Full)), (1, 1, Some(Stored::Full))]
-        );
-        let events = doc.events.unwrap();
-        assert_eq!(
-            (
-                events.total,
-                events.first_created_at,
-                events.last_created_at
-            ),
-            (4, ago(200), ago(10))
-        );
-        let since: Vec<Option<u64>> = doc
-            .relay_list
-            .iter()
-            .flatten()
-            .map(|r| r.declared_since)
-            .collect();
-        assert_eq!(since, [Some(ago(10)), Some(ago(40))]);
-        let first: Vec<(String, String)> = db
-            .clickhouse()
-            .query(
-                "SELECT concat('wss://r', toString(relay), '.example'), toString(toDate(min(ins))) FROM sightings \
-                 GROUP BY relay ORDER BY relay",
-            )
-            .fetch_all()
-            .await
-            .unwrap();
-        let found = doc.found_on.iter().flatten();
-        let found: Vec<(String, String)> = found
-            .map(|f| (f.relay.clone(), f.first_insert_day.clone()))
-            .collect();
-        assert_eq!(found, first);
-
-        let mut near = A;
-        near[31] = 0;
-        for key in [near, [0xee; 32]] {
-            let e = q.author(&PubKey(key), ANSWER).await.unwrap_err();
-            assert_eq!(e.problem().status, 404, "{e:?}");
-        }
-        bigbrotr_store::pg::rows::marked_day::mark(
-            db.postgres(),
-            Locator::ByAuthor,
-            D.into(),
-            std::time::SystemTime::now(),
-        )
+        .fetch_all()
         .await
         .unwrap();
-        let e = q.author(&PubKey([0xee; 32]), ANSWER).await.unwrap_err();
-        assert!(matches!(e, ReadError::IndexIncomplete { .. }), "{e:?}");
-        assert_eq!(author(&q, A).await.months, None);
+    let found = doc.found_on.iter().flatten();
+    let found: Vec<(String, String)> = found
+        .map(|f| (f.relay.clone(), f.first_insert_day.clone()))
+        .collect();
+    assert_eq!(found, first);
+
+    let mut near = A;
+    near[31] = 0;
+    for key in [near, [0xee; 32]] {
+        let e = q.author(&PubKey(key), ANSWER).await.unwrap_err();
+        assert_eq!(e.problem().status, 404, "{e:?}");
     }
+    bigbrotr_store::pg::rows::marked_day::mark(
+        db.postgres(),
+        Locator::ByAuthor,
+        D.into(),
+        std::time::SystemTime::now(),
+    )
+    .await
+    .unwrap();
+    let e = q.author(&PubKey([0xee; 32]), ANSWER).await.unwrap_err();
+    assert!(matches!(e, ReadError::IndexIncomplete { .. }), "{e:?}");
+    assert_eq!(author(&q, A).await.months, None);
+}
 
-    // Property: the profile, the follows and the relay list are those of the newest version by the rule of the current
-    // state, and each part that is `null` for a known cause has its word: a kind at `skip`, a version at `meta`, and an
-    // author, or a list, that came after the last closed insert day. A count that does not fit the budget is refused as
-    // a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
-    #[tokio::test]
-    async fn parts_and_their_words() {
-        let db = database().await;
-        relays(&db, [1]).await;
-        let [p, q_] = ["11", "22"].map(|b| b.repeat(32));
-        let me = hex::encode(A);
-        // twice the same, not a key, the zero key, the author itself
-        let follows = format!(
-            "[['p', '{p}'], ['p', '{q_}', 'wss://r1.example'], ['p', '{p}'], ['p', 'x'], ['p'], \
-              ['p', repeat('0', 64)], ['p', '{me}'], ['e', '{p}']]"
-        );
-        event(&db, 1, A, 0, ago(9), TAGS).await;
-        event(&db, 2, A, 0, ago(8), TAGS).await;
-        event(&db, 3, A, 3, ago(9), TAGS).await;
-        event(&db, 4, A, 3, ago(8), &follows).await;
-        event(
-            &db,
-            5,
-            A,
-            10_002,
-            ago(8),
-            "[['r', 'http://no.relay'], ['r']]",
-        )
-        .await;
-        // a list at `meta`, a list that came after the last closed day, and an author who came after it
-        let (b, c, d) = ([0xbb; 32], [0xcc; 32], [0xdd; 32]);
-        for (n, kind) in [(0x21, 0), (0x22, 3), (0x23, 10_002)] {
-            insert(&db, n, b, kind, ago(8), TAGS, "meta", D).await;
-        }
-        event(&db, 0x31, c, 1, ago(8), TAGS).await;
-        insert(&db, 0x32, c, 10_002, ago(8), TAGS, "full", D + 1).await;
-        insert(&db, 0x41, d, 1, ago(8), TAGS, "full", D + 1).await;
-        rebuild_by_author(&db).await;
+// Property: the profile, the follows and the relay list are those of the newest version by the rule of the current
+// state, and each part that is `null` for a known cause has its word: a kind at `skip`, a version at `meta`, and an
+// author, or a list, that came after the last closed insert day. A count that does not fit the budget is refused as
+// a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
+#[tokio::test]
+async fn parts_and_their_words() {
+    let db = database().await;
+    relays(&db, [1]).await;
+    let [p, q_] = ["11", "22"].map(|b| b.repeat(32));
+    let me = hex::encode(A);
+    // twice the same, not a key, the zero key, the author itself
+    let follows = format!(
+        "[['p', '{p}'], ['p', '{q_}', 'wss://r1.example'], ['p', '{p}'], ['p', 'x'], ['p'], \
+          ['p', repeat('0', 64)], ['p', '{me}'], ['e', '{p}']]"
+    );
+    event(&db, 1, A, 0, ago(9), TAGS).await;
+    event(&db, 2, A, 0, ago(8), TAGS).await;
+    event(&db, 3, A, 3, ago(9), TAGS).await;
+    event(&db, 4, A, 3, ago(8), &follows).await;
+    event(
+        &db,
+        5,
+        A,
+        10_002,
+        ago(8),
+        "[['r', 'http://no.relay'], ['r']]",
+    )
+    .await;
+    // a list at `meta`, a list that came after the last closed day, and an author who came after it
+    let (b, c, d) = ([0xbb; 32], [0xcc; 32], [0xdd; 32]);
+    for (n, kind) in [(0x21, 0), (0x22, 3), (0x23, 10_002)] {
+        insert(&db, n, b, kind, ago(8), TAGS, "meta", D).await;
+    }
+    event(&db, 0x31, c, 1, ago(8), TAGS).await;
+    insert(&db, 0x32, c, 10_002, ago(8), TAGS, "full", D + 1).await;
+    insert(&db, 0x41, d, 1, ago(8), TAGS, "full", D + 1).await;
+    rebuild_by_author(&db).await;
 
-        // before the first closed day
-        let q = query(&db).await;
-        let doc = author(&q, A).await;
-        assert_eq!(doc.complete_to, None);
-        assert_eq!(
-            (doc.events, doc.kinds.clone(), doc.found_on.clone()),
-            (None, None, None)
-        );
-        let months = doc.months.iter().flatten();
-        let months: Vec<(&str, u64)> = months.map(|m| (m.month.as_str(), m.events)).collect();
-        assert_eq!(months, [("2026-11", 2), ("2026-12", 3)]);
-        let not_measured = [
-            "events",
-            "kinds",
-            "profile",
-            "follows",
-            "relay_list",
-            "found_on",
+    // before the first closed day
+    let q = query(&db).await;
+    let doc = author(&q, A).await;
+    assert_eq!(doc.complete_to, None);
+    assert_eq!(
+        (doc.events, doc.kinds.clone(), doc.found_on.clone()),
+        (None, None, None)
+    );
+    let months = doc.months.iter().flatten();
+    let months: Vec<(&str, u64)> = months.map(|m| (m.month.as_str(), m.events)).collect();
+    assert_eq!(months, [("2026-11", 2), ("2026-12", 3)]);
+    let not_measured = [
+        "events",
+        "kinds",
+        "profile",
+        "follows",
+        "relay_list",
+        "found_on",
+    ]
+    .map(|field| (field, MissingWord::NotMeasured));
+    assert_eq!(missing(&doc), not_measured);
+
+    close(&db, D).await;
+    let doc = author(&q, A).await;
+    let profile = doc.profile.as_ref().unwrap();
+    assert_eq!(
+        (
+            profile.id.clone(),
+            profile.versions.get(),
+            profile.content.as_deref()
+        ),
+        ("02".repeat(32), 2, Some("x"))
+    );
+    assert_eq!(doc.follows, Some(2));
+    // the list names no relay by the URL rules
+    assert_eq!(doc.relay_list, Some(vec![]));
+    assert_eq!(missing(&doc), []);
+
+    let doc = author(&q, b).await;
+    let profile = doc.profile.as_ref().unwrap();
+    assert_eq!(
+        (profile.content.as_deref(), profile.level),
+        (None, Stored::Meta)
+    );
+    assert_eq!((doc.follows, doc.relay_list.clone()), (None, None));
+    let at_meta = ["follows", "relay_list"].map(|field| (field, MissingWord::NotMeasured));
+    assert_eq!(missing(&doc), at_meta);
+
+    let doc = author(&q, c).await;
+    assert_eq!((&doc.profile, doc.follows), (&None, None));
+    assert_eq!(missing(&doc), [("relay_list", MissingWord::NotMeasured)]);
+    let doc = author(&q, d).await;
+    assert_eq!((doc.events, doc.found_on.clone()), (None, Some(vec![])));
+
+    let skipped = KindPolicy::new(&[(Selector::Kind(Kind(3)), Level::Skip)], Level::Full).unwrap();
+    let doc = author(&query_storing(&db, skipped).await, c).await;
+    assert_eq!(
+        missing(&doc),
+        [
+            ("follows", MissingWord::NotCollected),
+            ("relay_list", MissingWord::NotMeasured)
         ]
-        .map(|field| (field, MissingWord::NotMeasured));
-        assert_eq!(missing(&doc), not_measured);
+    );
 
-        close(&db, D).await;
-        let doc = author(&q, A).await;
-        let profile = doc.profile.as_ref().unwrap();
-        assert_eq!(
-            (
-                profile.id.clone(),
-                profile.versions.get(),
-                profile.content.as_deref()
-            ),
-            ("02".repeat(32), 2, Some("x"))
-        );
-        assert_eq!(doc.follows, Some(2));
-        // the list names no relay by the URL rules
-        assert_eq!(doc.relay_list, Some(vec![]));
-        assert_eq!(missing(&doc), []);
+    let e = q.author(&PubKey(A), budget(1)).await.unwrap_err();
+    assert_eq!(too_broad(&e).1, ["use SQL for scans"]);
+}
 
-        let doc = author(&q, b).await;
-        let profile = doc.profile.as_ref().unwrap();
-        assert_eq!(
-            (profile.content.as_deref(), profile.level),
-            (None, Stored::Meta)
-        );
-        assert_eq!((doc.follows, doc.relay_list.clone()), (None, None));
-        let at_meta = ["follows", "relay_list"].map(|field| (field, MissingWord::NotMeasured));
-        assert_eq!(missing(&doc), at_meta);
-
-        let doc = author(&q, c).await;
-        assert_eq!((&doc.profile, doc.follows), (&None, None));
-        assert_eq!(missing(&doc), [("relay_list", MissingWord::NotMeasured)]);
-        let doc = author(&q, d).await;
-        assert_eq!((doc.events, doc.found_on.clone()), (None, Some(vec![])));
-
-        let skipped =
-            KindPolicy::new(&[(Selector::Kind(Kind(3)), Level::Skip)], Level::Full).unwrap();
-        let doc = author(&query_storing(&db, skipped).await, c).await;
-        assert_eq!(
-            missing(&doc),
-            [
-                ("follows", MissingWord::NotCollected),
-                ("relay_list", MissingWord::NotMeasured)
-            ]
-        );
-
-        let e = q.author(&PubKey(A), budget(1)).await.unwrap_err();
-        assert_eq!(too_broad(&e).1, ["use SQL for scans"]);
-    }
-
-    /// `by_author` from the stored events, as maintain rebuilds it.
-    async fn rebuild_by_author(db: &TempDb) {
-        rebuild(db, &[Locator::ByAuthor]).await;
-    }
+/// `by_author` from the stored events, as maintain rebuilds it.
+async fn rebuild_by_author(db: &TempDb) {
+    rebuild(db, &[Locator::ByAuthor]).await;
 }

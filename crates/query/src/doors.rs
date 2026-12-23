@@ -184,6 +184,11 @@ pub(crate) fn share(part: u64, whole: u64) -> Option<f64> {
         .map(|n| f64::from(n) / 1e4)
 }
 
+/// `value` as a string of SQL: hex, so that no byte of a URL ends it.
+pub(crate) fn text(value: &str) -> String {
+    format!("unhex('{}')", hex::encode(value))
+}
+
 /// The error of a read that the time of its request ended.
 fn late(what: &str) -> LookupError {
     unread(what, clickhouse::error::Error::TimedOut)
