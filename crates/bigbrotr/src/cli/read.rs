@@ -251,7 +251,7 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         page: Page,
     },
-    /// Active authors per day, week and month, the gift-wrap keys apart
+    /// Active authors per day, week and month, the one-time keys apart
     Authors {
         #[command(flatten)]
         asked: Asked,

@@ -29,7 +29,7 @@ FROM (
   SELECT 'authors_one_event' AS name, toDate({kept_from:UInt16}), sumIf(authors, metric = 'events' AND value_max = 1), of_all_time
   FROM bb.author_dist HAVING count() > 0
   UNION ALL
-  SELECT 'gift_wrap_keys' AS name, toDate({kept_from:UInt16}), sumIf(authors, metric = 'gift_wrap_keys'), of_all_time
+  SELECT 'one_time_keys' AS name, toDate({kept_from:UInt16}), sumIf(authors, metric = 'one_time_keys'), of_all_time
   FROM bb.author_dist HAVING count() > 0
   UNION ALL
   SELECT 'events_day' AS name, day, sum(events), toStartOfMonth(day)

@@ -1,5 +1,5 @@
 //! `bigbrotr.stats.authors/1`: daily, weekly and monthly active authors, exact (`active_authors`); the
-//! gift-wrap keys apart (`author_dist`).
+//! one-time keys apart (`author_dist`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,16 +9,16 @@ use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(AuthorsFormat, "bigbrotr.stats.authors/1");
 
-/// A page of the active authors per day, week or month, and the gift-wrap keys apart.
+/// A page of the active authors per day, week or month, and the one-time keys apart.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorsDoc {
     pub format: AuthorsFormat,
     pub meaning: AuthorsMeaning,
     /// `day`, `week` or `month`.
     pub params: PeriodParams,
-    /// The keys whose every stored event is a kind 1059 gift wrap, as of the last month end; in no item. Null with
+    /// The keys whose every stored event is of a kind that a fresh key signs (445, 1059), as of the last month end; in no item. Null with
     /// `not_measured` before the first run of that count (docs/spec/statistics.md#author-dist).
-    pub gift_wrap_keys: Option<u64>,
+    pub one_time_keys: Option<u64>,
     /// Null, with its word, when an empty list would read as "none exist" and it is not known
     /// (docs/spec/api.md#res-stats, "An empty answer").
     pub items: Option<Vec<AuthorsPerPeriod>>,
@@ -33,7 +33,7 @@ pub struct AuthorsDoc {
     pub page: StatsPage,
 }
 
-/// The keys with a stored event that is not a gift wrap and whose `created_at` is in the period.
+/// The keys with a stored event of another kind than those and whose `created_at` is in the period.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorsPerPeriod {
     /// The first day of the period, `YYYY-MM-DD`.

@@ -31,7 +31,7 @@ const HEADLINES: &[(&str, bool, &[&str])] = &[
     (
         "author_dist",
         false,
-        &["authors_total", "authors_one_event", "gift_wrap_keys"],
+        &["authors_total", "authors_one_event", "one_time_keys"],
     ),
     ("kind_day", true, &["events_day", "events_month"]),
     (

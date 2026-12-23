@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::kinds::{ENCRYPTED, Family, LINES, READABLE, RESTRICTED};
+use bigbrotr_core::kinds::{ENCRYPTED, Family, LINES, ONE_TIME_KEY, READABLE, RESTRICTED};
 
 const FAMILIES: [&str; 13] = [
     "profile",
@@ -78,7 +78,7 @@ fn file_parses() {
         assert!(
             marks
                 .iter()
-                .all(|m| ["encrypted", "restricted", "text"].contains(m)),
+                .all(|m| ["encrypted", "restricted", "text", "one_time_key"].contains(m)),
             "{line:?}: the marks"
         );
         let want = (name, nip, family, marks);
@@ -116,6 +116,7 @@ fn read(kind: u16) -> (&'static str, &'static str, &'static str, Vec<&'static st
     let marks: Vec<&str> = marks.iter().map(|m| m.as_str()).collect();
     assert_eq!(k.is_encrypted(), marks.contains(&"encrypted"), "{kind}");
     assert_eq!(k.is_restricted(), marks.contains(&"restricted"), "{kind}");
+    assert_eq!(k.has_one_time_key(), marks.contains(&"one_time_key"), "{kind}");
     (k.name(), k.nip(), k.family().as_str(), marks)
 }
 
@@ -127,6 +128,7 @@ fn one_list() {
     assert_eq!(numbers(&RESTRICTED), table("collect.md", "restricted"));
     assert_eq!(numbers(&RESTRICTED), BTreeSet::from([4, 78, 1059, 30078]));
     assert_eq!(numbers(&READABLE), table("config.md", "search-kinds"));
+    assert_eq!(numbers(&ONE_TIME_KEY), BTreeSet::from([445, 1059]));
     for k in 0..=u16::MAX {
         assert_eq!(Kind(k).is_encrypted(), ENCRYPTED.contains(&Kind(k)), "{k}");
         assert_eq!(

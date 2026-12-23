@@ -1,4 +1,4 @@
-//! `stats authors`: the active authors of each day, week or month, from `active_authors`, and the keys of gift wraps
+//! `stats authors`: the active authors of each day, week or month, from `active_authors`, and the one-time keys
 //! apart, from `author_dist`.
 
 use bigbrotr_core::doc::{
@@ -80,12 +80,12 @@ pub async fn authors(
     let (coverage, denominator) = of_months(r, months, last, frame.day).await?;
 
     let mut missing = Missing::default();
-    let gift_wrap_keys = if let Some(word) = frame.left_out("author_dist") {
-        missing.0.push(("gift_wrap_keys".to_owned(), word));
+    let one_time_keys = if let Some(word) = frame.left_out("author_dist") {
+        missing.0.push(("one_time_keys".to_owned(), word));
         None
     } else {
-        let sql = "SELECT sum(authors) FROM bigbrotr.author_dist WHERE metric = 'gift_wrap_keys'";
-        let keys: Vec<u64> = r.rows("keys of gift wraps", sql, &[]).await?;
+        let sql = "SELECT sum(authors) FROM bigbrotr.author_dist WHERE metric = 'one_time_keys'";
+        let keys: Vec<u64> = r.rows("one-time keys", sql, &[]).await?;
         keys.first().copied()
     };
     let items = found.into_iter().map(|(start, authors)| AuthorsPerPeriod {
@@ -96,7 +96,7 @@ pub async fn authors(
         format: AuthorsFormat::V1,
         meaning: AuthorsMeaning::Sentence,
         params: PeriodParams { period },
-        gift_wrap_keys,
+        one_time_keys,
         items: frame.known(q, items.collect(), ("items", &[]), &mut missing),
         coverage,
         missing,

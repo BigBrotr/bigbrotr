@@ -34,7 +34,7 @@ meanings! {
     ReplicationMeaning = "replication",
         "Events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays.";
     AuthorsMeaning = "authors",
-        "Authors with an event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author.";
+        "Authors with an event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author.";
     DelayMeaning = "delay",
         "Events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.";
     DeletionsMeaning = "deletions",
