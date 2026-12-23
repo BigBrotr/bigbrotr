@@ -18,6 +18,7 @@ use bigbrotr_core::doc::{
     EventDoc, MissingWord, Provenance, SeenWord, Sighting, Stored, WriteRelayCounts,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
+use bigbrotr_core::time::{Axis, End};
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, LookupError, Plan, Word};
@@ -26,7 +27,7 @@ use bigbrotr_store::ops::{Hooks, rebuild, repair};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
-use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of};
+use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant};
 
 /// `sql` with the names of the views of `db`, as migrate names them.
 fn views(db: &TempDb, sql: &str) -> String {
@@ -204,7 +205,7 @@ async fn miss_is_index_incomplete() {
         lookup::sightings(
             &store,
             &id(&hex_of(9, 9)),
-            Some(S0),
+            instant(S0),
             NOW_MS,
             Word::Seen,
             10,
@@ -256,7 +257,7 @@ async fn miss_is_index_incomplete() {
     let page = lookup::sightings(
         &store,
         &id(&off.id),
-        Some(S0 + DAY),
+        instant(S0 + DAY),
         NOW_MS,
         Word::Absent,
         10,
@@ -369,7 +370,8 @@ async fn presence_defaults_to_now_before_collect() {
             .await
             .unwrap()
             .doc;
-        let page = lookup::sightings(&store, &id(&e.id), at_ms, now_ms, Word::Seen, 10, None)
+        let at = at_ms.and_then(instant);
+        let page = lookup::sightings(&store, &id(&e.id), at, now_ms, Word::Seen, 10, None)
             .await
             .unwrap();
         let on = lookup::presence(&store, &id(&e.id), &w1(), at_ms, now_ms)
@@ -773,7 +775,7 @@ async fn served_page_items() {
         let page = lookup::sightings(
             &store,
             &id,
-            Some(at),
+            instant(at),
             NOW_MS,
             Word::Seen,
             1,
@@ -789,14 +791,14 @@ async fn served_page_items() {
     }
     assert_eq!(got, want);
     // a limit of 0 gives the page of 1: a page of no item would give a next that a walk follows for ever
-    let first = lookup::sightings(&store, &id, Some(at), NOW_MS, Word::Seen, 0, None)
+    let first = lookup::sightings(&store, &id, instant(at), NOW_MS, Word::Seen, 0, None)
         .await
         .unwrap();
     assert_eq!(first.items.iter().map(item).collect::<Vec<_>>(), want[..1]);
     let rest = lookup::sightings(
         &store,
         &id,
-        Some(at),
+        instant(at),
         NOW_MS,
         Word::Seen,
         10,
@@ -813,7 +815,7 @@ async fn served_page_items() {
             .unwrap(),
     );
     assert_eq!(item(&one), want[0]);
-    let absent = lookup::sightings(&store, &id, Some(at), NOW_MS, Word::Absent, 10, None)
+    let absent = lookup::sightings(&store, &id, instant(at), NOW_MS, Word::Absent, 10, None)
         .await
         .unwrap();
     assert_eq!(
@@ -1013,9 +1015,10 @@ async fn cursor_is_bound_to_its_page() {
     let store = db.store_as(&db.reader().await).await;
     let at = S0 + DAY;
     let (ia, ib) = (id(&a.id), id(&b.id));
-    let page = |e, at, word, after: Option<String>| {
+    let page = |e, at: Option<i64>, word, after: Option<String>| {
         let store = &store;
         async move {
+            let at = at.and_then(instant);
             lookup::sightings(store, &e, at, NOW_MS, word, 1, after.as_deref())
                 .await
                 .map(|p| (p.items.len(), p.next))
@@ -1070,4 +1073,109 @@ async fn cursor_is_bound_to_its_page() {
     let (n, next) = page(ib, None, Word::Seen, next).await.unwrap();
     assert_eq!(n, 1);
     assert_eq!(page(ib, None, Word::Seen, next).await.unwrap(), (1, None));
+}
+
+// Property: a walk of the relays of an event at a span back from now has on every page the instant of page 1: page 2,
+// asked one hour later, neither gains the relay that was read after that instant nor drops one. A cursor holds for the
+// span as page 1 had it: not for the instant that the span meant, for another span, or with no instant or two of them;
+// one with another instant only moves the instant of its own walk. Source of truth: docs/spec/api.md#pagination ("All
+// pages of a walk have one window"), and the sessions written here.
+#[tokio::test]
+async fn one_instant_of_a_span() {
+    let db = fixture::database().await;
+    let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    let read = |id, relay, ended| Ss::ok(id, relay, "req", C0 - 10, C0 + 10, ended);
+    let late = NOW_MS - 12 * HOUR + HOUR / 2;
+    Rec {
+        relays: (1..=4)
+            .map(|r| (r, format!("wss://w{r}.example")))
+            .collect(),
+        events: vec![e.clone()],
+        sessions: vec![
+            read(2001, 1, NOW_MS - DAY),
+            read(2002, 2, late),
+            read(2003, 3, NOW_MS - DAY),
+            read(2004, 4, NOW_MS - DAY),
+        ],
+        ..Rec::default()
+    }
+    .write(&db)
+    .await;
+    let store = db.store_as(&db.reader().await).await;
+    let id = id(&e.id);
+    let page = async |at: &str, now_ms: i64, after: Option<&str>| {
+        let at = bigbrotr_core::time::parse(at, Axis::Clock, End::First).unwrap();
+        lookup::sightings(&store, &id, Some(at), now_ms, Word::Absent, 1, after)
+            .await
+            .map(|p| {
+                let relays: Vec<String> = p.items.iter().map(|i| absent_relay(i)).collect();
+                (p.at_ms, relays, p.next)
+            })
+    };
+    let first = page("12h", NOW_MS, None).await.unwrap();
+    let at_ms = NOW_MS - 12 * HOUR;
+    assert_eq!(
+        (first.0, &first.1[..]),
+        (at_ms, &["wss://w1.example".to_owned()][..])
+    );
+    let next = first.2.unwrap();
+    let second = page("12h", NOW_MS + HOUR, Some(&next)).await.unwrap();
+    assert_eq!(
+        (second.0, &second.1[..]),
+        (at_ms, &["wss://w3.example".to_owned()][..])
+    );
+    let third = page("12h", NOW_MS + DAY, second.2.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(third, (at_ms, vec!["wss://w4.example".to_owned()], None));
+    // a walk that starts one hour later has the relay
+    let fresh = page("12h", NOW_MS + HOUR, None).await.unwrap();
+    let fresh = page("12h", NOW_MS + HOUR, fresh.2.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(fresh.1, ["wss://w2.example"]);
+
+    let f = |at: &str| {
+        let filter = format!(
+            "{{\"at_ms\":{at},\"id\":\"{}\",\"presence\":\"absent\"}}",
+            e.id
+        );
+        hex::encode(&blake3::hash(filter.as_bytes()).as_bytes()[..8])
+    };
+    let cursor = |f: &str, b: &str| {
+        b64_bits(format!("{{\"k\":\"wss://w1.example\",\"f\":\"{f}\"{b}}}").as_bytes())
+    };
+    let span = f("\"12h\"");
+    assert_eq!(next, cursor(&span, &format!(",\"b\":[{at_ms}]")));
+    let seconds = (at_ms / 1000).to_string();
+    for (at, cursor) in [
+        ("11h", next.clone()),
+        (&seconds, next.clone()),
+        ("12h", cursor(&f(&at_ms.to_string()), "")),
+        ("12h", cursor(&span, "")),
+        ("12h", cursor(&span, ",\"b\":[]")),
+        ("12h", cursor(&span, ",\"b\":[1,2]")),
+        ("12h", cursor(&span, ",\"b\":[-1]")),
+        ("12h", cursor(&span, ",\"b\":\"' OR 1=1\"")),
+        (&seconds, cursor(&f(&at_ms.to_string()), ",\"b\":[1]")),
+    ] {
+        let got = page(at, NOW_MS, Some(&cursor)).await;
+        assert!(matches!(got, Err(LookupError::Cursor)), "{at}: {got:?}");
+    }
+    for (b, relays) in [("0", 0), ("18446744073709551615", 1)] {
+        let got = page(
+            "12h",
+            NOW_MS,
+            Some(&cursor(&span, &format!(",\"b\":[{b}]"))),
+        )
+        .await;
+        assert_eq!(got.unwrap().1.len(), relays, "{b}");
+    }
+}
+
+fn absent_relay(item: &Sighting) -> String {
+    match item {
+        Sighting::Absent { relay, .. } => relay.clone(),
+        other => panic!("{other:?}"),
+    }
 }

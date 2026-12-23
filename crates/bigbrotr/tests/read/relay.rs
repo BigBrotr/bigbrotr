@@ -619,6 +619,37 @@ async fn sessions_and_checks_all() {
     }
 }
 
+// Property: `relay show <relay> --checks --since 24h` page after page, each page a command of its own, gives every check
+// of the window once: the span counts back from another instant at each command, and the cursor holds. The same cursor
+// with another span exits 2 as a cursor of another filter. Source of truth: docs/spec/cli.md#relay (its example),
+// docs/spec/api.md#pagination, and the checks written here.
+#[tokio::test]
+async fn checks_since_a_span() {
+    let now = record::now_ms();
+    let (db, env) = pages::installed(1, now).await;
+    let times = [1, 5, 23, 25].map(|h| now - h * HOUR);
+    let checks = times.map(|at| record::Chk::census("open", 1, 1, at, "ok"));
+    record::checks(&db, &checks).await;
+    let show = ["relay", "show", "1", "--checks", "--since"];
+    let args = [&show[..], &["24h", "--limit", "1"]].concat();
+    let at = |rows: Vec<Value>| -> Vec<i64> {
+        rows.iter().map(|r| r["at_ms"].as_i64().unwrap()).collect()
+    };
+    assert_eq!(at(pages::by_hand(&args, &env)), times[..3]);
+    let walk = pages::pages(&args, &env, "bigbrotr.checks/1");
+    assert_eq!(at(pages::items(&walk)), times[..3]);
+
+    let next = walk[0]["next"].as_str().unwrap();
+    let out = bigbrotr(&[&show[..], &["23h", "--cursor", next]].concat(), &env, "");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let out = bigbrotr(
+        &[&show[..], &["23h", "--json", "--cursor", next]].concat(),
+        &env,
+        "",
+    );
+    assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
+}
+
 // Property: `relay show --json` prints the newest result of every census check type in `latest`, and `--checks --json`
 // one item per row with the same facts; each document is valid under the schema that `schema json` prints, and control
 // characters of a relay reach the terminal only as JSON escapes. Source of truth: docs/spec/api.md#res-relay, and the

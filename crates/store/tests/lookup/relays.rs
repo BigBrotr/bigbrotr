@@ -11,6 +11,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::relay_state::{CheckReason, Words};
 use bigbrotr_core::session::Status as SessionStatus;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::{Access, Method};
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{
@@ -21,7 +22,7 @@ use bigbrotr_store::pg::rows::candidate::Status as CandidateStatus;
 use bigbrotr_store::pg::rows::relay_status::Socket;
 use bigbrotr_store::testkit::TempDb;
 
-use crate::fixture;
+use crate::fixture::{self, instant};
 use crate::world::{
     self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, candidates, discovered, log, registry, role,
     rounds, status, url,
@@ -1957,7 +1958,7 @@ async fn checks_page() {
     let k = url("wss://k.example");
     let page = |filter: CheckFilter, limit, after: Option<String>| {
         let (store, k) = (&store, &k);
-        async move { lookup::checks(store, k, &filter, limit, after.as_deref()).await }
+        async move { lookup::checks(store, k, &filter, limit, after.as_deref(), NOW).await }
     };
     let all = page(CheckFilter::default(), 100, None).await.unwrap();
     assert_eq!(
@@ -2048,8 +2049,8 @@ async fn checks_page() {
         [t1, t2, t3]
     );
     let window = CheckFilter {
-        since_ms: Some(u64::try_from(t2).unwrap()),
-        until_ms: Some(u64::try_from(t1).unwrap()),
+        since: instant(t2),
+        until: instant(t1),
         ..CheckFilter::default()
     };
     let inside = page(window, 100, None).await.unwrap();
@@ -2059,8 +2060,8 @@ async fn checks_page() {
     );
     // both ends are included to the millisecond, and a millisecond inside them drops the row
     let inner = CheckFilter {
-        since_ms: Some(u64::try_from(t2 + 1).unwrap()),
-        until_ms: Some(u64::try_from(t1 - 1).unwrap()),
+        since: instant(t2 + 1),
+        until: instant(t1 - 1),
         ..CheckFilter::default()
     };
     assert!(page(inner, 100, None).await.unwrap().items.is_empty());
@@ -2073,8 +2074,8 @@ async fn checks_page() {
         (Some(0), Some(u64::MAX), &seen[..]),
     ] {
         let filter = CheckFilter {
-            since_ms: since,
-            until_ms: until,
+            since: since.map(Time::At),
+            until: until.map(Time::At),
             ..CheckFilter::default()
         };
         let got = page(filter, 100, None).await.unwrap();
@@ -2131,6 +2132,7 @@ async fn checks_page() {
         &CheckFilter::default(),
         2,
         None,
+        NOW,
     )
     .await;
     assert!(matches!(got, Err(LookupError::NoRelay)), "{got:?}");
@@ -2182,7 +2184,7 @@ async fn sessions_page() {
     let page = |filter: SessionFilter, limit, after: Option<String>| {
         let (store, s) = (&store, &s);
         async move {
-            lookup::sessions(store, s, &filter, limit, after.as_deref())
+            lookup::sessions(store, s, &filter, limit, after.as_deref(), NOW)
                 .await
                 .unwrap()
         }
@@ -2240,8 +2242,8 @@ async fn sessions_page() {
         [15, 12, 11, 10]
     );
     let window = SessionFilter {
-        since_ms: Some(u64::try_from(NOW - DAY).unwrap()),
-        until_ms: Some(u64::try_from(NOW - 2 * HOUR).unwrap()),
+        since: instant(NOW - DAY),
+        until: instant(NOW - 2 * HOUR),
         ..SessionFilter::default()
     };
     assert_eq!(ids(page(window, 100, None).await), [13, 15, 12]);
@@ -2253,8 +2255,8 @@ async fn sessions_page() {
         (None, Some(FAR_MS), &[14, 13, 15, 12, 11, 10]),
     ] {
         let filter = SessionFilter {
-            since_ms: since,
-            until_ms: until,
+            since: since.map(Time::At),
+            until: until.map(Time::At),
             ..SessionFilter::default()
         };
         assert_eq!(

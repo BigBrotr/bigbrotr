@@ -9,8 +9,9 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, CheckType, ChecksDoc, Latest, Network};
 use bigbrotr_core::relay_state::CheckReason;
+use bigbrotr_core::time::{Axis, End, Time, parse};
 use bigbrotr_store::Store;
-use bigbrotr_store::lookup::{self, CheckFilter, Collect, LookupError, Relays};
+use bigbrotr_store::lookup::{self, CheckFilter, Collect, LookupError, Relays, SessionFilter};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{
     CensusEpoch, CheckKind, CheckRow, HostCopy, ProbeSlot, RelayCopy, Round, Verify,
@@ -21,7 +22,8 @@ use serde_json::{Map, Value, json};
 use crate::fixture;
 use crate::schema::validate;
 use crate::world::{
-    Chk, DAY, HOUR, MIN, NOW, R, Status, ch, checks, discovered, log, pg, registry, status, url,
+    Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, ch, checks, discovered, log, pg, registry, sessions,
+    status, url,
 };
 
 /// The one host of these tests, its relay on port 443 and its relay on port 8443.
@@ -173,9 +175,100 @@ async fn page(store: &Store, relay: &str, kind: Option<CheckType>, limit: usize)
             return out;
         }
         out.push(
-            lookup::checks(store, &url(relay), &filter, limit, after.as_deref())
+            lookup::checks(store, &url(relay), &filter, limit, after.as_deref(), NOW)
                 .await
                 .unwrap(),
+        );
+    }
+}
+
+fn written(text: &str) -> Option<Time> {
+    Some(parse(text, Axis::Clock, End::First).unwrap())
+}
+
+// Property: a walk of the checks or the sessions of a relay whose window is a span has the window of page 1 on every
+// page, also when a page is asked hours later: the row that has left the window of that hour is on its page, and each
+// row of the window comes once. The cursor holds for the span as written, never for another span or for the instants
+// that it meant. Source of truth: docs/spec/api.md#pagination ("All pages of a walk have one window"), and the times
+// written here.
+#[tokio::test]
+async fn one_window_of_a_span() {
+    let (db, store) = database().await;
+    let hours = [1, 3, 5, 23, 25];
+    let rows: Vec<Chk> = hours
+        .iter()
+        .map(|h| Chk::collect("open", 1, HOST, NOW - h * HOUR - MIN, "ok"))
+        .collect();
+    checks(&db, &rows).await;
+    let all: Vec<Ses> = (0u64..)
+        .zip(hours)
+        .map(|(id, h)| Ses::open(10 + id, 1, "req", NOW - h * HOUR - MIN))
+        .collect();
+    sessions(&db, &all).await;
+    let relay = url(PLAIN);
+
+    let whole = [Some("24h"), None];
+    for ([since, until], want) in [
+        (whole, &[1, 3, 5, 23][..]),
+        ([Some("24h"), Some("2h")], &[3, 5, 23]),
+        ([None, Some("4h")], &[5, 23, 25]),
+    ] {
+        let check = CheckFilter {
+            kind: None,
+            since: since.and_then(written),
+            until: until.and_then(written),
+        };
+        let session = SessionFilter {
+            since: check.since,
+            until: check.until,
+            ..SessionFilter::default()
+        };
+        let (mut got, mut after) = ([Vec::new(), Vec::new()], [None::<String>, None]);
+        // every page is asked two hours after the one before it
+        for page in 0..want.len() {
+            let now = NOW + i64::try_from(page).unwrap() * 2 * HOUR;
+            let of_check = lookup::checks(&store, &relay, &check, 1, after[0].as_deref(), now)
+                .await
+                .unwrap();
+            let of_session =
+                lookup::sessions(&store, &relay, &session, 1, after[1].as_deref(), now)
+                    .await
+                    .unwrap();
+            got[0].extend(of_check.items.iter().map(|i| (NOW - MIN - i.at_ms) / HOUR));
+            got[1].extend(
+                of_session
+                    .items
+                    .iter()
+                    .map(|i| (NOW - MIN - i.started_ms) / HOUR),
+            );
+            after = [of_check.next, of_session.next];
+        }
+        assert_eq!(got, [want, want], "{since:?} {until:?}");
+        assert_eq!(after, [None, None], "{since:?} {until:?}");
+    }
+
+    let of = |since: Option<Time>, until: Option<Time>| CheckFilter {
+        kind: None,
+        since,
+        until,
+    };
+    let day = of(written("24h"), None);
+    let next = lookup::checks(&store, &relay, &day, 1, None, NOW).await;
+    let next = next.unwrap().next.unwrap();
+    let instant = Some(Time::At(u64::try_from(NOW - DAY).unwrap()));
+    for other in [
+        of(written("23h"), None),
+        // the same length, written in another way
+        of(written("1d"), None),
+        of(instant, None),
+        of(None, written("24h")),
+        of(written("24h"), written("1h")),
+        CheckFilter::default(),
+    ] {
+        let got = lookup::checks(&store, &relay, &other, 1, Some(&next), NOW).await;
+        assert!(
+            matches!(got, Err(LookupError::Cursor)),
+            "{other:?}: {got:?}"
         );
     }
 }

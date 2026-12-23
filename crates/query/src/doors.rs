@@ -79,7 +79,8 @@ impl Query {
         budget: Budget,
     ) -> Result<ChecksDoc, ReadError> {
         let limit = rows(limit)?;
-        lookup::checks(self.door(Rest::of(budget)), url, filter, limit, after)
+        let door = self.door(Rest::of(budget));
+        lookup::checks(door, url, filter, limit, after, Wall.now_ms())
             .await
             .map_err(|e| {
                 let add = filter.kind.is_none().then_some("add type");
@@ -98,7 +99,8 @@ impl Query {
         budget: Budget,
     ) -> Result<SessionsDoc, ReadError> {
         let limit = rows(limit)?;
-        lookup::sessions(self.door(Rest::of(budget)), url, filter, limit, after)
+        let door = self.door(Rest::of(budget));
+        lookup::sessions(door, url, filter, limit, after, Wall.now_ms())
             .await
             .map_err(|e| {
                 // `started` is no column of the key of `sessions`

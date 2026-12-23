@@ -8,7 +8,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, LookupError, Word};
 
-use super::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, n64};
+use super::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant, n64};
 use super::{C0, id, key, r_tag};
 
 const AT: i64 = S0 + 5 * DAY;
@@ -271,9 +271,17 @@ async fn long_relay_urls() {
             unknown: 0,
         })
     );
-    let page = lookup::sightings(&store, &id(&e.id), Some(AT), NOW_MS, Word::Seen, 200, None)
-        .await
-        .unwrap();
+    let page = lookup::sightings(
+        &store,
+        &id(&e.id),
+        instant(AT),
+        NOW_MS,
+        Word::Seen,
+        200,
+        None,
+    )
+    .await
+    .unwrap();
     let mut got: Vec<(String, u64)> = page
         .items
         .iter()

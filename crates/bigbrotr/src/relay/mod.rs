@@ -247,22 +247,26 @@ pub(crate) async fn shown(
 ) -> Result<Shown, Failure> {
     let limit = args.page.rows();
     let shown = if args.sessions {
-        lookup::sessions(store, url, &SessionFilter::default(), limit, cursor)
+        let filter = SessionFilter::default();
+        lookup::sessions(store, url, &filter, limit, cursor, now_ms)
             .await
             .map(|p| Shown::Sessions(Box::new(p)))
     } else if args.checks {
-        let [since_ms, until_ms] =
-            [args.since, args.until].map(|t| t.map(|t| t.resolve(Axis::Clock, now_ms)));
-        crate::read::in_order(since_ms, until_ms, ["since", "until"])?;
+        // A later page has the window of page 1, which was in order: now a span can count back to after a date.
+        if cursor.is_none() {
+            let [since, until] =
+                [args.since, args.until].map(|t| Some(t?.resolve(Axis::Clock, now_ms)));
+            crate::read::in_order(since, until, ["since", "until"])?;
+        }
         let filter = CheckFilter {
             kind: args.check_type.map(|t| match t {
                 CheckType::Open => d::CheckType::Open,
                 CheckType::Read => d::CheckType::Read,
             }),
-            since_ms,
-            until_ms,
+            since: args.since,
+            until: args.until,
         };
-        lookup::checks(store, url, &filter, limit, cursor)
+        lookup::checks(store, url, &filter, limit, cursor, now_ms)
             .await
             .map(|p| Shown::Checks(Box::new(p)))
     } else {

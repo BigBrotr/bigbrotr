@@ -15,11 +15,12 @@ use std::time::Duration;
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{Presence, Sighting};
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::time::Time;
 use bigbrotr_query::{Budget, Query, Word};
 use bigbrotr_store::testkit::TempDb;
 
 use common::{ANSWER, done, query, run, too_broad};
-use fixture::{Ev, HOUR, Rec, Sg, Ss, database, hex_of};
+use fixture::{Ev, HOUR, Rec, Sg, Ss, database, hex_of, instant};
 
 /// The two insert days of the record: 2026-12-09 and the day after.
 const D: u16 = 20_796;
@@ -330,7 +331,7 @@ async fn pages(q: &Query, id: &EventId, t: i64, limit: u16) -> BTreeMap<String, 
         let mut after: Option<String> = None;
         loop {
             let page = q
-                .sightings(id, Some(t), word, limit, after.as_deref(), ANSWER)
+                .sightings(id, instant(t), word, limit, after.as_deref(), ANSWER)
                 .await
                 .unwrap();
             assert_eq!(page.at_ms, t);
@@ -543,7 +544,7 @@ async fn counts_add_up() {
         let id = event_id(&e.id);
         let doc = q.event(&Input::Event(id), None, ANSWER).await.unwrap();
         let summary = doc.presence.unwrap();
-        let page = q.sightings(&id, Some(summary.at_ms), Word::Absent, 1, None, ANSWER);
+        let page = q.sightings(&id, instant(summary.at_ms), Word::Absent, 1, None, ANSWER);
         assert_eq!(page.await.unwrap().presence, Some(summary.counts.clone()));
         let answers = pages(&q, &id, summary.at_ms, 500).await;
         for relay in ["wss://r13.example", "wss://r19.example"] {
@@ -558,9 +559,9 @@ async fn counts_add_up() {
 
 // Property: a wrong parameter is refused and none reaches the engine as SQL or as a failure of it: a page size of 0, over
 // 500 or the largest; a cursor that is no cursor, of another event, of another word or of another instant. An id that
-// the record does not know is not found. An instant before the first session, before 1970 or past every time that the
-// engine holds has the answer of that end of the record. With no time in the budget nothing is read. Source of truth:
-// docs/spec/api.md#res-sightings and #errors, and the record.
+// the record does not know is not found. The first instant of 1970, one before the first session and one past every
+// time that the engine holds has the answer of that end of the record. With no time in the budget nothing is read.
+// Source of truth: docs/spec/api.md#res-sightings and #errors, and the record.
 #[tokio::test]
 async fn wrong_parameters() {
     let db = database().await;
@@ -569,10 +570,11 @@ async fn wrong_parameters() {
     alias(&db, 3, 1, 1).await;
     let q = query(&db).await;
     let (id, other) = (event_id(&rec.events[4].id), event_id(&rec.events[5].id));
-    let now = Some(at(42));
-    let get = async |id: &EventId, at: Option<i64>, word: Word, limit: u16, after: Option<&str>| {
-        q.sightings(id, at, word, limit, after, ANSWER).await
-    };
+    let now = instant(at(42));
+    let get =
+        async |id: &EventId, at: Option<Time>, word: Word, limit: u16, after: Option<&str>| {
+            q.sightings(id, at, word, limit, after, ANSWER).await
+        };
     for limit in [0, 501, u16::MAX] {
         let err = get(&id, now, Word::Seen, limit, None).await.unwrap_err();
         assert_eq!(err.problem().status, 400, "{limit}: {err:?}");
@@ -588,7 +590,7 @@ async fn wrong_parameters() {
         (&id, now, Word::Absent, ""),
         (&other, now, Word::Absent, next.as_str()),
         (&id, now, Word::Unknown, next.as_str()),
-        (&id, Some(at(30)), Word::Absent, next.as_str()),
+        (&id, instant(at(30)), Word::Absent, next.as_str()),
         (&id, None, Word::Absent, next.as_str()),
     ] {
         let err = get(id, at, word, 1, Some(after)).await.unwrap_err();
@@ -597,17 +599,18 @@ async fn wrong_parameters() {
     let missing = EventId([0xee; 32]);
     let err = get(&missing, now, Word::Seen, 1, None).await.unwrap_err();
     assert_eq!(err.problem().status, 404, "{err:?}");
-    let whole = get(&id, Some(at(1_000)), Word::Seen, 500, None)
+    let whole = get(&id, instant(at(1_000)), Word::Seen, 500, None)
         .await
         .unwrap();
+    let all = whole.presence.unwrap().relays;
     for (t, relays) in [
-        (i64::MIN, 0),
-        (-1, 0),
-        (at(0) - 1, 0),
-        (i64::MAX, whole.presence.unwrap().relays),
+        (Some(Time::At(0)), 0),
+        (instant(at(0) - 1), 0),
+        (instant(i64::MAX), all),
+        (Some(Time::At(u64::MAX)), all),
     ] {
-        let page = get(&id, Some(t), Word::Seen, 500, None).await.unwrap();
-        assert_eq!(page.presence.unwrap().relays, relays, "{t}");
+        let page = get(&id, t, Word::Seen, 500, None).await.unwrap();
+        assert_eq!(page.presence.unwrap().relays, relays, "{t:?}");
     }
     let no_time = Budget {
         max_time: Duration::ZERO,

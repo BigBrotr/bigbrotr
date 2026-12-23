@@ -6,6 +6,7 @@ use bigbrotr_core::doc::{
     EventDoc, EventItem, Missing, MissingWord, References, SightingsDoc, Sought,
 };
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::config_log::policy;
@@ -95,12 +96,12 @@ impl Query {
         Ok(())
     }
 
-    /// The page of the collected relays of the event `id` whose word at `at_ms` is `word`, with the summary of all of
-    /// them, after the cursor `after`, a `next` of this event, word and `at_ms`.
+    /// The page of the collected relays of the event `id` whose word at `at` is `word`, with the summary of all of
+    /// them, after the cursor `after`, a `next` of this event, word and `at`.
     pub async fn sightings(
         &self,
         id: &EventId,
-        at_ms: Option<i64>,
+        at: Option<Time>,
         word: Word,
         limit: u16,
         after: Option<&str>,
@@ -108,7 +109,7 @@ impl Query {
     ) -> Result<SightingsDoc, ReadError> {
         let limit = rows(limit)?;
         let (door, now_ms) = (self.door(Rest::of(budget)), Wall.now_ms());
-        lookup::sightings(door, id, at_ms, now_ms, word, limit, after)
+        lookup::sightings(door, id, at, now_ms, word, limit, after)
             .await
             .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
     }

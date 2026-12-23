@@ -8,11 +8,13 @@ use bigbrotr_core::doc::{
     AbsentWord, Missing, MissingWord, Presence, PresenceCounts, Proof, ProofSession, Provenance,
     SeenWord, Sighting, SightingsDoc, SightingsFormat, UnknownByReason, UnknownReason, UnknownWord,
 };
+use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, EventId, Method};
 use serde::{Deserialize, Serialize};
 
-use super::{Body, LookupError, Reads, cursor, lists};
+use super::cursor::{self, Place};
+use super::{Body, LookupError, Reads, lists};
 use crate::{Error, ch_error};
 
 /// The items of a page: by default the relays that served or announced the event, else the absent or the unknown
@@ -34,54 +36,34 @@ impl Word {
     }
 }
 
-/// What a page lists, as its cursors bind it: the event, the word, and the instant when the caller gives one (a walk
-/// with no instant follows `as_of`).
-pub(super) struct Filter {
-    id: String,
-    word: Word,
-    at_ms: Option<i64>,
-}
-
 /// The sort key of an item: (first time seen, relay, method, import run) for `served` and `announced`, the relay for the
 /// others. One page holds one of the two forms.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(untagged)]
-enum Key {
+pub(super) enum Key {
     Seen(i64, String, String, u16),
     Other(String),
 }
 
-impl Filter {
-    pub(super) fn of(id: &EventId, word: Word, at_ms: Option<i64>) -> Filter {
-        Filter {
-            id: hex::encode(id.0),
-            word,
-            at_ms,
-        }
-    }
-
-    fn hash(&self) -> String {
-        let mut f = cursor::Fields::new();
-        f.insert("id", self.id.clone().into());
-        f.insert("presence", self.word.name().into());
-        if let Some(t) = self.at_ms {
-            f.insert("at_ms", t.into());
-        }
-        cursor::hash(&f)
-    }
-
-    /// The key of a cursor of a page of this filter; `Cursor` for any other text.
-    fn key(&self, text: &str) -> Result<Key, LookupError> {
-        let k: Key = cursor::key(text, &self.hash()).ok_or(LookupError::Cursor)?;
-        let form = matches!(
-            (self.word, &k),
-            (Word::Seen, Key::Seen(..)) | (Word::Absent | Word::Unknown, Key::Other(_))
-        );
-        if form {
-            Ok(k)
-        } else {
-            Err(LookupError::Cursor)
-        }
+/// The place of the page of the event `id` and of `word` that `cursor` asks for at `now_ms`. Its cursors bind the
+/// event, the word, and the instant `at` when the caller gives one: a walk with none follows `as_of`.
+pub(super) fn place(
+    id: &EventId,
+    word: Word,
+    at: Option<Time>,
+    cursor: Option<&str>,
+    now_ms: i64,
+) -> Result<Place<Key, 1>, LookupError> {
+    let filter = cursor::Fields::from([
+        ("id", hex::encode(id.0).into()),
+        ("presence", word.name().into()),
+    ]);
+    let place = Place::<Key, 1>::of(filter, [("at_ms", at)], cursor, now_ms)?;
+    match (word, &place.after) {
+        (_, None)
+        | (Word::Seen, Some(Key::Seen(..)))
+        | (Word::Absent | Word::Unknown, Some(Key::Other(_))) => Ok(place),
+        _ => Err(LookupError::Cursor),
     }
 }
 
@@ -415,18 +397,17 @@ fn key(item: &Sighting) -> Key {
     }
 }
 
-/// The page of `filter` of the event `body` at `at_ms`: at most `limit` items, at least 1 (a page of none would give
-/// a `next` that a walk follows for ever), after the item of the cursor `after`.
+/// The page of `word` of the event `body` at `at_ms`: at most `limit` items, at least 1 (a page of none would give a
+/// `next` that a walk follows for ever), after the key of `place`.
 pub(super) async fn sightings(
     reads: &Reads<'_>,
     body: &Body,
     at_ms: i64,
-    filter: &Filter,
+    word: Word,
+    place: &Place<Key, 1>,
     limit: usize,
-    after: Option<&str>,
 ) -> Result<SightingsDoc, LookupError> {
-    let (word, limit) = (filter.word, limit.max(1));
-    let after = after.map(|c| filter.key(c)).transpose()?;
+    let limit = limit.max(1);
     let provenance = reads.provenance(body).await?;
     let as_of_ms = reads.as_of().await?;
     let empty = |provenance, presence, missing| SightingsDoc {
@@ -469,15 +450,12 @@ pub(super) async fn sightings(
             .filter_map(other_item)
             .collect(),
     };
-    if let Some(after) = &after {
+    if let Some(after) = &place.after {
         all.retain(|i| key(i) > *after);
     }
     all.truncate(limit.saturating_add(1));
     let next = (all.len() > limit)
-        .then(|| {
-            all.get(limit - 1)
-                .map(|last| cursor::next(key(last), &filter.hash()))
-        })
+        .then(|| all.get(limit - 1).map(|last| place.next(key(last))))
         .flatten();
     all.truncate(limit);
     let mut doc = empty(Provenance::All, Some(presence), Vec::new());

@@ -63,8 +63,8 @@ pub(crate) fn command(args: &EventArgs, out: &Out) -> u8 {
     .unwrap_or_else(|code| code)
 }
 
-/// The page of the relays where `id` is absent, after the `cursor` of an earlier page. With no `--at` each page is at
-/// the newest `as_of`, as its cursor says (docs/spec/api.md#pagination), so a cursor holds in the next command.
+/// The page of the relays where `id` is absent, after the `cursor` of an earlier page, at the instant of that page:
+/// `--at` as page 1 read it. With no `--at` each page is at the newest `as_of`.
 pub(crate) async fn absent(
     store: &Store,
     id: &EventId,
@@ -72,9 +72,8 @@ pub(crate) async fn absent(
     now_ms: i64,
     cursor: Option<&str>,
 ) -> Result<SightingsDoc, Failure> {
-    let at_ms = args.at.map(|t| instant(t, now_ms));
     let limit = args.page.rows();
-    lookup::sightings(store, id, at_ms, now_ms, Word::Absent, limit, cursor)
+    lookup::sightings(store, id, args.at, now_ms, Word::Absent, limit, cursor)
         .await
         .map_err(|e| refused(&e, &Input::Event(*id)))
 }
@@ -118,11 +117,12 @@ pub(crate) async fn read(
         return Ok(Read::Absence(id));
     }
     // The page reads the instant of the document, so both documents say one instant.
-    let at = doc.presence.as_ref().map(|p| p.at_ms).or(at_ms);
+    let at_ms = doc.presence.as_ref().map(|p| p.at_ms).or(at_ms);
     let page = if args.scan {
         // The scan reads no locator, and the sightings read through the id index (`lookup::event_scan`).
         empty_page(&doc)
     } else {
+        let at = at_ms.map(|ms| Time::At(u64::try_from(ms).unwrap_or(0)));
         lookup::sightings(store, &id, at, now_ms, Word::Seen, PAGE, None)
             .await
             .map_err(|e| refused(&e, input))?

@@ -2,6 +2,7 @@
 //! these values and the rules of docs/spec/data.md, never from a view.
 
 use bigbrotr_core::doc::Sighting;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::lookup;
 use bigbrotr_store::testkit::TempDb;
@@ -14,6 +15,11 @@ pub(crate) const DAY: i64 = 24 * HOUR;
 pub(crate) const NOW_MS: i64 = S0 + 30 * DAY;
 /// The insert day of the bodies: 2026-11-28.
 pub(crate) const INS: u16 = 20_785;
+
+/// `ms` as the instant that the caller of a page of sightings gives.
+pub(crate) fn instant(ms: i64) -> Option<Time> {
+    Some(Time::At(u64::try_from(ms).unwrap()))
+}
 
 pub(crate) fn day(ms: i64) -> u16 {
     u16::try_from(ms.div_euclid(DAY)).unwrap()

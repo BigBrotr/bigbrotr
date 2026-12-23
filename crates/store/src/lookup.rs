@@ -26,6 +26,7 @@ use bigbrotr_core::doc::{
     ChecksDoc, Provenance, RelayDoc, RelaysDoc, SessionsDoc, Sighting, SightingsDoc,
 };
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
@@ -193,12 +194,13 @@ pub async fn event_scan(
     })
 }
 
-/// The page of the collected relays of the event `id` whose word at `at_ms` is `word` (docs/spec/api.md#res-sightings),
-/// at most `limit` items after the cursor `after`, a `next` of an earlier page.
+/// The page of the collected relays of the event `id` whose word at `at` is `word` (docs/spec/api.md#res-sightings), at
+/// most `limit` items after the cursor `after`, a `next` of an earlier page. A span back from `now_ms` as `at` is one
+/// instant on every page: that of page 1.
 pub async fn sightings(
     door: impl Into<Door<'_>>,
     id: &EventId,
-    at_ms: Option<i64>,
+    at: Option<Time>,
     now_ms: i64,
     word: Word,
     limit: usize,
@@ -207,10 +209,12 @@ pub async fn sightings(
     let door = door.into();
     door.within(async {
         let reads = Reads::of(door).await?;
-        let filter = page::Filter::of(id, word, at_ms);
+        let place = page::place(id, word, at, after, now_ms)?;
+        let [at] = place.at;
+        let at_ms = at.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
         let (at_ms, before) = reads.start(at_ms, now_ms).await?;
         let body = reads.by_id(&hex::encode(id.0), &before).await?;
-        page::sightings(&reads, &body, at_ms, &filter, limit, after).await
+        page::sightings(&reads, &body, at_ms, word, &place, limit).await
     })
     .await
 }
@@ -253,29 +257,32 @@ pub async fn candidates(
     candidates::candidates(store, limit, after).await
 }
 
-/// The page of the checks of the relay of `url` (`-/checks`), newest first.
+/// The page of the checks of the relay of `url` (`-/checks`), newest first, at `now_ms`: a span of the window counts
+/// back from it on page 1, and every later page has the window of page 1 (docs/spec/api.md#pagination).
 pub async fn checks(
     door: impl Into<Door<'_>>,
     url: &RelayUrl,
     filter: &CheckFilter,
     limit: usize,
     after: Option<&str>,
+    now_ms: i64,
 ) -> Result<ChecksDoc, LookupError> {
     let door = door.into();
-    door.within(pages::checks(door, url, filter, limit, after))
+    door.within(pages::checks(door, url, filter, limit, after, now_ms))
         .await
 }
 
-/// The page of the sessions of the address of `url` (`-/sessions`), newest first.
+/// The page of the sessions of the address of `url` (`-/sessions`), newest first, with the window rule of `checks`.
 pub async fn sessions(
     door: impl Into<Door<'_>>,
     url: &RelayUrl,
     filter: &SessionFilter,
     limit: usize,
     after: Option<&str>,
+    now_ms: i64,
 ) -> Result<SessionsDoc, LookupError> {
     let door = door.into();
-    door.within(pages::sessions(door, url, filter, limit, after))
+    door.within(pages::sessions(door, url, filter, limit, after, now_ms))
         .await
 }
 

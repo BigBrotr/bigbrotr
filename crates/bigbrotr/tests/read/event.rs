@@ -29,8 +29,8 @@ async fn sessions_of_each(db: &TempDb, n: u32, (from, to): (u64, u64), ended: i6
 
 // Property: `event <ref> --absence --all` gives each of the 250 relays whose session covered the event without it, and
 // not the relay that served it: 250 rows, 3 page documents with `--json`. A cursor holds in the next command although
-// the record grew between the two: with no `--at` each page is at the newest instant. A cursor of another event exits
-// 2 as one of another list, never as a wrong reference. Source of truth: docs/spec/data.md#presence,
+// the record grew between the two: with no `--at` each page is at the newest instant, and with a span as `--at` at the
+// instant of page 1. A cursor of another event exits 2 as one of another list, never as a wrong reference. Source of truth: docs/spec/data.md#presence,
 // docs/spec/api.md#pagination, and the rows written here.
 #[tokio::test]
 async fn absence_all() {
@@ -63,6 +63,13 @@ async fn absence_all() {
     assert_eq!(absent, urls);
     let rows = pages::printed(&[&args[..], &["--all"]].concat(), &env);
     assert_eq!(rows.lines().count(), 250, "{rows}");
+
+    let spanned = [&args[..], &["--at", "12h"]].concat();
+    let by_hand: Vec<Value> = pages::by_hand(&spanned, &env)
+        .iter()
+        .map(|i| i["relay"].clone())
+        .collect();
+    assert_eq!(by_hand, urls);
 
     let at = now - HOUR;
     record::pg(

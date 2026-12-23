@@ -15,6 +15,7 @@ use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{CheckType, Health, Network, RelayState};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
 use bigbrotr_query::{
@@ -43,8 +44,8 @@ fn text<T: Serialize>(doc: &T) -> String {
     serde_json::to_string(doc).unwrap()
 }
 
-fn at(ms: i64) -> Option<u64> {
-    Some(u64::try_from(ms).unwrap())
+fn at(ms: i64) -> Option<Time> {
+    Some(Time::At(u64::try_from(ms).unwrap()))
 }
 
 /// The status, the type, the detail and the exit code of a refusal.
@@ -214,14 +215,14 @@ async fn relay_doors_equal_lookup() {
         (
             CheckFilter {
                 kind: Some(CheckType::Read),
-                since_ms: since,
-                until_ms: until,
+                since,
+                until,
             },
             2,
         ),
         (
             CheckFilter {
-                since_ms: at(now + DAY),
+                since: at(now + DAY),
                 ..CheckFilter::default()
             },
             0,
@@ -230,7 +231,7 @@ async fn relay_doors_equal_lookup() {
     for (f, n) in &checks {
         for u in &urls {
             let got = q.checks(u, f, 500, None, ANSWER).await.unwrap();
-            let want = lookup::checks(&store, u, f, 500, None).await.unwrap();
+            let want = lookup::checks(&store, u, f, 500, None, now).await.unwrap();
             assert_eq!(text(&got), text(&want), "{u} {f:?}");
             if *u == urls[0] {
                 assert_eq!((got.items.len(), got.next), (*n, None), "{f:?}");
@@ -258,8 +259,8 @@ async fn relay_doors_equal_lookup() {
         ),
         (
             SessionFilter {
-                since_ms: since,
-                until_ms: until,
+                since,
+                until,
                 ..SessionFilter::default()
             },
             2,
@@ -276,7 +277,9 @@ async fn relay_doors_equal_lookup() {
     for (f, n) in &sessions {
         for u in &urls {
             let got = q.sessions(u, f, 500, None, ANSWER).await.unwrap();
-            let want = lookup::sessions(&store, u, f, 500, None).await.unwrap();
+            let want = lookup::sessions(&store, u, f, 500, None, now)
+                .await
+                .unwrap();
             assert_eq!(text(&got), text(&want), "{u} {f:?}");
             if *u == urls[0] {
                 assert_eq!((got.items.len(), got.next), (*n, None), "{f:?}");
@@ -406,7 +409,7 @@ async fn relay_pages_walk() {
     assert_eq!(seen, written);
 
     let last = CheckFilter {
-        until_ms: at(newest - 368 * MIN),
+        until: at(newest - 368 * MIN),
         ..CheckFilter::default()
     };
     let page = q.checks(&k, &last, 499, None, ANSWER).await.unwrap();

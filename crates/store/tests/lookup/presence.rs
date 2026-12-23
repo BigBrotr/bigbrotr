@@ -11,7 +11,7 @@ use bigbrotr_store::lookup::{self, Word};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 
-use crate::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, n64};
+use crate::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant, n64};
 
 /// One answer: word, reason ('' unless unknown), absent_as_of in ms.
 type Answer = (String, String, Option<i64>);
@@ -313,9 +313,10 @@ async fn pages(store: &Store, id: &EventId, t: i64, limit: usize) -> BTreeMap<St
     for word in [Word::Seen, Word::Absent, Word::Unknown] {
         let mut after: Option<String> = None;
         loop {
-            let page = lookup::sightings(store, id, Some(t), NOW_MS, word, limit, after.as_deref())
-                .await
-                .unwrap();
+            let page =
+                lookup::sightings(store, id, instant(t), NOW_MS, word, limit, after.as_deref())
+                    .await
+                    .unwrap();
             for item in &page.items {
                 let (relay, a) = of_item(item);
                 if let Some(old) = out.insert(relay.clone(), a.clone()) {
