@@ -9,13 +9,14 @@
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
+use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
 
 use super::open_epoch::BodyWriter;
 use super::{get, json, text_enum};
-use crate::coordination::Coordination;
+use crate::coordination::{Coordination, end as end_read, read_only};
 use crate::pg::Again;
-use crate::{Error, pg_error};
+use crate::{Error, Store, pg_error};
 
 /// The job of the commands that hold the job lock `backup` (docs/spec/deploy.md#backup, "One writer at the target").
 pub const BACKUP: &str = "backup";
@@ -27,6 +28,10 @@ pub const BACKUP_RUN: &str = "backup run";
 pub const RESTORE: &str = "restore";
 /// The job of the seed: one `done` row per release whose shipped list was seeded (docs/spec/census.md#sources).
 const SEED: &str = "discover:seed";
+/// The first characters of the error of a backup that its row keeps.
+const ERROR_CHARS: usize = 2_000;
+/// The failed proofs that `BackupStatus` names.
+const FAILED_SHOWN: i64 = 10;
 
 /// The job row of a statistics table that the job of a month fills: its position is the last insert day of the last run
 /// of each month (docs/spec/statistics.md#monthly-hold).
@@ -113,6 +118,19 @@ pub async fn queued_args(
         .await
         .map_err(pg_error(at))?;
     row.map_or(Ok(None), |row| json(&row, 0, at))
+}
+
+/// Whether a job waits or runs whose name starts with `prefix`, which holds no `%` and no `_`.
+pub async fn open_named(store: &Store, prefix: &str) -> Result<bool, Error> {
+    let at = "read the open jobs";
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM job WHERE name LIKE $1 AND state IN ('queued', 'running'))";
+    let like = format!("{prefix}%");
+    let read = async |pg: &tokio_postgres::Client| {
+        let row = pg.query_one(sql, &[&like]).await.map_err(pg_error(at))?;
+        get(&row, 0, at)
+    };
+    store.postgres_run(Again::Always, read).await
 }
 
 /// The import runs with a `running` row, in the order of their ids: each writes now, waits, or its process went before
@@ -453,6 +471,69 @@ pub async fn last_done(
         .transpose()
 }
 
+/// The verify cycle on the newest complete backup (docs/spec/deploy.md#backup-verify): its number, the partitions that
+/// it proved, and those that the backup names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cycle {
+    pub cycle: u32,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// The row `id` of a `backup run` or a `backup verify` ended at `at`: `failed` with its `error`, else `done`. `cycle` is
+/// the verify cycle after it; `None` when the run knows no newest backup.
+pub async fn end_backup(
+    c: &impl GenericClient,
+    id: i64,
+    at: SystemTime,
+    cycle: Option<Cycle>,
+    error: Option<&str>,
+) -> Result<(), Error> {
+    let state = if error.is_none() {
+        State::Done
+    } else {
+        State::Failed
+    };
+    c.execute(
+        "UPDATE job SET state = $2, ended = $3, checkpoint = $4::text::jsonb WHERE id = $1",
+        &[&id, &state.as_str(), &at, &backup_end(cycle, error)],
+    )
+    .await
+    .map_err(pg_error("end the job row of a backup"))?;
+    Ok(())
+}
+
+/// The SQL condition of a row that engines with no record hold too, so a restore takes them as empty: the `done` row of
+/// a rewrite, which `migrate` writes on tables with no part (`migrations::rewrite`), and a refused `backup run`
+/// (`backup_refused`), which names no backup. Never NULL.
+pub(crate) const OF_NO_RECORD: &str = "(state = 'done' AND starts_with(name, 'migrate:') OR name = 'backup' \
+    AND state = 'failed' AND args ->> 'by' IS NOT DISTINCT FROM 'backup run' AND args ->> 'id' IS NULL)";
+
+/// A `backup run` refused at `at` before it took the job lock: a row that is `failed` with its `error` and names no
+/// backup.
+pub async fn backup_refused(
+    c: &impl GenericClient,
+    at: SystemTime,
+    error: &str,
+) -> Result<(), Error> {
+    c.execute(
+        "INSERT INTO job (name, args, state, started, ended, checkpoint) \
+         VALUES ($1, jsonb_build_object('by', $2::text), 'failed', $3, $3, $4::text::jsonb)",
+        &[&BACKUP, &BACKUP_RUN, &at, &backup_end(None, Some(error))],
+    )
+    .await
+    .map_err(pg_error("write the refusal of a backup"))?;
+    Ok(())
+}
+
+/// The checkpoint of a row `backup` at its end. A text of PostgreSQL holds no NUL, and an engine error can hold a whole
+/// statement.
+fn backup_end(cycle: Option<Cycle>, error: Option<&str>) -> String {
+    let error: Option<String> =
+        error.map(|e| e.chars().filter(|c| *c != '\0').take(ERROR_CHARS).collect());
+    serde_json::json!({ "cycle": cycle, "error": error }).to_string()
+}
+
 /// Whether the shipped list of `release` was seeded.
 pub async fn seeded(c: &impl GenericClient, release: &str) -> Result<bool, Error> {
     let at = "read the seed job";
@@ -521,6 +602,124 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
     })
 }
 
+/// One run of a command that holds the job lock `backup`, from its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupRun {
+    /// `args.by`: `backup run` or `backup verify`.
+    pub by: String,
+    /// The backup that it worked on; `None` for a run refused before it had one.
+    pub id: Option<String>,
+    pub started: SystemTime,
+    /// `None`: it runs, or its process died and no later run has ended its row.
+    pub ended: Option<SystemTime>,
+    pub state: State,
+    /// Why it failed; `None` with no text: its process died.
+    pub error: Option<String>,
+}
+
+/// A partition or a PostgreSQL file whose last proof failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedProof {
+    /// A ClickHouse table, or `pg:<table>`.
+    pub tbl: String,
+    pub partition: String,
+    pub backup: String,
+    pub at: SystemTime,
+    pub detail: Option<String>,
+}
+
+/// What `status` shows of the backups (docs/spec/api.md#res-status), from one committed state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackupStatus {
+    /// The end of the newest `backup run` that is `done`, by the rule of `BackupFacts::done_at`, and its backup.
+    pub last_ok: Option<(SystemTime, Option<String>)>,
+    /// The row of each of the two commands that ended last, by the clock of the read, and that of a run with no end yet.
+    pub runs: Vec<BackupRun>,
+    /// The verify cycle as the last run that knew the newest backup left it; `None` before one.
+    pub cycle: Option<Cycle>,
+    /// The time of the newest failed proof, and how many partitions and files have one.
+    pub last_failure: Option<SystemTime>,
+    pub failures: u64,
+    /// The newest of them.
+    pub failed: Vec<FailedProof>,
+}
+
+/// The rows of `Coordination::backup_status`, on a transaction whose statements read one committed state.
+pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<BackupStatus, Error> {
+    let at = "read the backup status";
+    let last_ok = c
+        .query_opt(
+            "SELECT ended, args ->> 'id' FROM job WHERE name = $1 AND state = 'done' AND args ->> 'by' = $2 \
+               AND ended <= $3 ORDER BY ended DESC, id DESC LIMIT 1",
+            &[&BACKUP, &BACKUP_RUN, &now],
+        )
+        .await
+        .map_err(pg_error(at))?
+        .map(|r| Ok::<_, Error>((get(&r, 0, at)?, get(&r, 1, at)?)))
+        .transpose()?;
+    let runs = c
+        .query(
+            "SELECT DISTINCT ON (args ->> 'by', ended IS NULL) args ->> 'by', args ->> 'id', started, ended, state, \
+               checkpoint ->> 'error' \
+             FROM job WHERE name = $1 AND args ->> 'by' IS NOT NULL AND started IS NOT NULL \
+             ORDER BY args ->> 'by', ended IS NULL, ended > $2, ended DESC, id DESC",
+            &[&BACKUP, &now],
+        )
+        .await
+        .map_err(pg_error(at))?
+        .iter()
+        .map(|r| {
+            Ok(BackupRun {
+                by: get(r, 0, at)?,
+                id: get(r, 1, at)?,
+                started: get(r, 2, at)?,
+                ended: get(r, 3, at)?,
+                state: get(r, 4, at)?,
+                error: get(r, 5, at)?,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    let cycle = c
+        .query_opt(
+            "SELECT checkpoint -> 'cycle' FROM job WHERE name = $1 \
+               AND jsonb_typeof(checkpoint -> 'cycle') = 'object' ORDER BY id DESC LIMIT 1",
+            &[&BACKUP],
+        )
+        .await
+        .map_err(pg_error(at))?
+        .map_or(Ok(None), |r| json(&r, 0, at))?
+        .and_then(|v| serde_json::from_value(v).ok());
+    let failed = c
+        .query(
+            "SELECT tbl, partition, backup, proven_at, detail, count(*) OVER () FROM backup_proof \
+             WHERE result = 'fail' ORDER BY proven_at DESC, tbl, partition LIMIT $1",
+            &[&FAILED_SHOWN],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let failures = failed.first().map_or(Ok(0), |r| get::<i64>(r, 5, at))?;
+    let failed = failed
+        .iter()
+        .map(|r| {
+            Ok(FailedProof {
+                tbl: get(r, 0, at)?,
+                partition: get(r, 1, at)?,
+                backup: get(r, 2, at)?,
+                at: get(r, 3, at)?,
+                detail: get(r, 4, at)?,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(BackupStatus {
+        last_ok,
+        runs,
+        cycle,
+        last_failure: failed.first().map(|f| f.at),
+        failures: u64::try_from(failures).unwrap_or(0),
+        failed,
+    })
+}
+
 impl Coordination {
     /// The `args` of the `queued` row of the job `name` (`queued_args`): maintain reads the announcement of `keep` at
     /// each tick.
@@ -528,6 +727,21 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let args = queued_args(&c, name).await;
             (c, args)
+        })
+        .await
+    }
+
+    /// What `status` shows of the backups at `now`.
+    pub async fn backup_status(&self, now: SystemTime) -> Result<BackupStatus, Error> {
+        self.run(Again::Always, |mut c| async move {
+            let read = async {
+                let tx = read_only(&mut c).await?;
+                let status = backup_status(&tx, now).await?;
+                end_read(tx).await?;
+                Ok(status)
+            }
+            .await;
+            (c, read)
         })
         .await
     }

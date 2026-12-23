@@ -4,13 +4,12 @@
 
 use bigbrotr_core::doc::{CountBy as Counted, Question};
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clap::{Subcommand, ValueEnum};
 
-use super::args::{
-    Network, State, Time, parse_arrived, parse_arrived_until, parse_month, parse_until,
-};
+use super::args::{Network, State, parse_month};
 use crate::date::Date;
 
 /// `author <hex|npub|nprofile>`.
@@ -75,36 +74,115 @@ fn status() -> impl TypedValueParser<Value = Status> {
 #[derive(clap::Args, Debug)]
 pub(crate) struct Range {
     /// The first created_at: a day YYYY-MM-DD or a month YYYY-MM (UTC)
-    #[arg(long, value_name = "D", value_parser = parse_until)]
-    pub(crate) since: Option<Time>,
+    #[arg(long, value_name = "D", value_parser = DayOrMonth::parse)]
+    pub(crate) since: Option<DayOrMonth>,
     /// The last created_at: a day or a month, to its end
-    #[arg(long, value_name = "D", value_parser = parse_until)]
-    pub(crate) until: Option<Time>,
+    #[arg(long, value_name = "D", value_parser = DayOrMonth::parse)]
+    pub(crate) until: Option<DayOrMonth>,
     /// One month YYYY-MM, in place of --since and --until
     #[arg(long, value_name = "M", value_parser = parse_month, conflicts_with_all = ["since", "until"])]
     pub(crate) month: Option<Date>,
 }
 
-/// `query '<NIP-01 filter>'`: one walk of the event list, or its count (docs/spec/api.md#pagination, #counts).
+/// `query '<NIP-01 filter>'` or its fields as flags: one walk of the event list, or its count
+/// (docs/spec/api.md#pagination, #counts).
 #[derive(clap::Args, Debug)]
 pub(crate) struct QueryArgs {
-    /// A NIP-01 filter: one JSON object, in quotes
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub(crate) filter: String,
+    /// A NIP-01 filter: one JSON object, in quotes; or its fields as flags, never both
+    #[arg(
+        value_parser = NonEmptyStringValueParser::new(),
+        required_unless_present = "fields",
+        conflicts_with = "fields"
+    )]
+    pub(crate) filter: Option<String>,
+    #[command(flatten)]
+    pub(crate) fields: Fields,
     /// created_at: newest first (the default); arrived_ms: as the events arrived here, to follow new data
     #[arg(long, value_enum)]
     pub(crate) sort: Option<EventSort>,
-    /// Start the walk by arrival here: a day, a month, a UTC time, Unix seconds, a span (24h, 30d) or now
-    #[arg(long, value_name = "T", value_parser = parse_arrived_since)]
-    pub(crate) arrived_since: Option<ArrivedSince>,
-    /// End the walk by arrival here: the same forms but now
-    #[arg(long, value_name = "T", value_parser = parse_arrived_until)]
-    pub(crate) arrived_until: Option<Time>,
     #[command(flatten)]
     pub(crate) page: Page,
     /// Print the exact count of the filter in place of the events
     #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor", "all"])]
     pub(crate) count: bool,
+}
+
+/// The fields of a filter as flags, each the parameter of the same name of `GET /v1/events`
+/// (docs/spec/api.md#query-encoding). Text, not parsed values: the filter has one parser, that of the query core.
+#[derive(clap::Args, Debug)]
+#[group(id = "fields", multiple = true)]
+pub(crate) struct Fields {
+    /// Event ids, comma-separated: hex, note1… or nevent1…
+    #[arg(long, value_name = "ID")]
+    ids: Vec<String>,
+    /// The current version of an address: naddr1… or kind:pubkey:d; repeat it for more
+    #[arg(long, value_name = "ADDR")]
+    coordinates: Vec<String>,
+    /// Author keys, comma-separated: hex, npub1… or nprofile1…
+    #[arg(long, value_name = "KEY")]
+    authors: Vec<String>,
+    /// Kinds, comma-separated
+    #[arg(long, value_name = "K")]
+    kinds: Vec<String>,
+    /// A value of a single-letter tag, as t=nostr; repeat it for more
+    #[arg(long, value_name = "LETTER=VALUE", value_parser = tag)]
+    tag: Vec<(String, String)>,
+    /// The first created_at: Unix seconds, a day, a month, a UTC time or a span (24h, 30d)
+    #[arg(long, value_name = "T")]
+    since: Option<String>,
+    /// The last created_at, included: the same forms
+    #[arg(long, value_name = "T")]
+    until: Option<String>,
+    /// One month YYYY-MM, in place of --since and --until
+    #[arg(long, value_name = "M", conflicts_with_all = ["since", "until"])]
+    month: Option<String>,
+    /// Only the events seen on this relay
+    #[arg(long, value_name = "URL")]
+    relay: Option<String>,
+    /// With --sort arrived_ms, the first arrival: the forms of --since, or now
+    #[arg(long, value_name = "T")]
+    arrived_since: Option<String>,
+    /// With --sort arrived_ms, the last arrival, included: the forms of --since
+    #[arg(long, value_name = "T")]
+    arrived_until: Option<String>,
+}
+
+impl Fields {
+    /// The parameters of the `GET` that asks the same.
+    pub(crate) fn parameters(&self) -> Vec<(String, String)> {
+        let lists = [
+            ("ids", &self.ids),
+            ("coordinates", &self.coordinates),
+            ("authors", &self.authors),
+            ("kinds", &self.kinds),
+        ];
+        let single = [
+            ("since", &self.since),
+            ("until", &self.until),
+            ("month", &self.month),
+            ("relay", &self.relay),
+            ("arrived_since", &self.arrived_since),
+            ("arrived_until", &self.arrived_until),
+        ];
+        let lists = lists
+            .into_iter()
+            .flat_map(|(name, values)| values.iter().map(move |v| (name, v)));
+        let single = single
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value.as_ref()?)));
+        lists
+            .chain(single)
+            .map(|(name, value)| (name.to_owned(), value.clone()))
+            .chain(self.tag.iter().cloned())
+            .collect()
+    }
+}
+
+/// `--tag <letter>=<value>`: the parameter `#<letter>` and its value, which can be empty and can hold a `=`.
+fn tag(text: &str) -> Result<(String, String), String> {
+    text.split_once('=')
+        .map(|(letter, value)| (format!("#{letter}"), value.to_owned()))
+        .ok_or_else(|| "write a letter, =, and the value: t=nostr".to_owned())
 }
 
 /// The value names the field that orders the walk.
@@ -115,18 +193,13 @@ pub(crate) enum EventSort {
     ArrivedMs,
 }
 
-/// `--arrived-since`: `now` is the end of the data, not a time of a clock (docs/spec/api.md#arrival).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ArrivedSince {
-    Now,
-    At(Time),
-}
-
-fn parse_arrived_since(text: &str) -> Result<ArrivedSince, String> {
-    if text == "now" {
-        return Ok(ArrivedSince::Now);
+impl From<EventSort> for bigbrotr_query::EventSort {
+    fn from(sort: EventSort) -> bigbrotr_query::EventSort {
+        match sort {
+            EventSort::CreatedAt => bigbrotr_query::EventSort::CreatedAt,
+            EventSort::ArrivedMs => bigbrotr_query::EventSort::ArrivedMs,
+        }
     }
-    parse_arrived(text).map(ArrivedSince::At)
 }
 
 /// `stats <question>`.

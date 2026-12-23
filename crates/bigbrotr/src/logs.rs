@@ -26,7 +26,7 @@ use crate::render::form::{clock, day};
 /// Sets the global subscriber; `main` calls it once, before the dispatch. A role logs from `info`, a command from
 /// `warn`; each `-v` adds one level, `-q` keeps only errors.
 pub(crate) fn init(global: &Global, role: bool) {
-    let filter = filter(level(global.quiet, global.verbose, role));
+    let filter = filter(level(global.quiet, global.verbose, role), role);
     let registry = tracing_subscriber::registry().with(filter);
     if std::io::stderr().is_terminal() {
         let ansi = match global.color {
@@ -62,11 +62,17 @@ fn level(quiet: bool, verbose: u8, role: bool) -> LevelFilter {
 }
 
 /// The crates of this workspace (targets `bigbrotr`, `bigbrotr_net::actor`, …) at `level`; every other crate at
-/// `warn` at most.
-fn filter(level: LevelFilter) -> Targets {
-    Targets::new()
+/// `warn` at most. A command runs on the host of its user, whose hosts file can hold lines that the resolver does not
+/// read: it skips them, and its warning of each would stand in the text of the command.
+fn filter(level: LevelFilter, role: bool) -> Targets {
+    let targets = Targets::new()
         .with_target("bigbrotr", level)
-        .with_default(level.min(LevelFilter::WARN))
+        .with_default(level.min(LevelFilter::WARN));
+    if role {
+        targets
+    } else {
+        targets.with_target("hickory_resolver::hosts", LevelFilter::ERROR)
+    }
 }
 
 /// The JSON line layer: one line per event, written whole by one `write_all`, so lines of two threads never mix.
@@ -204,10 +210,10 @@ mod tests {
         }
     }
 
-    fn lines(level: LevelFilter, log: impl FnOnce()) -> Vec<Value> {
+    fn lines(level: LevelFilter, role: bool, log: impl FnOnce()) -> Vec<Value> {
         let capture = Capture::default();
         let subscriber = tracing_subscriber::registry()
-            .with(filter(level))
+            .with(filter(level, role))
             .with(JsonLines::new(capture.clone()));
         tracing::subscriber::with_default(subscriber, log);
         let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
@@ -221,7 +227,7 @@ mod tests {
     // Source of truth: docs/spec/code.md#logs (the spans and their fields), the keys of issue #647.
     #[test]
     fn spans_are_flat_keys() {
-        let got = lines(LevelFilter::INFO, || {
+        let got = lines(LevelFilter::INFO, true, || {
             let epoch = tracing::info_span!(target: "bigbrotr_store::writer", "epoch", id = 7_u64);
             let _e = epoch.enter();
             let session = tracing::info_span!(target: "bigbrotr_net::actor", "session", id = 1001_u64, relay = 3_u32, method = "live");
@@ -247,13 +253,33 @@ mod tests {
     // Source of truth: docs/spec/code.md#logs (no Nostr bytes in logs).
     #[test]
     fn other_crates_stay_at_warn() {
-        let got = lines(LevelFilter::TRACE, || {
+        let got = lines(LevelFilter::TRACE, true, || {
             tracing::debug!(target: "bigbrotr_net::actor", "ours");
             tracing::debug!(target: "tungstenite::protocol", "theirs");
             tracing::warn!(target: "hyper::proto", "theirs, warn");
         });
         let msgs: Vec<&str> = got.iter().map(|l| l["msg"].as_str().unwrap()).collect();
         assert_eq!(msgs, ["ours", "theirs, warn"]);
+    }
+
+    // Property: the warning of the resolver for a line of the hosts file that it cannot read is written for a role and
+    // not for a command, also with `-v`; its errors and a warning of our own are written for both.
+    // Source of truth: the event of `hickory-resolver` (`hosts.rs`), as a hosted runner gave it.
+    #[test]
+    fn a_command_hides_the_hosts_file() {
+        let read = |verbose, role| {
+            let got = lines(level(false, verbose, role), role, || {
+                tracing::warn!(target: "hickory_resolver::hosts", "could not parse an IP from hosts file ({:?})", "runner.internal");
+                tracing::error!(target: "hickory_resolver::hosts", "theirs, error");
+                tracing::warn!(target: "bigbrotr::relay", "ours");
+            });
+            let msgs = got.iter().map(|l| l["msg"].as_str().unwrap().to_owned());
+            msgs.collect::<Vec<_>>()
+        };
+        let hosts = "could not parse an IP from hosts file (\"runner.internal\")";
+        assert_eq!(read(0, true), [hosts, "theirs, error", "ours"]);
+        assert_eq!(read(0, false), ["theirs, error", "ours"]);
+        assert_eq!(read(3, false), ["theirs, error", "ours"]);
     }
 
     // Property: a role starts at info and a command at warn; each -v is one level more; -q is errors only.

@@ -15,7 +15,7 @@ pub mod retry;
 pub mod session;
 mod shell;
 pub mod sign;
-mod time;
+pub mod time;
 pub mod url;
 pub mod verify;
 

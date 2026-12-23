@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use super::changes::{Changes, of};
 use super::keys::{KEYS, Key};
 use super::role_tests::{SET, toml, write};
-use crate::cli::Style;
-use crate::date::Date;
+use crate::date::today;
 use crate::doc::MigrateDoc;
 use crate::render::migrate::migrate;
+use crate::status::tests::PIPE;
 
 /// The keys of this build, those of `tables` added by the release `0.2.0`.
 fn adding(tables: &[&str]) -> Vec<Key> {
@@ -30,7 +30,7 @@ fn adding(tables: &[&str]) -> Vec<Key> {
 
 /// The changes of the file `text` for a binary of `version` that reads `keys`.
 fn changes(name: &str, text: &str, version: &str, keys: &[Key]) -> Changes {
-    of(&write(name, text), Date::today(), version, keys)
+    of(&write(name, text), today(), version, keys)
 }
 
 /// The names of the removed keys.
@@ -60,12 +60,7 @@ fn printed(changes: Changes) -> (String, Value) {
         store,
         config: Some(changes),
     };
-    let pipe = Style {
-        tty: false,
-        color: false,
-        quiet: false,
-    };
-    (migrate(&doc, &pipe), serde_json::to_value(&doc).unwrap())
+    (migrate(&doc, &PIPE), serde_json::to_value(&doc).unwrap())
 }
 
 /// Property: the release of each key that the parser reads is the one of docs/spec/config.md. Source of truth: the
@@ -223,7 +218,7 @@ fn config_line_none() {
         (&bad, "line 2: "),
         (&bytes, "cannot read "),
     ] {
-        let found = of(path, Date::today(), "0.2.0", &adding(&["identity"]));
+        let found = of(path, today(), "0.2.0", &adding(&["identity"]));
         let reason = found.not_read.clone().unwrap();
         assert!(reason.starts_with(why), "{reason}");
         let (text, doc) = printed(found);

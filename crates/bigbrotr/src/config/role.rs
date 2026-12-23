@@ -57,7 +57,7 @@ pub(crate) fn start(
     seeds: Option<Result<Seeds, String>>,
     out: &Out,
 ) -> Result<(Start, Keys), u8> {
-    let started = for_role(path, service, Date::today(), seeds).and_then(|start| {
+    let started = for_role(path, service, crate::date::today(), seeds).and_then(|start| {
         let keys = start.needs.of_role(|name| std::env::var(name).ok())?;
         keys.log();
         Ok((start, keys))

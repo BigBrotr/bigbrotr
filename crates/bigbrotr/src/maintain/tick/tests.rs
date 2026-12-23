@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use bigbrotr_core::doc::VerdictState;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::ops::{Checked, Facts};
+use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status;
@@ -15,9 +16,9 @@ use bigbrotr_store::testkit::{self, TempDb};
 use super::*;
 use crate::alerts::notify::tests::{Answering, Got, all_answered, courier, idle, receiver};
 use crate::alerts::notify::{Kind, NotifyDoc};
-use crate::cli::Style;
 use crate::collect::Collecting;
-use crate::status::tests::{NOW, at, derived, governor, part};
+use crate::render;
+use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, part};
 
 #[path = "../../../tests/common/schema.rs"]
 mod schema;
@@ -52,7 +53,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         coordination: Coordination::connect(url).await.unwrap(),
         derived: derived(),
         listed: None,
-        target: false,
+        target: None,
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
         since: at(NOW - 60_000),
@@ -174,7 +175,7 @@ async fn alert_metrics() {
     let mut c = courier(Some(hook), Some(dead_man));
     c.metrics = handles.alerts;
     let mut m = maintain(&db, &db.postgres_url(), c).await;
-    m.target = true;
+    m.target = Some("file");
     assert_eq!(rules(), []);
 
     // One tick, and the answers of what it sent: how many requests each target read.
@@ -214,7 +215,7 @@ async fn alert_metrics() {
     c.metrics = m.courier.metrics.clone();
     c.metrics.firing.set(&[]);
     let mut next = maintain(&db, &db.postgres_url(), c).await;
-    next.target = true;
+    next.target = Some("file");
     next.tick(at(late + 11 * 60_000)).await;
     assert!(next.loaded);
     assert_eq!(rules(), [("BackupLate".to_owned(), "1".to_owned())]);
@@ -492,14 +493,14 @@ async fn backup_rules_read_the_jobs() {
     unlock(m).await;
 
     let mut m = maintain(&db, &url, courier(None, None)).await;
-    m.target = true;
+    m.target = Some("file");
     run(&mut m, NOW).await;
     assert_eq!(jobs().await, 1);
     run(&mut m, NOW + 26 * HOUR).await;
     assert_eq!(firing(&db).await, Vec::<String>::new());
     unlock(m).await;
     let mut m = maintain(&db, &url, courier(None, None)).await;
-    m.target = true;
+    m.target = Some("file");
     let late = NOW + 26 * HOUR + 1;
     run(&mut m, late).await;
     assert_eq!(firing(&db).await, ["BackupLate"]);
@@ -560,7 +561,7 @@ async fn backup_rules_read_the_jobs() {
 async fn backup_late_speaks_after_a_clock_ahead() {
     let db = TempDb::new().await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
-    m.target = true;
+    m.target = Some("file");
     let mut tick = async |ms: i64| {
         row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
         m.tick(at(ms)).await;
@@ -775,7 +776,7 @@ async fn posts_leave_a_read_only_postgres() {
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &read_only, courier(Some(hook), Some(beats))).await;
-    m.target = true;
+    m.target = Some("file");
     for ms in [NOW, NOW + 10_000] {
         row::upsert(db.postgres(), &counting(ms, 0, 0.02))
             .await
@@ -901,7 +902,7 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     let again = Some("maintain restarted 4 times in 10 min");
 
     put(NOW - 3_000, NOW - 3_000, again, Some(4)).await;
-    let rows = crate::status::read(&mut Coordination::connect(&url).await.unwrap())
+    let rows = crate::status::read(&mut Coordination::connect(&url).await.unwrap(), at(NOW))
         .await
         .unwrap();
     let view = crate::status::build(&rows, &derived(), NOW).unwrap();
@@ -1035,7 +1036,7 @@ async fn migrate_under(replaced: bool) {
     .unwrap();
     let next = NOW + DAY_MS;
     let facts = |m: &mut Maintain<'_>| {
-        (m.target, m.disk_free_min) = (true, refusal);
+        (m.target, m.disk_free_min) = (Some("file"), refusal);
         m.boot_id = Some("another boot".to_owned());
     };
     facts(&mut m);
@@ -1708,12 +1709,7 @@ async fn keep_announcement() {
         let mut errors = Vec::new();
         schema::validate(&schema, &schema, &json, "$", &mut errors);
         assert_eq!(errors, Vec::<String>::new());
-        let tty = Style {
-            tty: true,
-            color: false,
-            quiet: false,
-        };
-        let text = crate::render::status::status(&doc, &tty);
+        let text = render::status::status(&doc, &TTY);
         let line = text.lines().find(|l| l.contains("keep removes"));
         (
             json["roles"]["maintain"]["keep"].clone(),
@@ -1752,5 +1748,57 @@ async fn keep_announcement() {
             (serde_json::Value::Null, None),
             "{state}"
         );
+    }
+}
+
+// alerts::setup_gaps_do_not_set_verdict. Property: maintain on an installation with no backup target and no alert files
+// leaves the three gaps for `status`, whose verdict is `ok` and whose `setup` line names them; `BackupLate` is not
+// evaluated; and `doctor`, which reads the gaps from its own environment, prints the same line, with no warning and no
+// problem for them. With every part set neither prints a line. Source of truth: docs/spec/deploy.md#setup-gaps ("a gap
+// never sets the verdict") and docs/spec/cli.md#doctor (`setup`).
+#[tokio::test]
+async fn setup_gaps_do_not_set_verdict() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    row::upsert(db.postgres(), &collect(NOW, NOW))
+        .await
+        .unwrap();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    m.tick(at(NOW)).await;
+    unlock(m).await;
+    let v = crate::status::view(&url, &derived(), NOW)
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(v.doc.verdict.state, VerdictState::Ok);
+    assert_eq!(v.doc.alerts, Some(Vec::new()));
+    assert!(stored(&db).await.iter().all(|r| r.alert != "BackupLate"));
+    let line = |text: String| {
+        let line = text.lines().find(|l| l.starts_with("setup"));
+        line.map(str::to_owned)
+    };
+    let doctor = async |setup| {
+        let facts = Facts {
+            setup: Some(setup),
+            ..Facts::default()
+        };
+        let doc = doctor::run(db.store(), false, &facts).await.unwrap();
+        (doc.summary.warn, doc.summary.fail, doc)
+    };
+    let (gaps, _) = crate::config::setup_gaps(|_| None);
+    let (warn, fail, with_gaps) = doctor(gaps).await;
+    let (no_warn, no_fail, whole) = doctor(Vec::new()).await;
+    assert_eq!((warn, fail), (no_warn, no_fail));
+    for style in [&PIPE, &TTY] {
+        let shown = line(render::doctor(&with_gaps, style)).unwrap();
+        let status = line(render::status::status(&v.doc, style)).unwrap();
+        assert_eq!(
+            shown.split_whitespace().collect::<Vec<_>>(),
+            status.split_whitespace().collect::<Vec<_>>()
+        );
+        for gap in ["backup none", "notify off", "heartbeat off"] {
+            assert!(shown.contains(gap), "{shown}");
+        }
+        assert_eq!(line(render::doctor(&whole, style)), None);
     }
 }

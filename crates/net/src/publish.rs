@@ -107,6 +107,7 @@ pub struct Outgoing {
 
 impl Outgoing {
     /// The event whose JSON is `bytes`; `Err`: they are no event.
+    // Not a parser: the bytes are an event of this installation; `bigbrotr_core::parse`, which has a target, reads them.
     pub fn of(bytes: &[u8]) -> Result<Outgoing, Answer> {
         let invalid = || Answer::failed(CheckReason::Invalid);
         let id = bigbrotr_core::parse(bytes).map_err(|_| invalid())?.event.id;

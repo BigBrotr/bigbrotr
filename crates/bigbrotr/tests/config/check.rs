@@ -86,6 +86,7 @@ fn text(doc: &ConfigCheckDoc, tty: bool) -> String {
         tty,
         color: false,
         quiet: false,
+        width: 80,
     };
     crate::render::config_check(doc, &style)
 }
@@ -350,11 +351,8 @@ fn pace_gaps_match_spec() {
                 ms(written)
             ),
         );
-        let checked = crate::config::check(
-            &path,
-            crate::date::Date::today(),
-            Some(Ok(fixture(3_000_000))),
-        );
+        let checked =
+            crate::config::check(&path, crate::date::today(), Some(Ok(fixture(3_000_000))));
         let (_, derived) = checked.valid.unwrap();
         assert_eq!(
             (derived.collect_gap, derived.census_gap),
@@ -1946,7 +1944,7 @@ fn keep_values() {
         );
     }
 
-    let old = crate::date::Date::today().months_ago(18).month_start();
+    let old = crate::date::today().months_ago(18).month_start();
     let before = crate::date::Date::from_days(old.days() - 1);
     for (since, warns) in [
         ("all".to_owned(), true),
@@ -1986,7 +1984,7 @@ fn keep_lines() {
     use crate::date::{Date, now_ms};
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let month = |back: u32| Date::today().months_ago(back).month_start();
+    let month = |back: u32| crate::date::today().months_ago(back).month_start();
     let name = |date: Date| date.to_string()[..7].to_owned();
     let db = runtime.block_on(async {
         let db = TempDb::new().await;
@@ -2036,9 +2034,9 @@ fn keep_lines() {
     };
     let live = (urls.0.as_str(), urls.1.as_str());
 
-    let before = Date::from_days(Date::today().days() + 1);
+    let before = Date::from_days(crate::date::today().days() + 1);
     let doc = check("4 months", live);
-    let after = Date::from_days(Date::today().days() + 1);
+    let after = Date::from_days(crate::date::today().days() + 1);
     let keep = doc.keep.as_ref().unwrap();
     let plan = runtime.block_on(async {
         let job = bigbrotr_jobs::stats::run::Job {

@@ -149,7 +149,6 @@ async fn query(rig: &Rig) -> Query {
     let reader = rig.db.reader().await;
     Query::new(
         rig.db.store_as(&reader).await,
-        rig.db.clickhouse_as(&reader),
         Coordination::connect(&rig.db.postgres_url()).await.unwrap(),
         Collect {
             runs: true,

@@ -9,7 +9,8 @@ pub(crate) use bigbrotr_core::doc::thousands;
 use bigbrotr_store::ops::page::Page;
 use serde::Serialize;
 
-use super::inert::{LINE_CHARS, inert_cut, inert_line};
+use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
+use super::screen::{WIDTH, cut, places, width, words};
 use crate::cli::Style;
 use crate::config::GB;
 use crate::date::Date;
@@ -373,38 +374,56 @@ pub(crate) fn or_dash<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
     v.map_or_else(|| DASH.to_owned(), f)
 }
 
-/// A line with its label: the label in a column of `width` on a terminal, a tab in a pipe.
-pub(crate) fn labelled(s: &mut String, style: &Style, width: usize, label: &str, text: &str) {
-    let _ = if style.tty {
-        writeln!(s, "{label:<width$}{text}")
-    } else {
-        writeln!(s, "{label}\t{text}")
-    };
+/// The columns of a table.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Columns<'a> {
+    pub(crate) header: &'a [&'a str],
+    /// The columns whose cells are aligned right.
+    pub(crate) right: &'a [usize],
+    /// The columns that a narrow terminal leaves out, each with the width it comes from.
+    pub(crate) from: &'a [(usize, usize)],
+    /// The column whose long cells are cut, so that the line fits the terminal.
+    pub(crate) cut: Option<usize>,
 }
 
-/// Rows of cells: on a terminal a header and columns two spaces apart (the cells of `right` columns aligned right),
-/// with no space at the end of a line; in a pipe one tab-separated row per item and no header (docs/spec/cli.md#output).
+impl Columns<'_> {
+    /// Whether a terminal of `style` shows column `i`.
+    pub(crate) fn shows(&self, i: usize, style: &Style) -> bool {
+        self.from.iter().all(|&(c, w)| c != i || style.width >= w)
+    }
+}
+
+/// Rows of cells: on a terminal a header and columns two spaces apart, with no space at the end of a line; in a pipe
+/// one tab-separated row per item, with every column, uncut, and no header (docs/spec/cli.md#output). A cell past the
+/// last column is a sentence: on a terminal it stands under its row, broken between its words.
 pub(crate) fn table(
     s: &mut String,
     style: &Style,
     indent: &str,
-    header: &[&str],
-    right: &[usize],
+    columns: &Columns<'_>,
     rows: &[Vec<String>],
 ) {
-    aligned(s, style, indent, header, right, rows, &mut Vec::new());
+    aligned(s, style, indent, columns, rows, &mut Vec::new());
+}
+
+/// The columns that one column of a table takes.
+#[derive(Clone, Copy, Debug)]
+struct Width {
+    /// The longest cell, uncut, in the widest form of its marks (`screen::width`): what must fit the terminal.
+    whole: usize,
+    /// The longest cell as it stands: what aligns the next column.
+    shown: usize,
 }
 
 /// `table` for a part of one table: `widths` holds the columns of the parts before it, so only the first part has the
-/// header, and a column gets wider from the part with a longer cell on, never narrower.
+/// header, and a column gets wider from the part with a longer cell on; only the cut column gives way.
 fn aligned(
     s: &mut String,
     style: &Style,
     indent: &str,
-    header: &[&str],
-    right: &[usize],
+    columns: &Columns<'_>,
     rows: &[Vec<String>],
-    widths: &mut Vec<usize>,
+    widths: &mut Vec<Width>,
 ) {
     if !style.tty {
         for row in rows {
@@ -414,39 +433,65 @@ fn aligned(
     }
     let first = widths.is_empty();
     if first {
-        widths.extend(header.iter().map(|h| h.chars().count()));
+        widths.extend(columns.header.iter().map(|h| Width {
+            whole: width(h),
+            shown: places(h),
+        }));
     }
     for row in rows {
-        for (i, cell) in row.iter().enumerate() {
-            if let Some(w) = widths.get_mut(i) {
-                *w = (*w).max(cell.chars().count());
-            }
+        for (w, cell) in widths.iter_mut().zip(row) {
+            w.whole = w.whole.max(width(cell));
         }
     }
-    // A header is aligned left in every column, so its words mark where the columns start.
-    let line = |cells: &mut dyn Iterator<Item = &str>, right: &[usize]| {
-        let mut out = String::from(indent);
-        for (i, cell) in cells.enumerate() {
-            let w = widths.get(i).copied().unwrap_or(0);
-            if i > 0 {
-                out.push_str("  ");
-            }
-            let pad = w.saturating_sub(cell.chars().count());
-            if right.contains(&i) {
-                out.extend(std::iter::repeat_n(' ', pad));
-                out.push_str(cell);
-            } else {
-                out.push_str(cell);
-                out.extend(std::iter::repeat_n(' ', pad));
-            }
+    let shown: Vec<usize> = (0..columns.header.len())
+        .filter(|&i| columns.shows(i, style))
+        .collect();
+    let mut fits: Vec<usize> = widths.iter().map(|w| w.whole).collect();
+    if let Some(c) = columns.cut {
+        let others: usize = shown.iter().filter(|&&i| i != c).map(|&i| fits[i]).sum();
+        let gaps = 2 * shown.len().saturating_sub(1);
+        let room = style.width.saturating_sub(indent.len() + others + gaps);
+        fits[c] = fits[c].min(room.max(width(columns.header[c])));
+        widths[c].shown = widths[c].shown.min(fits[c]);
+    }
+    let mut lines: Vec<Vec<String>> = Vec::new();
+    for row in rows {
+        let cell = |&i: &usize| cut(row.get(i).map_or("", String::as_str), fits[i]);
+        let cells: Vec<String> = shown.iter().map(cell).collect();
+        for (cell, &i) in cells.iter().zip(&shown) {
+            widths[i].shown = widths[i].shown.max(places(cell));
         }
-        out.trim_end().to_owned()
+        lines.push(cells);
+    }
+    let line = |cells: &mut dyn Iterator<Item = &str>, right: &[usize]| {
+        let padded: Vec<String> = cells
+            .zip(&shown)
+            .map(|(cell, i)| {
+                let pad = " ".repeat(widths[*i].shown.saturating_sub(places(cell)));
+                if right.contains(i) {
+                    pad + cell
+                } else {
+                    format!("{cell}{pad}")
+                }
+            })
+            .collect();
+        format!("{indent}{}", padded.join("  "))
+            .trim_end()
+            .to_owned()
     };
     if first {
-        let _ = writeln!(s, "{}", line(&mut header.iter().copied(), &[]));
+        // Aligned left in every column, so its words mark where the columns start.
+        let mut header = shown.iter().map(|&i| columns.header[i]);
+        let _ = writeln!(s, "{}", line(&mut header, &[]));
     }
-    for row in rows {
-        let _ = writeln!(s, "{}", line(&mut row.iter().map(String::as_str), right));
+    for (row, cells) in rows.iter().zip(&lines) {
+        let mut cells = cells.iter().map(String::as_str);
+        let _ = writeln!(s, "{}", line(&mut cells, columns.right));
+        for sentence in row.iter().skip(columns.header.len()) {
+            for part in words(sentence, WIDTH - indent.len() - 2) {
+                let _ = writeln!(s, "{indent}  {part}");
+            }
+        }
     }
 }
 
@@ -455,7 +500,7 @@ fn aligned(
 #[derive(Debug, Default)]
 pub(crate) struct Listing {
     /// The columns of the pages before; empty before the first page.
-    widths: Vec<usize>,
+    widths: Vec<Width>,
     /// `--all`: the walk reads every page, so none of them names the rest.
     pub(crate) all: bool,
     /// Another page of the walk follows, so the footer waits.
@@ -481,17 +526,17 @@ impl Listing {
         &mut self,
         s: &mut String,
         style: &Style,
-        header: &[&str],
-        right: &[usize],
+        columns: &Columns<'_>,
         rows: &[Vec<String>],
     ) {
-        aligned(s, style, "", header, right, rows, &mut self.widths);
+        aligned(s, style, "", columns, rows, &mut self.widths);
     }
 
     /// The way to the next page, on a terminal: the last line of a page that is not the last one.
     pub(crate) fn next(&self, s: &mut String, style: &Style, next: Option<&String>) {
         if let (true, false, Some(cursor)) = (style.tty, self.all, next) {
-            let _ = writeln!(s, "next: --cursor {}", inert_cut(cursor, LINE_CHARS));
+            // Whole, however long: a part of a cursor is none.
+            let _ = writeln!(s, "next: --cursor {}", inert(cursor));
         }
     }
 }
@@ -545,6 +590,7 @@ mod tests {
             tty,
             color: false,
             quiet: false,
+            width: 80,
         };
         for (n, want) in [
             (999_999, None),
@@ -610,6 +656,7 @@ mod tests {
             tty,
             color: false,
             quiet: false,
+            width: 80,
         };
         let long = "x".repeat(201);
         for (texts, width) in [

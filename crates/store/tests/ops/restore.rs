@@ -659,6 +659,28 @@ async fn refuses_non_empty() {
     // is not in the new form.
     t.case("the engines hold what migrate wrote");
     b.postgres().execute(heavy, &[&"done"]).await.unwrap();
+    // So does the row of a `backup run` that was refused on those engines, which `status backup` shows: it names no
+    // backup. A failed run that took the lock names one, and is a sign of a record.
+    let refused = Target::parse("file:///mnt/usb/bigbrotr-backups", || unreachable!()).unwrap();
+    let e = run(b.store(), &refused, plan(start())).await.unwrap_err();
+    assert!(e.to_string().starts_with("this is not a backup"), "{e}");
+    let of_backup =
+        "SELECT count(*) FROM job WHERE name = 'backup' AND state = 'failed' AND NOT args ? 'id'";
+    let rows: i64 = b.postgres().query_one(of_backup, &[]).await.unwrap().get(0);
+    t.eq(rows, 1);
+    let named = "INSERT INTO job (name, args, state) VALUES ('backup', '{\"by\": \"backup run\", \"id\": \"x\"}', 'failed')";
+    b.postgres().execute(named, &[]).await.unwrap();
+    let e = restore::plan(b.store(), &target, &backup.id)
+        .await
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("postgres table job is not empty"),
+        "{e}"
+    );
+    let sql = "DELETE FROM job WHERE args ->> 'id' = 'x'";
+    b.postgres().execute(sql, &[]).await.unwrap();
+    let planned = restore::plan(b.store(), &target, &backup.id).await.unwrap();
+    t.eq(planned.id.clone(), backup.id.clone());
     for sql in [
         "CREATE TABLE kinds_next AS kinds",
         "INSERT INTO kinds_next SELECT * FROM kinds",
@@ -671,6 +693,8 @@ async fn refuses_non_empty() {
     let sql = "SELECT count(*) FROM job WHERE starts_with(name, 'migrate:')";
     let rewrites: i64 = b.postgres().query_one(sql, &[]).await.unwrap().get(0);
     t.eq(rewrites, 0);
+    let rows: i64 = b.postgres().query_one(of_backup, &[]).await.unwrap().get(0);
+    t.eq(rows, 0);
     // Now B holds rows of a restore that ended.
     t.case("a second restore");
     let e = restore::run(b.store(), &target, &r).await.unwrap_err();

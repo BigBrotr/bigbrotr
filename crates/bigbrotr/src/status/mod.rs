@@ -3,35 +3,56 @@
 //! stops; only the part of the census reads ClickHouse. `read` takes the rows, `build` is pure over them, and the
 //! `View` gives the document of the first screen and of each part (`parts`), which `render::status` prints.
 
+/// The value of `format` of the document of a part.
+macro_rules! format_word {
+    ($name:ident, $word:literal) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+        pub(crate) enum $name {
+            #[serde(rename = $word)]
+            V1,
+        }
+    };
+}
+
+pub(crate) mod backup;
 pub(crate) mod parts;
+pub(crate) mod relays;
 pub(crate) mod stages;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
+use bigbrotr_census::status::Outward;
 use bigbrotr_core::doc::{
-    CollectRelays, CollectStatus, Delivery, Governor as GovernorDoc, HistoryLeft, Lag,
-    MaintainStatus, Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, Seen,
-    SetupGap, SetupId, SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState,
+    Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus, CollectRelays,
+    CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag, MaintainStatus,
+    Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, Seen, SetupGap, SetupId,
+    SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState, VerifyCycle,
+    every_key_required,
 };
+use bigbrotr_core::pace::HOST_PER_HOUR;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::{self, Guards, Volume};
 use bigbrotr_store::governor::WANTED_MAX;
 use bigbrotr_store::lookup::LookupError;
-use bigbrotr_store::pg::rows::alert_state::Alert;
+use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
-use bigbrotr_store::pg::rows::governor::Governor;
-use bigbrotr_store::pg::rows::relay_status::RelayStatus;
+use bigbrotr_store::pg::rows::governor::{Governor, Live};
+use bigbrotr_store::pg::rows::job::BackupStatus;
+use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::alerts;
 use crate::cli::{Class, Failure, Global, Out, StatusArgs, StatusPart, Style};
-use crate::config::{Config, Derived};
+use crate::config::{Config, Derived, Relays};
 use crate::date::{Date, unix_ms};
 use crate::render::form::{float, whole};
 use crate::render::status as text;
@@ -42,6 +63,8 @@ use stages::{Collect, Inputs};
 pub(crate) const STALE_MS: i64 = 30_000;
 /// The epochs whose chain times give `lag.chain_s`.
 const CHAIN_EPOCHS: u32 = 30;
+/// `alerts_ended` holds the alerts that ended in this time.
+const ENDED_MS: i64 = 86_400_000;
 
 /// The rows that `status` reads, from one snapshot.
 pub(crate) struct Rows {
@@ -55,6 +78,9 @@ pub(crate) struct Rows {
     pub(crate) roles: Vec<RoleStatus>,
     /// The `alert_state` rows of the last tick of maintain.
     pub(crate) alerts: Vec<Alert>,
+    /// The growth of the ClickHouse tables in the last 7 days, bytes a day (docs/spec/flow.md#growth).
+    pub(crate) growth_per_day: Option<u64>,
+    pub(crate) backup: BackupStatus,
     /// What collect has written since its first epoch.
     pub(crate) seen: Option<seen::Seen>,
 }
@@ -63,8 +89,9 @@ pub(crate) struct Rows {
 const NO_GRANT: &str = "42501";
 
 /// Reads the rows from one committed state, so a document never mixes two ticks of collect. The ledger is read
-/// apart: only `migrate` changes it, never a tick.
-pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
+/// apart: only `migrate` changes it, never a tick. `now` bounds the readings of the growth and the ends of the backups:
+/// a later one comes from a clock that was ahead.
+pub(crate) async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> {
     let s = c.snapshot(CHAIN_EPOCHS).await?;
     let postgres_schema = match c.postgres_schema().await {
         Ok(v) => v,
@@ -85,6 +112,8 @@ pub(crate) async fn read(c: &mut Coordination) -> Result<Rows, Error> {
         postgres_schema,
         roles: s.roles,
         alerts: c.alerts().await?,
+        growth_per_day: c.growth_per_day(now).await?,
+        backup: c.backup_status(now).await?,
         seen: s.seen,
     })
 }
@@ -108,6 +137,8 @@ fn seen_doc(s: &seen::Seen, now_ms: i64) -> Seen {
 /// The key of the setup gaps in `fields` of the `role_status` row of maintain, the role that reads the backup target
 /// and the two alert targets.
 pub(crate) const SETUP: &str = "setup";
+/// The key of the kind of the backup target in the same `fields`: null with no target.
+pub(crate) const BACKUP_TARGET: &str = "backup_target";
 /// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
 pub(crate) const MIGRATION: &str = "migration";
 /// The key of the removal that `keep` has announced, in the same `fields`.
@@ -165,6 +196,17 @@ fn role_state(row: &RoleStatus, now_ms: i64) -> (RoleState, u64) {
     (state, unsigned(age_ms / 1000))
 }
 
+fn census(row: &RoleStatus, now_ms: i64) -> CensusStatus {
+    let (state, heartbeat_age_s) = role_state(row, now_ms);
+    CensusStatus {
+        state,
+        since_ms: unix_ms(row.since),
+        heartbeat_age_s,
+        last_check_ms: field(row, "last_check_ms"),
+        relays: field(row, "relays").unwrap_or_default(),
+    }
+}
+
 fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
     let (state, heartbeat_age_s) = role_state(row, now_ms);
     MaintainStatus {
@@ -179,9 +221,96 @@ fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
     }
 }
 
-/// The setup gaps that maintain wrote into its row; `None` when it never ran, or wrote no list that parses.
-fn setup(roles: &[RoleStatus]) -> Option<Vec<SetupGap>> {
-    field(roles.iter().find(|r| r.role == Role::Maintain)?, SETUP)
+/// The firing rules of `rows`: the alerts, then the warnings, each the critical ones first, then the oldest first. The
+/// row of a name that is no rule of this build is in neither.
+fn firing(rows: &[Alert]) -> (Vec<AlertDoc>, Vec<AlertDoc>) {
+    let mut firing: Vec<(&alerts::Rule, AlertDoc)> = rows
+        .iter()
+        .filter(|w| w.state == AlertState::Firing)
+        .filter_map(|w| {
+            let rule = alerts::rule(&w.alert)?;
+            let doc = AlertDoc {
+                name: rule.name.to_owned(),
+                severity: severity(rule),
+                since_ms: w.since.map_or(0, unix_ms),
+                value: w.value.clone().unwrap_or_default(),
+                fix: alerts::fix(rule, w),
+                doc: alerts::anchor(rule.name),
+            };
+            Some((rule, doc))
+        })
+        .collect();
+    firing.sort_by_key(|(_, a)| (a.severity != AlertSeverity::Critical, a.since_ms));
+    let (warnings, alerts): (Vec<_>, Vec<_>) = firing
+        .into_iter()
+        .partition(|(rule, _)| rule.severity == alerts::Severity::Warning);
+    let docs = |list: Vec<(&alerts::Rule, AlertDoc)>| list.into_iter().map(|(_, a)| a).collect();
+    (docs(alerts), docs(warnings))
+}
+
+fn severity(rule: &alerts::Rule) -> AlertSeverity {
+    match rule.severity {
+        alerts::Severity::Critical => AlertSeverity::Critical,
+        alerts::Severity::Warn | alerts::Severity::Warning => AlertSeverity::Warn,
+    }
+}
+
+/// The alerts of `rows` that ended in the last 24 hours, in the order of their ends.
+fn ended(rows: &[Alert], now_ms: i64) -> Vec<EndedAlert> {
+    let mut ended: Vec<EndedAlert> = rows
+        .iter()
+        .filter(|w| w.state == AlertState::Resolved)
+        .filter_map(|w| {
+            let rule = alerts::rule(&w.alert)?;
+            let ended_ms = unix_ms(w.resolved_at?);
+            let shown = rule.severity != alerts::Severity::Warning
+                && now_ms.saturating_sub(ended_ms) <= ENDED_MS;
+            shown.then(|| EndedAlert {
+                name: rule.name.to_owned(),
+                severity: severity(rule),
+                since_ms: w.since.map_or(ended_ms, unix_ms),
+                ended_ms,
+            })
+        })
+        .collect();
+    ended.sort_by_key(|a| a.ended_ms);
+    ended
+}
+
+/// The verdict of docs/spec/flow.md#alerts at the time of the read: a stale role, then a maintain that collect found
+/// down, then the rules that maintain left firing. With no rule evaluated it judges the roles alone. The way forward
+/// is that of `RoleDown`; for collect it is the start of the role, as its line has it, because nothing is archived
+/// until then.
+fn verdict(roles: &Roles, maintain_down: bool, rows: &[Alert], firing: &[&AlertDoc]) -> Verdict {
+    let down = |fix: Vec<String>| Verdict {
+        state: VerdictState::Fail,
+        reason: Some("RoleDown".to_owned()),
+        fix,
+    };
+    let states = [
+        ("collect", roles.collect.as_ref().map(|r| r.state)),
+        ("census", roles.census.as_ref().map(|r| r.state)),
+        ("maintain", roles.maintain.as_ref().map(|r| r.state)),
+    ];
+    let stale = states.iter().find(|(_, s)| *s == Some(RoleState::Stale));
+    if let Some((role, _)) = stale {
+        return down(match *role {
+            "collect" => text::start(role).to_vec(),
+            role => alerts::role_fix(role),
+        });
+    }
+    if maintain_down {
+        return down(alerts::role_fix("maintain"));
+    }
+    let mut verdict = alerts::verdict(&rows.iter().collect::<Vec<_>>());
+    // The fix of its line under `alerts`, which names the role of a `RoleDown`.
+    if let Some(alert) = firing
+        .iter()
+        .find(|a| Some(&a.name) == verdict.reason.as_ref())
+    {
+        verdict.fix.clone_from(&alert.fix);
+    }
+    verdict
 }
 
 /// The last delivery to an alert target that is `on`, from the rows of its requests: the newest request when it was
@@ -223,6 +352,8 @@ pub(crate) struct View {
     pub(crate) limits: Limits,
     /// The transfer of the month as of the reading; `None` when the row holds no count.
     pub(crate) transfer: Option<MonthCount>,
+    pub(crate) growth_per_day: Option<u64>,
+    pub(crate) backup: BackupStatus,
 }
 
 /// The columns of the `governor` row that the parts and the alert rules read.
@@ -373,8 +504,11 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     };
     let role = collect.as_ref().map(|c| {
         let age_ms = now_ms.saturating_sub(c.at_ms).max(0);
+        // A collect that ended at the guard leaves `closed` in its row.
         let state = if age_ms > STALE_MS {
             RoleState::Stale
+        } else if g.live == Live::Closed {
+            RoleState::Paused
         } else {
             RoleState::Running
         };
@@ -398,7 +532,9 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     let stale = role.as_ref().is_some_and(|r| r.state == RoleState::Stale);
     // What collect says of maintain is as old as its part: a stale collect says nothing of now.
     let maintain_down = !stale && collect.as_ref().is_some_and(|c| c.maintain.down.is_some());
-    let setup = setup(&rows.roles);
+    let own = |role: Role| rows.roles.iter().find(|r| r.role == role);
+    let maintain_row = own(Role::Maintain);
+    let setup: Option<Vec<SetupGap>> = maintain_row.and_then(|r| field(r, SETUP));
     let target = |id: SetupId| {
         let on = !setup.as_ref()?.iter().any(|g| g.id == id);
         let beat = id == SetupId::Heartbeat;
@@ -409,31 +545,35 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         Some(delivery(on, requests))
     };
     let (notify, heartbeat) = (target(SetupId::Notify), target(SetupId::Heartbeat));
+    let roles = Roles {
+        collect: role,
+        census: own(Role::Census).map(|r| census(r, now_ms)),
+        // Its line comes with v0.6 (docs/spec/cli.md#status).
+        serve: None,
+        maintain: maintain_row.map(|r| maintain(r, now_ms)),
+    };
+    // maintain writes the row of every rule at its first evaluation, so no row means that no rule was evaluated.
+    let evaluated = rows.alerts.iter().any(|r| r.alert != HEARTBEAT);
+    let (firing, warnings) = firing(&rows.alerts);
+    let every: Vec<&AlertDoc> = firing.iter().chain(&warnings).collect();
+    let verdict = verdict(&roles, maintain_down, &rows.alerts, &every);
+    let cycle = rows.backup.cycle;
+    let part = |n: Option<u64>| u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX);
+    let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
+    let backup = backup.map(|target| BackupStatusDoc {
+        target,
+        last_ok_ms: rows.backup.last_ok.as_ref().map(|(at, _)| unix_ms(*at)),
+        verify: VerifyCycle {
+            cycle_done: part(cycle.map(|c| c.done)),
+            cycle_total: part(cycle.map(|c| c.total)),
+            last_failure_ms: rows.backup.last_failure.map(unix_ms),
+        },
+    });
     let doc = StatusDoc {
         format: StatusFormat::V1,
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
         as_of_ms: now_ms,
-        // The alerts come with v0.3 (#637); until then a stale collect, and maintain down as collect judges it, are
-        // the reasons.
-        verdict: if stale {
-            Verdict {
-                state: VerdictState::Fail,
-                reason: Some("RoleDown".to_owned()),
-                fix: vec!["docker compose up -d collect".to_owned()],
-            }
-        } else if maintain_down {
-            Verdict {
-                state: VerdictState::Fail,
-                reason: Some("RoleDown".to_owned()),
-                fix: crate::alerts::role_fix("maintain"),
-            }
-        } else {
-            Verdict {
-                state: VerdictState::Ok,
-                reason: None,
-                fix: Vec::new(),
-            }
-        },
+        verdict,
         setup,
         // No PostgreSQL row carries these yet (docs/spec/api.md#res-status).
         config_hash: None,
@@ -443,16 +583,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             clickhouse: None,
             postgres: rows.postgres_schema.and_then(|v| u32::try_from(v).ok()),
         },
-        roles: Roles {
-            collect: role,
-            census: None,
-            serve: None,
-            maintain: rows
-                .roles
-                .iter()
-                .find(|r| r.role == Role::Maintain)
-                .map(|r| maintain(r, now_ms)),
-        },
+        roles,
         seen: rows.seen.as_ref().map(|s| seen_doc(s, now_ms)),
         traffic: limits
             .transfer_per_month
@@ -470,6 +601,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
                 free: governor.disk_free,
                 total: governor.volume_bytes,
             },
+            rows.growth_per_day,
         ),
         memory: Memory {
             collect: collect.as_ref().map_or(
@@ -492,13 +624,12 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
                 limit_bytes: derived.split.postgres,
             },
         },
-        // Their sources come with v0.3 (#637).
-        backup: None,
+        backup,
         notify,
         heartbeat,
-        alerts: None,
-        alerts_ended: None,
-        warnings: None,
+        alerts: evaluated.then_some(firing),
+        alerts_ended: evaluated.then(|| ended(&rows.alerts, now_ms)),
+        warnings: evaluated.then_some(warnings),
     };
     Ok(View {
         doc,
@@ -508,6 +639,8 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         governor,
         limits,
         transfer,
+        growth_per_day: rows.growth_per_day,
+        backup: rows.backup.clone(),
     })
 }
 
@@ -643,6 +776,61 @@ pub(crate) struct RelayDoc {
     /// (docs/spec/flow.md#seen-on-no-other); `null`: collect does not ask the relay, or the sample holds fewer than
     /// 1,000 ids.
     pub(crate) seen_on_no_other: Option<f32>,
+    pub(crate) host: HostDoc,
+    /// The spot checks of the day by result (`passed`, `failed`, `not_checkable`); null with none.
+    pub(crate) spot_checks_today: Option<BTreeMap<String, u64>>,
+    /// The relay refuses a filter with neither authors nor kinds; null before a probe.
+    pub(crate) broad_filters_refused: Option<bool>,
+    /// The newest `created_at` of the deepest window that the relay refuses; null with none.
+    pub(crate) depth_limit: Option<i64>,
+}
+
+/// The new connections, the requests and the refusals of a relay and of its host, all roles and the CLI together,
+/// against their limits (docs/spec/collect.md#limits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct HostDoc {
+    /// The requests to the host on this UTC day, and the most in any minute.
+    pub(crate) requests_today: i64,
+    pub(crate) requests_per_minute_max: u32,
+    /// The new connections to the relay in this UTC hour.
+    pub(crate) relay_connections_hour: i64,
+    pub(crate) relay_connections_hour_max: u64,
+    pub(crate) host_connections_hour: i64,
+    pub(crate) host_connections_hour_max: u32,
+    pub(crate) refusals_today: i64,
+    /// The end of the pause of the host; null when it is not paused.
+    pub(crate) paused_until_ms: Option<i64>,
+}
+
+impl HostDoc {
+    /// `relay`: the new connections of the relay in the hour of `now_ms`.
+    fn of(host: &HostStatus, relay: i64, now_ms: i64) -> HostDoc {
+        HostDoc {
+            requests_today: host.requests_day,
+            requests_per_minute_max: Budget::default().requests_per_minute
+                + Budget::CENSUS.requests_per_minute,
+            relay_connections_hour: relay,
+            relay_connections_hour_max: u64::try_from(CONNECTIONS_PER_RELAY).unwrap_or(u64::MAX),
+            host_connections_hour: host.conns_hour,
+            host_connections_hour_max: HOST_PER_HOUR,
+            refusals_today: host.refusals_day,
+            paused_until_ms: host
+                .refused_until
+                .map(unix_ms)
+                .filter(|until| *until > now_ms),
+        }
+    }
+}
+
+/// The spot checks of a `spot_checks_day` value, by claim and then by result, summed over the claims.
+fn spot_checks(day: &serde_json::Value) -> BTreeMap<String, u64> {
+    let mut sums = BTreeMap::new();
+    let claims = day.as_object().into_iter().flatten();
+    for (result, n) in claims.filter_map(|(_, r)| r.as_object()).flatten() {
+        *sums.entry(result.clone()).or_default() += n.as_u64().unwrap_or(0);
+    }
+    sums
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -653,7 +841,7 @@ pub(crate) enum RelayFormat {
 
 impl RelayDoc {
     /// `cold_per_relay`: the quota of the file (`Collect::cold_per_relay`).
-    pub(crate) fn of(url: &str, r: &RelayStatus, cold_per_relay: u64) -> RelayDoc {
+    pub(crate) fn of(url: &str, r: &RelayStatus, cold_per_relay: u64, host: HostDoc) -> RelayDoc {
         let t = &r.tick;
         RelayDoc {
             format: RelayFormat::V1,
@@ -678,6 +866,10 @@ impl RelayDoc {
             invalid: t.invalid.clone(),
             silence_closes: t.silence_closes,
             seen_on_no_other: t.seen_on_no_other,
+            host,
+            spot_checks_today: t.spot_checks_day.as_ref().map(spot_checks),
+            broad_filters_refused: t.broad_filters_refused,
+            depth_limit: t.depth_limit,
         }
     }
 }
@@ -702,7 +894,7 @@ pub(crate) async fn view(
     let mut c = Coordination::connect(postgres_url)
         .await
         .map_err(Failed::Store)?;
-    let rows = read(&mut c).await.map_err(Failed::Store)?;
+    let rows = read(&mut c, instant(now_ms)).await.map_err(Failed::Store)?;
     build(&rows, derived, now_ms).map_err(Failed::Unread)
 }
 
@@ -715,11 +907,39 @@ async fn relay(
     let c = Coordination::connect(postgres_url)
         .await
         .map_err(Failed::Store)?;
+    let now_ms = crate::date::now_ms();
     match c.relay(url).await.map_err(Failed::Store)? {
-        RelayLookup::Row(r) => Ok(RelayDoc::of(url.as_str(), &r, cold_per_relay)),
+        RelayLookup::Row(r) => {
+            let host = c.url_host(url, instant(now_ms)).await;
+            // `None` is a host with no relay: this one left the registry between the two reads.
+            let Some((counts, host)) = host.map_err(Failed::Store)? else {
+                return Err(Failed::NoRelay(url.as_str().to_owned()));
+            };
+            let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
+            Ok(RelayDoc::of(url.as_str(), &r, cold_per_relay, host))
+        }
         RelayLookup::NoRelay => Err(Failed::NoRelay(url.as_str().to_owned())),
         RelayLookup::NoRow => Err(Failed::NoRelayRow(url.as_str().to_owned())),
     }
+}
+
+/// The relays out of live at the time of the view `v`. `only`: the URLs of an explicit `[collect] relays` list.
+async fn out_of_live(
+    postgres_url: &str,
+    v: &View,
+    only: Option<&BTreeSet<String>>,
+) -> Result<relays::RelaysDoc, Failed> {
+    let c = Coordination::connect(postgres_url)
+        .await
+        .map_err(Failed::Store)?;
+    let now_ms = v.doc.as_of_ms;
+    let rows = c
+        .out_of_live(instant(now_ms))
+        .await
+        .map_err(Failed::Store)?;
+    let collect = v.doc.roles.collect.as_ref();
+    let collect = collect.map(|c| (c.state, c.heartbeat_age_s));
+    Ok(relays::document(&rows, only, collect, now_ms))
 }
 
 /// The time between two screens of `--watch`.
@@ -736,10 +956,11 @@ enum Source {
         url: RelayUrl,
         cold_per_relay: u64,
     },
-    /// The census counts, from both engines, with the canary pool of the file.
+    /// The census counts, from both engines, with the canary pool of the file and what it turns on.
     Census {
         clickhouse: String,
         pools: Pools,
+        outward: Outward,
     },
 }
 
@@ -749,7 +970,9 @@ enum Part {
     First,
     Collect,
     History,
+    Relays,
     Disk,
+    Backup,
 }
 
 /// The document of one reading.
@@ -757,7 +980,9 @@ enum Reading {
     First(Box<StatusDoc>),
     Collect(Box<parts::CollectDoc>),
     History(Box<parts::HistoryDoc>),
+    Relays(Box<relays::RelaysDoc>),
     Disk(Box<parts::DiskDoc>),
+    Backup(Box<backup::BackupDoc>),
     Relay(Box<RelayDoc>),
     Census(Box<bigbrotr_census::status::CensusStatusDoc>),
 }
@@ -776,7 +1001,9 @@ impl Source {
             None => rows(Part::First),
             Some(StatusPart::Collect) => rows(Part::Collect),
             Some(StatusPart::History) => rows(Part::History),
+            Some(StatusPart::Relays) => rows(Part::Relays),
             Some(StatusPart::Disk) => rows(Part::Disk),
+            Some(StatusPart::Backup) => rows(Part::Backup),
             Some(StatusPart::Census) => {
                 let (config, _) =
                     crate::checked_file(global, out, "status census has no canary pool to show")?;
@@ -784,6 +1011,7 @@ impl Source {
                 Ok(Source::Census {
                     clickhouse,
                     pools: crate::census::pools(&config),
+                    outward: crate::census::outward(&config),
                 })
             }
             Some(StatusPart::Relay { relay }) => {
@@ -811,7 +1039,19 @@ impl Source {
                     Part::First => Reading::First(Box::new(v.doc)),
                     Part::Collect => Reading::Collect(Box::new(v.collect_part())),
                     Part::History => Reading::History(Box::new(v.history_part())),
+                    Part::Relays => {
+                        let only = match &config.relays {
+                            Relays::Discovered => None,
+                            Relays::Listed(urls) => {
+                                Some(urls.iter().map(|u| u.as_str().to_owned()).collect())
+                            }
+                        };
+                        out_of_live(postgres_url, &v, only.as_ref())
+                            .await
+                            .map(|doc| Reading::Relays(Box::new(doc)))?
+                    }
                     Part::Disk => Reading::Disk(Box::new(v.disk_part(config.disk_free_min))),
+                    Part::Backup => Reading::Backup(Box::new(v.backup_part())),
                 })
             }
             Source::Relay {
@@ -820,15 +1060,17 @@ impl Source {
             } => relay(postgres_url, url, *cold_per_relay)
                 .await
                 .map(|doc| Reading::Relay(Box::new(doc))),
-            Source::Census { clickhouse, pools } => {
-                crate::census::document(clickhouse, postgres_url, pools)
-                    .await
-                    .map(|doc| Reading::Census(Box::new(doc)))
-                    .map_err(|e| match e {
-                        LookupError::Store(e) => Failed::Store(e),
-                        e => Failed::Counts(e),
-                    })
-            }
+            Source::Census {
+                clickhouse,
+                pools,
+                outward,
+            } => crate::census::document(clickhouse, postgres_url, pools, *outward)
+                .await
+                .map(|doc| Reading::Census(Box::new(doc)))
+                .map_err(|e| match e {
+                    LookupError::Store(e) => Failed::Store(e),
+                    e => Failed::Counts(e),
+                }),
         }
     }
 }
@@ -853,7 +1095,9 @@ impl Reading {
             Reading::First(d) => give(d, |style| text::status(d, style), out, again),
             Reading::Collect(d) => give(d, |style| text::collect(d, style), out, again),
             Reading::History(d) => give(d, |style| text::history(d, style), out, again),
+            Reading::Relays(d) => give(d, |style| text::relays_part(d, style), out, again),
             Reading::Disk(d) => give(d, |style| text::disk(d, style), out, again),
+            Reading::Backup(d) => give(d, |style| text::backup_part(d, style), out, again),
             Reading::Relay(d) => give(d, |style| text::relay(d, style), out, again),
             Reading::Census(d) => give(
                 d,

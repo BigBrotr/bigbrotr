@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use super::common::terminal;
 use super::{bigbrotr, pages, problem, record, text};
 
-const BUCKET: &str = "bigbrotr-test";
+pub(crate) const BUCKET: &str = "bigbrotr-test";
 /// The one key of the test S3 server (compose.yaml, `s3-identities`).
-const CREDENTIALS: &str = "bigbrotr-test bigbrotr-test-secret\n";
+pub(crate) const CREDENTIALS: &str = "bigbrotr-test bigbrotr-test-secret\n";
 
 /// `docker compose` on the compose.yaml of this checkout: the exit is the caller's.
 fn compose(args: &[&str]) -> bool {
@@ -26,7 +26,7 @@ fn compose(args: &[&str]) -> bool {
 }
 
 /// The target `url`, in the bucket of the tests, once the server takes a write there.
-async fn target(url: &str) -> Target {
+pub(crate) async fn target(url: &str) -> Target {
     let target = Target::parse(url, || Ok(CREDENTIALS.to_owned())).unwrap();
     if std::env::var("BB_TEST_S3").is_err() {
         assert!(compose(&["up", "-d", "--wait", "--no-recreate", "s3"]));

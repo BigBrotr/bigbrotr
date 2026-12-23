@@ -273,7 +273,7 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, String) {
 // Property: for one filter per row of docs/spec/api.md#read-paths that this build reads, the pages of the core, walked
 // with their cursors at a page size of 1, 4 and 500, give the ids of a direct query over `events` with the same filter,
 // in the same order, with no repeat, and the count of the core is their number; a filter of two rows (`ids` with
-// `addresses`) gives the events that both fields take. The fixture holds the cases that a locator holds and the
+// `coordinates`) gives the events that both fields take. The fixture holds the cases that a locator holds and the
 // filter does not: a pubkey or id prefix of two bodies, a tag with no value, a two-letter tag, a duplicate body, a
 // lean body raised to full, a meta body that keeps only its `d` tag, an alias of a relay. Source of truth: a direct query over
 // `events FINAL`, written here from NIP-01 and the relay map of the fixture.
@@ -439,7 +439,7 @@ async fn paths_equal_direct() {
         assert_eq!(count.plan, plan.as_str());
     }
 
-    // `addresses`: the current version of each coordinate, highest created_at, then lowest id (NIP-01)
+    // `coordinates`: the current version of each coordinate, highest created_at, then lowest id (NIP-01)
     // A1 d0 has a meta version, which keeps its `d` tag; A2 has no version with the `d` value
     let coordinates = [
         (0, A1, None),
@@ -474,7 +474,7 @@ async fn paths_equal_direct() {
         .collect();
     for n in [1, 2, 500] {
         let f = filter(&format!(
-            r#"{{"addresses": [{}], "limit": {n}}}"#,
+            r#"{{"coordinates": [{}], "limit": {n}}}"#,
             list.join(", ")
         ));
         let (ids, plan) = walk(&q, &f).await;
@@ -482,11 +482,11 @@ async fn paths_equal_direct() {
         assert_eq!(ids, expected, "limit {n}");
     }
 
-    // `ids` with `addresses`: the path of `ids`, and both fields hold: of the ids, only a current version of an asked
+    // `ids` with `coordinates`: the path of `ids`, and both fields hold: of the ids, only a current version of an asked
     // coordinate. Body 28 is an older version of 30023:A1:d0 and body 0 a kind 1 note of A1; bodies 48 and 43 are the
     // current versions of 30023:A1:d0 and 30023:A4:d1.
     let one = vec![format!("\"30023:{A1}:d0\"")];
-    for (asked, addresses, n) in [
+    for (asked, coordinates, n) in [
         (vec![id_of(28)], &one, 0),
         (vec![id_of(0)], &one, 0),
         (
@@ -508,9 +508,9 @@ async fn paths_equal_direct() {
             .collect();
         assert_eq!(both.len(), n, "{asked:?}");
         let json = format!(
-            r#"{{"ids": ["{}"], "addresses": [{}]}}"#,
+            r#"{{"ids": ["{}"], "coordinates": [{}]}}"#,
             asked.join("\", \""),
-            addresses.join(", ")
+            coordinates.join(", ")
         );
         for limit in [1, 500] {
             let (ids, plan) = walk(&q, &filter(&with_limit(&json, limit))).await;
@@ -526,7 +526,7 @@ async fn paths_equal_direct() {
     }
 }
 
-// Property: the filter `addresses` finds an addressable event stored at `meta` by its address, as one stored at `full`:
+// Property: the filter `coordinates` finds an addressable event stored at `meta` by its address, as one stored at `full`:
 // the newest version of each asked `d`, never one of another `d` of the same author and kind, and the version with a
 // `["d"]` of no value for an empty `d`; an older version of the address is not in the answer, also when `ids` names it.
 // Source of truth: docs/spec/data.md#levels and #current-state, read by hand against the rows below.
@@ -563,13 +563,13 @@ async fn addresses_at_meta() {
             .iter()
             .map(|d| format!("\"30023:{A1}:{d}\""))
             .collect();
-        let json = format!(r#"{{"addresses": [{}]}}"#, list.join(", "));
+        let json = format!(r#"{{"coordinates": [{}]}}"#, list.join(", "));
         let (ids, plan) = walk(&q, &filter(&json)).await;
         let want: Vec<String> = want.iter().map(|i| id_of(*i)).collect();
         assert_eq!((ids, plan.as_str()), (want, "address"), "{json}");
     }
     let json = format!(
-        r#"{{"ids": ["{}", "{}"], "addresses": ["30023:{A1}:x"]}}"#,
+        r#"{{"ids": ["{}", "{}"], "coordinates": ["30023:{A1}:x"]}}"#,
         id_of(2),
         id_of(3)
     );
@@ -663,7 +663,7 @@ async fn pages_and_refusals() {
             "search-unavailable",
         ),
         (
-            r#"{"kinds": [1], "order": "arrival", "limit": 0}"#,
+            r#"{"kinds": [1], "sort": "arrived_ms", "limit": 0}"#,
             400,
             "invalid-filter",
         ),
@@ -841,7 +841,7 @@ async fn limits_run() {
     .await;
     assert_eq!(both.len(), 500);
     let f = filter(&format!(
-        r#"{{"ids": [{}], "addresses": [{}], "limit": 500}}"#,
+        r#"{{"ids": [{}], "coordinates": [{}], "limit": 500}}"#,
         quoted(&asked),
         list.join(", ")
     ));
@@ -853,7 +853,7 @@ async fn limits_run() {
 
     for extra in ["", r##", "#t": ["x"]"##] {
         let f = filter(&format!(
-            r#"{{"addresses": [{}], "limit": 500{extra}}}"#,
+            r#"{{"coordinates": [{}], "limit": 500{extra}}}"#,
             list.join(", ")
         ));
         let (ids, plan) = walk(&q, &f).await;
@@ -863,7 +863,7 @@ async fn limits_run() {
         assert_eq!(count.count, Some(1_000));
     }
 
-    // The address reads ran under the budget, on the path of `addresses` and on the path of `ids` with `addresses`:
+    // The address reads ran under the budget, on the path of `coordinates` and on the path of `ids` with `coordinates`:
     // each read comes after its own estimate, each statement has the time left of the budget as its time limit (over
     // the 600 s that the profile of the reader sets by itself), and each read the row limit of the budget. Their number
     // does not follow the number of coordinates: a request of the 1,000 addresses is 8 estimates and 8 reads (the
@@ -922,7 +922,7 @@ async fn many(db: &TempDb, n: u64) {
 // what makes it pass, a narrower window but for an address, whose versions are read at every `created_at`; and
 // ClickHouse ran no read for it: the query log of the reader holds the `EXPLAIN ESTIMATE` of
 // the path and nothing else, while the same filter inside the budget shows its reads there. The versions of an
-// address are such a read, on the path of `addresses` and on the path of `ids` with `addresses`. The statements of the
+// address are such a read, on the path of `coordinates` and on the path of `ids` with `coordinates`. The statements of the
 // page inside the operator budget carry its limits. Source of truth: `system.query_log` of the engine, read as admin,
 // and docs/spec/api.md#budget.
 #[tokio::test]
@@ -995,13 +995,13 @@ async fn budget_refuses_before_running() {
             751,
         ),
         (
-            format!(r#"{{"addresses": ["30023:{A2}:a"]}}"#),
+            format!(r#"{{"coordinates": ["30023:{A2}:a"]}}"#),
             "address",
             5_000,
         ),
         // one second, and still every version
         (
-            format!(r#"{{"addresses": ["30023:{A2}:a"], "since": {until}, "until": {until}}}"#),
+            format!(r#"{{"coordinates": ["30023:{A2}:a"], "since": {until}, "until": {until}}}"#),
             "address",
             5_000,
         ),
@@ -1011,10 +1011,10 @@ async fn budget_refuses_before_running() {
         let counted = q.count(&filter(&json), small).await.unwrap_err();
         assert_eq!(counted.problem().status, 422);
     }
-    // `ids` with `addresses`: the `id_index` rows of the note and its body are inside the budget, the versions of the
+    // `ids` with `coordinates`: the `id_index` rows of the note and its body are inside the budget, the versions of the
     // address are not
     let json = format!(
-        r#"{{"ids": ["{}"], "addresses": ["30023:{A2}:a"]}}"#,
+        r#"{{"ids": ["{}"], "coordinates": ["30023:{A2}:a"]}}"#,
         id_of(1)
     );
     let err = q.events(&filter(&json), None, small).await.unwrap_err();
@@ -1064,7 +1064,7 @@ async fn budget_refuses_before_running() {
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
     // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range where
     // the path reads in key order, then the hour and its 12 halves down to one second; a count and `address`: one. The
-    // page of `ids` with `addresses` read the `id_index` rows and the body of its id, and ended at the estimate of the
+    // page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at the estimate of the
     // versions; then the page inside the budget: the estimate of the range of `by_time`, its batch, then the bodies and
     // their marks, each estimated and read
     let mut expected = vec!["query by_time estimate"; 1 + 13 + 1];

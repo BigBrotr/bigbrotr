@@ -542,7 +542,7 @@ async fn not_empty(store: &Store, runs: bool, what: String) -> Error {
 }
 
 /// The empty check (docs/spec/cli.md#backup): no table of the ClickHouse database and none of the PostgreSQL schema holds
-/// a row but those that `migrate` and a restore write themselves, and no ledger is past the backup's schema. Else exit
+/// a row but those that `migrate`, a restore and a refused `backup run` write, and no ledger is past the backup's schema. Else exit
 /// 2, and nothing was changed (`not_empty`).
 async fn empty(store: &Store, m: &Manifest, runs: bool) -> Result<(), Error> {
     let refuse = |what: String| not_empty(store, runs, what);
@@ -579,15 +579,14 @@ async fn empty(store: &Store, m: &Manifest, runs: bool) -> Result<(), Error> {
         if !safe_segment(table) {
             return Err(refuse(format!("postgres holds the table {table:?}")).await);
         }
-        // A `done` row of a rewrite is a row of `migrate`, on engines whose tables hold no part (`migrations::rewrite`).
-        let of_migrate = if table == "job" {
-            "WHERE NOT (state = 'done' AND starts_with(name, 'migrate:'))"
+        let but = if table == "job" {
+            format!("WHERE NOT {}", job::OF_NO_RECORD)
         } else {
-            ""
+            String::new()
         };
         let any: bool = pg
             .query_one(
-                &format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" {of_migrate})"),
+                &format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" {but})"),
                 &[],
             )
             .await

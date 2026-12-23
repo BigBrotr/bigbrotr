@@ -64,8 +64,12 @@ pub struct RelayItem {
     /// The reason of the latest state change (`validated`, `down-7d`, `refused-30d`, …).
     pub state_reason: String,
     pub health: Health,
+    /// Since when `health` is `down`; null for any other health.
+    pub down_since_ms: Option<i64>,
     /// Collect reads the relay now.
     pub collected: bool,
+    /// Null for a relay that is not collected and that collect has no status of.
+    pub live: Option<LiveSocket>,
     /// Null before the probe.
     pub class: Option<Class>,
     /// From NIP-11: null before v0.5.
@@ -94,6 +98,22 @@ pub struct RelayItem {
     pub reach: Option<Reach>,
     pub missing: Missing,
     pub links: SelfLink,
+}
+
+/// The socket of collect at a relay, from the status that collect writes every 10 s (docs/spec/collect.md#backoff).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LiveSocket {
+    /// `probe` (also before collect wrote a status), `connected`, `backoff` (it waits after a failure), `refused` (its
+    /// host is paused) or `revisit` (no live socket: a visit a day).
+    pub socket: String,
+    /// Failed attempts in a row.
+    pub attempts: u32,
+    /// The end of the wait: of the backoff, or of the pause of a refused host. Null when no attempt waits.
+    pub next_attempt_ms: Option<i64>,
+    /// The reason word of the last failure or refusal (`dns`, `tls`, `http`, `rate-limited`, …).
+    pub last_error: Option<String>,
+    /// The first refused round of the current run of refusals; null outside a run.
+    pub refused_since_ms: Option<i64>,
 }
 
 /// The events of the last complete month seen on this relay and on no other collected relay, with the coverage of
@@ -498,7 +518,7 @@ pub struct RelayAlert {
 /// The latest result of each check type (docs/spec/census.md#reading); null when it never ran (`write` with the probe
 /// off, `net` and `geo` without a database). A check that is not `ok` carries its `reason` and `reason_text`, both
 /// absent after an `ok` (a write `ok` after AUTH keeps the reason `after-auth`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Latest {
     pub open: Option<OpenCheck>,
     pub read: Option<ReadCheck>,
@@ -562,7 +582,7 @@ pub struct ReadCheck {
 
 /// The three facts of the write probe (docs/spec/census.md#write-probe), each the latest row of its check type; null
 /// when that check has no row yet.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WriteProbe {
     /// `retained`: the previous probe event of the slot is still served, with its age.
     pub retained: Option<ProbeCheck>,
@@ -750,8 +770,11 @@ pub struct SslCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub reason_text: Option<String>,
-    pub verify: String,
+    /// The result of the verification; null when the handshake gave none.
+    pub verify: Option<String>,
+    /// Null, as `issuer`, while the certificate is not stored.
     pub not_after_ms: Option<i64>,
+    /// The organisation of the issuer, else its common name.
     pub issuer: Option<String>,
 }
 
@@ -802,8 +825,8 @@ pub struct NetCheck {
     /// The announced prefix, CIDR.
     pub prefix: Option<String>,
     /// The address is in the CDN ranges: the ASN and the prefix are those of the edge network, not of the relay's
-    /// host (docs/spec/census.md#geo).
-    pub edge: bool,
+    /// host (docs/spec/census.md#geo). Null, as every fact of the database, while they are not stored.
+    pub edge: Option<bool>,
 }
 
 /// The address that `open` used in the user's geo database (`geo_database`).

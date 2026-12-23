@@ -2,19 +2,23 @@
 //! modules below the parts, each from its own document. Ages are counted to `as_of_ms`, so a text depends on its
 //! document alone. A line is left out when its field is null, but `seen` and a collect that never ran, which say so.
 
+mod backup;
 mod collect;
 mod disk;
 mod history;
 mod relay;
+mod relays;
 
+pub(crate) use backup::backup as backup_part;
 pub(crate) use collect::collect;
 pub(crate) use disk::disk;
 pub(crate) use history::history;
 pub(crate) use relay::relay;
+pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus, MemoryUse, RoleState,
-    StatusDoc, VerdictState,
+    SetupGap, StatusDoc, VerdictState,
 };
 
 use super::form::{
@@ -78,7 +82,7 @@ const TRY: [&str; 3] = [
     "bigbrotr status --watch",
 ];
 /// The parts of this build.
-const MORE: &str = "bigbrotr status collect|history|census|disk";
+const MORE: &str = "bigbrotr status collect|history|relays|census|disk|backup";
 
 /// The command that starts a role again.
 pub(crate) fn start(role: &str) -> [String; 1] {
@@ -125,15 +129,21 @@ fn inert_all(texts: &[String]) -> Vec<String> {
     texts.iter().map(|t| super::inert(t)).collect()
 }
 
-/// `heartbeat off · how: https://bigbrotr.com/docs/0.5/setup`: the open gaps, and the page that says how to close each.
 fn setup(s: &mut Screen<'_>, doc: &StatusDoc) {
-    let gaps = doc.setup.as_deref().unwrap_or_default();
-    if gaps.is_empty() {
-        return;
+    let facts = setup_facts(doc.setup.as_deref().unwrap_or_default(), &doc.bigbrotr);
+    if !facts.is_empty() {
+        s.row("setup", &[facts]);
     }
+}
+
+/// `heartbeat off · how: https://bigbrotr.com/docs/0.5/setup`: the open gaps, and the page that says how to close each;
+/// empty with none. `status` and `doctor` print the same line.
+pub(super) fn setup_facts(gaps: &[SetupGap], version: &str) -> Vec<String> {
     let mut facts: Vec<String> = gaps.iter().map(gap).collect();
-    facts.push(format!("how: {}", docs(&doc.bigbrotr, "setup")));
-    s.row("setup", &[facts]);
+    if !facts.is_empty() {
+        facts.push(format!("how: {}", docs(version, "setup")));
+    }
+    facts
 }
 
 /// The page of the documentation of the release `version`: `https://bigbrotr.com/docs/0.5/setup`.
@@ -314,16 +324,17 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
         return vec![vec!["no round has ended yet".to_owned()]];
     };
     let r = &c.relays;
-    let n = |v: u32| count(style, v.into());
-    let mut health = vec![
-        format!("up {}", n(r.up)),
-        format!("flaky {}", n(r.flaky)),
-        format!("down {}", n(r.down)),
-    ];
-    if r.unknown > 0 {
-        health.push(format!("unknown {}", n(r.unknown)));
-    }
-    health.push(format!("refuse {}", n(r.refusing)));
+    let some = |name: &str, v: Option<u32>| v.map(|n| format!("{name} {}", count(style, n.into())));
+    let health = [
+        some("up", r.up),
+        some("flaky", r.flaky),
+        some("down", r.down),
+        some("unknown", r.unknown.filter(|n| *n > 0)),
+        some("refuse", r.refusing),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     vec![
         vec![format!(
             "last check {} ago",
@@ -573,11 +584,16 @@ fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let v = &b.verify;
     let n = |v: u32| count(style, v.into());
     let mut facts = vec![inert_line(target), last];
-    let mut cycle = vec![format!(
-        "verified {} of {} partitions",
-        n(v.cycle_done),
-        n(v.cycle_total)
-    )];
+    let mut cycle: Vec<String> = (v.cycle_total > 0)
+        .then(|| {
+            format!(
+                "verified {} of {} partitions",
+                n(v.cycle_done),
+                n(v.cycle_total)
+            )
+        })
+        .into_iter()
+        .collect();
     if late {
         facts[1] = format!("{} {}", facts[1], style.attention());
     } else {
