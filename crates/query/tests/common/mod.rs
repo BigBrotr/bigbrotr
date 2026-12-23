@@ -5,7 +5,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_query::{Budget, Event, Filter, Page, Query, ReadError};
+use bigbrotr_query::{Budget, Collect, Event, Filter, Page, Query, ReadError, Relays};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::repair;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -86,14 +86,24 @@ pub(crate) fn now() -> u64 {
         .as_secs()
 }
 
-/// The core as the reader of the test database, as the CLI opens it.
+/// The core as the reader of the test database, as the CLI opens it: collect reads every active relay.
 pub(crate) async fn query(db: &TempDb) -> Query {
+    let discovered = Collect {
+        runs: true,
+        relays: Relays::Discovered,
+    };
+    query_of(db, discovered).await
+}
+
+/// `query` of an installation whose `[collect]` is `collect`.
+pub(crate) async fn query_of(db: &TempDb, collect: Collect) -> Query {
     let reader = db.reader().await;
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     Query::new(
         db.store_as(&reader).await,
         db.clickhouse_as(&reader),
         coordination,
+        collect,
     )
     .await
     .unwrap()

@@ -200,6 +200,89 @@ async fn relay_twin_and_counts() {
     assert_eq!(list.counts.addresses.collected, 0);
 }
 
+// Property: an item of the list shows the census checks of the last 30 days: the check at the first millisecond of the
+// window gives `last_check_ms`, `last_check_reason`, `cdn` and an address; one 1 ms older gives none of them, sorts as
+// a relay with no check, and is still the `latest` of the relay's own document; an old check never stands beside a
+// newer one. Source of truth: docs/spec/api.md#res-relays (`last_check_ms`, `counts.addresses`), against the rows below.
+#[tokio::test]
+async fn relay_list_shows_thirty_days() {
+    let db = fixture::database().await;
+    registry(
+        &db,
+        &[
+            R::active(1, "wss://a.example", 1, "up"),
+            R::active(2, "wss://b.example", 2, "up"),
+            R::active(3, "wss://c.example", 3, "up").state("blocked"),
+            R::active(4, "wss://d.example", 4, "up").state("dormant"),
+        ],
+    )
+    .await;
+    let failed = |relay, at, ip, cdn| Chk {
+        ip: Some(ip),
+        cdn,
+        family: Some("v4"),
+        ..Chk::census("open", relay, relay, at, "fail").reason("timeout")
+    };
+    world::checks(
+        &db,
+        &[
+            failed(1, NOW - 30 * DAY, "::ffff:192.0.2.1", "cloudflare"),
+            failed(2, NOW - 30 * DAY - 1, "::ffff:192.0.2.2", "cloudflare"),
+            failed(3, NOW - 90 * DAY, "::ffff:192.0.2.3", ""),
+            failed(4, NOW - 90 * DAY, "::ffff:192.0.2.4", "fastly"),
+            failed(4, NOW - DAY, "::ffff:192.0.2.5", ""),
+        ],
+    )
+    .await;
+    let store = reader(&db).await;
+    let filter = RelayFilter {
+        scope: Scope::Known,
+        sort: Sort::LastCheckMs,
+        ..RelayFilter::default()
+    };
+    let list = lookup::relays(&store, &discovered(), &filter, 100, None, NOW)
+        .await
+        .unwrap();
+    let got: Vec<_> = list
+        .items
+        .iter()
+        .map(|i| {
+            (
+                i.url.as_str(),
+                i.last_check_ms,
+                i.last_check_reason.as_deref(),
+                i.cdn.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("wss://d.example", Some(NOW - DAY), Some("timeout"), None),
+            (
+                "wss://a.example",
+                Some(NOW - 30 * DAY),
+                Some("timeout"),
+                Some("cloudflare")
+            ),
+            ("wss://b.example", None, None, None),
+            ("wss://c.example", None, None, None),
+        ]
+    );
+    let addresses = list.counts.addresses;
+    assert_eq!((addresses.known, addresses.known_cdn), (1, 1));
+    assert_eq!((addresses.collected, addresses.collected_cdn), (0, 1));
+    for (u, at) in [
+        ("wss://b.example", NOW - 30 * DAY - 1),
+        ("wss://c.example", NOW - 90 * DAY),
+    ] {
+        let doc = lookup::relay(&store, &url(u), &discovered(), NOW)
+            .await
+            .unwrap();
+        assert_eq!(doc.latest.open.map(|o| o.at_ms), Some(at), "{u}");
+    }
+}
+
 /// A refused `open` of the census at `at`: HTTP `http` on the upgrade, then the `read` that it skips.
 fn refused_round(relay: u32, host: u32, at: i64, http: u16) -> [Chk; 2] {
     [

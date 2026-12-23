@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use bigbrotr_store::sql::{self, Body, Rows, SqlAnswer, Written};
+use bigbrotr_store::sql::{self, Body, Estimate, Rows, SqlAnswer, Written};
 use bigbrotr_store::testkit::{TempDb, fresh_name};
 use bigbrotr_store::{Error, Report, StoreCmd};
 use clap::Parser;
@@ -64,14 +64,46 @@ async fn sql(db: &TempDb, secrets: &Path, args: &[&str]) -> Result<SqlAnswer, Er
 fn rows_of(answer: SqlAnswer) -> Rows {
     match answer.body {
         Body::Rows(rows) => *rows,
-        Body::Written(w) => panic!("{w:?}"),
+        other => panic!("{other:?}"),
     }
 }
 
 fn written(answer: SqlAnswer) -> Written {
     match answer.body {
         Body::Written(w) => w,
-        Body::Rows(rows) => panic!("{rows:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What `sql --dry-run <statement>` gives.
+async fn dry_run(db: &TempDb, secrets: &Path, statement: &str) -> Estimate {
+    match sql(db, secrets, &["--dry-run", statement])
+        .await
+        .unwrap()
+        .body
+    {
+        Body::Estimate(e) => e,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `n` events of 5 kinds and 7 authors, one every 200 s from 2027-01-01, and a sighting of each, written as admin: more
+/// granules than one, in more months than one when `n` is over 13,000.
+async fn scanned(db: &TempDb, n: u64) {
+    for insert in [
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT number % 5, unhex(repeat(hex(toUInt8(number % 7)), 32)), 1798761600 + number * 200, \
+                SHA256(toString(number)), unhex(repeat('ab', 64)), [], '', 13, 'full', 20819 FROM numbers(?)",
+        "INSERT INTO sightings (created_at, id, relay, method, src, kind, first_seen, ins) \
+         SELECT 1798761600 + number * 200, SHA256(toString(number)), 1, 'live', 0, number % 5, \
+                fromUnixTimestamp64Milli(toInt64(1798761600000 + number * 200000)), 20819 FROM numbers(?)",
+    ] {
+        db.clickhouse()
+            .query(insert)
+            .bind(n)
+            .execute()
+            .await
+            .unwrap();
     }
 }
 
@@ -362,7 +394,8 @@ fn object_schema<'a>(root: &'a Value, node: &'a Value) -> Option<&'a Value> {
 }
 
 /// The keys of the object `value` that break the object schema `node`: a key that is not one of its `properties`, a
-/// key of its `required` that is missing; an object under a key is held to the schema of that key.
+/// key of its `required` that is missing; an object under a key, or in the array under it, is held to the schema of
+/// that key.
 fn key_errors(root: &Value, node: &Value, value: &Value, at: &str) -> Vec<String> {
     let object = value.as_object().unwrap();
     let mut errors: Vec<String> = node["required"]
@@ -376,12 +409,15 @@ fn key_errors(root: &Value, node: &Value, value: &Value, at: &str) -> Vec<String
     for (key, v) in object {
         match node["properties"].get(key) {
             None => errors.push(format!("{at}{key}: not in the schema")),
-            Some(sub) if v.is_object() => {
-                if let Some(inner) = object_schema(root, sub) {
-                    errors.extend(key_errors(root, inner, v, &format!("{at}{key}.")));
+            Some(sub) => {
+                let of_each = sub.get("items").unwrap_or(sub);
+                let objects = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
+                for object in objects.iter().filter(|o| o.is_object()) {
+                    if let Some(inner) = object_schema(root, of_each) {
+                        errors.extend(key_errors(root, inner, object, &format!("{at}{key}.")));
+                    }
                 }
             }
-            Some(_) => {}
         }
     }
     errors
@@ -430,13 +466,14 @@ fn schema_holds_the_read_keys() {
     );
 }
 
-// Property: the `--json` documents of a 3-row statement, of a statement with no row and of `--out x.parquet` each
-// have only keys of the `properties` of the committed schema and every key of its `required`, `format` first and
-// then `ok`, and the `out` object of `--out` the keys of its own schema; together they use every property. Hostile:
-// a planted key, a missing `next`, an `out` without `bytes` and `ok` before `format` are each found, so the check is
-// not empty. Restricted: the three statements run as `reader`. Source of truth: crates/store/schemas/sql-1.json
-// (committed) and docs/spec/cli.md#json-contract ("format" first and then "ok"); the `--out` document is the one that
-// the CLI prints, `SqlDoc::written` of the file.
+// Property: the `--json` documents of a 3-row statement, of a statement with no row, of `--out x.parquet` and of
+// `--dry-run` each have only keys of the `properties` of the committed schema and every key of its `required`, `format`
+// first and then `ok`, and the objects under them the keys of their own schemas; together they use every property.
+// Hostile: a planted key, a missing `next`, an `out` without `bytes`, a table of an `estimate` without `marks` and `ok`
+// before `format` are each found, so the check is not empty. Restricted: the statements run as `reader`. Source of
+// truth: crates/store/schemas/sql-1.json (committed) and docs/spec/cli.md#json-contract ("format" first and then "ok");
+// the documents of `--out` and of `--dry-run` are the ones that the CLI prints, `SqlDoc::written` and
+// `SqlDoc::estimated`.
 #[tokio::test]
 async fn document_keys_are_the_schema() {
     let db = TempDb::new().await;
@@ -461,9 +498,13 @@ async fn document_keys_are_the_schema() {
     );
     assert_eq!(file.rows, 3);
     documents.push(serde_json::to_string(&sql::SqlDoc::written(file)).unwrap());
+    scanned(&db, 100).await;
+    let estimate = dry_run(&db, &secrets, "SELECT count() FROM bb_event").await;
+    assert_eq!(estimate.tables.len(), 1);
+    documents.push(serde_json::to_string(&sql::SqlDoc::estimated(estimate)).unwrap());
 
     let mut used = BTreeSet::new();
-    for (text, rows) in documents.iter().zip([3, 0, 0]) {
+    for (text, rows) in documents.iter().zip([3, 0, 0, 0]) {
         assert_eq!(
             document_errors(&schema, text),
             Vec::<String>::new(),
@@ -493,6 +534,10 @@ async fn document_keys_are_the_schema() {
         (
             r#"{"format":"bigbrotr.sql/1","ok":true,"items":[],"next":null,"out":{"path":"x","rows":1}}"#,
             "out.bytes: required and missing",
+        ),
+        (
+            r#"{"format":"bigbrotr.sql/1","ok":true,"items":[],"next":null,"estimate":{"tables":[{"table":"x","parts":1,"rows":1}],"parts":1,"rows":1,"marks":1,"subquery_rows":0,"slow":false,"limits":{"max_time_ms":1,"max_memory_bytes":1,"max_result_bytes":1}}}"#,
+            "estimate.tables.marks: required and missing",
         ),
         (
             r#"{"ok":true,"format":"bigbrotr.sql/1","items":[],"next":null}"#,
@@ -1705,4 +1750,157 @@ async fn ctrl_c_leaves_no_file() {
         })
         .await;
     }
+}
+
+/// A statement of `reader` in `system.query_log`: its text, its kind, and the rows that it read from tables.
+type Logged = (String, String, u64);
+
+/// The statements of `reader` on `db`, once there are `n`.
+async fn logged(db: &TempDb, n: usize) -> Vec<Logged> {
+    db.query_log(
+        "SELECT query, query_kind, ProfileEvents['RowsReadByMainReader'] + ProfileEvents['RowsReadByPrewhereReaders'] \
+         FROM system.query_log WHERE current_database = ? AND user = 'reader' AND type = 'QueryFinish' \
+         ORDER BY query_start_time_microseconds",
+        n,
+    )
+    .await
+}
+
+// Property: the estimate of a scan of the events, with and without a kind and a range, has the rows, the parts and the
+// marks of the engine's own `EXPLAIN ESTIMATE`, and no statement of `reader` read a row of a table for it; the subquery
+// of a statement is read, twice for a scan, and `subquery_rows` is the rows of these reads, while the statement itself
+// did not run. Restricted: the estimate has the rights of `reader`. Source of truth: `EXPLAIN ESTIMATE` run here as
+// admin, the 20,000 events written here, and `system.query_log`.
+#[tokio::test]
+async fn dry_run_reads_no_row() {
+    let db = TempDb::new().await;
+    let secrets = reader_secrets(&db);
+    scanned(&db, 20_000).await;
+    let whole = "SELECT count() FROM bb_event";
+    let narrow = "SELECT count() FROM bb_event WHERE kind = 1 AND created_at BETWEEN 1798761600 AND 1799000000";
+    let mut estimates = Vec::new();
+    for statement in [whole, narrow] {
+        let got = dry_run(&db, &secrets, statement).await;
+        let want: Vec<(String, String, u64, u64, u64)> = db
+            .clickhouse()
+            .query(&format!("EXPLAIN ESTIMATE {statement}"))
+            .fetch_all()
+            .await
+            .unwrap();
+        let sum = |of: fn(&(String, String, u64, u64, u64)) -> u64| want.iter().map(of).sum();
+        assert_eq!(
+            (got.parts, got.rows, got.marks),
+            (sum(|t| t.2), sum(|t| t.3), sum(|t| t.4)),
+            "{statement}"
+        );
+        assert_eq!(got.subquery_rows, 0, "{statement}");
+        let tables: Vec<&str> = got.tables.iter().map(|t| t.table.as_str()).collect();
+        assert_eq!(tables, [format!("{}.events", db.name())], "{statement}");
+        estimates.push(got.rows);
+    }
+    assert_eq!(estimates[0], 20_000);
+    assert!((1..20_000).contains(&estimates[1]), "{estimates:?}");
+    // the parser, the estimate, the plan and the limits, for each of the two
+    let log = logged(&db, 8).await;
+    assert_eq!(log.len(), 8, "{log:?}");
+    assert!(log.iter().all(|(_, _, rows)| *rows == 0), "{log:?}");
+
+    let nested =
+        "SELECT count() FROM bb_event WHERE kind = (SELECT toUInt16(max(content_len)) FROM events)";
+    let got = dry_run(&db, &secrets, nested).await;
+    let log = logged(&db, 12).await.split_off(8);
+    let read: Vec<&Logged> = log.iter().filter(|(_, _, rows)| *rows > 0).collect();
+    assert_eq!(
+        got.subquery_rows,
+        read.iter().map(|(_, _, rows)| rows).sum::<u64>()
+    );
+    assert_eq!(got.subquery_rows, 40_000);
+    assert!(
+        read.iter()
+            .all(|(sql, kind, _)| kind == "Explain" && sql.starts_with("EXPLAIN ")),
+        "{read:?}"
+    );
+    // no event has kind 13: the estimate used the value of the subquery
+    assert_eq!(got.rows, 0);
+}
+
+// Property: a read of the events or of the sightings that neither a kind nor a `created_at` range narrows is `slow`,
+// through its scan view, as a raw table with only an author, beside a narrow read, or with a literal that is not UTF-8;
+// the same read with both is not, nor one with a kind, a lookup view of a stored or of an unknown id, a small table, an
+// empty scan table or no table.
+// Source of truth: docs/spec/api.md#sql-views ("slow without a kind and a `created_at` range"), and the rows that
+// were written here.
+#[tokio::test]
+async fn dry_run_marks_a_scan() {
+    let db = TempDb::new().await;
+    let secrets = reader_secrets(&db);
+    assert_eq!(
+        dry_run(&db, &secrets, "SELECT count() FROM bb_event")
+            .await
+            .tables,
+        []
+    );
+    scanned(&db, 20_000).await;
+    db.clickhouse()
+        .query("INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events")
+        .execute()
+        .await
+        .unwrap();
+    let range = "created_at BETWEEN 1798761600 AND 1799000000";
+    let id = "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"; // SHA-256 of "0"
+    for (slow, statement) in [
+        (true, "SELECT count() FROM bb_event".to_owned()),
+        (
+            false,
+            format!("SELECT count() FROM bb_event WHERE kind = 1 AND {range}"),
+        ),
+        (
+            false,
+            "SELECT count() FROM bb_event WHERE kind = 1".to_owned(),
+        ),
+        (
+            true,
+            "SELECT kind, count() FROM bb_sighting GROUP BY kind".to_owned(),
+        ),
+        (
+            false,
+            format!("SELECT count() FROM bb_sighting WHERE kind = 1 AND {range}"),
+        ),
+        (
+            true,
+            "SELECT count() FROM events WHERE pubkey = unhex(repeat('01', 32)) -- raw".to_owned(),
+        ),
+        (
+            true,
+            "SELECT count() FROM bb_event WHERE content = '\\xff'".to_owned(),
+        ),
+        (
+            true,
+            format!(
+                "WITH a AS (SELECT id FROM bb_event WHERE kind = 1 AND {range}) \
+                 SELECT count() FROM bb_event AS b INNER JOIN a ON a.id = b.id;"
+            ),
+        ),
+        (
+            true,
+            format!(
+                "(SELECT id FROM bb_event WHERE kind = 1 AND {range}) UNION ALL (SELECT id FROM bb_event)"
+            ),
+        ),
+        (false, format!("SELECT id FROM bb_event_by_id(id = '{id}')")),
+        (
+            false,
+            format!("SELECT id FROM bb_event_by_id(id = '{}')", "ab".repeat(32)),
+        ),
+        (false, "SELECT count() FROM bb_relay".to_owned()),
+        (false, "SELECT number FROM numbers(3)".to_owned()),
+    ] {
+        let got = dry_run(&db, &secrets, &statement).await;
+        assert_eq!(got.slow, slow, "{statement}: {got:?}");
+    }
+    let one = format!("SELECT id FROM bb_event_by_id(id = '{id}')");
+    let got = dry_run(&db, &secrets, &one).await;
+    // one granule of `events` at most
+    assert!((1..=8_192).contains(&got.rows), "{got:?}");
+    assert!(got.subquery_rows > 0, "{got:?}");
 }

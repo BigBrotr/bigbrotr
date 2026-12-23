@@ -2,13 +2,14 @@
 //! docs/spec/api.md#query-core): one event, its sightings and its presence words, read from the `bb.*` lookup views
 //! and the keys of the record as the ClickHouse user of the store, `reader` for the CLI; one relay, the relay list,
 //! and the checks and sessions of a relay, from the registry and the census rows. From v0.4 `query` calls the same
-//! functions. The views give the words and their proofs (`bb.presence`, `bb.presence_of`, `bb.sightings_of`); this
-//! module counts them and fills the documents of `core::doc`, and adds no rule of presence of its own. Beside them,
-//! the addresses of the relay counts (`address_counts`).
+//! functions, with the limits of its request (`Door`). The views give the words and their proofs (`bb.presence`,
+//! `bb.presence_of`, `bb.sightings_of`); this module counts them and fills the documents of `core::doc`, and adds no
+//! rule of presence of its own. Beside them, the addresses of the relay counts (`address_counts`).
 
 mod addresses;
 mod candidates;
 pub(crate) mod cursor;
+mod door;
 mod event;
 mod evidence;
 mod page;
@@ -35,6 +36,7 @@ use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
 pub use candidates::{Candidate, Candidates};
+pub use door::{Door, Limit, Limits};
 pub use event::{Found, Plan};
 pub use page::Word;
 pub use pages::{CheckFilter, SessionFilter};
@@ -111,12 +113,14 @@ impl std::error::Error for LookupError {
 /// An id goes through `bb.event_by_id`; an address gives the current version of its coordinate
 /// (docs/spec/data.md#current-state, future rule included).
 pub async fn event(
-    store: &Store,
+    door: impl Into<Door<'_>>,
     input: &Input,
     at_ms: Option<i64>,
     now_ms: i64,
 ) -> Result<Found, LookupError> {
-    event_in(store, input, at_ms, now_ms, Hooks::default()).await
+    let door = door.into();
+    door.within(event_in(door, input, at_ms, now_ms, Hooks::default()))
+        .await
 }
 
 /// `event` with the hook of a test, awaited once between the read of the marks and the read of the id.
@@ -128,17 +132,17 @@ pub async fn event_with(
     now_ms: i64,
     hooks: Hooks<'_, ()>,
 ) -> Result<Found, LookupError> {
-    event_in(store, input, at_ms, now_ms, hooks).await
+    event_in(store.into(), input, at_ms, now_ms, hooks).await
 }
 
 async fn event_in(
-    store: &Store,
+    door: Door<'_>,
     input: &Input,
     at_ms: Option<i64>,
     now_ms: i64,
     hooks: Hooks<'_, ()>,
 ) -> Result<Found, LookupError> {
-    let reads = Reads::of(store).await?;
+    let reads = Reads::of(door).await?;
     let at_ms = reads.at(at_ms, now_ms).await?;
     let (body, plan) = match input {
         Input::Event(id) | Input::Hex(id) => (reads.by_id(id, hooks).await?, Plan::IdIndex),
@@ -153,7 +157,8 @@ async fn event_in(
 
 /// The slow door of `event --scan --since D` (docs/spec/cli.md#event): reads `events` by `created_at` from `since`
 /// (Unix seconds), with no `id_index`, so it answers while the id index is rebuilt. The sightings, the presence and
-/// the write relays read through `id_index` (the lookup views), so they are `null` in its document.
+/// the write relays read through `id_index` (the lookup views), so they are `null` in its document. It reads whole
+/// months, so no request limits it: the profile of the ClickHouse user holds (docs/spec/api.md#budget).
 pub async fn event_scan(
     store: &Store,
     id: &EventId,
@@ -161,7 +166,7 @@ pub async fn event_scan(
     at_ms: Option<i64>,
     now_ms: i64,
 ) -> Result<Found, LookupError> {
-    let reads = Reads::of(store).await?;
+    let reads = Reads::of(store.into()).await?;
     let at_ms = reads.at(at_ms, now_ms).await?;
     let body = reads.scan(id, since).await?;
     Ok(Found {
@@ -181,7 +186,7 @@ pub async fn sightings(
     limit: usize,
     after: Option<&str>,
 ) -> Result<SightingsDoc, LookupError> {
-    let reads = Reads::of(store).await?;
+    let reads = Reads::of(store.into()).await?;
     let filter = page::Filter::of(id, word, at_ms);
     let at_ms = reads.at(at_ms, now_ms).await?;
     let body = reads.by_id(id, Hooks::default()).await?;
@@ -192,25 +197,28 @@ pub async fn sightings(
 /// `now_ms`, the instant of the windows of its counts (docs/spec/api.md#res-relay), for an installation whose collect
 /// is `collect`. A URL that the registry does not hold is `NoRelay`.
 pub async fn relay(
-    store: &Store,
+    door: impl Into<Door<'_>>,
     url: &RelayUrl,
     collect: &Collect,
     now_ms: i64,
 ) -> Result<RelayDoc, LookupError> {
-    relay::relay(store, url, collect, now_ms).await
+    let door = door.into();
+    door.within(relay::relay(door, url, collect, now_ms)).await
 }
 
 /// The page of the relays of `filter` at `now_ms` (docs/spec/api.md#res-relays), at most `limit` items after the
 /// cursor `after`, with `matching` and the registry `counts`.
 pub async fn relays(
-    store: &Store,
+    door: impl Into<Door<'_>>,
     collect: &Collect,
     filter: &RelayFilter,
     limit: usize,
     after: Option<&str>,
     now_ms: i64,
 ) -> Result<RelaysDoc, LookupError> {
-    relays::relays(store, collect, filter, limit, after, now_ms).await
+    let door = door.into();
+    door.within(relays::relays(door, collect, filter, limit, after, now_ms))
+        .await
 }
 
 /// The page of the candidate queue (`relay list --candidates`), in byte order of the URL: at most `limit` rows after
@@ -225,24 +233,28 @@ pub async fn candidates(
 
 /// The page of the checks of the relay of `url` (`-/checks`), newest first.
 pub async fn checks(
-    store: &Store,
+    door: impl Into<Door<'_>>,
     url: &RelayUrl,
     filter: &CheckFilter,
     limit: usize,
     after: Option<&str>,
 ) -> Result<ChecksDoc, LookupError> {
-    pages::checks(store, url, filter, limit, after).await
+    let door = door.into();
+    door.within(pages::checks(door, url, filter, limit, after))
+        .await
 }
 
 /// The page of the sessions of the address of `url` (`-/sessions`), newest first.
 pub async fn sessions(
-    store: &Store,
+    door: impl Into<Door<'_>>,
     url: &RelayUrl,
     filter: &SessionFilter,
     limit: usize,
     after: Option<&str>,
 ) -> Result<SessionsDoc, LookupError> {
-    pages::sessions(store, url, filter, limit, after).await
+    let door = door.into();
+    door.within(pages::sessions(door, url, filter, limit, after))
+        .await
 }
 
 /// The answer of `presence` on one relay.
@@ -264,7 +276,7 @@ pub async fn presence(
     at_ms: Option<i64>,
     now_ms: i64,
 ) -> Result<OnRelay, LookupError> {
-    let reads = Reads::of(store).await?;
+    let reads = Reads::of(store.into()).await?;
     let at_ms = reads.at(at_ms, now_ms).await?;
     let body = reads.by_id(id, Hooks::default()).await?;
     if reads.provenance(&body).await? == Provenance::Off {
@@ -321,20 +333,20 @@ fn lists<'t>(texts: impl IntoIterator<Item = &'t str>) -> Vec<Vec<&'t str>> {
 /// The reads of one lookup, in the database of the store: its views are `bb.*`, or `<database>.bb_*` in a test
 /// database (`migrations::Target::statement`).
 struct Reads<'s> {
-    store: &'s Store,
+    door: Door<'s>,
     target: Target,
 }
 
 impl<'s> Reads<'s> {
-    async fn of(store: &'s Store) -> Result<Reads<'s>, Error> {
-        let database: String = store
+    async fn of(door: Door<'s>) -> Result<Reads<'s>, Error> {
+        let database: String = door
             .clickhouse()
             .query("SELECT currentDatabase()")
             .fetch_one()
             .await
             .map_err(ch_error("read the database name"))?;
         Ok(Reads {
-            store,
+            door,
             target: Target {
                 database,
                 reads_threads: 1,
@@ -348,7 +360,7 @@ impl<'s> Reads<'s> {
     }
 
     fn query(&self, text: &str) -> clickhouse::query::Query {
-        self.store.clickhouse().query(&self.sql(text))
+        self.door.clickhouse().query(&self.sql(text))
     }
 
     /// `at_ms`, else `as_of`: W of the newest `batch` row of collect. Before the first epoch of collect with a W (a
@@ -358,6 +370,7 @@ impl<'s> Reads<'s> {
         match at_ms {
             Some(at) => Ok(at),
             None => Ok(self
+                .door
                 .store
                 .w_ms()
                 .await?
@@ -367,7 +380,7 @@ impl<'s> Reads<'s> {
     }
 
     async fn as_of(&self) -> Result<i64, Error> {
-        Ok(self.store.w_ms().await?.unwrap_or(0))
+        Ok(self.door.store.w_ms().await?.unwrap_or(0))
     }
 
     /// The body of `id` through `id_index`; a miss is `IndexIncomplete` when an `id_index` day was marked before the
@@ -377,6 +390,7 @@ impl<'s> Reads<'s> {
     /// `NotFound` holds as of `as_of`.
     async fn by_id(&self, id: &EventId, mut hooks: Hooks<'_, ()>) -> Result<Body, LookupError> {
         let marks = self
+            .door
             .store
             .postgres_run(Again::Always, marked_day::list)
             .await?;
