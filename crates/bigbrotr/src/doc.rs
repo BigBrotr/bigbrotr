@@ -421,7 +421,8 @@ pub(crate) struct TrafficPlan {
 }
 
 impl ConfigCheckDoc {
-    /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`); `files`: `deploy::check`.
+    /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`);
+    /// `files`: `deploy::check`.
     pub(crate) fn new(
         file: String,
         checked: Checked,

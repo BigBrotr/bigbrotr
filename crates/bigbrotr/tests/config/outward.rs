@@ -176,6 +176,7 @@ fn errors_v05() {
         ("publish-table", "", "[census]\npublish = true\n".into(), "type", 6, "census.publish"),
         ("quoted-table", "", "[\"census.publish\"]\nenabled = true\n".into(), "unknown-key", 5, "census.publish"),
         ("onion", "networks = [\"clearnet\"]\n", format!("[census]\ncanary = [\"{ONION}\"]\n"), "network", 7, "census.canary"),
+        ("clearnet", "networks = [\"tor\"]\n", String::new(), "network", 2, "collect.relays"),
         ("key-in-file", "", format!("[census.publish]\nkey_file = \"{HEX}\"\n"), "secret-key", 6, "census.publish.key_file"),
         ("nsec-in-file", "", format!("[census.publish]\nkey_file = \"{NSEC}\"\n"), "secret-key", 6, "census.publish.key_file"),
         ("directory-key", "", "[census]\ndirectories = [{ name = \"a\", url = \"https://a.org\", at = \"x\" }]\n".into(), "unknown-key", 6, "at"),

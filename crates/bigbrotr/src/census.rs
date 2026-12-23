@@ -151,7 +151,8 @@ fn urls(seeds: Option<&Result<Seeds, String>>) -> Vec<RelayUrl> {
     }
 }
 
-/// The dialer of the role: the dial `guard` of the installation (`Identity::guard`), and the one table of the process, paced at the census gap `gap`.
+/// The dialer of the role: the dial `guard` of the installation (`Identity::guard`), and the one table of the process,
+/// paced at the census gap `gap`.
 pub(crate) fn net<R: Resolve>(
     guard: Guard,
     resolver: R,

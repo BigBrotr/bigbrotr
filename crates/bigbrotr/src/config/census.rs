@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use toml::de::DeValue;
 
 use super::{Config, File, Item, Relays};
+use crate::init::answers::shown as shown_url;
 use crate::key::KeyFile;
 
 /// The digits of a geohash: base 32 without `a`, `i`, `l` and `o`.
@@ -274,7 +275,7 @@ impl File {
     /// What the keys send out, checked across keys (docs/spec/config.md#errors): the network of each relay, the relays
     /// and the vantage of a publication, and the key files that a value needs.
     pub(super) fn outward(&mut self, config: &Config) {
-        if self.reads(&["collect.networks"]) && !config.tor() {
+        if self.reads(&["collect.networks"]) {
             let listed: &[RelayUrl] = match &config.relays {
                 Relays::Listed(list) => list,
                 Relays::Discovered => &[],
@@ -284,11 +285,19 @@ impl File {
                 ("census.canary", &config.census.canary),
                 ("census.publish.relays", &config.publish.relays),
             ] {
-                if let Some(relay) = relays.iter().find(|r| r.network() == Network::Tor) {
+                let mut left_out = relays
+                    .iter()
+                    .filter(|r| !config.networks.contains(&r.network()));
+                if let Some(relay) = left_out.next() {
+                    let (of, only) = match relay.network() {
+                        Network::Tor => ("a Tor relay", "clearnet"),
+                        _ => ("a clearnet relay", "tor"),
+                    };
                     let message = format!(
-                        "{} holds {relay}, a Tor relay, and networks holds only \"clearnet\", so nothing contacts it; \
-                         write networks = [\"clearnet\", \"tor\"] in [collect], or remove the relay",
-                        key.rsplit('.').next().unwrap_or(key)
+                        "{} holds {}, {of}, and networks holds only \"{only}\", so nothing contacts it; write \
+                         networks = [\"clearnet\", \"tor\"] in [collect], or remove the relay",
+                        key.rsplit('.').next().unwrap_or(key),
+                        shown_url(relay)
                     );
                     let f = self.finding(key, self.at(key), "network", message);
                     self.errors.push(f);

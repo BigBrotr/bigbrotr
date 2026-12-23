@@ -188,8 +188,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
 }
 
 /// The document of `config check` for the file at `path`, with the seed list `seeds` (`Seeds::load`) and the setup
-/// variables that `env` gives; `/proc` and `/sys` of the machine are under `root`; `strict` and `kinds` are its flags. With no file at `path` that is the one error: the
-/// secret files belong to an installation that is not there.
+/// variables that `env` gives; `/proc` and `/sys` of the machine are under `root`; `strict` and `kinds` are its flags.
+/// With no file at `path` that is the one error: the secret files belong to an installation that is not there.
 fn config_check(
     path: &std::path::Path,
     seeds: Option<Result<config::seeds::Seeds, String>>,
