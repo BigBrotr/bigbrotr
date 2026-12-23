@@ -1673,6 +1673,7 @@ fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
         rejected: BTreeMap::new(),
         unserved: Vec::new(),
         status: Status::Ok,
+        asked: true,
         gap_from_ms: None,
     };
     c.hub.cut_unproved(&mut e);

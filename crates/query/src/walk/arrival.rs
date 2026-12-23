@@ -210,6 +210,7 @@ impl Reads<'_> {
                     budget,
                     cause,
                     fix: fix(f, cause, page.is_some()),
+                    fits: None,
                 });
             }
             done => done?,
@@ -220,6 +221,7 @@ impl Reads<'_> {
             not_found,
             items: out.items,
             next: out.at,
+            plan: self.plan,
         })
     }
 
@@ -228,9 +230,9 @@ impl Reads<'_> {
     /// passes at the next one too.
     async fn looked_up(&mut self, f: &Filter) -> Result<Option<Absent>, ReadError> {
         let half = self.budget.max_rows_to_read / 2;
-        let kept = std::mem::replace(&mut self.kept, half);
+        let kept = std::mem::replace(&mut self.kept.0, half);
         let absent = self.absent(f, &HashSet::new()).await?;
-        self.kept = kept;
+        self.kept.0 = kept;
         Ok(absent)
     }
 
@@ -380,15 +382,15 @@ impl Reads<'_> {
         want: usize,
         out: &mut Arrivals,
     ) -> Result<bool, ReadError> {
-        let (f, plan, relay) = (c.f, self.plan, self.relay.clone());
+        let (f, relay) = (c.f, self.relay.clone());
         let groups: Vec<Group> = rows.iter().map(|r| (r.epoch, r.idp.clone())).collect();
         let locs: Vec<Loc> = rows.iter().map(Arrival::body).collect();
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let member = c.member();
-        let bodies = |n: usize| body_reads::<Body>(plan, f, None, &locs[..n], &member);
+        let bodies = |n: usize| body_reads::<Body>(f, None, &locs[..n], &member);
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let n = self
-            .fitting(f, &groups, 1, |n| {
+            .fitting(f, &groups, |n| {
                 bodies(n).into_iter().chain(seen(n)).collect()
             })
             .await?;
@@ -419,7 +421,7 @@ impl Reads<'_> {
         items.sort_by_key(|(key, _)| *key);
         items.truncate(want - out.items.len());
         let of_items: Vec<&Body> = items.iter().map(|(_, b)| *b).collect();
-        let marks = self.marks(f, &of_items, 1).await?;
+        let marks = self.marks(f, &of_items).await?;
         let is_cut = marks.len() < items.len();
         items.truncate(marks.len());
         let last = items.last().map(|(key, _)| *key);

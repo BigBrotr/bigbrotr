@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.status/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "StatusDoc",
   "description": "The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL\n(docs/spec/flow.md#status), so it works with ClickHouse down.",
@@ -155,23 +156,23 @@
     "bigbrotr",
     "as_of_ms",
     "verdict",
+    "setup",
+    "config_hash",
+    "config_applied",
+    "generated_current",
     "schema",
     "collects",
     "roles",
+    "seen",
+    "traffic",
     "lag",
     "disk",
     "memory",
+    "backup",
+    "notify",
+    "heartbeat",
     "alerts",
     "alerts_ended",
-    "backup",
-    "config_applied",
-    "config_hash",
-    "generated_current",
-    "heartbeat",
-    "notify",
-    "seen",
-    "setup",
-    "traffic",
     "warnings"
   ],
   "$defs": {
@@ -251,6 +252,8 @@
         }
       },
       "required": [
+        "target",
+        "last_ok_ms",
         "verify"
       ]
     },
@@ -317,13 +320,13 @@
         }
       },
       "required": [
-        "addresses",
-        "addresses_cdn",
-        "down",
+        "up",
         "flaky",
-        "refusing",
+        "down",
         "unknown",
-        "up"
+        "refusing",
+        "addresses",
+        "addresses_cdn"
       ]
     },
     "CensusStatus": {
@@ -366,6 +369,7 @@
         "state",
         "since_ms",
         "heartbeat_age_s",
+        "last_check_ms",
         "relays"
       ]
     },
@@ -495,7 +499,9 @@
         }
       },
       "required": [
-        "on"
+        "on",
+        "last_sent_ms",
+        "last_error"
       ]
     },
     "Disk": {
@@ -628,11 +634,11 @@
         }
       },
       "required": [
-        "wanted",
         "credit_share",
-        "delayed_inserts",
+        "parts_max",
         "merge_pool_share",
-        "parts_max"
+        "wanted",
+        "delayed_inserts"
       ]
     },
     "HeavyMigration": {
@@ -679,27 +685,28 @@
         "state",
         "partitions",
         "partitions_done",
-        "bytes"
+        "bytes",
+        "missing_free_bytes"
       ]
     },
     "HeavyState": {
       "oneOf": [
         {
+          "type": "string",
           "enum": [
             "queued",
             "running"
-          ],
-          "type": "string"
+          ]
         },
         {
           "description": "It asks for `bigbrotr migrate --confirm`.",
-          "const": "waiting",
-          "type": "string"
+          "type": "string",
+          "const": "waiting"
         },
         {
           "description": "The engine refused a statement: the same command queues it again.",
-          "const": "failed",
-          "type": "string"
+          "type": "string",
+          "const": "failed"
         }
       ]
     },
@@ -827,9 +834,9 @@
       },
       "required": [
         "admit_s",
+        "epoch_s",
         "chain_s",
         "derived_s",
-        "epoch_s",
         "live_p95_s"
       ]
     },
@@ -927,7 +934,11 @@
         "state",
         "since_ms",
         "heartbeat_age_s",
-        "next"
+        "next",
+        "keep",
+        "text_index",
+        "rank",
+        "migration"
       ]
     },
     "Memory": {
@@ -970,8 +981,8 @@
         }
       },
       "required": [
-        "limit_bytes",
-        "used_bytes"
+        "used_bytes",
+        "limit_bytes"
       ]
     },
     "NextJob": {
@@ -1030,6 +1041,7 @@
         "as_of",
         "passes",
         "converged",
+        "in_force",
         "state"
       ]
     },
@@ -1283,7 +1295,8 @@
       },
       "required": [
         "state",
-        "progress"
+        "progress",
+        "stop"
       ]
     },
     "TextIndexStop": {
@@ -1340,9 +1353,9 @@
         }
       },
       "required": [
+        "month_bytes",
         "cap_bytes",
-        "cap_reached_ms",
-        "month_bytes"
+        "cap_reached_ms"
       ]
     },
     "Verdict": {
@@ -1368,6 +1381,7 @@
       },
       "required": [
         "state",
+        "reason",
         "fix"
       ]
     },
@@ -1403,7 +1417,8 @@
       },
       "required": [
         "cycle_done",
-        "cycle_total"
+        "cycle_total",
+        "last_failure_ms"
       ]
     }
   }
