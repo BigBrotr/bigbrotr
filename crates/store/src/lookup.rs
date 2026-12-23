@@ -234,7 +234,8 @@ pub async fn relay(
     now_ms: i64,
 ) -> Result<RelayDoc, LookupError> {
     let door = door.into();
-    door.within(relay::relay(door, url, collect, now_ms, None))
+    // On the heap: the reads of the whole document make a future of 16 KB, which every caller would hold.
+    door.within(Box::pin(relay::relay(door, url, collect, now_ms, None)))
         .await
 }
 
@@ -247,8 +248,8 @@ pub async fn relay_with(
     collections: &Collections,
 ) -> Result<RelayDoc, LookupError> {
     let door = door.into();
-    door.within(relay::relay(door, url, collect, now_ms, Some(collections)))
-        .await
+    let one = relay::relay(door, url, collect, now_ms, Some(collections));
+    door.within(Box::pin(one)).await
 }
 
 /// The registry number of the relay of `url`; `None` when `collect` does not read it now, as an alias.
