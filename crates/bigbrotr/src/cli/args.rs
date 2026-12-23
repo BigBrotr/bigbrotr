@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use bigbrotr_core::time::{self, Axis, DayOrMonth, End, Time};
+use bigbrotr_query::country_code;
 use bigbrotr_store::ops::page::Page;
 use clap::{ArgGroup, Subcommand, ValueEnum};
 
@@ -163,7 +164,7 @@ pub(crate) struct RelayListArgs {
     #[arg(long, value_enum)]
     pub(crate) requires: Option<Requires>,
     /// Countries, comma-separated: the code of two letters, as DE
-    #[arg(long, value_name = "CODE", value_delimiter = ',', value_parser = country)]
+    #[arg(long, value_name = "CODE", value_delimiter = ',', value_parser = country_code)]
     pub(crate) country: Vec<String>,
     /// Count the relays per value of this field instead
     #[arg(long, value_enum, value_name = "FIELD", conflicts_with_all = [
@@ -332,6 +333,14 @@ pub(crate) enum Network {
 pub(crate) enum Requires {
     Auth,
     Payment,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RelaysBy {
+    State,
+    Health,
+    Network,
+    Country,
 }
 
 /// The orders of v0.3; `unexplained_share` is v0.5, `reachable_share` v0.10.

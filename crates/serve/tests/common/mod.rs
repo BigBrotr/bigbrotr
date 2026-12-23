@@ -5,7 +5,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::{Extension, Router};
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::{AccessMode, Software, Source};
 use bigbrotr_core::policy::KindPolicy;
@@ -15,26 +14,56 @@ use bigbrotr_query::config::{
 use bigbrotr_query::meta::About;
 use bigbrotr_query::status::Limits;
 use bigbrotr_query::{Budget, Collect, Installation, Query, Relays};
-use bigbrotr_serve::http::{self, App, Caller, Routes};
+use bigbrotr_serve::access::Access;
+use bigbrotr_serve::http::{self, App, Pages, Routes};
+use bigbrotr_serve::tokens;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::TempDb;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// The query core as the reader of `db`, as serve opens it.
-pub(crate) async fn app(db: &TempDb) -> Arc<App> {
-    let reader = db.reader().await;
-    query(db, db.store_as(&reader).await).await
+/// The secrets of the two tokens of `access`, one for each scope.
+pub(crate) const OPS: &str = "bbt_0b5";
+pub(crate) const READ: &str = "bbt_4ead";
+pub(crate) const COOKIE_KEY: [u8; 32] = [7; 32];
+
+pub(crate) fn access() -> Access {
+    let file = format!("ops {OPS} unlimited ops\nagent {READ} 200M read\n");
+    Access::new(tokens::parse(&file).unwrap(), COOKIE_KEY)
 }
 
-/// The query core of an empty pair of databases, for a test whose routes read no table.
+/// A serve in `public` mode over `db`, for a test that is not about access: a request needs no token, and it reads as
+/// `reader`, so the test chooses its budget.
+pub(crate) async fn app(db: &TempDb) -> Arc<App> {
+    let reader = db.reader().await;
+    open_to_all(db, &reader).await
+}
+
+/// `app` on an empty pair of databases, for a test whose routes read no table.
 pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
-    query(db, db.store_as("bigbrotr").await).await
+    open_to_all(db, "bigbrotr").await
+}
+
+async fn open_to_all(db: &TempDb, user: &str) -> Arc<App> {
+    let (operator, visitor) = (query(db, user).await, query(db, user).await);
+    let installation = installation(&db.postgres_url()).await;
+    Arc::new(App::public(access(), operator, visitor, installation))
+}
+
+/// A serve in `private` mode whose `operator` reads.
+pub(crate) async fn private(db: &TempDb, operator: Query) -> Arc<App> {
+    let installation = installation(&db.postgres_url()).await;
+    Arc::new(App::private(access(), operator, installation))
+}
+
+/// The query core as the ClickHouse user `user`, as serve opens it.
+pub(crate) async fn query(db: &TempDb, user: &str) -> Query {
+    query_over(db, db.store_as(user).await).await
 }
 
 /// The query core over `store`.
-pub(crate) async fn query(db: &TempDb, store: Store) -> Arc<App> {
+pub(crate) async fn query_over(db: &TempDb, store: Store) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: true,
@@ -45,13 +74,9 @@ pub(crate) async fn query(db: &TempDb, store: Store) -> Arc<App> {
         name: None,
         npub: None,
     };
-    let query = Query::new(store, coordination, collect, kinds, source)
+    Query::new(store, coordination, collect, kinds, source)
         .await
-        .unwrap();
-    Arc::new(App {
-        query: Arc::new(query),
-        installation: installation(&db.postgres_url()).await,
-    })
+        .unwrap()
 }
 
 /// What a serve says of itself, over a connection of its own to PostgreSQL at `url`.
@@ -158,12 +183,11 @@ pub(crate) const ANSWER: Budget = Budget {
     ..Budget::OPERATOR
 };
 
-/// Serves `api` and `web` to a caller with the budget `ANSWER` until the runtime of the test ends.
-pub(crate) async fn start(app: Arc<App>, api: Routes, web: Router<Arc<App>>) -> SocketAddr {
-    let caller = Caller::new(Arc::clone(&app.query), ANSWER);
+/// Serves `api` and `web` until the runtime of the test ends.
+pub(crate) async fn start(app: Arc<App>, api: Routes, web: Pages) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = http::router(app, Some(api), web).layer(Extension(caller));
+    let router = http::router(app, Some(api), web);
     tokio::spawn(http::serve(listener, router, std::future::pending()));
     addr
 }
@@ -244,6 +268,12 @@ pub(crate) async fn send(
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).await.unwrap();
     Answer::parse(&answer)
+}
+
+/// `get` with the token of `secret`.
+pub(crate) async fn asked(addr: SocketAddr, target: &str, secret: &str) -> Answer {
+    let bearer = format!("authorization: Bearer {secret}");
+    send(addr, "GET", target, &[&bearer], "").await
 }
 
 pub(crate) async fn get(addr: SocketAddr, target: &str) -> Answer {

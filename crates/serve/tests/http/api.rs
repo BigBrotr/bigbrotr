@@ -4,7 +4,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use axum::Router;
 use bigbrotr_core::doc::{CheckType, CountBy, PresenceWord, RelayState};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
@@ -18,7 +17,7 @@ use bigbrotr_query::{
     By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter, Scope,
     SessionFilter, Sort,
 };
-use bigbrotr_serve::http;
+use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
@@ -26,8 +25,10 @@ use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
-use crate::common::{ANSWER, app, bare, get, query, send, start};
-use crate::world::{AUTHOR, id, world};
+use crate::common::{
+    ANSWER, Answer, OPS, READ, app, asked, private, query, query_over, send, start,
+};
+use crate::recorded::{AUTHOR, id, world};
 
 fn relay(n: u32) -> RelayUrl {
     canonical(&format!("wss://r{n}.example")).unwrap()
@@ -49,6 +50,19 @@ fn timeless(text: &str) -> String {
     )
 }
 
+/// The answer to `target` for the token `ops`. While a disk sync stalls, the whole shared server waits, and a request has
+/// 10 s: one that ended by its time says nothing of its answer, so it is asked again.
+async fn answer(addr: SocketAddr, target: &str) -> Answer {
+    let mut answer = asked(addr, target, OPS).await;
+    for _ in 0..30 {
+        if !(answer.status == 422 && answer.text().contains("the time of the request ended")) {
+            break;
+        }
+        answer = asked(addr, target, OPS).await;
+    }
+    answer
+}
+
 /// The body of `target` is the document `doc` of the query core, which holds `holds`, a fact of the fixture.
 async fn same<T: Serialize>(
     addr: SocketAddr,
@@ -59,7 +73,7 @@ async fn same<T: Serialize>(
     let doc = doc.unwrap_or_else(|e| panic!("{target}: {e:?}"));
     let doc = serde_json::to_string(&doc).unwrap();
     assert!(doc.contains(holds), "{target} has no {holds}: {doc}");
-    let answer = get(addr, target).await;
+    let answer = answer(addr, target).await;
     assert_eq!(answer.status, 200, "{target}: {}", answer.text());
     assert_eq!(timeless(answer.text()), timeless(&doc), "{target}");
 }
@@ -71,8 +85,8 @@ async fn same<T: Serialize>(
 async fn data_routes_equal_query() {
     let db = world().await;
     let app = app(&db).await;
-    let addr = start(Arc::clone(&app), http::api(), Router::new()).await;
-    let q = &app.query;
+    let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
+    let q = &query(&db, &db.reader().await).await;
     let one = Input::Hex(event_id(1));
 
     let doc = q.event(&one, None, ANSWER).await;
@@ -164,8 +178,8 @@ async fn data_routes_equal_query() {
 async fn stats_routes_equal_query() {
     let db = world().await;
     let app = app(&db).await;
-    let addr = start(Arc::clone(&app), http::api(), Router::new()).await;
-    let q = &app.query;
+    let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
+    let q = &query(&db, &db.reader().await).await;
     let month = Range::month(202_611);
     let page = Paging {
         limit: 100,
@@ -256,8 +270,8 @@ async fn stats_routes_equal_query() {
 async fn relay_routes_equal_query() {
     let db = world().await;
     let app = app(&db).await;
-    let addr = start(Arc::clone(&app), http::api(), Router::new()).await;
-    let q = &app.query;
+    let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
+    let q = &query(&db, &db.reader().await).await;
 
     let f = RelayFilter {
         scope: Scope::Known,
@@ -305,7 +319,7 @@ async fn relay_routes_equal_query() {
 #[tokio::test]
 async fn refused_by_name() {
     let db = TempDb::new().await;
-    let addr = start(app(&db).await, http::api(), Router::new()).await;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
     let event = format!("/v1/events/{}", id(1));
     let checks = "/v1/relays/wss/r1.example/-/checks";
     for (target, fields) in [
@@ -374,7 +388,7 @@ async fn refused_by_name() {
         ("/v1/status?at=now".to_owned(), json!(["at"])),
         ("/v1/config?marker".to_owned(), json!(["marker"])),
     ] {
-        let answer = get(addr, &target).await;
+        let answer = asked(addr, &target, OPS).await;
         assert_eq!(answer.status, 400, "{target}: {}", answer.text());
         let doc = answer.json();
         assert_eq!(doc["type"], "/docs/problems#invalid-filter", "{target}");
@@ -391,35 +405,44 @@ async fn refused_by_name() {
     }
 }
 
-// Property: the router that the role mounts gives nothing to a request without a caller: each route of
-// `/openapi.json`, with each of its methods, is `401 token-required`, before a parameter or an engine is read. Source of
-// truth: docs/spec/api.md#access; the list of the routes is the document that the router writes of itself.
+// Property: each route of `/openapi.json`, with each of its methods, answers `401 token-required` to a request without
+// a token in `private` mode, and only the state and the configuration of the installation refuse a `read` token with
+// `403 token-scope`; every other route reads its parameters. Source of truth: docs/spec/api.md#access and the table of
+// #resources, whose operator resources are named here by hand; the list of the routes is the document that the router
+// writes of itself.
 #[tokio::test]
-async fn no_caller_no_answer() {
+async fn each_route_has_its_mark() {
     let db = TempDb::new().await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let surfaces = [bigbrotr_serve::settings::Surface::Api];
-    let router = bigbrotr_serve::router(bare(&db).await, &surfaces);
-    tokio::spawn(http::serve(listener, router, std::future::pending()));
+    let app = private(&db, query(&db, "bigbrotr").await).await;
+    let addr = start(app, http::api(), Pages::default()).await;
 
-    let routes = get(addr, "/openapi.json").await.ok();
+    let routes = asked(addr, "/openapi.json", READ).await.ok();
     let paths = routes["paths"].as_object().unwrap();
-    assert!(paths.len() > 15, "{}", paths.len());
+    assert!(paths.len() > 18, "{}", paths.len());
+    let mut operator = Vec::new();
     for (path, methods) in paths {
-        let path = path
+        let target = path
             .replace("{relay}", "wss/r1.example")
             .replace("{id}", &id(1))
+            .replace("{sha256}", &id(1))
             .replace("{pubkey}", AUTHOR);
-        assert!(!path.contains('{'), "{path}");
+        assert!(!target.contains('{'), "{target}");
+        let target = format!("{target}?marker=1");
         for method in methods.as_object().unwrap().keys() {
-            let target = format!("{path}?marker=1");
-            let answer = send(addr, &method.to_uppercase(), &target, &[], "").await;
-            assert_eq!(answer.status, 401, "{method} {path}: {}", answer.text());
-            assert_eq!(answer.json()["type"], "/docs/problems#token-required");
-            assert_eq!(answer.header("www-authenticate"), Some("Bearer"));
+            let method = method.to_uppercase();
+            let nobody = send(addr, &method, &target, &[], "").await;
+            assert_eq!(nobody.status, 401, "{method} {path}: {}", nobody.text());
+            assert_eq!(nobody.json()["type"], "/docs/problems#token-required");
+            assert_eq!(nobody.header("www-authenticate"), Some("Bearer"));
+            let bearer = format!("authorization: Bearer {READ}");
+            let reader = send(addr, &method, &target, &[&bearer], "").await;
+            match reader.status {
+                403 => operator.push(path.as_str()),
+                status => assert_eq!(status, 400, "{method} {path}: {}", reader.text()),
+            }
         }
     }
+    assert_eq!(operator, ["/v1/config", "/v1/status"]);
 }
 
 /// A row of the governor.
@@ -467,24 +490,24 @@ async fn status_without_clickhouse() {
         }
     });
     let store = db.store_through(&db.reader().await, proxy).await;
-    let app = query(&db, store).await;
-    let addr = start(Arc::clone(&app), http::api(), Router::new()).await;
+    let app = private(&db, query_over(&db, store).await).await;
+    let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
     let count = "/v1/events/count?kinds=1";
-    assert_eq!(get(addr, count).await.ok()["count"], 0);
+    assert_eq!(answer(addr, count).await.ok()["count"], 0);
     governor::upsert(db.postgres(), &tick()).await.unwrap();
     let maintain = "INSERT INTO role_status VALUES ('maintain', now(), 'running', now(), '{}')";
     db.postgres().batch_execute(maintain).await.unwrap();
 
     clickhouse.shutdown().await;
 
-    let gone = get(addr, count).await;
+    let gone = asked(addr, count, OPS).await;
     assert_eq!(gone.status, 503, "{}", gone.text());
     assert_eq!(gone.json()["type"], "/docs/problems#store-unavailable");
-    let status = get(addr, "/v1/status").await.ok();
+    let status = asked(addr, "/v1/status", OPS).await.ok();
     assert_eq!(status["format"], "bigbrotr.status/1");
     assert_eq!(status["verdict"]["state"], "ok", "{status}");
     assert_eq!(status["roles"]["maintain"]["state"], "running", "{status}");
-    let meta = get(addr, "/v1/meta").await.ok();
+    let meta = asked(addr, "/v1/meta", OPS).await.ok();
     assert_eq!(meta["collection"]["roles"], json!(["collect"]));
     for part in ["collect", "record", "imports", "statistics"] {
         assert_eq!(meta[part], serde_json::Value::Null, "{part}: {meta}");

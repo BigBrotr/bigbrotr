@@ -276,7 +276,7 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
                 });
                 Some(row)
             }
-            (None, Some(w)) if firing && (r.read)(&i, &w) => {
+            (None, Some(w)) if firing && (!exists || (r.read)(&i, &w)) => {
                 let row = Alert {
                     state: State::Resolved,
                     resolved_at: Some(at(now_ms)),

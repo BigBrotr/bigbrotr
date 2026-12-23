@@ -60,9 +60,7 @@ pub struct AddressCounts {
 }
 
 /// Which relays a list or a count holds.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayScope {
     /// The relays with `collected` true.
@@ -157,7 +155,8 @@ pub struct RelayItem {
     /// v0.10.
     pub reach: Option<Reach>,
     pub missing: Missing,
-    pub links: SelfLink,
+    /// Null for a relay with a secret path, for every caller but an `ops` token (docs/spec/api.md#access).
+    pub links: Option<SelfLink>,
 }
 
 /// The socket of collect at a relay, from the status that collect writes every 10 s (docs/spec/collect.md#backoff).

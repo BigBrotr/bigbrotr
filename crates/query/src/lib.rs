@@ -23,13 +23,15 @@ pub mod status;
 mod walk;
 mod windows;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, Missing, MissingWord, Page,
-    ProblemField, Sought, Source,
+    CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, Missing, MissingWord, NamesRelays,
+    Page, ProblemField, Sought, Source,
 };
 use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
@@ -45,7 +47,7 @@ pub use bigbrotr_store::lookup::{
 };
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
-pub use doors::Rest;
+pub use doors::{Rest, country_code};
 pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
 pub use installation::Installation;
@@ -67,11 +69,17 @@ impl Budget {
         max_rows_to_read: 200_000_000,
         max_time: Duration::from_secs(10),
     };
+
+    /// A request without a token in `public` mode, as `reader_public`: the values of its profile `bb_public`.
+    pub const ANONYMOUS: Budget = Budget {
+        max_rows_to_read: 20_000_000,
+        max_time: Duration::from_secs(5),
+    };
 }
 
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
-    store: Store,
+    store: Arc<Store>,
     target: Target,
     /// What `[collect]` says of the relays.
     collect: Collect,
@@ -80,7 +88,11 @@ pub struct Query {
     /// The name of the installation in the cut of a statistic.
     source: Source,
     /// The looks at the locators and the end of the walk by arrival; one connection for every request.
-    coordination: Mutex<Coordination>,
+    coordination: Arc<Mutex<Coordination>>,
+    /// The profile of the user holds the limits of a statement and takes no setting (`readonly = 1`).
+    limits_in_profile: bool,
+    /// Whether the callers see no secret path of a relay (docs/spec/api.md#access).
+    hides_paths: bool,
 }
 
 impl Query {
@@ -96,13 +108,59 @@ impl Query {
     ) -> Result<Query, ReadError> {
         let target = Target::of(store.clickhouse()).await?;
         Ok(Query {
-            store,
+            store: Arc::new(store),
             target,
             collect,
             kinds,
             source,
-            coordination: Mutex::new(coordination),
+            coordination: Arc::new(Mutex::new(coordination)),
+            limits_in_profile: false,
+            hides_paths: false,
         })
+    }
+
+    /// This core, on the same connections, for callers who see no secret path of a relay (docs/spec/api.md#access): a
+    /// document names such a relay in its `/…` form, no cursor and no order tells more of it, and it is not found by
+    /// its URL.
+    #[must_use]
+    pub fn hiding_paths(&self) -> Query {
+        Query {
+            store: Arc::clone(&self.store),
+            target: self.target.clone(),
+            collect: self.collect.clone(),
+            kinds: self.kinds.clone(),
+            source: self.source.clone(),
+            coordination: Arc::clone(&self.coordination),
+            limits_in_profile: self.limits_in_profile,
+            hides_paths: true,
+        }
+    }
+
+    /// This core, whose ClickHouse user is `reader_public`, for callers without a token: it hides the paths, and it
+    /// sends no limit with a statement, because the profile holds them and refuses each setting.
+    #[must_use]
+    pub fn anonymous(self) -> Query {
+        Query {
+            limits_in_profile: true,
+            hides_paths: true,
+            ..self
+        }
+    }
+
+    /// `doc` as the callers of this core get it.
+    fn give<D: NamesRelays>(&self, mut doc: D) -> D {
+        if self.hides_paths {
+            doc.hide_paths();
+        }
+        doc
+    }
+
+    /// The URL of the registry `url` as the callers of this core read it.
+    fn shown(&self, url: &str) -> String {
+        match canonical(url) {
+            Ok(relay) if self.hides_paths => relay.shown(),
+            _ => url.to_owned(),
+        }
     }
 
     /// The page of the events of `f` after the cursor `after`, by the first path that `f` allows
@@ -213,7 +271,8 @@ impl Query {
     }
 
     /// `sql` as the user of the core, with the limits of its request (docs/spec/api.md#budget): the time `left`, and the
-    /// `rows` that a read may take, none for an estimate, which reads none. `log` names it in the query log.
+    /// `rows` that a read may take, none for an estimate, which reads none. `log` names it in the query log. A user whose
+    /// profile holds the limits gets the bare statement.
     fn statement(
         &self,
         sql: &str,
@@ -221,12 +280,13 @@ impl Query {
         rows: Option<u64>,
         log: String,
     ) -> clickhouse::query::Query {
+        let query = self.store.clickhouse().query(&self.target.statement(sql));
+        if self.limits_in_profile {
+            return query;
+        }
         // whole seconds, at least 1: 0 is no limit, and the profile of reader refuses it
         let seconds = left.as_secs_f64().ceil().max(1.0);
-        let query = self
-            .store
-            .clickhouse()
-            .query(&self.target.statement(sql))
+        let query = query
             .with_setting("max_execution_time", format!("{seconds}"))
             .with_setting("timeout_overflow_mode", "throw")
             .with_setting("log_comment", log);

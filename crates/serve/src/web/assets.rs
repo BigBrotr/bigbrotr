@@ -57,6 +57,14 @@ pub(super) static BASE: LazyLock<String> = LazyLock::new(|| {
     format!("/static/{}-{hash}", env!("CARGO_PKG_VERSION"))
 });
 
+/// Whether the raw `path` is the one of a file of this build.
+pub(super) fn serves(path: &str) -> bool {
+    let name = path
+        .strip_prefix(BASE.as_str())
+        .and_then(|rest| rest.strip_prefix('/'));
+    name.is_some_and(|name| FILES.iter().any(|(file, _, _)| *file == name))
+}
+
 /// `/static/{build}/{*file}`.
 pub(super) async fn file(Path((build, name)): Path<(String, String)>) -> Response {
     let file = FILES.iter().find(|(file, _, _)| *file == name);

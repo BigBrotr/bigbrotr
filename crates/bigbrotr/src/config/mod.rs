@@ -39,7 +39,6 @@ use toml::de::{DeTable, DeValue};
 
 use crate::alerts;
 use crate::date::Date;
-use crate::init::answers::shown;
 use crate::key::KeyFile;
 pub(crate) use census::{Census, Directory, Publish};
 #[cfg(test)]
@@ -747,7 +746,7 @@ impl File {
             _ => return self.written(item),
         };
         let hidden: &[char] = match url::canonical(text) {
-            Ok(url) if url.secret_path() => return format!("\"{}\"", shown(&url)),
+            Ok(url) if url.secret_path() => return format!("\"{}\"", url.shown()),
             Ok(_) => &['?', '#'],
             Err(_) => &['/', '?', '#'],
         };
@@ -998,7 +997,7 @@ impl File {
                         let message = format!(
                             "{short}[{i}] = {written} is {short}[{j}] after normalization ({}); the second is \
                              ignored",
-                            shown(&u)
+                            u.shown()
                         );
                         let f = self.finding(&entry_key, Some(at), "duplicate-relay", message);
                         self.warnings.push(f);

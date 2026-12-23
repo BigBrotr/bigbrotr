@@ -55,11 +55,12 @@ impl Query {
         };
         lookup::relay_with(self.door(rest), url, &self.collect, Wall.now_ms(), &all)
             .await
+            .map(|doc| self.give(doc))
             .map_err(refused)
     }
 
     /// The page of the relays of `filter` after the cursor `after`, a `next` of this list
-    /// (docs/spec/api.md#res-relays). A cursor holds the value and the URL of the last item, so a relay whose value
+    /// (docs/spec/api.md#res-relays). A cursor holds the value and the place of the last item, so a relay whose value
     /// changes between two pages can come twice or not at all, and no page fails.
     pub async fn relays(
         &self,
@@ -74,6 +75,7 @@ impl Query {
         let (door, now_ms) = (self.door(rest), Wall.now_ms());
         lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
             .await
+            .map(|doc| self.give(doc))
             .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
@@ -103,6 +105,7 @@ impl Query {
         let door = self.door(Rest::of(budget));
         lookup::nip11(door, url, limit, after, Wall.now_ms())
             .await
+            .map(|doc| self.give(doc))
             .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
     }
 
@@ -115,6 +118,7 @@ impl Query {
     ) -> Result<Nip11VersionDoc, ReadError> {
         lookup::nip11_version(self.door(Rest::of(budget)), url, sha256)
             .await
+            .map(|doc| self.give(doc))
             .map_err(|e| match e {
                 LookupError::NotFound => from_lookup(e, Sought::Nip11),
                 e => of_relay(e, url, budget, vec![USE_SQL.to_owned()]),
@@ -135,6 +139,7 @@ impl Query {
         let door = self.door(Rest::of(budget));
         lookup::checks(door, url, filter, limit, after, Wall.now_ms())
             .await
+            .map(|doc| self.give(doc))
             .map_err(|e| {
                 let add = filter.kind.is_none().then_some("add type");
                 let fix = add.into_iter().chain(["narrow since/until", USE_SQL]);
@@ -156,6 +161,7 @@ impl Query {
         let door = self.door(Rest::of(budget));
         lookup::sessions(door, url, filter, limit, after, Wall.now_ms())
             .await
+            .map(|doc| self.give(doc))
             .map_err(|e| {
                 // `started` is no column of the key of `sessions`
                 let add = filter.method.is_none().then_some("add method");
@@ -218,12 +224,13 @@ impl Query {
     }
 
     /// The registry number and the URL of the canonical relay of `url`, any address of it; `NoRelay` for one that the
-    /// registry does not hold.
+    /// registry does not hold (`Door::finds`).
     pub(crate) async fn canonical(
         &self,
         url: &RelayUrl,
         rest: Rest,
     ) -> Result<(u32, String), LookupError> {
+        self.door(rest).finds(url)?;
         let sql = "SELECT id, argMax(url, discovered_at) FROM bigbrotr.relays WHERE id IN (\
                    SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays \
                    WHERE url = {relay:String}) GROUP BY id";
@@ -236,14 +243,27 @@ impl Query {
 
     /// The store of a lookup inside `rest`.
     pub(crate) fn door(&self, rest: Rest) -> Door<'_> {
-        Door::limited(
+        let rows = rest.budget.max_rows_to_read;
+        let door = Door::limited(
             &self.store,
             Limits {
-                max_rows_to_read: rest.budget.max_rows_to_read,
+                max_rows_to_read: (!self.limits_in_profile).then_some(rows),
                 max_time: rest.ends.saturating_duration_since(Instant::now()),
             },
-        )
+        );
+        if self.hides_paths {
+            door.hiding_paths()
+        } else {
+            door
+        }
     }
+}
+
+/// The value of the filter `country`, in any case: an ISO 3166 code of two letters.
+pub fn country_code(text: &str) -> Result<String, String> {
+    let is_code = text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic());
+    let code = is_code.then(|| text.to_ascii_uppercase());
+    code.ok_or_else(|| "not a country code of two letters, as DE".to_owned())
 }
 
 /// What is left of one request: each of its statements may read the rows of the budget, all of them together take its

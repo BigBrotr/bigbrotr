@@ -71,6 +71,10 @@ pub fn parse(text: &str) -> Result<Vec<Token>, BadLine> {
         if tokens.iter().any(|t| t.name == token.name) {
             return Err(bad("the name stands on an earlier line"));
         }
+        // A secret names one token, so it has one scope and one quota.
+        if tokens.iter().any(|t| t.secret == token.secret) {
+            return Err(bad("the secret stands on an earlier line"));
+        }
         tokens.push(token);
     }
     Ok(tokens)
@@ -178,7 +182,14 @@ mod tests {
             ("ops bbt_5ec4e7 +2G ops", "rows per minute"),
             ("ops bbt_5ec4e7 99999999999G ops", "rows per minute"),
             ("ops bbt_5ec4e7 unlimited admin", "a scope"),
-            ("first bbt_5ec4e7 unlimited ops", "earlier line"),
+            (
+                "first bbt_5ec4e7 unlimited ops",
+                "the name stands on an earlier line",
+            ),
+            (
+                "ops bbt_1 unlimited ops",
+                "the secret stands on an earlier line",
+            ),
         ] {
             let text = format!("# tokens\nfirst bbt_1 unlimited read\n{line}\n");
             let bad = parse(&text).unwrap_err();

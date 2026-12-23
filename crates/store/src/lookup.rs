@@ -24,11 +24,11 @@ mod relays;
 use std::fmt;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{
-    ChecksDoc, EventRelaysDoc, Nip11VersionDoc, Nip11VersionsDoc, Provenance, RelayCountsDoc, RelayDoc,
-    RelaysBy, RelaysDoc, SessionsDoc,
-};
 pub use bigbrotr_core::doc::RelayScope as Scope;
+use bigbrotr_core::doc::{
+    ChecksDoc, EventRelaysDoc, Nip11VersionDoc, Nip11VersionsDoc, Provenance, RelayCountsDoc,
+    RelayDoc, RelaysBy, RelaysDoc, SessionsDoc,
+};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
@@ -44,6 +44,7 @@ pub use addresses::{AddressCount, address_counts};
 pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates};
 pub use collection::Collections;
+pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
 pub use event::{Found, Plan};
 pub use evidence::{LimitedCount, limited_rounds};
@@ -264,6 +265,7 @@ pub async fn collected_id(
     collect: &Collect,
 ) -> Result<Option<u32>, LookupError> {
     let door = door.into();
+    door.finds(url)?;
     let one = async { Ok(registry::one(door.store, url.as_str()).await?) };
     let relay = door.within(one).await?.ok_or(LookupError::NoRelay)?;
     Ok(relay.is_collected(collect).then_some(relay.id))

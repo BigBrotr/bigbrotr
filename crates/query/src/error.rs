@@ -236,7 +236,9 @@ impl ReadError {
                 *what,
                 "Not found".to_owned(),
                 match what {
-                    Sought::Nip11 => "this relay never gave a NIP-11 document with this sha256".to_owned(),
+                    Sought::Nip11 => {
+                        "this relay never gave a NIP-11 document with this sha256".to_owned()
+                    }
                     what => format!(
                         "no {} with this reference, and the index is complete",
                         what.as_str()
@@ -245,7 +247,7 @@ impl ReadError {
                 Vec::new(),
             ),
             ReadError::NoRelay { url } => {
-                let url: String = url.as_str().chars().take(ECHO_CHARS).collect();
+                let url: String = url.shown().chars().take(ECHO_CHARS).collect();
                 ProblemDoc::not_found(
                     Sought::Relay,
                     "Not found".to_owned(),

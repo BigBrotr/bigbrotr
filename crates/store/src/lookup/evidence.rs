@@ -272,13 +272,20 @@ pub(super) async fn facts(
         .map_err(ch_error("read the census facts of the relays"))
 }
 
+/// An address, and the country where the census placed it.
+#[derive(clickhouse::Row, Deserialize)]
+struct Placed {
+    address: [u8; 16],
+    country: String,
+}
+
 /// The country of each address that the census placed outside the CDN ranges, by its newest `geo` row that ran, of any
 /// age: an address is looked up when it is new and when the edition of the database changes, not in every round
 /// (docs/spec/census.md#checks).
 pub(super) async fn countries(reads: &Reads<'_>) -> Result<HashMap<[u8; 16], String>, Error> {
-    let rows: Vec<([u8; 16], String)> = reads
+    let rows: Vec<Placed> = reads
         .query(&format!(
-            "SELECT g.address, p.country \
+            "SELECT g.address AS address, p.country AS country \
              FROM (SELECT assumeNotNull(ip) AS address, CAST(argMax(ifNull(ip_edition, ''), at) AS String) AS edition \
                    FROM checks WHERE type = 'geo' AND relay = 0 AND method < {COLLECT_METHOD} AND status != 'skip' \
                      AND ip IS NOT NULL GROUP BY address) AS g \
@@ -290,7 +297,7 @@ pub(super) async fn countries(reads: &Reads<'_>) -> Result<HashMap<[u8; 16], Str
         .fetch_all()
         .await
         .map_err(ch_error("read the countries of the addresses"))?;
-    Ok(rows.into_iter().collect())
+    Ok(rows.into_iter().map(|r| (r.address, r.country)).collect())
 }
 
 /// The `limited` rounds of 24 h of a set of relays, and the relays that had them.

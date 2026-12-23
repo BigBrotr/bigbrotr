@@ -6,7 +6,7 @@ use bigbrotr_core::doc::{
     SessionsDoc,
 };
 use bigbrotr_core::nip19::{Input, decode};
-use bigbrotr_query::{CheckFilter, RelayFilter, SessionFilter};
+use bigbrotr_query::{CheckFilter, RelayFilter, SessionFilter, country_code};
 
 use super::{Answer, clock};
 use crate::http::params::{self, Params};
@@ -34,7 +34,7 @@ fn matching(p: &mut Params) -> RelayFilter {
         nip: p.one("nip", params::number),
         software: p.one("software", text),
         requires: p.one("requires", params::word),
-        country: p.list("country", country),
+        country: p.list("country", country_code),
         q: p.one("q", text),
         ..RelayFilter::default()
     }
@@ -137,11 +137,4 @@ fn hash(text: &str) -> Result<[u8; 32], String> {
         Ok(Input::Hex(bytes)) => Ok(bytes.0),
         _ => Err("not 64 lower-case hex characters".to_owned()),
     }
-}
-
-/// An ISO 3166 code.
-fn country(text: &str) -> Result<String, String> {
-    let is_code = text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic());
-    let code = is_code.then(|| text.to_ascii_uppercase());
-    code.ok_or_else(|| "not a country code of two letters, as DE".to_owned())
 }

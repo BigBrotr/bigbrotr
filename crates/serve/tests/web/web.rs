@@ -1,11 +1,8 @@
-use std::sync::Arc;
-
 use askama::Template;
-use axum::Router;
 use axum::routing::get as on_get;
 use bigbrotr_core::PubKey;
 use bigbrotr_query::missing::{self, Reason};
-use bigbrotr_serve::http::{App, Asked, Problem, Routes};
+use bigbrotr_serve::http::{Asked, Problem, Routes};
 use bigbrotr_serve::web::blocks::{Notice, Source, Title, Tone};
 use bigbrotr_serve::web::chart::{self, Axis, Frame, Plot, Series, Tables, Value};
 use bigbrotr_serve::web::{self, Html, Page, Place, Reader, avatar, fmt, state};
@@ -146,7 +143,7 @@ fn blocks(written: &Written, reader: Reader) -> Html {
 /// Every page there is, with its texts of strangers: the answers of a serve to each address. #812, #810 and #815 add
 /// the event, author and relay pages.
 async fn pages(written: &Written) -> Vec<(String, Answer)> {
-    let mut router = web::router();
+    let mut pages = web::pages();
     for (path, reader) in [
         ("/probe/stranger", Reader::Stranger),
         ("/probe/visitor", Reader::Visitor),
@@ -159,16 +156,16 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
         ),
     ] {
         let page = blocks(written, reader);
-        router = router.route(path, on_get(async move || page));
+        pages = pages.public(path, on_get(async move || page));
     }
-    let router: Router<Arc<App>> = router
-        .route("/probe/events", on_get(async |_: Asked| Html::default()))
-        .route(
+    let pages = pages
+        .public("/probe/events", on_get(async |_: Asked| Html::default()))
+        .public(
             "/probe/problem/token",
             on_get(async || Problem::token_required()),
         )
-        .route("/probe/problem/busy", on_get(async || Problem::busy(7)))
-        .route(
+        .public("/probe/problem/busy", on_get(async || Problem::busy(7)))
+        .public(
             "/probe/problem/store",
             on_get(async || {
                 Problem::from(bigbrotr_query::ReadError::Store(
@@ -180,7 +177,7 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
             }),
         );
     let db = TempDb::unmigrated().await;
-    let addr = start(bare(&db).await, Routes::default(), router).await;
+    let addr = start(bare(&db).await, Routes::default(), pages).await;
     let encoded: String = written.name.bytes().map(|b| format!("%{b:02X}")).collect();
     let mut out = Vec::new();
     for target in [
@@ -415,7 +412,7 @@ fn avatar_from_pubkey() {
 #[tokio::test]
 async fn files_of_the_design_system() {
     let db = TempDb::unmigrated().await;
-    let addr = start(bare(&db).await, Routes::default(), web::router()).await;
+    let addr = start(bare(&db).await, Routes::default(), web::pages()).await;
     let page = get(addr, "/nothing").await;
     let css = tags(page.text())
         .into_iter()

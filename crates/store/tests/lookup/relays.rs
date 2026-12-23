@@ -2505,13 +2505,13 @@ async fn relay_links_follow_the_relay_path() {
             .iter()
             .find(|i| i.url == url(u).as_str())
             .unwrap();
-        assert_eq!(item.links.self_, path, "{u}");
+        assert_eq!(item.links.as_ref().unwrap().self_, path, "{u}");
         let doc = lookup::relay(&store, &url(u), &discovered(), NOW)
             .await
             .unwrap();
         assert_eq!(
-            [doc.links.checks, doc.links.docs, doc.links.sessions],
-            ["checks", "docs", "sessions"].map(|s| format!("{path}/-/{s}"))
+            [doc.links.checks, doc.links.nip11, doc.links.sessions],
+            ["checks", "nip11", "sessions"].map(|s| format!("{path}/-/{s}"))
         );
     }
 }

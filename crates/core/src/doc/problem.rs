@@ -163,6 +163,14 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "String")]
     pub methods: Option<String>,
+    /// `token-scope`: the scope that the resource needs.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "String")]
+    pub needs: Option<String>,
     /// Commands to go on, the most likely first.
     pub fix: Vec<String>,
     /// The `x-request-id` of the HTTP request; absent on the CLI.
@@ -188,6 +196,7 @@ impl ProblemDoc {
             available: None,
             recipe: None,
             methods: None,
+            needs: None,
             fix,
             request_id: None,
         }
