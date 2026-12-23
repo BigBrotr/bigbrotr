@@ -26,7 +26,8 @@ docker compose up -d
 ```
 
 `config env` can say that the folder is not mounted here, and print a `sudo install` line: the first command of the block has
-done that. The first backup starts by itself within a minute, and `status backup` says when it has ended.
+done that. The first backup starts by itself within a minute, and `status backup` says when it has ended: look again when
+it still says that there is none.
 
 A folder on the disk of the data is refused: it would be lost with the data.
 
@@ -113,7 +114,8 @@ services.
 rm secrets/ch_*
 ./bigbrotr init --secrets
 ./bigbrotr config env
-docker compose up -d --force-recreate
+docker compose down
+docker compose up -d
 ```
 
 **PostgreSQL.** The password also lives in the database, so a new file alone changes nothing, and no role can log in
@@ -128,7 +130,8 @@ docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -v ON_ERROR_STOP=1 
 \set pw `cat /run/secrets/pg_bigbrotr`
 ALTER ROLE bigbrotr PASSWORD :'pw';
 EOF
-docker compose up -d --force-recreate
+docker compose down
+docker compose up -d
 ```
 
 `./bigbrotr status` then has every role `running` again.

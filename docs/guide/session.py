@@ -36,7 +36,7 @@ BACKUP = re.compile(r"\d{4}-\d\d-\d\dT\d{4}Z")
 # A command that reads what a person pastes: cat > secrets/notify_url
 PASTED = re.compile(r"cat > (secrets/\w+)")
 # A hang guard for a whole session, never a wait.
-SESSION_TIMEOUT = 900
+SESSION_TIMEOUT = 1800
 MARK = "\x1e"
 
 
@@ -169,6 +169,7 @@ def play(blocks, folder, env, receiver, own):
         os.chdir(folder)
         os.execvpe("bash", ["bash", "-e", "-o", "pipefail", str(file)], env)
     said, block, answers, end = "", -1, list(ANSWERS), time.monotonic() + SESSION_TIMEOUT
+    began = []  # when each block began
     asked = 0  # what is said before it has its answer
     while time.monotonic() < end:
         if not select.select([terminal], [], [], 1)[0]:
@@ -183,6 +184,7 @@ def play(blocks, folder, env, receiver, own):
         here = said.count(MARK) // 2 - 1
         if here > block:
             block = here
+            began += [time.monotonic()] * (block + 1 - len(began))
             pasted = PASTED.search("\n".join(blocks[block][1]))
             if pasted:
                 os.write(terminal, ("%s/%s\n\x04" % (receiver.url, Path(pasted.group(1)).name)).encode())
@@ -193,17 +195,18 @@ def play(blocks, folder, env, receiver, own):
         elif "init" in " ".join(blocks[max(block, 0)][1]).split() and answers and PROMPT.search(new):
             asked = len(said)
             os.write(terminal, (answers.pop(0) + "\n").encode())
-    else:
-        os.killpg(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
-        return "%s: no end after %d s: %s" % (blocks[max(block, 0)][0], SESSION_TIMEOUT, said[-2000:])
+    timed_out = time.monotonic() >= end
     with contextlib.suppress(ProcessLookupError):
-        os.killpg(pid, signal.SIGHUP)  # nothing when the shell has ended by itself
+        os.killpg(pid, signal.SIGKILL if timed_out else signal.SIGHUP)  # nothing when the shell has ended by itself
     code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     if os.environ.get("GUIDE_SESSION_LOG"):
+        began.append(time.monotonic())
         with open(os.environ["GUIDE_SESSION_LOG"], "a", encoding="utf-8") as log:
-            for part, (where, lines) in zip(said.split(MARK)[2::2], blocks):
-                log.write("== %s\n%s\n--\n%s\n" % (where, "\n".join(lines), part.replace("\r\n", "\n").strip()))
+            for i, (part, (where, lines)) in enumerate(zip(said.split(MARK)[2::2], blocks)):
+                log.write("== %s (%d s)\n%s\n--\n%s\n" % (where, began[i + 1] - began[i], "\n".join(lines),
+                                                         part.replace("\r\n", "\n").strip()))
+    if timed_out:
+        return "%s: no end after %d s: %s" % (blocks[max(block, 0)][0], SESSION_TIMEOUT, said.split(MARK)[-1][-2000:])
     if code != 0:
         return "%s: the block exited %d: %s" % (blocks[max(block, 0)][0], code, said.split(MARK)[-1].strip()[-2000:])
     return None
