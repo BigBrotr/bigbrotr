@@ -50,7 +50,7 @@ use super::metrics::AdmitMetrics;
 use super::rows::Board;
 use super::scheduler::unserved::{Sums, Tallies, Tally};
 use super::scheduler::{fetch, share};
-use super::spot::{self, Claims, Named, Sampled, Stretch, Verdict};
+use super::spot::{self, AskedKinds, Claims, Named, Sampled, Stretch, Verdict};
 use super::stages::{self, Decided};
 use crate::config::WantedRows;
 use crate::metrics::{SpotKind, SpotResult};
@@ -1030,7 +1030,6 @@ impl Open {
             started: u64::try_from(self.started_ms / 1_000).unwrap_or(0),
             saturated,
             kinds: self.asked.kinds.clone(),
-            skipped: self.asked.skipped.clone(),
             named,
         }
     }
@@ -1295,7 +1294,7 @@ impl Stage {
                     open.walked = Some(Vec::new());
                 }
                 if o.method == Method::Neg {
-                    open.claims = Some(Claims::new(seed));
+                    open.claims = Some(Claims::new(seed, open.asked.kinds.clone()));
                 }
                 let (session, asked) = (o.session, o.asked);
                 let row = self.open_row(o);
@@ -2534,9 +2533,7 @@ pub(super) fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Map> {
 struct Asked {
     since: Option<u64>,
     until: Option<u64>,
-    kinds: Option<Vec<u16>>,
-    /// Runs `[first, last]` (docs/spec/collect.md#sessions, the key `skipped`).
-    skipped: Vec<(u16, u16)>,
+    kinds: AskedKinds,
 }
 
 impl Asked {
@@ -2544,7 +2541,7 @@ impl Asked {
         let Ok(serde_json::Value::Object(f)) = serde_json::from_str(filter) else {
             return Asked::default();
         };
-        let kinds = f.get("kinds").and_then(|k| k.as_array()).map(|ks| {
+        let asked = f.get("kinds").and_then(|k| k.as_array()).map(|ks| {
             ks.iter()
                 .filter_map(|k| u16::try_from(k.as_u64()?).ok())
                 .collect()
@@ -2552,11 +2549,13 @@ impl Asked {
         Asked {
             since: f.get("since").and_then(serde_json::Value::as_u64),
             until: f.get("until").and_then(serde_json::Value::as_u64),
-            kinds,
-            skipped: f
-                .get("skipped")
-                .and_then(|runs| serde_json::from_value(runs.clone()).ok())
-                .unwrap_or_default(),
+            kinds: AskedKinds {
+                asked,
+                skipped: f
+                    .get("skipped")
+                    .and_then(|runs| serde_json::from_value(runs.clone()).ok())
+                    .unwrap_or_default(),
+            },
         }
     }
 
@@ -2573,7 +2572,11 @@ impl Asked {
     fn matches(&self, e: &Event) -> bool {
         self.since.is_none_or(|s| e.created_at >= s)
             && self.until.is_none_or(|u| e.created_at <= u)
-            && self.kinds.as_ref().is_none_or(|k| k.contains(&e.kind.0))
+            && self
+                .kinds
+                .asked
+                .as_ref()
+                .is_none_or(|k| k.contains(&e.kind.0))
     }
 }
 

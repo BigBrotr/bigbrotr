@@ -814,6 +814,11 @@ wss://relay.example.org · relay 912 · paged
   socket    ● connected
   live      412 events/s · bucket 1,840 · read pauses today 41 s
   history   2.1 MB of credit in flight · 3.40 GB served today
+  host      requests today 8,204 (at most 20 a minute) · refusals today 0
+            no pause
+            new connections this hour 3 of 12 (host 7 of 60)
+  checks    spot checks today 6 passed · 0 failed
+            broad filters served · no depth limit
   cold      6.2 MB of 32 MB · oldest unconfirmed 2027-05-12 08:50:02 UTC
   wanted    0 ids
   invalid   none today
@@ -823,14 +828,7 @@ wss://relay.example.org · relay 912 · paged
   written   2027-05-12 08:53:58 UTC
 ```
 
-One group of facts a line, and one mark, that of the socket: `●` connected and `revisit`, `◌` before a probe, `○` `backoff` and `refused`, with the failed attempts, the next one and the last error; under those two the command `bigbrotr relay show 912`, by the number of the relay, because a URL can hold what a shell reads as more than text. `written` is the last write of the row. The host line and the checks line (#637) stand under `history`:
-
-```
-  host      requests 14 a minute of 20 · new connections this hour 3 of 12
-            (host 7 of 60) · refusals today 0 · no pause
-  checks    spot checks today 6 passed · 0 inconsistent
-            broad filters served · no depth limit
-```
+One group of facts a line, and one mark, that of the socket: `●` connected and `revisit`, `◌` before a probe, `○` `backoff` and `refused`, with the failed attempts, the next one and the last error; under those two the command `bigbrotr relay show 912`, by the number of the relay, because a URL can hold what a shell reads as more than text. `written` is the last write of the row. The host line counts what both roles and the CLI asked of the host against the limits of [collect.md#limits](collect.md#limits): `status` runs in a process of its own and sees the counts of the row, so it gives the requests of the day beside the most in any minute, and no rate. The checks line gives the spot checks of the day by result, `not checkable` only when there is one, then what the relay refuses: `broad filters refused`, and with a depth limit `no history before` its time.
 
 While `seen_on_no_other` is NULL ([#seen-on-no-other](#seen-on-no-other)) the line is `no other  not measured: collect does not ask this relay, or its sample holds fewer than 1,000 ids`, and the document of `--json` carries `null` ([cli.md#json-contract](cli.md#json-contract)). An installation that gets fewer than about 64,000 new bodies from live in 24 h (1,000 × 64; the sample varies with the key) shows this line all the time.
 

@@ -11,7 +11,7 @@ use bigbrotr_store::sql::{
     Body, Column, Connection, Estimate, Rows, SqlAnswer, SqlDoc, Summary, Written,
 };
 
-use super::form::{DOT, bytes, count, gb_short, second, span, table, thousands};
+use super::form::{Columns, DOT, bytes, count, gb_short, second, span, table, thousands};
 use super::inert::inert_line;
 use crate::cli::{Out, Style};
 
@@ -104,7 +104,12 @@ fn table_text(
         let right: Vec<usize> = (0..columns.len())
             .filter(|&i| columns[i].is_number())
             .collect();
-        table(&mut s, style, "", &header, &right, rows);
+        let columns = Columns {
+            header: &header,
+            right: &right,
+            ..Columns::default()
+        };
+        table(&mut s, style, "", &columns, rows);
     }
     if !style.quiet {
         // The rows of the answer, which a cut table shows only in part.
@@ -186,7 +191,12 @@ fn estimate(connection: &Connection, e: &Estimate, style: &Style) -> String {
             })
             .collect();
         let header = ["table", "rows", "parts", "marks"];
-        table(&mut s, style, "", &header, &[1, 2, 3], &rows);
+        let columns = Columns {
+            header: &header,
+            right: &[1, 2, 3],
+            ..Columns::default()
+        };
+        table(&mut s, style, "", &columns, &rows);
     }
     if !style.quiet {
         let [rows, parts, marks] = [e.rows, e.parts, e.marks].map(|n| count(style, n));
@@ -231,11 +241,13 @@ mod tests {
         tty: true,
         color: false,
         quiet: false,
+        width: 80,
     };
     const PIPE: Style = Style {
         tty: false,
         color: false,
         quiet: false,
+        width: 80,
     };
 
     fn connection() -> Connection {

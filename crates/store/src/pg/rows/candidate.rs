@@ -4,6 +4,8 @@
 use std::time::SystemTime;
 
 use bigbrotr_core::url::{RelayUrl, canonical};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
 use tokio_postgres::types::{FromSql, Type};
 
@@ -11,6 +13,9 @@ use super::{BoxError, Id, get, text_enum};
 use crate::{Error, pg_error};
 
 text_enum! {
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    #[schemars(rename = "CandidateStatus")]
     Status {
         Waiting = "waiting",
         Expired = "expired",

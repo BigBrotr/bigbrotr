@@ -264,20 +264,33 @@ This wait is beside the ladder of the live loop, with its own counts: the two sh
 Why a refusal never changes health: a rate limit is the relay operator's polite "slow down", not "down". Read as a failure, it makes a live relay `flaky`, `down` and `dormant`, and a retry every few seconds spends a new token each time and keeps the limit on. How common: the crawler of the test corpus, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 in three months (measured, test corpus 2026-03-15 to 2026-06-15).
 
 ```
-$ bigbrotr relay list --health down --sort since
-URL                       STATE   HEALTH  DOWN FOR  SOCKET   ATTEMPTS  NEXT  LAST ERROR
-wss://relay.example.net   active  down    6 d 23 h  backoff  58        4 h   tls: certificate expired
-wss://nostr.example.com   active  down    2 h 05 m  backoff  14        55 m  dns: NXDOMAIN
-wss://r.example.io        active  down    0 h 21 m  backoff  10        11 m  http 502 on upgrade
-… 64 more · active 1,812 (up 1,702 · flaky 42 · down 68) · dormant 412 · blocked 3
+$ bigbrotr relay list --health down
+URL                      STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
+wss://relay.example.net  ○ active  down    backoff        58  12-09 14:42
+  down since 2026-12-02 11:42 UTC · tls
+wss://nostr.example.com  ○ active  down    backoff        14  12-09 11:37
+  down since 2026-12-09 08:37 UTC · dns
+wss://r.example.io       ○ active  down    backoff        10  12-09 10:53
+  down since 2026-12-09 10:21 UTC · http
+… 65 more
+68 matching
+collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604
+paused (rate limit) 5 · refuse this installation 3
+candidates 1,184 (--candidates) · aliases 27 (--aliases)
 $ bigbrotr relay list --socket refused
-URL                       STATE   HEALTH  SOCKET   REFUSED FOR  NEXT  LAST REFUSAL
-wss://paid.example.org    active  up      refused  0 h 16 m     8 m   http 429 on upgrade · Retry-After 600
-wss://busy.example.com    active  up      refused  2 h 40 m     52 m  CLOSED rate-limited
-… 3 more · hosts paused 5 of 1,240
+URL                     STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
+wss://paid.example.org  ● active  up      refused         1  12-09 10:50
+  refused since 2026-12-09 10:26 UTC · http
+wss://busy.example.com  ● active  up      refused         5  12-09 11:34
+  refused since 2026-12-09 08:02 UTC · rate-limited
+… 3 more
+5 matching
+collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604
+paused (rate limit) 5 · refuse this installation 3
+candidates 1,184 (--candidates) · aliases 27 (--aliases)
 ```
 
-STATE and HEALTH come from the registry; SOCKET, ATTEMPTS, NEXT and the last error come from the per-relay status row that collect writes ([flow.md#status](flow.md#status)).
+STATE, HEALTH and the time of `down` come from the registry; SOCKET, ATTEMPTS, NEXT UTC, the time of the refusals and the last error come from the per-relay status row that collect writes ([flow.md#status](flow.md#status)). NEXT UTC is the end of the backoff, or of the pause of a refused host. The last error is its reason word; `relay show <relay> --checks` has the whole answer. In a pipe the fields of the second line are columns, and the times are whole instants.
 
 Tests: `retry::ladder` (case table: wait after n failures and t since the first), `retry::refused_never_changes_health`, `retry::retry_after_honoured` (a replay relay answers 429 with `Retry-After: 120`: no connection and no request from either role to that host for 120 s), `retry::pause_shared_by_roles`, `retry::notice_words`, `retry::violation_ladder`, `ladder::down_relays_free_months` and `ladder::violating_relays_free_months` (4 relays that fail, or end `violation`, at each history session, each with its gap in its own month of history: the 4 windows close, a fifth relay gets a fifth month, and each of the 4 gets the sessions of its wait, not one at each step of the plan), `retry::blocked_403_drops_actor` (a replay relay that answers 403 for 7 simulated days: the host pause is 86,400 s and collect drops the actor; one census check a day; an answer that is not a 403 gives it back; a relay of the same host whose live socket delivers keeps it), `evidence::collect_rows_are_checks` (every new connection of collect writes one `open` row, every new live connection one `read` row, every 5-min bucket with a delivery one `live` row; the census recomputes health from `checks` and `rounds` alone).
 
@@ -546,8 +559,8 @@ A session claims two kinds of fact about a relay: "it has E" (an `EVENT`, a NIP-
 
 | Claim | Sample (at most 20, random; all if fewer) | Asked | Fails when | Result |
 |---|---|---|---|---|
-| NIP-77 need: "I have E" | need ids whose body is known | `REQ {"ids":[…]}`, up to 3 attempts; when a sampled id is still not served, up to 5,000 more of them in the same way | the ids not served make the unserved ids too many ([#nip77](#nip77), "Unserved ids") | `violation` |
-| NIP-77 have: "I no longer have E" | have ids | `REQ {"ids":[…]}`, once | a sampled id is served | `inconsistent` |
+| NIP-77 need: "I have E" | need ids whose body is known, of an asked kind that is not at `skip` | `REQ {"ids":[…]}`, up to 3 attempts; when a sampled id is still not served, up to 5,000 more of them in the same way | the ids not served make the unserved ids too many ([#nip77](#nip77), "Unserved ids") | `violation` |
+| NIP-77 have: "I no longer have E" | have ids of an asked kind that is not at `skip` | `REQ {"ids":[…]}`, once | a sampled id is served | `inconsistent` |
 | REQ walk: "nothing more in this stretch" | the missing known ids: known ids of that relay in the walked stretch, of an asked kind that is not at `skip`, that the walk did not return | `REQ {"ids":[…]}`, once, at the end of the walk, every 100 pages (start value), and when the credit stops the next page | a sampled id is served | `inconsistent` |
 | REQ walk and NIP-77: "absence of ids held elsewhere" | ids of the window, of an asked kind that is not at `skip`, that the archive holds from other relays (the most replicated first) and that are in neither the relay's local set, its need list, nor the walk's pages | `REQ {"ids":[…]}`, once: with each check of the missing known ids of a walk, for the same stretch, and right after a reconciliation ends | a sampled id is served | `inconsistent` |
 | deletion: "I no longer have E" after its author's request (v0.8) | targets that this relay held when it first gave the request (a sighting of the target there before that one, and no removal in force then, [data.md#presence](data.md#presence)), of a kind 5 or kind 62 request of the same author that this relay served: the `e` targets but those of kind 5 or 62, on which a kind 5 has no effect (NIP-09, NIP-62), the versions of an `a` target at or before the request, and for a kind 62 scoped to the relay or to all relays the author's events at or before it (at most 20, random) | `REQ {"ids":[…]}`, once, at the first history session of the relay at least 1 h (start value) after the request's first sighting there | never: it measures compliance, it tests no claim of the session | `samples` rows of claim `deleted_target` only ([statistics.md#deletion-compliance](statistics.md#deletion-compliance)) |

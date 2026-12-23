@@ -29,7 +29,7 @@ use serde::Deserialize;
 
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
-use crate::filter::{Filter, invalid};
+use crate::filter::{Filter, coordinate_text, invalid};
 use crate::slice::{Slice, Slicer};
 use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad};
 
@@ -188,6 +188,23 @@ fn coordinate(c: &Coordinate) -> Coordinates {
     (c.kind.0, hex::encode(c.pubkey.0), d)
 }
 
+/// What a filter asks for by name and one read did not find.
+#[derive(Default)]
+struct Absent {
+    ids: Vec<EventId>,
+    /// `kind:pubkey:d`.
+    coordinates: Vec<String>,
+    /// The look at `id_index` before the read of the ids.
+    before: Option<Look>,
+}
+
+/// The current version of a coordinate, its whole id as `idp` of its key range.
+#[derive(Clone, Debug)]
+struct Current {
+    coordinate: Coordinates,
+    body: Loc,
+}
+
 impl Version {
     fn coordinate(&self) -> Coordinates {
         let d =
@@ -257,6 +274,15 @@ struct Source {
     bytes: usize,
     /// The table that can lack the row of an event of the walk.
     locator: Option<Locator>,
+}
+
+/// What one request read for its page.
+pub(crate) struct Read {
+    pub(crate) items: Vec<EventItem>,
+    /// `not_found` of docs/spec/api.md#res-events.
+    pub(crate) not_found: Option<Vec<String>>,
+    /// The position that `next` holds.
+    pub(crate) next: Option<Key>,
 }
 
 /// One request on a path that reads newest first.
@@ -365,6 +391,8 @@ pub(crate) struct Reads<'q> {
     kept: u64,
     /// The addresses of the relay of the filter (the relay map), read once.
     relay: Vec<u32>,
+    /// What `current_versions` found, read once.
+    current: Option<Vec<Current>>,
     /// The end of the time of the budget.
     deadline: Instant,
 }
@@ -413,11 +441,11 @@ fn param_bytes(values: &[String]) -> usize {
         .fold(1, usize::saturating_add)
 }
 
-/// What narrows `f`, for a `422` of a page by `created_at` or of a count. Every id and every address is looked up before
+/// What narrows `f`, for a `422` of a page by `created_at` or of a count. Every id and every coordinate is looked up before
 /// another field drops a row, so only fewer of them cost less.
 fn fix(f: &Filter) -> Vec<String> {
     let mut fix = Vec::new();
-    if f.ids.is_empty() && f.addresses.is_empty() {
+    if f.ids.is_empty() && f.coordinates.is_empty() {
         if f.authors.is_empty() {
             fix.push("add authors");
         }
@@ -429,8 +457,8 @@ fn fix(f: &Filter) -> Vec<String> {
     if f.ids.len() > 1 {
         fix.push("fewer ids");
     }
-    if f.addresses.len() > 1 {
-        fix.push("fewer addresses");
+    if f.coordinates.len() > 1 {
+        fix.push("fewer coordinates");
     }
     fix.push(USE_SQL);
     fix.into_iter().map(str::to_owned).collect()
@@ -467,29 +495,38 @@ impl<'q> Reads<'q> {
             spent: 0,
             kept: 0,
             relay: Vec::new(),
+            current: None,
             deadline: Instant::now() + budget.max_time,
         }
     }
 
-    /// The page of `f` after `page`, newest first, and the position of its last item when a next page is there.
+    /// The page of `f` after `page`, newest first; `next` is the position of its last item when a next page is there.
     pub(crate) async fn by_created_at(
         mut self,
         f: &Filter,
         page: Option<Key>,
-    ) -> Result<(Vec<EventItem>, Option<Key>), ReadError> {
+    ) -> Result<Read, ReadError> {
         let limit = usize::from(f.limit);
-        if limit == 0 {
-            return Ok((Vec::new(), None));
-        }
         self.keep_for_marks();
         let mut rows: Vec<Body> = Vec::new();
-        // one row more than the page shows whether a next page is there
-        self.walk(f, page, Some(limit + 1), |more| rows.extend(more))
-            .await?;
-        let next = if rows.len() > limit {
-            Some(rows[limit - 1].key()?)
+        if limit > 0 {
+            // one row more than the page shows whether a next page is there
+            self.walk(f, page, Some(limit + 1), |more| rows.extend(more))
+                .await?;
+        }
+        let shown: HashSet<&str> = rows.iter().map(|b| b.id.as_str()).collect();
+        let absent = if limit > 0 && page.is_none() && f.is_of_ids_alone() {
+            // The walk read all of them, and proved each miss: an event that arrives now is no part of this page.
+            Some(Absent {
+                ids: not_in(&f.ids, &shown).copied().collect(),
+                ..Absent::default()
+            })
         } else {
-            None
+            self.absent(f, &shown).await?
+        };
+        let next = match limit.checked_sub(1) {
+            Some(last) if rows.len() > limit => Some(rows[last].key()?),
+            _ => None,
         };
         rows.truncate(limit);
         let marks = self
@@ -497,7 +534,77 @@ impl<'q> Reads<'q> {
             .await?;
         let items = rows.into_iter().zip(marks);
         let items = items.map(|(body, marks)| body.item(marks, None));
-        Ok((items.collect::<Result<_, _>>()?, next))
+        let items: Vec<EventItem> = items.collect::<Result<_, _>>()?;
+        Ok(Read {
+            not_found: self.not_found(absent, &items).await?,
+            items,
+            next,
+        })
+    }
+
+    /// The asked ids and coordinates of `f` with no stored event; `None` for a filter with neither. The ids of `shown` are
+    /// known to be stored. Another field, the cursor or a later page can hold the others back, so they are read by the id
+    /// alone.
+    async fn absent(
+        &mut self,
+        f: &Filter,
+        shown: &HashSet<&str>,
+    ) -> Result<Option<Absent>, ReadError> {
+        if f.ids.is_empty() && f.coordinates.is_empty() {
+            return Ok(None);
+        }
+        let mut absent = Absent::default();
+        let others = Filter {
+            ids: not_in(&f.ids, shown).copied().collect(),
+            ..Filter::default()
+        };
+        if !others.ids.is_empty() {
+            absent.before = Some(self.q.look(Locator::IdIndex).await?);
+            let stored = self.stored(&others).await.map_err(|e| match e {
+                ReadError::QueryTooBroad { budget, cause, .. } => ReadError::QueryTooBroad {
+                    budget,
+                    cause,
+                    fix: fix(f),
+                },
+                e => e,
+            })?;
+            let stored: HashSet<&str> = stored.iter().map(Id::id).collect();
+            absent.ids = not_in(&others.ids, &stored).copied().collect();
+        }
+        if !f.coordinates.is_empty() {
+            let current = self.current_versions(f).await?;
+            let stored: HashSet<&Coordinates> = current.iter().map(|c| &c.coordinate).collect();
+            let of = f.coordinates.iter();
+            let of = of.filter(|c| !stored.contains(&coordinate(c)));
+            absent.coordinates = of.map(coordinate_text).collect();
+        }
+        Ok(Some(absent))
+    }
+
+    /// The ids of the stored events of `f`, a filter of ids alone.
+    async fn stored(&mut self, f: &Filter) -> Result<Vec<Id>, ReadError> {
+        let locs = self.locs(f).await?;
+        self.bodies(f, None, &locs, &Member::Filter).await
+    }
+
+    /// The `not_found` of a page: `absent` without the ids that the page has. `503 index-incomplete` when `id_index` did
+    /// not hold every stored event: an id is then missed, not absent.
+    async fn not_found(
+        &self,
+        absent: Option<Absent>,
+        items: &[EventItem],
+    ) -> Result<Option<Vec<String>>, ReadError> {
+        let Some(absent) = absent else {
+            return Ok(None);
+        };
+        let shown: HashSet<&str> = items.iter().map(|i| i.event.id.as_str()).collect();
+        let ids: Vec<String> = not_in(&absent.ids, &shown)
+            .map(|id| hex::encode(id.0))
+            .collect();
+        if let (Some(before), false) = (&absent.before, ids.is_empty()) {
+            self.q.missed(before).await?;
+        }
+        Ok(Some([ids, absent.coordinates].concat()))
     }
 
     /// The number of the distinct events of `f`.
@@ -523,7 +630,7 @@ impl<'q> Reads<'q> {
         }
         match self.plan {
             Plan::IdIndex => take(self.by_ids(f, page).await?),
-            Plan::Address => take(self.by_addresses(f, page).await?),
+            Plan::Address => take(self.by_coordinates(f, page).await?),
             Plan::EventsKey
             | Plan::ByAuthor
             | Plan::Tags
@@ -886,7 +993,7 @@ impl<'q> Reads<'q> {
         }
     }
 
-    /// `ids`: their `id_index` rows, then their bodies; with `addresses` too, only the bodies that are the current
+    /// `ids`: their `id_index` rows, then their bodies; with `coordinates` too, only the bodies that are the current
     /// version of an asked coordinate. A miss in an incomplete `id_index` is `503 index-incomplete`: the record may
     /// hold the event.
     async fn by_ids<T: Item>(
@@ -895,10 +1002,7 @@ impl<'q> Reads<'q> {
         page: Option<Key>,
     ) -> Result<Vec<T>, ReadError> {
         let before = self.q.look(Locator::IdIndex).await?;
-        let prefixes: Vec<String> = f.ids.iter().map(|i| hex::encode(&i.0[..8])).collect();
-        let sql = id_index(&prefixes);
-        self.estimate(&sql, f).await?;
-        let locs: Vec<Loc> = self.fetch(&sql, f).await?;
+        let locs = self.locs(f).await?;
         let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
         let missed = f
             .ids
@@ -908,13 +1012,13 @@ impl<'q> Reads<'q> {
             self.q.missed(&before).await?;
         }
         let mut rows: Vec<T> = self.bodies(f, page, &locs, &Member::Filter).await?;
-        if !f.addresses.is_empty() && !rows.is_empty() {
-            // no key range of this path reads `addresses`, and no column holds "current": the winners decide
+        if !f.coordinates.is_empty() && !rows.is_empty() {
+            // no key range of this path reads `coordinates`, and no column holds "current": the winners decide
             let current: HashSet<String> = self
                 .current_versions(f)
                 .await?
                 .into_iter()
-                .map(|l| l.idp)
+                .map(|c| c.body.idp)
                 .collect();
             rows.retain(|r| current.contains(r.id()));
         }
@@ -922,26 +1026,38 @@ impl<'q> Reads<'q> {
         self.seen_on_relay(f, rows).await
     }
 
-    /// `addresses`: the current version of each coordinate, then the bodies of these winners under the whole filter.
-    async fn by_addresses<T: Item>(
+    /// The `id_index` rows of the ids of `f`.
+    async fn locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
+        let prefixes: Vec<String> = f.ids.iter().map(|i| hex::encode(&i.0[..8])).collect();
+        let sql = id_index(&prefixes);
+        self.estimate(&sql, f).await?;
+        self.fetch(&sql, f).await
+    }
+
+    /// `coordinates`: the current version of each, then the bodies of these winners under the whole filter.
+    async fn by_coordinates<T: Item>(
         &mut self,
         f: &Filter,
         page: Option<Key>,
     ) -> Result<Vec<T>, ReadError> {
         let current = self.current_versions(f).await?;
-        let ids: Vec<String> = current.iter().map(|l| l.idp.clone()).collect();
-        let rows = self.bodies(f, page, &current, &Member::Ids(&ids)).await?;
+        let locs: Vec<Loc> = current.into_iter().map(|c| c.body).collect();
+        let ids: Vec<String> = locs.iter().map(|l| l.idp.clone()).collect();
+        let rows = self.bodies(f, page, &locs, &Member::Ids(&ids)).await?;
         self.estimate_seen(f, &rows).await?;
         self.seen_on_relay(f, rows).await
     }
 
-    /// The key of the current version of each coordinate of `f.addresses`, its whole id as `idp`: the versions of
+    /// The current version of each coordinate of `f`: the versions of
     /// each (kind, pubkey) from the key of `events`, the arrival of each version of an asked coordinate from the key
     /// of `sightings`, then the winner of each coordinate (docs/spec/data.md#current-state, future rule included). A
     /// few statements for any number of coordinates, each estimated and bounded as every read of the path.
-    async fn current_versions(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
+    async fn current_versions(&mut self, f: &Filter) -> Result<Vec<Current>, ReadError> {
+        if let Some(current) = &self.current {
+            return Ok(current.clone());
+        }
         let mut pairs: Vec<(u16, String)> = f
-            .addresses
+            .coordinates
             .iter()
             .map(|c| (c.kind.0, hex::encode(c.pubkey.0)))
             .collect();
@@ -963,7 +1079,7 @@ impl<'q> Reads<'q> {
             self.estimate(&sql, f).await?;
             versions.extend(self.fetch::<Version>(&sql, f).await?);
         }
-        let asked: HashSet<Coordinates> = f.addresses.iter().map(coordinate).collect();
+        let asked: HashSet<Coordinates> = f.coordinates.iter().map(coordinate).collect();
         versions.retain(|v| asked.contains(&v.coordinate()));
         let mut arrivals: HashMap<String, i64> = HashMap::new();
         for chunk in versions.chunks(TERMS) {
@@ -979,15 +1095,20 @@ impl<'q> Reads<'q> {
             self.estimate(&sql, f).await?;
             arrivals.extend(self.fetch::<(String, i64)>(&sql, f).await?);
         }
-        Ok(current(&versions, &arrivals)
+        let current: Vec<Current> = current(&versions, &arrivals)
             .into_iter()
-            .map(|v| Loc {
-                kind: v.kind,
-                created_at: v.created_at,
-                pk: prefix(&v.pk),
-                idp: v.id.clone(),
+            .map(|v| Current {
+                coordinate: v.coordinate(),
+                body: Loc {
+                    kind: v.kind,
+                    created_at: v.created_at,
+                    pk: prefix(&v.pk),
+                    idp: v.id.clone(),
+                },
             })
-            .collect())
+            .collect();
+        self.current = Some(current.clone());
+        Ok(current)
     }
 
     /// The bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`, in page order, each read
@@ -1197,6 +1318,13 @@ impl<'q> Reads<'q> {
             }),
         }
     }
+}
+
+/// The ids of `asked` that are not in `known` (lower-case hex), in their order.
+fn not_in<'a>(asked: &'a [EventId], known: &HashSet<&str>) -> impl Iterator<Item = &'a EventId> {
+    asked
+        .iter()
+        .filter(|id| !known.contains(hex::encode(id.0).as_str()))
 }
 
 /// The read of the `id_index` rows of these id prefixes (16 hex characters each).

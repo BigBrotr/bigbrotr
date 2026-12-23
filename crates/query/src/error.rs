@@ -357,7 +357,7 @@ mod tests {
     // `invalid-filter` example and the echo rule of docs/spec/api.md#errors.
     #[test]
     fn invalid_filter_errors() {
-        let problem = |json: &str| Filter::parse(json.as_bytes()).unwrap_err().problem();
+        let problem = |json: &str| Filter::parse(json.as_bytes(), 0).unwrap_err().problem();
         let documented: ProblemDoc = serde_json::from_str(example(
             "$ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'",
         ))

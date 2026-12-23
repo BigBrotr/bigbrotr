@@ -3,7 +3,7 @@ use serde_json::json;
 use super::*;
 
 fn filter(json: serde_json::Value) -> Filter {
-    match Filter::parse(json.to_string().as_bytes()) {
+    match Filter::parse(json.to_string().as_bytes(), 0) {
         Ok(f) => f,
         Err(e) => panic!("{json} gave {e:?}"),
     }
@@ -56,7 +56,7 @@ fn bound_to_filter() {
         json!({ "kinds": [1], "#t": ["nostr"], "limit": 20, "since": 10 }),
         json!({ "kinds": [1, 7], "#t": ["nostr", "x"], "limit": 20, "since": 10 }),
         json!({ "kinds": [1, 7], "#r": ["nostr"], "limit": 20, "since": 10 }),
-        json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 20, "since": 10, "order": "arrival" }),
+        json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 20, "since": 10, "sort": "arrived_ms" }),
         json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 20, "since": 10, "until": 99 }),
     ] {
         assert!(
@@ -186,4 +186,50 @@ fn base64url() {
     let all: Vec<u8> = (0..=255).collect();
     assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
     assert_eq!(from_b64url(&b64url(&all)), Some(all));
+}
+
+// Property: the cursor of a filter with a span holds the window of page 1, and gives it to the same filter an hour
+// later; one of `now` holds the end at which its walk began. A cursor without those instants, or with others than the
+// filter has, is no cursor of its page, and a filter of instants alone has none. Source of truth:
+// docs/spec/api.md#pagination ("All pages of a walk have one window").
+#[test]
+fn holds_the_window_of_page_one() {
+    let at = |json: &serde_json::Value, hours: i64| {
+        let now_ms = 1_796_812_937_104 + hours * 3_600_000;
+        Filter::parse(json.to_string().as_bytes(), now_ms).unwrap()
+    };
+    let span = json!({ "kinds": [1], "since": "24h", "until": "2h" });
+    let (one, later) = (at(&span, 0), at(&span, 1));
+    assert_eq!(
+        (one.since, one.until),
+        (Some(1_796_726_537), Some(1_796_805_737))
+    );
+    assert_ne!(one.since, later.since);
+    let next = Cursor::after(&one, key());
+    let cursor = Cursor::parse(&next.to_string()).unwrap();
+    assert_eq!(cursor.key(&later).unwrap(), key());
+    assert_eq!(cursor.window(&later), one);
+    // the page after it has the same window
+    let again = Cursor::after(&cursor.window(&later), key());
+    assert_eq!(again.to_string(), next.to_string());
+
+    let now = json!({ "sort": "arrived_ms", "arrived_since": "now" });
+    let cursor = Cursor::after(&at(&now, 0), key());
+    assert_eq!(cursor.window(&at(&now, 1)).arrived_since, Some(key().at));
+
+    let hash = hex::encode(one.hash());
+    let by_hand = |b: serde_json::Value| {
+        let wire = json!({ "k": [7, "cd".repeat(32)], "f": hash, "b": b });
+        Cursor::parse(&b64url(wire.to_string().as_bytes()))
+    };
+    for b in [json!([]), json!([1]), json!([1, 2, 3])] {
+        let cursor = by_hand(b.clone()).unwrap();
+        assert!(
+            matches!(cursor.key(&one), Err(ReadError::InvalidFilter { .. })),
+            "{b}"
+        );
+    }
+    assert!(by_hand(json!([-1, 2])).is_err());
+    let instants = at(&json!({ "kinds": [1], "since": 10 }), 0);
+    assert!(Cursor::after(&instants, key()).bounds.is_empty());
 }
