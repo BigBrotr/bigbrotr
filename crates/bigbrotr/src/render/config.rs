@@ -15,7 +15,9 @@ use crate::cli::Style;
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
-use crate::doc::{ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, Threshold};
+use crate::doc::{
+    ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, RankPlan, RankPublishPlan, Threshold,
+};
 
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
 const VALUE: usize = 16;
@@ -200,9 +202,13 @@ fn value_text(v: &Setting, relays: &str, style: &Style) -> (String, Vec<String>)
         ("census.canary", Value::Array(list)) if list.is_empty() => {
             "none → a pool of 9 active relays, 3 per probe".to_owned()
         }
-        ("census.canary" | "census.publish.relays", Value::Array(list)) if style.tty => {
+        ("census.canary" | "census.publish.relays" | "rank.publish.relays", Value::Array(list))
+            if style.tty =>
+        {
             first_items("relay", &texts(list))
         }
+        ("rank.seeds", Value::Array(list)) if list.is_empty() => "none: no ranking".to_owned(),
+        ("rank.seeds", Value::Array(list)) if style.tty => plural(list.len(), "key"),
         (_, Value::Array(list)) => texts(list).join(if style.tty { ", " } else { "," }),
         // The day that a duration means today.
         ("collect.since", Value::String(day)) if *day != v.written => {
@@ -258,6 +264,9 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     summary(s, style, "relays see", &lines(&see));
     if style.tty {
         shares(s, doc, style);
+    }
+    if let Some(rank) = &doc.rank {
+        ranking(s, rank, style);
     }
     for note in &doc.notes {
         summary(s, style, "note", &lines(&note.replacen("; ", ";\n", 1)));
@@ -401,6 +410,13 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             gb(m.fixed_bytes - m.tor_bytes - GIB),
         ),
     ];
+    let memory = memory.into_iter().chain((m.rank_bytes > 0).then(|| {
+        format!(
+            "(maintain with {} for the ranking, 1/16 of memory)",
+            gb(m.rank_bytes)
+        )
+    }));
+    let memory: Vec<String> = memory.collect();
     summary(s, style, "memory", &memory);
 
     let reserve = c.sockets.saturating_mul(c.socket_bytes);
@@ -513,6 +529,97 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     }
 }
 
+/// The view of the seeds and what `[rank.publish]` does with it, one line for each question of
+/// docs/spec/nip85.md#enable. On a terminal the lines stand under one heading, in a pipe each names it.
+fn ranking(s: &mut String, rank: &RankPlan, style: &Style) {
+    let hash = &rank.seeds_sha256;
+    let seeds = format!(
+        "{}{DOT}sha256 {}…{}{DOT}algorithm {}",
+        plural(usize::try_from(rank.seeds).unwrap_or(usize::MAX), "key"),
+        &hash[..4],
+        &hash[hash.len() - 4..],
+        rank.algorithm
+    );
+    let floor = match (rank.floor, rank.last_run) {
+        (Some(floor), Some(run)) => {
+            format!(
+                "{} keys above the uniform score in run {run}",
+                thousands(floor)
+            )
+        }
+        _ => "not known: no run has converged, or the runs were not read".to_owned(),
+    };
+    let mut lines = vec![("seeds", vec![seeds])];
+    if let Some(publish) = &rank.publish {
+        lines.insert(
+            0,
+            (
+                "effect",
+                vec![
+                    "maintain signs NIP-85 assertions of the floor set after each run: yes"
+                        .to_owned(),
+                ],
+            ),
+        );
+        let mode = publish.secret_mode.as_deref().unwrap_or("not known");
+        lines.insert(
+            1,
+            (
+                "secret",
+                vec![format!(
+                    "nip85_key (BIGBROTR_NIP85_KEY_FILE){DOT}mode {mode}"
+                )],
+            ),
+        );
+        lines.extend(published(publish));
+    }
+    lines.push(("floor", vec![floor]));
+    if style.tty {
+        let _ = writeln!(s, "ranking");
+    }
+    for (label, text) in lines {
+        let label = if style.tty {
+            format!("  {label}")
+        } else {
+            format!("ranking {label}")
+        };
+        summary(s, style, &label, &text);
+    }
+}
+
+/// The key that signs, and where its events go.
+fn published(publish: &RankPublishPlan) -> [(&'static str, Vec<String>); 3] {
+    let mut service = vec![publish.service_key.clone()];
+    service.extend(
+        publish
+            .service_key_new
+            .iter()
+            .map(|why| format!("(new: {why})")),
+    );
+    let mut pushed = Vec::new();
+    match (publish.relays.as_slice(), publish.first_push_events) {
+        ([], _) => pushed.push("none ([rank.publish] relays is empty)".to_owned()),
+        (relays, first) => {
+            let relays: Vec<&str> = relays.iter().map(String::as_str).collect();
+            pushed.push(first_items("relay", &relays));
+            if let (Some(events), Some(bytes)) = (first, publish.first_push_bytes) {
+                pushed.push(format!(
+                    "first push {} events, about {} (estimate)",
+                    thousands(events),
+                    about_bytes(bytes)
+                ));
+                pushed.push("then the daily change set".to_owned());
+            }
+        }
+    }
+    let served = "no: the relay interface comes with v0.9".to_owned();
+    [
+        ("service", service),
+        ("served", vec![served]),
+        ("pushed", pushed),
+    ]
+}
+
 /// The bytes of an event, what the record takes on the disk and when history stops, by the header of the seed list;
 /// `free_known`: the free space of the data folder is.
 fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
@@ -590,6 +697,7 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
     for (k, v) in [
         ("memory.fixed_bytes", m.fixed_bytes),
         ("memory.tor_bytes", m.tor_bytes),
+        ("memory.rank_bytes", m.rank_bytes),
         ("memory.clickhouse_bytes", m.clickhouse_bytes),
         ("memory.collect_bytes", m.collect_bytes),
         ("memory.serve_bytes", m.serve_bytes),

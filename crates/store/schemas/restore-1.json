@@ -44,6 +44,13 @@
       "format": "uint64",
       "minimum": 0
     },
+    "publication_off": {
+      "description": "The publications that the file of the backup has on and the written one off: `NIP-66`, `NIP-85`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PublicationOff"
+      }
+    },
     "reconcile": {
       "$ref": "#/$defs/ReconcileDoc"
     },
@@ -92,7 +99,8 @@
     "reconcile",
     "scrub",
     "orphans_removed",
-    "days_marked"
+    "days_marked",
+    "publication_off"
   ],
   "$defs": {
     "Copied": {
@@ -146,6 +154,24 @@
       "required": [
         "checked",
         "moved_back"
+      ]
+    },
+    "PublicationOff": {
+      "description": "A publication that waits for the operator (docs/spec/deploy.md#restore).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "`NIP-66` or `NIP-85`.",
+          "type": "string"
+        },
+        "table": {
+          "description": "The table whose `enabled` turns it on again: `[census.publish]`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "table"
       ]
     },
     "ReconcileDoc": {

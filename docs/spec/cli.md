@@ -391,7 +391,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 5a71497a
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 3ba7f164
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -488,7 +488,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 150d378d
+✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 3a06e64f
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1507,6 +1507,7 @@ cursors    3,604 rebuilt from sessions · newest acknowledged 2027-05-16T09:11:0
 scrub      sample of 100,000 events: id ✓ signature ✓
 orphans    1,204 events without a restored sighting removed (written after sightings was copied); collect fetches them again
 config     wrote bigbrotr.toml.restored (the file of the backup); compare, then: mv bigbrotr.toml.restored bigbrotr.toml
+publish    off after the restore: NIP-66, NIP-85; to publish again: enabled = true in [census.publish], [rank.publish]
 derived    no backup holds the locators: maintain rebuilds each one whole,
            id_index first; until then a search that misses answers "index
            incomplete", never "not found"
@@ -1515,8 +1516,9 @@ derived    no backup holds the locators: maintain rebuilds each one whole,
 ✓ restored in 3 h 27 min · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor
 Events after 2027-05-16 09:11 are fetched again from the relays; their first_seen will be the new arrival time.
 What a prune removed or lowered after that time is back: run those prunes again.
-NIP-66 publishing stays off until you turn it on again.
 ```
+
+The line `publish` is there when the file of the backup has a publication on (`publication_off` in `--json`): the written file has it off ([deploy.md#restore](deploy.md#restore)).
 
 With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line, and from v0.4 `statistics_queued` the statistics tables whose rebuild it queued ([deploy.md#restore](deploy.md#restore) step 8; before v0.4, and for a backup with no such table, the line `derived` names the locators only). `backup list` lists the backups at the target; with `--from URL` it lists a target that `.env` does not name yet, on a new host. With no target set and no `--from` it exits 2 with the problem `no-backup-target`: `no backup target is set: BIGBROTR_BACKUP_URL in .env is empty` and the two steps that set one, as every other command that needs the target. `restore --dry-run` makes every check up to the question, prints the plan (the backup, its partitions and size, the engines, both empty) and writes nothing, the named collection neither; `--json` prints it as `bigbrotr.restore.plan/1`. It needs no `--confirm`, and refuses what the restore refuses. A `restore` that finds the rows of a restore that stopped says so: `a restore of 2027-05-16T0911Z stopped here. A restore does not continue`, with the way on: `docker compose down`, delete the data folder of the restore (`BIGBROTR_DATA` in `.env`, `./data` by default), `bigbrotr config env`, start the engines, run it again. It knows by its mark, the PostgreSQL table `restore_mark` with the id of the backup, which `restore` makes in the transaction of its first rows and drops with its last write; no schema file has it. While the mark is there and no restore runs, the record is a part of the backup: `doctor` finds a problem, and `backup run`, `backup verify` and `migrate` are refused with exit 2 and the same text. Every role waits for `migrate`, so none starts on such a record. While `BIGBROTR_BACKUP_URL` is not set, `--from` takes an `s3://` URL (a `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`); once it is set, `--from` names that target or is refused with exit 2 before any write: that is the target of the host, which maintain backs up to and writes into the one collection `bb_backup` of the host before each backup. Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
 
@@ -1631,6 +1633,8 @@ identity  npub1q8u0…k2xd
           keep a copy off this host: it is never in a backup
 probe     none
           made by: bigbrotr key new probe, when [census] write_probe = true
+nip85     none
+          made by: bigbrotr key new nip85
 $ ./bigbrotr key new probe                # write_probe = true
 ✓ new probe key
   npub1w5fk…3tza
@@ -1643,6 +1647,7 @@ $ ./bigbrotr key new nip85                # v0.10
   secrets/nip85_key · mode 0600 · it never signs
   service key of the current view (algorithm 1, seeds 1093…6d96)
   npub1yp8md5mpm0nx3vsq…
+  keep a copy off this host
   publishing starts only with [rank.publish] enabled = true
 $ ./bigbrotr key new identity
 Replace the identity key?
@@ -1668,7 +1673,7 @@ $ ./bigbrotr key import identity ./registered.nsec
   docker compose up -d --force-recreate collect census
 ```
 
-`key new identity` and `key import identity` run `config env` after the key file, because `.env` names the installation by the npub of the key ([config.md#identity](config.md#identity)): `✓ wrote .env`, and each other file that was not current. When `config env` cannot run (an error in `bigbrotr.toml`), the new key is in place, the old one is kept, and the command exits 1 with the fix; `config check` says `generated files stale` until then. After `key new identity` and `key import identity` the last line names the restart of the roles that use the key, `docker compose up -d --force-recreate collect census`: only the content of a secret file changed, so `docker compose up -d` alone sees no change and makes no container again ([deploy.md#secrets](deploy.md#secrets)). `key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted; the file is in the install folder, or `-` reads the key from standard input, so it need not touch the disk of the host twice. `key new probe` makes the probe key; the first one replaces nothing, so it asks nothing, and with a `probe_key` in place it asks to type "probe" and keeps the old file. Its last line is the way to start the probe with the new key, or, with `write_probe = false`, the value that turns it on. `key new nip85` makes the NIP-85 secret; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new secret changes every service key, and readers must update their kind 10040. `key show` prints the identity key, the key of `[census.publish] key_file` when it is set, and the probe key, each with the roles that use it with the values of `bigbrotr.toml`, or the values that are off when no role does; and the service key of the current view beside `nip85_key`. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.keys/1` (npubs and users only, never a secret; a key with no file has `npub` `null`); `key new` and `key import` print `bigbrotr.key.new/1` and `bigbrotr.key.import/1` (the npub, the file, its mode and the old file kept). A replacement keeps at most one old file a day: a second `key new` or `key import` on the same UTC day exits 2 and changes nothing, so no old key is overwritten. A key file that is a symbolic link is not replaced (exit 2, nothing changed): the old copy would be the link, not the key. The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
+`key new identity` and `key import identity` run `config env` after the key file, because `.env` names the installation by the npub of the key ([config.md#identity](config.md#identity)): `✓ wrote .env`, and each other file that was not current. When `config env` cannot run (an error in `bigbrotr.toml`), the new key is in place, the old one is kept, and the command exits 1 with the fix; `config check` says `generated files stale` until then. After `key new identity` and `key import identity` the last line names the restart of the roles that use the key, `docker compose up -d --force-recreate collect census`: only the content of a secret file changed, so `docker compose up -d` alone sees no change and makes no container again ([deploy.md#secrets](deploy.md#secrets)). `key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted; the file is in the install folder, or `-` reads the key from standard input, so it need not touch the disk of the host twice. `key new probe` makes the probe key; the first one replaces nothing, so it asks nothing, and with a `probe_key` in place it asks to type "probe" and keeps the old file. Its last line is the way to start the probe with the new key, or, with `write_probe = false`, the value that turns it on. `key new nip85` makes the NIP-85 secret; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new secret changes every service key, and readers must update their kind 10040. `key show` prints the identity key, the key of `[census.publish] key_file` when it is set, and the probe key, each with the roles that use it with the values of `bigbrotr.toml`, or the values that are off when no role does; and the service key of the current view beside `nip85_key`, or that there is none, because `[rank] seeds` is empty or `bigbrotr.toml` has an error. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.keys/1` (npubs and users only, never a secret; a key with no file has `file` and `npub` `null`; for `nip85` `npub` is the service key and `view` names its view); `key new` and `key import` print `bigbrotr.key.new/1` and `bigbrotr.key.import/1` (the npub, the file, its mode and the old file kept). A replacement keeps at most one old file a day: a second `key new` or `key import` on the same UTC day exits 2 and changes nothing, so no old key is overwritten. A key file that is a symbolic link is not replaced (exit 2, nothing changed): the old copy would be the link, not the key. The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
 
 Release: v0.3 (`key show`, `key new identity`, `key import identity`); v0.5 (`key new probe`, the roles that use each key); v0.10 (`key new nip85`)
 

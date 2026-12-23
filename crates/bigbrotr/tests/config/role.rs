@@ -11,8 +11,9 @@ use sha2::{Digest, Sha256};
 
 use super::check_tests::seed_list;
 use super::keys::{self, KEYS};
+use super::rank::RankPublish;
 use super::role::{Given, for_role, role_file, role_hash};
-use super::{Census, Config, File, Finding, Identity, Publish, Service, kinds};
+use super::{Census, Config, File, Finding, Identity, Publish, Rank, Service, kinds};
 use crate::date::Date;
 use crate::maintain;
 
@@ -24,7 +25,7 @@ const SERVICES: [(Service, &str); 4] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-const SET: [(&str, &str); 30] = [
+const SET: [(&str, &str); 33] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -64,6 +65,12 @@ const SET: [(&str, &str); 30] = [
     ("census.publish.key_file", "\"secrets/monitor_key\""),
     ("census.publish.extended", "true"),
     ("census.publish.vantage", "\"u0\""),
+    (
+        "rank.seeds",
+        "[\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]",
+    ),
+    ("rank.publish.enabled", "true"),
+    ("rank.publish.relays", "[\"wss://r.example.com\"]"),
 ];
 
 /// Each field of `Config` with its value. The pattern names every field, so a new field does not compile until it is
@@ -102,6 +109,15 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
                 extended,
                 vantage,
             },
+        rank:
+            Rank {
+                seeds: rank_seeds,
+                publish:
+                    RankPublish {
+                        enabled: rank_enabled,
+                        relays: rank_relays,
+                    },
+            },
         memory,
         disk_free_min,
         bandwidth,
@@ -138,6 +154,9 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("extended", format!("{extended:?}")),
         ("vantage", format!("{vantage:?}")),
         ("canary", format!("{canary:?}")),
+        ("rank_seeds", format!("{rank_seeds:?}")),
+        ("rank_enabled", format!("{rank_enabled:?}")),
+        ("rank_relays", format!("{rank_relays:?}")),
         ("memory", format!("{memory:?}")),
         ("disk_free_min", format!("{disk_free_min:?}")),
         ("bandwidth", format!("{bandwidth:?}")),

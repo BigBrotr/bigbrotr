@@ -36,6 +36,14 @@ pub struct EventId(pub [u8; 32]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PubKey(pub [u8; 32]);
 
+impl PubKey {
+    /// The 32 bytes are the x coordinate of a point of secp256k1. For any other 32 bytes no signature is valid, so no
+    /// event is of that key.
+    pub fn is_key(&self) -> bool {
+        secp256k1::XOnlyPublicKey::from_byte_array(self.0).is_ok()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Kind(pub u16);
 

@@ -21,6 +21,7 @@ pub mod metrics;
 pub mod migrations;
 pub mod ops;
 pub mod pg;
+pub mod rank;
 pub mod registry;
 pub mod sql;
 #[cfg(feature = "testkit")]

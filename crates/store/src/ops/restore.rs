@@ -21,6 +21,7 @@ use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::target::{Target, failed, safe_segment};
 use super::backup::verify::{PgFile, copy_files};
 use super::backup::{LOCK_WAIT, Lock, manifests, named};
+use super::publication;
 use super::rebuild;
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
@@ -180,6 +181,17 @@ pub struct RestoreDoc {
     pub days_marked: u64,
     /// The path of `bigbrotr.toml.restored`; `null` when the target holds no `bigbrotr.toml` of the backup.
     pub config: Option<String>,
+    /// The publications that the file of the backup has on and the written one off: `NIP-66`, `NIP-85`.
+    pub publication_off: Vec<PublicationOff>,
+}
+
+/// A publication that waits for the operator (docs/spec/deploy.md#restore).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PublicationOff {
+    /// `NIP-66` or `NIP-85`.
+    pub name: String,
+    /// The table whose `enabled` turns it on again: `[census.publish]`.
+    pub table: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -364,7 +376,7 @@ async fn restore(
 ) -> Result<RestoreDoc, Error> {
     empty(store, m, false).await?;
     begin(&Plan::Restore(Box::new(PlanDoc::of(store, m).await?)));
-    let config = write_config(target, m, r.config_out).await?;
+    let (config, publication_off) = write_config(target, m, r.config_out).await?;
     let files = known(m);
     migrations::run(
         store,
@@ -418,16 +430,21 @@ async fn restore(
         orphans_removed,
         days_marked,
         config,
+        publication_off,
     })
 }
 
-/// Writes the `bigbrotr.toml` of the backup to `out` and returns its path; `None` when the target holds none. It goes
-/// before the first write into the engines: a folder that does not take the file stops the restore while they are
+/// Writes the `bigbrotr.toml` of the backup to `out`, with each publication off, and returns its path and what it
+/// turned off; no path when the target holds none. It goes before the first write into the engines: a folder that does not take the file stops the restore while they are
 /// empty, so the same command runs again. A file that the target lost stops nothing, since the record is whole without
 /// it and no other run would find it. A restore that fails later leaves the file, and the next one writes it again.
-async fn write_config(target: &Target, m: &Manifest, out: &Path) -> Result<Option<String>, Error> {
+async fn write_config(
+    target: &Target,
+    m: &Manifest,
+    out: &Path,
+) -> Result<(Option<String>, Vec<PublicationOff>), Error> {
     let Some(rel) = m.config.iter().find(|c| *c == "config/bigbrotr.toml") else {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     };
     let path = format!("backups/{}/{rel}", m.id);
     let Some(bytes) = target.get(&path).await? else {
@@ -435,7 +452,14 @@ async fn write_config(target: &Target, m: &Manifest, out: &Path) -> Result<Optio
             "{path} is named by the manifest and missing at the target: the restore goes on without it; write \
              bigbrotr.toml by hand"
         );
-        return Ok(None);
+        return Ok((None, Vec::new()));
+    };
+    let (bytes, turned_off) = match std::str::from_utf8(&bytes) {
+        Ok(text) => {
+            let (text, off) = publication::off(text, &m.id);
+            (text.into_bytes(), off)
+        }
+        Err(_) => (bytes, Vec::new()),
     };
     std::fs::write(out, bytes).map_err(|e| {
         let reason = format!("{} cannot be written: {e}", out.display());
@@ -453,7 +477,11 @@ async fn write_config(target: &Target, m: &Manifest, out: &Path) -> Result<Optio
             }
         }
     })?;
-    Ok(Some(out.display().to_string()))
+    let turned_off = turned_off.into_iter().map(|(table, name)| PublicationOff {
+        name: name.to_owned(),
+        table,
+    });
+    Ok((Some(out.display().to_string()), turned_off.collect()))
 }
 
 /// The confirmation of docs/spec/cli.md#backup: `--confirm` is the id of the backup, also when the command names it by
@@ -891,6 +919,18 @@ impl RestoreDoc {
                 "config     no bigbrotr.toml of this backup at the target: write bigbrotr.toml by hand before bigbrotr \
                  config env\n",
             ),
+        }
+        if !self.publication_off.is_empty() {
+            let all = |of: fn(&PublicationOff) -> &str| {
+                let all: Vec<&str> = self.publication_off.iter().map(of).collect();
+                all.join(", ")
+            };
+            let _ = writeln!(
+                s,
+                "publish    off after the restore: {}; to publish again: enabled = true in {}",
+                all(|p| &p.name),
+                all(|p| &p.table)
+            );
         }
         s.push_str(
             "derived    no backup holds the locators: maintain rebuilds each one whole,\n           id_index first; \

@@ -20,6 +20,8 @@ pub(super) mod seed_list;
 
 #[path = "outward.rs"]
 mod outward;
+#[path = "rank.rs"]
+mod rank;
 
 /// The host of a run: the seed list and the setup variables of docs/spec/config.md#setup-gaps that are set.
 struct Host<'a> {
@@ -506,6 +508,8 @@ fn example_file_passes_with_origins() {
         ("ephemeral kinds", "default".to_owned()),
         ("census.canary", "default".to_owned()),
         ("census.publish.enabled", "default".to_owned()),
+        ("rank.seeds", "default".to_owned()),
+        ("rank.publish.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
         (
             "resources.connections",

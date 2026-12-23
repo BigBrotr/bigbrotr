@@ -67,6 +67,8 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
         "census.publish",
         &["enabled", "relays", "key_file", "extended", "vantage"],
     ),
+    ("rank", &["seeds"]),
+    ("rank.publish", &["enabled", "relays"]),
     (
         "resources",
         &[
@@ -307,6 +309,15 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "census.publish.extended" => of_default("also publish the extended facts as extra tags"),
         "census.publish.vantage" => {
             of_default("g of the 10166: from your egress address; \"u0\" by hand; \"\" for none")
+        }
+        "rank.seeds" => of_default(
+            "npub1… or hex keys whose point of view the ranking takes; empty: no ranking",
+        ),
+        "rank.publish.enabled" => {
+            of_default("sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85")
+        }
+        "rank.publish.relays" => {
+            of_default("push them here; empty: served only by the relay interface")
         }
         "identity.licence" => of_default(
             "SPDX licence of your observations in an export folder (\"CC0-1.0\"); empty: none stated",

@@ -425,6 +425,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-postgres",
+ "toml",
  "tracing",
  "url",
  "zstd",

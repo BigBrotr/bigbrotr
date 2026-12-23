@@ -284,6 +284,7 @@ impl File {
                 ("collect.relays", listed),
                 ("census.canary", &config.census.canary),
                 ("census.publish.relays", &config.publish.relays),
+                ("rank.publish.relays", &config.rank.publish.relays),
             ] {
                 let mut left_out = relays
                     .iter()

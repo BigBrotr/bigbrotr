@@ -320,9 +320,9 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
     let path = &global.config;
     let errors = match config::for_role(path, Service::Migrate, date::Date::today(), None) {
         Ok(start) => {
-            let tor = start.config.tor();
+            let helpers = start.config.helpers();
             return start.config.memory.map(|memory| Machine {
-                clickhouse_share: config::Split::of(memory, tor).clickhouse,
+                clickhouse_share: config::Split::of(memory, helpers).clickhouse,
                 cores: std::thread::available_parallelism()
                     .map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX)),
             });

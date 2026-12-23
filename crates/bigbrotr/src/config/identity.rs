@@ -70,6 +70,7 @@ pub(crate) fn needs(path: &Path) -> Result<Needs, Vec<Finding>> {
     match file.config() {
         Some(config) if file.errors.is_empty() => {
             file.outward(&config);
+            file.ranking(&config);
             Ok(file.needs)
         }
         _ if file.errors.iter().all(|f| f.rule == NO_FILE) => Ok(Needs::default()),

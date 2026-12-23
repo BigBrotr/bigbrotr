@@ -322,7 +322,7 @@ pub(crate) enum CheckType {
     Read,
 }
 
-/// `key show` · `key new identity|probe` · `key import identity <file>` (docs/spec/cli.md#key).
+/// `key show` · `key new identity|probe|nip85` · `key import identity <file>` (docs/spec/cli.md#key).
 #[derive(Subcommand, Debug)]
 pub(crate) enum KeyCmd {
     /// The keys of this installation: npubs and files, never a secret
@@ -346,13 +346,15 @@ pub(crate) enum KeyCmd {
     },
 }
 
-/// The keys that `key new` makes: `nip85` is v0.10.
+/// The keys that `key new` makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum NewKey {
     /// The one name of the installation
     Identity,
     /// The key of the test writes of [census] write_probe
     Probe,
+    /// The secret of the keys that sign the ranking, for [rank.publish]
+    Nip85,
 }
 
 /// The one key that another installation can hold already.

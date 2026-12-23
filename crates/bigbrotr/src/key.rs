@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::nip19::{self, Input, nsec};
-use bigbrotr_core::sign::SecretKey;
+use bigbrotr_core::sign::{RANK_ALGORITHM, SecretKey};
 use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -23,7 +23,7 @@ use serde::Serialize;
 use crate::cli::{Action, Class, Confirm, Failure, Global, KeyCmd, NewKey, Out, Style};
 use crate::date::{Date, unix_ms};
 use crate::render::screen::{Screen, WIDTH, width, words};
-pub(crate) use load::{KeyFile, Keys, Need, Needs};
+pub(crate) use load::{KeyFile, Keys, Need, Needs, identity, secret_mode};
 
 /// The one mode of a file that a key command writes.
 const KEY_MODE: u32 = 0o600;
@@ -40,6 +40,14 @@ const RESTART: &str =
 const PROBE_ON: &str = "start the probe with it: \
      bigbrotr config env && docker compose up -d --force-recreate census";
 const PROBE_OFF: &str = "the census uses it once [census] write_probe = true";
+/// The same for the NIP-85 secret.
+const NIP85_ON: &str = "publish with it: \
+     bigbrotr config env && docker compose up -d --force-recreate maintain";
+const NIP85_OFF: &str = "publishing starts only with [rank.publish] enabled = true";
+/// The warning of a replaced NIP-85 secret.
+const NEW_SERVICE: &str =
+    "every service key is new: readers of the old one must change their kind 10040";
+const NEVER_SIGNS: &str = "it never signs";
 
 /// The form of a key file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,10 +286,13 @@ enum ShowFormat {
 /// One key.
 #[derive(Debug, Serialize, JsonSchema)]
 struct KeyLine {
-    /// `identity`, `key_file` (the key of `[census.publish] key_file`, only when it is set) or `probe`.
+    /// `identity`, `key_file` (the key of `[census.publish] key_file`, only when it is set), `probe` or `nip85`.
     name: String,
-    /// `null` when there is no key file; the four fields of the file are then `null` too.
+    /// `null` when there is no key file; the three fields of the file are then `null` too. For `nip85`, whose secret
+    /// never signs, the service key of the current view, `null` with no view.
     npub: Option<String>,
+    /// For the file of `nip85`: the view of `npub`, or why there is none.
+    view: Option<String>,
     /// The path of the file, relative to the working folder when it lies inside it (`secrets/identity_key`).
     file: Option<String>,
     /// The permission bits, as `0600`.
@@ -299,9 +310,12 @@ struct KeyLine {
 pub(crate) struct WrittenDoc<F> {
     format: F,
     ok: bool,
-    /// `identity` or `probe`.
+    /// `identity`, `probe` or `nip85`.
     name: String,
-    npub: String,
+    /// For `nip85`, whose secret never signs, the service key of the current view, `null` with no view.
+    npub: Option<String>,
+    /// For `nip85`: the view of `npub`, or why there is none.
+    view: Option<String>,
     file: String,
     /// The permission bits of the written file: `0600`.
     mode: String,
@@ -338,24 +352,58 @@ pub(crate) fn command(cmd: KeyCmd, global: &Global, out: &Out) -> u8 {
         KeyCmd::Show => show(global, out),
         KeyCmd::New { key, confirm } => match key {
             NewKey::Identity => new(&IDENTITY, &identity, confirm.as_deref(), global, out),
-            NewKey::Probe => new(
-                &PROBE,
-                &secrets.join("probe_key"),
-                confirm.as_deref(),
-                global,
-                out,
-            ),
+            NewKey::Probe => {
+                let path = secrets.join("probe_key");
+                new(&PROBE, &path, confirm.as_deref(), global, out)
+            }
+            NewKey::Nip85 => {
+                let path = secrets.join("nip85_key");
+                new(&NIP85, &path, confirm.as_deref(), global, out)
+            }
         },
         KeyCmd::Import { file, .. } => import(&identity, &file, global, out),
     };
     crate::ended(done, out)
 }
 
-fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
-    let (needs, wrong) = match crate::config::needs(&global.config) {
-        Ok(needs) => (needs, false),
-        Err(_) => (Needs::default(), true),
+/// What stands for the key of `file` in a document: its npub, or for the NIP-85 secret, which never signs, the service key
+/// of the view of `[rank] seeds` and a text that names the view, or why there is none. `needs`: `None` with an error in
+/// the file.
+fn shown_key(
+    file: KeyFile,
+    key: &SecretKey,
+    needs: Option<&Needs>,
+) -> (Option<String>, Option<String>) {
+    if file != KeyFile::Nip85 {
+        return (Some(npub(key)), None);
+    }
+    let Some(needs) = needs else {
+        let why = "the service key of the current view is not known: bigbrotr.toml has an error";
+        return (None, Some(why.to_owned()));
     };
+    let Some((view, service)) = needs
+        .view
+        .and_then(|view| Some((view, load::service_key(key, &view)?)))
+    else {
+        return (
+            None,
+            Some("no service key: [rank] seeds is empty".to_owned()),
+        );
+    };
+    let hash = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let view = format!(
+        "service key of the current view (algorithm {RANK_ALGORITHM}, seeds {}…{})",
+        hash(&view[..2]),
+        hash(&view[30..])
+    );
+    (Some(npub_text(service.public_key())), Some(view))
+}
+
+fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
+    let read = crate::config::needs(&global.config).ok();
+    let wrong = read.is_none();
+    let none = Needs::default();
+    let needs = read.as_ref().unwrap_or(&none);
     let mut keys = Vec::new();
     for file in KeyFile::ALL {
         let Some(path) = file.path(needs.key_file.as_deref(), |name| std::env::var(name).ok())
@@ -366,6 +414,7 @@ fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
         let mut line = KeyLine {
             name: file.word().into(),
             npub: None,
+            view: None,
             file: None,
             mode: None,
             written_ms: None,
@@ -380,7 +429,7 @@ fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
                     .metadata()
                     .modified()
                     .map_err(|e| unusable(&path, Refused::Unreadable(e)))?;
-                line.npub = Some(npub(&key));
+                (line.npub, line.view) = shown_key(file, &key, read.as_ref());
                 line.file = Some(shown(&path));
                 line.mode = Some(mode(secret.metadata().mode() & 0o777));
                 line.written_ms = Some(unix_ms(written));
@@ -409,7 +458,9 @@ fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
 
 /// A key that `key new` makes.
 struct Made {
-    name: &'static str,
+    file: KeyFile,
+    /// In a sentence, after "the" and "new".
+    called: &'static str,
     title: &'static str,
     command: &'static str,
     effect: &'static str,
@@ -419,7 +470,8 @@ struct Made {
 }
 
 const IDENTITY: Made = Made {
-    name: "identity",
+    file: KeyFile::Identity,
+    called: "identity key",
     title: "key new identity",
     command: "bigbrotr key new identity",
     effect: "replaces the identity of this installation",
@@ -428,12 +480,22 @@ const IDENTITY: Made = Made {
                from a new author.",
 };
 const PROBE: Made = Made {
-    name: "probe",
+    file: KeyFile::Probe,
+    called: "probe key",
     title: "key new probe",
     command: "bigbrotr key new probe",
     effect: "replaces the probe key of this installation",
     ask: "Type \"probe\" to confirm: ",
     replaced: "Relays that allow-listed it must be told the new npub. Its probe events stay under the old one.",
+};
+const NIP85: Made = Made {
+    file: KeyFile::Nip85,
+    called: "NIP-85 secret",
+    title: "key new nip85",
+    command: "bigbrotr key new nip85",
+    effect: "replaces the NIP-85 secret of this installation",
+    ask: "Type \"nip85\" to confirm: ",
+    replaced: "A new secret changes every service key: readers of the ranking must change their kind 10040.",
 };
 
 fn new(
@@ -444,18 +506,24 @@ fn new(
     out: &Out,
 ) -> Result<u8, Failure> {
     let today = Date::today();
-    let probe = made.name == PROBE.name;
-    // The first probe key replaces nothing, and `init` made the first identity key.
-    if !probe || given.is_some() || std::fs::symlink_metadata(path).is_ok() {
+    let name = made.file.word();
+    let needs = crate::config::needs(&global.config).ok();
+    // The first key of another file replaces nothing, and `init` made the first identity key.
+    if made.file == KeyFile::Identity || given.is_some() || std::fs::symlink_metadata(path).is_ok()
+    {
         let action = Action {
             title: made.title,
             effect: made.effect,
             command: made.command,
-            name: made.name,
+            name,
             also: None,
         };
         if action.confirm(given)? == Confirm::Ask {
-            action.ask(out, |_| question(made, path, today), made.ask)?;
+            action.ask(
+                out,
+                |_| question(made, path, today, needs.as_ref()),
+                made.ask,
+            )?;
         }
     }
     let key = random_key().map_err(|e| {
@@ -468,21 +536,27 @@ fn new(
     let mut notes = Vec::new();
     if given.is_some() && old.is_some() {
         // No question said it (docs/spec/security.md#secrets: `key new` warns of the relays to tell).
-        notes.push(ALLOW_LISTED.to_owned());
+        let nip85 = made.file == KeyFile::Nip85;
+        notes.push(if nip85 { NEW_SERVICE } else { ALLOW_LISTED }.to_owned());
     }
-    let on = crate::config::needs(&global.config)
-        .is_ok_and(|needs| needs.all.iter().any(|need| need.file == KeyFile::Probe));
-    let then = match (probe, on) {
-        (false, _) => RESTART,
-        (true, true) => PROBE_ON,
-        (true, false) => PROBE_OFF,
+    let on = needs
+        .as_ref()
+        .is_some_and(|needs| needs.all.iter().any(|need| need.file == made.file));
+    let then = match (made.file, on) {
+        (KeyFile::Probe, true) => &[COPY, PROBE_ON][..],
+        (KeyFile::Probe, false) => &[COPY, PROBE_OFF],
+        (KeyFile::Nip85, true) => &[COPY, NIP85_ON],
+        (KeyFile::Nip85, false) => &[COPY, NIP85_OFF],
+        _ => &[COPY, RESTART],
     };
-    notes.extend([COPY, then].map(str::to_owned));
+    notes.extend(then.iter().map(|note| (*note).to_owned()));
+    let (npub, view) = shown_key(made.file, &key, needs.as_ref());
     let doc = WrittenDoc {
         format: NewFormat::V1,
         ok: true,
-        name: made.name.into(),
-        npub: npub(&key),
+        name: name.into(),
+        npub,
+        view,
         file: shown(path),
         mode: mode(KEY_MODE),
         form: Form::Nsec.as_str().into(),
@@ -504,7 +578,8 @@ fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Fa
         format: ImportFormat::V1,
         ok: true,
         name: "identity".into(),
-        npub: npub(&key),
+        npub: Some(npub(&key)),
+        view: None,
         file: shown(path),
         mode: mode(KEY_MODE),
         form: form.as_str().into(),
@@ -519,16 +594,23 @@ fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Fa
 
 /// The question of `key new` on a terminal (docs/spec/cli.md#key): the key it replaces, by its npub, and who must be
 /// told.
-fn question(made: &Made, path: &Path, today: Date) -> String {
+fn question(made: &Made, path: &Path, today: Date, needs: Option<&Needs>) -> String {
     let file = shown(path);
-    let name = made.name;
+    let called = made.called;
     let bad = |why: String| format!("Replace the key file {file} ({why})?");
     let what = match read_secret(path) {
         Err(Refused::Missing) => {
-            return format!("Make the {name} key of this installation as {file}?\n");
+            return format!("Make the {called} of this installation as {file}?\n");
         }
         current => match current.map(|s| parse_key(s.bytes())) {
-            Ok(Ok((key, _))) => format!("Replace the {name} key?\n  {}", npub(&key)),
+            Ok(Ok((key, _))) => {
+                let (npub, view) = shown_key(made.file, &key, needs);
+                let lines = view
+                    .into_iter()
+                    .chain(npub)
+                    .map(|line| format!("\n  {line}"));
+                format!("Replace the {called}?{}", lines.collect::<String>())
+            }
             Ok(Err(why)) => bad(why.to_string()),
             Err(why) => bad(why.to_string()),
         },
@@ -553,6 +635,7 @@ fn unused(name: &str) -> &'static str {
     match name {
         "identity" => "used by no role: [collect] auth and [census.publish] enabled are off",
         "probe" => "used by no role: [census] write_probe is off",
+        "nip85" => "used by no role: [rank.publish] enabled is off",
         _ => "used by no role: [census.publish] enabled is off",
     }
 }
@@ -571,17 +654,27 @@ fn show_text(doc: &ShowDoc, style: &Style) -> String {
         } else {
             format!("used by: {}", used.join(", "))
         };
-        let Some(npub) = &key.npub else {
+        let Some(file) = &key.file else {
             let made = match key.name.as_str() {
                 "probe" => "made by: bigbrotr key new probe, when [census] write_probe = true",
+                "nip85" => "made by: bigbrotr key new nip85",
                 _ => "the file that [census.publish] key_file names is not there",
             };
             s.row(&key.name, &[vec!["none".into()], vec![made.into()]]);
             continue;
         };
-        let file = key.file.iter().cloned();
         let mode = key.mode.iter().map(|mode| format!("mode {mode}"));
-        let mut groups = vec![vec![npub.clone()], file.chain(mode).collect(), vec![used]];
+        let never = key.view.iter().map(|_| NEVER_SIGNS.to_owned());
+        let place = [file.clone()].into_iter().chain(mode).chain(never);
+        // In a pipe the second field is a key, or says that there is none.
+        let npub = key
+            .npub
+            .clone()
+            .or_else(|| (!style.tty).then(|| "none".to_owned()));
+        let mut groups: Vec<Vec<String>> = npub.into_iter().map(|npub| vec![npub]).collect();
+        groups.push(place.collect());
+        groups.extend(key.view.iter().map(|view| vec![view.clone()]));
+        groups.push(vec![used]);
         if style.tty && key.name == "identity" {
             groups.extend(doc.notes.iter().map(|note| vec![note.clone()]));
         }
@@ -596,19 +689,28 @@ fn written_text<F>(doc: &WrittenDoc<F>, style: &Style) -> String {
     let mut s = Screen::new(style, 2);
     if !style.tty {
         let old = doc.old_file.as_deref().unwrap_or("");
-        let fields = [&doc.npub, &doc.file, &doc.mode, old].map(str::to_owned);
+        let npub = doc.npub.as_deref().unwrap_or("none");
+        let fields = [npub, &doc.file, &doc.mode, old].map(str::to_owned);
         s.row(&doc.name, &[fields.to_vec()]);
         return s.end();
     }
     let what = match &doc.source_mode {
         Some(source) => format!("checked: {}, one line, mode {source}", doc.form),
+        None if doc.view.is_some() => format!("new {}", NIP85.called),
         None => format!("new {} key", doc.name),
     };
     s.line(&format!("{} {what}", style.ok()));
-    let mut facts = vec![
-        vec![doc.npub.clone()],
-        vec![doc.file.clone(), format!("mode {}", doc.mode)],
-    ];
+    let place = [doc.file.clone(), format!("mode {}", doc.mode)];
+    let npub = doc.npub.iter().map(|npub| vec![npub.clone()]);
+    let mut facts: Vec<Vec<String>> = if let Some(view) = &doc.view {
+        let place = place.into_iter().chain([NEVER_SIGNS.to_owned()]);
+        [place.collect(), vec![view.clone()]]
+            .into_iter()
+            .chain(npub)
+            .collect()
+    } else {
+        npub.chain([place.to_vec()]).collect()
+    };
     if let Some(old) = doc.old_file.as_ref().filter(|_| doc.source_mode.is_some()) {
         facts.push(vec![format!("old file kept as {old}")]);
     }
@@ -677,7 +779,7 @@ fn npub(key: &SecretKey) -> String {
     npub_text(key.public_key())
 }
 
-fn npub_text(key: PubKey) -> String {
+pub(crate) fn npub_text(key: PubKey) -> String {
     nip19::encode(&Input::Author(key))
 }
 

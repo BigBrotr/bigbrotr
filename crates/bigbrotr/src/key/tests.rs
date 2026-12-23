@@ -7,6 +7,8 @@ use super::*;
 /// The NIP-19 test vector of a secret key, in both forms of a key file (NIP-19, "Examples").
 const NSEC: &str = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
 const HEX: &str = "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa";
+/// The view of docs/spec/cli.md#key: the seed list of the first vector of docs/spec/nip85.md#service-key.
+const VIEW: &str = "service key of the current view (algorithm 1, seeds 1093…6d96)";
 /// The order n of the secp256k1 group (SEC 2, 2.4.1): no secret key.
 const ORDER: &str = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141";
 
@@ -262,6 +264,16 @@ fn texts_follow_the_spec_examples() {
         assert_eq!(text.replace(&npub, shown_npub(want)), want);
     };
     let words = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    let none = |name: &str| KeyLine {
+        name: name.into(),
+        npub: None,
+        view: None,
+        file: None,
+        mode: None,
+        written_ms: None,
+        used_by: Vec::new(),
+        used_for: Vec::new(),
+    };
     let mut show = ShowDoc {
         format: ShowFormat::V1,
         ok: true,
@@ -269,21 +281,15 @@ fn texts_follow_the_spec_examples() {
             KeyLine {
                 name: "identity".into(),
                 npub: Some(npub.clone()),
+                view: None,
                 file: Some("secrets/identity_key".into()),
                 mode: Some("0600".into()),
                 written_ms: Some(1_810_631_460_000),
                 used_by: words(&["collect", "census"]),
                 used_for: words(&["AUTH", "NIP-66"]),
             },
-            KeyLine {
-                name: "probe".into(),
-                npub: None,
-                file: None,
-                mode: None,
-                written_ms: None,
-                used_by: Vec::new(),
-                used_for: Vec::new(),
-            },
+            none("probe"),
+            none("nip85"),
         ],
         notes: vec![OFF_HOST.into()],
     };
@@ -296,7 +302,8 @@ fn texts_follow_the_spec_examples() {
         show_text(&show, &pipe),
         format!(
             "identity\t{npub}\tsecrets/identity_key\tmode 0600\tused by: collect (AUTH), census (NIP-66)\n\
-             probe\tnone\tmade by: bigbrotr key new probe, when [census] write_probe = true\n"
+             probe\tnone\tmade by: bigbrotr key new probe, when [census] write_probe = true\n\
+             nip85\tnone\tmade by: bigbrotr key new nip85\n"
         )
     );
     // With nothing turned on each key says which values are off.
@@ -307,20 +314,37 @@ fn texts_follow_the_spec_examples() {
         file: Some("secrets/probe_key".into()),
         mode: Some("0400".into()),
         written_ms: Some(0),
-        used_by: Vec::new(),
-        used_for: Vec::new(),
+        ..none("probe")
+    };
+    show.keys[2] = KeyLine {
+        npub: Some(npub.clone()),
+        view: Some(VIEW.into()),
+        file: Some("secrets/nip85_key".into()),
+        mode: Some("0600".into()),
+        written_ms: Some(0),
+        ..none("nip85")
     };
     let text = show_text(&show, &tty);
     assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
-    for name in ["identity", "probe"] {
+    for name in ["identity", "probe", "nip85"] {
         assert!(text.contains(unused(name)), "{text}");
     }
+    let of_nip85 = format!(
+        "nip85     {npub}\n          secrets/nip85_key · mode 0600 · it never signs\n          {VIEW}\n"
+    );
+    assert!(text.contains(&of_nip85), "{text}");
+    // With no view the field of the key says so in a pipe.
+    (show.keys[2].npub, show.keys[2].view) = (None, Some("no service key".into()));
+    let text = show_text(&show, &pipe);
+    let row = "\nnip85\tnone\tsecrets/nip85_key\tmode 0600\tit never signs\tno service key\t";
+    assert!(text.contains(row), "{text}");
 
     let import = WrittenDoc {
         format: ImportFormat::V1,
         ok: true,
         name: "identity".into(),
-        npub: npub.clone(),
+        npub: Some(npub.clone()),
+        view: None,
         file: "secrets/identity_key".into(),
         mode: "0600".into(),
         form: "nsec".into(),
@@ -339,6 +363,7 @@ fn texts_follow_the_spec_examples() {
         ok: true,
         name: import.name,
         npub: import.npub,
+        view: None,
         file: import.file,
         mode: import.mode,
         form: "nsec".into(),
@@ -364,6 +389,15 @@ fn texts_follow_the_spec_examples() {
     };
     let want = example("$ ./bigbrotr key new probe                # write_probe = true");
     follows(written_text(&probe, &tty), &want);
+    let nip85 = WrittenDoc {
+        name: "nip85".into(),
+        view: Some(VIEW.into()),
+        file: "secrets/nip85_key".into(),
+        notes: words(&[COPY, NIP85_OFF]),
+        ..probe
+    };
+    let want = example("$ ./bigbrotr key new nip85                # v0.10");
+    follows(written_text(&nip85, &tty), &want);
 }
 
 // Property: the question of `key new identity` on a terminal names the key it replaces by its npub, never its bytes,
@@ -376,12 +410,12 @@ fn question_names_the_old_key() {
     let path = dir.join("identity_key");
     let file = path.display();
     assert_eq!(
-        question(&IDENTITY, &path, day),
+        question(&IDENTITY, &path, day, None),
         format!("Make the identity key of this installation as {file}?\n")
     );
     std::fs::write(&path, format!("{HEX}\n")).unwrap();
     std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
-    let asked = question(&IDENTITY, &path, day);
+    let asked = question(&IDENTITY, &path, day, None);
     assert!(
         asked.replace('\n', " ").contains(
             "(mode 0644: a secret file has mode 0400 or 0600, readable by its owner only)?"
@@ -390,12 +424,18 @@ fn question_names_the_old_key() {
     );
     std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
     let npub = npub(&parse_key(HEX.as_bytes()).unwrap().0);
-    let probe = question(&PROBE, &path, day);
+    let probe = question(&PROBE, &path, day, None);
     assert!(
         probe.starts_with(&format!("Replace the probe key?\n  {npub}\n")),
         "{probe}"
     );
-    let asked = question(&IDENTITY, &path, day);
+    let nip85 = question(&NIP85, &path, day, Some(&Needs::default()));
+    assert!(
+        nip85.starts_with("Replace the NIP-85 secret?\n  no service key: [rank] seeds is empty\n"),
+        "{nip85}"
+    );
+    assert!(!nip85.contains(&npub), "the secret has no name: {nip85}");
+    let asked = question(&IDENTITY, &path, day, None);
     let want: String = example("$ ./bigbrotr key new identity")
         .lines()
         .take_while(|l| !l.starts_with("Type"))

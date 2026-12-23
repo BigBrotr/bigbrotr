@@ -28,7 +28,7 @@ fn whole(case: &str, collect: &str, tables: &str) -> PathBuf {
 }
 
 /// `text` as the key file `name` beside the file at `path`, mode 0600.
-fn key_beside(path: &Path, name: &str, text: &str) -> PathBuf {
+pub(super) fn key_beside(path: &Path, name: &str, text: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let key = path.with_file_name(name);
     std::fs::write(&key, text).unwrap();
@@ -44,12 +44,12 @@ fn monitor_key(case: &str) -> String {
         .to_string()
 }
 
-fn findings<'a>(doc: &'a Value, of: &str) -> Vec<&'a Value> {
+pub(super) fn findings<'a>(doc: &'a Value, of: &str) -> Vec<&'a Value> {
     doc[of].as_array().unwrap().iter().collect()
 }
 
 /// The value line of `key`.
-fn value<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
+pub(super) fn value<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
     let values = doc["values"].as_array().unwrap();
     values.iter().find(|v| v["key"] == key)
 }
