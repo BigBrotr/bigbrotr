@@ -8,6 +8,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::LookupError;
+
 /// A filter as its hash reads it: each field that the caller gave, by name. The map writes the keys in their order.
 pub(crate) type Fields = BTreeMap<&'static str, Value>;
 
@@ -32,10 +34,16 @@ pub(crate) fn next<K: Serialize>(k: K, f: &str) -> String {
     b64url(&serde_json::to_vec(&c).unwrap_or_default())
 }
 
-/// The key of `cursor` when it is a cursor of the filter of hash `f`; `None` for any other text.
-pub(crate) fn key<K: DeserializeOwned>(cursor: &str, f: &str) -> Option<K> {
-    let c: Cursor<K> = from_b64url(cursor).and_then(|json| serde_json::from_slice(&json).ok())?;
-    (c.f == f).then_some(c.k)
+/// The key of `cursor`, a cursor of the filter of hash `f`: `Cursor` for one of another filter, or of another list, whose
+/// key has another form (two lists with the same filter have the same hash), `NoCursor` for a text that is no cursor.
+pub(crate) fn key<K: DeserializeOwned>(cursor: &str, f: &str) -> Result<K, LookupError> {
+    let c: Option<Cursor<Value>> =
+        from_b64url(cursor).and_then(|json| serde_json::from_slice(&json).ok());
+    let c = c.ok_or(LookupError::NoCursor)?;
+    if c.f != f {
+        return Err(LookupError::Cursor);
+    }
+    serde_json::from_value(c.k).map_err(|_| LookupError::Cursor)
 }
 
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

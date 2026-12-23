@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, Network, Page,
-    ProblemField, RelayCoverage, RelayState, Sought, Window, share,
+    ProblemField, RelayCoverage, RelayState, Sought, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
@@ -20,6 +20,7 @@ use crate::denominator::{Denominator, month_kindless, month_of};
 use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
+use crate::windows::{Range, covered, covered_share, cut, second, union, without};
 use crate::{Budget, Query, ReadError};
 
 const DAY_S: u64 = 86_400;
@@ -268,7 +269,7 @@ impl Query {
         let found: Vec<Spans> = self
             .read_with(&sql, &params, "coverage of the relays", rest)
             .await?;
-        let asked = self.store.asked_at(day).await?;
+        let asked = self.door(rest).asked_at(day).await?;
         let since = asked.map_or(u64::MAX, |asked| asked.since);
         // The end of the last closed day: nothing after it is asked for yet.
         let end = (u64::from(day) + 1) * DAY_S;
@@ -282,7 +283,8 @@ impl Query {
             else {
                 continue;
             };
-            let windows = Windows::of(rows, (f.since.unwrap_or(0), end))?;
+            let range = (f.since.unwrap_or(0), end);
+            let windows = Windows::of(rows, range)?;
             if f.status
                 .is_some_and(|s| windows.list.iter().all(|w| w.status != s))
             {
@@ -294,9 +296,6 @@ impl Query {
                     .map(|i: &RelayCoverage| (i.relay.clone(), i.method.as_str().to_owned()));
                 break;
             }
-            // With `since = "all"` the asked time starts where the oldest session began.
-            let since = if since == 0 { oldest(rows) } else { since };
-            let from = since.max(f.since.unwrap_or(0));
             ids.insert((*relay, method.clone()), items.len());
             items.push(RelayCoverage {
                 relay: url.clone(),
@@ -305,10 +304,7 @@ impl Query {
                 } else {
                     Method::Req
                 },
-                covered_share: share(
-                    length(&cut(&windows.ok, (from, end))),
-                    end.saturating_sub(from),
-                ),
+                covered_share: covered_share(&windows.ok, since, oldest(rows), range),
                 windows: windows.list,
                 refused: 0,
             });
@@ -358,7 +354,7 @@ impl Query {
         day: u16,
         rest: Rest,
     ) -> Result<Vec<u32>, LookupError> {
-        let asked = self.store.asked_at(day).await?;
+        let asked = self.door(rest).asked_at(day).await?;
         let since = asked.map_or(u64::MAX, |asked| asked.since);
         let last = u64::from(day);
         let first = since.max(f.since.unwrap_or(0)) / DAY_S;
@@ -474,9 +470,6 @@ impl Query {
     }
 }
 
-/// `[from, to)` on the `created_at` axis.
-type Range = (u64, u64);
-
 /// The windows of one relay and method, over every access.
 struct Windows {
     /// The time that some session covered, sorted, with no two windows that touch.
@@ -488,12 +481,8 @@ impl Windows {
     /// The windows of `rows` inside `range`: a second is `ok` when a row covers it, else `saturated` when it is a hole of
     /// a row, else it has the status of each window that asked it in vain.
     fn of(rows: &[Spans], range: Range) -> Result<Windows, LookupError> {
-        let second = |s: &u64| (*s, s.saturating_add(1));
-        let ok = union(rows.iter().flat_map(|row| {
-            let holes: Vec<Range> = row.holes.iter().map(second).collect();
-            without(&union(row.spans.iter().copied()), &union(holes))
-        }));
-        let holes = union(rows.iter().flat_map(|row| &row.holes).map(second));
+        let ok = covered(rows.iter().map(|r| (r.spans.clone(), r.holes.clone())));
+        let holes = union(rows.iter().flat_map(|row| &row.holes).copied().map(second));
         let mut by_status: BTreeMap<&str, Vec<Range>> = BTreeMap::new();
         by_status.insert(Status::Saturated.as_str(), without(&holes, &ok));
         let done = union(ok.iter().chain(&holes).copied());
@@ -521,49 +510,9 @@ impl Windows {
     }
 }
 
-/// The oldest `created_at` that a session of `rows` asked.
+/// The oldest `created_at` that a session of `rows` asked or covered.
 fn oldest(rows: &[Spans]) -> u64 {
     let spans = rows.iter().flat_map(|row| row.spans.iter().map(|w| w.0));
     let failed = rows.iter().flat_map(|row| row.failed.iter().map(|w| w.0));
     spans.chain(failed).min().unwrap_or(u64::MAX)
-}
-
-/// The union of `ranges`: sorted, with no two that touch and none that is empty.
-fn union(ranges: impl IntoIterator<Item = Range>) -> Vec<Range> {
-    let mut ranges: Vec<Range> = ranges.into_iter().filter(|(a, b)| a < b).collect();
-    ranges.sort_unstable();
-    let mut out: Vec<Range> = Vec::new();
-    for (from, to) in ranges {
-        match out.last_mut() {
-            Some(last) if from <= last.1 => last.1 = last.1.max(to),
-            _ => out.push((from, to)),
-        }
-    }
-    out
-}
-
-/// The part of `ranges` that is in none of `holes`, a union.
-fn without(ranges: &[Range], holes: &[Range]) -> Vec<Range> {
-    let mut out = Vec::new();
-    for &(mut from, to) in ranges {
-        let first = holes.partition_point(|h| h.1 <= from);
-        for &(a, b) in holes.iter().skip(first).take_while(|h| h.0 < to) {
-            out.push((from, a));
-            from = from.max(b);
-        }
-        out.push((from, to));
-    }
-    out.retain(|(a, b)| a < b);
-    out
-}
-
-/// The part of `ranges` inside `range`.
-fn cut(ranges: &[Range], range: Range) -> Vec<Range> {
-    let inside = ranges.iter().map(|r| (r.0.max(range.0), r.1.min(range.1)));
-    inside.filter(|(a, b)| a < b).collect()
-}
-
-/// The seconds of `ranges`, a union.
-fn length(ranges: &[Range]) -> u64 {
-    ranges.iter().map(|(a, b)| b - a).sum()
 }
