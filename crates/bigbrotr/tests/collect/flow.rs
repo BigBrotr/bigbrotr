@@ -21,6 +21,8 @@ use super::served::{listening, scrape};
 const POOLS: [&str; 3] = ["live", "history", "message"];
 /// The page that the probe of each relay names.
 const PAGE: i32 = 500;
+/// The reservation of that page: 2,500 B an event (docs/spec/flow.md#permits, item 3).
+const PAGE_BYTES: f64 = 1_250_000.0;
 /// The history corpus every relay holds: events of 2 days ago, so `since = "3 days"` asks them and their months are
 /// hot (docs/spec/flow.md#epoch): no row waits in a cold buffer for 300 s.
 const CORPUS: usize = 60;
@@ -217,6 +219,15 @@ fn history_runs(c: &Collect, relay: u32) -> usize {
     // The ends first: each has its start before it.
     let ended = lines("ends");
     lines("starts") - ended
+}
+
+/// The id of the newest history session of `relay`, by the log of collect.
+fn newest_run(c: &Collect, relay: u32) -> u64 {
+    let start = format!(r#""msg":"history session starts","relay":{relay},"#);
+    let log = c.log();
+    let line = log.lines().rev().find(|l| l.contains(&start)).unwrap();
+    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+    line["session"].as_u64().unwrap()
 }
 
 /// Every relay of `relays` has ended a history session, and none runs or is open in the record.
@@ -510,8 +521,9 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
 // stop of the relays while a request is out and while 2 dials wait. Source of truth: the pool's own count on
 // `/metrics` (`bb_core_permits_bytes{pool="history"}`) and the bytes that the session of each relay holds
 // (`relay_status.credit_bytes`), both 0, and in the message of a failure with each session; `sessions FINAL`; the spec rule that a leaked permit
-// never returns, so a leak fails at the deadline. On the code before #1878 the 2 waiting dials held 1,250,000 B each,
-// the page reservation of a walk, until the idle sockets closed 600 s later.
+// never returns, so a leak fails at the deadline. The 2 waiting dials are judged while they wait, before the stop: with
+// the reservation of a walk in each, the pool never holds the one page of the slow relay alone. After the stop the idle
+// sockets close, the dials get their places and fail, and what they held would come back too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_pool_returns_to_zero() {
     let db = TempDb::new().await;
@@ -629,19 +641,31 @@ async fn history_pool_returns_to_zero() {
     )
     .await;
     // The silence of 30 s ends each request of the slow relay, and the plan asks it again: the stop comes while one is
-    // out, with every session before it in the record.
-    let ended = std::cell::Cell::new(0);
-    wait_until("a request of the slow relay out", &c, || async {
-        let s = statuses(&db, slow).await;
-        ended.set(s.len());
-        let ends = c.count(&format!(r#""msg":"history session ends","relay":{slow},"#));
-        history_runs(&c, slow) == 1 && s.len() == ends && s.iter().all(|s| s != "open")
-    })
+    // out. The pool then holds the reservation of its page and no more: the 2 dials that wait hold nothing.
+    let session = std::cell::Cell::new(0);
+    wait_until(
+        "a request of the slow relay out, its page alone in the pool while 2 dials wait",
+        &c,
+        || async {
+            let waiting = full_ids.iter().filter(|r| history_runs(&c, **r) == 1);
+            if waiting.count() != 2 || history_runs(&c, slow) != 1 {
+                return false;
+            }
+            session.set(newest_run(&c, slow));
+            scrape(addr).await.unwrap().get(&bytes("history")) == Some(&PAGE_BYTES)
+        },
+    )
     .await;
     drop((full, others, refusing));
     wait_until("that session of the slow relay interrupted", &c, || async {
-        let s = statuses(&db, slow).await;
-        s.len() > ended.get() && s[ended.get()] == "interrupted"
+        let interrupted: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM sessions FINAL WHERE id = ? AND status = 'interrupted'")
+            .bind(session.get())
+            .fetch_one()
+            .await
+            .unwrap();
+        interrupted == 1
     })
     .await;
 
