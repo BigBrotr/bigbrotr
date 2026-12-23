@@ -261,7 +261,6 @@ services:
   cli:
     volumes:
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
-      - {{type: bind, source: "{backups}", target: "{backups}", bind: {{create_host_path: true}}}}
 secrets:
   notify_url: {{file: ./secrets/notify_url}}
   heartbeat_url: {{file: ./secrets/heartbeat_url}}
@@ -335,7 +334,6 @@ secrets:
             mounts(service)
         );
     }
-    assert!(mounts("cli").contains(&(backups.to_owned(), backups.to_owned())));
     assert!(
         !mounts("collect")
             .iter()
@@ -485,6 +483,14 @@ fn config_env_refuses_before_it_writes() {
             "a folder above",
             |i| i.set_env("BIGBROTR_DATA=./../data\n"),
             "BIGBROTR_DATA of .env is not a folder",
+        ),
+        (
+            "links in a circle",
+            |i| {
+                symlink("hop", i.path("data")).unwrap();
+                symlink("./data/", i.path("hop")).unwrap();
+            },
+            "the links of the folder ./data/clickhouse lead in a circle",
         ),
         (
             "a uid that is a name",

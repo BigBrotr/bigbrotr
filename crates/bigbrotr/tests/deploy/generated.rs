@@ -455,11 +455,12 @@ fn config_env_runs_in_the_cli() {
     assert!(error["message"].as_str().unwrap().contains(&fix), "{error}");
 }
 
-// Property: a folder of the host that the `cli` has not under its name is said to be not mounted, by config env with the
-// command for the host and by config check, and never taken for a folder that is there: `./data` as a link that leaves
-// the install folder, and a folder at or below `/work` and `/backups`, where the container has the install folder and the
-// backup target. Nothing is made for it in those two, and the next command finds the install folder. A link to a folder
-// inside is followed. Source of truth: the folders on the host.
+// Property: a data folder of the host that the `cli` has not is said to be not mounted, by config env with the command
+// for the host and by config check, and never taken for a folder that is there: a link that leaves the install folder,
+// also through a second link or with a `/` at its end, and a folder at or below `/work` and `/backups`, where the
+// container has the install folder and the backup target. Nothing is made for it in those two, no free space is given,
+// and the next command finds the install folder. A link to a folder inside is followed. Source of truth: the folders on
+// the host.
 #[test]
 fn the_cli_names_a_folder_that_it_has_not() {
     let stack = Stack::new();
@@ -487,6 +488,7 @@ fn the_cli_names_a_folder_that_it_has_not() {
         assert_eq!(code, 0, "{check}");
         assert_eq!(check["files"]["not_mounted"], of(data), "{check}");
         assert_eq!(check["files"]["generated_current"], true, "{check}");
+        assert!(check["files"]["free_bytes"].is_null(), "{check}");
         assert_eq!(entries(dir), before);
         env["then"][0].as_str().unwrap().to_owned()
     };
@@ -495,8 +497,16 @@ fn the_cli_names_a_folder_that_it_has_not() {
     let data = dir.join("data");
     fs::create_dir(&disk).unwrap();
     fs::remove_dir_all(&data).unwrap();
-    for target in [disk.as_path(), Path::new("../disk")] {
+    let hop = dir.join("hop");
+    for (target, second) in [
+        (disk.as_path(), None),
+        (Path::new("../disk"), None),
+        (Path::new("hop/"), Some(&disk)),
+    ] {
         symlink(target, &data).unwrap();
+        if let Some(target) = second {
+            symlink(target, &hop).unwrap();
+        }
         let make = named("./data");
         // The command as printed, without sudo: this user makes folders of its own.
         let make = make.strip_prefix("sudo ").unwrap();
@@ -516,6 +526,15 @@ fn the_cli_names_a_folder_that_it_has_not() {
         fs::remove_dir_all(&disk).unwrap();
         fs::create_dir(&disk).unwrap();
     }
+    // The links below the data folder: only the folder behind them is not mounted.
+    fs::create_dir_all(data.join("postgres")).unwrap();
+    symlink("hop", data.join("clickhouse")).unwrap();
+    symlink(&disk, data.join("hop")).unwrap();
+    let (code, doc) = stack.cli(&["config", "env"]);
+    let clickhouse = serde_json::json!(["./data/clickhouse"]);
+    assert_eq!((code, &doc["not_mounted"]), (0, &clickhouse), "{doc}");
+    fs::remove_dir_all(&data).unwrap();
+
     fs::create_dir(dir.join("inside")).unwrap();
     symlink("inside", &data).unwrap();
     let (code, doc) = stack.cli(&["config", "env"]);
@@ -538,27 +557,75 @@ fn the_cli_names_a_folder_that_it_has_not() {
         named(data);
         assert!(entries(&backups).is_empty(), "{data}");
     }
-    for folder in [format!("/work/{name}"), format!("/backups/{name}")] {
-        stack.set_env("");
-        stack.install.config_env();
+}
+
+// Property: the `cli` reads the owner of the folder of a `file://` target at `/backups`, whatever the name of the folder
+// on the host, so one of another uid is refused with the `chown` command, for `/backups` itself and for a folder below
+// the two mounts of the container too. After a change of the target `/backups` is still the earlier folder: the new one
+// is said to be not mounted. Sources of truth: the uid of the folder on the host, docs/spec/deploy.md#data-folder. The
+// containers get their mounts from `docker run`, so nothing is made at the root of this host.
+#[test]
+fn the_cli_reads_the_owner_at_the_mount_of_the_target() {
+    let stack = Stack::new();
+    let dir = &stack.install.dir;
+    let uid = fs::metadata(dir).unwrap().uid();
+    let mine = dir.with_file_name("mine");
+    fs::create_dir(&mine).unwrap();
+    // Docker makes it, as root.
+    let of_root = dir.with_file_name("of root");
+    let cli = |backups: &Path, args: &[&str]| {
+        let [binary, seeds] = mounts();
+        let backups = format!("{}:/backups", backups.display());
+        let work = format!("{}:/work", dir.display());
+        let user = format!("{uid}:{}", fs::metadata(dir).unwrap().gid());
+        let seeds_at = format!("BIGBROTR_SEEDS={SEEDS}");
+        let mut docker = Command::new("docker");
+        docker.args([
+            "run", "--rm", "--user", &user, "-w", "/work", "-e", &seeds_at,
+        ]);
+        for volume in [&work, &backups, &binary, &seeds] {
+            docker.args(["-v", volume]);
+        }
+        docker.args(["--entrypoint", BIN, BASE, "--json", "-c", "bigbrotr.toml"]);
+        let out = docker.args(args).output().unwrap();
+        let doc: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{args:?}: {}", String::from_utf8_lossy(&out.stderr)));
+        (out.status.code().unwrap(), doc)
+    };
+    let name = fresh_name();
+    for folder in [
+        "/backups".to_owned(),
+        format!("/work/{name}"),
+        format!("/backups/{name}"),
+    ] {
         stack.set_env(&format!("BIGBROTR_BACKUP_URL=file://{folder}\n"));
-        let (code, doc) = stack.cli(&["config", "env"]);
+        let (code, doc) = cli(&of_root, &["config", "env"]);
         assert_eq!(
             (code, &doc["not_mounted"]),
             (0, &serde_json::json!([folder])),
             "{doc}"
         );
-        let out = stack.compose(&["--profile", "cli", "config", "--format", "json"]);
-        let config: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let volumes = config["services"]["cli"]["volumes"].as_array().unwrap();
-        let from: Vec<_> = volumes
-            .iter()
-            .filter(|v| v["source"] == folder.as_str())
-            .collect();
-        assert!(
-            from.len() == 1 && from[0]["target"] == "/backups",
-            "{from:?}"
+        let compose = fs::read_to_string(dir.join("deploy/compose.yaml")).unwrap();
+        let source = format!("source: \"{folder}\", target: \"/backups\"");
+        assert_eq!(compose.matches(&source).count(), 4, "{compose}");
+        assert_eq!(compose.matches("source: ").count(), 4, "{compose}");
+
+        assert_eq!(fs::metadata(&of_root).unwrap().uid(), 0);
+        let fix = format!("sudo chown -R {uid}:");
+        let (code, doc) = cli(&of_root, &["config", "env"]);
+        let title = format!("the folder {folder} is owned by uid 0, not by BIGBROTR_UID {uid}");
+        assert_eq!((code, doc["title"].as_str().unwrap()), (2, title.as_str()));
+        let step = doc["fix"][0].as_str().unwrap();
+        assert!(step.starts_with(&fix) && step.ends_with(&folder), "{step}");
+        let (code, doc) = cli(&of_root, &["config", "check"]);
+        assert_eq!(
+            (code, &doc["errors"][0]["rule"]),
+            (2, &serde_json::json!("bind-folder"))
         );
+
+        let (code, doc) = cli(&mine, &["config", "check"]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["files"]["not_mounted"].to_string(), "[]");
     }
 }
 
