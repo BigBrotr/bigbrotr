@@ -699,21 +699,18 @@ async fn write(
     Ok(answer.summary().and_then(|s| s.result_rows()).unwrap_or(0))
 }
 
-/// `month=` of a partition of `created_at`, with its first and its last second. The partition 0 holds what is before
-/// 2020 and goes to 1970-01, the partition 1 what is from 2040 on and goes to 2040-01 (docs/spec/data.md#conventions).
+/// `month=` of a partition of `created_at`, with its first and its last second.
 fn month(partition: &str) -> Option<(String, u64, u64)> {
-    const FIRST: u64 = 1_577_836_800;
-    const END: u64 = 2_208_988_800;
-    match partition {
-        "0" => Some(("1970-01".to_owned(), 0, FIRST - 1)),
-        "1" => Some(("2040-01".to_owned(), END, u64::MAX)),
+    let name = match partition {
+        "0" => folder::BEFORE_2020.to_owned(),
+        "1" => folder::FROM_2040.to_owned(),
         _ => {
             let (year, month) = partition.split_at_checked(4)?;
-            let name = format!("{year}-{month}");
-            let (first, last) = time::seconds(&name, 0)?;
-            Some((name, first, last))
+            format!("{year}-{month}")
         }
-    }
+    };
+    let (first, last) = folder::seconds_of(&name)?;
+    Some((name, first, last))
 }
 
 /// Refuses a target that holds a file: old part files would be read with the new ones.

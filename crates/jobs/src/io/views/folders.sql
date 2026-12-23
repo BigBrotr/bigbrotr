@@ -12,19 +12,23 @@ CREATE SCHEMA IF NOT EXISTS folder;
 -- The folders that the views read, as paths from where DuckDB runs. Each read of a view looks at the list again.
 SET VARIABLE folders = coalesce(getvariable('folders'), ['.']);
 
-CREATE OR REPLACE MACRO folder.one() AS len(list_distinct(getvariable('folders'))) = 1;
-CREATE OR REPLACE MACRO folder.files(name) AS
-  list_transform(list_distinct(getvariable('folders')), lambda f: f || '/' || name);
+CREATE OR REPLACE MACRO folder.list() AS
+  list_distinct(list_transform(getvariable('folders'), lambda f: rtrim(f, '/')));
+CREATE OR REPLACE MACRO folder.one() AS len(folder.list()) = 1;
+CREATE OR REPLACE MACRO folder.files(name) AS list_transform(folder.list(), lambda f: f || '/' || name);
 -- The folder of a file of the table name, as the search for files writes it.
 CREATE OR REPLACE MACRO folder.path(file, name) AS
   regexp_replace(file, '(^|[/\\]+)' || name || '([/\\]+month=[^/\\]+)?[/\\]+part-[^/\\]+$', '');
 
--- The name is a pattern, so the search writes the folder of a manifest as it writes the one of a table.
+-- The name is a pattern, so the search writes the folder of a manifest as it writes the one of a table: also of one that
+-- the list names in two ways, whose rows would count twice.
 CREATE OR REPLACE VIEW folder.manifest AS
 SELECT regexp_replace(m.filename, '(^|[/\\]+)MANIFEST\.json$', '') AS path, m.created_ms,
-       CASE WHEN m.format = 'bigbrotr.export/1' THEN m.cut.as_of
-            ELSE error(concat(m.filename, ' has the format ', m.format, ', and these views read bigbrotr.export/1'))
-       END AS as_of
+       CASE WHEN m.format IS DISTINCT FROM 'bigbrotr.export/1'
+            THEN error(concat(m.filename, ' has the format ', m.format, ', and these views read bigbrotr.export/1'))
+            WHEN count(*) OVER (PARTITION BY m.filename) > 1
+            THEN error(concat('the variable folders names the folder of ', m.filename, ' in two ways'))
+            ELSE m.cut.as_of END AS as_of
 FROM read_json(folder.files('MANIFEST.jso[n]'), filename = true, maximum_object_size = 67108864,
                columns = {format: 'VARCHAR', created_ms: 'BIGINT', cut: 'STRUCT(as_of DATE)'}) AS m;
 

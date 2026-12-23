@@ -2445,7 +2445,7 @@ async fn delta_reads_as_one() {
     }
 
     let three = ["../base", "../one", "../two"];
-    let twice = ["../two", "../one/", "../base", "../two", "../base/../one"];
+    let twice = ["../two", "../one/", "../base", "../two", "../one"];
     for folders in [&three[..], &twice[..]] {
         let [got_events, got_sightings] = of_folders(&dir.join("one"), folders);
         assert_eq!(got_events, events, "{folders:?}");
@@ -2575,8 +2575,9 @@ async fn delta_limits_are_said() {
     }
 }
 
-// Property: the views refuse, with a text, a folder with no manifest, one whose manifest is cut off, and one of a later
-// format; none of them reads as an empty folder. Source of truth: the files changed here.
+// Property: the views refuse, with a text, a folder with no manifest, one whose manifest is cut off, one of a later
+// format, and one that the list names in two ways; none of them reads as an empty folder or counts twice. Source of
+// truth: the files changed here.
 #[test]
 fn a_broken_manifest_is_no_folder() {
     if !has_duckdb() {
@@ -2606,6 +2607,21 @@ fn a_broken_manifest_is_no_folder() {
             .unwrap();
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
+    // `bb.session` has one row per session, so it counts such a folder once and reads no manifest for it.
+    for view in ["kind_day", "event", "sighting", "relay"] {
+        let sql =
+            format!("SET VARIABLE folders = ['../copy', '.']; SELECT count(*) FROM bb.{view}");
+        let err = read(&sql);
+        assert!(!err.contains("rror"), "{view}: {err}");
+        let sql = format!(
+            "SET VARIABLE folders = ['../copy', '../copy/../copy']; SELECT count(*) FROM bb.{view}"
+        );
+        let err = read(&sql);
+        assert!(
+            err.contains("copy/MANIFEST.json in two ways"),
+            "{view}: {err}"
+        );
+    }
     let with_golden = format!(
         "SET VARIABLE folders = ['{}', '.']; SELECT count(*) FROM bb.event",
         golden.display()
@@ -2636,7 +2652,7 @@ const HIDDEN: &str = "wss://b.example/…";
 /// The record of the fixture with a second secret path on the host of `SECRET`, of which `SECRET` is a prefix and which
 /// holds as much of each day, and with a third one, an alias of the first relay; and one more event of the first relay
 /// and of the second secret path, whose level is lean.
-async fn with_secret_paths() -> TempDb {
+pub(crate) async fn with_secret_paths() -> TempDb {
     let db = fixture::record().await;
     let event = Stored {
         level: "lean",
@@ -2787,6 +2803,7 @@ async fn public_leaves_out() {
             "checks",
             "month=2026-10",
             "month=2026-11",
+            "month=2040-01",
             "relay_day",
             "relay_kind_month",
             "relays",
@@ -2797,6 +2814,13 @@ async fn public_leaves_out() {
         .into()
     );
 
+    // DuckDB quotes a cell that holds `…`
+    let rows = |folder: &Path, sql: &str| -> Vec<String> {
+        rows(folder, sql)
+            .iter()
+            .map(|l| l.replace('"', ""))
+            .collect()
+    };
     let first = fixture::events()[0].id();
     // the first secret path served it with and with no AUTH, the second with none
     let served = format!(
@@ -2878,7 +2902,8 @@ async fn public_keeps_the_record() {
             .iter()
             .any(|name| path.starts_with(name))
     };
-    assert_eq!(sums_whole.keys().filter(of_events).count(), 5);
+    // four months of events, and a file of each of the two statistics
+    assert_eq!(sums_whole.keys().filter(of_events).count(), 6);
     for path in sums_whole.keys().filter(of_events) {
         assert_eq!(sums_whole[path], sums_public[path], "{path}");
     }

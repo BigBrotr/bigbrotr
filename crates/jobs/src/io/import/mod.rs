@@ -709,6 +709,7 @@ impl<'s> Work<'s> {
             .await?;
         self.block(turn, block, n, |next, _| {
             next.sightings.left_out += rows.left_out;
+            next.sightings.replaced += rows.replaced;
             next.stated_on_placeholder += rows.on_placeholder;
         })
         .await
@@ -975,7 +976,7 @@ impl fmt::Display for Plan {
                     "          events {} · sightings {} · relay URLs {}",
                     thousands(*events),
                     thousands(*sightings),
-                    thousands(urls + relays.refused)
+                    thousands(urls + relays.refused + relays.replaced)
                 )?;
                 writeln!(
                     f,
@@ -993,6 +994,13 @@ impl fmt::Display for Plan {
                         f,
                         "          {} that the rules refuse: its sightings are left out",
                         counted(relays.refused, "URL")
+                    )?;
+                }
+                if relays.replaced > 0 {
+                    writeln!(
+                        f,
+                        "          {} with a hidden path (/…): no relay, so the sightings\n          there stay in the folder",
+                        counted(relays.replaced, "URL")
                     )?;
                 }
                 if *conflicts > 0 {

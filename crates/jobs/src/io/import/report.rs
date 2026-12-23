@@ -73,8 +73,11 @@ pub struct Sightings {
     /// The sightings of the source that are stored with this import; for a file one for each event, also for one that
     /// it has on several lines.
     pub written: u64,
-    /// The sightings of a folder that name no stored event, or no address that can enter the registry.
+    /// The sightings of a folder that name no stored event, no address that can enter the registry, or a time after the
+    /// cut of the folder.
     pub left_out: u64,
+    /// The sightings of a public folder on a URL whose secret path it replaced: only its `views.sql` reads them.
+    pub replaced: u64,
     /// The events of a folder with no sighting of this import or of collect: one each on the placeholder relay of the
     /// source.
     pub placeholder: u64,
@@ -87,6 +90,9 @@ pub struct Relays {
     pub known: u64,
     /// Not taken by the URL rules, so in no registry.
     pub refused: u64,
+    /// The relays of a public folder whose URL has `/…` in place of a secret path: it names none, so they are in no
+    /// registry.
+    pub replaced: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -283,8 +289,15 @@ impl fmt::Display for Report {
         if s.left_out > 0 {
             writeln!(
                 f,
-                "            {} left out: of no stored event, or of an address that\n            the URL rules refuse",
+                "            {} left out: of no stored event, of an address that the\n            URL rules refuse, or of a time after the cut",
                 thousands(s.left_out)
+            )?;
+        }
+        if s.replaced > 0 {
+            writeln!(
+                f,
+                "            {} on a hidden path (/…): they stay in the folder",
+                thousands(s.replaced)
             )?;
         }
         if s.placeholder > 0 {

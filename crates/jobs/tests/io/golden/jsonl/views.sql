@@ -12,19 +12,23 @@ CREATE SCHEMA IF NOT EXISTS folder;
 -- The folders that the views read, as paths from where DuckDB runs. Each read of a view looks at the list again.
 SET VARIABLE folders = coalesce(getvariable('folders'), ['.']);
 
-CREATE OR REPLACE MACRO folder.one() AS len(list_distinct(getvariable('folders'))) = 1;
-CREATE OR REPLACE MACRO folder.files(name) AS
-  list_transform(list_distinct(getvariable('folders')), lambda f: f || '/' || name);
+CREATE OR REPLACE MACRO folder.list() AS
+  list_distinct(list_transform(getvariable('folders'), lambda f: rtrim(f, '/')));
+CREATE OR REPLACE MACRO folder.one() AS len(folder.list()) = 1;
+CREATE OR REPLACE MACRO folder.files(name) AS list_transform(folder.list(), lambda f: f || '/' || name);
 -- The folder of a file of the table name, as the search for files writes it.
 CREATE OR REPLACE MACRO folder.path(file, name) AS
   regexp_replace(file, '(^|[/\\]+)' || name || '([/\\]+month=[^/\\]+)?[/\\]+part-[^/\\]+$', '');
 
--- The name is a pattern, so the search writes the folder of a manifest as it writes the one of a table.
+-- The name is a pattern, so the search writes the folder of a manifest as it writes the one of a table: also of one that
+-- the list names in two ways, whose rows would count twice.
 CREATE OR REPLACE VIEW folder.manifest AS
 SELECT regexp_replace(m.filename, '(^|[/\\]+)MANIFEST\.json$', '') AS path, m.created_ms,
-       CASE WHEN m.format = 'bigbrotr.export/1' THEN m.cut.as_of
-            ELSE error(concat(m.filename, ' has the format ', m.format, ', and these views read bigbrotr.export/1'))
-       END AS as_of
+       CASE WHEN m.format IS DISTINCT FROM 'bigbrotr.export/1'
+            THEN error(concat(m.filename, ' has the format ', m.format, ', and these views read bigbrotr.export/1'))
+            WHEN count(*) OVER (PARTITION BY m.filename) > 1
+            THEN error(concat('the variable folders names the folder of ', m.filename, ' in two ways'))
+            ELSE m.cut.as_of END AS as_of
 FROM read_json(folder.files('MANIFEST.jso[n]'), filename = true, maximum_object_size = 67108864,
                columns = {format: 'VARCHAR', created_ms: 'BIGINT', cut: 'STRUCT(as_of DATE)'}) AS m;
 
@@ -32,13 +36,19 @@ FROM read_json(folder.files('MANIFEST.jso[n]'), filename = true, maximum_object_
 CREATE OR REPLACE VIEW folder.cut AS
 SELECT max(m.as_of) AS as_of, arg_max(m.path, (m.as_of, m.created_ms, m.path)) AS newest FROM folder.manifest AS m;
 
--- One row per relay URL, with its state at the cut of the newest folder that has it.
+-- One row per relay URL, with its state at the cut of the newest folder that has it. In a public folder a URL that ends in
+-- /… stands for each secret path of the host: they are one relay, their own before the canonical one of an alias.
 CREATE OR REPLACE VIEW bb.relay AS
 SELECT r.relay_id, r.url, r.relay, r.network, r.state, r.state_reason, r.health, r.round_outcome, r.alias_of,
        r.discovered_at, r.discovered_source
 FROM read_parquet(folder.files('relays/*.parquet'), filename = true) AS r
 JOIN folder.manifest AS m ON m.path = folder.path(r.filename, 'relays')
-QUALIFY row_number() OVER (PARTITION BY r.url ORDER BY m.as_of DESC, m.created_ms DESC, m.path DESC) = 1;
+QUALIFY row_number() OVER (PARTITION BY r.url ORDER BY m.as_of DESC, m.created_ms DESC, m.path DESC,
+                                       r.relay <> r.url, r.relay_id) = 1;
+
+-- The canonical relay of a URL. The rows of a URL that ends in /… say it alone, because its relays can differ.
+CREATE OR REPLACE VIEW folder.canonical AS
+SELECT r.url, r.relay FROM bb.relay AS r WHERE NOT suffix(r.url, '/…');
 
 CREATE OR REPLACE VIEW folder.event_row AS
 SELECT e.id, e.pubkey, e.kind, e.created_at, e.tags, e.content, e.sig, 'full' AS level,
@@ -67,7 +77,7 @@ SELECT s.id, any_value(e.created_at) AS created_at, any_value(e.kind) AS kind, c
 FROM read_json(folder.files('sightings/**/*.jsonl.zst'), format = 'newline_delimited', hive_partitioning = false,
                columns = {id: 'VARCHAR', url: 'VARCHAR', relay: 'VARCHAR', method: 'VARCHAR', access: 'VARCHAR',
                           import_id: 'USMALLINT', first_seen_ms: 'BIGINT'}) AS s
-LEFT JOIN bb.relay AS r ON r.url = s.url
+LEFT JOIN folder.canonical AS r ON r.url = s.url
 LEFT JOIN bb.event AS e ON e.id = s.id
 GROUP BY s.id, coalesce(r.relay, s.relay), s.method, s.access, s.import_id;
 
@@ -82,12 +92,13 @@ SELECT DISTINCT ON (s.relay_id, s.method, s.id) s.* FROM folder.session_row AS s
 CREATE OR REPLACE VIEW bb.spot_check AS
 SELECT DISTINCT s.id, s.created_at, s.kind, coalesce(r.relay, s.relay) AS relay, s.session, s.claim, s.outcome,
        s.asked_at, s.insert_day
-FROM read_parquet(folder.files('samples/*.parquet')) AS s LEFT JOIN bb.relay AS r ON r.url = s.relay;
+FROM read_parquet(folder.files('samples/*.parquet')) AS s LEFT JOIN folder.canonical AS r ON r.url = s.relay;
 
 -- The latest check of each type per canonical relay up to the cut, the checks of its host included.
 CREATE OR REPLACE VIEW bb.relay_check_latest AS
 WITH checks AS (SELECT c.host, coalesce(r.relay, c.relay) AS relay, c.type, c.checked_at, c.status, c.reason, c.ms
-                FROM read_parquet(folder.files('checks/*.parquet')) AS c LEFT JOIN bb.relay AS r ON r.url = c.url
+                FROM read_parquet(folder.files('checks/*.parquet')) AS c
+                LEFT JOIN folder.canonical AS r ON r.url = c.url
                 WHERE c.type <> 'live'),
      hosts AS (SELECT DISTINCT host, relay FROM checks WHERE relay IS NOT NULL),
      of_relay AS (SELECT * EXCLUDE (host) FROM checks WHERE relay IS NOT NULL

@@ -16,6 +16,19 @@ use sha2::{Digest, Sha256};
 pub const FORMAT: &str = "bigbrotr.export/1";
 pub const MANIFEST: &str = "MANIFEST.json";
 
+/// The months of the two partitions of `created_at` that are no month (docs/spec/data.md#conventions).
+pub(super) const BEFORE_2020: &str = "1970-01";
+pub(super) const FROM_2040: &str = "2040-01";
+
+/// The first and the last second of `created_at` in the folder `month=<month>`.
+pub(super) fn seconds_of(month: &str) -> Option<(u64, u64)> {
+    match month {
+        BEFORE_2020 => Some((0, 1_577_836_799)),
+        FROM_2040 => Some((2_208_988_800, u64::MAX)),
+        _ => super::time::month_ends(month),
+    }
+}
+
 /// The file of the rows of a table: Parquet with every table, or JSON lines of the signed events and the sightings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Form {

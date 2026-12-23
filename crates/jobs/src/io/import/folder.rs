@@ -1,5 +1,6 @@
 //! An export folder as the source of an import (docs/spec/data.md#import): its files against its manifest before
-//! anything is written, then the rows of each file through a table of one ClickHouse session.
+//! anything is written, then the rows of each file through a table of one ClickHouse session. The events of a JSONL
+//! folder are read as the lines of a dump.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
@@ -8,6 +9,7 @@ use std::io::Read;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::url::HIDDEN_PATH;
 use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{Access, EventId, Kind, Method, RelayId};
 use bigbrotr_store::ops::prune::Poorer;
@@ -17,11 +19,12 @@ use clickhouse::{RowOwned, RowRead};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::admit::{self, Admission, Row};
+use super::admit::{self, Admission};
+use super::dump::Dump;
 use super::registry::Address;
 use super::rejects::Rejects;
 use super::report::Tally;
-use crate::io::folder::{FORMAT, FileEntry, MANIFEST, Manifest, sha256};
+use crate::io::folder::{FORMAT, FileEntry, MANIFEST, Manifest, seconds_of, sha256};
 use crate::io::{Error, Stop, time};
 use crate::stats::run::{self, Job};
 
@@ -31,8 +34,11 @@ const MANIFEST_MAX: u64 = 64 << 20;
 const FILE_ROWS_MAX: u64 = 1_000_000;
 /// The longest path of a file in a folder.
 const PATH_MAX: usize = 255;
-/// The memory of the engine for the rows of one file: a file of an export needs a third of it.
-const FILE_MEMORY: &str = "1000000000";
+/// The memory of the engine for the rows of one file: a file of an export needs a third of it. Also the most text of a
+/// file of JSON lines.
+const FILE_MEMORY: u64 = 1_000_000_000;
+const PARQUET: &str = ".parquet";
+const LINES: &str = ".jsonl.zst";
 /// The tables whose rows an import reads.
 const READ: [&str; 4] = ["relays", "checks", "events", "sightings"];
 
@@ -86,7 +92,7 @@ impl Source {
         })
     }
 
-    /// The name of the installation that made the folder. This build writes no `source`, and reads none.
+    /// The name of the installation that made the folder. This build does not read the `source` of a manifest.
     pub(super) fn name() -> &'static str {
         "unnamed"
     }
@@ -95,10 +101,10 @@ impl Source {
     /// and the SHA-256 of its entry, and the rows of a table are those of its files.
     pub(super) async fn check(&self) -> Result<(), Error> {
         let refused = |why: String| refused(&self.root, &why);
-        if self.manifest.access_mode != "private" {
-            return Err(refused(
-                "it is a public folder, which this build does not read".to_owned(),
-            ));
+        if !["private", "public"].contains(&self.manifest.access_mode.as_str()) {
+            return Err(refused(format!(
+                "its {MANIFEST} has an access_mode that is neither private nor public"
+            )));
         }
         let root = fs::canonicalize(&self.root).map_err(|e| refused(e.to_string()))?;
         let mut paths = BTreeSet::new();
@@ -116,13 +122,20 @@ impl Source {
             }
         }
         for name in READ {
-            let Some(table) = self.manifest.tables.get(name) else {
-                return Err(refused(format!("its {MANIFEST} has no table {name}")));
-            };
             let files: Vec<&FileEntry> = self.files(name).collect();
-            if files.iter().any(|f| !f.path.ends_with(".parquet")) {
+            let stated = match self.manifest.tables.get(name) {
+                Some(table) => table.rows,
+                // The signed events alone are a folder too: each gets the sighting of an event with none.
+                None if name == "sightings" && self.has_lines("events") => 0,
+                None => return Err(refused(format!("its {MANIFEST} has no table {name}"))),
+            };
+            let lines = self.has_lines(name);
+            let end = if lines { LINES } else { PARQUET };
+            if lines && !["events", "sightings"].contains(&name)
+                || files.iter().any(|f| !f.path.ends_with(end))
+            {
                 return Err(refused(format!(
-                    "its {name} are JSON lines, which this build does not read from a folder"
+                    "a file of its {name} has another form than export gives it"
                 )));
             }
             if files
@@ -136,7 +149,7 @@ impl Source {
             let rows = files
                 .iter()
                 .try_fold(0_u64, |sum, f| sum.checked_add(f.rows.unwrap_or(0)));
-            if rows != Some(table.rows) {
+            if rows != Some(stated) {
                 return Err(refused(format!(
                     "the files of {name} do not add up to the rows of the table in its {MANIFEST}"
                 )));
@@ -160,6 +173,11 @@ impl Source {
             }
         }
         Ok(())
+    }
+
+    /// Whether the files of the table `name` are JSON lines.
+    fn has_lines(&self, name: &str) -> bool {
+        self.files(name).any(|f| f.path.ends_with(LINES))
     }
 
     /// The files of the table `name`, in the order of the manifest.
@@ -226,7 +244,8 @@ impl Source {
         Ok(urls)
     }
 
-    /// Loads the rows of `file` into the table `rows` of a new session of the engine.
+    /// Loads the rows of `file` into the table `rows` of a new session of the engine. The columns of a file of JSON lines
+    /// come each from `line`, one line of it, so a line that is no JSON is a row with empty values.
     pub(super) async fn load<'s>(
         &self,
         job: Job<'s>,
@@ -246,22 +265,33 @@ impl Source {
             .execute()
             .await
             .map_err(|e| loaded.failed(e))?;
+        let path = self.root.join(&file.path);
+        let (sql, mut text): (_, Box<dyn Read + Send>) = if file.path.ends_with(LINES) {
+            let dump = Dump::open(&path).map_err(Stop::Disk)?;
+            let text = dump.text(0).await.map_err(Stop::Disk)?;
+            (
+                "INSERT INTO rows (line) FORMAT LineAsString",
+                Box::new(text),
+            )
+        } else {
+            let file = File::open(&path).map_err(Stop::Disk)?;
+            ("INSERT INTO rows FORMAT Parquet", Box::new(file))
+        };
         let mut insert = job
             .store
-            .job_insert("INSERT INTO rows FORMAT Parquet", kind)
+            .job_insert(sql, kind)
             .map_err(crate::Error::from)?
             .with_setting("session_id", &loaded.session)
             .with_setting("async_insert", "0")
             .with_setting("max_insert_threads", "1")
-            .with_setting("max_memory_usage", FILE_MEMORY)
+            .with_setting("max_memory_usage", FILE_MEMORY.to_string())
             // With one thread that reads the table, the rows come in the order of the file: `rejects/` numbers them.
             .with_setting("input_format_parquet_preserve_order", "1")
             // A column that is not there is an error, never a default value.
             .with_setting("input_format_parquet_allow_missing_columns", "0");
-        let mut bytes = File::open(self.root.join(&file.path)).map_err(Stop::Disk)?;
         loop {
             let mut part = vec![0; 1 << 20];
-            let n = bytes.read(&mut part).map_err(Stop::Disk)?;
+            let n = text.read(&mut part).map_err(Stop::Disk)?;
             if n == 0 {
                 break;
             }
@@ -293,7 +323,7 @@ impl Loaded<'_> {
             .map_err(crate::Error::from)?
             .with_setting("session_id", &self.session)
             .with_setting("session_timeout", "120")
-            .with_setting("max_memory_usage", FILE_MEMORY))
+            .with_setting("max_memory_usage", FILE_MEMORY.to_string()))
     }
 
     /// The rows of the last statement of the session, as they come.
@@ -386,7 +416,7 @@ impl EventRow {
     }
 
     /// The row through the admission; a rejected one with its line for the file of rejects.
-    fn admit(&self, admission: &Admission) -> Result<Row, (Reject, Option<Vec<u8>>)> {
+    fn admit(&self, admission: &Admission) -> admit::Read {
         if !self.utf8 {
             return Err((Reject::BadJson, None));
         }
@@ -413,9 +443,11 @@ pub(super) struct Unseen {
 /// The rows of a file of sightings by what its block cannot say.
 #[derive(Default)]
 pub(super) struct Rows {
-    /// Those of no event that the record holds, as of a rejected one or of a skip kind, and those of an address that
-    /// the registry does not hold.
+    /// Those of no event that the record holds, as of a rejected one or of a skip kind, those of an address that the
+    /// registry does not hold, and those of a time that no row of the folder can have.
     pub(super) left_out: u64,
+    /// Those of a URL whose secret path a public folder replaced.
+    pub(super) replaced: u64,
     /// Those given to the block on the relay `placeholder`.
     pub(super) on_placeholder: u64,
 }
@@ -432,10 +464,43 @@ impl Source {
         admission: &Admission,
         rejects: &mut Rejects,
     ) -> Result<(Block, Tally), Stop> {
-        let loaded = self.load(job, file, EVENT_COLUMNS, "import.events").await?;
-        let mut rows = loaded.cursor::<EventRow>(EVENT_SQL)?;
         let (mut block, mut tally) = (Block::default(), Tally::default());
         let mut read = 0_u64;
+        let mut take = |rows: Vec<admit::Read>| -> Result<u64, Stop> {
+            for row in rows {
+                read += 1;
+                match row {
+                    Ok(row) => _ = row.push(&mut block, &mut tally),
+                    Err((why, raw)) => {
+                        tally.out(&why);
+                        if !matches!(why, Reject::Skipped { .. }) {
+                            rejects.row(&file.path, read, &why, raw.as_deref())?;
+                        }
+                    }
+                }
+            }
+            Ok(read)
+        };
+        if file.path.ends_with(LINES) {
+            let dump = Dump::open(&self.root.join(&file.path)).map_err(Stop::Disk)?;
+            let size = admission.max_event_size();
+            let mut lines = dump.lines(0, size).await.map_err(Stop::Disk)?;
+            let mut rows = 0;
+            while let Some(part) = lines.read(admission).await? {
+                rows = take(part)?;
+                if lines.at > FILE_MEMORY {
+                    return Err(Stop::Text(format!(
+                        "{} holds more text than a file that export writes",
+                        file.path
+                    )));
+                }
+            }
+            whole(file, rows)?;
+            return Ok((block, tally));
+        }
+        let loaded = self.load(job, file, EVENT_COLUMNS, "import.events").await?;
+        let mut rows = loaded.cursor::<EventRow>(EVENT_SQL)?;
+        let mut done = 0;
         loop {
             let mut chunk = Vec::with_capacity(CHUNK);
             while chunk.len() < CHUNK
@@ -447,20 +512,9 @@ impl Source {
                 break;
             }
             let admission = admission.clone();
-            for row in admit::each(chunk, move |row: EventRow| row.admit(&admission)).await? {
-                read += 1;
-                match row {
-                    Ok(row) => _ = row.push(&mut block, &mut tally),
-                    Err((why, json)) => {
-                        tally.out(&why);
-                        if !matches!(why, Reject::Skipped { .. }) {
-                            rejects.row(&file.path, read, &why, json.as_deref())?;
-                        }
-                    }
-                }
-            }
+            done = take(admit::each(chunk, move |row: EventRow| row.admit(&admission)).await?)?;
         }
-        whole(file, read)?;
+        whole(file, done)?;
         Ok((block, tally))
     }
 
@@ -483,15 +537,38 @@ impl Source {
             first_seen_ms: i64,
             stored: bool,
         }
-        let columns = "id String, created_at UInt64, kind UInt16, url String, method String, access String, \
-                       first_seen DateTime64(3, 'UTC')";
-        let sql = format!(
-            "SELECT {KEY} AS key, r.created_at AS created_at, r.kind AS kind, toValidUTF8(r.url) AS url, \
-                    toValidUTF8(r.method) AS method, toValidUTF8(r.access) AS access, \
-                    toUnixTimestamp64Milli(r.first_seen) AS first_seen_ms, {} AS stored \
-             FROM rows AS r",
-            stored()
-        );
+        let (columns, sql) = if file.path.ends_with(LINES) {
+            // A line does not say the second and the kind of its event, so the record does: the month of the file is
+            // the part of it to read.
+            let month = file
+                .path
+                .split('/')
+                .find_map(|name| name.strip_prefix("month="));
+            let (from, to) = month.and_then(seconds_of).unwrap_or((0, u64::MAX));
+            let sql = format!(
+                "SELECT {KEY} AS key, e.created_at AS created_at, e.kind AS kind, toValidUTF8(r.url) AS url, \
+                        toValidUTF8(r.method) AS method, toValidUTF8(r.access) AS access, \
+                        r.first_seen_ms AS first_seen_ms, e.found = 1 AS stored \
+                 FROM rows AS r ANY LEFT JOIN (SELECT id, created_at, kind, 1 AS found FROM events \
+                   WHERE created_at BETWEEN {from} AND {to} AND id IN (SELECT {KEY} FROM rows AS r)) AS e ON e.id = key \
+                 SETTINGS join_use_nulls = 0"
+            );
+            (SIGHTING_LINE, sql)
+        } else {
+            let columns = "id String, created_at UInt64, kind UInt16, url String, method String, access String, \
+                           first_seen DateTime64(3, 'UTC')";
+            let sql = format!(
+                "SELECT {KEY} AS key, r.created_at AS created_at, r.kind AS kind, toValidUTF8(r.url) AS url, \
+                        toValidUTF8(r.method) AS method, toValidUTF8(r.access) AS access, \
+                        toUnixTimestamp64Milli(r.first_seen) AS first_seen_ms, {} AS stored \
+                 FROM rows AS r",
+                stored()
+            );
+            (columns, sql)
+        };
+        // No row of a folder is of a time after its cut.
+        let day = time::day(&self.manifest.cut.as_of).unwrap_or(0);
+        let end = i64::try_from((day + 1) * time::DAY_S * 1000).unwrap_or(i64::MAX);
         let loaded = self.load(job, file, columns, "import.sightings").await?;
         let mut rows = loaded.cursor::<Seen>(&sql)?;
         let (mut block, mut read, mut counts) = (Block::default(), 0, Rows::default());
@@ -510,7 +587,10 @@ impl Source {
                 _ => None,
             };
             match (relays.get(&s.url), method, access) {
-                (Some(relay), Some(method), Some(access)) if s.stored => {
+                _ if s.url.ends_with(HIDDEN_PATH) => counts.replaced += 1,
+                (Some(relay), Some(method), Some(access))
+                    if s.stored && (0..end).contains(&s.first_seen_ms) =>
+                {
                     counts.on_placeholder += u64::from(s.url == placeholder);
                     block.push_sighting(ImportSighting {
                         id: EventId(s.key),
@@ -537,7 +617,11 @@ impl Source {
         file: &FileEntry,
         run: NonZeroU16,
     ) -> Result<Vec<Unseen>, Stop> {
-        let columns = "id String, created_at UInt64, kind UInt16";
+        let columns = if file.path.ends_with(LINES) {
+            EVENT_LINE
+        } else {
+            "id String, created_at UInt64, kind UInt16"
+        };
         let sql = format!(
             "SELECT {KEY} AS key, r.created_at AS created_at, r.kind AS kind FROM rows AS r WHERE {} \
                AND (r.created_at, {KEY}) NOT IN (SELECT created_at, id FROM sightings \
@@ -549,6 +633,16 @@ impl Source {
         loaded.rows(&sql).await
     }
 }
+
+/// The columns of a line of an event that say which row of the record it is.
+const EVENT_LINE: &str = "line String EPHEMERAL, id String DEFAULT JSONExtractString(line, 'id'), \
+     created_at UInt64 DEFAULT JSONExtract(line, 'created_at', 'UInt64'), \
+     kind UInt16 DEFAULT JSONExtract(line, 'kind', 'UInt16')";
+/// The columns of a line of a sighting. A time that is no number is before every time.
+const SIGHTING_LINE: &str = "line String EPHEMERAL, id String DEFAULT JSONExtractString(line, 'id'), \
+     url String DEFAULT JSONExtractString(line, 'url'), method String DEFAULT JSONExtractString(line, 'method'), \
+     access String DEFAULT JSONExtractString(line, 'access'), \
+     first_seen_ms Int64 DEFAULT ifNull(JSONExtract(line, 'first_seen_ms', 'Nullable(Int64)'), -1)";
 
 /// The id of a row `r` as the record has it; a text that is no id gives 32 zero bytes, which no event has.
 const KEY: &str =
