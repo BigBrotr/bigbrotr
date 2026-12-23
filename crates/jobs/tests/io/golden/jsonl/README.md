@@ -17,6 +17,10 @@ This folder is an export of BigBrotr (https://bigbrotr.com), an observatory and 
 - `checks/`: 4 rows in 1 file. One row per check of a relay URL or of its host.
 - `events/`: 12 rows in 1 file. One row per event id.
 - `sightings/`: 26 rows in 1 file. One row per event, relay URL, method, access and import run: when that copy was seen first.
+- `stats/kind_day/`: 11 rows in 1 file. Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter.
+- `stats/relay_day/`: 7 rows in 1 file. Distinct events seen on each canonical relay per UTC day of `created_at`, whatever the filter. An event on two relays counts for both.
+- `stats/relay_kind_month/`: 15 rows in 1 file. Distinct events seen on each canonical relay per month of `created_at` and kind, whatever the filter.
+- `stats/replication/`: 14 rows in 1 file. The events of each month of `created_at` and kind by the number of canonical relays seen holding them, with the coverage of the month for the kind, whatever the filter.
 
 The files of the events and the sightings are `.jsonl.zst` files, one folder per month of `created_at`. `SCHEMA.md` says what each column is, `MANIFEST.json` holds every fact of this page and more, and `sha256sum -c SHA256SUMS` checks the files.
 

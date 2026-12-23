@@ -12,7 +12,7 @@ use crate::stats::run::{self, Job};
 
 /// A column of a store key: a number of a ClickHouse type, or an id or public key of 32 bytes.
 #[derive(Clone, Copy)]
-enum Key {
+pub(super) enum Key {
     Number(&'static str),
     Bytes,
 }
@@ -23,10 +23,10 @@ pub(super) struct Source {
     /// The rows that a filter selects up to a cut: the columns of the folder, the store key as `k1`, `k2`, …, the
     /// bytes of a row before compression as `weight` (`WEIGHT_MIN` or more), its import run as `src`, and its
     /// `created_at` (0 for a table that has none).
-    rows: &'static str,
-    key: &'static [Key],
+    pub rows: &'static str,
+    pub key: &'static [Key],
     /// True when `rows` can give one row twice, with one key: the reads take the first of each key.
-    twice: bool,
+    pub twice: bool,
 }
 
 /// The sources, in the order of `TABLES`.
@@ -95,6 +95,8 @@ pub(super) struct Select {
     pub relay: u32,
     pub first_ins: u16,
     pub as_of: u16,
+    /// The parameters that only one source names.
+    pub own: Vec<(&'static str, Value)>,
 }
 
 /// One file of a table: the keys of its first and its last row, as the engine wrote them, and what is in it.
@@ -123,6 +125,12 @@ const _: () = assert!(STEP_ROWS * WEIGHT_MIN > FILE_BYTES + WEIGHT_MIN);
 const SPAN_IDS: u64 = 500_000;
 
 impl Source {
+    /// The table of the record that the rows come from.
+    pub(super) fn stored(&self) -> &'static str {
+        let name = self.table.name;
+        name.rsplit_once('/').map_or(name, |(_, last)| last)
+    }
+
     /// `select` in parts that a statement can read in the memory of a job: the events of one relay in spans of
     /// `created_at`, any other rows in one part.
     pub(super) async fn spans(&self, job: Job<'_>, select: &Select) -> Result<Vec<Select>, Error> {
@@ -160,7 +168,7 @@ impl Source {
             .fill(include_str!("sql/files.sql"), select, form, "1")
             .replace("{{first}}", &self.texts("min"))
             .replace("{{last}}", &self.texts("max"));
-        let kind = format!("export.{}.files", self.table.name);
+        let kind = format!("export.{}.files", self.stored());
         let (mut files, mut before) = (Vec::<Rows>::new(), 0_u64);
         loop {
             let after = files
@@ -215,7 +223,7 @@ impl Source {
             "SELECT count() FROM (\n{{rows}}\n) WHERE {{only}}"
         };
         let sql = self.fill(sql, select, form, "1");
-        let kind = format!("export.{}.count", self.table.name);
+        let kind = format!("export.{}.count", self.stored());
         let mut rows = 0;
         for span in self.spans(job, select).await? {
             let n: Vec<u64> = run::rows(job, &sql, &params(&span, None), &kind).await?;
@@ -269,12 +277,12 @@ impl Source {
             job,
             &sql,
             &params(select, None),
-            &format!("export.{}.estimate", self.table.name),
+            &format!("export.{}.estimate", self.stored()),
         )
         .await?;
         Ok(reads
             .iter()
-            .filter(|(_, table, ..)| table == self.table.name)
+            .filter(|(_, table, ..)| table == self.stored())
             .map(|(_, _, _, rows, _)| *rows)
             .max()
             .unwrap_or(0))
@@ -374,7 +382,7 @@ fn params(select: &Select, file: Option<&Rows>) -> Vec<(&'static str, Value)> {
     {
         authors = (author, last_author.clone());
     }
-    vec![
+    let mut params = vec![
         ("kinds", select.kinds.clone().into()),
         ("from", select.from.into()),
         ("to", select.to.into()),
@@ -383,5 +391,7 @@ fn params(select: &Select, file: Option<&Rows>) -> Vec<(&'static str, Value)> {
         ("as_of", select.as_of.into()),
         ("author_from", authors.0.into()),
         ("author_to", authors.1.into()),
-    ]
+    ];
+    params.extend(select.own.iter().cloned());
+    params
 }

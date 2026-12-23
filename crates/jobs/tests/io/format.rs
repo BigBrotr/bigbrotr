@@ -166,7 +166,7 @@ fn not_in_a_folder() -> BTreeSet<String> {
 
 // Property: `views.sql` of a Parquet folder and the ClickHouse schema name the same views, but for those that the
 // specification says a folder cannot give; each has the names, the order and the types of the columns of the reference,
-// a lookup view as a macro. Those of a JSONL folder, which has no statistics, are among them. Source of truth:
+// a lookup view as a macro. Those of a JSONL folder, which has no insert day, are among them. Source of truth:
 // migrations/clickhouse/SCHEMA.md, which its own test compares with the views of a migrated database, and the rule "Not
 // in a folder" of docs/spec/data.md#views.
 #[test]

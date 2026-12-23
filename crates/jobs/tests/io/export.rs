@@ -12,6 +12,7 @@ use bigbrotr_core::Level;
 use bigbrotr_jobs::io::export::{ExportCmd, Said};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::io::{Error, Name};
+use bigbrotr_jobs::stats::rebuild::{self as counted, Removed};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::Hooks;
@@ -27,7 +28,9 @@ use crate::fixture::{
     Stored, TODAY, close_day, command, day, duckdb, exec, export, export_beside, export_of, files,
     has_duckdb, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
 };
+use crate::rig::{B, DAY, Ev, ONE, Rig, T, after as end_of};
 use crate::schema;
+use crate::views::{self, DEC, LAST, author, id, read, record_of};
 
 /// The exit code and the text of a refusal: the reason, then the way on. Its problem has the type and the status that
 /// docs/spec/api.md#errors gives to the exit code, and `what` only for the relay that is not there.
@@ -1031,9 +1034,11 @@ async fn filters() {
             ("bb.sighting", held.is_empty()),
             ("bb.relay", false),
             ("bb.relay_check_latest", false),
-            ("bb.kind_day", held.is_empty()),
-            ("bb.relay_day", held.is_empty()),
-            ("bb.relay_kind_month", held.is_empty()),
+            // the counts of the whole installation
+            ("bb.kind_day", false),
+            ("bb.relay_day", false),
+            ("bb.relay_kind_month", false),
+            ("bb.replication", false),
             ("bb.relay_span", held.is_empty()),
             ("bb.author_kind", held.is_empty()),
             ("bb.author_day", held.is_empty()),
@@ -2121,4 +2126,490 @@ async fn no_name_no_licence() {
         );
         valid(&out);
     }
+}
+
+/// The columns of the statistics files, a Float64 as both engines print it.
+const STATS: [(&str, &str, &str); 4] = [
+    (
+        "kind_day",
+        "day, kind, name, nip, family, events, content_bytes, as_of",
+        "",
+    ),
+    ("relay_day", "relay, day, events, as_of", ""),
+    ("relay_kind_month", "relay, month, kind, events, as_of", ""),
+    (
+        "replication",
+        "month, kind, relays, events, relays_collected, relays_covered, low_coverage, as_of",
+        "weighted_share",
+    ),
+];
+
+/// The rows of the four statistics views of the installation, in the order of `STATS`.
+async fn statistics(rig: &Rig) -> Vec<Vec<String>> {
+    let mut views = Vec::new();
+    for (view, columns, share) in STATS {
+        let share = if share.is_empty() {
+            ""
+        } else {
+            ", weighted_share"
+        };
+        views.push(read(rig, &format!("SELECT {columns}{share} FROM bb.{view}")).await);
+    }
+    views
+}
+
+/// The same rows in DuckDB over `folders`, seen from the folder `dir`.
+fn statistics_of(dir: &Path, folders: &[&str]) -> Vec<Vec<String>> {
+    STATS
+        .iter()
+        .map(|(view, columns, share)| {
+            let mut cells: Vec<String> = columns
+                .split(", ")
+                .map(|c| format!(r"coalesce(CAST({c} AS VARCHAR), '\N')"))
+                .collect();
+            if !share.is_empty() {
+                cells.push(format!(
+                    r"coalesce(regexp_replace(CAST({share} AS VARCHAR), '\.0$', ''), '\N')"
+                ));
+            }
+            over(
+                dir,
+                folders,
+                &format!("SELECT concat_ws(' ', {}) FROM bb.{view}", cells.join(", ")),
+            )
+        })
+        .collect()
+}
+
+/// The rows of `sql` in DuckDB, started in `dir`, over `folders`.
+fn over(dir: &Path, folders: &[&str], sql: &str) -> Vec<String> {
+    let folders = folders.join("', '");
+    rows(dir, &format!("SET VARIABLE folders = ['{folders}']; {sql}"))
+}
+
+/// Gives `table` another state in ClickHouse, where an export reads it.
+async fn put_state(rig: &Rig, table: &str, done: i32, state: &str) {
+    rig.ch(&format!(
+        "INSERT INTO derived_state SELECT * REPLACE ({done} AS done_ins, '{state}' AS state, now64(3) AS updated) \
+         FROM derived_state FINAL WHERE tbl = '{table}'"
+    ))
+    .await;
+}
+
+/// Noon of the day after the insert day `day`, ms.
+fn noon_after(day: i32) -> i64 {
+    (i64::from(day) + 1) * 86_400_000 + 43_200_000
+}
+
+// Property: each file of `stats/` holds the rows of its `bb.*` view at the cut of the folder, the denominators of
+// `replication` too, when its tables, the sessions and the coverage are already a day ahead of the cut; for the whole
+// installation in a folder with a filter and in a JSONL folder; no other view has a file there, so none of `overlap`.
+// Source of truth: the views of the installation, read by `reader` when its tables ended at that cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stats_files_equal_views() {
+    let mut events = views::events();
+    // a share that no short number is: B had events of the months before, and covered October alone
+    for n in 0..4 {
+        let old = Ev::new(1, &author(2), DEC - 50 * DAY + n, &id(70 + n), LAST - 1);
+        events.push(old.unseen().seen(2, "req", T, LAST - 1));
+    }
+    let rig = record_of(&events).await;
+    let at_cut = statistics(&rig).await;
+    let shares = read(
+        &rig,
+        "SELECT DISTINCT weighted_share FROM bb.replication WHERE length(toString(weighted_share)) > 5",
+    )
+    .await;
+    assert!(!shares.is_empty(), "{at_cut:?}");
+
+    let next = LAST + 1;
+    rig.write(&[
+        Ev::new(1, &author(2), DEC, &id(50), next),
+        events[1].clone().seen(2, "req", T + 2 * DAY, next),
+    ])
+    .await;
+    // B covers the rest of November too, on the next day
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
+         (90, 2, 'anon', 'req', '{{\"since\":{from},\"until\":{until}}}', {from}, {DEC}, {start}, {start} + 5, 'ok')",
+        from = views::NOV + 15 * DAY,
+        until = DEC - 1,
+        start = T + 2 * DAY,
+    ))
+    .await;
+    rig.run(next).await;
+    let ahead = statistics(&rig).await;
+    for (now, before) in ahead.iter().zip(&at_cut) {
+        assert_ne!(now, before);
+    }
+    // the step of one table waits, so the cut stays, with every table of the files a day ahead of it
+    put_state(&rig, "author_day", LAST, "ok").await;
+    let dir = Dir::new(&rig.db);
+    let of = |out: &str, kinds: Vec<u16>, format| ExportCmd {
+        kinds,
+        format,
+        ..command(&dir.join(out))
+    };
+    for cmd in [
+        of("whole", Vec::new(), Form::Parquet),
+        of("profiles", vec![0], Form::Parquet),
+        of("lines", Vec::new(), Form::Jsonl),
+    ] {
+        let (manifest, _) = fixture::export_at(&rig.db, cmd, noon_after(next))
+            .await
+            .unwrap();
+        assert_eq!(manifest.unwrap().cut.as_of, views::AS_OF);
+    }
+    for out in ["whole", "profiles", "lines"] {
+        let there: BTreeSet<String> = files(&dir.join(out).join("stats")).into_iter().collect();
+        let want = STATS.map(|(view, ..)| format!("{view}/part-0000.parquet"));
+        assert_eq!(there, BTreeSet::from(want), "{out}");
+        valid(&dir.join(out));
+        if has_duckdb() {
+            assert_eq!(statistics_of(&dir.join(out), &["."]), at_cut, "{out}");
+        }
+    }
+}
+
+// Property: a rebuild of a table of the statistics files that puts it in place between the plan and the last of them
+// stops the export with the name of the table and no manifest, and no export begins while one runs. Source of truth: a
+// rebuild by the job itself, and the state that it writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rebuild_while_it_runs() {
+    let rig = record_of(&views::events()).await;
+    let dir = Dir::new(&rig.db);
+    let rebuild = async {
+        let ran = counted::run(rig.job(), &["relay_day"], Removed::Keep, end_of(LAST), ONE).await;
+        assert!(ran.unwrap().unwrap().failed.is_empty());
+    };
+    let out = dir.join("out");
+    let (code, text) = refusal(export_beside(&rig.db, command(&out), "plan", rebuild).await);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("relay_day was built again while export ran"),
+        "{text}"
+    );
+    assert!(!out.join("MANIFEST.json").exists());
+
+    put_state(&rig, "relay_kind_month", LAST, "rebuilding").await;
+    let again = dir.join("again");
+    let (code, text) = refusal(export(&rig.db, command(&again)).await);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("relay_kind_month is built again now"),
+        "{text}"
+    );
+    assert!(!again.exists());
+    // one whose last step failed holds every day before it
+    put_state(&rig, "relay_kind_month", LAST, "failed").await;
+    export(&rig.db, command(&again)).await.unwrap();
+}
+
+/// The columns of `bb.event` and of `bb.sighting` as both engines print them; `{json}` is their function of the tags.
+const EVENT: &str = "id, pubkey, kind, created_at, {json}(tags) AS tags, coalesce(content, 'none') AS content, level, \
+                     content_bytes, insert_day, deletion_requested, vanish_requested, expired";
+const SIGHTING: &str = "id, created_at, kind, relay, method, access, coalesce(import_id, 0) AS import_id, \
+                        {ms}(first_seen) AS first_seen, insert_day";
+
+/// The rows of `bb.event` and of `bb.sighting` on the installation.
+async fn of_instance(rig: &Rig) -> [Vec<String>; 2] {
+    let event = EVENT.replace(
+        "{json}(tags)",
+        "replaceAll(toJSONString(tags), '\\\\/', '/')",
+    );
+    let sighting = SIGHTING.replace("{ms}", "toUnixTimestamp64Milli");
+    [
+        read(rig, &format!("SELECT {event} FROM bb.event")).await,
+        read(rig, &format!("SELECT {sighting} FROM bb.sighting")).await,
+    ]
+}
+
+/// The same rows in DuckDB over `folders`.
+fn of_folders(dir: &Path, folders: &[&str]) -> [Vec<String>; 2] {
+    let event = EVENT.replace("{json}", "to_json");
+    let sighting = SIGHTING.replace("{ms}", "epoch_ms");
+    [("event", event), ("sighting", sighting)].map(|(view, columns)| {
+        // as ClickHouse prints them: no cell is quoted
+        let sql = format!(
+            "COPY (SELECT {columns} FROM bb.{view}) TO '/dev/stdout' (HEADER false, QUOTE '', ESCAPE '', DELIMITER ' ')"
+        );
+        over(dir, folders, &sql)
+    })
+}
+
+// Property: a folder and its deltas read as one. After an export at noon come rows on the same day and on the next: an
+// old event, one more relay and one more address of a known event, a relay that becomes an alias, and requests that
+// name events of the first folder by id, by coordinate and by a vanish; an expiration ends between two cuts. Over the
+// three folders `bb.event` and `bb.sighting` hold every row once and equal the views of the installation at the last
+// cut, marks included, in any order of the list and with a folder named twice or by two paths; so does a folder of a
+// delta with no row; a statistics view counts once; a session and a relay URL are there once. Source of truth: the views
+// of the installation, and for one expiration after the last cut, which is in the past now, this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delta_reads_as_one() {
+    let [x, y] = [6, 7].map(author);
+    let ev =
+        |kind: u16, author: &str, at: u64, n: u64, ins: i32| Ev::new(kind, author, at, &id(n), ins);
+    let last_second = |day: i32| (u64::try_from(day).unwrap() + 1) * DAY - 1;
+    let (one, two) = (LAST + 1, LAST + 2);
+    let known = ev(1, &x, views::NOV + 200, 81, LAST);
+    let mut base = views::events();
+    base.extend([
+        ev(1, &x, views::NOV + 100, 80, LAST),
+        known.clone(),
+        ev(30_023, &x, views::NOV + 300, 82, LAST).tag(&["d", "a:b"]),
+        ev(30_023, &x, DEC, 83, LAST).tag(&["d", "a:b"]),
+        ev(1, &y, views::NOV, 84, LAST),
+        ev(1, &y, DEC, 85, LAST),
+        ev(1, &x, DEC, 86, LAST).tag(&["expiration", &format!("000{}", last_second(two))]),
+        ev(1, &x, DEC, 87, LAST).tag(&["expiration", &(last_second(two) + 1).to_string()]),
+    ]);
+    let rig = record_of(&base).await;
+    let dir = Dir::new(&rig.db);
+    let export_of = async |out: &str, after: Option<&str>, day: i32| {
+        let cmd = ExportCmd {
+            after: after.map(|base| dir.join(base).join("MANIFEST.json")),
+            ..command(&dir.join(out))
+        };
+        let (manifest, _) = fixture::export_at(&rig.db, cmd, noon_after(day))
+            .await
+            .unwrap();
+        manifest.unwrap()
+    };
+    export_of("base", None, LAST).await;
+
+    rig.write(&[
+        ev(1, &x, views::NOV + 1, 90, one),
+        // from B, from the alias of the address that it came from, and on that address again
+        known
+            .clone()
+            .unseen()
+            .seen(2, "req", T + 2 * DAY, one)
+            .seen(3, "live", T + 2 * DAY, one),
+        known.seen(1, "live", T + 2 * DAY, one),
+        ev(5, &x, DEC + 1, 91, one).tag(&["e", &id(80).to_uppercase()]),
+        // another author, and a coordinate up to the second of the request
+        ev(5, &y, DEC + 1, 92, one).tag(&["e", &id(81)]),
+        ev(5, &x, DEC - 1, 93, one).tag(&["a", &format!("30023:{x}:a:b")]),
+    ])
+    .await;
+    rig.run(one).await;
+    export_of("one", Some("base"), one).await;
+
+    rig.write(&[ev(62, &y, DEC - 1, 94, two).tag(&["relay", "ALL_RELAYS"])])
+        .await;
+    // the relay of an import in the first folder turns out to be an address of B
+    rig.ch("INSERT INTO relay_canon VALUES (3, 1, 2, now64(3), 'alias-test'), (5, 2, 2, now64(3), 'alias-test')").await;
+    rig.ch(&format!("SYSTEM RELOAD DICTIONARY {}.canon", rig.db.name()))
+        .await;
+    rig.run(two).await;
+    export_of("two", Some("one"), two).await;
+    let [mut events, sightings] = of_instance(&rig).await;
+    // on the installation `expired` is true now, and in a folder at its cut
+    let later = events.iter_mut().find(|l| l.starts_with(&id(87))).unwrap();
+    *later = later.replace(" true", " false");
+    let counts = statistics(&rig).await;
+    rig.run(two + 1).await;
+    let none = export_of("none", Some("two"), two + 1).await;
+    assert_eq!(
+        (none.tables["events"].rows, none.tables["sightings"].rows),
+        (0, 0)
+    );
+    if !has_duckdb() {
+        return;
+    }
+
+    let three = ["../base", "../one", "../two"];
+    let twice = ["../two", "../one/", "../base", "../two", "../base/../one"];
+    for folders in [&three[..], &twice[..]] {
+        let [got_events, got_sightings] = of_folders(&dir.join("one"), folders);
+        assert_eq!(got_events, events, "{folders:?}");
+        assert_eq!(got_sightings, sightings, "{folders:?}");
+        assert_eq!(
+            statistics_of(&dir.join("one"), folders),
+            counts,
+            "{folders:?}"
+        );
+    }
+    // the marks and the alias are those of the last cut, not of the folder of the row
+    let marked = |mark: &str, folders: &[&str]| {
+        let sql = format!("SELECT id FROM bb.event WHERE {mark} AND pubkey IN ('{x}', '{y}')");
+        over(&dir.join("base"), folders, &sql)
+    };
+    for (mark, ids) in [
+        ("deletion_requested", vec![id(80), id(82)]),
+        ("vanish_requested", vec![id(84), id(94)]),
+        ("expired", vec![id(86)]),
+    ] {
+        assert_eq!(marked(mark, &["."]), Vec::<String>::new(), "{mark}");
+        assert_eq!(marked(mark, &three), sorted(ids), "{mark}");
+    }
+    let sql = format!(
+        "SELECT DISTINCT relay FROM bb.sighting WHERE id = '{}'",
+        id(6)
+    );
+    assert_eq!(over(&dir.join("base"), &three, &sql), [B]);
+
+    let four = [&three[..], &["../none"]].concat();
+    let [got_events, _] = of_folders(&dir.join("none"), &four);
+    assert_eq!(got_events.len(), events.len());
+    for (view, key) in [
+        ("bb.session", "id"),
+        ("bb.relay", "url"),
+        ("bb.event", "id"),
+    ] {
+        let sql = format!("SELECT count(*) = count(DISTINCT {key}) AND count(*) > 0 FROM {view}");
+        assert_eq!(over(&dir.join("none"), &four, &sql), ["true"], "{view}");
+    }
+    let newest = "SELECT DISTINCT as_of FROM (SELECT as_of FROM bb.relay_day UNION ALL SELECT as_of FROM bb.relay_span)";
+    assert_eq!(
+        over(&dir.join("base"), &four, newest),
+        [day(u16::try_from(two + 1).unwrap())]
+    );
+}
+
+// Property: the two limits of a delta hold and are said. A body that became whole after the first cut is in no delta, so
+// the two folders keep the event as the first has it; with `--kinds 1` no folder has the request, so the event shows no
+// mark. The README of the delta says both, one of a delta with the kinds 5 and 62 the first alone, and one of a whole
+// folder none; the plan names the kinds that the filter leaves out. Source of truth: the rows written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delta_limits_are_said() {
+    let author = author(6);
+    let text = |n: u64, level| {
+        Ev::new(1, &author, views::NOV + n, &id(n), LAST)
+            .text("a body")
+            .level(level)
+    };
+    let rig = record_of(&[text(80, "meta"), text(81, "full")]).await;
+    let dir = Dir::new(&rig.db);
+    let of = |out: &str, base: Option<&str>, kinds: &[u16]| ExportCmd {
+        after: base.map(|base| dir.join(base).join("MANIFEST.json")),
+        kinds: kinds.to_vec(),
+        ..command(&dir.join(out))
+    };
+    let filters: [(&str, &[u16]); 3] = [("all", &[]), ("notes", &[1]), ("marks", &[1, 5, 62])];
+    for (name, kinds) in filters {
+        let cmd = of(&format!("{name}-base"), None, kinds);
+        fixture::export_at(&rig.db, cmd, noon_after(LAST))
+            .await
+            .unwrap();
+    }
+    let request = Ev::new(5, &author, DEC, &id(82), LAST + 1).tag(&["e", &id(81)]);
+    rig.write(&[text(80, "full"), request]).await;
+    rig.run(LAST + 1).await;
+    let mut said = BTreeMap::new();
+    for (name, kinds) in filters {
+        let cmd = of(name, Some(&format!("{name}-base")), kinds);
+        let (_, text) = fixture::export_at(&rig.db, cmd, noon_after(LAST + 1))
+            .await
+            .unwrap();
+        said.insert(name, text);
+    }
+
+    let readme = |out: &str| std::fs::read_to_string(dir.join(out).join("README.md")).unwrap();
+    let [body, kinds] = [
+        "got in full only after that cut is not in this folder",
+        "leaves out kinds 5 and 62",
+    ];
+    for (out, limits) in [
+        ("all-base", [false, false]),
+        ("notes-base", [false, false]),
+        ("all", [true, false]),
+        ("marks", [true, false]),
+        ("notes", [true, true]),
+    ] {
+        let text = readme(out);
+        assert_eq!(
+            [body, kinds].map(|limit| text.contains(limit)),
+            limits,
+            "{out}: {text}"
+        );
+        let base = format!("{out}-base/MANIFEST.json");
+        if limits[0] {
+            let sum = Command::new("sha256sum")
+                .arg(dir.join(&base))
+                .output()
+                .unwrap();
+            assert!(
+                text.contains(&String::from_utf8(sum.stdout).unwrap()[..64]),
+                "{text}"
+            );
+        }
+    }
+    for (name, text) in &said {
+        assert_eq!(
+            text.contains("kinds 5 and 62 left out: read with a later folder"),
+            *name == "notes",
+            "{text}"
+        );
+    }
+    if !has_duckdb() {
+        return;
+    }
+    for (name, marked) in [("all", true), ("marks", true), ("notes", false)] {
+        let base = format!("../{name}-base");
+        let sql = "SELECT id, level, content, deletion_requested FROM bb.event WHERE kind = 1";
+        assert_eq!(
+            over(&dir.join(name), &[&base, "."], sql),
+            sorted(vec![
+                format!("{},meta,NULL,false", id(80)),
+                format!("{},full,a body,{marked}", id(81))
+            ]),
+            "{name}"
+        );
+    }
+}
+
+// Property: the views refuse, with a text, a folder with no manifest, one whose manifest is cut off, and one of a later
+// format; none of them reads as an empty folder. Source of truth: the files changed here.
+#[test]
+fn a_broken_manifest_is_no_folder() {
+    if !has_duckdb() {
+        return;
+    }
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/io/golden/parquet");
+    let text = std::fs::read_to_string(golden.join("MANIFEST.json")).unwrap();
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("manifest-{}", std::process::id()));
+    let copy = dir.join("copy");
+    std::fs::create_dir_all(&dir).unwrap();
+    let copied = Command::new("cp").arg("-r").args([&golden, &copy]).status();
+    assert!(copied.unwrap().success());
+    let read = |sql: &str| {
+        let out = Command::new("duckdb")
+            .current_dir(&copy)
+            .args([
+                "-no-agent",
+                "-csv",
+                "-noheader",
+                "-init",
+                "views.sql",
+                "-c",
+                sql,
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let with_golden = format!(
+        "SET VARIABLE folders = ['{}', '.']; SELECT count(*) FROM bb.event",
+        golden.display()
+    );
+    for (manifest, says) in [
+        (
+            Some(text.replace("bigbrotr.export/1", "bigbrotr.export/2")),
+            "these views read bigbrotr.export/1",
+        ),
+        (Some(text[..text.len() / 2].to_owned()), "Malformed JSON"),
+        (None, "No files found that match the pattern"),
+    ] {
+        match manifest {
+            Some(manifest) => std::fs::write(copy.join("MANIFEST.json"), manifest).unwrap(),
+            None => std::fs::remove_file(copy.join("MANIFEST.json")).unwrap(),
+        }
+        for sql in ["SELECT count(*) FROM bb.kind_day", &with_golden] {
+            let err = read(sql);
+            assert!(err.contains(says), "{says}: {sql}: {err}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

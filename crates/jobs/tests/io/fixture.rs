@@ -412,6 +412,9 @@ pub(crate) async fn close_day(db: &TempDb, day: u16) {
         ("kind_day", day),
         ("replication", day + 1),
         ("relay_day", day),
+        ("relay_kind_month", day),
+        ("coverage_month", day),
+        ("relay_span", day),
         ("tags", 0),
         ("relay_health_day", 1),
     ] {
@@ -558,8 +561,40 @@ pub(crate) async fn record() -> TempDb {
     ] {
         exec(&db, &sql).await;
     }
+    count_days(&db).await;
     close_day(&db, CUT).await;
     db
+}
+
+/// Fills the statistics tables of a folder with every insert day of the record: the events, the pairs of an event and a
+/// canonical relay, and the relays of each event, by the day they are new.
+async fn count_days(db: &TempDb) {
+    let pairs = "(SELECT created_at, id, any(kind) AS kind, if(relay = 2, 1, relay) AS on, min(ins) AS new \
+                  FROM sightings FINAL WHERE relay != 4 GROUP BY created_at, id, on)";
+    let (day, month) = (
+        "toDate(toDateTime(created_at, 'UTC'))",
+        "toYYYYMM(toDateTime(created_at, 'UTC'))",
+    );
+    for sql in [
+        format!(
+            "INSERT INTO kind_day SELECT {day} AS d, kind, ins, count(), sum(content_len), 0 FROM events FINAL \
+             GROUP BY d, kind, ins"
+        ),
+        format!(
+            "INSERT INTO relay_day SELECT on, {day} AS d, new, count(), 0 FROM {pairs} GROUP BY on, d, new"
+        ),
+        format!(
+            "INSERT INTO relay_kind_month SELECT on, {month} AS m, kind, new, count() FROM {pairs} GROUP BY on, m, kind, new"
+        ),
+        // the n-th relay of an event takes it from n - 1 relays to n
+        format!(
+            "INSERT INTO replication SELECT {month} AS m, kind, change.1 AS k, new, sum(change.2) \
+             FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY new, on) AS n FROM {pairs}) \
+             ARRAY JOIN [(toInt64(n), 1), (toInt64(n) - 1, -1)] AS change WHERE k > 0 GROUP BY m, kind, k, new"
+        ),
+    ] {
+        exec(db, &sql).await;
+    }
 }
 
 /// A new folder of this test on the big disk, removed when the test passes; a failed test keeps it.
@@ -668,7 +703,7 @@ pub(crate) async fn export_at(
     export_run(db, cmd, now_ms, "", async {}).await
 }
 
-/// `export`, which stands still while `then` runs, once it has written the table `at`.
+/// `export`, which stands still while `then` runs, once it has written the table `at`, or said its `plan`.
 pub(crate) async fn export_beside(
     db: &TempDb,
     cmd: ExportCmd,
@@ -716,7 +751,12 @@ async fn run_beside(
     let done = cmd
         .run(run, &mut |line| {
             said.push_str(&line.to_string());
-            if matches!(line, Said::Table { name, .. } if name == at)
+            let now = match line {
+                Said::Plan(_) => "plan",
+                Said::Table { name, .. } => name,
+                _ => return,
+            };
+            if now == at
                 && let Some(then) = then.take()
             {
                 tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(then));

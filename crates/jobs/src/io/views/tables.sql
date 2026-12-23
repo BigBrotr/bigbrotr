@@ -1,22 +1,21 @@
--- One row per relay URL, with its state at the cut of the folder.
-CREATE OR REPLACE VIEW bb.relay AS
-SELECT relay_id, url, relay, network, state, state_reason, health, round_outcome, alias_of, discovered_at,
-       discovered_source
-FROM read_parquet('relays/*.parquet');
-
 -- One row per closed session: what was asked of which URL, over which window, and how it ended.
+CREATE OR REPLACE VIEW folder.session_row AS SELECT s.* FROM read_parquet(folder.files('sessions/*.parquet')) AS s;
 CREATE OR REPLACE VIEW bb.session AS
-SELECT * FROM read_parquet('sessions/*.parquet');
+SELECT s.* FROM folder.session_row AS s WHERE folder.one()
+UNION ALL
+SELECT DISTINCT ON (s.relay_id, s.method, s.id) s.* FROM folder.session_row AS s WHERE NOT folder.one();
 
 -- One row per event id that a spot check asked a relay again.
 CREATE OR REPLACE VIEW bb.spot_check AS
-SELECT id, created_at, kind, relay, session, claim, outcome, asked_at, insert_day
-FROM read_parquet('samples/*.parquet');
+SELECT DISTINCT s.id, s.created_at, s.kind, coalesce(r.relay, s.relay) AS relay, s.session, s.claim, s.outcome,
+       s.asked_at, s.insert_day
+FROM read_parquet(folder.files('samples/*.parquet')) AS s LEFT JOIN bb.relay AS r ON r.url = s.relay;
 
 -- The latest check of each type per canonical relay up to the cut, the checks of its host included.
 CREATE OR REPLACE VIEW bb.relay_check_latest AS
-WITH checks AS (SELECT host, relay, type, checked_at, status, reason, ms
-                FROM read_parquet('checks/*.parquet') WHERE type <> 'live'),
+WITH checks AS (SELECT c.host, coalesce(r.relay, c.relay) AS relay, c.type, c.checked_at, c.status, c.reason, c.ms
+                FROM read_parquet(folder.files('checks/*.parquet')) AS c LEFT JOIN bb.relay AS r ON r.url = c.url
+                WHERE c.type <> 'live'),
      hosts AS (SELECT DISTINCT host, relay FROM checks WHERE relay IS NOT NULL),
      of_relay AS (SELECT * EXCLUDE (host) FROM checks WHERE relay IS NOT NULL
                   UNION ALL
@@ -25,7 +24,18 @@ WITH checks AS (SELECT host, relay, type, checked_at, status, reason, ms
      latest AS (SELECT * FROM of_relay
                 QUALIFY row_number() OVER (PARTITION BY relay, type ORDER BY checked_at DESC, status) = 1)
 SELECT c.relay, c.type, c.checked_at, c.status, c.reason, c.ms, r.health
-FROM latest AS c LEFT JOIN read_parquet('relays/*.parquet') AS r ON r.url = c.relay;
+FROM latest AS c LEFT JOIN bb.relay AS r ON r.url = c.relay;
+
+-- The counts of the whole installation, whatever the filter of the folder. Those of a later folder have the ones of an
+-- earlier folder in them, so the newest folder alone gives them.
+CREATE OR REPLACE MACRO folder.stats(of) AS TABLE
+SELECT s.* EXCLUDE (filename) FROM read_parquet(folder.files('stats/' || of || '/*.parquet'), filename = true) AS s
+WHERE folder.path(s.filename, 'stats.' || of) = (SELECT c.newest FROM folder.cut AS c);
+
+CREATE OR REPLACE VIEW bb.kind_day AS SELECT * FROM folder.stats('kind_day');
+CREATE OR REPLACE VIEW bb.relay_day AS SELECT * FROM folder.stats('relay_day');
+CREATE OR REPLACE VIEW bb.relay_kind_month AS SELECT * FROM folder.stats('relay_kind_month');
+CREATE OR REPLACE VIEW bb.replication AS SELECT * FROM folder.stats('replication');
 
 -- The lookup views, each a macro with the parameters of the view: FROM bb.event_by_id(id := '...'). They read every
 -- file of the table: a folder has no index.

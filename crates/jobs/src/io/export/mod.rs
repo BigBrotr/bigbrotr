@@ -4,6 +4,7 @@
 mod cut;
 mod readme;
 mod rows;
+mod stats;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -203,6 +204,7 @@ impl ExportCmd {
                 ),
             });
         }
+        let epochs = stats::epochs(job).await?;
         let months = months(job).await?;
         let plan = Plan {
             stop: may_stop(),
@@ -236,11 +238,18 @@ impl ExportCmd {
             form: self.format,
             tables: BTreeMap::new(),
             imports: BTreeSet::new(),
-            left_out: Vec::new(),
         };
         let done = async {
+            // First, because a rebuild of a table that begins before its last file stops the export.
+            let (rows, files) = work.stats(&epochs).await?;
+            said(Said::Table {
+                name: STATS,
+                rows,
+                files,
+            });
             for source in &SOURCES {
-                let (rows, files) = work.table(source, &months).await?;
+                let selects = work.selects(source, &months);
+                let (rows, files) = work.table(source, selects).await?;
                 said(Said::Table {
                     name: source.table.name,
                     rows,
@@ -248,7 +257,9 @@ impl ExportCmd {
                 });
             }
             if self.format == Form::Jsonl {
-                said(Said::LeftOut(&work.left_out));
+                let [.., events, _] = &SOURCES;
+                said(Said::LeftOut(&work.left_out(events, &months).await?));
+                work.no_prune().await?;
             }
             if cut::map(job).await? != canon {
                 return Err(Stop::Text(
@@ -400,6 +411,7 @@ impl ExportCmd {
             relay: relay.map_or(0, |(id, _)| id),
             first_ins: 0,
             as_of: 0,
+            own: Vec::new(),
         };
         Ok((filter, select))
     }
@@ -462,22 +474,47 @@ struct Work<'s> {
     form: Form,
     tables: BTreeMap<String, TableFiles>,
     imports: BTreeSet<u16>,
-    /// The events of the filter up to the cut that are in no JSONL folder, by level.
-    left_out: Vec<(String, u64)>,
 }
 
 impl Work<'_> {
-    /// Writes the files of a table, and gives its rows and files. A table with no row has one file with no row, so its
-    /// columns are in the folder and each view reads. Its last look at the prunes is after its last read, also when a
-    /// month that went gave no file: an action that begins after the one of the last table takes nothing from the folder.
-    async fn table(&mut self, source: &Source, months: &Months) -> Result<(u64, u64), Stop> {
+    /// Writes the statistics files, and gives their rows and files. `epochs`: the rebuilds of their tables at the plan.
+    async fn stats(&mut self, epochs: &[(String, u32)]) -> Result<(u64, u64), Stop> {
+        let as_of = self.select.as_of;
+        let select = stats::select(as_of, &stats::shares(self.job, as_of).await?);
+        let mut total = (0, 0);
+        for source in &stats::SOURCES {
+            let whole = vec![(source.table.name.to_owned(), select.clone())];
+            let (rows, files) = self.table(source, whole).await?;
+            total = (total.0 + rows, total.1 + files);
+        }
+        let now = stats::epochs(self.job).await?;
+        match now.iter().find(|table| !epochs.contains(table)) {
+            None => Ok(total),
+            Some((table, _)) => Err(Stop::Text(format!(
+                "the statistics table {table} was built again while export ran, so its files could hold a part of two \
+                 versions"
+            ))),
+        }
+    }
+
+    /// Writes the files of a table, the rows of each of `selects` into its folder, and gives its rows and files. A table
+    /// with no row has one file with no row, so its columns are in the folder and each view reads. Its last look at the
+    /// prunes is after its last read, also when a month that went gave no file: an action that begins after the one of
+    /// the last table takes nothing from the folder.
+    async fn table(
+        &mut self,
+        source: &Source,
+        selects: Vec<(String, Select)>,
+    ) -> Result<(u64, u64), Stop> {
         let name = source.table.name;
         let columns = source.table.columns(self.form).1;
+        let first = selects.first().map_or(&self.select, |(_, select)| select);
+        let first = first.clone();
         let mut total = TableFiles {
             columns: Some(columns.iter().map(Into::into).collect()),
             ..TableFiles::default()
         };
-        for (folder, select) in self.selects(source, months) {
+        for (folder, select) in selects {
             let mut n = 0;
             for span in source.spans(self.job, &select).await? {
                 for file in source.files(self.job, &span, self.form).await? {
@@ -491,12 +528,8 @@ impl Work<'_> {
             total.files += n;
         }
         if total.files == 0 {
-            let select = self.select.clone();
-            self.file(source, name, 0, &select, None).await?;
+            self.file(source, name, 0, &first, None).await?;
             total.files = 1;
-        }
-        if name == "events" && self.form == Form::Jsonl {
-            self.left_out = self.left_out(source, months).await?;
         }
         self.no_prune().await?;
         let counts = (total.rows, total.files);
@@ -547,7 +580,7 @@ impl Work<'_> {
         let mut part = self
             .folder
             .file(format!("{folder}/part-{n:04}.{}", extension(form)))?;
-        let kind = format!("export.{}", source.table.name);
+        let kind = format!("export.{}", source.stored());
         let written = match form {
             Form::Parquet => write(self.job, &sql, &params, &kind, "Parquet", &mut part).await?,
             Form::Jsonl => {
@@ -770,6 +803,9 @@ async fn vantage(job: Job<'_>, as_of: u16) -> Result<Option<String>, Stop> {
     Ok(cells.into_iter().next().filter(|cell| !cell.is_empty()))
 }
 
+/// The statistics files as one line of the plan and of the end.
+const STATS: &str = "stats";
+
 /// The rows of the filter that entered after the cut.
 async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64, Error> {
     let select = Select {
@@ -785,22 +821,32 @@ async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64,
     Ok(rows)
 }
 
+/// Per table the most rows of its files and the bytes of the record that hold as many; the statistics files as one.
 async fn at_most(
     job: Job<'_>,
     select: &Select,
     form: Form,
     months: &Months,
 ) -> Result<Vec<(&'static str, u64, u64)>, Error> {
-    let mut tables = Vec::new();
-    for source in &SOURCES {
-        let name = source.table.name;
+    let of = async |source: &Source, select: &Select| -> Result<(u64, u64), Error> {
         let rows = source.at_most(job, select, form).await?;
         let (all, bytes) = months
             .iter()
-            .filter(|(table, ..)| table == name)
+            .filter(|(table, ..)| table == source.stored())
             .fold((0_u64, 0_u64), |(r, b), part| (r + part.2, b + part.3));
         let bytes = u128::from(bytes) * u128::from(rows) / u128::from(all.max(1));
-        tables.push((name, rows, u64::try_from(bytes).unwrap_or(u64::MAX)));
+        Ok((rows, u64::try_from(bytes).unwrap_or(u64::MAX)))
+    };
+    let mut counts = (0, 0);
+    let whole = stats::select(select.as_of, &[]);
+    for source in &stats::SOURCES {
+        let (rows, bytes) = of(source, &whole).await?;
+        counts = (counts.0 + rows, counts.1 + bytes);
+    }
+    let mut tables = vec![(STATS, counts.0, counts.1)];
+    for source in &SOURCES {
+        let (rows, bytes) = of(source, select).await?;
+        tables.push((source.table.name, rows, bytes));
     }
     Ok(tables)
 }
@@ -871,6 +917,13 @@ impl fmt::Display for Plan {
             f,
             "          levels as stored (an export never adds content)"
         )?;
+        if let Some(kinds) = no_requests(&self.filter) {
+            writeln!(
+                f,
+                "          {kinds} left out: read with a later folder, an event of\n          this one shows no deletion \
+                 or vanish request made after the cut"
+            )?;
+        }
         writeln!(f, "          format {}", self.form.as_str())?;
         if let Some(after) = &self.after {
             writeln!(f, "          only rows inserted after insert day {after}")?;
@@ -914,6 +967,18 @@ impl fmt::Display for Plan {
             size(self.bytes())
         )?;
         f.write_str(&stop(&self.stop))
+    }
+}
+
+/// The kinds of a deletion and of a vanish request that a filter leaves out: the marks of an event over several folders
+/// come from them.
+fn no_requests(filter: &Filter) -> Option<&'static str> {
+    let kinds = filter.kinds.as_ref()?;
+    match (kinds.contains(&5), kinds.contains(&62)) {
+        (true, true) => None,
+        (false, true) => Some("kind 5"),
+        (true, false) => Some("kind 62"),
+        (false, false) => Some("kinds 5 and 62"),
     }
 }
 

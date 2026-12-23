@@ -8,7 +8,6 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc;
-use bigbrotr_core::kinds::{LINES, Line};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -666,39 +665,146 @@ pub const TABLES: [Table; 6] = [
     },
 ];
 
-/// The `bb.*` views over the files of a folder, in DuckDB form. The lines of a JSONL folder hold no insert day and only
-/// the events at `full`, so it has no statistics.
-fn views(form: Form) -> String {
-    match form {
-        Form::Parquet => concat!(
-            include_str!("views/parquet.sql"),
-            include_str!("views/tables.sql"),
-            include_str!("views/statistics.sql")
-        )
-        .replace("{kinds}", &kinds()),
-        Form::Jsonl => concat!(
-            include_str!("views/jsonl.sql"),
-            include_str!("views/tables.sql")
-        )
-        .to_owned(),
-    }
+/// Of a statistics file: the canonical relay of a count, and the cut.
+const COUNTED_RELAY: Column = col("relay", "VARCHAR", "The canonical relay (relay map).");
+const AS_OF: Column = col(
+    "as_of",
+    "DATE",
+    "The last insert day in the count: the cut of the folder, UTC.",
+);
+
+/// The statistics files: the statistics views of the tables per period, Parquet in either form.
+pub const STATS: [Table; 4] = [
+    Table {
+        name: "stats/kind_day",
+        what: "Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter.",
+        monthly: false,
+        parquet: &[
+            col("day", "DATE", "Day of created_at, UTC."),
+            KIND,
+            col(
+                "name",
+                "VARCHAR",
+                "Name of the kind in its NIP; NULL for a kind that the registry does not name.",
+            ),
+            col(
+                "nip",
+                "VARCHAR",
+                "The NIP that defines the kind, such as 01 or B0; NULL: none.",
+            ),
+            col(
+                "family",
+                "VARCHAR",
+                "Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name.",
+            ),
+            col("events", "UBIGINT", "Distinct events seen."),
+            col(
+                "content_bytes",
+                "UBIGINT",
+                "Bytes of their content as received.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_day",
+        what: "Distinct events seen on each canonical relay per UTC day of `created_at`, whatever the filter. An event on two relays counts for both.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col("day", "DATE", "Day of created_at, UTC."),
+            col("events", "UBIGINT", "Distinct events seen on the relay."),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_kind_month",
+        what: "Distinct events seen on each canonical relay per month of `created_at` and kind, whatever the filter.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            KIND,
+            col("events", "UBIGINT", "Distinct events seen on the relay."),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/replication",
+        what: "The events of each month of `created_at` and kind by the number of canonical relays seen holding them, with the coverage of the month for the kind, whatever the filter.",
+        monthly: false,
+        parquet: &[
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            KIND,
+            col(
+                "relays",
+                "UINTEGER",
+                "Canonical relays that were seen holding the event at any time.",
+            ),
+            col(
+                "events",
+                "UBIGINT",
+                "Events seen on exactly that many relays.",
+            ),
+            col(
+                "relays_collected",
+                "UBIGINT",
+                "Denominator: relays that collect read since the start of the month; NULL for a month that history does not ask for.",
+            ),
+            col(
+                "relays_covered",
+                "UBIGINT",
+                "Those of them whose sessions covered the month for the kind.",
+            ),
+            col(
+                "weighted_share",
+                "DOUBLE",
+                "The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none.",
+            ),
+            col(
+                "low_coverage",
+                "BOOLEAN",
+                "The share of the relays or the weighted share is below 0.8: do not compare this month with another.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+];
+
+/// Every table of a folder, in the order of `SCHEMA.md`.
+pub(super) fn tables() -> impl Iterator<Item = &'static Table> {
+    TABLES.iter().chain(&STATS)
 }
 
-/// The lines of the kind registry as rows of a DuckDB `VALUES`; NULL for a kind that no NIP defines.
-fn kinds() -> String {
-    let quoted = |text: &str| match text {
-        "" => "NULL".to_owned(),
-        text => format!("'{}'", text.replace('\'', "''")),
+/// The `bb.*` views over the files of one or more folders, in DuckDB form. The lines of a JSONL folder hold no insert
+/// day and only the events at `full`, so the views that are computed from the events are not in it.
+fn views(form: Form) -> String {
+    let [rows, computed] = match form {
+        Form::Parquet => [
+            include_str!("views/parquet.sql"),
+            include_str!("views/computed.sql"),
+        ],
+        Form::Jsonl => [include_str!("views/jsonl.sql"), ""],
     };
-    let row = |line: &Line| {
-        let [name, nip] = [line.name, line.nip].map(quoted);
-        let (first, last) = (line.first.0, line.last.0);
-        format!(
-            "  ({first}, {last}, {name}, {nip}, '{}')",
-            line.family.as_str()
-        )
-    };
-    LINES.iter().map(row).collect::<Vec<_>>().join(",\n")
+    [
+        include_str!("views/folders.sql"),
+        rows,
+        include_str!("views/tables.sql"),
+        computed,
+    ]
+    .concat()
 }
 
 /// `SCHEMA.md`: every column of the files of a folder.
@@ -707,7 +813,7 @@ fn dictionary(form: Form) -> String {
         "# The columns of this folder\n\n`MANIFEST.json` says what the folder holds. To read the files under the \
          names of the `bb.*` views, start DuckDB in this folder: `duckdb -init views.sql`.\n",
     );
-    for table in &TABLES {
+    for table in tables() {
         let (form, columns) = table.columns(form);
         let months = if table.monthly { "month=YYYY-MM/" } else { "" };
         let end = extension(form);

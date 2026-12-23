@@ -7,7 +7,7 @@ use bigbrotr_core::doc::thousands;
 use serde_json::Value;
 
 use super::words;
-use crate::io::folder::{Form, Manifest, Period, Source, TABLES, extension};
+use crate::io::folder::{Form, Manifest, Period, Source, extension, tables};
 use crate::io::text::counted;
 use crate::io::time;
 
@@ -106,11 +106,11 @@ pub(super) fn readme(manifest: &Manifest, form: Form) -> String {
         let _ = write!(cut, ", and after insert day {after}");
     }
     let end = extension(form);
-    let mut tables = String::new();
-    for table in &TABLES {
+    let mut held = String::new();
+    for table in tables() {
         if let Some(files) = manifest.tables.get(table.name) {
             let _ = writeln!(
-                tables,
+                held,
                 "- `{}/`: {} in {}. {}",
                 table.name,
                 counted(files.rows, "row"),
@@ -139,22 +139,38 @@ pub(super) fn readme(manifest: &Manifest, form: Form) -> String {
          - Licence: {licence} for the observations of this installation (its sightings, sessions and checks). The \
          events belong to their authors.\n\n\
          ## What is in it\n\n\
-         {tables}\n\
+         {held}\n\
          The files of the events and the sightings are `.{end}` files, one folder per month of `created_at`. \
          `SCHEMA.md` says what each column is, `MANIFEST.json` holds every fact of this page and more, and \
          `sha256sum -c SHA256SUMS` checks the files.\n\n\
          ## Open it\n\n\
          Start DuckDB (https://duckdb.org) in this folder: `duckdb -init views.sql`. The views `bb.*` are those of the \
          installation, so a query runs on both.\n\
-         {queries}\n\
+         {queries}{joined}\n\
          ## What it cannot say\n\n\
          {limits}\n\
          ## Cite it\n\n\
          ```text\n{cite}\n```\n",
         maker = maker(manifest.source.as_ref()),
+        joined = joined(manifest),
         version = software.version,
         clickhouse = software.clickhouse,
         cite = manifest.cite.as_deref().unwrap_or_default(),
+    )
+}
+
+/// How to read a folder of `--after` with the one before it.
+fn joined(manifest: &Manifest) -> String {
+    let cut = &manifest.cut;
+    let (Some(after), Some(base)) = (&cut.after, &cut.base_sha256) else {
+        return String::new();
+    };
+    format!(
+        "\n## Read it with the folder before it\n\n\
+         This folder holds only what entered after insert day {after}. The folder that it goes on from has a \
+         `MANIFEST.json` with the SHA-256 `{base}`. Name both in DuckDB, and the ones before that one, and the views read \
+         them as one, with the marks and the statistics of the newest cut:\n\n\
+         ```sql\nSET VARIABLE folders = ['../the-folder-before', '.'];\n```\n"
     )
 }
 
@@ -181,6 +197,19 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
              sightings are."
                 .to_owned(),
         );
+    }
+    if manifest.cut.after.is_some() {
+        limits.push(
+            "An event is in the folder of the day it entered, and stays there as it was: a body that this installation \
+             got in full only after that cut is not in this folder. A new export with no `--after` has it."
+                .to_owned(),
+        );
+        limits.extend(super::no_requests(&manifest.filter).map(|kinds| {
+            format!(
+                "The filter leaves out {kinds}, so with the folders before this one an event does not show a deletion \
+                 or vanish request that entered after their cut."
+            )
+        }));
     }
     limits.extend(manifest.coverage.as_ref().map(|coverage| {
         let sessions = coverage.sessions;

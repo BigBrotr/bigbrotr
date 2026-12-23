@@ -152,3 +152,57 @@ One row per event, relay URL, method, access and import run: when that copy was 
 | `import_id` | USMALLINT | The import run that brought the row; NULL: the installation saw it itself. |
 | `first_seen` | TIMESTAMP WITH TIME ZONE | First arrival, UTC milliseconds; live: local receive time. |
 | `insert_day` | DATE | The UTC day the row entered the installation that made the folder. |
+
+## stats/kind_day
+
+Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter. Files: `stats/kind_day/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `day` | DATE | Day of created_at, UTC. |
+| `kind` | USMALLINT | Event kind. |
+| `name` | VARCHAR | Name of the kind in its NIP; NULL for a kind that the registry does not name. |
+| `nip` | VARCHAR | The NIP that defines the kind, such as 01 or B0; NULL: none. |
+| `family` | VARCHAR | Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name. |
+| `events` | UBIGINT | Distinct events seen. |
+| `content_bytes` | UBIGINT | Bytes of their content as received. |
+| `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
+
+## stats/relay_day
+
+Distinct events seen on each canonical relay per UTC day of `created_at`, whatever the filter. An event on two relays counts for both. Files: `stats/relay_day/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `relay` | VARCHAR | The canonical relay (relay map). |
+| `day` | DATE | Day of created_at, UTC. |
+| `events` | UBIGINT | Distinct events seen on the relay. |
+| `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
+
+## stats/relay_kind_month
+
+Distinct events seen on each canonical relay per month of `created_at` and kind, whatever the filter. Files: `stats/relay_kind_month/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `relay` | VARCHAR | The canonical relay (relay map). |
+| `month` | DATE | Month of created_at, UTC, as its first day. |
+| `kind` | USMALLINT | Event kind. |
+| `events` | UBIGINT | Distinct events seen on the relay. |
+| `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
+
+## stats/replication
+
+The events of each month of `created_at` and kind by the number of canonical relays seen holding them, with the coverage of the month for the kind, whatever the filter. Files: `stats/replication/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `month` | DATE | Month of created_at, UTC, as its first day. |
+| `kind` | USMALLINT | Event kind. |
+| `relays` | UINTEGER | Canonical relays that were seen holding the event at any time. |
+| `events` | UBIGINT | Events seen on exactly that many relays. |
+| `relays_collected` | UBIGINT | Denominator: relays that collect read since the start of the month; NULL for a month that history does not ask for. |
+| `relays_covered` | UBIGINT | Those of them whose sessions covered the month for the kind. |
+| `weighted_share` | DOUBLE | The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none. |
+| `low_coverage` | BOOLEAN | The share of the relays or the weighted share is below 0.8: do not compare this month with another. |
+| `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
