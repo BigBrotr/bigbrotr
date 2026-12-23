@@ -366,15 +366,13 @@ async fn waits_and_syncs() {
     let collect = collect(&here.db).await;
     let policy = KindPolicy::all(Level::Full);
     let ran = Cell::new(false);
-    // The lock on the table shows each read of the go-ahead: the first is of the command, the second is before its first
-    // block, and the third proves that this one got `pause` and started nothing.
+    // The lock on the table shows each read of the go-ahead before the first block: the second proves that the first got
+    // `pause` and started nothing.
     let hold = async {
-        governor(&collect, Bulk::Pause).await;
-        for _ in 0..2 {
-            hold(&collect, "governor").await;
-            waiting(&collect, "governor").await;
-            collect.batch_execute("COMMIT").await.unwrap();
-        }
+        waits_for_go_ahead(&collect, Bulk::Pause, 1).await;
+        hold(&collect, "governor").await;
+        waiting(&collect, "governor").await;
+        collect.batch_execute("COMMIT").await.unwrap();
         hold(&collect, "governor").await;
         waiting(&collect, "governor").await;
         let blocks = "SELECT (SELECT count(*) FROM batch) + (SELECT count(*) FROM open_epoch)";
@@ -498,7 +496,7 @@ async fn waiting(pg: &Client, table: &str) {
 }
 
 /// Writes a fresh `governor` row with the go-ahead `bulk`.
-pub(crate) async fn governor(pg: &Client, bulk: Bulk) {
+async fn governor(pg: &Client, bulk: Bulk) {
     let row = Governor {
         at: SystemTime::now(),
         credit: 0,
@@ -518,6 +516,31 @@ pub(crate) async fn governor(pg: &Client, bulk: Bulk) {
         stages: json!({}),
     };
     governor::upsert(pg, &row).await.unwrap();
+}
+
+/// Writes the ticks of collect, whose lock `collect` holds, with the go-ahead `bulk`, until the import `run` waits for
+/// that go-ahead. It waits for two ticks first, with its job lock held and no look at `prune_pause`
+/// (docs/spec/collect.md#proven-ranges, "An import beside collect"). After them each second of its wait reads its job row
+/// on the session of the lock, so that is the last statement there.
+pub(crate) async fn waits_for_go_ahead(collect: &Client, bulk: Bulk, run: u16) {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid) \
+           WHERE locktype = 'advisory' AND granted AND datname = current_database() \
+             AND ((classid::bigint << 32) | objid::bigint) = hashtext('import:{run}')::bigint \
+             AND query LIKE '%FROM job WHERE id = $1 AND state = ''running''%')"
+    );
+    let seen = async {
+        loop {
+            governor(collect, bulk).await;
+            if collect.query_one(&sql, &[]).await.unwrap().get(0) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), seen)
+        .await
+        .expect("the import waits for the go-ahead");
 }
 
 /// The two forms of the command, which each refusal of another one names.
