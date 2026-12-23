@@ -1570,7 +1570,7 @@ SELECT multiIf(t.month = 0, toDate('1970-01-01'), t.month = 1, toDate('2040-01-0
 FROM bigbrotr.arrival_spread AS t FINAL
 WHERE t.ins <= done
 GROUP BY t.month, t.kind, t.kb, t.b
-COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. Not propagation: clients send to several relays.';
+COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. Relays do not pass events to each other: clients send to several relays.';
 
 CREATE OR REPLACE VIEW bb.id_checks (
   relay                        String            COMMENT 'The canonical relay (relay map).',
@@ -1614,7 +1614,7 @@ CREATE OR REPLACE VIEW bb.deletion_compliance (
   still_served    UInt64         COMMENT 'Targets that it served to a spot check after the request.',
   still_announced UInt64         COMMENT 'Targets that an audit after the request found in its NIP-77 set.',
   removed         UInt64         COMMENT 'Targets that it no longer has.',
-  unknown         UInt64         COMMENT 'Targets with no evidence after the request.',
+  unknown         UInt64         COMMENT 'The rest of told: no check and no audit after the request says what the relay did. Every target of a restricted kind is here.',
   as_of           Nullable(Date) COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 SELECT multiIf(t.month = 0, toDate('1970-01-01'), t.month = 1, toDate('2040-01-01'),
@@ -1632,7 +1632,7 @@ CREATE OR REPLACE VIEW bb.no_holder_left (
   month       Date           COMMENT 'Month of created_at, as its first day; 1970-01-01: before 2020; 2040-01-01: from 2040.',
   kind        UInt16         COMMENT 'Event kind.',
   events      UInt64         COMMENT 'Events that at least one relay was seen holding: the denominator of the three below.',
-  none_left   UInt64         COMMENT 'Events that no holder still has, each holder audited, with no cause for the loss.',
+  none_left   UInt64         COMMENT 'Events that no holder still has, each holder audited, with no known cause for the loss.',
   caused      UInt64         COMMENT 'Events that a holder lost for a cause: its retention, a newer version, a deletion request or the expiration.',
   not_audited UInt64         COMMENT 'Events with a holder that no audit covered: unknown.',
   as_of       Nullable(Date) COMMENT 'The insert day of the run that counted the month, UTC.'
@@ -1652,7 +1652,7 @@ CREATE OR REPLACE VIEW bb.selective_absence (
   kind             UInt16            COMMENT 'Event kind.',
   expected         UInt64            COMMENT 'Events that the relay was expected to hold: the denominator of missing_share.',
   refused_or_never UInt64            COMMENT 'Expected events that it never served.',
-  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no cause.',
+  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no known cause.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
   missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
@@ -1666,7 +1666,7 @@ FROM bigbrotr.selective_absence AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.selective_absence GROUP BY month)
 GROUP BY t.month, r.url, t.kind
-COMMENT 'Events that a relay was expected to hold and does not, per month and kind. It does not say why: the client may not have sent them, or the relay may admit writes per author.';
+COMMENT 'Events that a relay was expected to hold and does not, per month and kind. It does not say why: the client may not have sent them, the relay may admit writes per author, or a removal can have a cause that no event records.';
 
 CREATE OR REPLACE VIEW bb.selective_absence_author (
   month            Date              COMMENT 'Month of created_at, as its first day; 1970-01-01: before 2020; 2040-01-01: from 2040.',
@@ -1676,7 +1676,7 @@ CREATE OR REPLACE VIEW bb.selective_absence_author (
   expected         UInt64            COMMENT 'Events of the author that the relay was expected to hold: 20 or more.',
   days             UInt16            COMMENT 'Distinct created_at days of the expected events: 5 or more.',
   refused_or_never UInt64            COMMENT 'Expected events that it never served.',
-  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no cause.',
+  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no known cause.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
   missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'

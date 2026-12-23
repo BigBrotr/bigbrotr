@@ -799,16 +799,14 @@ async fn level_raise_tables_of_v010() {
     ];
     for (table, name, kind) in marks {
         assert_eq!(table.as_str(), name);
-        let built: u8 = db
+        let built: u64 = db
             .clickhouse()
             .query(
                 "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?",
             )
             .bind(name)
-            .fetch_one::<u64>()
+            .fetch_one()
             .await
-            .unwrap()
-            .try_into()
             .unwrap();
         assert_eq!(built, 1, "{name}");
         pg.execute(

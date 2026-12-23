@@ -10,11 +10,22 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Engine, Error};
 use tokio::time::timeout;
 
+use crate::statistics::V08;
+
 /// A guard against a hang only: every wait here ends on a fact long before it.
 const HANG: Duration = Duration::from_secs(120);
 
 /// The key of the schema lock of `migrate`, "bbschema" (crates/store/src/migrations/lock.rs).
 const SCHEMA_LOCK: i64 = 0x6262_7363_6865_6d61;
+
+/// The words that nothing prints for a number of the tables of v0.8, in lower case (docs/spec/statistics.md#v08).
+const REFUSED_V08: [&str; 5] = [
+    "propagation",
+    "censorship",
+    "evidence",
+    "lost from nostr",
+    "availability",
+];
 
 fn committed() -> String {
     std::fs::read_to_string(
@@ -63,7 +74,9 @@ fn uncommented(views: &[View]) -> Vec<String> {
 
 // Property: the committed SCHEMA.md is the text that the comments of the migrated views and the rows of `bb.help` give,
 // as the user reader reads them, and every view and column has a comment. A changed view comment without the file written again fails.
-// Source of truth: the committed file, and the comment written here into the engine.
+// The text of a view of v0.8 holds no word that its numbers do not claim.
+// Source of truth: the committed file, the comment written here into the engine, and the words of
+// docs/spec/statistics.md#v08.
 #[tokio::test]
 async fn schema_md_is_fresh() {
     let db = TempDb::new().await;
@@ -73,6 +86,15 @@ async fn schema_md_is_fresh() {
     let text = docs(&reader).await.unwrap();
     if let Some(failure) = stale(&text, &committed()) {
         panic!("{failure}");
+    }
+    for view in V08 {
+        let section = text
+            .split("\n## bb.")
+            .find(|s| s.lines().next() == Some(view));
+        let section = section.unwrap().to_lowercase();
+        for word in REFUSED_V08 {
+            assert!(!section.contains(word), "bb.{view}: {word}");
+        }
     }
 
     db.clickhouse()
