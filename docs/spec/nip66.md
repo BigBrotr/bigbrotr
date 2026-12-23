@@ -73,7 +73,7 @@ How storage maps to publication:
 | a `limited` round (a fresh connection failed or was refused while a socket of this installation delivered, [census.md#health-evidence](census.md#health-evidence)) | no event from that round; the next round that is answered, by the same socket too, gives it (G1) |
 | the newest census check that ran did not answer, and a later round was answered by collect | no tag for the part that failed or was refused: no `c open` and `rtt-open`, or no `c read` and `rtt-read` (G1) |
 
-For `ssl`, the stored row has reason `tls` and the result in `verify`. The published reason is the `verify` value (`expired`, `hostname`, …), or `tls` when `verify` is `error` (the handshake itself failed).
+For `ssl`, the stored row has the result in `verify`. A certificate that does not verify has the stored reason `tls`, and the published reason is the `verify` value (`expired`, `hostname`, …). When `verify` is `error` (the handshake itself failed), the published reason is the stored one, what ended the handshake: `tls`, `timeout` or `protocol`.
 
 Release: v0.5.
 

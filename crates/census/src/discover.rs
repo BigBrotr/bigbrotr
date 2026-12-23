@@ -502,6 +502,16 @@ struct Heard {
     /// The bytes of `urls`, at most `HEARD_BYTES`.
     bytes: usize,
     capped: Vec<EventId>,
+    left: LeftOut,
+}
+
+/// The URL texts that the subscription heard and did not keep, each time it heard them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LeftOut {
+    /// Longer than any URL of the rules.
+    too_long: u64,
+    /// `READ_URLS` or `HEARD_BYTES` had no room for them: one can be a URL that no source names again.
+    no_room: u64,
 }
 
 /// The URLs and the events that the counters of the caps hold already: a pass reads an open day again, and one event
@@ -573,7 +583,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         // What a cut pass counted holds: its parts are written.
         let report = &sorter.report;
         counted.count(self.metrics, day(at_ms), &report.capped, &sorter.over);
-        read?;
+        let left = read?;
         tracing::info!(
             accepted = report.accepted,
             rejected = report.rejected.values().sum::<u64>(),
@@ -582,17 +592,20 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             again = sorter.again,
             capped_events = report.capped.len(),
             capped_urls = sorter.over.len(),
+            heard_too_long = left.too_long,
+            heard_no_room = left.no_room,
             "a discovery pass ended"
         );
         queue.close().await.map_err(Error::Store)
     }
 
+    /// Returns what the subscription left out since the last pass.
     async fn sources(
         &self,
         sorter: &mut Sorter<'_>,
         heard: &Mutex<Heard>,
         at_ms: i64,
-    ) -> Result<(), Error> {
+    ) -> Result<LeftOut, Error> {
         stored(sorter, None, at_ms).await?;
         let mut live = std::mem::take(&mut *lock(heard));
         sorter.report.capped.append(&mut live.capped);
@@ -613,7 +626,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         for directory in &self.options.directories {
             self.directory(sorter, directory, at_ms).await?;
         }
-        Ok(())
+        Ok(live.left)
     }
 
     /// The daily `GET` of `directory`, when it is due and its host lets it go. An answer that gives no list is a line in
@@ -901,11 +914,16 @@ fn note(heard: &mut Heard, event: &Event) {
     for text in urls.by_ref().take(EVENT_URLS) {
         // As `canonical` reads it (R1).
         let text = text.trim_matches(|c: char| c <= ' ');
-        if text.chars().nth(MAX_CHARS).is_some() || heard.urls.contains_key(text) {
+        if text.chars().nth(MAX_CHARS).is_some() {
+            heard.left.too_long += 1;
+            continue;
+        }
+        if heard.urls.contains_key(text) {
             continue;
         }
         if heard.urls.len() >= READ_URLS || heard.bytes + text.len() > HEARD_BYTES {
-            return;
+            heard.left.no_room += 1;
+            continue;
         }
         heard.bytes += text.len();
         heard.urls.insert(text.to_owned(), (source, event.id));
@@ -954,7 +972,8 @@ mod tests {
 
     // Property: a text that no URL rule can accept takes no room, whatever its size, in characters and not in bytes, and
     // the blanks around a URL take none; the longest URL is kept. Hostile: one `r` tag of 500 KB, about the longest that
-    // a message allows. Source of truth: docs/spec/census.md#url-rules (R1).
+    // a message allows. The texts that are too long are counted, for the log line of the pass. Source of truth:
+    // docs/spec/census.md#url-rules (R1).
     #[test]
     fn heard_text_has_a_bound() {
         let mut heard = Heard::default();
@@ -978,11 +997,17 @@ mod tests {
         for text in [fits.as_str(), &wide, "wss://blanks.example"] {
             assert!(heard.urls.contains_key(text));
         }
+        let left = LeftOut {
+            too_long: 2,
+            no_room: 0,
+        };
+        assert_eq!(heard.left, left);
     }
 
-    // Property: what the subscription heard between two passes has one bound in bytes, whatever relays send: here 12,000
-    // different URLs of the longest size. A text that is heard again takes no room twice, and a pass gives the room
-    // back. Source of truth: docs/spec/census.md#sources (cap per read).
+    // Property: what the subscription heard between two passes has one bound in bytes, whatever relays send: here
+    // 12,000 different URLs of the longest size, of which 16 MiB hold 8,192. A text that is heard again takes no room
+    // twice, the ones with no room are counted, and a pass gives the room back. Source of truth:
+    // docs/spec/census.md#sources (cap per read).
     #[test]
     fn heard_texts_have_one_room() {
         let mut heard = Heard::default();
@@ -1003,9 +1028,15 @@ mod tests {
         }
         let full = size(&heard);
         assert!(full <= ROOM && full > ROOM - LONGEST, "{full}");
+        let left = LeftOut {
+            too_long: 0,
+            no_room: 12_000 - 8_192,
+        };
+        assert_eq!(heard.left, left);
         // As a pass takes it.
         drop(std::mem::take(&mut heard));
         note(&mut heard, &events[1]);
         assert_eq!(size(&heard), 100 * LONGEST);
+        assert_eq!(heard.left, LeftOut::default());
     }
 }

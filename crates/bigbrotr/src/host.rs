@@ -154,10 +154,10 @@ impl Resolve for Resolver {
         }
     }
 
-    async fn records(&self, host: &str) -> Records {
+    async fn records(&self, guard: &Guard, host: &str) -> Records {
         match self.fixed.get(host) {
             Some(ips) => Records::of_addresses(Ok(ips.clone())),
-            None => self.host.records(host).await,
+            None => self.host.records(guard, host).await,
         }
     }
 }

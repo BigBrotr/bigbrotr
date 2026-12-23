@@ -8,7 +8,7 @@ mod common;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Table, TokioClock};
@@ -26,21 +26,27 @@ use tokio::net::{TcpListener, UdpSocket};
 /// What the DNS server answers to a question; no entry: it does not answer.
 type Zone = HashMap<(String, RecordType), Result<Vec<RData>, ResponseCode>>;
 
+/// The questions that a DNS server got.
+type Asked = Arc<Mutex<Vec<(String, RecordType)>>>;
+
 fn name(text: &str) -> Name {
     Name::from_ascii(text).unwrap()
 }
 
 /// A DNS server on 127.0.0.1 that answers from `zone`. A question with no entry gets no answer: the clock of the test
 /// stands from then on and goes to the next deadline when nothing else is left to do.
-async fn dns(zone: Zone) -> SocketAddr {
+async fn dns(zone: Zone) -> (SocketAddr, Asked) {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let addr = socket.local_addr().unwrap();
+    let asked = Asked::default();
+    let got = Arc::clone(&asked);
     tokio::spawn(async move {
         let mut buffer = [0; 4096];
         while let Ok((n, from)) = socket.recv_from(&mut buffer).await {
             let mut message = Message::from_vec(&buffer[..n]).unwrap().into_response();
             let query = message.queries[0].clone();
             let key = (query.name().to_ascii(), query.query_type());
+            got.lock().unwrap().push(key.clone());
             match zone.get(&key) {
                 None => {
                     tokio::time::pause();
@@ -63,7 +69,7 @@ async fn dns(zone: Zone) -> SocketAddr {
                 .unwrap();
         }
     });
-    addr
+    (addr, asked)
 }
 
 /// A zone where `host` has the answers of `rows`, and every other question of it is answered with no record.
@@ -85,11 +91,22 @@ fn zone(host: &str, rows: &[(RecordType, Result<Vec<RData>, ResponseCode>)]) -> 
 }
 
 async fn records_of(zone: Zone) -> Records {
-    let server = dns(zone).await;
-    HostResolver::at(server)
+    records_and_ptrs(&Guard::strict(), zone).await.0
+}
+
+/// The records of `relay.test`, and the names of the PTR questions that the server got for them.
+async fn records_and_ptrs(guard: &Guard, zone: Zone) -> (Records, Vec<String>) {
+    let (server, asked) = dns(zone).await;
+    let records = HostResolver::at(server)
         .unwrap()
-        .records("relay.test")
-        .await
+        .records(guard, "relay.test")
+        .await;
+    let ptrs = std::mem::take(&mut *asked.lock().unwrap())
+        .into_iter()
+        .filter(|(_, kind)| *kind == RecordType::PTR)
+        .map(|(name, _)| name)
+        .collect();
+    (records, ptrs)
 }
 
 /// Property: the five record types come back sorted and once each, names in lower case without the last dot, with the
@@ -102,11 +119,7 @@ async fn records_of_a_host() {
         &[
             (
                 RecordType::A,
-                Ok(vec![
-                    a("198.51.100.9"),
-                    a("198.51.100.20"),
-                    a("198.51.100.9"),
-                ]),
+                Ok(vec![a("8.8.8.9"), a("8.8.8.20"), a("8.8.8.9")]),
             ),
             (
                 RecordType::AAAA,
@@ -125,15 +138,11 @@ async fn records_of_a_host() {
         ],
     );
     let ptr = RData::PTR(PTR(name("Edge.Example.")));
-    let arpa = "9.100.51.198.in-addr.arpa.".to_owned();
+    let arpa = "9.8.8.8.in-addr.arpa.".to_owned();
     zone.insert((arpa, RecordType::PTR), Ok(vec![ptr]));
     let got = records_of(zone).await;
     let v4: Vec<String> = got.a.unwrap().iter().map(ToString::to_string).collect();
-    assert_eq!(
-        v4,
-        ["198.51.100.9", "198.51.100.20"],
-        "in the order of the addresses"
-    );
+    assert_eq!(v4, ["8.8.8.9", "8.8.8.20"], "in the order of the addresses");
     let v6: Vec<String> = got.aaaa.unwrap().iter().map(ToString::to_string).collect();
     assert_eq!(v6, ["2001:db8::1", "2001:db8::2"]);
     assert_eq!(got.ns.unwrap(), ["ns1.example", "ns2.example"]);
@@ -165,7 +174,7 @@ async fn records_that_do_not_come() {
     );
 
     let many: Vec<RData> = (0..70)
-        .map(|n| RData::A(A(std::net::Ipv4Addr::new(198, 51, 100, n))))
+        .map(|n| RData::A(A(std::net::Ipv4Addr::new(8, 8, 8, n))))
         .collect();
     let cname = RData::CNAME(CNAME(name("edge.example.")));
     let mut rows = zone(
@@ -177,7 +186,7 @@ async fn records_that_do_not_come() {
             (RecordType::CNAME, Ok(vec![cname])),
         ],
     );
-    let arpa = "0.100.51.198.in-addr.arpa.".to_owned();
+    let arpa = "0.8.8.8.in-addr.arpa.".to_owned();
     rows.insert((arpa, RecordType::PTR), Err(ResponseCode::ServFail));
     let got = records_of(rows).await;
     assert_eq!(got.a.unwrap().len(), records::MAX);
@@ -187,13 +196,91 @@ async fn records_that_do_not_come() {
     assert_eq!(got.ptr, Err(Unanswered::Failed));
     assert!(!got.no_name);
 
-    // The PTR question goes out when the other four have their answers: none of them can be late on the clock of the test.
-    let first = std::net::Ipv4Addr::new(198, 51, 100, 9);
+    // The PTR question goes out when the other four have their answers: none of them can be late on the clock of the
+    // test.
+    let first = std::net::Ipv4Addr::new(8, 8, 8, 9);
     let rows = [(RecordType::A, Ok(vec![RData::A(A(first))]))];
     let got = records_of(zone("relay.test", &rows)).await;
     assert_eq!(got.ptr, Err(Unanswered::Timeout));
     assert_eq!((got.a, got.aaaa), (Ok(vec![first]), Ok(Vec::new())));
     assert_eq!((got.cname, got.ns), (Ok(None), Ok(Vec::new())));
+}
+
+/// Property: the PTR question goes out only for an address that the dial guard lets a connection go to, so a relay that
+/// points its name into the network of the operator gets no name of it stored. The server has a name for each address
+/// here, as the resolver of an operator does. Hostile: a private A record alone and before a public one; the public
+/// address of an engine. An IPv6 address has no PTR question, private or public. Source of truth:
+/// docs/spec/census.md#checks, the row `dns`, and the addresses typed here.
+#[tokio::test]
+async fn ptr_only_of_an_address_that_the_guard_dials() {
+    let engine: std::net::IpAddr = "8.8.4.4".parse().unwrap();
+    let with_engine = Guard::strict().with_engines([engine]);
+    let inside = Ok(Some("inside.example".to_owned()));
+    for (guard, v4, v6, ptr, question) in [
+        (
+            Guard::strict(),
+            vec!["8.8.8.9"],
+            vec![],
+            inside.clone(),
+            Some("9.8.8.8"),
+        ),
+        (
+            Guard::strict(),
+            vec!["172.18.0.2"],
+            vec![],
+            Err(Unanswered::NotAsked),
+            None,
+        ),
+        (
+            Guard::strict(),
+            vec!["10.0.0.7", "93.184.216.34"],
+            vec![],
+            Err(Unanswered::NotAsked),
+            None,
+        ),
+        (
+            with_engine,
+            vec!["8.8.4.4"],
+            vec![],
+            Err(Unanswered::NotAsked),
+            None,
+        ),
+        (Guard::strict(), vec![], vec!["fd00::5"], Ok(None), None),
+        (
+            Guard::strict(),
+            vec!["8.8.8.9"],
+            vec!["fd00::5"],
+            inside,
+            Some("9.8.8.8"),
+        ),
+    ] {
+        let a = |ip: &&str| RData::A(A(ip.parse().unwrap()));
+        let aaaa = |ip: &&str| RData::AAAA(AAAA(ip.parse().unwrap()));
+        let mut zone = zone(
+            "relay.test",
+            &[
+                (RecordType::A, Ok(v4.iter().map(a).collect())),
+                (RecordType::AAAA, Ok(v6.iter().map(aaaa).collect())),
+            ],
+        );
+        for ip in v4.iter().chain(&v6) {
+            let arpa = Name::from(ip.parse::<std::net::IpAddr>().unwrap()).to_ascii();
+            let named = RData::PTR(PTR(name("inside.example.")));
+            zone.insert((arpa, RecordType::PTR), Ok(vec![named]));
+        }
+        let (got, ptrs) = records_and_ptrs(&guard, zone).await;
+        assert_eq!(got.ptr, ptr, "{v4:?} {v6:?}");
+        let question: Vec<String> = question
+            .map(|q| format!("{q}.in-addr.arpa."))
+            .into_iter()
+            .collect();
+        assert_eq!(ptrs, question, "{v4:?} {v6:?}");
+        // The other records stay: the row says what the name points at.
+        assert_eq!(
+            (got.a.unwrap().len(), got.aaaa.unwrap().len()),
+            (v4.len(), v6.len())
+        );
+    }
 }
 
 fn table() -> Table {

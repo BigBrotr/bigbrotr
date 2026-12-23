@@ -803,7 +803,18 @@ mod nip66 {
         };
         let t = T.to_string();
         assert_eq!(one(tls(Verify::SelfSigned)), ["fail", &t, "self-signed"]);
-        assert_eq!(one(tls(Verify::Error)), ["fail", &t, "tls"]);
+        // A handshake that failed with no fault of the certificate: what ended it.
+        for (reason, said) in [
+            (CheckReason::Tls, "tls"),
+            (CheckReason::Timeout, "timeout"),
+            (CheckReason::Protocol, "protocol"),
+        ] {
+            let failed = CheckRow {
+                verify: Some(Verify::Error),
+                ..fail(Ssl, T, reason)
+            };
+            assert_eq!(one(failed), ["fail", &t, said]);
+        }
         assert_eq!(
             one(fail(Ssl, T, CheckReason::PortClosed)),
             ["fail", &t, "port-closed"]

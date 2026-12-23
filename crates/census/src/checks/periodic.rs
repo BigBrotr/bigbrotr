@@ -76,7 +76,11 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             vec![not_applicable(CheckKind::Dns)]
         } else {
             let asked = Instant::now();
-            let records = self.net.resolver.records(r.url.host()).await;
+            let records = self
+                .net
+                .resolver
+                .records(&self.net.guard, r.url.host())
+                .await;
             let ms = u32::try_from(asked.elapsed().as_millis()).unwrap_or(u32::MAX);
             vec![Check::Dns(records, ms).row(s)]
         };

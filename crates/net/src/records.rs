@@ -1,19 +1,19 @@
 //! The records of a host name for the `dns` check (docs/spec/census.md#checks): A, AAAA, CNAME, NS, and the PTR of the
-//! first A record, each list sorted. The five questions share one timeout, and an answer that did not come leaves the
-//! others as they are.
+//! first A record, when the dial guard lets a connection go to it, each list sorted. The five questions share one
+//! timeout, and an answer that did not come leaves the others as they are.
 //!
 //! A record is text of the owner of its zone: a name holds only the ASCII form that the DNS library prints, a list
 //! holds at most `MAX` records, and no caller logs one. An address of a record is stored and looked up in the
 //! databases of the user, never dialled: a dial resolves for itself, through the guard (`crate::dial`).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use hickory_resolver::TokioResolver;
 use hickory_resolver::proto::rr::{RData, RecordType};
 use tokio::time::Instant;
 
-use crate::dial::Dns;
+use crate::dial::{Dns, Guard};
 
 /// The timeout of the `dns` check, all its questions together (start value, docs/spec/census.md#checks).
 pub const TIMEOUT: Duration = Duration::from_secs(5);
@@ -27,6 +27,8 @@ pub enum Unanswered {
     Failed,
     /// The time of the check ran out.
     Timeout,
+    /// It was not asked: the dial guard refuses the address that it is about.
+    NotAsked,
 }
 
 /// The answer to one question. `Ok` and empty: answered, no record.
@@ -90,8 +92,8 @@ impl<T> Found<T> {
     }
 }
 
-/// Asks `resolver` for the records of `host`.
-pub(crate) async fn ask(resolver: &TokioResolver, host: &str) -> Records {
+/// Asks `resolver` for the records of `host`, and for the PTR only of an address that `guard` lets a connection go to.
+pub(crate) async fn ask(resolver: &TokioResolver, guard: &Guard, host: &str) -> Records {
     // The trailing dot makes the name absolute, as in the lookup of a dial.
     let name = format!("{host}.");
     let deadline = Instant::now() + TIMEOUT;
@@ -117,6 +119,10 @@ pub(crate) async fn ask(resolver: &TokioResolver, host: &str) -> Records {
     let a = a.map(Found::records);
     let ptr = match a.as_deref().unwrap_or_default() {
         [] => Ok(None),
+        // The resolver of an operator can answer with a name of the operator's own network. The rule reads no port.
+        [first, ..] if guard.check(SocketAddr::from((*first, 0))).is_err() => {
+            Err(Unanswered::NotAsked)
+        }
         [first, ..] => {
             let arpa = reverse(*first);
             question(resolver, deadline, &arpa, RecordType::PTR, |r| match r {

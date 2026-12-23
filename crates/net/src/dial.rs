@@ -215,9 +215,9 @@ fn test_network(ip: IpAddr) -> bool {
 pub trait Resolve {
     fn lookup(&self, host: &str) -> impl Future<Output = Result<Vec<IpAddr>, Dns>> + Send;
 
-    /// The records of a host name for the `dns` check. A resolver that knows only addresses gives those of `lookup`,
-    /// and no CNAME, NS or PTR record.
-    fn records(&self, host: &str) -> impl Future<Output = Records> + Send
+    /// The records of a host name for the `dns` check, with the PTR of an address that `guard` dials. A resolver that
+    /// knows only addresses gives those of `lookup`, and no CNAME, NS or PTR record.
+    fn records(&self, _guard: &Guard, host: &str) -> impl Future<Output = Records> + Send
     where
         Self: Sync,
     {
@@ -264,8 +264,8 @@ impl Resolve for HostResolver {
         }
     }
 
-    async fn records(&self, host: &str) -> Records {
-        records::ask(&self.0, host).await
+    async fn records(&self, guard: &Guard, host: &str) -> Records {
+        records::ask(&self.0, guard, host).await
     }
 }
 

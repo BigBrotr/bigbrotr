@@ -255,7 +255,7 @@ pub(crate) fn address(ip: Option<IpAddr>) -> (Option<Family>, Option<Ipv6Addr>) 
 }
 
 /// A name with no answer of A, AAAA or NS fails the check, with `timeout` when the time ran out; `cname` and `ptr` stay
-/// empty for a question with no answer (docs/spec/census.md#check-result).
+/// empty for a question with no answer, or one not asked (docs/spec/census.md#check-result).
 fn dns_row(records: &Records, mut r: CheckRow) -> CheckRow {
     let Records {
         no_name,
@@ -950,8 +950,8 @@ mod tests {
 
     // Property: the `dns` row says which question had no answer. A name that does not exist, and an A, AAAA or NS question
     // that failed, make it `fail`, `timeout` when the time ran out, and keep the lists that were answered; a CNAME or PTR
-    // question that failed leaves it `ok` with NULL, and an answer with no record is empty and `ok`. `ip` is the first A
-    // record. Source of truth: the `a`, `aaaa`, `cname`, `ns`, `ptr` row of docs/spec/census.md#check-result.
+    // question that failed, or a PTR question that was not asked, leaves it `ok` with NULL, and an answer with no record
+    // is empty and `ok`. `ip` is the first A record. Source of truth: the `a`, `aaaa`, `cname`, `ns`, `ptr` row of docs/spec/census.md#check-result.
     #[test]
     fn dns_rows() {
         let full = Records {
@@ -990,6 +990,13 @@ mod tests {
         });
         assert_eq!(said(&r), (CheckStatus::Ok, None, String::new()));
         assert_eq!((r.cname, r.ptr), (None, None));
+
+        let r = row(Records {
+            ptr: Err(Unanswered::NotAsked),
+            ..full.clone()
+        });
+        assert_eq!(said(&r), (CheckStatus::Ok, None, String::new()));
+        assert_eq!((r.ptr, r.a.len(), r.ip.is_some()), (None, 2, true));
 
         let failed = |reason, text: &str| (CheckStatus::Fail, Some(reason), text.to_owned());
         let r = row(Records {
