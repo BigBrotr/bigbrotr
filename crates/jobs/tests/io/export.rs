@@ -6,20 +6,26 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use bigbrotr_core::Level;
 use bigbrotr_jobs::io::Error;
 use bigbrotr_jobs::io::export::{ExportCmd, Run, Said};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::stats::run::Job;
-use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::ops::Hooks;
+use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, PruneDoc};
+use bigbrotr_store::ops::rebuild::{self, Step};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::{Error as StoreError, Store};
 use clap::Parser;
 
 use crate::fixture::{
     self, CUT, CUT_END, Dir, EVENT_LINE, NOON, NOV, OCT, OLD, SECRET, Seen, Stored, TODAY,
-    close_day, command, day, duckdb, exec, export, files, has_duckdb, put_events, put_sightings,
-    rows, sorted, stored, sums_hold,
+    close_day, command, day, duckdb, exec, export, export_beside, files, has_duckdb, put_events,
+    put_sightings, rows, sorted, stored, sums_hold,
 };
 use crate::schema;
 
@@ -1218,9 +1224,18 @@ struct Pasted {
     export: ExportCmd,
 }
 
+/// The options of the command `text`, as `sh` splits it and the binary reads it.
+fn pasted(text: &str) -> ExportCmd {
+    let script = format!("bigbrotr() {{ printf '%s\\n' \"$@\"; }}\n{text}");
+    let words = Command::new("sh").args(["-c", &script]).output().unwrap();
+    let words = String::from_utf8(words.stdout).unwrap();
+    Pasted::try_parse_from(words.lines()).unwrap().export
+}
+
 // Property: a person can paste the command that `next time` prints: it is the same export again, with each option of
-// the run, after the folder of the run; and the shell runs nothing that stands in the path or in the URL. Source of
-// truth: `sh`, which splits the text, and the options of the command.
+// the run, after the folder of the run; and the shell runs nothing that stands in the path or in the URL. The command
+// that an export with no folder prints is the one of the run. Source of truth: `sh`, which splits the text, and the
+// options of the command.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn next_time_is_pasted() {
     let db = fixture::record().await;
@@ -1245,12 +1260,6 @@ async fn next_time_is_pasted() {
         };
         let (_, said) = export(&db, run.clone()).await.unwrap();
         let next = said.split_once("next time:\n").unwrap().1;
-        let script = format!(
-            "bigbrotr() {{ printf '%s\\n' \"$@\"; }}\n{}",
-            next.replace("<DIR>", "new")
-        );
-        let words = Command::new("sh").args(["-c", &script]).output().unwrap();
-        let words = String::from_utf8(words.stdout).unwrap();
         // with no `..`: an option that is added later has to be judged here too
         let ExportCmd {
             out,
@@ -1261,7 +1270,7 @@ async fn next_time_is_pasted() {
             format,
             after,
             dry_run,
-        } = Pasted::try_parse_from(words.lines()).unwrap().export;
+        } = pasted(&next.replace("<DIR>", "new"));
         assert_eq!(
             (kinds, since, until, relay, format),
             (run.kinds, run.since, run.until, run.relay, run.format),
@@ -1270,6 +1279,29 @@ async fn next_time_is_pasted() {
         assert_eq!(after, Some(run.out.join("MANIFEST.json")));
         assert_eq!((out, dry_run), (PathBuf::from("new"), false));
     }
+
+    close_day(&db, TODAY).await;
+    exec(
+        &db,
+        "INSERT INTO prune_log VALUES (1, now64(3), 'keep', '[202610]', ['events'], 'running', 0, 0, now64(3))",
+    )
+    .await;
+    let run = ExportCmd {
+        kinds: vec![1, 5],
+        since: Some("2026-10-01T00:00:00Z".to_owned()),
+        relay: Some(url.to_owned()),
+        format: Form::Jsonl,
+        after: Some(dir.join("it's a folder").join("MANIFEST.json")),
+        dry_run: true,
+        ..command(&dir.join("it's new"))
+    };
+    let (code, text) = refusal(export(&db, run.clone()).await);
+    assert!(
+        code == 1 && text.starts_with("prune 1 (keep 2026-10) has not ended"),
+        "{text}"
+    );
+    let again = pasted(text.split_once("Then run: ").unwrap().1);
+    assert_eq!(format!("{again:?}"), format!("{run:?}"));
 }
 
 // Property: the cut of a folder is the one of its plan: a day that closes while the export runs, with rows of that
@@ -1453,4 +1485,327 @@ async fn waits_for_the_go_ahead() {
     assert!(said[0].starts_with("waits "), "{said:?}");
     assert_eq!(said.iter().filter(|l| l.starts_with("waits ")).count(), 1);
     assert!(out.join("MANIFEST.json").exists());
+}
+
+/// `bigbrotr prune --before month`, confirmed, with the hooks of a test.
+async fn drop_before(db: &TempDb, month: &str, hooks: Hooks<'_, u8>) {
+    let month = Month::parse(month).unwrap();
+    prune::before_with(db.store(), month, History::LiveOnly, hooks)
+        .await
+        .unwrap();
+}
+
+/// The folder of a whole export of the fixture holds each event from `kept` on with each of its sightings, and no
+/// file of an earlier month. Source of truth: the fixture.
+fn holds_from(out: &Path, manifest: &Manifest, kept: u64) {
+    let events: Vec<(usize, Stored)> = fixture::events()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, e)| e.ins <= CUT && e.event.created_at >= kept)
+        .collect();
+    let seen: Vec<String> = events
+        .iter()
+        .flat_map(|(n, e)| fixture::sightings(*n, e).into_iter().map(move |s| (e, s)))
+        .map(|(e, s)| seen_line(e, &s))
+        .collect();
+    assert_eq!(manifest.tables["events"].rows, count(events.len()));
+    assert_eq!(manifest.tables["sightings"].rows, count(seen.len()));
+    for file in &manifest.files {
+        let [_, last] = file.created_at.unwrap_or([u64::MAX; 2]);
+        assert!(last >= kept, "{}", file.path);
+    }
+    sums_hold(out);
+    valid(out);
+    if has_duckdb() {
+        assert_eq!(
+            sorted(ids(out)),
+            sorted(events.iter().map(|(_, e)| e.id()).collect())
+        );
+        let read = format!("SELECT {SEEN_LINE} FROM read_parquet('sightings/**/*.parquet')");
+        assert_eq!(rows(out, &read), sorted(seen));
+    }
+}
+
+// Property: a month that `prune` removes while an export runs is never in the folder in part. It goes before
+// the first file of `events`, or after `events` and before `sightings`: exit 1, no manifest, the text names the prune
+// and the command to run again. It goes after the last file: the folder is the one of the record before. An export
+// after each is complete, without the month. Source of truth: the fixture, and the folder written before the prune.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_month_goes_while_it_runs() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let mut whole = export(&db, command(&dir.join("whole")))
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    holds_from(&dir.join("whole"), &whole, 0);
+    for (at, month, stopped_by) in [
+        (
+            "checks",
+            "2026-10",
+            Some("prune 1 (months 1970-01 → 2026-09)"),
+        ),
+        ("events", "2026-11", Some("prune 2 (months 2026-10)")),
+        ("sightings", "2026-12", None),
+    ] {
+        let out = dir.join(at);
+        let goes = drop_before(&db, month, Hooks::default());
+        let done = export_beside(&db, command(&out), at, goes).await;
+        if let Some(prune) = stopped_by {
+            let (code, text) = refusal(done);
+            assert_eq!(code, 1, "{text}");
+            assert!(
+                text.starts_with(&format!("export stopped: {prune} began while export ran")),
+                "{text}"
+            );
+            let again = format!("run again: bigbrotr export --out {}", out.display());
+            assert!(text.ends_with(&again), "{text}");
+            assert!(!out.join("MANIFEST.json").exists());
+        } else {
+            assert_eq!(done.unwrap().0.unwrap(), whole);
+            sums_hold(&out);
+        }
+        let after = dir.join(&format!("after-{at}"));
+        whole = export(&db, command(&after)).await.unwrap().0.unwrap();
+        holds_from(&after, &whole, Month::parse(month).unwrap().start_s());
+    }
+}
+
+// Property: a JSONL export says what it left out also when these events go after its last file: nothing is read after
+// the last look at the prunes. Source of truth: the levels of the fixture, and the export before the prune.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_month_goes_after_the_last_line() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let lines = |out: &Path| ExportCmd {
+        format: Form::Jsonl,
+        ..command(out)
+    };
+    let [before, during] = ["lines", "lines-during"].map(|name| dir.join(name));
+    let (whole, said) = export(&db, lines(&before)).await.unwrap();
+    assert!(said.contains("left out  events 1 lean, 1 meta:"), "{said}");
+    let goes = drop_before(&db, "2026-12", Hooks::default());
+    let done = export_beside(&db, lines(&during), "sightings", goes).await;
+    let said = said.replace(before.to_str().unwrap(), during.to_str().unwrap());
+    assert_eq!(done.unwrap(), (whole, said));
+}
+
+// Property: a prune that stopped in the middle, or whose row waits before its first change, holds back every export,
+// a plan too, until it has ended: exit 1, its name, and no folder. One that stops while an export runs stops that
+// export. Source of truth: the steps of docs/spec/data.md#prune-restart, and the fixture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_has_not_ended() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let out = dir.join("out");
+    let killed = drop_before(&db, "2026-11", Hooks::killed(2));
+    let (code, text) = refusal(export_beside(&db, command(&out), "events", killed).await);
+    assert_eq!(code, 1);
+    assert!(
+        text.contains("prune 1 (months 1970-01 → 2026-10) began while export ran"),
+        "{text}"
+    );
+    assert!(!out.join("MANIFEST.json").exists());
+
+    let held = async |name: &str| {
+        let out = dir.join("held");
+        for dry_run in [false, true] {
+            let cmd = ExportCmd {
+                dry_run,
+                ..command(&out)
+            };
+            let (code, text) = refusal(export(&db, cmd).await);
+            assert_eq!(code, 1);
+            assert!(text.starts_with(&format!("{name} has not ended")), "{text}");
+            assert!(
+                text.contains("One that stopped goes on with: docker compose restart maintain."),
+                "{text}"
+            );
+            assert!(!out.exists());
+        }
+    };
+    held("prune 1 (months 1970-01 → 2026-10)").await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+    let after = dir.join("after");
+    let manifest = export(&db, command(&after)).await.unwrap().0.unwrap();
+    holds_from(
+        &after,
+        &manifest,
+        Month::parse("2026-11").unwrap().start_s(),
+    );
+
+    let requests = Action::Kinds {
+        list: KindList::parse("5").unwrap(),
+        to: None,
+        before: None,
+        stores: vec![Level::Skip],
+    };
+    prune::apply_with(db.store(), requests, Hooks::killed(0))
+        .await
+        .unwrap();
+    held("prune 2 (kind {\"kinds\":[5]})").await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), [2]);
+}
+
+// Property: beside a prune whose row waits, the refusal tells a way on that works, for each of the two causes: no room,
+// and an `id_index` that hides the event of `--id`. A start of maintain does not finish the row; the same prune, run
+// again, says what it waits for; with that there it finishes the row, and the export is complete. Source of truth: the
+// prune and the rebuild of the store, stopped between two steps, and the fixture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_waits() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let room = async |refuse: u64| {
+        let set = format!(
+            "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {refuse}"
+        );
+        exec(&db, &set).await;
+    };
+    let index = async |hooks| {
+        let mut months = |_: &_| {};
+        let room = DiskFreeMin::Bytes(1);
+        let run = rebuild::run_with(db.store(), Locator::IdIndex, room, &mut months, hooks);
+        Box::pin(run).await.unwrap();
+    };
+    index(Hooks::default()).await;
+    let mut kept = fixture::events();
+    kept.retain(|e| e.ins <= CUT && e.event.kind.0 != 1);
+    let one = kept.pop().unwrap();
+
+    let notes = Action::Kinds {
+        list: KindList::parse("1").unwrap(),
+        to: None,
+        before: None,
+        stores: vec![Level::Skip],
+    };
+    let fills = Hooks::awaiting(2, room(u64::MAX / 2));
+    prune::apply_with(db.store(), notes.clone(), fills)
+        .await
+        .unwrap_err();
+    let kind = "prune 1 (kind {\"kinds\":[1]})";
+    let StoreError::PruneNoRoom { fix, .. } = held_by(&db, &dir, &notes, kind).await else {
+        panic!("another cause than the room");
+    };
+    assert!(fix.starts_with("free space first"), "{fix}");
+    room(0).await;
+    assert_eq!(again(&db, &notes).await.unwrap().finished, [1]);
+
+    let event = Action::Id(one.event.id);
+    let empties = Hooks::awaiting(0, index(Hooks::killed(Step::Truncated)));
+    prune::apply_with(db.store(), event.clone(), empties)
+        .await
+        .unwrap_err();
+    let id = format!("prune 2 (id [\"{}\"])", one.id());
+    let StoreError::PruneIndexIncomplete { fix, .. } = held_by(&db, &dir, &event, &id).await else {
+        panic!("another cause than the index");
+    };
+    assert!(fix.starts_with("bigbrotr rebuild id_index"), "{fix}");
+    index(Hooks::default()).await;
+    assert_eq!(again(&db, &event).await.unwrap().finished, [2]);
+
+    let out = dir.join("after");
+    let manifest = export(&db, command(&out)).await.unwrap().0.unwrap();
+    assert_eq!(manifest.tables["events"].rows, count(kept.len()));
+}
+
+/// The same prune again, confirmed, as a person runs it.
+async fn again(db: &TempDb, action: &Action) -> Result<PruneDoc, StoreError> {
+    let name = action.name();
+    prune::apply(db.store(), action.clone(), Some(&name), false).await
+}
+
+/// An export is refused beside the waiting row `name` of `action`, which a start of maintain leaves there; gives what
+/// the same prune says.
+async fn held_by(db: &TempDb, dir: &Dir, action: &Action, name: &str) -> StoreError {
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    let out = dir.join("held");
+    let (code, text) = refusal(export(db, command(&out)).await);
+    assert_eq!(code, 1);
+    assert!(text.starts_with(&format!("{name} has not ended")), "{text}");
+    let says = "One that waits for room or for id_index goes on only when that is there: the same prune, run again, \
+                says what it waits for and what to do. Then run: bigbrotr export";
+    assert!(text.contains(says) && !out.exists(), "{text}");
+    again(db, action).await.unwrap_err()
+}
+
+// Property: an export goes on beside a prune that writes no row, because the file still collects the month or because
+// collect does not stop, and beside the lowering of the marked events, which the day job does each day. Source of
+// truth: the folder that was written before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_takes_nothing() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let before = export(&db, command(&dir.join("before"))).await.unwrap().0;
+    let (pg, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let lock = "x'6262636f6c6c6563'::bigint";
+    let lowers = |id: u64, state: &str| {
+        format!(
+            "INSERT INTO prune_log VALUES ({id}, now64(3), 'level', '{{\"marked\":true,\"to\":\"lean\",\"day\":{CUT}}}', \
+             ['events'], '{state}', 1, 0, now64(3))"
+        )
+    };
+    exec(&db, &lowers(1, "running")).await;
+    let refused = async {
+        exec(&db, &lowers(1, "done")).await;
+        let month = Month::parse("2026-11").unwrap();
+        let name = Some("2026-11");
+        let asked = prune::before(db.store(), month, History::All, name, false).await;
+        assert_eq!(asked.unwrap_err().exit_code(), 2);
+        pg.batch_execute(&format!("SELECT pg_advisory_lock({lock})"))
+            .await
+            .unwrap();
+        let bound = Hooks::bounded(Duration::ZERO);
+        let waited = prune::before_with(db.store(), month, History::LiveOnly, bound).await;
+        assert_eq!(waited.unwrap_err().exit_code(), 1);
+        pg.batch_execute(&format!("SELECT pg_advisory_unlock({lock})"))
+            .await
+            .unwrap();
+        exec(&db, &lowers(2, "done")).await;
+    };
+    let during = export_beside(&db, command(&dir.join("during")), "events", refused).await;
+    assert_eq!(during.unwrap().0, before);
+}
+
+// Property: a month outside the filter stops the export too, because a mark in the window can rest on a request of any
+// month. Source of truth: the mark of an event of November before and after its request, which is dated in October,
+// goes with the month.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_month_outside_the_filter() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let named = stored(6, NOV + 60, 1, &[], "named by an earlier request", CUT);
+    let request = stored(6, OCT + 60, 5, &[&["e", &named.id()]], "", CUT);
+    put_events(&db, &[named.clone(), request]).await;
+    let november = |out: &Path| ExportCmd {
+        since: Some("2026-11".to_owned()),
+        until: Some("2026-11".to_owned()),
+        ..command(out)
+    };
+    let [before, during, after] = ["before", "during", "after"].map(|name| dir.join(name));
+    let first = export(&db, november(&before)).await.unwrap().0.unwrap();
+    let goes = drop_before(&db, "2026-11", Hooks::default());
+    let (code, text) = refusal(export_beside(&db, november(&during), "checks", goes).await);
+    assert_eq!(code, 1);
+    assert!(
+        text.ends_with(" --since 2026-11-01T00:00:00Z --until 2026-11-30T23:59:59Z"),
+        "{text}"
+    );
+    assert!(!during.join("MANIFEST.json").exists());
+    let last = export(&db, november(&after)).await.unwrap().0.unwrap();
+    assert_eq!(last.tables["events"].rows, first.tables["events"].rows);
+    assert_ne!(last.files, first.files);
+    if has_duckdb() {
+        let mark = format!(
+            "SELECT deletion_requested FROM bb.event WHERE id = '{}'",
+            named.id()
+        );
+        assert_eq!(
+            [duckdb(&before, &mark), duckdb(&after, &mark)],
+            [["true"], ["false"]]
+        );
+    }
 }

@@ -936,12 +936,18 @@ async fn backup_facts_of_real_runs() {
         target_at: Some(seen),
         bad_chains,
     };
-    assert_eq!(c.backup_facts().await.unwrap(), facts(None, 0));
+    assert_eq!(
+        c.backup_facts(std::time::SystemTime::now()).await.unwrap(),
+        facts(None, 0)
+    );
 
     let t0 = start();
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
     let first_end = ended_by(&db, "backup run").await;
-    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 0));
+    assert_eq!(
+        c.backup_facts(std::time::SystemTime::now()).await.unwrap(),
+        facts(Some(first_end), 0)
+    );
     assert!(!c.backup_target_seen(seen).await.unwrap());
 
     let m = manifest(&target, &first.id).await;
@@ -960,12 +966,18 @@ async fn backup_facts_of_real_runs() {
     let doc = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
     assert!(!doc.ok);
     assert!(ended_by(&db, "backup verify").await > first_end);
-    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 3));
+    assert_eq!(
+        c.backup_facts(std::time::SystemTime::now()).await.unwrap(),
+        facts(Some(first_end), 3)
+    );
 
     // The same minute again: the id of the first backup is taken, so this run fails.
     run(db.store(), &target, plan(t0)).await.unwrap_err();
     assert!(ended_by(&db, "backup run").await > first_end);
-    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 3));
+    assert_eq!(
+        c.backup_facts(std::time::SystemTime::now()).await.unwrap(),
+        facts(Some(first_end), 3)
+    );
 
     db.clickhouse()
         .query("ALTER TABLE events DROP PARTITION ID '202411'")
@@ -974,7 +986,10 @@ async fn backup_facts_of_real_runs() {
         .unwrap();
     run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let second_end = ended_by(&db, "backup run").await;
-    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(second_end), 0));
+    assert_eq!(
+        c.backup_facts(std::time::SystemTime::now()).await.unwrap(),
+        facts(Some(second_end), 0)
+    );
     clean(&target).await;
 }
 
