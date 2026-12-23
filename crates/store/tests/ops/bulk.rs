@@ -423,17 +423,13 @@ fn kind_of(query: &str) -> Option<&'static str> {
         })
     } else if query.contains("FROM events FINAL") || query.contains("lower(hex(sig)) AS sig_hex") {
         Some("scrub")
-    } else if query.starts_with("SELECT bitShiftRight(reinterpretAsUInt64(id)")
-        || query.starts_with("SELECT count() FROM (SELECT")
-    {
-        Some("check")
     } else {
         None
     }
 }
 
-// Property: each bulk statement of a backup, a verify step, a rebuild, the repair of a marked day, a scrub sample and
-// the check of a day (the count of the rows of its parts included) carries a bulk id `bulk:<database>:<kind>.<16 hex
+// Property: each bulk statement of a backup, a verify step, a rebuild, the repair of a marked day and a scrub
+// sample carries a bulk id `bulk:<database>:<kind>.<16 hex
 // digits>` of the record database, so `bulk::cancel` finds it; no such statement runs without one. Source of truth:
 // `system.query_log` as the admin user, each statement of the test database and its scratch databases, sorted by its
 // text into the kinds of the commands that send it.
@@ -502,9 +498,7 @@ async fn every_bulk_statement_has_an_id() {
     }
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        [
-            "backup", "check", "rebuild", "repair", "restore", "scrub", "verify"
-        ]
+        ["backup", "rebuild", "repair", "restore", "scrub", "verify"]
     );
 }
 

@@ -132,7 +132,7 @@ impl Table {
     /// (`Growth`).
     fn grows_in(self) -> (&'static str, &'static str) {
         match self.reads {
-            Some(Reads::Authors) => ("kind_day", "month_events"),
+            Some(Reads::Authors) => ("kind_day", "month_volume"),
             // It counts the relays that still hold an event, so a removal moves its numbers too.
             Some(Reads::Groups) => ("relay_day", "month_pairs_held"),
             Some(Reads::Requests | Reads::Holders | Reads::Expected) => {

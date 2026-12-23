@@ -62,6 +62,10 @@ async fn several_at_once() {
         let rig = Rig::new().await;
         for day in D..=D + 2 {
             rig.write(&a_day(day)).await;
+            // The rows of the day, by which a pass is cut.
+            let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 25, 1)";
+            let pg = rig.db.postgres();
+            pg.execute(epoch, &[&i64::from(day), &day]).await.unwrap();
         }
         rig
     };
@@ -73,12 +77,14 @@ async fn several_at_once() {
     let passes = one.run_k(D + 2, one_day).await;
     let days: Vec<_> = passes.days.iter().map(|done| done.days).collect();
     let whole = (D + 2, D + 2);
-    assert_eq!(days, [(D, D), (D + 1, D + 1), whole, whole]);
+    // The body of the note that a relay gives on `D` came a day before: a pass counts the checks of that day alone.
+    let before = (D - 1, D - 1);
+    assert_eq!(days, [before, (D, D), (D + 1, D + 1), whole, whole]);
     let expected = tables(&one).await;
 
     let passes = all.run(D + 2).await;
     let days: Vec<_> = passes.days.iter().map(|done| done.days).collect();
-    assert_eq!(days, [(D, D + 2), whole]);
+    assert_eq!(days, [before, (D, D + 2), whole]);
     assert_eq!(tables(&all).await, expected);
 
     let held = "ALTER TABLE relay_day ADD CONSTRAINT held CHECK relay > 9";

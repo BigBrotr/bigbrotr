@@ -814,17 +814,19 @@ async fn statistics_from_the_record() {
     assert!(lines[5].starts_with("relay_day\trebuilt\t3\t"), "{text}");
     assert!(lines[5].ends_with(&format!("\t1\t{day}\t8")), "{text}");
 
-    let out = with_go_ahead(&db, &collect, &["rebuild", "follows", "--json"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "active_authors", "--json"]).await;
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
-    assert_eq!(json(&out)["fix"][0], "bigbrotr rebuild current");
-    let out = with_go_ahead(&db, &collect, &["rebuild", "current", "-q"]).await;
+    assert_eq!(json(&out)["fix"][0], "bigbrotr rebuild author_day");
+    let out = with_go_ahead(&db, &collect, &["rebuild", "author_day", "-q"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let out = with_go_ahead(&db, &collect, &["rebuild", "follows"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "active_authors"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = String::from_utf8(out.stdout).unwrap();
     // The refused run began too.
     assert!(text.contains(" · in one step\n"), "{text}");
-    assert!(text.ends_with(&format!("\t{day}\t0\n")), "{text}");
+    let count = rows(&db, "SELECT toString(count()) FROM active_authors").await;
+    let end = format!("\t{day}\t{}\n", count.first().unwrap());
+    assert!(text.ends_with(&end), "{text}");
 
     let out = with_go_ahead(&db, &collect, &["rebuild", "overlap", "--json"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
