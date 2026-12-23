@@ -389,13 +389,11 @@ mod publish {
     /// Between two events of a batch in these tests.
     const GAP: Duration = Duration::from_millis(100);
 
-    /// `Opened::send_all` of `events` to `relay` in a task of its own: each answer with the place of its event, whether
-    /// the connection stays, and the time that it took.
-    fn batch(
-        relay: &Raw,
-        events: &[Event],
-        table: Table,
-    ) -> tokio::task::JoinHandle<(Vec<(usize, Answer)>, bool, Duration)> {
+    /// Each answer with the place of its event, whether the connection stays, and the time that it took.
+    type Sent = (Vec<(usize, Answer)>, bool, Duration);
+
+    /// `Opened::send_all` of `events` to `relay` in a task of its own.
+    fn batch(relay: &Raw, events: &[Event], table: Table) -> tokio::task::JoinHandle<Sent> {
         let url = on(relay.addr);
         let events: Vec<Outgoing> = events
             .iter()
