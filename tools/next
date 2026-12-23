@@ -108,7 +108,8 @@ start   = RED and READY issues a worker starts now: up to the workers of tools/p
           first goes on, the others are merged into it.
           "#N+#M (lane)": a bundle, one worker: a READY issue N and up to BUNDLE - 1 more, none started, each with
           no lane that N lacks (a head of two lanes takes the issues of each of its lanes and of both; an issue of
-          two lanes never joins a head of one), while the boxes of the bundle, N included, are at most BOXES (a box:
+          two lanes never joins a head of one; in the phase build an issue that names SHARED or more sections of the
+          specification or code files that the bundle names too brings its lanes in, each with room), while the boxes of the bundle, N included, are at most BOXES (a box:
           a "- [ ]" line of the body; an issue with none counts 1; a head over BOXES starts alone), each with a place
           up to the stage after the start stage (an issue with a later place starts alone), no
           Hardening, RED, Close or Run: issue; first those of the earlier stage, and of one stage first those linked to
@@ -183,7 +184,8 @@ READY   = dependencies closed, lanes free, locks free, and a place up to the sta
           The order of READY: correctness first as above, then the longest chain of open issues that starts at the
           issue (it frees the most work in sequence), then the order above: the earlier place, critical, blocks N.
 held    = "<- after T": a place after the stage T (v1.0); RED and correctness issues are never held so. Else as above.
-bundle  = the issues in the lanes of the first issue, of any stage up to T: first one linked to the bundle, then in
+bundle  = the issues in the lanes of the bundle, or with SHARED sections or files in common, of any stage up to T:
+          first one linked to the bundle, then the one with the most sections and files in common, then in
           the order of READY above; BUNDLE, BOXES and every other rule of a bundle as above.
 start   = every free worker takes the next READY item of that order; no worker slot is kept. A replan line has an
           issue of any stage up to T, needs no free worker and says no "claim". No study line: a study is parked.
@@ -214,6 +216,7 @@ STALE_HOURS = 6       # a choice, not a measurement
 BUNDLE = 12           # issues in one PR (the owner, 2026-12-17; 8 from 2026-12-18; two stages from 2026-12-19; 12 from 2026-12-20): a choice
 BOXES = 24            # boxes of one bundle, its first issue included (16 from 2026-12-20, 24 from 2026-12-23): a choice. Measured on 3 days: the PRs
                       # that closed 3 issues or more held 3 to 19 boxes (median 10); the claims of 29 to 34 boxes were given back in part
+SHARED = 2            # sections or files in common that let an issue bring a new lane into a bundle (2026-12-23): a choice
 STARTABLE_DAYS = 3    # a choice
 SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two sweeps: choices
 SOAK_HOURS = 6        # hours between two soak passes: a choice
@@ -338,6 +341,7 @@ login = lambda i: (i.get("author") or {}).get("login", "")
 study = lambda i: (i.get("title") or "").startswith("Study:")
 lanes_of = lambda i: [] if study(i) else field(i.get("body"), "lane")  # a study holds no lane: the planner runs it
 hardening = lambda i: (i.get("title") or "").startswith("Hardening")
+cites = lambda i: set(re.findall(r"\b[a-z0-9-]+\.md#[a-z0-9-]+|\b(?:crates|deploy)/[\w./-]+\.\w+", i.get("body") or ""))  # the sections and the code files it names
 boxes = lambda i: max(1, len(re.findall(r"(?m)^\s*[-*] \[[ xX]\]", i.get("body") or "")))  # an issue with no box: 1
 crew = lambda i: re.findall(r"^Hardening \S+: *(\S+)$", (i.get("title") or "").strip())  # "Hardening v0.2: core" -> ["core"]
 keys = lambda i: ["lane " + l for l in lanes_of(i)] + ["lock " + k for k in field(i.get("body"), "locks")]
@@ -544,13 +548,17 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     # its place up to the stage after the start stage, as the head: the issues of the earlier stage first, and of one
     # stage first one linked to
     # the team (a Depends on line either way, a common waiter, a common lock), then in the order of the screen. The phase build: any stage up to T, a linked one
-    # first, then in the order of the screen. A blocked
+    # first, then the one with the most in common (cites, each section or file weighed by 1 / its open issues), then in the order of the screen. A blocked
     # issue joins only when every open issue it waits for is in the team: the PR closes the chain at once.
     load = {k: list(v) for k, v in holders.items()}
     rows = sorted(rows, key=key)
     joins = lambda i: (bool(lanes_of(i)) and i.get("milestone") and (i["early"] or i["next"])  # a correctness issue of a later stage: alone
                        and not (hardening(i) or red(i) or (i.get("title") or "").startswith(("Close ", "Run:"))))
     links = lambda i: set(needs(i)) | waiters.get(i["number"], set())
+    uses = {}  # section or file -> the open issues that name it: a rare one says more about a common subject
+    for i in issues:
+        for c in cites(i):
+            uses[c] = uses.get(c, 0) + 1
     taken = set()
     for row in rows:
         i = row[1]
@@ -567,13 +575,15 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
             load.setdefault(k, []).append(name)
         while joins(i) and not alone and len(team) < BUNDLE:
             nums, room = {t["number"] for t in team}, BOXES - sum(boxes(t) for t in team)
-            fits = lambda o: (o["number"] not in taken | nums and joins(o) and set(lanes_of(o)) <= set(lanes_of(i)) and boxes(o) <= room
+            held_lanes, named = {l for t in team for l in lanes_of(t)}, set().union(*map(cites, team))
+            same = lambda o: cites(o) & named
+            fits = lambda o: (o["number"] not in taken | nums and joins(o) and (set(lanes_of(o)) <= held_lanes or last and len(same(o)) >= SHARED) and boxes(o) <= room
                               and all(name in load.get(k, []) or not full(k, load) for k in keys(o)))
             chain = lambda r: (r[0] == "blocked" and r[1].get("open") and set(r[1]["open"]) <= nums and not r[1].get("replaced")
                                and not labels(r[1]) & {"blocked", *WAITS} and all(d in known for d in needs(r[1])))
             near = lambda o: not (links(o) & nums or {o["number"]} & {d for t in team for d in links(t)}
                                   or set(field(o.get("body"), "locks")) & {l for t in team for l in field(t.get("body"), "locks")})
-            pick = min((r for r in rows if (r[0] == "READY" or chain(r)) and fits(r[1])), key=lambda r: near(r[1]) if last else (r[1]["place"][0], near(r[1])), default=None)
+            pick = min((r for r in rows if (r[0] == "READY" or chain(r)) and fits(r[1])), key=lambda r: (near(r[1]), -round(sum(1 / uses[c] for c in same(r[1])), 6)) if last else (r[1]["place"][0], near(r[1])), default=None)
             if not pick:
                 break
             team.append(pick[1]); taken.add(pick[1]["number"]); pick[1]["head"] = i["number"]
@@ -1815,6 +1825,19 @@ def self_test():
     assert [r[1]["team"] for r in built(room, "v0.2", cap={"default": 1}) if r[1].get("team")] == [[770, 774]], "room for one more: the longer chain, not the earlier stage"
     ring = [lane(780, "Lane: app", milestone=M2), lane(781, "Lane: io\nDepends on: #780, #782", milestone=M2), lane(782, "Lane: io\nDepends on: #781", milestone=M2)]
     assert [(r[1]["number"], r[0]) for r in built(ring, "v0.2", cap={"default": 1})] == [(780, "READY"), (781, "blocked"), (782, "blocked")], "a Depends on cycle ends the chain"
+    print("--- the phase build: a bundle takes first what names the same sections and files, and such an issue may bring its lane in")
+    cite = lambda n, of, names: lane(n, "Lane: %s\n\n**Context.** %s" % (of, ", ".join("`%s`" % c for c in names)), milestone=M2)
+    a, b, c = "docs/spec/cli.md#init", "crates/app/src/init.rs", "docs/spec/api.md#cut"
+    alike = [cite(800, "app", [a, b]), box(801, 12, body="Lane: app", milestone=M2), cite(802, "app", [c]), cite(803, "app", [a]),
+             cite(804, "io", [a, b]), cite(805, "io", [a]), box(806, 12, body="Lane: app\nSee `%s`" % a, milestone=M2)]
+    first = lambda rows: next(r[1]["team"] for r in rows if r[1]["number"] == 800)
+    assert first(built(alike, "v0.2", cap={"default": 9}))[:2] == [800, 804], "two in common, of another lane: the first to join"
+    assert set(first(built(alike, "v0.2", cap={"default": 9}))) == {800, 802, 803, 804, 805, 806}, \
+        "#806 takes the room before #801 (the same size, nothing in common); #805 (one in common) joins in the lane that #804 brought\n%s" % first(built(alike, "v0.2", cap={"default": 9}))
+    assert first(built([i for i in alike if i["number"] != 804], "v0.2", cap={"default": 9})) == [800, 803, 806, 802], "one in common brings no lane"
+    full_io = [lane(799, "Lane: io", milestone=M2, assignees=[{"login": "a"}])] + alike
+    assert 804 not in first(built(full_io, "v0.2", cap={"default": 9, "io": 1})), "no room in its lane: it does not join"
+    assert 804 not in next(r[1]["team"] for r in plan(alike, set(), "v0.2", [], now, cap={"default": 9}) if r[1]["number"] == 800), "no phase build: as today"
     print("--- the phase build: no close, record or study line; the ci and soak lines stay; a due sweep names simplify and tests in turn; a replan line of any stage, with no claim")
     end = one(730, "Close v0.1", "v0.1", lab=["needs-owner"], createdAt="2025-12-01T00:00:00Z")
     swept = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0", "Sweep drift: none")]

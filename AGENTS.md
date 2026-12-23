@@ -56,7 +56,7 @@ Only in the phase `build` (`tools/project.json`; `DECISIONS.md`, "Build first, h
 
 | Rule | Replaces in the playbook |
 |---|---|
-| One PR = a bundle of up to 12 issues and 24 boxes in the lanes of its first, no line limit | rule 7: under 400 lines |
+| One PR = a bundle of up to 12 issues and 24 boxes on one subject (`tools/next`), no line limit | rule 7: under 400 lines |
 | A fresh reviewer reads every PR and every commit after the last "Review:"; escalation: the rule in `DECISIONS.md` | rule 14: by risk; round 4 goes to the plan |
 | Stages v0.1 to v0.10, then release `0.1.0`, corrective releases, `1.0.0`; from it only security or data-loss patches | rule 19: any version |
 | Build first, harden after: no close or tag per stage; one close, of v1.0 | rule 16: a close pass at each milestone |
