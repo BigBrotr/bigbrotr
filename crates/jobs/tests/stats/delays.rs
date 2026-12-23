@@ -126,13 +126,21 @@ impl Rows {
 /// A copy of an event: the relay, the method and its `first_seen` in Unix milliseconds.
 type Copied = (u32, &'static str, u64);
 
-/// A rig with the relay 5 (`C`) too.
-async fn rig() -> Rig {
+/// The step of `relay_lag` and those that it waits for.
+const LAG_STEPS: [&str; 3] = ["current", "write_relay_span", "relay_lag"];
+const BOTH_STEPS: [&str; 4] = ["delay_first", "current", "write_relay_span", "relay_lag"];
+
+/// A rig with the relay 5 (`C`) too. Up to the insert day `last` the job runs the steps of `tables` alone: the
+/// checkpoint of each other table is there already.
+async fn rig(tables: &[&str], last: i32) -> Rig {
     let rig = Rig::new().await;
     rig.ch(&format!(
         "INSERT INTO relays (id, url, network, host) VALUES (5, '{C}', 'clearnet', 5)"
     ))
     .await;
+    for table in TABLES.iter().filter(|table| !tables.contains(table)) {
+        rig.checkpoint(table, last, "ok").await;
+    }
     rig
 }
 
@@ -161,20 +169,20 @@ async fn sessions(rig: &Rig, rows: &[Asked<'_>]) {
 
 const EPHEMERAL: &str = r#""skipped":[[20000,29999]]"#;
 
-/// Runs the step of `table` for the days from `D` on again, in slices of 7 rows, then rebuilds it: no row changes.
-async fn runs_again(rig: &Rig, table: &str, rows: &str, last: i32) {
+/// Runs the step of `table` for the days from `D` on again, in slices of `k` rows, then rebuilds it: no row changes.
+async fn runs_again(rig: &Rig, table: &str, rows: &str, last: i32, k: u64) {
     let before = rig.read(rows).await;
     rig.checkpoint(table, D - 1, "ok").await;
-    let report = rig.run_k(last, 7).await;
+    let report = rig.run_k(last, k).await;
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(rig.read(rows).await, before, "a second run");
     rig.ch(&format!("TRUNCATE TABLE {table}")).await;
-    rebuilt(rig, table, last).await;
+    rebuilt(rig, &[table], last).await;
     assert_eq!(rig.read(rows).await, before, "a rebuild");
 }
 
-async fn rebuilt(rig: &Rig, table: &str, last: i32) {
-    let report = rebuild::run(rig.job(), &[table], Removed::Keep, after(last), ONE).await;
+async fn rebuilt(rig: &Rig, tables: &[&str], last: i32) {
+    let report = rebuild::run(rig.job(), tables, Removed::Keep, after(last), ONE).await;
     let report = report.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
@@ -190,7 +198,7 @@ async fn rebuilt(rig: &Rig, table: &str, last: i32) {
 // Source of truth: the rows by hand, one kind per case, and the direct query.
 #[tokio::test]
 async fn delay_first_late_classes() {
-    let rig = rig().await;
+    let rig = rig(&["delay_first", "coverage_span", "coverage_month"], D + 1).await;
     let mut rows = Rows::default();
     // Each case has minutes of its own, so it makes no burst with another one.
     let mut minute = NOON;
@@ -445,7 +453,8 @@ async fn delay_first_late_classes() {
     expected.sort();
     assert_eq!(sorted().await, expected);
     assert_eq!(rig.read(DELAYS).await, rig.read(DELAYS_DIRECT).await);
-    runs_again(&rig, "delay_first", DELAYS, D + 1).await;
+    // 40 rows are 20 arrivals: each burst lies in two slices or more.
+    runs_again(&rig, "delay_first", DELAYS, D + 1, 40).await;
 }
 
 /// A relay list of the author with its entries `(url, marker)`, which no live copy brought.
@@ -471,7 +480,7 @@ fn list(rows: &mut Rows, author: u8, at: u64, ins: i32, entries: &[(&str, &str)]
 // second run of the days and a rebuild write the same rows. Source of truth: the rows by hand, and the direct query.
 #[tokio::test]
 async fn relay_lag_declared_only() {
-    let rig = rig().await;
+    let rig = rig(&LAG_STEPS, D + 1).await;
     let x = NOON * 1_000;
     let mut rows = Rows::default();
     let nowhere = "wss://nowhere.example";
@@ -551,14 +560,14 @@ async fn relay_lag_declared_only() {
     expected.push(row(5, 202_612, 27, D + 1, 1));
     assert_eq!(rig.read(LAGS).await, expected);
     assert_eq!(rig.read(LAGS_DIRECT).await, expected);
-    runs_again(&rig, "relay_lag", LAGS, D + 1).await;
+    runs_again(&rig, "relay_lag", LAGS, D + 1, 7).await;
 }
 
 // Property: a day with events and no live copy leaves both tables as they are and is done for them, as a day with no
 // event. Source of truth: the rows written here, and the checkpoints.
 #[tokio::test]
 async fn no_live_arrival() {
-    let rig = rig().await;
+    let rig = rig(&BOTH_STEPS, D + 1).await;
     let mut rows = Rows::default();
     list(&mut rows, 1, T - DAY, D, &[(B, "")]);
     rows.event(1, 1, T, D, &[(2, "req", NOON * 1_000)]);
@@ -580,8 +589,8 @@ async fn at_the_end_of_a_month() {
     // 2027-01-01.
     let day = D + 23;
     let new_year = T + 23 * DAY;
-    let rig = rig().await;
-    for table in TABLES {
+    let rig = rig(&BOTH_STEPS, day).await;
+    for table in BOTH_STEPS {
         rig.checkpoint(table, day - 2, "ok").await;
     }
     let ms = new_year * 1_000;
@@ -612,128 +621,109 @@ async fn at_the_end_of_a_month() {
     assert_eq!(rig.read(LAGS_DIRECT).await, lags);
 }
 
-// Property: an event of a month that `prune --before` removed and that comes again live, with a new relay and a new event
-// of that month beside it, is in no row of either table, from the day job and from a rebuild, which both keep the rows of
-// the month; the month after it counts. Source of truth: the rows before the prune, and the ones written by hand.
+// Property: when `prune --before` removed October, the next day job and a rebuild keep its rows of both tables. An event of
+// it that comes again live, with a new relay and a new event of that month beside it, is in no row; the months after it
+// count. Property (a stated limit): a burst of 10 events of October and 10 of November is `sync` in both months, also
+// after the next day ran. In a rebuild the 10 of November, which are no burst alone, are `unclassified`: the record cannot
+// say that there were more. Property (a stated limit): the pairs of an author whose one list is of October count in October
+// and in December. From the next insert day on that author declares no relay, so a new pair is in no row, and a rebuild
+// has none of December; the pair of an author with a list of November stays. Source of truth: the rows by hand, one kind
+// per case, and docs/spec/statistics.md#delay-first and #relay-lag.
 #[tokio::test]
-async fn pruned_events_come_again() {
-    let rig = rig().await;
-    // 2026-10-27.
-    let october = T - 43 * DAY;
-    let x = NOON * 1_000;
+async fn a_removed_month() {
+    let rig = rig(&BOTH_STEPS, D + 1).await;
+    let (october, november) = (T - 43 * DAY, T - 20 * DAY);
+    // Each case has a minute of its own, so it makes no burst with another one.
+    let [old, burst, listed] = [0, 60, 120].map(|second| (NOON + second) * 1_000);
+    let day = DAY * 1_000;
     let mut rows = Rows::default();
     list(&mut rows, 1, T - 90 * DAY, D, &[(A, ""), (C, "")]);
-    let old = rows.event(1, 1, october, D, &[(1, "live", x), (5, "live", x + 1)]);
+    let copies = [(1, "live", old), (5, "live", old + 1)];
+    let removed = rows.event(1, 1, october, D, &copies);
+    for i in 0..20 {
+        let at = if i < 10 { october } else { november };
+        rows.event(4, 2, at, D, &[(1, "live", burst + i)]);
+    }
+    let copies = [(5, "live", listed), (1, "live", listed + 64)];
+    for (author, at) in [(2, october), (3, november)] {
+        list(&mut rows, author, at, D, &[(A, ""), (C, "")]);
+        rows.event(author, 3, T, D, &copies);
+    }
+    rows.event(2, 3, october, D, &copies);
     rows.write(&rig).await;
     rig.run(D).await;
-    let delays = format!("1 202610 22 unclassified {D} 1");
-    let lags = [format!("1 202610 0 {D} 1"), format!("5 202610 1 {D} 1")];
-    assert_eq!(rig.read(DELAYS).await, [delays.as_str()]);
+    let lines = |rows: &[(&str, i32, u32)]| {
+        let lines = rows.iter().map(|(row, ins, n)| format!("{row} {ins} {n}"));
+        lines.collect::<Vec<_>>()
+    };
+    let delays = lines(&[
+        ("1 202610 22 unclassified", D, 1),
+        ("2 202610 22 sync", D, 10),
+        ("2 202611 21 sync", D, 10),
+        ("3 202610 22 unclassified", D, 1),
+        ("3 202612 16 unclassified", D, 2),
+    ]);
+    let lags = lines(&[
+        ("1 202610 0", D, 1),
+        ("1 202610 7", D, 1),
+        ("1 202612 7", D, 2),
+        ("5 202610 0", D, 1),
+        ("5 202610 1", D, 1),
+        ("5 202612 0", D, 2),
+    ]);
+    assert_eq!(rig.read(DELAYS).await, delays);
     assert_eq!(rig.read(LAGS).await, lags);
 
-    let mut rows = Rows::default();
-    let day = x + DAY * 1_000;
-    list(&mut rows, 1, T - 30 * DAY, D + 1, &[(A, "")]);
-    rows.event(1, old.0, old.1, D + 1, &[(1, "live", day)]);
-    rows.events.last_mut().unwrap().id.clone_from(&old.2);
-    rows.copies(&old, D + 1, &[(1, "live", day), (5, "live", day)]);
-    rows.event(1, 1, october + 1, D + 1, &[(1, "live", day)]);
-    rows.event(1, 1, T, D + 1, &[(1, "live", day)]);
-    october_goes(&rig, rows).await;
-    let new = format!("1 202612 17 unclassified {} 1", D + 1);
-    let delays = [delays, new];
-    let lags = [
-        lags[0].clone(),
-        format!("1 202612 0 {} 1", D + 1),
-        lags[1].clone(),
-    ];
-    for by in ["the day job", "a rebuild"] {
-        assert_eq!(rig.read(DELAYS).await, delays, "{by}");
-        assert_eq!(rig.read(LAGS).await, lags, "{by}");
-        rebuilt(&rig, "delay_first", D + 1).await;
-        rebuilt(&rig, "relay_lag", D + 1).await;
-    }
-}
-
-/// Removes the months before 2026-11 with `prune --before`, and gives the events of the insert day `D + 1` to the job.
-async fn october_goes(rig: &Rig, next: Rows) {
     let month = Month::parse("2026-11").unwrap();
     let store = rig.db.store();
     prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
         .await
         .unwrap();
-    next.write(rig).await;
+    let mut rows = Rows::default();
+    list(&mut rows, 1, T - 30 * DAY, D + 1, &[(A, "")]);
+    rows.event(1, 1, october, D + 1, &[]);
+    rows.events.last_mut().unwrap().id.clone_from(&removed.2);
+    let copies = [1, 5, 2].map(|relay| (relay, "live", old + day));
+    rows.copies(&removed, D + 1, &copies);
+    rows.event(1, 1, october + 1, D + 1, &[(1, "live", old + day)]);
+    let copies = [(2, "live", old + day), (1, "live", old + day + 2)];
+    rows.event(1, 1, T, D + 1, &copies);
+    rows.event(4, 2, T + DAY, D + 1, &[(1, "live", (T + DAY) * 1_000)]);
+    for author in [2, 3] {
+        rows.event(author, 3, T + 1, D + 1, &[(1, "live", listed + day)]);
+    }
+    rows.write(&rig).await;
     rig.run(D + 1).await;
-}
-
-// Property (a stated limit): a burst of 10 events of October and 10 of November is `sync` in both months, also after
-// `prune --before` removed October and the next day ran. A rebuild copies the rows of October, and the 10 of November,
-// which are no burst alone, are `unclassified` in it: the record cannot say that there were more. Source of truth: the
-// rows by hand, and docs/spec/statistics.md#delay-first.
-#[tokio::test]
-async fn a_rebuild_counts_a_burst_without_its_removed_events() {
-    let rig = rig().await;
-    let mut rows = Rows::default();
-    let x = NOON * 1_000;
-    for i in 0..20 {
-        let days = if i < 10 { 43 } else { 20 };
-        rows.event(1, 1, T - days * DAY, D, &[(1, "live", x + i)]);
-    }
-    rows.write(&rig).await;
-    rig.run(D).await;
-    let mut next = Rows::default();
-    next.event(1, 1, T + DAY, D + 1, &[(1, "live", (T + DAY) * 1_000)]);
-    october_goes(&rig, next).await;
-    let all = |class: &str| {
-        [
-            format!("1 202610 22 sync {D} 10"),
-            format!("1 202611 21 {class} {D} 10"),
-            format!("1 202612 0 no {} 1", D + 1),
-        ]
+    let next = D + 1;
+    let delays = |burst: &str| {
+        lines(&[
+            ("1 202610 22 unclassified", D, 1),
+            ("1 202612 17 unclassified", next, 1),
+            ("2 202610 22 sync", D, 10),
+            (&format!("2 202611 21 {burst}"), D, 10),
+            ("2 202612 0 no", next, 1),
+            ("3 202610 22 unclassified", D, 1),
+            ("3 202612 16 unclassified", D, 2),
+            ("3 202612 17 unclassified", next, 2),
+        ])
     };
-    assert_eq!(rig.read(DELAYS).await, all("sync"));
-    rebuilt(&rig, "delay_first", D + 1).await;
-    assert_eq!(rig.read(DELAYS).await, all("unclassified"));
-}
-
-// Property (a stated limit): the pairs of an author whose one list is of October count in October and in December, also
-// after `prune --before` removed October. From the next insert day on that author declares no relay, so a new pair is in
-// no row, and a rebuild copies the rows of October and has none of December; the pair of an author with a list of November
-// stays. Source of truth: the rows by hand, and docs/spec/statistics.md#relay-lag.
-#[tokio::test]
-async fn a_rebuild_reads_no_list_of_a_removed_month() {
-    let rig = rig().await;
-    let x = NOON * 1_000;
-    let copies = [(1, "live", x), (5, "live", x + 64)];
-    let mut rows = Rows::default();
-    for (author, listed) in [(1, T - 43 * DAY), (2, T - 20 * DAY)] {
-        list(&mut rows, author, listed, D, &[(A, ""), (C, "")]);
-        rows.event(author, 1, T, D, &copies);
-    }
-    rows.event(1, 1, T - 43 * DAY, D, &copies);
-    rows.write(&rig).await;
-    rig.run(D).await;
-    let row =
-        |relay: u32, month: u32, b: u32, ins: i32, n: u32| format!("{relay} {month} {b} {ins} {n}");
-    let october = [row(1, 202_610, 0, D, 1), row(5, 202_610, 7, D, 1)];
-    let of = |old: u32| [row(1, 202_612, 0, D, old), row(5, 202_612, 7, D, old)];
-    let all = |old: u32, new: &[String]| {
-        let [first, last] = of(old);
-        let mut rows = [&october[..], &[first, last], new].concat();
-        rows.sort();
-        rows
+    let lags = |december: u32| {
+        lines(&[
+            ("1 202610 0", D, 1),
+            ("1 202610 7", D, 1),
+            ("1 202612 0", next, 1),
+            ("1 202612 2", next, 1),
+            ("1 202612 7", D, december),
+            ("5 202610 0", D, 1),
+            ("5 202610 1", D, 1),
+            ("5 202612 0", D, december),
+        ])
     };
-    assert_eq!(rig.read(LAGS).await, all(2, &[]));
-
-    let mut next = Rows::default();
-    for author in [1, 2] {
-        next.event(author, 1, T + 1, D + 1, &[(1, "live", x + DAY * 1_000)]);
-    }
-    october_goes(&rig, next).await;
-    let new = [row(1, 202_612, 0, D + 1, 1)];
-    assert_eq!(rig.read(LAGS).await, all(2, &new));
-    rebuilt(&rig, "relay_lag", D + 1).await;
-    assert_eq!(rig.read(LAGS).await, all(1, &new));
+    assert_eq!(rig.read(DELAYS).await, delays("sync"));
+    assert_eq!(rig.read(LAGS).await, lags(2));
+    rebuilt(&rig, &["delay_first", "relay_lag"], next).await;
+    assert_eq!(rig.read(DELAYS).await, delays("unclassified"));
+    assert_eq!(rig.read(LAGS).await, lags(1));
 }
 
 // Property (a stated limit): an author has a list of June that names A and one of July that names C. After a round of `keep`
@@ -741,7 +731,7 @@ async fn a_rebuild_reads_no_list_of_a_removed_month() {
 // older pairs of December in the same way. Source of truth: the rows by hand, and docs/spec/statistics.md#relay-lag.
 #[tokio::test]
 async fn the_list_before_a_removed_one_holds_again() {
-    let rig = rig().await;
+    let rig = rig(&LAG_STEPS, D + 1).await;
     let x = NOON * 1_000;
     let mut rows = Rows::default();
     list(&mut rows, 1, T - 177 * DAY, D, &[(A, "")]);
@@ -768,17 +758,17 @@ async fn the_list_before_a_removed_one_holds_again() {
     rig.run(D + 1).await;
     let new_on_a = format!("1 202612 0 {} 1", D + 1);
     assert_eq!(rig.read(LAGS).await, [new_on_a.as_str(), &on_c]);
-    rebuilt(&rig, "relay_lag", D + 1).await;
+    rebuilt(&rig, &["relay_lag"], D + 1).await;
     let on_a = format!("1 202612 0 {D} 1");
     assert_eq!(rig.read(LAGS).await, [on_a.as_str(), &new_on_a]);
 }
 
-// Property: a day of 100,000 events, whose join of the working tables does not fit one statement, gives both tables the
+// Property: a day of 40,000 events, whose join of the working tables does not fit one statement, gives both tables the
 // rows of a run with no limit: the whole slice fails with code 241, and the statements that end well name parts that do
 // not overlap. Source of truth: the run with no limit, the two direct queries, and `system.query_log`.
 #[tokio::test]
 async fn a_join_over_the_limit_is_cut() {
-    let rig = rig().await;
+    let rig = rig(&BOTH_STEPS, D).await;
     rig.write(&[Ev::new(10_002, &hex32(1, 1), OLD, &hex32(1, 1), D)
         .tag(&["r", A])
         .tag(&["r", C])])
@@ -786,7 +776,7 @@ async fn a_join_over_the_limit_is_cut() {
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
          SELECT 1, unhex('{}'), {T} - 40 * (number % 9000), toFixedString(unhex(hex(sipHash128(number))), 32), 1, 'full', {D} \
-         FROM numbers(100000)",
+         FROM numbers(40000)",
         hex32(1, 1)
     ))
     .await;
