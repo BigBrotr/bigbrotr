@@ -286,7 +286,8 @@ pub async fn seed_done(c: &impl GenericClient, release: &str, at: SystemTime) ->
 /// What `BackupLate` and `BackupVerifyFailed` read (docs/spec/flow.md#alerts), from one committed state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BackupFacts {
-    /// The end of the newest backup run that is `done`; `None` before the first.
+    /// The end of the newest backup run that is `done`, of those that ended by the time of the read: a later one comes
+    /// from a clock that was ahead. `None` before the first.
     pub done_at: Option<SystemTime>,
     /// When maintain first saw a backup target with no backup yet (`Coordination::backup_target_seen`).
     pub target_at: Option<SystemTime>,
@@ -300,8 +301,10 @@ pub async fn backup_target_seen(c: &impl GenericClient, at: SystemTime) -> Resul
         .execute(
             "INSERT INTO job (name, state, started) SELECT $1, 'queued', $3 \
              WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1 \
-               AND (state = 'queued' OR (state = 'done' AND args ->> 'by' = $2))) \
-             ON CONFLICT (name) WHERE state = 'queued' DO NOTHING",
+               AND ((state = 'queued' AND started <= $3) \
+                 OR (state = 'done' AND args ->> 'by' = $2 AND ended <= $3))) \
+             ON CONFLICT (name) WHERE state = 'queued' DO UPDATE SET started = excluded.started \
+               WHERE job.started > excluded.started",
             &[&BACKUP, &BACKUP_RUN, &at],
         )
         .await
@@ -310,15 +313,15 @@ pub async fn backup_target_seen(c: &impl GenericClient, at: SystemTime) -> Resul
 }
 
 /// The facts of `Coordination::backup_facts`, in one statement.
-pub async fn backup_facts(c: &impl GenericClient) -> Result<BackupFacts, Error> {
+pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<BackupFacts, Error> {
     let at = "read the backup facts";
     let row = c
         .query_one(
-            "SELECT max(ended) FILTER (WHERE state = 'done' AND args ->> 'by' = $2), \
+            "SELECT max(ended) FILTER (WHERE state = 'done' AND args ->> 'by' = $2 AND ended <= $3), \
                     max(started) FILTER (WHERE state = 'queued'), \
                     (SELECT count(*) FROM backup_proof WHERE chain_bad) \
              FROM job WHERE name = $1",
-            &[&BACKUP, &BACKUP_RUN],
+            &[&BACKUP, &BACKUP_RUN, &now],
         )
         .await
         .map_err(pg_error(at))?;
@@ -331,10 +334,10 @@ pub async fn backup_facts(c: &impl GenericClient) -> Result<BackupFacts, Error> 
 }
 
 impl Coordination {
-    /// The facts of the backup rules. Without a backup target the rules do not exist and maintain does not ask.
-    pub async fn backup_facts(&self) -> Result<BackupFacts, Error> {
+    /// The facts of the backup rules at `now`. Without a backup target the rules do not exist and maintain does not ask.
+    pub async fn backup_facts(&self, now: SystemTime) -> Result<BackupFacts, Error> {
         self.run(Again::Always, |c| async move {
-            let facts = backup_facts(&c).await;
+            let facts = backup_facts(&c, now).await;
             (c, facts)
         })
         .await
@@ -342,8 +345,9 @@ impl Coordination {
 
     /// maintain sees a backup target at `at`: writes the job row `backup` in state `queued` with `started` = `at`,
     /// unless one is there or a backup run is `done` (docs/spec/data.md#postgresql, "Backup runs"), so `BackupLate`
-    /// counts from the first sight, also after a restart. maintain calls it at each tick with a target: `true` for the
-    /// call that wrote the row. A call whose answer was lost runs again and then answers `false`.
+    /// counts from the first sight, also after a restart. A row later than `at` comes from a clock that was ahead: a
+    /// `done` one counts as none, and a `queued` one gets the time `at`. maintain calls it at each tick with a target:
+    /// `true` for the call that wrote the row. A call whose answer was lost runs again and then answers `false`.
     pub async fn backup_target_seen(&self, at: SystemTime) -> Result<bool, Error> {
         self.run(Again::Always, |c| async move {
             let written = backup_target_seen(&c, at).await;

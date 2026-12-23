@@ -13,7 +13,7 @@ pub struct Parts {
     /// The time of maintain's last daily snapshot.
     pub snapshot_ms: i64,
     /// Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune` and
-    /// no `keep` dropped since the snapshot: a part lost in a move or a restore.
+    /// no `keep` dropped since the snapshot: a part lost in a move.
     pub uncovered: u64,
 }
 
