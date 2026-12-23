@@ -19,7 +19,7 @@
 #   `host`, `marked_day`, `derived` and `job` equals its `rows`, these five hold at least their `rows`, and `cursor`
 #   is not compared (restore's reconcile rebuilds `cursor` from the sessions and copies missing relays and hosts,
 #   and restore marks the insert days at and after the cut and writes rows of its own in `derived` and `job`; v0.3
-#   row 5); each `derived.tbl` and `job.id` that staging had before the backup is on the new install;
+#   row 5); each `derived.tbl`, and each `job.id` with its `name`, that staging had before the backup is on the new install;
 # - no merge changes the counts: before the restore the script stops the merges on every volume of the new install
 #   (`SYSTEM STOP MERGES ON VOLUME <policy>.<volume>` for each row of system.storage_policies). Measured on
 #   26.8.59.11: this stop holds also for the tables that restore creates after it, and a lightweight DELETE still runs
@@ -55,12 +55,12 @@
 # under the staging identity. Staging's record is never written; only its backup target gets the new backup. The drill
 # reads BACKUP.json from a file:// target. The id of the drill's backup goes to $RUN_LOG/restore-backup.id: row 8
 # restores that backup on the target disks (v1.0-disks.sh reads it).
-# Tools: docker compose, jq, cmp, python3.
+# Tools: docker compose, jq, cmp, comm, python3.
 set -eu
 ACC_NAME=v1.0-restore
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need "docker compose" jq cmp python3
+need "docker compose" jq cmp comm python3
 P=bigbrotr-staging
 RUN_LOG=/work/staging/run7d
 GAP_WAIT_S=86400
@@ -128,8 +128,9 @@ ch "$STAGING" "SELECT DISTINCT table, partition_id FROM system.parts WHERE datab
   || fail "the active partitions of staging cannot be listed"
 grep -q . "$need_parts" || fail "staging has no active partition"
 pg "$STAGING" "SELECT relname FROM pg_stat_user_tables ORDER BY 1" > "$need_pg" || fail "the PostgreSQL tables of staging cannot be listed"
-# Restore adds rows of its own to `derived` and `job`, so their counts alone cannot show a lost row: the keys do.
-KEYS="SELECT 'derived ' || tbl FROM derived UNION ALL SELECT 'job ' || id FROM job"
+# Restore adds rows of its own to `derived` and `job`, and can give them the ids of lost rows, so the counts and the ids
+# alone cannot show a loss: the keys do, with the name of each job.
+KEYS="SELECT 'derived ' || tbl FROM derived UNION ALL SELECT 'job ' || id || ' ' || name FROM job"
 need_keys="$ACC_WORK/restore-v1.0.need-keys"
 pg "$STAGING" "$KEYS" > "$need_keys.out" || fail "the rows of derived and job of staging cannot be listed"
 LC_ALL=C sort "$need_keys.out" > "$need_keys"
