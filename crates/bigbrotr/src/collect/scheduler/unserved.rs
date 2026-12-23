@@ -226,6 +226,11 @@ impl Tallies {
         tally.is_some_and(|t| !std::mem::replace(&mut t.cut, true))
     }
 
+    /// `session` dropped a need id (`cut`), so it covers nothing.
+    pub(crate) fn is_cut(&self, session: SessionId) -> bool {
+        self.of.get(&session).is_some_and(|(_, t)| t.cut)
+    }
+
     /// The third attempt of each of `ids` failed: it fails in every Tally that holds it open.
     pub(crate) fn failed(&mut self, ids: &[EventId]) {
         for (_, t) in self.of.values_mut() {

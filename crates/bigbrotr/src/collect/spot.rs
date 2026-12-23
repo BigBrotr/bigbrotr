@@ -250,10 +250,25 @@ impl Stretch {
         }
     }
 
+    /// The ids of `known`, the ids that the relay gave this installation with their `created_at`, that a walk claims to
+    /// have read and did not return, but for their kind.
+    pub(super) fn missing<'a>(
+        &'a self,
+        known: &'a [(u64, EventId)],
+    ) -> impl Iterator<Item = &'a (u64, EventId)> {
+        known
+            .iter()
+            .filter(|(at, id)| self.read(*at) && !self.named.returned(id))
+    }
+
+    /// The session claims to have read the second `at`.
+    fn read(&self, at: u64) -> bool {
+        self.settled().contains(at) && !self.saturated.contains(&at)
+    }
+
     /// The session claims to have read every event of `kind` at the second `at`.
     fn claims(&self, at: u64, kind: Kind) -> bool {
-        self.settled().contains(at)
-            && !self.saturated.contains(&at)
+        self.read(at)
             && self.kinds.as_ref().is_none_or(|k| k.contains(&kind.0))
             && !self
                 .skipped
@@ -278,9 +293,8 @@ pub(super) fn missing_known(
     kind_of: impl Fn(&EventId) -> Option<Kind>,
     seed: u64,
 ) -> Vec<EventId> {
-    let missing: Vec<Known> = known
-        .iter()
-        .filter(|(_, id)| !stretch.named.returned(id))
+    let missing: Vec<Known> = stretch
+        .missing(known)
         .filter_map(|(at, id)| {
             let kind = kind_of(id)?;
             stretch.claims(*at, kind).then_some(Known { id: *id, kind })

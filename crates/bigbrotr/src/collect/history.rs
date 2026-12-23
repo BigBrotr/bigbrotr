@@ -154,6 +154,9 @@ const PROBE_READS: usize = 4;
 /// Up to this many ids that a session named in its window, one read gives the ids held elsewhere of the whole window:
 /// it holds that many more than a sample, about 1 MB.
 const POOL_NAMED: usize = 20_000;
+/// The kinds that one spot check reads from the record, at most (`Checker::missing`): a whole sample while a fifth of the
+/// ids may be asked.
+const KIND_READS: usize = 5 * samples::SAMPLE;
 
 /// The addresses of a relay with no live place on any of them are looked up again after this long (start value): a
 /// relay can move to another address.
@@ -1371,7 +1374,8 @@ impl Runner {
                     idle_since: w.idle_since,
                 })
                 .collect(),
-            credit: self.parts.credit.get(),
+            // `memory::Guard` says the hold just before the credit follows.
+            credit: if held { 0 } else { self.parts.credit.get() },
             ways,
             nip77: *self.parts.neg.borrow() == Neg::MayStart,
             // Half the cap: a session at the cap adds no row and covers nothing (`admit::Bounds`), so each one starts
@@ -1430,10 +1434,10 @@ impl Runner {
         Ok(())
     }
 
-    /// History gives its memory up: each session that only waits for its bodies ends `no_credit` now, whatever request is
-    /// in flight, as one slow answer can last for hours. The bodies that came get their rows with the final row, and
-    /// those that still come are stored: the sweep deletes their `wanted` rows. A session at work ends in its actor, at
-    /// credit 0.
+    /// History gives its memory up: each session that only waits for its bodies ends now, `no_credit` or by what stopped
+    /// it before, whatever request is in flight, as one slow answer can last for hours. The rows of the bodies of its
+    /// answered requests go with the final row. The bodies of a request in flight are stored, but nobody counts them:
+    /// their rows stay, and the sweep asks for these bodies once more. A session at work ends in its actor, at credit 0.
     async fn give_up(&mut self) {
         let waits = |r: &Run| r.ended.is_some() && r.delete.is_none();
         let sessions: Vec<SessionId> = self
@@ -1443,9 +1447,10 @@ impl Runner {
             .map(|(s, _)| *s)
             .collect();
         for session in sessions {
-            self.fetch.forget(session);
-            self.end_wait(session, Status::NoCredit, now_ms()).await;
+            let end = self.fetch.quit(session, fetch::End::NoCredit);
+            self.fetch_ended(session, end);
         }
+        self.drain().await;
     }
 
     /// The relays with a session whose window a hold closed: it runs on, and its relay gets no other one before its end.
@@ -1753,6 +1758,14 @@ impl Runner {
         if closed.is_empty() {
             return false;
         }
+        // Before the ids leave the map: a need id that it no longer knows finds its session with no room.
+        for (session, run) in &self.runs {
+            if run.class == Class::Nip77
+                && closed.iter().any(|(w, _)| w.contains(run.window.t_from))
+            {
+                self.parts.hub.unload(*session);
+            }
+        }
         {
             let mut map = super::admit::write_map(&self.parts.map);
             for (_, id) in &closed {
@@ -1760,13 +1773,6 @@ impl Runner {
             }
             map.expire(now_ms());
             self.weigh();
-        }
-        for (session, run) in &self.runs {
-            if run.class == Class::Nip77
-                && closed.iter().any(|(w, _)| w.contains(run.window.t_from))
-            {
-                self.parts.hub.unload(*session);
-            }
         }
         for (w, _) in &closed {
             tracing::info!(t_from = w.t_from, t_to = w.t_to, "history window closes");
@@ -1964,6 +1970,14 @@ impl Runner {
             self.unwant(session, rows);
             return;
         }
+        if self.parts.hub.unloaded(session) {
+            // A hold closed its window, so it covers nothing whatever its bodies do: the wait for them would only keep
+            // its relay from the next session. Its rows stay, for the sweep.
+            let mut e = e;
+            e.status = Status::NoCredit;
+            self.finish(session, e).await;
+            return;
+        }
         let (relay, ids) = (run.relay, run.wanted.clone());
         run.ended = Some(e);
         run.waits_ms = now_ms();
@@ -2038,29 +2052,35 @@ impl Runner {
             self.asked.insert(req.relay, Asked { req, behind });
         }
         for (session, end) in step.ended {
-            let Some(run) = self.runs.get_mut(&session) else {
-                continue;
-            };
-            let Some(e) = run.ended.as_mut() else {
-                continue;
-            };
-            e.status = match end {
-                fetch::End::Done => e.status,
-                fetch::End::Interrupted => Status::Interrupted,
-                fetch::End::NoCredit => Status::NoCredit,
-                fetch::End::Refused => Status::Refused,
-                fetch::End::Violation => Status::Violation,
-            };
-            let void = if end == fetch::End::Violation {
-                self.parts.hub.void(run.relay, session);
-                self.parts.hub.void_rows(session)
-            } else {
-                None
-            };
-            match void {
-                Some(rows) => self.unwant(session, rows),
-                None => self.ready.push(session),
-            }
+            self.fetch_ended(session, end);
+        }
+    }
+
+    /// `session` waits on no body any more, by `end`: `drain` writes its final row, or `deleted` once its void rows are
+    /// gone.
+    fn fetch_ended(&mut self, session: SessionId, end: fetch::End) {
+        let Some(run) = self.runs.get_mut(&session) else {
+            return;
+        };
+        let Some(e) = run.ended.as_mut() else {
+            return;
+        };
+        e.status = match end {
+            fetch::End::Done => e.status,
+            fetch::End::Interrupted => Status::Interrupted,
+            fetch::End::NoCredit => Status::NoCredit,
+            fetch::End::Refused => Status::Refused,
+            fetch::End::Violation => Status::Violation,
+        };
+        let void = if end == fetch::End::Violation {
+            self.parts.hub.void(run.relay, session);
+            self.parts.hub.void_rows(session)
+        } else {
+            None
+        };
+        match void {
+            Some(rows) => self.unwant(session, rows),
+            None => self.ready.push(session),
         }
     }
 
@@ -2668,13 +2688,57 @@ impl Checker {
         let mut known = Vec::new();
         if check.of_neg.is_none() {
             let of_relay = relay_set(&self.store, window, check.relay).await?;
-            let map = super::admit::read_map(&self.map);
-            let kind_of = |id: &EventId| Some(map.known_id(id)?.kind());
-            known = spot::missing_known(&of_relay, &check.stretch, kind_of, seed);
+            known = self.missing(check, &of_relay, seed).await?;
+        } else if self.hub.cut(check.session) {
+            // No list names the need ids that it dropped: one that the record has from another relay would look absent
+            // here, and the relay that serves it would fail. The session covers nothing, so it claims no absence.
+            return Ok((Vec::new(), Vec::new()));
         }
         let pool = self.elsewhere(check, window, seed).await?;
         let elsewhere = samples::elsewhere(&pool, window, seed);
         Ok((known, elsewhere))
+    }
+
+    /// A sample of the missing known ids of the stretch of a walk, of `known`, the ids of its relay. The map names their
+    /// kinds while the window of the walk is open. The ids of a window that a hold closed are not in it: then the ids are
+    /// drawn at random and the record names the kind of each, from a read of its second. A second was part of a window
+    /// that fitted, so it fits too.
+    async fn missing(
+        &self,
+        check: &SpotCheck,
+        known: &[(u64, EventId)],
+        seed: u64,
+    ) -> Result<Vec<EventId>, bigbrotr_store::Error> {
+        let stretch = &check.stretch;
+        {
+            let map = super::admit::read_map(&self.map);
+            let kind_of = |id: &EventId| Some(map.known_id(id)?.kind());
+            if stretch.missing(known).all(|(_, id)| kind_of(id).is_some()) {
+                return Ok(spot::missing_known(known, stretch, kind_of, seed));
+            }
+        }
+        let mut drawn: Vec<(u64, EventId)> = stretch.missing(known).copied().collect();
+        samples::shuffle(&mut drawn, seed);
+        let mut sample = Vec::new();
+        for &(at, id) in drawn.iter().take(KIND_READS) {
+            let to = at.saturating_add(1);
+            let read = dedupe::Window::read(&self.store, at, to, &[], true).await?;
+            let mut second = dedupe::Map::new();
+            second.load_window(read);
+            let kind_of = |id: &EventId| Some(second.known_id(id)?.kind());
+            sample.extend(spot::missing_known(&[(at, id)], stretch, kind_of, seed));
+            if sample.len() == samples::SAMPLE {
+                break;
+            }
+        }
+        if sample.is_empty() && drawn.len() > KIND_READS {
+            // Others are left, and each id read is of a kind that the check does not ask: nothing was tested.
+            let (session, top) = (check.session, stretch.window.t_to);
+            self.hub.unproved(session, top);
+            let why = "no known id of a spot check may be asked; the session covers nothing from here down";
+            tracing::info!(session = session.0, top, "{why}");
+        }
+        Ok(sample)
     }
 
     /// The pool of the ids of `window` that other relays gave and the relay of `check` did not. The store cuts its

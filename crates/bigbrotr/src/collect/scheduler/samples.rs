@@ -168,7 +168,7 @@ pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> 
 
 /// Fisher-Yates with SplitMix64 (S. Vigna): a fixed seed gives a fixed order, so a test repeats; the role's seed
 /// makes the order one that the relay cannot guess.
-fn shuffle<T>(items: &mut [T], seed: u64) {
+pub(crate) fn shuffle<T>(items: &mut [T], seed: u64) {
     let mut state = seed;
     for i in (1..items.len()).rev() {
         let bound = u64::try_from(i + 1).unwrap_or(u64::MAX);

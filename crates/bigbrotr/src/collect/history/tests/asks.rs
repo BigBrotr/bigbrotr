@@ -1331,3 +1331,41 @@ async fn sweep_violation_waits() {
         a.stop(Stop::Removed);
     }
 }
+
+// Property: a hold of the memory does not hide what stopped a session before it: F broke the 1% rule in one body request
+// of its session, whose other request is still open when the hold comes. The session ends in the hold, `violation`, and
+// F gets the violation wait. Race: the hold comes between the two requests. Source of truth:
+// docs/spec/flow.md#history-memory ("The hold"), docs/spec/collect.md#sessions (the status `violation`), #history-wait
+// and the first wait of `core::retry::violation`, 15 min ± 20%.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_keeps_a_violation() {
+    let db = TempDb::new().await;
+    let (mut runner, mut reports, relay, corpus, _net) = forging_relay(&db, NOV_1).await;
+    let (stage, mut finals) = mpsc::channel(16);
+    runner.parts.stage = stage;
+    runner.step().await;
+    let end = loop {
+        match next_report(&mut reports).await {
+            Report::SessionEnd(e) if e.method == Method::Neg => break e,
+            _ => {}
+        }
+    };
+    let wanted: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
+    let now = std::time::SystemTime::now();
+    runner.parts.store.want(relay, now, &wanted).await.unwrap();
+    let session = end.session;
+    runner.toward(Toward::Needed { session, wanted }).await;
+    runner.toward(Toward::End(end)).await;
+    assert_eq!(runner.asked.len(), 1, "a body request in flight");
+    runner.violated(session, relay);
+    runner.give_up().await;
+    let Some(Report::SessionEnd(last)) = finals.recv().await else {
+        panic!("want the final row of the session");
+    };
+    assert_eq!((last.session, last.status), (session, Status::Violation));
+    assert!(last.window.is_empty(), "a violation covers nothing");
+    assert_eq!(violation_wait(&runner, relay), (true, false));
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
