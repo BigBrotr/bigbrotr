@@ -20,10 +20,9 @@ use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
 use serde_json::json;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinSet;
+use tokio::net::TcpListener;
 
-use crate::common::{app, as_ops, get, open_to_all, private, query, send, start, tick};
+use crate::common::{app, as_ops, get, open_to_all, private, query, send, start, tick, with_proxy};
 use crate::world::{AUTHOR, id, world};
 
 const BUDGET: Budget = Budget::OPERATOR;
@@ -420,21 +419,7 @@ async fn no_caller_no_answer() {
 #[tokio::test]
 async fn status_without_clickhouse() {
     let db = TempDb::new().await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy = listener.local_addr().unwrap();
-    let target = db.clickhouse_addr().to_owned();
-    // Its connections are its own tasks: the end of the proxy ends them, and closes its port.
-    let mut clickhouse = JoinSet::new();
-    clickhouse.spawn(async move {
-        let mut links = JoinSet::new();
-        while let Ok((mut from, _)) = listener.accept().await {
-            let target = target.clone();
-            links.spawn(async move {
-                let mut to = TcpStream::connect(target).await.unwrap();
-                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
-            });
-        }
-    });
+    let (proxy, mut clickhouse) = with_proxy(&db).await;
     let reader = db.reader().await;
     let through = async || db.store_through(&reader, proxy).await;
     let app = open_to_all(&db, through().await, through().await).await;

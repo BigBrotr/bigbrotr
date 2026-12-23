@@ -17,6 +17,7 @@ mod html;
 mod login;
 mod page;
 pub mod state;
+pub mod status;
 
 use axum::Extension;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -36,6 +37,7 @@ pub fn pages() -> Pages {
         .public("/static/{build}/{*file}", get(assets::file))
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
+        .ops(status::PATH, get(status::status))
         .public("/robots.txt", get(crawl::robots))
         .public("/sitemap.xml", get(crawl::sitemap))
 }

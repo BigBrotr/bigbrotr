@@ -61,6 +61,34 @@ struct Value<'a> {
     value: &'a str,
 }
 
+/// A count of any width, by value or behind the references of a template.
+pub trait Whole {
+    fn whole(&self) -> u64;
+}
+
+impl<T: Whole> Whole for &T {
+    fn whole(&self) -> u64 {
+        (*self).whole()
+    }
+}
+
+macro_rules! whole {
+    ($($int:ty),+) => {$(
+        impl Whole for $int {
+            fn whole(&self) -> u64 {
+                u64::from(*self)
+            }
+        }
+    )+};
+}
+whole!(u8, u16, u32, u64);
+
+/// `1,993,155` as a value.
+pub fn number(n: impl Whole) -> Html {
+    let value = count(n.whole());
+    Html::of(&Value { value: &value })
+}
+
 /// `88 ms`.
 pub fn quantity(value: &str, unit: &str) -> Html {
     Html::of(&Quantity {
@@ -288,6 +316,69 @@ pub(super) fn delay(ms: i64) -> Vec<(String, &'static str)> {
     parts
 }
 
+/// Text of the command line with its numbers in the mono face: `41 of 50 relays live`. A digit inside a word
+/// (`s3`, `NIP-77`) is no number.
+pub fn said(text: &str) -> Html {
+    let mut parts: Vec<(bool, &str)> = Vec::new();
+    let mut rest = text;
+    let mut free = true;
+    while !rest.is_empty() {
+        let number = free && rest.starts_with(|c: char| c.is_ascii_digit());
+        let end = if number {
+            let long = rest.find(|c: char| !c.is_ascii_digit() && !",.:-".contains(c));
+            let long = rest.get(..long.unwrap_or(rest.len())).unwrap_or(rest);
+            long.trim_end_matches([',', '.', ':', '-']).len()
+        } else {
+            // up to the next digit that begins a word
+            let mut before = None;
+            rest.char_indices()
+                .find(|(_, c)| {
+                    let begins = c.is_ascii_digit()
+                        && before
+                            .map_or(free, |b: char| !b.is_alphanumeric() && !"-./:".contains(b));
+                    before = Some(*c);
+                    begins
+                })
+                .map_or(rest.len(), |(at, _)| at)
+        };
+        let (part, after) = rest.split_at(end);
+        parts.push((number, part));
+        free = !number;
+        rest = after;
+    }
+    #[derive(Template)]
+    #[template(
+        source = r#"{% for (number, text) in parts %}{% if *number %}<span class="d">{{ text }}</span>{% else %}{{ text }}{% endif %}{% endfor %}"#,
+        ext = "html"
+    )]
+    struct Said<'a> {
+        parts: &'a [(bool, &'a str)],
+    }
+    Html::of(&Said { parts: &parts })
+}
+
+/// A size on a disk or in memory: `3.19 TB`, `412 GB`, `2.4 GB`, `41 MB`, with the exact bytes in the title.
+pub fn bytes(n: u64) -> Html {
+    const GB: u64 = 1_000_000_000;
+    let two = |n: u64, unit: u64| {
+        let hundredths = n / (unit / 100) + u64::from(n % (unit / 100) >= unit / 200);
+        let text = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    };
+    let (value, unit) = match n {
+        999_500_000_000.. => (two(n, 1_000 * GB), "TB"),
+        9_995_000_000.. => (count((n + GB / 2) / GB), "GB"),
+        999_500_000.. => (two(n, GB), "GB"),
+        999_500.. => (count((n + 500_000) / 1_000_000), "MB"),
+        _ => (count(n), "B"),
+    };
+    Html::of(&Quantity {
+        value: &value,
+        unit,
+        title: Some(&count(n)),
+    })
+}
+
 /// Numbers with their units, `2 min 10 s`, as one quantity.
 pub(super) fn quantities(parts: &[(String, &'static str)]) -> Html {
     #[derive(Template)]
@@ -344,6 +435,57 @@ mod tests {
             }
         }
         out.replace("&nbsp;", " ").replace("&#60;", "<")
+    }
+
+    // Property: a size has the largest unit that keeps a number above 1, and each rounding goes to the unit above at its
+    // edge. Source of truth: 1 GB = 10^9 bytes (docs/spec/web.md#conventions) and the numbers counted by hand.
+    #[test]
+    fn sizes_have_one_unit() {
+        for (n, wanted) in [
+            (0, "0 B"),
+            (999_499, "999,499 B"),
+            (999_500, "1 MB"),
+            (41_400_000, "41 MB"),
+            (999_499_999, "999 MB"),
+            (999_500_000, "1 GB"),
+            (2_404_000_000, "2.4 GB"),
+            (9_994_999_999, "9.99 GB"),
+            (9_995_000_000, "10 GB"),
+            (412_300_000_000, "412 GB"),
+            (999_499_999_999, "999 GB"),
+            (999_500_000_000, "1 TB"),
+            (3_190_000_000_000, "3.19 TB"),
+            (u64::MAX, "18446744.07 TB"),
+        ] {
+            assert_eq!(text(&bytes(n)), wanted, "{n}");
+        }
+    }
+
+    // Property: a line of the command line keeps its text, and its numbers alone are in the mono face. Source of truth:
+    // lines of docs/spec/cli.md#status, marked by hand.
+    #[test]
+    fn numbers_of_a_line_are_values() {
+        let numbers = |line: &str| -> Vec<String> {
+            let html = said(line);
+            assert_eq!(text(&html), line);
+            let spans = html.as_str().split("<span class=\"d\">").skip(1);
+            spans
+                .map(|s| s.split("</span>").next().unwrap().to_owned())
+                .collect()
+        };
+        for (line, wanted) in [
+            ("1,341 of 1,482 relays live", &["1,341", "1,482"][..]),
+            ("34.7 events/s new", &["34.7"]),
+            ("2026-12-09 10:42 UTC", &["2026-12-09", "10:42"]),
+            ("s3", &[]),
+            ("announced by NIP-77, 12.", &["12"]),
+            ("how: https://bigbrotr.com/docs/0.6/setup", &[]),
+            ("", &[]),
+            ("7", &["7"]),
+            ("è 3 …4", &["3", "4"]),
+        ] {
+            assert_eq!(numbers(line), wanted, "{line}");
+        }
     }
 
     // Property: each value has the form that the specification gives it, at its limits too. Source of truth: the table

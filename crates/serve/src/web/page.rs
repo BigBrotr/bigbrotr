@@ -80,6 +80,10 @@ pub struct Page {
     pub as_of_ms: Option<i64>,
     /// The place that this page belongs to.
     pub place: Option<Place>,
+    /// No event is stored yet, so the bar does not lead to the events.
+    pub no_events: bool,
+    /// The page loads the one script, which fetches it again (docs/spec/web.md#status).
+    pub script: bool,
     /// The page has the universal box in its body, so the bar has none.
     pub own_box: bool,
     /// The documents that the page shows, as paths of the API.
@@ -139,8 +143,8 @@ impl Page {
 
     /// Why a place of the bar has nothing to show yet (docs/spec/web.md#status); its page still answers.
     pub fn closed(&self, place: &Place) -> Option<&'static str> {
-        let empty = self.as_of_ms == Some(0) && !self.is_at(place);
-        (empty && *place == Place::Events).then_some("no event is stored yet")
+        let empty = self.no_events || self.as_of_ms == Some(0);
+        (empty && !self.is_at(place) && *place == Place::Events).then_some("no event is stored yet")
     }
 
     /// Whether the footer leads to the login.

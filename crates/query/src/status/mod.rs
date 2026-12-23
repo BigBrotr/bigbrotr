@@ -426,6 +426,20 @@ pub struct Limits {
     pub rules: &'static [Rule],
 }
 
+/// One line of the first screen of `bigbrotr status` (docs/spec/cli.md#status). The command writes the words once, for
+/// itself and for the status page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScreenLine {
+    /// `collect`; empty for a line that goes on with the one before.
+    pub label: String,
+    /// The word of the state of a role.
+    pub state: Option<String>,
+    /// The facts, in groups that a terminal starts on a line of their own.
+    pub groups: Vec<Vec<String>>,
+    /// The commands that lead on.
+    pub fix: Vec<String>,
+}
+
 /// How a rule wakes a person and sets the verdict (docs/spec/flow.md#alerts, "Severity and verdict").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {

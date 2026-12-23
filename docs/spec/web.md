@@ -152,7 +152,7 @@ Where the values come from. Tiles 1 to 3, the line of the last complete day and 
 - **"What changed"** holds at most five sentences, each with its two values and one link. It prints the list `changes` of `/v1/stats/summary` in its order: a past period now counts at least 1 % more or less than a week ago (`revised`), and the coverage of the last month fell (`coverage_fell`). The thresholds are fields of the document (`params`). A relay that held more than 1 % of the events of the month and went quiet or came back, and a kind or a family that moved by more than its threshold, are lines of this block when a document gives them. With none: "No change passed a threshold this week."
 - **Below the first screen.** Events per day of the last 30 days, as columns (`/v1/stats/events` with `period=day`). The events of the month by family, as a ranked list: the six largest families and "others", each with its count, its share and its change (`/v1/stats/events` with `by=family`, `sort=events` and `compare=previous`; the total is `by=all`).
 - The context line carries the verdict of `/v1/status` ("status ●ok") for a token with the scope `ops`, linked to `/status`; an anonymous reader in `public` mode sees no status.
-- On a new installation, before the first complete insert day, the page says "The overview appears after the first complete insert day (expected 2027-06-03 00:30 UTC)", and a token with the scope `ops` sees the first-start list of [Status](#status) in its place.
+- On a new installation, before the first complete insert day, the page says "The overview appears after the first complete insert day (expected 2027-06-03 00:30 UTC)", and a token with the scope `ops` sees the first block of [Status](#status), in the form of the first hours, in its place.
 - On a phone the tiles are rows (the label at the left, the value at the right, the change under them), in the order of the table.
 
 The universal box sends `GET /go?q=<input>`. The resolver of the core decides the target. `serve` answers `303` to the page of the target, `200` with the choice page when an input names two things, and `404 not-found` with the forms it tried when nothing matches; a secret key gets `400 invalid-filter`, and the answer never echoes the input. The placeholder of the box is "Event id, npub, relay, kind or #hashtag", and the one line under it "Never paste a secret key (nsec)."; the page that an unknown input gets lists every form.
@@ -208,27 +208,9 @@ How it reads: if receive → queryable grows, the stage at fault is the one that
 
 The page refreshes by polling every 10 s with the embedded script, which replaces the content and sets the title of the tab. The rate equals the governor tick: a faster refresh shows no new data. The head of the page says "refreshes every 10 s · pause"; "pause" is the link `/status?refresh=off`, a page that loads no script and says "refresh paused · resume" (content that updates by itself needs a way to stop it, WCAG 2.2.2). A refresh never takes what the reader holds: the script skips a tick while the focus is inside the content or text is selected there, and it keeps each open disclosure open. Without JavaScript the page stays valid and the user reloads by hand.
 
-First start. In the first minutes of a new installation the summary is a list of checks, not a dashboard of zeros. The same text comes out of `bigbrotr status`.
+First start. In the first hours of a new installation the first block is the form that `bigbrotr status` prints then ([cli.md#first-start](cli.md#first-start)), in the same words: the verdict says `first start`, `seen` says since when, or `nothing yet`, and the commands of `try` stand at the end in place of `more`. The head of the block reads "Welcome. Collection has started."; before the first stored event a sentence under it says how long the first events usually take.
 
-```text
-http://localhost:7070/status
-Welcome. Collection has started.                         started 26 s ago · refreshes every 10 s
-No events stored yet. Live subscriptions are open; the first events usually arrive within seconds
-and become queryable about 2 to 4 s after they arrive (one write epoch plus indexing).
- ✓ ClickHouse reachable · migrations applied · users reader and reader_public exist
- ✓ PostgreSQL reachable · migrations applied · relay registry has 50 relays (seed list)
- ✓ collect running since 10:41:04 UTC · memory 1.64 GB of 7 GB (bigbrotr.toml; the computed need 6.1 GB, rounded up)
- ◐ Connecting · 41 of 50 relays connected · wss://relay.primal.net: TLS handshake, attempt 2
- ◐ History queued for 50 relays · window from since = "all" · starts when live is stable (about 1 min)
- ✓ census running · open and read checks every 30 min · candidates from events are validated as they arrive
- ✓ Provenance on (provenance = "all"): each event will show which relays had it and when.
- ○ setup: backup none · notify off · heartbeat off · these do not change the verdict; alerts reach
-   nobody outside this page: set BIGBROTR_BACKUP_URL, write the secret files notify_url and heartbeat_url
-   (bigbrotr.com/docs/0.6/monitoring), then bigbrotr config env and docker compose up -d
-What you asked for: relays discovered · store full · encrypted lean · since all · memory computed
-From a terminal: bigbrotr status --watch · bigbrotr relay list · bigbrotr config check
-JSON: /v1/status          No fake zeros: a count that is not known yet shows "—".
-```
+A figure that the status document does not hold is not on the page, and neither is a threshold that it does not hold: a part draws the fields of its object and no others.
 
 A place of the bar whose data does not exist yet (Events before the first stored event) is shown disabled with the reason in its title.
 
@@ -648,7 +630,7 @@ One rule: unknown is not zero. Each block knows why it has no number and says th
 
 | Case | How the page knows | What it shows | What it never shows |
 |---|---|---|---|
-| Empty installation | no events yet | the first-start list of the status page; on the home, when the overview appears | a dashboard of zeros |
+| Empty installation | no events yet | the form of the first hours of the status page; on the home, when the overview appears | a dashboard of zeros |
 | Provenance off for the period | provenance periods in `/v1/meta` (also in the export manifest) | "Which relays had it: not recorded in this install"; turning it on records sightings from then on | "0 relays" or "1 relay" |
 | Kind stored `lean` or `meta` | `level` on the row | the stored fields, "content not kept for kind 7" or, for a marked event below the level of its kind, "content not kept: the author asked to delete this event" (its mark), "this event cannot be served as a valid Nostr event" | an empty content as if it were real |
 | An event or a key that is not here | `404 not-found`, the index complete | the not-found page, and for a reader who followed a link one line: "An event that none of the relays this installation collects from served is not here." | "deleted", "does not exist" |

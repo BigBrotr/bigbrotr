@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
-use bigbrotr_query::Installation;
+use bigbrotr_query::{About, Installation};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::settings;
@@ -191,10 +191,17 @@ async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> 
     let coordination = Coordination::connect(pg).await;
     Ok(Installation::new(
         coordination.map_err(|e| Failure::store(&e))?,
-        derived.limits(),
-        config::loaded(&start.config, derived),
-        start.config.identity.name.clone(),
-        config::role_hash(&start.config, Service::Serve, &config::Given::default()),
+        About {
+            limits: derived.limits(),
+            loaded: config::loaded(&start.config, derived),
+            name: start.config.identity.name.clone(),
+            config_hash: config::role_hash(
+                &start.config,
+                Service::Serve,
+                &config::Given::default(),
+            ),
+            screen: crate::render::status::lines,
+        },
     ))
 }
 

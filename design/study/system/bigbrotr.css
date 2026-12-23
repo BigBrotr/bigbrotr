@@ -2009,6 +2009,7 @@ dl.facts.use dd code { font-size: var(--text-sm); }
 .verdict-fix code { color: var(--ink); }
 /* a command that a reader copies: one click selects it whole */
 code.sel { user-select: all; -webkit-user-select: all; }
+:not(pre) > code.sel:not(.nowrap) { white-space: normal; overflow-wrap: anywhere; }   /* a command with a relay URL in it is wider than a phone */
 /* the first block of the status page: the first screen of `bigbrotr status`. A role has its state in its own
    column, as on the terminal; every other line starts where the state starts */
 .block > p.say.screen-v { color: var(--ink-2); max-width: none; margin-bottom: var(--s-2); }
@@ -2026,7 +2027,6 @@ dl.facts.screen > dd li .sign.warn, dl.facts.screen > dd li .sign.err { margin-l
   dl.facts.screen > dd.role { grid-template-columns: minmax(0, 1fr); row-gap: var(--s-1); } }
 .block > .screen + .cap { margin-top: var(--s-3); color: var(--ink); font-size: var(--text-md); line-height: var(--lh-md); }
 /* the alerts that fire, under the verdict: the fix of each is its last cell */
-.tbl.firing td code.sel { white-space: nowrap; }
 .block > .tbl.firing + dl.facts.setup { margin-top: var(--s-3); }
 /* the parts of the status page stand side by side: one label width, so the values of two blocks start at one edge */
 .parts dl.facts:not(.setup) { grid-template-columns: 184px minmax(0, max(var(--measure), 448px)); }

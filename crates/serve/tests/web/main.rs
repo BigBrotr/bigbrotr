@@ -12,6 +12,7 @@ mod markup;
 #[allow(dead_code)]
 #[path = "../../../store/tests/lookup/world.rs"]
 mod registry;
+mod status;
 mod web;
 #[allow(dead_code)]
 #[path = "../http/world.rs"]

@@ -36,6 +36,7 @@ system! {
     "fonts/IosevkaFixed-Regular.woff2": "font/woff2",
     "fonts/IosevkaFixed-SemiBold.woff2": "font/woff2",
     "mark/favicon.svg": "image/svg+xml",
+    "status.js": "text/javascript; charset=utf-8",
 }
 
 /// The sheet of the signs, without the element around it: each page holds the symbols once, and a sign is a `<use>` of

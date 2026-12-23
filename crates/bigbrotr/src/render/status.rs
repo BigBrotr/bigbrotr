@@ -22,6 +22,7 @@ use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus, MemoryUse, RoleState,
     SetupGap, StatusDoc, VerdictState,
 };
+use bigbrotr_query::status::ScreenLine;
 
 use super::form::{
     age, age_between, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute, or_dash,
@@ -29,7 +30,7 @@ use super::form::{
 };
 use super::inert::inert_line;
 use super::mark::Mark;
-use super::screen::Screen;
+use super::screen::{Screen, WIDTH};
 use crate::cli::Style;
 use crate::config::size;
 
@@ -44,6 +45,21 @@ pub(super) const NOTHING_LOST: &str = "Nothing was deleted. No acknowledged epoc
 
 /// The text of `status`; `-q`: the verdict line alone.
 pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
+    screen(doc, style).end()
+}
+
+/// The same lines for the status page (docs/spec/web.md#status), as a terminal has them.
+pub(crate) fn lines(doc: &StatusDoc) -> Vec<ScreenLine> {
+    let page = Style {
+        tty: true,
+        color: false,
+        quiet: false,
+        width: WIDTH,
+    };
+    screen(doc, &page).lines()
+}
+
+fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
     let mut s = Screen::new(style, LABEL);
     let first = doc.collects
         && doc
@@ -75,7 +91,7 @@ pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     if collect_state(doc) == Some(RoleState::Paused) {
         s.line(NOTHING_LOST);
     }
-    s.end()
+    s
 }
 
 /// Three commands that answer in the first minutes.
@@ -763,5 +779,7 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("notify", &groups);
 }
 
+#[cfg(test)]
+mod page;
 #[cfg(test)]
 pub(super) mod tests;

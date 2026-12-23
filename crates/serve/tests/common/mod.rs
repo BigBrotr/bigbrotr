@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::Source;
+use bigbrotr_core::doc::{Source, StatusDoc};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::config::{
     CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemorySplit, Threshold, TrafficPlan,
 };
-use bigbrotr_query::status::Limits;
-use bigbrotr_query::{Collect, Installation, Query, Relays};
+use bigbrotr_query::status::{Limits, ScreenLine};
+use bigbrotr_query::{About, Collect, Installation, Query, Relays};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Pages, Routes};
 use bigbrotr_serve::tokens;
@@ -23,6 +23,7 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 
 /// The secrets of the two tokens of `access`, one for each scope.
 pub(crate) const OPS: &str = "bbt_0b5";
@@ -102,11 +103,28 @@ pub(crate) async fn installation(url: &str, name: Option<&str>) -> Installation 
     let coordination = Coordination::connect(url).await.unwrap();
     Installation::new(
         coordination,
-        limits,
-        loaded(),
-        name.map(str::to_owned),
-        CONFIG_HASH.to_owned(),
+        About {
+            limits,
+            loaded: loaded(),
+            name: name.map(str::to_owned),
+            config_hash: CONFIG_HASH.to_owned(),
+            screen,
+        },
     )
+}
+
+/// Two lines in the place of the first screen of `bigbrotr status`, whose words are of the binary and tested there.
+fn screen(doc: &StatusDoc) -> Vec<ScreenLine> {
+    let state = serde_json::to_value(doc.verdict.state).unwrap();
+    let line = |label: &str, fact: &str| ScreenLine {
+        label: label.to_owned(),
+        groups: vec![vec![fact.to_owned()]],
+        ..ScreenLine::default()
+    };
+    vec![
+        line("verdict", state.as_str().unwrap()),
+        line("more", "bigbrotr status collect"),
+    ]
 }
 
 /// A loaded file with one key.
@@ -192,6 +210,26 @@ pub(crate) fn tick() -> Governor {
         stages: json!({ "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),
     }
+}
+
+/// A way to the ClickHouse of `db` that ends with the tasks it gives: from then on its port refuses every connection.
+pub(crate) async fn with_proxy(db: &TempDb) -> (SocketAddr, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = listener.local_addr().unwrap();
+    let target = db.clickhouse_addr().to_owned();
+    // Its connections are its own tasks: the end of the proxy ends them, and closes its port.
+    let mut clickhouse = JoinSet::new();
+    clickhouse.spawn(async move {
+        let mut links = JoinSet::new();
+        while let Ok((mut from, _)) = listener.accept().await {
+            let target = target.clone();
+            links.spawn(async move {
+                let mut to = TcpStream::connect(target).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+            });
+        }
+    });
+    (proxy, clickhouse)
 }
 
 /// Serves `api` and `web` until the runtime of the test ends.

@@ -48,7 +48,7 @@ pub use cursor::Cursor;
 pub use doors::Rest;
 pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
-pub use installation::Installation;
+pub use installation::{About, Installation};
 pub use plan::Plan;
 
 use filter::invalid;
