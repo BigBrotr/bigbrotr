@@ -577,29 +577,15 @@ impl Store {
         Ok(out)
     }
 
-    /// The relays whose newest census check since `from` made its `nip11` check too (docs/spec/census.md#cadence): a
-    /// check that a pause skipped is none.
-    pub async fn nip11_checked(&self, from: SystemTime) -> Result<Vec<RelayId>, Error> {
-        let relays: Vec<u32> = self
-            .clickhouse()
-            .query(
-                "SELECT relay FROM checks \
-                 WHERE type IN ('open', 'nip11') AND method < ? AND status != 'skip' \
-                   AND at >= fromUnixTimestamp64Milli(?) \
-                 GROUP BY relay HAVING maxIf(at, type = 'nip11') >= maxIf(at, type = 'open') ORDER BY relay",
-            )
-            .bind(COLLECT_METHOD)
-            .bind(unix_ms(from))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the last nip11 checks"))?;
-        Ok(relays.into_iter().map(RelayId).collect())
-    }
 }
 
-/// A check that a cadence of 6 h asks for (docs/spec/census.md#cadence): of a relay, of a host, or of a port of a host.
+/// A check that an interval asks for (docs/spec/census.md#cadence): of a relay, of a host, or of a port of a host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Periodic {
+    /// `open` + `read` of the relay.
+    Open(u32),
+    /// `nip11` of the relay.
+    Nip11(u32),
     /// `http` of the relay.
     Http(u32),
     /// `dns` of the host.
@@ -609,10 +595,16 @@ pub enum Periodic {
 }
 
 impl Periodic {
-    /// The check whose turn `row` took: none for a row of another type, nor for an `unknown` one, which says nothing.
+    /// The check whose turn `row` took: none for a row of another type, nor for an `unknown` one, which says nothing. An
+    /// `open` or a `nip11` that the pause of the host skipped was not made.
     pub fn of(row: &CheckRow) -> Option<Periodic> {
+        let paused =
+            row.status == CheckStatus::Skip && row.reason == Some(CheckReason::Monitor);
         match row.kind {
             _ if row.status == CheckStatus::Unknown => None,
+            CheckKind::Open | CheckKind::Nip11 if paused => None,
+            CheckKind::Open => Some(Periodic::Open(row.relay)),
+            CheckKind::Nip11 => Some(Periodic::Nip11(row.relay)),
             CheckKind::Http => Some(Periodic::Http(row.relay)),
             CheckKind::Dns => Some(Periodic::Dns(row.host)),
             CheckKind::Ssl => Some(Periodic::Ssl(row.host, row.port)),
@@ -622,8 +614,7 @@ impl Periodic {
 }
 
 impl Store {
-    /// The time in ms of the last `http`, `dns` and `ssl` check of each subject since `from`, those that
-    /// `Periodic::of` takes.
+    /// The time in ms of the last census check of each `Periodic` since `from`, those that `Periodic::of` takes.
     pub async fn periodic_checks(&self, from: SystemTime) -> Result<Vec<(Periodic, i64)>, Error> {
         #[derive(clickhouse::Row, Deserialize)]
         struct R {
@@ -637,7 +628,8 @@ impl Store {
             .clickhouse()
             .query(
                 "SELECT toString(type) AS kind, host, relay, port, toUnixTimestamp64Milli(max(at)) AS last FROM checks \
-                 WHERE type IN ('http', 'dns', 'ssl') AND method < ? AND status != 'unknown' \
+                 WHERE type IN ('open', 'nip11', 'http', 'dns', 'ssl') AND method < ? AND status != 'unknown' \
+                   AND NOT (type IN ('open', 'nip11') AND status = 'skip' AND reason = 'monitor') \
                    AND at >= fromUnixTimestamp64Milli(?) \
                  GROUP BY type, host, relay, port ORDER BY type, host, relay, port",
             )
@@ -645,11 +637,13 @@ impl Store {
             .bind(unix_ms(from))
             .fetch_all()
             .await
-            .map_err(ch_error("read the last http, dns and ssl checks"))?;
+            .map_err(ch_error("read the last check of each interval"))?;
         Ok(rows
             .into_iter()
             .map(|r| {
                 let of = match r.kind.as_str() {
+                    "open" => Periodic::Open(r.relay),
+                    "nip11" => Periodic::Nip11(r.relay),
                     "http" => Periodic::Http(r.relay),
                     "dns" => Periodic::Dns(r.host),
                     _ => Periodic::Ssl(r.host, r.port),
