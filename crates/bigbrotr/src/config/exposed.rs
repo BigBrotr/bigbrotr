@@ -54,9 +54,13 @@ pub(crate) struct ProxyPlan {
     pub(crate) trusted_proxies: usize,
 }
 
-/// No key changes what is served of a marked event (docs/spec/config.md#marked).
-const MARKED: &str = "marked deleted, vanished or expired: served as they are stored, with their marks. \
-                      To take their content out: bigbrotr prune --marked --to lean";
+/// The line `events`, in its lines on a terminal: the command stands whole. No key changes what is served of a marked
+/// event (docs/spec/config.md#marked).
+pub(crate) const MARKED: [&str; 3] = [
+    "marked deleted, vanished or expired: served as they are",
+    "stored, with their marks. To take their content out:",
+    "bigbrotr prune --marked --to lean",
+];
 
 impl ExposedDoc {
     /// `profile`: the profile `proxy` is on; `domain`: the public name is set.
@@ -76,7 +80,7 @@ impl ExposedDoc {
                 .map(|(path, _)| path)
                 .collect(),
             anonymous: is_public.then(AnonymousPlan::of_serve),
-            events: is_public.then(|| MARKED.to_owned()),
+            events: is_public.then(|| MARKED.join(" ")),
             publishes_nip66: config.publish.enabled,
             proxy: is_public.then_some(ProxyPlan {
                 profile,

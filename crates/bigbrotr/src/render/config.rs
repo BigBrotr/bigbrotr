@@ -14,7 +14,7 @@ use super::mark::Mark;
 use super::plural;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
-use crate::config::exposed::ExposedDoc;
+use crate::config::exposed::{ExposedDoc, MARKED};
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
@@ -393,8 +393,8 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
             ],
         ),
     ];
-    if let Some(events) = &x.events {
-        lines.push(("events", vec![events.clone()]));
+    if x.events.is_some() {
+        lines.push(("events", MARKED.map(str::to_owned).to_vec()));
     }
     lines.extend([
         (
