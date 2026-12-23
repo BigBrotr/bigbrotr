@@ -17,7 +17,8 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB [1]
+    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
@@ -44,10 +45,11 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 1837270a
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 6de114ec
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+                        the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
 ✓ made  data/           clickhouse/ · postgres/

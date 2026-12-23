@@ -131,6 +131,7 @@ pub(crate) fn all() -> Vec<Reference> {
     all.extend(crate::init::tests::references());
     all.extend(crate::key::tests::references());
     all.extend(crate::probe::tests::references());
+    all.extend(crate::relay::alias::tests::references());
     all.extend(crate::relay::discover::tests::references());
     all.extend(crate::upgrade::tests::references());
     all
@@ -497,6 +498,16 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.key.new/1",
         "the key is made here, in the one form that is written",
         "/form /source_mode",
+    ),
+    (
+        "bigbrotr.relay.alias/1",
+        "the question before it says what the address was",
+        "/was",
+    ),
+    (
+        "bigbrotr.key.import/1",
+        "only the NIP-85 secret has a view, and it is made here",
+        "/view",
     ),
     (
         "bigbrotr.prune/1",

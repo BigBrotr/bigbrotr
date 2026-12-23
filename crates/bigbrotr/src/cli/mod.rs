@@ -4,10 +4,12 @@
 use std::borrow::Cow;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
+use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::progress::{ascii_terminal, dumb_terminal};
@@ -96,6 +98,8 @@ pub(crate) enum Command {
     Collect,
     /// Compaction, backups, verify, alerts, statistics, repairs
     Maintain,
+    #[command(flatten)]
+    Serve(ServeCmd),
     /// Ask four questions, then write the install folder
     Init(InitArgs),
     /// Rebuild one derived table from the record
@@ -111,6 +115,12 @@ pub(crate) enum Command {
     /// The notifications of maintain
     #[command(subcommand)]
     Notify(NotifyCmd),
+    /// Print the login link of the pages; it holds a secret
+    Open {
+        /// The name of a token of the tokens file; default: ops
+        #[arg(long, value_name = "NAME")]
+        token: Option<String>,
+    },
     /// Print shell completions (bash, zsh, fish)
     #[command(after_help = "Install:
   bash  bigbrotr completions bash \\
@@ -160,6 +170,7 @@ impl Command {
             Command::Collect => Some("collect"),
             Command::Census(CensusCmd::Census) => Some("census"),
             Command::Maintain => Some("maintain"),
+            Command::Serve(ServeCmd::Serve) => Some("serve"),
             _ => None,
         }
     }
@@ -178,6 +189,7 @@ pub(crate) enum Role {
     Collect,
     Census,
     Maintain,
+    Serve,
 }
 
 impl Role {
@@ -186,6 +198,7 @@ impl Role {
             Role::Collect => "collect",
             Role::Census => "census",
             Role::Maintain => "maintain",
+            Role::Serve => "serve",
         }
     }
 }
@@ -228,7 +241,6 @@ pub(crate) enum RelayCmd {
     /// Add URLs as candidates and run their first validation now
     Add(RelayAddArgs),
     /// Make an address an alias of a relay, or a relay of its own again
-    #[command(hide = true)]
     Alias(RelayAliasArgs),
     /// Stop collecting and checking a relay; its past rows stay
     Block(RelayBlockArgs),
@@ -281,11 +293,21 @@ pub(crate) enum SchemaCmd {
     Json {
         /// The document, as status or config.check; default: print every name
         name: Option<String>,
+        /// The words after the first one of a name written with spaces, for the refusal that gives the name with dots.
+        #[arg(hide = true)]
+        rest: Vec<String>,
     },
     /// Print the reference of the metrics, as Markdown
     Metrics,
     /// Print the reference of the bb.* views, as Markdown
     Docs,
+    /// Print every key of bigbrotr.toml: type, unit, default, first release, the services it restarts; as Markdown
+    Config,
+    /// Print every alert rule: severity, condition, what it says, its fix and its page; as Markdown
+    Alerts,
+    /// Print the OpenAPI document that /openapi.json serves
+    #[command(hide = true)]
+    Openapi,
 }
 
 /// How text for people looks here: a terminal gets aligned columns and symbols, a pipe tab-separated words.
@@ -343,9 +365,36 @@ pub(crate) struct Out {
     clears: bool,
     style: Style,
     stderr_style: Style,
+    /// `kept`: what the command prints on stdout goes here, and what it prints on stderr goes nowhere.
+    kept: Option<Mutex<String>>,
 }
 
 impl Out {
+    /// The JSON output of a command that runs inside another one (`report`), for `taken`.
+    pub(crate) fn kept() -> Out {
+        let plain = || Style {
+            tty: false,
+            color: false,
+            quiet: true,
+            detail: false,
+            width: 80,
+        };
+        Out {
+            json: true,
+            ascii: false,
+            clears: false,
+            style: plain(),
+            stderr_style: plain(),
+            kept: Some(Mutex::default()),
+        }
+    }
+
+    /// What a `kept` output holds; empty for another one.
+    pub(crate) fn taken(self) -> String {
+        let kept = self.kept.unwrap_or_default();
+        kept.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn new(global: &Global) -> Out {
         let env = |name: &str| std::env::var(name).ok();
         let dumb = dumb_terminal(&env);
@@ -379,6 +428,7 @@ impl Out {
                 detail: global.verbose > 0,
                 width,
             },
+            kept: None,
         }
     }
 
@@ -407,7 +457,8 @@ impl Out {
             ""
         };
         let result = self.result(doc, text)?;
-        write(&format!("{clear}{result}")).map_err(|e| closed(&e))
+        self.write(&format!("{clear}{result}"))
+            .map_err(|e| closed(&e))
     }
 
     /// `Err` is the exit code of a document that is no JSON.
@@ -466,7 +517,7 @@ impl Out {
         } else {
             Cow::Owned(self.people(text.to_owned()))
         };
-        write(&text)
+        self.write(&text)
     }
 
     /// A list (docs/spec/cli.md#output): the page that `page` names or, with `--all`, page after page until `next` is
@@ -546,11 +597,24 @@ impl Out {
     }
 
     fn stdout(&self, text: &str) -> u8 {
-        stdout(text)
+        self.write(text).map_or_else(|e| closed(&e), |()| 0)
+    }
+
+    fn write(&self, text: &str) -> std::io::Result<()> {
+        match &self.kept {
+            Some(kept) => {
+                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.push_str(text);
+                Ok(())
+            }
+            None => write(text),
+        }
     }
 
     fn stderr(&self, text: &str) {
-        let _ = std::io::stderr().lock().write_all(text.as_bytes());
+        if self.kept.is_none() {
+            let _ = std::io::stderr().lock().write_all(text.as_bytes());
+        }
     }
 }
 
@@ -567,15 +631,12 @@ fn closed(e: &std::io::Error) -> u8 {
 /// The help or the version, printed before a command is known.
 pub(crate) fn own_text(text: &str) -> u8 {
     let env = |name: &str| std::env::var(name).ok();
-    if ascii_terminal(&env) {
-        stdout(&render::ascii(text))
+    let done = if ascii_terminal(&env) {
+        write(&render::ascii(text))
     } else {
-        stdout(text)
-    }
-}
-
-fn stdout(text: &str) -> u8 {
-    write(text).map_or_else(|e| closed(&e), |()| 0)
+        write(text)
+    };
+    done.map_or_else(|e| closed(&e), |()| 0)
 }
 
 /// The longest answer read: every name that a question asks for (a month, a host, a URL) is shorter.
@@ -599,7 +660,7 @@ fn answer(prompt: &str, input: &mut impl BufRead, output: &mut impl Write) -> Op
 /// A usage error under `--json`: clap wrote the text on stderr, so only the document goes out, before `Out` exists.
 pub(crate) fn usage_doc(problem: &ProblemDoc) {
     if let Ok(line) = json_line(problem) {
-        stdout(&line);
+        let _ = write(&line);
     }
 }
 

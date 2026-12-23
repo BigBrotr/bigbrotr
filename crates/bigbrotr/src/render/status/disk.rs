@@ -36,7 +36,12 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
         free.push(vec![format!("read {age} ago")]);
     }
     s.row("disk", &free);
-    if let Some(c) = doc.collect.as_ref().filter(|c| !runs(c.state)) {
+    if !doc.collects {
+        s.row(
+            "collect",
+            &[vec!["does not run: every kind is skip".to_owned()]],
+        );
+    } else if let Some(c) = doc.collect.as_ref().filter(|c| !runs(c.state)) {
         let tick = vec![last_tick(c.heartbeat_age_s)];
         s.state("collect", state_mark(c.state), &word(&c.state), &[tick]);
     }
@@ -90,7 +95,7 @@ fn answer(s: &mut Screen<'_>, doc: &DiskDoc) {
             left.unwrap_or_default()
         )
     };
-    if runs {
+    if runs || !doc.collects {
         s.answer::<&str>(&text, &[]);
         return;
     }

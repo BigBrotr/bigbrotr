@@ -26,8 +26,9 @@ $ bigbrotr doctor
     bigbrotr reconcile
                       repairs this from the record and deletes nothing; then
                       bigbrotr doctor shows 0
-    if it comes back after reconcile, open an issue and attach: bigbrotr doctor
-    --json
+    bigbrotr doctor --report > report.json
+                      if it comes back after reconcile, open an issue and attach
+                      the file
 
 {warn}!{/} prune: prune in progress: months 2024-11 → 2024-12, step 2 of 3
   ways forward:

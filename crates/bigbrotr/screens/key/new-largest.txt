@@ -11,4 +11,5 @@ wrote     deploy/compose.yaml, deploy/clickhouse/users.d/bigbrotr.xml, .env
           relays that allow-listed the old key (paid or member relays) must be
           told the new npub
           keep a copy off this host: it is never in a backup
-          then: docker compose up -d --force-recreate collect census
+          restart the roles that use it:
+          docker compose up -d --force-recreate collect census

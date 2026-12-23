@@ -48,7 +48,7 @@ async fn query(db: &TempDb, store: Store) -> Arc<App> {
 pub(crate) async fn start(app: Arc<App>, api: Routes, web: Router<Arc<App>>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = http::router(app, api, web);
+    let router = http::router(app, Some(api), web);
     tokio::spawn(http::serve(listener, router, std::future::pending()));
     addr
 }

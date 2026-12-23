@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::RoleState;
+use bigbrotr_core::doc::{RoleState, VerdictState};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state;
@@ -12,7 +12,7 @@ use bigbrotr_store::testkit::TempDb;
 
 use super::*;
 use crate::status::read;
-use crate::status::tests::{NOW, at, derived, governor, hostile_relay, part, rows};
+use crate::status::tests::{NOW, at, derived, governor, hostile_relay, monitor_only, part, rows};
 
 /// A row of the alerts table or of the warnings table of docs/spec/flow.md#alerts, as written; a warning has no
 /// severity cell.
@@ -135,7 +135,7 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
 fn role(role: &'static str, age_ms: i64) -> RoleRow {
     RoleRow {
         role,
-        age_ms,
+        age_ms: Some(age_ms),
         stopped: false,
         since_ms: NOW,
         restarts: 0,
@@ -194,10 +194,10 @@ pub(super) fn calm() -> Inputs {
     .unwrap()
 }
 
-/// The rules of v0.3 whose condition cell names no single start value that the parser reads: the start value of each,
-/// written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
+/// The rules of v0.3 and v0.4 whose condition cell names no single start value that the parser reads: the start value
+/// of each, written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 6] = [
+const BY_HAND: [(&str, Edit, Edit); 7] = [
     // more than 5% of the active hosts: 1 of 20 is 5%, 2 of 39 is above.
     (
         "RefusedHigh",
@@ -254,6 +254,11 @@ const BY_HAND: [(&str, Edit, Edit); 6] = [
         |i| i.record_parts_broken = Some(1),
     ),
     (
+        "RelayMapCycle",
+        |i| i.map_broken = Vec::new(),
+        |i| i.map_broken = vec![7, 9],
+    ),
+    (
         "ScrubFailed",
         |i| i.scrub_failed = Some(0),
         |i| i.scrub_failed = Some(1),
@@ -266,11 +271,12 @@ fn hold_by_hand(name: &str) -> u64 {
 }
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
-// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`), once
-// each; each has the severity, what it says and the fix of its row, and the hold time and the start value of its
-// condition: at the start value the condition does not hold, past it, it does. `DerivedLag`, `TextIndexStopped` and
-// `RelayMapCycle` are rows of later releases. Source of truth: the alerts table and the warnings table of
-// docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
+// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`) and
+// `RelayMapCycle` of v0.4, once each; each has the severity, what it says and the fix of its row, and the hold time and
+// the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
+// `schema alerts` has the same numbers. `DerivedLag` and `TextIndexStopped` are rows of later releases. Source of
+// truth: the alerts table and the warnings table of docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556,
+// #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
     // The parser on the forms of the table: a hold time, one before a parenthesis, a second clause, a multiple, the
@@ -334,6 +340,9 @@ fn rules_match_spec() {
         assert_eq!(r.fix, row.fix, "{name}");
         let (start, hold_s) = clause(&row.condition, index, disk_free_min);
         assert_eq!(r.hold_s, hold_s, "{name}");
+        let sentence = clause(r.when, index, disk_free_min);
+        assert_eq!(sentence, (start, hold_s), "{name}: {}", r.when);
+        let (start, _) = sentence;
         let (under, over) = match start {
             Start::Above(v) => (v, v * 1.01),
             Start::Below(v) => (v, v * 0.99),
@@ -345,6 +354,16 @@ fn rules_match_spec() {
         assert_eq!(holding(&i), Vec::<&str>::new(), "{name} at {start:?}");
         set(&mut i, over);
         assert_eq!(holding(&i), [name], "{name} past {start:?}");
+    }
+    // Each number of the sentence that `schema alerts` prints is one of the condition in the specification.
+    let numbers = |text: &str| -> BTreeSet<String> {
+        let parts = text.split(|c: char| !c.is_ascii_digit());
+        parts.filter(|n| !n.is_empty()).map(str::to_owned).collect()
+    };
+    for r in RULES {
+        let row = spec.iter().find(|s| s.name == r.name).unwrap();
+        let (sentence, cell) = (numbers(r.when), numbers(&row.condition));
+        assert!(sentence.is_subset(&cell), "{}: {}", r.name, r.when);
     }
     for (name, under, over) in BY_HAND {
         let r = rule(name);
@@ -364,6 +383,8 @@ fn rules_match_spec() {
             "{name}"
         );
         assert_eq!(row.severity.as_deref(), Some(r.severity.word()), "{name}");
+        let held = r.when.ends_with(&format!(" for {} min", r.hold_s / 60));
+        assert_eq!(held, r.hold_s > 0, "{name}: {}", r.when);
         let mut i = base.clone();
         under(&mut i);
         assert_eq!(holding(&i), Vec::<&str>::new(), "{name} at the start value");
@@ -620,7 +641,11 @@ async fn inputs_from_status_rows() {
     assert_eq!(relays.len(), 3);
     let hostile = relays.iter().find(|l| l.url == hostile.as_str()).unwrap();
     let i = inputs(&rows, &relays, &derived(), &asked(&relays), NOW).unwrap();
-    let ages: Vec<(&str, i64)> = i.roles.iter().map(|r| (r.role, r.age_ms)).collect();
+    let ages: Vec<(&str, i64)> = i
+        .roles
+        .iter()
+        .map(|r| (r.role, r.age_ms.unwrap()))
+        .collect();
     assert_eq!(
         (i.shares[&hostile.row.tick.relay], ages, i.rejected_total),
         (
@@ -644,7 +669,8 @@ async fn inputs_from_status_rows() {
 // relay row with a share that is not a number hides no other relay: the highest share names its relay by id, with no
 // byte of any URL. A job's governor tick renews the row and keeps the part of a collect that stopped: `RoleDown` reads
 // the age of the part, never of the row, and holds exactly when `status` calls collect stale; the shares are then not
-// read. A governor row with no part of collect gives no role, so no `RoleDown`. Source of truth:
+// read. A governor row with no part of collect is a collect that the file runs and that never started: `RoleDown`.
+// Source of truth: docs/spec/flow.md#alerts (`RoleDown`),
 // docs/spec/flow.md#seen-on-no-other, docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale"; a governor
 // that no collect feeds keeps the part), docs/spec/security.md#outbound (`notify_has_no_relay_bytes`).
 #[tokio::test]
@@ -675,8 +701,8 @@ async fn inputs_hostile_and_race() {
         NOW,
     )
     .unwrap();
-    assert_eq!(i.roles, Vec::new());
-    assert_eq!(holding(&i), Vec::<&str>::new());
+    assert_eq!(roles_down(&i.roles).unwrap(), "collect has no status row");
+    assert_eq!(holding(&i), ["RoleDown"]);
 
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
@@ -711,6 +737,107 @@ async fn inputs_hostile_and_race() {
             assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
         }
     }
+}
+
+// alerts::monitor_only_no_collect. Property: on a database with the rows of census and of maintain and no part of
+// collect, a file in which every kind is `skip` fires nothing and its verdict is `ok`, before the first `governor` row,
+// on the row that maintain writes, and on a row with the part of a collect that an earlier file ran and that stopped an
+// hour ago; its document lists no collect. On the same rows the default file fires `RoleDown` for collect. A census
+// that is 31 s old fires in both. Source of truth: docs/spec/flow.md#alerts (`RoleDown`), docs/spec/config.md#questions
+// (when every kind is `skip`, collect does not run).
+#[tokio::test]
+async fn monitor_only_no_collect() {
+    let db = TempDb::new().await;
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let beat = async |c: &Coordination, role: Role, at_ms: i64| {
+        let row = RoleStatus {
+            role,
+            at: at(at_ms),
+            state: State::Running,
+            since: at(NOW - DAY_MS),
+            fields: serde_json::Map::new(),
+        };
+        c.upsert_role_status(&row).await.unwrap();
+    };
+    beat(&c, Role::Census, NOW - 5_000).await;
+    beat(&c, Role::Maintain, NOW).await;
+    let judged = |rows: &Rows, derived: &Derived| {
+        let i = inputs(rows, &[], derived, &Beside::default(), NOW).unwrap();
+        let e = evaluate(&i, &Previous::default(), NOW);
+        let down = e.next.rows().into_iter().find(|r| r.alert == "RoleDown");
+        (e.verdict.state, down.unwrap().value.clone())
+    };
+    let never = "collect has no status row";
+    let hour = 3_600_000;
+    for (governor_row, with_collect) in [
+        (None, never),
+        (Some(governor(NOW, None)), never),
+        (
+            Some(governor(NOW, Some(part(NOW - hour)))),
+            "collect status row 3600 s old",
+        ),
+    ] {
+        if let Some(row) = &governor_row {
+            row::upsert(db.postgres(), row).await.unwrap();
+        }
+        let rows = read(&mut c, at(NOW)).await.unwrap();
+        assert_eq!(judged(&rows, &monitor_only()), (VerdictState::Ok, None));
+        assert_eq!(
+            judged(&rows, &derived()),
+            (VerdictState::Fail, Some(with_collect.to_owned()))
+        );
+        if governor_row.is_some() {
+            let doc = status::build(&rows, &monitor_only(), NOW).unwrap().doc;
+            assert_eq!(doc.roles.collect, None);
+            assert_eq!(doc.verdict.state, VerdictState::Ok);
+        }
+    }
+
+    beat(&c, Role::Census, NOW - 31_000).await;
+    let rows = read(&mut c, at(NOW)).await.unwrap();
+    let census = Some("census status row 31 s old".to_owned());
+    assert_eq!(judged(&rows, &monitor_only()), (VerdictState::Fail, census));
+}
+
+// Property: a rule on the values of collect that fires when every kind of the file becomes `skip` ends at the next tick,
+// and the verdict is `ok` again; where the file runs a collect, the same rows do not say that it ended, so it goes on.
+// Source of truth: docs/spec/flow.md#alerts ("Which roles `RoleDown` judges"), and the rows written here.
+#[test]
+fn rules_of_collect_end_with_it() {
+    let fired = [
+        ("LiveLagHigh", "live lag 9.00 s"),
+        ("HistoryCreditZero", "credit 0"),
+        ("RepeatedBodies", "repeated bodies 2.00%"),
+        ("SeenOnNoOtherHigh", "relay 7: seen on no other 90.0%"),
+    ];
+    let stored = fired.map(|(name, value)| alert_state::Alert {
+        alert: name.to_owned(),
+        severity: alert_state::Severity::Warn,
+        state: alert_state::State::Firing,
+        since: Some(at(NOW - DAY_MS)),
+        value: Some(value.to_owned()),
+        resolved_at: None,
+        notified_at: None,
+        notify_error: None,
+        reading: None,
+    });
+    let rows = rows(governor(NOW, Some(part(NOW - 3_600_000))));
+    let beside = Beside {
+        collected: BTreeSet::from([7]),
+        ..Beside::default()
+    };
+    let after = |file: &Derived| {
+        let i = inputs(&rows, &[], file, &beside, NOW).unwrap();
+        let e = evaluate(&i, &Previous::restore(stored.to_vec()), NOW);
+        let goes_on = |name: &str| {
+            let on =
+                |r: &&alert_state::Alert| r.alert == name && r.state == alert_state::State::Firing;
+            e.next.rows().iter().any(on)
+        };
+        (fired.map(|(name, _)| goes_on(name)), e.verdict.state)
+    };
+    assert_eq!(after(&monitor_only()), ([false; 4], VerdictState::Ok));
+    assert_eq!(after(&derived()), ([true; 4], VerdictState::Fail));
 }
 
 // Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live
@@ -975,6 +1102,8 @@ fn rules_file_matches_code() {
         rules.next().is_none(),
         "a rule in the file that the list lacks"
     );
+    // The fix of `ClockOffset` holds parentheses and backticks.
+    assert!(file.contains("(`timedatectl status`)"));
 }
 
 // Property: `ListedRelayDown` names each listed relay that is `flaky` or `down` by its id and health, and no input of the
@@ -1004,5 +1133,24 @@ fn listed_relay_down_names_the_id() {
     assert_eq!(
         (rule("ListedRelayDown").condition)(&i).as_deref(),
         Some("relay 912 flaky, relay 13 down")
+    );
+}
+
+// Property: `RelayMapCycle` names the addresses by their ids, 20 of them at most and the count of the others: an import
+// can bring any number. Source of truth: docs/spec/flow.md#alerts (`RelayMapCycle`), docs/spec/security.md#logs (a relay
+// is its id).
+#[test]
+fn a_map_cycle_names_twenty() {
+    let shown = |n: u32| {
+        let mut i = calm();
+        i.map_broken = (1..=n).collect();
+        (rule("RelayMapCycle").condition)(&i)
+    };
+    assert_eq!(shown(2).as_deref(), Some("relay 1, relay 2"));
+    assert!(shown(20).unwrap().ends_with("relay 19, relay 20"));
+    assert!(
+        shown(25)
+            .unwrap()
+            .ends_with("relay 19, relay 20 and 5 more")
     );
 }

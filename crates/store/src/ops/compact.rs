@@ -6,7 +6,7 @@
 //! When to run it (the hour for heavy jobs) and its cancel are maintain's.
 
 use std::cmp::Ordering;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::Hooks;
 use crate::disk::{self, DiskFreeMin};
@@ -18,7 +18,7 @@ use crate::pg::rows::repeats::{self, Repeats, Table};
 use crate::{Error, Store, ch_error};
 
 /// The job whose row holds the last rewrite; the job lock of compaction has its name.
-const JOB: &str = "compact";
+const JOB: &str = job::COMPACT;
 
 /// More active parts than this is harm (start value).
 const PARTS_MAX: u64 = 30;
@@ -297,9 +297,17 @@ pub async fn run_with(
             break;
         }
         lock.prove(PROVE).await?;
-        if !optimize(store, &database, &target).await? {
-            report.held.push(target);
-            continue;
+        match optimize(store, &database, &target).await {
+            Ok(true) => {}
+            Ok(false) => {
+                report.held.push(target);
+                continue;
+            }
+            Err(e) => {
+                // A rewrite that fails every day leaves its partition too. The error of the engine is the one to report.
+                let _ = keep_wait(store, true).await;
+                return Err(e);
+            }
         }
         let rewrite = Rewrite {
             table: target.partition.table,
@@ -321,6 +329,8 @@ pub async fn run_with(
         .await?;
         report.done.push(target);
     }
+    let left = [&report.waiting, &report.no_room, &report.held];
+    keep_wait(store, left.iter().any(|l| !l.is_empty())).await?;
     report.snapshot = snapshot(store).await?;
     lock.release("free the job lock compact").await?;
     Ok(report)
@@ -428,14 +438,55 @@ pub(crate) async fn clock(store: &Store) -> Result<u32, Error> {
         .map_err(ch_error("read the clock of clickhouse"))
 }
 
-/// Writes `rewrite` into the checkpoint of the job row `compact`, the newest row of that name, or a first one.
+/// The checkpoint of the job row `compact`, the newest row of that name; empty with none, and for one that is no object.
+/// The job lock covers the read and the write that follows it.
+async fn position(store: &Store) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
+    let found = job::position(store.postgres(), JOB).await?;
+    Ok(match found {
+        Some(serde_json::Value::Object(fields)) => fields,
+        _ => serde_json::Map::new(),
+    })
+}
+
+/// Writes `rewrite` into the checkpoint of the job row `compact`, or into a first row.
 async fn save(store: &Store, rewrite: Rewrite) -> Result<(), Error> {
-    let checkpoint = serde_json::json!({
-        "table": rewrite.table.as_str(),
-        "part": rewrite.part,
-        "end_s": rewrite.end_s,
-    });
-    job::set_position(store.postgres(), JOB, &checkpoint, SystemTime::now()).await
+    let mut fields = position(store).await?;
+    fields.insert("table".into(), rewrite.table.as_str().into());
+    fields.insert("part".into(), rewrite.part.into());
+    fields.insert("end_s".into(), rewrite.end_s.into());
+    job::set_position(
+        store.postgres(),
+        JOB,
+        &serde_json::Value::Object(fields),
+        SystemTime::now(),
+    )
+    .await
+}
+
+/// The end of a run that `left` a partition, or none: `waits_since` of the checkpoint stays the end of the first run in
+/// a row that left one, and goes with a run that leaves none. An end later than now comes from a clock that was ahead:
+/// it counts from now.
+async fn keep_wait(store: &Store, left: bool) -> Result<(), Error> {
+    let now = SystemTime::now();
+    let now_ms = now
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let mut fields = position(store).await?;
+    let since = fields.remove(job::WAITS_SINCE).and_then(|v| v.as_i64());
+    let kept = left.then(|| since.map_or(now_ms, |since| since.min(now_ms)));
+    if kept == since {
+        return Ok(());
+    }
+    if let Some(since) = kept {
+        fields.insert(job::WAITS_SINCE.into(), since.into());
+    }
+    job::set_position(
+        store.postgres(),
+        JOB,
+        &serde_json::Value::Object(fields),
+        now,
+    )
+    .await
 }
 
 /// The rewrite in the checkpoint of the newest job row `compact` while its end is less than `wait` old on the clock of
@@ -443,10 +494,8 @@ async fn save(store: &Store, rewrite: Rewrite) -> Result<(), Error> {
 /// that wrote it waited, or a run after it), and for a checkpoint that this binary cannot read or that names no record
 /// table of compaction.
 async fn checkpoint(store: &Store, wait: Duration) -> Result<Option<Rewrite>, Error> {
-    let Some(found) = job::position(store.postgres(), JOB).await? else {
-        return Ok(None);
-    };
-    let read = |v: serde_json::Value| {
+    let found = position(store).await?;
+    let read = |v: serde_json::Map<String, serde_json::Value>| {
         Some(Rewrite {
             table: table_of(v.get("table")?.as_str()?)?,
             part: i32::try_from(v.get("part")?.as_i64()?).ok()?,

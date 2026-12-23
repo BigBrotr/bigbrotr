@@ -19,7 +19,7 @@ use crate::config::DiskFreeMin;
 use crate::status::backup::{BackupDoc, FailedProof, Running};
 use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
 use crate::status::relays::RelaysDoc;
-use crate::status::tests::{NOW, derived, governor, part, rows};
+use crate::status::tests::{NOW, derived, governor, monitor_only, part, rows};
 use crate::status::{RelayNow, build};
 
 /// The document of the first example of docs/spec/cli.md#status.
@@ -111,6 +111,7 @@ pub(in crate::render) fn stages() -> CollectDoc {
     stages["sockets"]["history_bytes_60s"] = json!(3_588_000_000_u64);
     stages["permits"]["history_bytes"] = json!(612_000_000);
     stages["dedupe"]["entries"] = json!(6_120_334);
+    stages["dedupe"]["unproven_share"] = json!(0.004);
     stages["wanted"]["fetch_per_s"] = json!(2_400.0);
     let mut g = governor(NOW - 3_000, Some(p));
     g.stages["store"]["delayed_inserts"] = json!(0);
@@ -249,7 +250,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
-        "collect": "running", "heartbeat_age_s": 4,
+        "collects": true, "collect": "running", "heartbeat_age_s": 4,
         "revisit": [
             { "url": "wss://small.example.net", "relay": 1741, "reason": "live_budget_or_address_cap" }
         ],
@@ -343,7 +344,27 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/stale", &stale()),
         first("status/largest", &largest_first_screen()),
     ];
+    let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
+    all.push(first("status/monitor", &screen));
     let part = "bigbrotr status collect";
+    all.push(Reference::new(
+        "status/collect-monitor",
+        part,
+        &stopped,
+        collect,
+    ));
+    all.push(Reference::new(
+        "status/disk-monitor",
+        "bigbrotr status disk",
+        &room_left,
+        disk,
+    ));
+    all.push(Reference::new(
+        "status/relays-monitor",
+        "bigbrotr status relays",
+        &paused_hosts,
+        relays_part,
+    ));
     let detail = "bigbrotr status collect -v";
     for (name, typed, doc) in [
         ("status/collect", part, stages()),
@@ -435,8 +456,8 @@ fn status_first_start() {
     assert!(text.contains("\ntry       bigbrotr relay list\n"), "{text}");
 }
 
-// render::dedupe_map_line (#2126). Property: the dedupe line ends with the ids of the dedupe map: with its separators
-// on a terminal, as the last cell of its record and as a bare number in a pipe. Source of truth:
+// render::dedupe_map_line (#2126). Property: the dedupe stage shows the ids of the dedupe map: with its separators at
+// the end of a line on a terminal, as a cell of its record and as a bare number in a pipe. Source of truth:
 // docs/spec/flow.md#status (the example, "In a pipe a stage is one record"), docs/spec/cli.md#output.
 #[test]
 fn dedupe_map_line() {
@@ -446,9 +467,15 @@ fn dedupe_map_line() {
         rest.split_once("\nwriter").unwrap().0.to_owned()
     };
     let tty = of(&TTY);
-    assert!(tty.ends_with(" map 6,120,334 ids"), "{tty}");
+    assert!(
+        tty.lines().any(|l| l.ends_with(" map 6,120,334 ids")),
+        "{tty}"
+    );
     let pipe = of(&PIPE);
-    assert!(pipe.ends_with("\tmap 6120334 ids"), "{pipe}");
+    assert!(
+        pipe.split('\t').any(|cell| cell == "map 6120334 ids"),
+        "{pipe}"
+    );
     assert!(!pipe.contains('\n'), "{pipe}");
 }
 
@@ -879,6 +906,67 @@ fn a_role_that_does_not_run_has_its_fix() {
     doc.roles.census = None;
     doc.roles.maintain = None;
     assert!(!status(&doc, &TTY).contains("· up "));
+}
+
+/// The first screen, the parts of collect, history and disk, and the relays of an installation that only measures.
+/// `left`: the part and the counts that a collect of an earlier file left.
+fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc) {
+    let mut r = rows(governor(NOW, left.then(|| part(NOW - 90_000_000))));
+    r.epochs.clear();
+    let v = build(&r, &monitor_only(), NOW).unwrap();
+    let mut first = v.doc.clone();
+    first.seen = first_screen().seen.filter(|_| left);
+    let mut relays = out_of_live();
+    relays.collects = false;
+    (relays.collect, relays.heartbeat_age_s) = (None, None);
+    relays.revisit.clear();
+    relays.backoff.clear();
+    let disk = v.disk_part(DiskFreeMin::Auto);
+    (first, v.collect_part(), v.history_part(), disk, relays)
+}
+
+// Property: with a file that runs no collect, the first screen and each part that names collect say so or leave it out,
+// also over the part and the counts that a collect of an earlier file left: no command starts it, nothing waits for a
+// first tick or a first start. What an earlier collect stored stays. `status relays` keeps the paused hosts, which the
+// census asks no more either. Source of truth: docs/spec/cli.md#status ("Where every kind of the file is `skip`").
+#[test]
+fn no_collect_is_to_run() {
+    let answer = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for left in [false, true] {
+        let (first, collects, histories, disks, relays) = monitor(left);
+        let screen = status(&first, &TTY);
+        for label in ["collect", "history", "try"] {
+            assert_eq!(lines_of(&screen, label), Vec::<&str>::new(), "{screen}");
+        }
+        assert_eq!(
+            lines_of(&screen, "stored").len(),
+            usize::from(left),
+            "{screen}"
+        );
+        assert_eq!(
+            lines_of(&screen, "verdict"),
+            ["verdict   ok · nothing to do"],
+            "{screen}"
+        );
+        assert_eq!(answer(&collect(&collects, &TTY)), NO_COLLECT);
+        assert_eq!(answer(&history(&histories, &TTY)), NO_COLLECT);
+        let disk = disk(&disks, &TTY);
+        assert!(
+            disk.contains("\ncollect   does not run: every kind is skip\n"),
+            "{disk}"
+        );
+        let relays = relays_part(&relays, &TTY);
+        assert!(answer(&relays).starts_with(NO_COLLECT), "{relays}");
+        assert_eq!(lines_of(&relays, "waiting").len(), 1, "{relays}");
+        for label in ["daily", "down"] {
+            assert_eq!(lines_of(&relays, label), Vec::<&str>::new(), "{relays}");
+        }
+        for text in [&screen, &disk, &relays] {
+            for word in ["up -d collect", "no state", "first"] {
+                assert!(!text.contains(word), "{word}: {text}");
+            }
+        }
+    }
 }
 
 // Property: a record of one relay and one event reads as one, and an empty registry as none, not as an unread value.

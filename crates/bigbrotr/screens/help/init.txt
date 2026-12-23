@@ -7,7 +7,11 @@ Options:
       --relays <WHICH>     Which relays: discovered, or the best N of the seed
                            list as seeds:N
       --relay <URL>        Only this relay; repeat it for more than one
-      --store <LEVEL>      What to store of each event [full, lean, meta]
+      --store <LEVEL>      What to store of each event
+                           full
+                           lean
+                           meta
+                           nothing: Measure relays only
       --since <SINCE>      How far back history goes: all, 180d, 2025-01,
                            2025-01-01 or none
       --memory <SIZE>      The memory of the whole installation, as 11GB;

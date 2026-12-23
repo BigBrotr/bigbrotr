@@ -4,7 +4,7 @@
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
-use super::{LABEL, last_tick, relays as relay_count, runs, start};
+use super::{LABEL, NO_COLLECT, last_tick, relays as relay_count, runs, start};
 use crate::cli::Style;
 use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, RevisitReason};
 
@@ -14,16 +14,19 @@ const SHOWN: usize = 10;
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     answer(&mut s, doc, style);
-    group(
-        &mut s,
-        style,
-        "daily",
-        &format!(
-            "{} read once a day",
-            relay_count(style, n(doc.revisit.len()))
-        ),
-        doc.revisit.iter().map(revisit),
-    );
+    // The pause of a host holds for the census too; the other two groups are of the sockets of collect.
+    if doc.collects {
+        group(
+            &mut s,
+            style,
+            "daily",
+            &format!(
+                "{} read once a day",
+                relay_count(style, n(doc.revisit.len()))
+            ),
+            doc.revisit.iter().map(revisit),
+        );
+    }
     group(
         &mut s,
         style,
@@ -36,16 +39,18 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
         ),
         doc.paused.iter().map(|p| paused(style, p, doc.as_of_ms)),
     );
-    group(
-        &mut s,
-        style,
-        "down",
-        &format!(
-            "{} after a failed connection",
-            relay_count(style, n(doc.backoff.len()))
-        ),
-        doc.backoff.iter().map(|b| backoff(style, b, doc.as_of_ms)),
-    );
+    if doc.collects {
+        group(
+            &mut s,
+            style,
+            "down",
+            &format!(
+                "{} after a failed connection",
+                relay_count(style, n(doc.backoff.len()))
+            ),
+            doc.backoff.iter().map(|b| backoff(style, b, doc.as_of_ms)),
+        );
+    }
     s.row("more", &[vec!["bigbrotr relay show <relay>".to_owned()]]);
     s.end()
 }
@@ -56,6 +61,10 @@ fn n(len: usize) -> u64 {
 
 /// How many relays are not read live, and why.
 fn answer(s: &mut Screen<'_>, doc: &RelaysDoc, style: &Style) {
+    if !doc.collects {
+        s.answer::<&str>(NO_COLLECT, &[]);
+        return;
+    }
     let Some(state) = doc.collect else {
         s.answer(
             "Collect has not started yet: it reads no relay.",

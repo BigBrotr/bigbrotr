@@ -11,8 +11,8 @@ use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, LIVE_LAG_S, NOTHING_LOST, last_tick, memory_high, memory_use, relay_facts, runs, start,
-    state_mark,
+    LABEL, LIVE_LAG_S, NO_COLLECT, NOTHING_LOST, last_tick, memory_high, memory_use, relay_facts,
+    runs, start, state_mark,
 };
 use crate::cli::Style;
 use crate::config::size;
@@ -32,6 +32,10 @@ type Row = (&'static str, [Vec<String>; 4]);
 
 pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
+    if !doc.collects {
+        s.answer::<&str>(NO_COLLECT, &[]);
+        return s.end();
+    }
     answer(&mut s, doc);
     head(&mut s, doc);
     if !style.detail {
@@ -474,13 +478,22 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                     &count(style, DEDUPE_FALLBACK),
                 )
                 .into_iter()
-                .chain([format!(
-                    "map {}",
-                    or_dash(st.dedupe.entries, |ids| format!(
-                        "{} ids",
-                        count(style, ids)
-                    ))
-                )])
+                .chain([
+                    format!(
+                        "map {}",
+                        or_dash(st.dedupe.entries, |ids| format!(
+                            "{} ids",
+                            count(style, ids)
+                        ))
+                    ),
+                    format!(
+                        "unproven {}",
+                        or_dash(st.dedupe.unproven_share, |s| format!(
+                            "{} of new",
+                            percent(s)
+                        ))
+                    ),
+                ])
                 .collect(),
             ],
         ),

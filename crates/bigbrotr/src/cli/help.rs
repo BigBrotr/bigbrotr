@@ -21,7 +21,10 @@ on your own machine.";
 /// The commands of the first help, in the order in which a person meets them.
 const GROUPS: [(&str, &[&str]); 8] = [
     ("Start", &["init", "status", "doctor", "config check"]),
-    ("Configure", &["config env", "key", "notify", "completions"]),
+    (
+        "Configure",
+        &["config env", "key", "notify", "open", "completions"],
+    ),
     ("Relays", &["relay"]),
     (
         "Read (read-only ClickHouse user)",
@@ -32,7 +35,7 @@ const GROUPS: [(&str, &[&str]); 8] = [
     ("Reference", &["schema"]),
     (
         "Roles (Compose runs them, one per service)",
-        &["collect", "census", "maintain"],
+        &["collect", "census", "serve", "maintain"],
     ),
 ];
 
@@ -90,7 +93,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[
             ("doctor", ""),
             ("doctor --strict", "in a script: a warning exits 3 too"),
-            ("doctor --full", "reads the whole record again"),
+            ("doctor --report > report.json", "to attach to an issue"),
         ],
     ),
     ("health", &[("health collect", "")]),
@@ -104,9 +107,22 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ),
     ("config env", &[("config env", "")]),
     ("key show", &[("key show", "")]),
-    ("key new", &[("key new identity", "")]),
+    (
+        "key new",
+        &[
+            ("key new identity", ""),
+            ("key new probe", "for [census] write_probe = true"),
+        ],
+    ),
     ("key import", &[("key import identity old-key.txt", "")]),
     ("notify test", &[("notify test", "")]),
+    (
+        "open",
+        &[
+            ("open", ""),
+            ("open --token phone", "another token of the tokens file"),
+        ],
+    ),
     ("completions", &[("completions bash", "")]),
     (
         "relay list",
@@ -143,6 +159,19 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("relay unblock", &[("relay unblock nos.lol", "")]),
+    (
+        "relay alias",
+        &[
+            (
+                "relay alias wss://relay.nos.lol --of wss://nos.lol",
+                "one relay at two addresses",
+            ),
+            (
+                "relay alias wss://relay.nos.lol --none",
+                "its own relay again",
+            ),
+        ],
+    ),
     (
         "relay discover",
         &[(
@@ -281,9 +310,12 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("schema metrics", &[("schema metrics", "")]),
+    ("schema config", &[("schema config", "")]),
+    ("schema alerts", &[("schema alerts", "")]),
     ("schema docs", &[("schema docs", "")]),
     ("collect", &[("collect --config bigbrotr.toml", "")]),
     ("census", &[("census --config bigbrotr.toml", "")]),
+    ("serve", &[("serve --config bigbrotr.toml", "")]),
     ("maintain", &[("maintain --config bigbrotr.toml", "")]),
 ];
 
@@ -603,10 +635,11 @@ pub(crate) mod tests {
         super::command().try_get_matches_from(line)
     }
 
-    /// The words of a command line as a shell reads them, up to the first pipe.
+    /// The words of a command line as a shell reads them, up to the first pipe or the file of its output.
     fn shell(line: &str) -> Vec<String> {
         let (mut words, mut quoted) = (vec![String::new()], false);
-        for c in line.split(" | ").next().unwrap().chars() {
+        let own = line.split(" | ").next().unwrap();
+        for c in own.split(" > ").next().unwrap().chars() {
             match c {
                 '\'' => quoted = !quoted,
                 ' ' if !quoted => words.push(String::new()),

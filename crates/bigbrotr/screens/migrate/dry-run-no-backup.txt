@@ -6,6 +6,7 @@ schema  clickhouse 0012 → 0014 · postgres 0008 → 0009
      needs 22.67 GB free at most, one partition at a time
      free now 2.30 TB ✓
   pg 0009_own_events      online  < 1 s
+config  new keys: [identity] · removed keys: none
 backup  ✗ pre-0.5.0 missing: migrate refuses without it
   bigbrotr backup run --tag pre-0.5.0
 at start: online migrations

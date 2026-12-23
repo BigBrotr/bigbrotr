@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bigbrotr_core::doc::{
     EventRelay, EventRelaysDoc, EventRelaysFormat, Missing, MissingWord, Presence, PresenceCounts,
-    PresenceWord, Proof, Provenance, RelaySighting, UnknownByReason, UnknownReason,
+    PresenceWord, Proof, ProofSession, Provenance, RelaySighting, RetentionProof, Transition,
+    UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
@@ -93,6 +94,26 @@ struct WordRow {
     proof: String,
 }
 
+/// The proof of `absent` as the view writes it: beside a removal it names the sighting before it, which the document has
+/// among the sightings of the relay.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AbsentProof {
+    Session { session: ProofSession },
+    Transition { transition: Transition },
+    Retention { retention: RetentionProof },
+}
+
+impl From<AbsentProof> for Proof {
+    fn from(proof: AbsentProof) -> Self {
+        match proof {
+            AbsentProof::Session { session } => Self::Session(session),
+            AbsentProof::Transition { transition } => Self::Transition(transition),
+            AbsentProof::Retention { retention } => Self::Retention(retention),
+        }
+    }
+}
+
 /// `at` of the presence views: Unix seconds with three decimals, as a string. ClickHouse reads a bare number into
 /// `DateTime64(3)` by its digits (26.8: `999999999` as seconds, `1796860000000` as milliseconds, `0` refused), and
 /// this form exactly. An instant before 1970 is 1970.
@@ -113,8 +134,11 @@ impl WordRow {
             ("served", None) => PresenceWord::Served,
             ("announced", None) => PresenceWord::Announced,
             ("absent", None) if self.absent_as_of.is_some() => {
-                let read = serde_json::from_str(&self.proof);
-                proof = Some(read.map_err(|e| bad(format!("proof {}: {e}", self.proof)))?);
+                let read = serde_json::from_str::<AbsentProof>(&self.proof);
+                proof = Some(
+                    read.map_err(|e| bad(format!("proof {}: {e}", self.proof)))?
+                        .into(),
+                );
                 PresenceWord::Absent
             }
             ("unknown", Some(why)) => {

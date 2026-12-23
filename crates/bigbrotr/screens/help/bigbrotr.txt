@@ -14,9 +14,11 @@ Configure:
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
   notify        test
+  open          Print the login link of the pages; it holds a secret
   completions   Print shell completions (bash, zsh, fish)
 Relays:
-  relay         list | show | add | block | unblock | normalize | discover
+  relay         list | show | add | alias | block | unblock | normalize |
+                discover
 Read (read-only ClickHouse user):
   event         One event with its provenance (hex, note, nevent, naddr)
   query         Run a NIP-01 filter through the query core
@@ -31,10 +33,11 @@ Care:
   prune         Delete data by month, import, provenance, kinds, author, id
   scrub         Compute ids and verify signatures of stored events again
 Reference:
-  schema        json | metrics | docs
+  schema        json | metrics | docs | config | alerts
 Roles (Compose runs them, one per service):
   collect       Read the relays and write the record
   census        Keep the relay registry: checks, health, discovery, NIP-66
+  serve         HTTP API and web interface
   maintain      Compaction, backups, verify, alerts, statistics, repairs
 
 Global options:

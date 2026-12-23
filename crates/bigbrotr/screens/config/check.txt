@@ -1,6 +1,6 @@
 $ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash da60c71e · 2 keys set, every other one a default
+file        hash 37016f27 · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
@@ -32,4 +32,4 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:42
+  memory        11GB                                      bigbrotr.toml:49

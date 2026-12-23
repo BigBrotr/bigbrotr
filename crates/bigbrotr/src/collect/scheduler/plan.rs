@@ -30,6 +30,9 @@ const CUT_PART: u64 = 16;
 /// Below that part a range is cut again this long after the last cut: three times `CLOSE_AFTER_S`, so what still holds
 /// the memory is no idle window, and a running session can hold its window for days.
 const CUT_WAIT_S: u64 = 3 * CLOSE_AFTER_S;
+/// A NIP-77 session asks no second younger than this, twice the 300 s that strfry keeps an ephemeral event and lists it
+/// (docs/spec/collect.md#settled-top; start value).
+const SETTLED_TOP_S: u64 = 600;
 
 const DAY_S: u64 = 86_400;
 /// 2020-01-01 00:00 UTC: every second before it is in one month, partition 0 (docs/spec/data.md#partitions).
@@ -246,8 +249,9 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
 /// What history still asks `relay`: the newest stretch that no covered window holds of its range and of each of its
 /// recovery windows, whole (docs/spec/collect.md#history-asks, #recovery-windows). The range goes from `top` down to
 /// `since`, the depth limit and the highest top of a refused window that stops history; a recovery window is clipped
-/// to the same bottom and to the clock. A `refused_auth` or `refused_size` window that started before `probed_at`
-/// stops nothing: a new probe asks it once more. Nothing is left on a relay that walks no history
+/// to the same bottom and to the clock, and on a NIP-77 relay it waits until its end is settled (`newest`): asked up to
+/// there, the rest would be one more session at each step. A `refused_auth` or `refused_size` window that started
+/// before `probed_at` stops nothing: a new probe asks it once more. Nothing is left on a relay that walks no history
 /// (`Relay::walks_history`). `None`: the relay is done.
 pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
     if !relay.walks_history {
@@ -261,18 +265,20 @@ pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
         .max()
         .unwrap_or(0);
     let bottom = inputs.since.max(relay.depth_limit.unwrap_or(0)).max(stop);
+    let newest = newest(relay.class, inputs.clock);
     let range = Window {
         t_from: bottom,
         t_to: top(
             relay.cursor,
             relay.refused.iter().map(|r| r.top).min(),
-            inputs.clock,
+            newest,
         ),
     };
+    let settled = |w: &&Window| relay.class != Class::Nip77 || w.t_to <= newest;
     let asked: Vec<Window> = std::iter::once(range)
-        .chain(relay.recovered.iter().map(|w| Window {
+        .chain(relay.recovered.iter().filter(settled).map(|w| Window {
             t_from: w.t_from.max(bottom),
-            t_to: w.t_to.min(inputs.clock),
+            t_to: w.t_to.min(newest),
         }))
         .collect();
     newest_gap(&asked, &relay.covered)
@@ -308,6 +314,15 @@ fn stops(r: &Refused, relay: &Relay) -> bool {
         Status::RefusedAuth => since_probe,
         Status::RefusedSize => since_probe && relay.broad_filters,
         _ => false,
+    }
+}
+
+/// The top of the newest window that a session of a relay of `class` asks: the clock, and for NIP-77 the last settled
+/// second before it (docs/spec/collect.md#settled-top).
+pub(crate) fn newest(class: Class, clock: u64) -> u64 {
+    match class {
+        Class::Nip77 => clock.saturating_sub(SETTLED_TOP_S),
+        Class::Paged | Class::Live => clock,
     }
 }
 
@@ -657,7 +672,8 @@ mod tests {
     /// The seconds that history asks `r`, read from docs/spec/collect.md#history-asks and #recovery-windows, as
     /// windows that may overlap: its range, from its cursor (with none, the lowest top of its refused windows; with
     /// none either, the clock) down to `since`, its depth limit and the top of each refused window that stops it, and
-    /// each recovery window above that bottom, up to the clock. A refused window stops history: `refused_age` always,
+    /// each recovery window above that bottom, up to the clock. For NIP-77 the last 10 minutes are no part of it, nor
+    /// a recovery window that ends in them. A refused window stops history: `refused_age` always,
     /// `refused_auth` when it started at or after `probed_at`, `refused_size` so on a relay with the broad-filters
     /// flag.
     fn asked_seconds(r: &Relay, inputs: &Inputs) -> Vec<Window> {
@@ -675,14 +691,14 @@ mod tests {
             }
         }
         let lowest_refused = r.refused.iter().map(|f| f.top).min();
-        let top = r
-            .cursor
-            .or(lowest_refused)
-            .unwrap_or(inputs.clock)
-            .min(inputs.clock);
+        let neg = r.class == Class::Nip77;
+        let end = inputs.clock - if neg { 600 } else { 0 };
+        let top = r.cursor.or(lowest_refused).unwrap_or(end).min(end);
         let mut out = vec![w(bottom, top)];
         for v in &r.recovered {
-            out.push(w(v.t_from.max(bottom), v.t_to.min(inputs.clock)));
+            if !neg || v.t_to <= end {
+                out.push(w(v.t_from.max(bottom), v.t_to.min(end)));
+            }
         }
         out.retain(|a| !a.is_empty());
         out
@@ -1375,7 +1391,7 @@ mod tests {
                 Assign::Open(w(DEC, NOW)),
                 Assign::History {
                     relay: RelayId(1),
-                    window: w(DEC, NOW),
+                    window: w(DEC, NOW - 600),
                     class: Class::Nip77
                 },
             ]
@@ -2360,6 +2376,51 @@ mod tests {
         fn recovery_window_asked(seed in any::<u64>(), start in 1_600_000_000_u64..2_100_000_000) {
             recovery_run(seed, start)?;
         }
+    }
+
+    // plan::nip77_asks_settled_seconds. Property: a NIP-77 relay is asked up to 10 minutes before the clock and a paged
+    // one up to the clock; a recovery window that ends later waits, and is then asked whole in one session. A month
+    // that ended 10 minutes ago or more is asked whole, one that ended a second later up to the settled second. Hostile:
+    // a clock and a `since` inside those 10 minutes ask nothing. Source of truth: docs/spec/collect.md#settled-top, the
+    // windows by hand.
+    #[test]
+    fn nip77_asks_settled_seconds() {
+        let day = w(NOW - DAY, NOW);
+        let fresh = |class| relay(1, class, 0);
+        let at = |r: &Relay, clock, since| {
+            let input = Inputs {
+                clock,
+                since,
+                ..inputs(vec![r.clone()])
+            };
+            left(r, &input)
+        };
+        let settled = w(day.t_from, NOW - 600);
+        assert_eq!(at(&fresh(Class::Nip77), NOW, day.t_from), Some(settled));
+        assert_eq!(at(&fresh(Class::Paged), NOW, day.t_from), Some(day));
+        assert_eq!(at(&fresh(Class::Nip77), NOW, NOW - 600), None);
+        assert_eq!(at(&fresh(Class::Nip77), 599, 0), None);
+        for (clock, end) in [(DEC + 599, DEC - 1), (DEC + 600, DEC)] {
+            let asked = at(&fresh(Class::Nip77), clock, NOV);
+            assert_eq!(asked, Some(w(NOV, end)), "{clock}");
+        }
+        let mut below = fresh(Class::Nip77);
+        below.cursor = Some(DEC);
+        below.covered = vec![w(DEC, NOW - 600)];
+        assert_eq!(at(&below, NOW, NOV), Some(w(NOV, DEC)));
+
+        let mut walked = fresh(Class::Nip77);
+        walked.cursor = Some(day.t_from);
+        walked.covered = vec![settled];
+        let recovery = w(NOW - 900, NOW - 60);
+        walked.recovered = vec![recovery];
+        for wait in [0, 30, 539] {
+            assert_eq!(at(&walked, NOW + wait, day.t_from), None, "{wait}");
+        }
+        let rest = w(settled.t_to, recovery.t_to);
+        assert_eq!(at(&walked, NOW + 540, day.t_from), Some(rest));
+        walked.covered.push(rest);
+        assert_eq!(at(&walked, NOW + 570, day.t_from), None);
     }
 
     // Property (plan::recovery_window_asked, pinned runs). The first four: near the end of the run a step asks nothing

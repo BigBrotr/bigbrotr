@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::cli::{Failure, Out, RelayDiscoverArgs, Style};
 use crate::date::{Date, now_ms};
+use crate::login::User;
 use crate::render::form::{count, counted, word};
 use crate::render::inert::inert;
 use crate::render::screen::{Screen, WIDTH, words};
@@ -102,7 +103,7 @@ pub(crate) struct NewUrls {
 
 /// The command: exit 0 after a pass, written or dry; 1 while another pass writes.
 pub(crate) fn command(args: &RelayDiscoverArgs, out: &Out) -> u8 {
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         let at_ms = now_ms();
         let since = args
             .since

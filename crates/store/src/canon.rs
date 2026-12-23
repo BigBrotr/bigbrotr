@@ -173,13 +173,17 @@ struct Checkpoint {
 
 /// The registry rows of the map: the aliases and every relay they name.
 pub async fn registry(store: &Store) -> Result<Vec<RegistryRow>, Error> {
+    registry_rows(store, "").await
+}
+
+async fn registry_rows(store: &Store, filter: &str) -> Result<Vec<RegistryRow>, Error> {
+    let sql = format!(
+        "SELECT id, CASE WHEN state = 'alias' THEN alias_of END, (extract(epoch FROM state_at) * 1000)::bigint \
+         FROM relay {filter} ORDER BY id"
+    );
     let rows = store
         .postgres()
-        .query(
-            "SELECT id, CASE WHEN state = 'alias' THEN alias_of END, \
-             (extract(epoch FROM state_at) * 1000)::bigint FROM relay ORDER BY id",
-            &[],
-        )
+        .query(&sql, &[])
         .await
         .map_err(pg_error("read the registry of the relay map"))?;
     Ok(rows
@@ -197,7 +201,11 @@ pub async fn registry(store: &Store) -> Result<Vec<RegistryRow>, Error> {
 /// The addresses that the map gives themselves although they are aliases: each one in a cycle or at the start of a
 /// chain longer than `MAX_STEPS`, with its URL, by id. The alert `RelayMapCycle` names them (docs/spec/flow.md#alerts).
 pub async fn check_chains(store: &Store) -> Result<Vec<(u32, String)>, Error> {
-    let broken = compute(&registry(store).await?).broken;
+    // maintain asks at each tick: the aliases alone say which chains end, for a target with no row ends one.
+    let broken = compute(&registry_rows(store, "WHERE state = 'alias'").await?).broken;
+    if broken.is_empty() {
+        return Ok(Vec::new());
+    }
     let ids: Vec<i32> = broken
         .iter()
         .filter_map(|&r| i32::try_from(r).ok())
@@ -467,10 +475,13 @@ pub enum Refusal {
     State(RelayState),
 }
 
-/// The refusal of `target` as the target of `address` outside the scope of an alias (docs/spec/census.md#scheme-pair):
-/// both on one endpoint (scheme, host and port), or the address on `ws` port 80 and the target on `wss` port 443 of the
-/// same host. `None`: inside it.
-fn scope(address: &RelayUrl, target: &RelayUrl) -> Option<Refusal> {
+/// The refusal of `target` as the target of `address` by the two URLs alone: the address itself, or a URL outside the
+/// scope of an alias (docs/spec/census.md#scheme-pair): both on one endpoint (scheme, host and port), or the address on
+/// `ws` port 80 and the target on `wss` port 443 of the same host. `None`: inside it.
+pub fn scope(address: &RelayUrl, target: &RelayUrl) -> Option<Refusal> {
+    if address == target {
+        return Some(Refusal::Same);
+    }
     let pair = |ws: &RelayUrl, wss: &RelayUrl| {
         !ws.tls() && ws.port() == 80 && wss.tls() && wss.port() == 443 && ws.host() == wss.host()
     };
@@ -483,6 +494,22 @@ fn scope(address: &RelayUrl, target: &RelayUrl) -> Option<Refusal> {
         Some(Refusal::Reversed)
     } else {
         Some(Refusal::Scope)
+    }
+}
+
+/// The refusal of a decision on an address in the state `was`: with the state of its target for `alias`, with `None` for
+/// `unalias`.
+pub fn state(was: RelayState, target: Option<RelayState>) -> Option<Refusal> {
+    let taken = match target {
+        Some(_) => matches!(was, RelayState::Active | RelayState::Dormant),
+        None => was == RelayState::Alias,
+    };
+    if !taken {
+        Some(Refusal::State(was))
+    } else if target == Some(RelayState::Alias) {
+        Some(Refusal::TargetAlias)
+    } else {
+        None
     }
 }
 
@@ -544,29 +571,16 @@ async fn alias_tx(
     let decided = match (address, to) {
         (None, _) => Decision::NoRelay(url.clone()),
         (_, None) => Decision::NoRelay(target.clone()),
-        (Some(a), Some(t)) => {
-            let refusal = if a.id == t.id {
-                Some(Refusal::Same)
-            } else if let Some(r) = scope(url, target) {
-                Some(r)
-            } else if !matches!(a.state, RelayState::Active | RelayState::Dormant) {
-                Some(Refusal::State(a.state))
-            } else if t.state == RelayState::Alias {
-                Some(Refusal::TargetAlias)
-            } else {
-                None
-            };
-            match refusal {
-                Some(r) => Decision::Refused(r),
-                None => {
-                    write(&tx, a.id, Some(t.id), time(clock), None).await?;
-                    Decision::Written {
-                        relay: relay_id(a.id),
-                        was: a.state,
-                    }
+        (Some(a), Some(t)) => match scope(url, target).or_else(|| state(a.state, Some(t.state))) {
+            Some(r) => Decision::Refused(r),
+            None => {
+                write(&tx, a.id, Some(t.id), time(clock), None).await?;
+                Decision::Written {
+                    relay: relay_id(a.id),
+                    was: a.state,
                 }
             }
-        }
+        },
     };
     tx.commit().await.map_err(pg_error(DECIDE))?;
     Ok(decided)
@@ -577,15 +591,17 @@ async fn unalias_tx(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result
     rows::lock(&tx, url).await?;
     let decided = match rows::relay_for_update(&tx, url).await? {
         None => Decision::NoRelay(url.clone()),
-        Some(a) if a.state != RelayState::Alias => Decision::Refused(Refusal::State(a.state)),
-        Some(a) => {
-            let now = time(clock);
-            write(&tx, a.id, None, now, Some(now)).await?;
-            Decision::Written {
-                relay: relay_id(a.id),
-                was: a.state,
+        Some(a) => match state(a.state, None) {
+            Some(r) => Decision::Refused(r),
+            None => {
+                let now = time(clock);
+                write(&tx, a.id, None, now, Some(now)).await?;
+                Decision::Written {
+                    relay: relay_id(a.id),
+                    was: a.state,
+                }
             }
-        }
+        },
     };
     tx.commit().await.map_err(pg_error(DECIDE))?;
     Ok(decided)

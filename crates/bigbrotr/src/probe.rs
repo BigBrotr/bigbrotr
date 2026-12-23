@@ -44,6 +44,7 @@ use crate::collect::samples;
 use crate::config::{self, MESSAGE_POOL, Relays};
 use crate::date::{unix_ms, unix_s};
 use crate::host::{Resolver, engine_addresses, no_address};
+use crate::login::User;
 use crate::render::form::{count, counted, day, second, secs_ms, span, word};
 use crate::render::inert::inert_line;
 use crate::render::mark::Mark;
@@ -296,7 +297,7 @@ pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u
         )
         .print(out);
     }
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

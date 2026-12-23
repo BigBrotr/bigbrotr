@@ -6,7 +6,7 @@ use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::verify::{PartitionProof, VerifyDoc};
 use bigbrotr_store::ops::backup::{Expired, Report, RunDoc, TableDone};
 use bigbrotr_store::ops::reconcile::ReconcileDoc;
-use bigbrotr_store::ops::restore::RestoreDoc;
+use bigbrotr_store::ops::restore::{PublicationOff, RestoreDoc};
 use bigbrotr_store::ops::scrub::ScrubDoc;
 
 use super::doctor::doctor;
@@ -339,6 +339,22 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
             None => "the backup has no bigbrotr.toml: write one before config env".to_owned(),
         }]],
     );
+    if !doc.publication_off.is_empty() {
+        let all = |of: fn(&PublicationOff) -> &str| {
+            let all: Vec<String> = doc.publication_off.iter().map(|p| inert(of(p))).collect();
+            all.join(", ")
+        };
+        s.row(
+            "publish",
+            &[
+                vec![format!("off after a restore: {}", all(|p| &p.name))],
+                vec![format!(
+                    "to publish again: enabled = true in {}",
+                    all(|p| &p.table)
+                )],
+            ],
+        );
+    }
     s.row(
         "schema",
         &[vec![

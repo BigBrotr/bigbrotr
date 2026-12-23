@@ -424,6 +424,10 @@ fn unpinned(dockerfile: &str) -> Vec<String> {
     let mut found = Vec::new();
     for line in joined.lines().map(str::trim) {
         let words: Vec<&str> = line.split_whitespace().collect();
+        if !line.starts_with('#') && line.contains("test-dial") {
+            found.push(line.to_owned());
+            continue;
+        }
         match words.first().map(|w| w.to_ascii_uppercase()).as_deref() {
             Some("FROM") => {
                 let base = words.iter().skip(1).find(|w| !w.starts_with("--")).unwrap();
@@ -459,11 +463,7 @@ fn unpinned(dockerfile: &str) -> Vec<String> {
                 .any(|tool| words.contains(tool))
                     || line.contains("cargo install");
                 let build = line.contains("cargo build");
-                if foreign
-                    || fetch
-                    || (build && !words.contains(&"--locked"))
-                    || line.contains("test-dial")
-                {
+                if foreign || fetch || (build && !words.contains(&"--locked")) {
                     found.push(line.to_owned());
                 }
             }
@@ -518,8 +518,13 @@ fn image_inputs_are_pinned() {
         ("no lock", " --locked", ""),
         (
             "the test feature",
-            "-p bigbrotr",
-            "-p bigbrotr --features test-dial",
+            "--features \"$FEATURES\"",
+            "--features test-dial",
+        ),
+        (
+            "the test feature as the default of the argument",
+            "ARG FEATURES=\n",
+            "ARG FEATURES=bigbrotr-net/test-dial\n",
         ),
     ] {
         assert!(dockerfile.contains(from), "{hostile}: {from}");

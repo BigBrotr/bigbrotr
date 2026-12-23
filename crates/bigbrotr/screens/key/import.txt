@@ -5,4 +5,5 @@ checked   nsec, one line, mode 0600
 file      secrets/identity_key, mode 0600
 old file  secrets/identity_key.old-2027-05-18
 wrote     .env
-          then: docker compose up -d --force-recreate collect census
+          restart the roles that use it:
+          docker compose up -d --force-recreate collect census

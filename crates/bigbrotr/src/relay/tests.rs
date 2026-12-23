@@ -401,10 +401,13 @@ async fn text_renders_from_document() {
         );
     }
 
-    let listed = crate::config::Relays::Listed(vec![
-        bigbrotr_core::url::canonical("wss://a.example").unwrap(),
-        bigbrotr_core::url::canonical("wss://b.example").unwrap(),
-    ]);
+    let listed = super::collect(&crate::config::Config {
+        relays: crate::config::Relays::Listed(vec![
+            bigbrotr_core::url::canonical("wss://a.example").unwrap(),
+            bigbrotr_core::url::canonical("wss://b.example").unwrap(),
+        ]),
+        ..crate::config::Config::default()
+    });
     let list_args = RelayListArgs {
         scope: None,
         state: Vec::new(),
@@ -419,16 +422,10 @@ async fn text_renders_from_document() {
         candidates: false,
         aliases: false,
     };
-    let list = bigbrotr_store::lookup::relays(
-        &store,
-        &super::collect(&listed),
-        &super::filter(&list_args),
-        100,
-        None,
-        now,
-    )
-    .await
-    .unwrap();
+    let list =
+        bigbrotr_store::lookup::relays(&store, &listed, &super::filter(&list_args), 100, None, now)
+            .await
+            .unwrap();
     assert_eq!(list.items.len(), 2, "{list:?}");
     let list_s = saved(&list);
     for style in [PIPE, TTY] {
@@ -439,7 +436,7 @@ async fn text_renders_from_document() {
     }
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
     let of_file = super::OfFile {
-        relays: listed,
+        collect: listed,
         cold_per_relay: 1,
         postgres_url: db.postgres_url(),
     };
@@ -473,6 +470,49 @@ async fn text_renders_from_document() {
             assert!(!a.is_empty());
             assert_eq!(a, b, "{shown:?}");
         }
+    }
+}
+
+// Property: with a file that runs no collect, `relay show` says that the relay is not collected, also over the row that a
+// collect of an earlier file left; with one that reads the relay it has that row. Source of truth: docs/spec/cli.md#status
+// ("Where every kind of the file is `skip`"), and the row written here.
+#[tokio::test]
+async fn show_where_no_collect_runs() {
+    use bigbrotr_store::ops::page::Page;
+    use bigbrotr_store::pg::rows::relay_status::{self, Tick};
+
+    let db = record::database().await;
+    let now = record::now_ms();
+    let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    record::registry(&db, &[record::R::active(1, url.as_str(), 1, "up")], now).await;
+    relay_status::upsert_changed(db.postgres(), std::time::SystemTime::now(), &[Tick::new(1)])
+        .await
+        .unwrap();
+    let store = db.store_as(&db.reader().await).await;
+    let args = crate::cli::RelayShowArgs {
+        relay: url.as_str().to_owned(),
+        sessions: false,
+        checks: false,
+        check_type: None,
+        since: None,
+        until: None,
+        page: Page::default(),
+    };
+    for runs in [true, false] {
+        let mut collect = super::collect(&crate::config::Config::default());
+        collect.runs = runs;
+        let file = super::OfFile {
+            collect,
+            cold_per_relay: 1,
+            postgres_url: db.postgres_url(),
+        };
+        let shown = super::shown(&store, &url, &args, Some(&file), now, None);
+        let super::Shown::Relay(doc) = shown.await.unwrap() else {
+            panic!("not the relay")
+        };
+        assert_eq!((doc.relay.live.is_some(), doc.now.is_some()), (runs, runs));
+        let text = crate::render::relay::relay(&doc, &crate::render::screens::TTY);
+        assert_eq!(text.contains("not collected"), !runs, "{text}");
     }
 }
 

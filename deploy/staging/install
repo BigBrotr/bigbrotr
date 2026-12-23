@@ -1,39 +1,46 @@
 #!/bin/sh
 # deploy/staging/install [--fresh] [SHA]: put the build of SHA on the staging stack (docs/spec/deploy.md#staging),
-# project bigbrotr-staging. Default SHA: the newest commit of dev with a green push run of ci.yml. It copies the files
-# of that commit that the stack needs (compose.yaml, the Dockerfile and its inputs, config/) with git archive into
-# $STAGING/<SHA>/, adds deploy/staging/compose.override.yaml and the staging configuration of the stage
-# (deploy/staging/v0.2.toml, as bigbrotr.toml) of the same commit, a .env and secrets/ch_admin, sets mode 0600 on the
-# secret files of migrate (config/dev-secrets/), builds the image on the staging cores, starts the stack (docker
-# compose up -d --wait) and points $STAGING/current at the folder.
-# The same SHA again changes nothing, but with --fresh. A build whose migrations/ differ from the running one drops
-# the volumes first (the data of v0.1 to v0.10 is disposable, docs/ARCHITECTURE.md); the folder of the old build goes
-# after the switch.
-# A failure leaves the old stack running: the checks come before it stops, and a failed build or start after the stop
-# starts the old build again when its volumes were kept.
-# --fresh drops the volumes of the project also when the migrations are the same, and also for the same SHA, so the
-# stack starts on empty engines. A 65-minute run starts so: its check counts the relays whose first sighting of an
-# event came since RUN_START, and history does not ask again the windows that kept volumes cover, so on kept volumes
-# only a relay with a new event counts (#1385).
+# project bigbrotr-staging. Default SHA: the newest commit of dev with a green push run of ci.yml. It makes the
+# installation folder $STAGING/<SHA>/ with the steps of a user (docs/spec/deploy.md#compose): `init --yes` in the image
+# dev-<SHA>, two keys of bigbrotr.toml (memory and bandwidth), `config env`, `docker compose up -d --wait`; it adds the
+# deploy/staging/compose.override.yaml and the seed list of the commit, and points $STAGING/current at the folder.
+# memory is computed at each install, because the registry and the build change it: the need_bytes that `config check`
+# computes x 1.25, rounded up to a whole GB.
+# The data ($STAGING/data) and the secrets go from build to build. A build whose migrate says that another build made
+# the database drops the data (that of v0.1 to v0.10 is disposable, docs/ARCHITECTURE.md) and starts on empty engines;
+# the folder of the old build goes after the switch.
+# The same SHA again changes nothing, but with --fresh.
+# A failure leaves the old stack running: the checks come before it stops, and a failed start starts the old build
+# again when its data was kept.
+# --fresh drops the data also when the schema is the same, and also for the same SHA, so the stack starts on empty
+# engines. A 65-minute run starts so: its check counts the relays whose first sighting of an event came since
+# RUN_START, and history does not ask again the windows that kept data covers, so on kept data only a relay with a new
+# event counts (#1385).
 # A run holds the stack (docs/EXIT.md, "Runs": the run's build replaces the soak for the time of the run): install
 # refuses while the RUN_START of a run folder ($STAGING/run*: run65m of v0.1-collect.sh, run-v0.2 of v0.2-run.sh) is
-# under 65 minutes old or unreadable. A new build removes every RUN_START, and so does each drop of the volumes,
+# under 65 minutes old or unreadable. A new build removes every RUN_START, and so does each drop of the data,
 # before it, so the check of a run never counts the rows of two builds or of none. One install at a time
 # ($STAGING/.install.lock).
 # Before each down that removes the containers of a stack, install stops the stack and keeps the log lines of its
 # containers, with their times and the lines of the stop, in $STAGING/logs/<UTC time>-<SHA of that stack>.log.gz, so
 # a soak reads the lines since its last reading also across an install; a file goes after 7 days. When they cannot be
 # kept, the stack starts again and install ends.
-# It runs as the user that owns the checkout, never as root: compose.yaml runs migrate as the uid of the .env.
+# It runs as the user that owns the checkout, never as root: the containers run as the uid that runs `init`.
 #   STAGING  the staging folder (default /work/staging)
+#   IMAGE    the repository of the images (default ghcr.io/bigbrotr/bigbrotr)
+#   BACKUP   the folder of the backups, on another file system than STAGING: a backup beside the data is refused
+#            (docs/spec/deploy.md#backup); default $STAGING/backup, where such a file system is mounted
+#   SEEDS    a file in place of the config/seeds.txt of the commit: the candidates of the first pass
+#            (docs/spec/census.md#seeds-first)
 set -eu
 STAGING=${STAGING:-/work/staging}
-# The container user (uid 65532) reads the mounted bigbrotr.toml and config/: the umask of the caller must not hide them.
-umask 022
+image=${IMAGE:-ghcr.io/bigbrotr/bigbrotr}
+data=$STAGING/data
+backup=${BACKUP:-$STAGING/backup}
 cd "$(dirname "$0")/../.."
 fail() { echo "deploy/staging/install: $*" >&2; exit 1; }
-# As root it would write BIGBROTR_UID=0 into .env, so migrate would run as root, on secret files of root.
-[ "$(id -u)" -ne 0 ] || fail "runs as root: migrate would run as uid 0; run it as the user that owns the checkout"
+# As root, init would write BIGBROTR_UID=0 into .env, so every container would run as root.
+[ "$(id -u)" -ne 0 ] || fail "runs as root: the stack would run as uid 0; run it as the user that owns the checkout"
 fresh=""
 if [ "${1:-}" = --fresh ]; then fresh=1; shift; fi
 case ${1:-} in -*) fail "unknown option $1; usage: deploy/staging/install [--fresh] [SHA]" ;; esac
@@ -62,59 +69,50 @@ fi
 git cat-file -e "$sha^{commit}" 2> /dev/null || git fetch -q origin dev
 sha=$(git rev-parse --verify --quiet "$sha^{commit}") || fail "commit $sha not found"
 dir=$STAGING/$sha
-
-if [ ! -e "$dir/.done" ]; then
-  rm -rf "$dir"
-  mkdir -p "$dir/secrets"
-  # The inputs of the image: the sources of the COPY lines of the Dockerfile (the last word is the target).
-  inputs=$(git show "$sha:Dockerfile" | awk '$1 == "COPY" && $2 !~ /^--/ { for (i = 2; i < NF; i++) print $i }')
-  # shellcheck disable=SC2086 # the paths are words
-  git archive "$sha" compose.yaml Dockerfile config $inputs deploy/staging | tar -x -C "$dir"
-  mv "$dir/deploy/staging/compose.override.yaml" "$dir/"
-  mv "$dir/deploy/staging/v0.2.toml" "$dir/bigbrotr.toml"
-  rm -rf "$dir/deploy"
-  # The secret files of migrate keep the file rules of docs/spec/security.md#secrets: mode 0600, and owned by this uid,
-  # as which compose.yaml runs migrate (BIGBROTR_UID and BIGBROTR_GID below). A build before #1685 has none.
-  for f in "$dir"/config/dev-secrets/ch_*; do
-    if [ -f "$f" ]; then chmod 600 "$f"; fi
-  done
-  # The admin password of the oracle and the acceptance scripts; ClickHouse holds only its hash.
-  (umask 077 && od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$dir/secrets/ch_admin")
-  {
-    echo "COMPOSE_PROJECT_NAME=bigbrotr-staging"
-    echo "BIGBROTR_STAGING_SHA=$sha"
-    echo "BIGBROTR_STAGING_ADMIN_SHA256=$(tr -d '\n' < "$dir/secrets/ch_admin" | sha256sum | cut -c1-64)"
-    echo "BIGBROTR_UID=$(id -u)"
-    echo "BIGBROTR_GID=$(id -g)"
-  } > "$dir/.env"
-  : > "$dir/.done"
-fi
+image=$image:dev-$sha
+old=$(readlink "$STAGING/current" 2> /dev/null || true)
 
 # Every check that needs no change of the running stack comes before the old stack stops, so a refusal leaves it running.
-# The image is built on the cores of staging and within its memory reserve, never on the cores of a measurement
-# (docs/spec/code.md#ci): BuildKit runs in a builder container of the project's name, with the one cpuset of the
-# services and STAGING_KB of tools/longrun as its memory. It builds after the old stack stopped, so the two never add
-# up, and only when an image that a service builds is missing. The builder is made again at each build from these
-# values (create starts no container); its cache stays (rm --keep-state).
-stack=$(cd "$dir" && docker compose config --format json) || fail "docker compose config in $dir failed"
-images=$(printf "%s\n" "$stack" | jq -r '.services[] | select(.build) | .image // ""') || fail "jq failed on the stack of $dir"
-missing=$(printf "%s\n" "$images" | while read -r image; do
-  [ -z "$image" ] || docker image inspect "$image" > /dev/null 2>&1 || echo "$image"
-done)
-if [ -n "$missing" ]; then
-  project=$(printf "%s\n" "$stack" | jq -r '.name')
-  cpus=$(printf "%s\n" "$stack" | jq -r '[.services[].cpuset] | unique | if length == 1 and .[0] != null then .[0] else "" end')
-  [ -n "$cpus" ] || fail "the services of $dir do not share one cpuset: the build has no cores"
-  kb=$(sed -n 's/^STAGING_KB = \([0-9][0-9]*\).*/\1/p' tools/longrun)
-  [ -n "$kb" ] || fail "tools/longrun has no STAGING_KB: the build has no memory limit"
-  docker buildx rm --keep-state "$project" > /dev/null 2>&1 || true
-  docker buildx create --name "$project" --driver docker-container --driver-opt "cpuset-cpus=$cpus" \
-    --driver-opt "memory=${kb}k" --driver-opt "memory-swap=${kb}k" --driver-opt default-load=true > /dev/null \
-    || fail "docker buildx create $project failed"
+# bigbrotr ARGS: the command on the new folder. Not ./bigbrotr: `docker compose run` would change the network of the
+# project, which the old stack still uses. Only the folder is mounted: init refuses a data folder that it finds in use.
+bigbrotr() {
+  docker run --rm --network none --user "$(id -u):$(id -g)" -v "$dir:$dir" -w "$dir" \
+    -e BIGBROTR_SEEDS="$dir/seeds.txt" "$image" "$@"
+}
+if [ ! -e "$dir/.done" ]; then
+  docker image inspect "$image" > /dev/null 2>&1 || docker pull -q "$image" > /dev/null \
+    || fail "no image $image: a green push run of dev makes it"
+  rm -rf "$dir"
+  mkdir -p "$dir" "$backup"
+  [ "$(stat -c %d "$dir")" != "$(stat -c %d "$backup")" ] \
+    || fail "$backup is on the file system of the data: mount another one there, or name a folder of one with BACKUP"
+  git show "$sha:deploy/staging/compose.override.yaml" > "$dir/compose.override.yaml"
+  if [ -n "${SEEDS:-}" ]; then
+    cp "$SEEDS" "$dir/seeds.txt"
+  else
+    git show "$sha:config/seeds.txt" > "$dir/seeds.txt" \
+      || fail "the commit $sha ships no seed list: SEEDS=FILE gives one (docs/spec/census.md#seeds-first)"
+  fi
+  bigbrotr init --yes --data "$data" --backup "file://$backup" > "$dir/init.log" 2>&1 \
+    || { cat "$dir/init.log" >&2; fail "init of $image failed"; }
+  # The engines keep the passwords that they started with, and the instance keeps its identity.
+  if [ -n "$old" ] && [ -e "$STAGING/$old/secrets/identity_key" ]; then
+    cp -p "$STAGING/$old/secrets/"* "$dir/secrets/"
+  fi
+  echo "COMPOSE_PROJECT_NAME=bigbrotr-staging" >> "$dir/.env"
+  sed -i 's|^\[resources\]$|&\nbandwidth = "20MB/s"|' "$dir/bigbrotr.toml"
+  need=$(bigbrotr -c "$dir/bigbrotr.toml" config check --json | jq -er .collect.need_bytes) \
+    || fail "config check of $dir gives no need_bytes"
+  gb=$(((need * 5 + 3999999999) / 4000000000))
+  sed -i "s|^memory = \"[^\"]*\"|memory = \"${gb}GB\"|" "$dir/bigbrotr.toml"
+  bigbrotr -c "$dir/bigbrotr.toml" config env > /dev/null || fail "config env of $dir failed"
+  echo "deploy/staging/install: need_bytes $need, memory ${gb}GB"
+  : > "$dir/.done"
 fi
+(cd "$dir" && docker compose config --quiet) || fail "docker compose config in $dir failed"
 
 # unmark WHY: the rows since each RUN_START are no longer of one build, or are gone, so the check of that run must
-# fail, not pass on a mix or on nothing. Called before volumes go, so a failure after the drop leaves no RUN_START.
+# fail, not pass on a mix or on nothing. Called before the data goes, so a failure after the drop leaves no RUN_START.
 unmark() {
   for mark in "$STAGING"/run*/RUN_START; do
     if rm "$mark" 2> /dev/null; then echo "deploy/staging/install: $1; removed $mark"; fi
@@ -134,52 +132,55 @@ keep_logs() {
   if [ -s "$log" ]; then gzip -f "$log" || return 1; else rm "$log"; fi
   find "$STAGING/logs" \( -name '*.log' -o -name '*.log.gz' \) -mtime +6 -delete
 }
-# A failure after a stop or a down: the builder stops, and the old build starts again when its volumes are still there
-# (its folder goes only after the switch, its image is tagged by its SHA), so staging is not left with no stack.
+# A failure after a stop or a down: the old build starts again when its data is still there (its folder goes only after
+# the switch), so staging is not left with no stack.
 restore() {
-  [ -z "$missing" ] || docker buildx stop "$project" > /dev/null 2>&1 || true
   if [ -z "$again" ]; then
     fail "$1"
-  elif (cd "$STAGING/$again" && docker compose up -d --wait --no-build --remove-orphans) > /dev/null 2>&1; then
+  elif (cd "$STAGING/$again" && docker compose up -d --wait --remove-orphans) > /dev/null 2>&1; then
     fail "$1; $again runs again"
   else
     fail "$1; $again did not start again"
   fi
 }
-old=$(readlink "$STAGING/current" 2> /dev/null || true)
+# drop WHY: the stack of the new folder goes down, and the data with it; no build has data to start again on.
+drop() {
+  unmark "$1"
+  (cd "$dir" && docker compose down -v --remove-orphans) || restore "docker compose down -v in $dir failed"
+  again=""
+  rm -rf "$data"
+}
+start() {
+  mkdir -p "$data/clickhouse" "$data/postgres"
+  (cd "$dir" && docker compose up -d --wait)
+}
+
 again=""
 if [ -n "$old" ] && [ "$old" != "$sha" ] && [ -d "$STAGING/$old" ]; then
-  if ! keep_logs "$STAGING/$old" "$old"; then
-    again=$old
-    restore "the logs of $STAGING/$old were not kept in $STAGING/logs"
-  fi
-  if git cat-file -e "$old^{commit}" 2> /dev/null && git diff --quiet "$old" "$sha" -- migrations; then
-    drop=""
-    again=$old
-  else
-    drop="-v"
-    unmark "other migrations: empty engines"
-  fi
-  (cd "$STAGING/$old" && docker compose down $drop --remove-orphans) || fail "docker compose down $drop in $STAGING/$old failed"
+  again=$old
+  keep_logs "$STAGING/$old" "$old" || restore "the logs of $STAGING/$old were not kept in $STAGING/logs"
+  (cd "$STAGING/$old" && docker compose down --remove-orphans) || fail "docker compose down in $STAGING/$old failed"
 fi
-if [ -n "$missing" ]; then
-  (cd "$dir" && docker compose build --builder "$project") || restore "docker compose build in $dir failed"
-  # Stopped, its limit is no longer beside the stack's.
-  docker buildx stop "$project" || restore "docker buildx stop $project failed"
-fi
-# --fresh: the volumes of the project go after the build, so a failed build leaves the old stack on its data. After
-# the drop the old build has no data to start again on.
 if [ -n "$fresh" ]; then
   if ! keep_logs "$dir" "$sha"; then
     # The stop stopped this build when it is the one that ran.
     [ "$old" != "$sha" ] || again=$sha
     restore "the logs of $dir were not kept in $STAGING/logs"
   fi
-  unmark "--fresh: empty engines"
-  (cd "$dir" && docker compose down -v --remove-orphans) || restore "docker compose down -v in $dir failed"
-  again=""
+  drop "--fresh: empty engines"
 fi
-(cd "$dir" && docker compose up -d --wait --no-build) || restore "docker compose up -d --wait in $dir failed"
+if ! start; then
+  # The words of migrate for a database that another build made, and of no other failure: its exit code 2 is also that
+  # of a wrong configuration, which is no reason to drop the data.
+  why=$(cd "$dir" && docker compose logs --no-color --no-log-prefix migrate 2> /dev/null) || why=""
+  case $why in
+    *"delete the folder BIGBROTR_DATA"*) ;;
+    *) restore "docker compose up -d --wait in $dir failed" ;;
+  esac
+  printf '%s\n' "$why" >&2
+  drop "another schema: empty engines"
+  start || restore "docker compose up -d --wait in $dir failed"
+fi
 ln -sfn "$sha" "$STAGING/current"
 if [ -n "$old" ] && [ "$old" != "$sha" ]; then
   unmark "a new build"

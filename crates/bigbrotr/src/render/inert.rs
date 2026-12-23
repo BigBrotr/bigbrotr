@@ -302,6 +302,7 @@ mod tests {
             let marked = [
                 "event/relays",
                 "relay/list",
+                "relay/alias",
                 "doctor/",
                 "backup/",
                 "restore/",
@@ -315,15 +316,17 @@ mod tests {
             let column = |path: &str| match marked {
                 true => 2,
                 false if path.starts_with("/fix/") => 5,
+                // The keys of the file, and under them the message of each.
+                false if path.starts_with("/config/") => 2,
                 false => 9,
             };
             let mut paths = Vec::new();
             strings(&screen.doc, String::new(), &mut paths);
             // `migrate` and `upgrade` print names and versions that this binary made or checked; the others are a folder
-            // at the backup target, a folder of `--from` and the images of a `compose.yaml`. The level of `prune --to`
-            // is one of two words of this binary.
+            // at the backup target, the keys of the file, a folder of `--from` and the images of a `compose.yaml`. The
+            // level of `prune --to` is one of two words of this binary.
             paths.retain(|p| match screen.name.split('/').next() {
-                Some("migrate") => p == "/backup/id",
+                Some("migrate") => p == "/backup/id" || p.starts_with("/config/"),
                 Some("upgrade") => p == "/source" || p.starts_with("/images/"),
                 Some("prune") => p != "/to",
                 _ => true,

@@ -211,8 +211,13 @@ fn no_text(forms: &[&str], of: impl Fn(&Path) -> bool) {
     let mut found = Vec::new();
     for path in all {
         let text = std::fs::read_to_string(&path).unwrap();
-        let sql = path.extension().is_some_and(|e| e == "sql");
-        for (n, line) in code(&text).filter(|(_, line)| !(sql && line.starts_with("--"))) {
+        // The comments of a migration, and of a script of the release, which has no extension.
+        let comment = match path.extension() {
+            Some(e) if e == "sql" => "--",
+            None => "#",
+            _ => "//",
+        };
+        for (n, line) in code(&text).filter(|(_, line)| !line.starts_with(comment)) {
             // A file that the source names for the compiler or for a test.
             let read = line.contains("CARGO_MANIFEST_DIR") || line.contains("include_str!");
             if !read && forms.iter().any(|form| line.contains(form)) {
@@ -260,5 +265,6 @@ fn docs_urls_of_one_place() {
         !path.ends_with("net/src/lib.rs")
             && !path.ends_with("bigbrotr/src/site.rs")
             && !path.ends_with("census/src/nip66.rs")
+            && !path.ends_with("census/src/probe.rs")
     });
 }

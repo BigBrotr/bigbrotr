@@ -4,7 +4,7 @@
   "software": {
     "version": "0.4.0",
     "commit": "3f9c2ab",
-    "clickhouse": "26.8.59.11"
+    "clickhouse": "26.8.73.10"
   },
   "source": null,
   "coverage": null,
@@ -54,7 +54,7 @@
   },
   "tables": {
     "checks": {
-      "rows": 4,
+      "rows": 8,
       "files": 1,
       "columns": null
     },
@@ -65,6 +65,11 @@
     },
     "relays": {
       "rows": 4,
+      "files": 1,
+      "columns": null
+    },
+    "retention": {
+      "rows": 2,
       "files": 1,
       "columns": null
     },
@@ -82,22 +87,27 @@
       "rows": 53,
       "files": 4,
       "columns": null
+    },
+    "transitions": {
+      "rows": 3,
+      "files": 1,
+      "columns": null
     }
   },
   "files": [
     {
       "path": "SCHEMA.md",
-      "bytes": 9592,
+      "bytes": 11643,
       "rows": null,
       "created_at": null,
-      "sha256": "fd157044135bd1f82b3268cfcfcf823d092a14d03d413024822e73ca28c1a6fd"
+      "sha256": "fb68799c7e3bf1e798856871a88cc93a8c287c80632f184d0716626f57bcfd2f"
     },
     {
       "path": "checks/part-0000.parquet",
-      "bytes": 15547,
-      "rows": 4,
+      "bytes": 16838,
+      "rows": 8,
       "created_at": null,
-      "sha256": "5299b149a8471e91c30568029b09ed0ff666c1277298831fc1c74572abf5d0f7"
+      "sha256": "c945bc2a8821e3e6c27724169dae9c8989912c83b09cb747de82dd27147935a0"
     },
     {
       "path": "events/month=1970-01/part-0000.parquet",
@@ -107,7 +117,7 @@
         1,
         1
       ],
-      "sha256": "cec02fa45343228fc2fe06322e33a8b50dae0a11dee01f4eb648769821dfe3b0"
+      "sha256": "f227d2b259f44094343252226c04ed9c841db7d42ebd62c62e1702e05e7e94a6"
     },
     {
       "path": "events/month=2026-10/part-0000.parquet",
@@ -117,7 +127,7 @@
         1791000000,
         1791000013
       ],
-      "sha256": "c1d2a917a387f6241d90a787418af40ee84b40a5b4c50c73a16325539efed583"
+      "sha256": "6042ee6a0e2fc6cfb429edcbc9c33956de2efbd1b5e309cf762aa02ea4846937"
     },
     {
       "path": "events/month=2026-11/part-0000.parquet",
@@ -127,7 +137,7 @@
         1793500000,
         1793500041
       ],
-      "sha256": "b009c94460d388ea724be8fb0e096d8eb3b2bcb4e3952ecbfa6f4d8ff20664f8"
+      "sha256": "3d6b75b6add4fc646076a42a140bb2281fa777a60bb735d75c8638545952df6d"
     },
     {
       "path": "events/month=2040-01/part-0000.parquet",
@@ -137,28 +147,35 @@
         18446744073709551615,
         18446744073709551615
       ],
-      "sha256": "85713d4ebf77a87f912c621fc4675d6d75074eaf05ec3d1d23fb2cbc45e16f95"
+      "sha256": "8f068f35a54c6ea7931ac415df1e87f9b37403ab8394348cedec56458aa510ff"
     },
     {
       "path": "relays/part-0000.parquet",
-      "bytes": 5322,
+      "bytes": 6269,
       "rows": 4,
       "created_at": null,
-      "sha256": "70dede8a48d2c6f8bf12a3c19992d169ae36069191305d49f288cc81b537caaf"
+      "sha256": "187e3020dfe7e1ef6a7823cffa9eccf5349927880227d5dcaab639ce099f40a0"
+    },
+    {
+      "path": "retention/part-0000.parquet",
+      "bytes": 3215,
+      "rows": 2,
+      "created_at": null,
+      "sha256": "2c6dbba5ae8d68702d5d13c470a8cacab0099d872d4f708761ba60e5e1c774d0"
     },
     {
       "path": "samples/part-0000.parquet",
       "bytes": 4197,
       "rows": 1,
       "created_at": null,
-      "sha256": "fb7f337184ce964b284dad8cc4de796e887e3f6370069f123f0ed34e1387dfd4"
+      "sha256": "26de3692893cc9dfb13a7b71868aac217f8fac81082ec01bc18c1b3ae6dd6b9b"
     },
     {
       "path": "sessions/part-0000.parquet",
-      "bytes": 10180,
+      "bytes": 10605,
       "rows": 4,
       "created_at": null,
-      "sha256": "20176b49286adfa98cf6d07c914a9ce21731b5c1077de1b5b4e3602acde66d5a"
+      "sha256": "196dc928ec567ce3a0128ab964d51626eea1411daceeb6406423ed3b3e307ed8"
     },
     {
       "path": "sightings/month=1970-01/part-0000.parquet",
@@ -168,7 +185,7 @@
         1,
         1
       ],
-      "sha256": "a3fcee7e137dccee6ad2d21b642cc0bcb1669692d5d2fff0f2f1e05b106d2847"
+      "sha256": "500c1e4ad61fc2234f689c14e07df2958dc0c8c0fb277d3b4efa608612a5ae1d"
     },
     {
       "path": "sightings/month=2026-10/part-0000.parquet",
@@ -178,7 +195,7 @@
         1791000000,
         1791000013
       ],
-      "sha256": "6b039a54b5eb764f31d368cb489d38d68a2c53aa1417893b6de759859e117448"
+      "sha256": "474da8d375053d143f0d2c998b953366ac234c15e5190a0d09698405e92dc7c6"
     },
     {
       "path": "sightings/month=2026-11/part-0000.parquet",
@@ -188,7 +205,7 @@
         1793500000,
         1793500041
       ],
-      "sha256": "2e944b70e72b04c50db45e9122d2556f04eea1c6683d33621bcbc272bb595add"
+      "sha256": "63ab3a0419c7198a06b01c0af1f2a42e2133ab73c39de64eb4040cf3722be8be"
     },
     {
       "path": "sightings/month=2040-01/part-0000.parquet",
@@ -198,14 +215,21 @@
         18446744073709551615,
         18446744073709551615
       ],
-      "sha256": "bb8a3afb2e6b117f3f22c124fedc5b15429fa559ac7471c7db1511557aaa3556"
+      "sha256": "bee5637aae103775ba4c089559575b49239ea5f0fdea4da9789b22e43cf0f95e"
+    },
+    {
+      "path": "transitions/part-0000.parquet",
+      "bytes": 3314,
+      "rows": 3,
+      "created_at": null,
+      "sha256": "9445e74ee571c0efa3508124fdb84e4e9159dd02084062fd17cd95934cad60e1"
     },
     {
       "path": "views.sql",
-      "bytes": 30740,
+      "bytes": 31222,
       "rows": null,
       "created_at": null,
-      "sha256": "d2ced2f1dae754c018b429710fca6537945434aa019911b4ff8063c6cc809f60"
+      "sha256": "917a5ae2b9ff162db1f88df4e2cb711d0750fb9018247633a28f39cfdb17f9c2"
     }
   ]
 }

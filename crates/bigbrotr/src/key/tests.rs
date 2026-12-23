@@ -8,6 +8,8 @@ use crate::render::screens::{PIPE, Reference};
 /// The NIP-19 test vector of a secret key, in both forms of a key file (NIP-19, "Examples").
 const NSEC: &str = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
 const HEX: &str = "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa";
+/// The view of the seed list of the first vector of docs/spec/nip85.md#service-key.
+const VIEW: &str = "service key of the current view (algorithm 1, seeds 1093…6d96)";
 /// The order n of the secp256k1 group (SEC 2, 2.4.1): no secret key.
 const ORDER: &str = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141";
 
@@ -220,23 +222,57 @@ fn random_keys_read_back() {
     }
 }
 
+/// The line of the key `name` of `key show`: `file` in the folder of the secrets, or no file.
+fn line(name: &str, file: Option<&str>, used: &[(&str, &str)]) -> KeyLine {
+    let there = |text: &str| file.map(|_| text.to_owned());
+    let of = |part: fn(&(&str, &str)) -> String| used.iter().map(part).collect();
+    KeyLine {
+        name: name.into(),
+        npub: file.map(|_| npub(&parse_key(NSEC.as_bytes()).unwrap().0)),
+        view: None,
+        file: file.map(|file| format!("secrets/{file}")),
+        mode: there("0600"),
+        written_ms: file.map(|_| 1_810_631_460_000),
+        used_by: of(|(role, _)| (*role).to_owned()),
+        used_for: of(|(_, purpose)| (*purpose).to_owned()),
+    }
+}
+
 /// The document of `key show` on a new installation.
 fn shown_key() -> ShowDoc {
     ShowDoc {
         format: ShowFormat::V1,
         ok: true,
-        keys: vec![KeyLine {
-            name: "identity".into(),
-            npub: npub(&parse_key(NSEC.as_bytes()).unwrap().0),
-            file: "secrets/identity_key".into(),
-            mode: "0600".into(),
-            written_ms: 1_810_631_460_000,
-            used_by: Vec::new(),
-            used_for: IDENTITY_USES.map(str::to_owned).to_vec(),
-            used_from: Some(USED_FROM.into()),
-        }],
+        keys: vec![
+            line("identity", Some("identity_key"), &[]),
+            line("probe", None, &[]),
+            line("nip85", None, &[]),
+        ],
         notes: vec![OFF_HOST.into()],
     }
+}
+
+/// The same with every key made and used, a `key_file` that is not there, and `folder` in place of `secrets`.
+fn shown_keys(folder: &str) -> ShowDoc {
+    let mut nip85 = line("nip85", Some("nip85_key"), &[("maintain", "NIP-85")]);
+    nip85.view = Some(VIEW.into());
+    let mut doc = ShowDoc {
+        keys: vec![
+            line(
+                "identity",
+                Some("identity_key"),
+                &[("collect", "AUTH"), ("census", "NIP-66")],
+            ),
+            line("key_file", None, &[]),
+            line("probe", Some("probe_key"), &[("census", "write probe")]),
+            nip85,
+        ],
+        ..shown_key()
+    };
+    for key in &mut doc.keys {
+        key.file = key.file.take().map(|f| f.replace("secrets", folder));
+    }
+    doc
 }
 
 fn written<F>(format: F, source_mode: Option<&str>, notes: &[&str]) -> WrittenDoc<F> {
@@ -244,7 +280,8 @@ fn written<F>(format: F, source_mode: Option<&str>, notes: &[&str]) -> WrittenDo
         format,
         ok: true,
         name: "identity".into(),
-        npub: npub(&parse_key(NSEC.as_bytes()).unwrap().0),
+        npub: Some(npub(&parse_key(NSEC.as_bytes()).unwrap().0)),
+        view: None,
         file: "secrets/identity_key".into(),
         mode: "0600".into(),
         form: "nsec".into(),
@@ -257,37 +294,48 @@ fn written<F>(format: F, source_mode: Option<&str>, notes: &[&str]) -> WrittenDo
 
 pub(crate) fn references() -> Vec<Reference> {
     let show = "bigbrotr key show";
-    // From v0.5, with every note and a path of its own.
-    let mut used = shown_key();
-    used.keys[0].file = format!("/{}/identity_key", "f".repeat(120));
-    used.keys[0].used_by = ["collect", "census"].map(str::to_owned).to_vec();
-    used.keys[0].used_from = None;
+    let folder = format!("/{}", "f".repeat(120));
     let new = |doc: &WrittenDoc<NewFormat>, style: &Style| written_text(doc, "new", style);
     let imported =
         |doc: &WrittenDoc<ImportFormat>, style: &Style| written_text(doc, "imported", style);
     let mut largest = written(NewFormat::V1, None, &[ALLOW_LISTED, OFF_HOST, RESTART]);
-    largest.file.clone_from(&used.keys[0].file);
+    largest.file = format!("{folder}/identity_key");
     largest.old_file = Some(format!("{}.old-2027-05-18", largest.file));
     largest.generated = vec![
         "deploy/compose.yaml".into(),
         "deploy/clickhouse/users.d/bigbrotr.xml".into(),
         ".env".into(),
     ];
+    let first = |name: &str, notes: &[&str]| WrittenDoc {
+        name: name.into(),
+        file: format!("secrets/{name}_key"),
+        old_file: None,
+        generated: Vec::new(),
+        ..written(NewFormat::V1, None, notes)
+    };
+    let nip85 = WrittenDoc {
+        view: Some(VIEW.into()),
+        ..first("nip85", &[OFF_HOST, NIP85_ON])
+    };
+    let identity = "bigbrotr key new identity --confirm=identity";
     vec![
         Reference::new("key/show", show, &shown_key(), show_text),
-        Reference::new("key/show-largest", show, &used, show_text),
+        Reference::new("key/show-used", show, &shown_keys("secrets"), show_text),
+        Reference::new("key/show-largest", show, &shown_keys(&folder), show_text),
         Reference::new(
             "key/new",
-            "bigbrotr key new identity --confirm=identity",
+            identity,
             &written(NewFormat::V1, None, &[ALLOW_LISTED, OFF_HOST, RESTART]),
             new,
         ),
+        Reference::new("key/new-largest", identity, &largest, new),
         Reference::new(
-            "key/new-largest",
-            "bigbrotr key new identity --confirm=identity",
-            &largest,
+            "key/new-probe",
+            "bigbrotr key new probe",
+            &first("probe", &[OFF_HOST, PROBE_ON]),
             new,
         ),
+        Reference::new("key/new-nip85", "bigbrotr key new nip85", &nip85, new),
         Reference::new(
             "key/import",
             "bigbrotr key import identity ./registered.nsec",
@@ -303,15 +351,25 @@ pub(crate) fn references() -> Vec<Reference> {
     ]
 }
 
-// Property: in a pipe `key show` is one tab-separated row with the npub first after its name, and so is a key that is
-// written, with the old file last; neither has a note. Source of truth: docs/spec/cli.md#output ("Pipe or file").
+// Property: in a pipe `key show` is one tab-separated row for each key, with its npub or `none` first after its name, and
+// so is a key that is written, with the old file last; neither has a note. Source of truth: docs/spec/cli.md#output
+// ("Pipe or file") and #key.
 #[test]
 fn rows_in_a_pipe() {
     let npub = npub(&parse_key(NSEC.as_bytes()).unwrap().0);
+    let off = "used by no role: [collect] auth and [census.publish] enabled are off";
     assert_eq!(
         show_text(&shown_key(), &PIPE),
-        format!("identity\t{npub}\tsecrets/identity_key\t0600\tused from v0.5 (AUTH, NIP-66)\n")
+        format!(
+            "identity\t{npub}\tsecrets/identity_key\t0600\t{off}\n\
+             probe\tnone\tmade by: bigbrotr key new probe, when [census] write_probe = true\n\
+             nip85\tnone\tmade by: bigbrotr key new nip85\n"
+        )
     );
+    let used = show_text(&shown_keys("secrets"), &PIPE);
+    let of_nip85 =
+        format!("nip85\t{npub}\tsecrets/nip85_key\t0600\t{VIEW}\tused by maintain (NIP-85)\n");
+    assert!(used.ends_with(&of_nip85), "{used}");
     assert_eq!(
         written_text(&written(NewFormat::V1, None, &[RESTART]), "new", &PIPE),
         format!(
@@ -330,12 +388,12 @@ fn question_names_the_old_key() {
     let path = dir.join("identity_key");
     let file = path.display();
     assert_eq!(
-        question(&path, day),
+        question(&IDENTITY, &path, day, None),
         format!("Make the identity key of this installation?\n  {file}\n")
     );
     std::fs::write(&path, format!("{HEX}\n")).unwrap();
     std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
-    let asked = question(&path, day).replace("\n  ", " ");
+    let asked = question(&IDENTITY, &path, day, None).replace("\n  ", " ");
     let rule = "mode 0644: a secret file has mode 0400 or 0600, readable by its owner only";
     assert!(
         asked.contains(&format!("installation? {file}: {rule}\n")),
@@ -343,7 +401,22 @@ fn question_names_the_old_key() {
     );
     std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
     let npub = npub(&parse_key(HEX.as_bytes()).unwrap().0);
-    let asked = question(&path, day);
+    let probe = question(&PROBE, &path, day, None);
+    assert!(
+        probe.starts_with(&format!(
+            "Replace the probe key of this installation?\n  {npub}\n"
+        )),
+        "{probe}"
+    );
+    let nip85 = question(&NIP85, &path, day, Some(&Needs::default()));
+    assert!(
+        nip85.starts_with(
+            "Replace the NIP-85 secret of this installation?\n  no service key: [rank] seeds is empty\n"
+        ),
+        "{nip85}"
+    );
+    assert!(!nip85.contains(&npub), "the secret has no name: {nip85}");
+    let asked = question(&IDENTITY, &path, day, None);
     // The path is of this test, and never cut.
     let of_its_own = |l: &&str| !l.contains(&file.to_string());
     assert!(

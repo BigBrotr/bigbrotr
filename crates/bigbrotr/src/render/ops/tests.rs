@@ -71,7 +71,7 @@ fn problem() -> Value {
                   "detail": "41 cursors claim history that the record does not hold: the record lost rows after they \
                              were acknowledged, or a restore was partial",
                   "fix": [ bigbrotr_store::ops::doctor::RECONCILE,
-                           "if it comes back after reconcile, open an issue and attach: bigbrotr doctor --json" ] },
+                           "bigbrotr doctor --report > report.json: if it comes back after reconcile, open an issue and attach the file" ] },
                 { "key": "prune", "severity": "warning",
                   "detail": "prune in progress: months 2024-11 → 2024-12, step 2 of 3",
                   "fix": [ "the next start of maintain finishes it; bigbrotr prune finishes it before its own action" ] }
@@ -344,7 +344,9 @@ fn restored() -> Value {
                     { "table": "sessions", "partitions": 1, "rows": 88_120_411 } ],
         "reconcile": reconciled(), "scrub": sample(100_000, &[], 0), "orphans_removed": 1_204, "days_marked": 2,
         "statistics_queued": ["kind_day", "relay_day", "author_day", "tag_day"], "statistics_unknown": [],
-        "config": "bigbrotr.toml.restored"
+        "config": "bigbrotr.toml.restored",
+        "publication_off": [ { "name": "NIP-66", "table": "[census.publish]" },
+                             { "name": "NIP-85", "table": "[rank.publish]" } ]
     })
 }
 
@@ -353,7 +355,8 @@ fn badly_restored() -> Value {
         restored(),
         json!({
             "ok": false, "tag": null, "scrub": sample(100_000, &["5d1e40aa".repeat(8)], 2),
-            "statistics_queued": [], "statistics_unknown": ["old_day"], "config": null
+            "statistics_queued": [], "statistics_unknown": ["old_day"], "config": null,
+            "publication_off": []
         }),
     )
 }
@@ -529,8 +532,8 @@ error:\tinvariants.cursors_beyond_acknowledged\t41 cursors claim history that th
 lost rows after they were acknowledged, or a restore was partial
 fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr reconcile: repairs this from the record and deletes nothing; \
 then bigbrotr doctor shows 0
-fix\tinvariants.cursors_beyond_acknowledged\tif it comes back after reconcile, open an issue and attach: bigbrotr \
-doctor --json
+fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor --report > report.json: if it comes \
+back after reconcile, open an issue and attach the file
 warning:\tprune\tprune in progress: months 2024-11 → 2024-12, step 2 of 3
 fix\tprune\tthe next start of maintain finishes it; bigbrotr prune finishes it before its own action
 ok\tengines\tclickhouse\t26.8.59.11

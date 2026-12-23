@@ -1,0 +1,23 @@
+$ bigbrotr status disk
+The disk has room. Nothing to do.
+disk      3.19 TB free of 3.6 TB
+collect   does not run: every kind is skip
+used by   clickhouse 412 GB (11 %) · other files 0 MB (0 %)
+growth    not known yet
+guard     disk_free_min = auto = 10 GB
+
+  when free space is   what stops                           now
+    below 20 GB        alert DiskLow                        3.17 TB above it
+    below 17 GB        history, audit, rebuild, compaction  3.17 TB above it
+    below 13 GB        every live subscription              3.18 TB above it
+    below 10 GB        ClickHouse refuses inserts           3.18 TB above it
+
+whole months to drop: not read
+
+ways forward
+    free space on this file system, or grow it
+                      more room before each threshold
+    a lower level in [collect.kinds], then bigbrotr config check
+                      keep less from now on
+    move the data to a bigger disk
+                      https://bigbrotr.com/docs/0.1/disk#move

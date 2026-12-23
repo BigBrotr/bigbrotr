@@ -7,6 +7,7 @@ Commands:
   list       The relays of the registry
   show       Everything known about one relay
   add        Add URLs as candidates and run their first validation now
+  alias      Make an address an alias of a relay, or a relay of its own again
   block      Stop collecting and checking a relay; its past rows stay
   unblock    Make a blocked relay dormant and check it again now
   check      Test one relay now: its class, nip77, paged or live

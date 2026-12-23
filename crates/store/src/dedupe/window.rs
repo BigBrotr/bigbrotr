@@ -1,4 +1,4 @@
-//! The window load of the dedupe map (docs/spec/collect.md#dedupe-map): one read of the record for the `created_at`
+//! The window load of the dedupe map (docs/spec/collect.md#dedupe-map): one read of `sightings` for the `created_at`
 //! range of a window the scheduler opens, which gives the ids of the window and the local set of each relay with a
 //! history session in it.
 
@@ -8,13 +8,11 @@ use bigbrotr_core::{EventId, Kind, RelayId};
 use serde::Deserialize;
 
 use super::removed::{RelayIds, readers};
-use crate::{Error, Store, ch_error};
+use crate::{Error, Store, ch_error, count};
 
 /// The ids of one window, sorted by `created_at` then id, and those of each relay: 4 B per sighting, an index into the
 /// ids.
 pub struct Window {
-    from: u64,
-    to: u64,
     ids: Vec<(u64, EventId, Kind)>,
     /// `None` with provenance `off`: no sighting gives a relay's set, so a session compares every id of the window.
     local: Option<HashMap<RelayId, RelayIds<u32>>>,
@@ -35,65 +33,6 @@ pub(super) struct Sighting {
 struct Key {
     created_at: u64,
     id: [u8; 32],
-}
-
-#[derive(clickhouse::Row, Deserialize)]
-struct Id {
-    created_at: u64,
-    id: [u8; 32],
-    kind: u16,
-}
-
-/// The ids of the record with a `created_at` in `[from, to)`, sorted by `created_at` then id: from `sightings` with
-/// provenance `all`, else from `events`.
-fn ids_sql(provenance: bool) -> &'static str {
-    if provenance {
-        "SELECT DISTINCT created_at, id, kind FROM sightings \
-         WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id"
-    } else {
-        "SELECT DISTINCT created_at, id, kind FROM events \
-         WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id"
-    }
-}
-
-/// The number of ids that `each_id` gives for the same range.
-pub(super) async fn count_ids(
-    store: &Store,
-    provenance: bool,
-    from: u64,
-    to: u64,
-) -> Result<u64, Error> {
-    store
-        .clickhouse()
-        .query(&format!("SELECT count() FROM ({})", ids_sql(provenance)))
-        .bind(from)
-        .bind(to)
-        .fetch_one()
-        .await
-        .map_err(ch_error("count the ids of a window"))
-}
-
-/// Each id of the record with a `created_at` in `[from, to)`, once and in order, given to `f` as it is read: no list
-/// of them is kept.
-pub(super) async fn each_id(
-    store: &Store,
-    provenance: bool,
-    from: u64,
-    to: u64,
-    mut f: impl FnMut(u64, EventId, Kind),
-) -> Result<(), Error> {
-    let at = "load the ids of a window";
-    let mut rows = store
-        .clickhouse()
-        .query(ids_sql(provenance))
-        .bind(from)
-        .bind(to)
-        .fetch::<Id>()
-        .map_err(ch_error(at))?;
-    while let Some(r) = rows.next().await.map_err(ch_error(at))? {
-        f(r.created_at, EventId(r.id), Kind(r.kind));
-    }
-    Ok(())
 }
 
 /// The ids that `relay` gave this installation (`src = 0`) with a `created_at` in `[from, to)`, each once, sorted by
@@ -140,30 +79,19 @@ pub async fn relay_ids(
 }
 
 impl Window {
-    /// One read for `created_at` in `[from, to)`. With provenance `all` it reads `sightings`: every id of the window,
-    /// and for each relay of `relays` (those with a history session in the window) the ids it gave this installation
-    /// (`src = 0`; an import is not a relay's answer to us), without those recorded as removed there before this read.
-    /// With provenance `off` it reads `events`.
+    /// One read of `sightings` for `created_at` in `[from, to)`: every id of the window, and for each relay of `relays`
+    /// (those with a history session in the window) the ids it gave this installation (`src = 0`; an import is not a
+    /// relay's answer to us), without those recorded as removed there before this read.
     pub async fn read(
         store: &Store,
         from: u64,
         to: u64,
         relays: &[RelayId],
-        provenance: bool,
     ) -> Result<Window, Error> {
         let mut w = Window {
-            from,
-            to,
             ids: Vec::new(),
             local: None,
         };
-        if !provenance {
-            each_id(store, false, from, to, |created_at, id, kind| {
-                w.index(created_at, id.0, kind.0);
-            })
-            .await?;
-            return Ok(w);
-        }
         let ch = store.clickhouse();
         let mut local = readers(store, (from, to), relays).await?;
         // The order names the whole id, so the rows of one id are adjacent and its index is the last one. No
@@ -208,17 +136,29 @@ impl Window {
         u32::try_from(self.ids.len() - 1).unwrap_or(u32::MAX)
     }
 
-    pub(super) fn range(&self) -> (u64, u64) {
-        (self.from, self.to)
+    /// The window of provenance `off`, whose ids are `ids`, sorted.
+    pub(super) fn of(ids: Vec<(u64, EventId, Kind)>) -> Window {
+        Window { ids, local: None }
     }
 
-    pub(super) fn ids(&self) -> impl Iterator<Item = (u64, EventId, Kind)> + '_ {
-        self.ids.iter().copied()
+    pub(super) fn ids(&self) -> &[(u64, EventId, Kind)] {
+        &self.ids
+    }
+
+    /// Its ids with a `created_at` below `to`.
+    pub(super) fn below(&self, to: u64) -> u64 {
+        count(self.ids.partition_point(|&(at, ..)| at < to))
+    }
+
+    /// Its ids, and the entries of its local sets.
+    pub fn sizes(&self) -> (u64, u64) {
+        let sets = self.local.iter().flatten().map(|(_, set)| set.held.len());
+        (count(self.ids.len()), count(sets.sum()))
     }
 
     pub(super) fn local_set(&self, relay: RelayId) -> Option<Vec<(u64, EventId)>> {
         match &self.local {
-            None => Some(self.ids().map(|(c, id, _)| (c, id)).collect()),
+            None => Some(self.ids.iter().map(|&(c, id, _)| (c, id)).collect()),
             Some(local) => Some(self.listed(&local.get(&relay)?.held)),
         }
     }

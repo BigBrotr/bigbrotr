@@ -150,6 +150,17 @@ pub struct Revisited {
     pub ended: u64,
 }
 
+/// The final row of a NIP-77 session that stopped before the end of its window (`Store::cuts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    /// The stretch that it covers.
+    pub window: Window,
+    /// The ids unserved by the relay, and the size of its set in the stretch.
+    pub missing: u64,
+    pub remote_ids: u64,
+    pub ended_ms: i64,
+}
+
 impl Store {
     /// Per relay, the written windows `[t_from, t_to)` of its closed history sessions, in order: what history does
     /// not ask again. A window is exactly what its session covers (docs/spec/collect.md#sessions), so a session that
@@ -171,6 +182,32 @@ impl Store {
                 .push(Window { t_from, t_to });
         }
         Ok(out)
+    }
+
+    /// The NIP-77 sessions of `relay` that stopped before the end of their window with a stretch at or above `from`, in
+    /// order of `t_from` and end (docs/spec/collect.md#nip77, "Pieces"): what the next session of that window goes on
+    /// from.
+    pub async fn cuts(&self, relay: RelayId, from: u64) -> Result<Vec<Cut>, Error> {
+        let rows: Vec<(u64, u64, u64, u64, i64)> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT t_from, t_to, missing, remote_ids, toUnixTimestamp64Milli(ended) AS ended_ms \
+                 FROM sessions FINAL \
+                 WHERE relay = ? AND {HISTORY} AND method = 'neg' AND status = 'no_credit' \
+                   AND t_from < t_to AND t_from >= ? ORDER BY t_from, ended, id"
+            ))
+            .bind(relay.0)
+            .bind(from)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the cut sessions"))?;
+        let cut = |(t_from, t_to, missing, remote_ids, ended_ms)| Cut {
+            window: Window { t_from, t_to },
+            missing,
+            remote_ids,
+            ended_ms,
+        };
+        Ok(rows.into_iter().map(cut).collect())
     }
 
     /// Per relay, its history sessions that ended `refused_age`, `refused_auth` or `refused_size`, in order of

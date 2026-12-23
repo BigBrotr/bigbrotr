@@ -9,6 +9,8 @@ $ bigbrotr restore pre-0.5.0
     bigbrotr doctor
 config      ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc…
             is the file of the backup: compare it first
+publish     off after a restore: NIP-66, NIP-85
+            to publish again: enabled = true in [census.publish], [rank.publish]
 schema      clickhouse 9999 · postgres 9999
             the first start brings both to this release
 postgres    9,999,999,999,999 tables · 9,999,999,999,999 rows

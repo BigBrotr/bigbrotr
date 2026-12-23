@@ -20,7 +20,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::*;
-use crate::{At, Config, Handle, Rate, Server};
+use crate::{At, Class, Config, Handle, Nip77, Rate, Server};
 
 type Ws = tungstenite::WebSocket<Retry<TcpStream>>;
 
@@ -898,6 +898,39 @@ fn advertise_popular() {
     assert!(req(&mut ws, "i", &ids_filter(normal.iter().take(20))).is_empty());
 }
 
+/// Withhold: its NIP-77 set is the corpus, and `REQ` serves all of it but the withheld events, broad or by `ids`. Beside
+/// it, a relay without `count` answers `COUNT` with `CLOSED`, and `NEG-OPEN` as before. Source of truth: the corpus.
+fn withhold() {
+    let rt = running();
+    let corpus = fixtures::synthetic(50);
+    let (kept, served) = corpus.split_at(5);
+    let mode = Hostile::Withhold {
+        ids: kept.iter().map(|e| e.id).collect(),
+    };
+    let no_count = Class::Nip77(Nip77 {
+        count: false,
+        ..Nip77::default()
+    });
+    let config = Config {
+        corpus: corpus.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![mode],
+        classes: vec![no_count],
+        served_log: None,
+    };
+    let handle = rt.block_on(Server::spawn(config)).unwrap();
+    let mut ws = connect(&handle, 1);
+    assert_eq!(set_of(&mut ws, "n", &json!({})), ids_of(&corpus));
+    assert_eq!(ids_of(&req(&mut ws, "b", &json!({}))), ids_of(served));
+    let by_id = ids_filter(corpus.iter().map(|e| &e.id));
+    assert_eq!(ids_of(&req(&mut ws, "i", &by_id)), ids_of(served));
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["COUNT", "c", {}]));
+    assert_eq!(json(&mut ws)[0], "CLOSED");
+    assert_eq!(set_of(&mut ws, "n", &json!({})), ids_of(&corpus));
+}
+
 /// EmptyAnswer: a filter without `ids` gets an immediate `EOSE`, an empty NIP-77 set and a count of 0; a filter
 /// with `ids` gets the event. Source of truth: the corpus.
 fn empty_answer() {
@@ -929,6 +962,7 @@ fn each_set_mode_produces_its_row() {
     same_second();
     advertise();
     advertise_popular();
+    withhold();
     empty_answer();
 }
 

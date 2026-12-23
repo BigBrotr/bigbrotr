@@ -29,7 +29,7 @@ pub(super) enum Which {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Answers {
     pub(super) which: Which,
-    /// Question 2: `full`, `lean` or `meta`.
+    /// Question 2: `full`, `lean` or `meta`; `skip` is the answer `nothing`.
     pub(super) store: Level,
     /// `--kinds`: numbers and ranges, sorted; empty: every kind.
     pub(super) kinds: Vec<Left>,
@@ -185,8 +185,16 @@ impl Answers {
     fn implied(&self) -> Level {
         match self.store {
             _ if !self.kinds.is_empty() => Level::Skip,
-            Level::Meta => Level::Meta,
+            Level::Meta | Level::Skip => self.store,
             _ => Level::Lean,
+        }
+    }
+
+    /// The answer to question 2 as `--store` takes it.
+    pub(super) fn store_name(&self) -> &'static str {
+        match self.store {
+            Level::Skip => "nothing",
+            level => level_name(level),
         }
     }
 
@@ -197,7 +205,8 @@ impl Answers {
     }
 
     /// The rules of `[collect.kinds]` but `encrypted`: the list, and the deletion and vanish requests at `lean`, without
-    /// which a list with a replaceable or an addressable kind shows deleted events as live.
+    /// which a list with a replaceable or an addressable kind shows deleted events as live. Some of the encrypted kinds
+    /// are such kinds; `nothing` keeps no kind of the list.
     pub(super) fn rules(&self) -> Vec<(Left, Level)> {
         let mut rules: Vec<_> = self.kinds.iter().map(|k| (*k, self.store)).collect();
         let current = |left: &Left| {
@@ -209,8 +218,12 @@ impl Answers {
                 )
             })
         };
+        let nothing = self.store == Level::Skip;
         let all = self.kinds.is_empty() && self.store == Level::Meta;
-        if all || self.kinds.iter().any(current) {
+        let listed = !nothing && self.kinds.iter().any(current);
+        let encrypted = (nothing || !self.kinds.is_empty())
+            && self.encrypted.is_some_and(|level| level != Level::Skip);
+        if all || listed || encrypted {
             for request in [5, 62] {
                 let holds = |l: &Left| l.span().is_some_and(|(a, b)| (a..=b).contains(&request));
                 let kept =
@@ -305,7 +318,7 @@ impl Answers {
             }
         }
         if self.store != Level::Full {
-            flag("--store", level_name(self.store));
+            flag("--store", self.store_name());
         }
         if !self.kinds.is_empty() {
             flag("--kinds", &kind_list(&self.kinds));

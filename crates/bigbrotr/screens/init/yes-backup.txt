@@ -24,10 +24,11 @@ summary
 ! about 673 GB of history does not fit: 466 GB free, and history stops at 52 GB
   free. Narrower: --since 180d (about 260 GB).
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash ec22d93e
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 945bc58c
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+                        the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
 ✓ made  data/           clickhouse/ · postgres/
