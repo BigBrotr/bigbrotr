@@ -99,13 +99,13 @@ pub(crate) fn cancelled(e: &clickhouse::error::Error) -> bool {
 /// of that user included, and returns when none runs: the number of statements cancelled. Each round is one
 /// `KILL QUERY ... SYNC`, which waits until each statement it finds has ended; a statement whose request was on its way
 /// at the kill is cancelled by the next round, and a round that finds none ends the cancel. The run of a cancelled
-/// statement gets the engine's code 394 and ends there, so it sends no other one; the caller starts no new run until
-/// this returns (maintain stops its jobs first, docs/spec/deploy.md#upgrade). maintain and the backup commands are the
-/// one user `admin`, so a `bigbrotr backup run` on the same database is cancelled too. A statement of another user
-/// never is: a user that can choose a query id can neither make this kill its statements nor keep it running. It needs
-/// `SELECT` on `system.processes`, which `admin` has; another user gets the engine's `ACCESS_DENIED`, never 0. A
-/// statement that the engine cannot cancel (`cant_cancel`) is an error that names it, since each next round would find
-/// it again.
+/// statement gets the engine's code 394, and the jobs `locators` and `marked_days` then go on with the next table or
+/// day: the caller stops its jobs first, and starts none until this returns (docs/spec/deploy.md#upgrade). maintain and
+/// the backup commands are the one user `admin`, so a `bigbrotr backup run` on the same database is cancelled too. A
+/// statement of another user never is: a user that can choose a query id can neither make this kill its statements nor
+/// keep it running. It needs `SELECT` on `system.processes`, which `admin` has; another user gets the engine's
+/// `ACCESS_DENIED`, never 0. A statement that the engine cannot cancel (`cant_cancel`) is an error that names it, since
+/// each next round would find it again.
 pub async fn cancel(store: &Store) -> Result<u64, Error> {
     let ch = store.clickhouse();
     let ids = Ids::of(ch).await?;
