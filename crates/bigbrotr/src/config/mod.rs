@@ -467,8 +467,8 @@ struct File {
     service: Option<Service>,
 }
 
-/// Where the file gives a value, and the value as written: the text of a string, the digits of a number; empty for a
-/// list, a table and a text that holds a secret key.
+/// Where the file gives a value, and the value as written: the text of a string, the digits of a number, `true` or
+/// `false`; empty for a list, a table and a text that holds a secret key.
 struct Origin {
     at: usize,
     written: String,
@@ -479,7 +479,9 @@ impl Origin {
         let at = item.span();
         let written = match item.get_ref() {
             DeValue::String(s) if !holds_secret_key(item.get_ref()) => s.to_string(),
-            DeValue::Integer(_) => text.get(at.clone()).unwrap_or_default().to_owned(),
+            DeValue::Integer(_) | DeValue::Boolean(_) => {
+                text.get(at.clone()).unwrap_or_default().to_owned()
+            }
             _ => String::new(),
         };
         Origin {
