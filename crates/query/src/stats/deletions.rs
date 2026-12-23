@@ -54,8 +54,8 @@ pub async fn deletions(
     let next = next.map(|e| frame.next([e.start.into(), e.kind.into()]));
 
     let mut missing = Missing::default();
-    let levels = "SELECT DISTINCT levels FROM bigbrotr.config_log";
-    let levels: Vec<String> = r.rows("levels of the periods", levels, &[]).await?;
+    let periods = Periods::sql();
+    let levels: Vec<String> = r.rows("levels of the periods", &periods, &[]).await?;
     let periods = Periods::of(&levels);
     let unknown = KINDS.iter().find(|k| !q.has_tags(**k, &periods));
     let unknown = unknown.map(|k| q.not_known(*k));

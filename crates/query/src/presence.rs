@@ -25,22 +25,57 @@ pub(crate) const VANISH: u16 = 62;
 /// The kinds that `references` counts: notes, reposts, reactions, reposts of other kinds and zaps.
 const CITING: [u16; 5] = [1, 6, 7, 16, 9735];
 
-/// The levels of each period of `config_log`, a row of it for each start of collect. A raise from `meta` leaves the
-/// stored rows of the kind with no tags (docs/spec/config.md#change-level), so the level of today does not say that the
-/// record has them.
+/// What wrote rows into the record, each as the levels that it wrote them at: a row of `config_log` for each start of
+/// collect, an import, and a prune. A raise from `meta` leaves the stored rows of the kind with no tags
+/// (docs/spec/config.md#change-level), so the level of today does not say that the record has them.
 pub(crate) struct Periods(Vec<Option<KindPolicy>>);
 
 impl Periods {
-    /// From the values of `config_log.levels`.
+    /// The rows `levels` of `Periods`, each text once, in the form of `config_log.levels`. The kinds at `meta` of an
+    /// import are in its `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune
+    /// left are in the last `prune_log` row that names them, and a prune that lowered a kind to `meta` names it. A list
+    /// that is not known gives an empty text, which has no level.
+    pub(crate) fn sql() -> String {
+        let read: Vec<String> = CITING
+            .iter()
+            .chain(&[DELETION, VANISH])
+            .map(u16::to_string)
+            .collect();
+        format!(
+            "SELECT DISTINCT levels FROM (\
+               SELECT levels FROM bigbrotr.config_log \
+               UNION ALL SELECT if(has(meta, NULL), '', concat('{{', arrayStringConcat(arrayMap( \
+                 k -> concat('\"', toString(k), '\":\"meta\",'), meta)), '\"default\":\"full\"}}')) \
+               FROM (SELECT arrayFilter(k -> k IS NULL OR k IN ({read}), kinds) AS meta FROM (\
+                 SELECT meta_kinds AS kinds FROM bigbrotr.imports FINAL \
+                 UNION ALL SELECT {left} FROM (SELECT argMax(arg, id) AS arg FROM bigbrotr.prune_log FINAL \
+                   WHERE what = 'import' AND (state = 'done' OR JSONHas(arg, 'meta')) HAVING count() > 0) \
+                 UNION ALL SELECT {lowered} FROM bigbrotr.prune_log FINAL \
+                   WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta')) \
+               WHERE notEmpty(meta))",
+            read = read.join(", "),
+            left = kinds_of("meta"),
+            lowered = kinds_of("kinds"),
+        )
+    }
+
+    /// From the rows of `sql`.
     pub(crate) fn of(levels: &[String]) -> Periods {
         Periods(levels.iter().map(|text| policy(text)).collect())
     }
 
-    /// Whether a period stored `kind` with no tags, or has levels that this build does not read.
+    /// Whether some rows of `kind` came with no tags, or at levels that this build does not read.
     fn left_out_tags(&self, kind: u16) -> bool {
         let is_meta = |p: &KindPolicy| p.level(Kind(kind)) == Level::Meta;
         self.0.iter().any(|p| p.as_ref().is_none_or(is_meta))
     }
+}
+
+/// The kinds under `key` of the `arg` of a `prune_log` row; `[NULL]` where it does not name them.
+fn kinds_of(key: &str) -> String {
+    format!(
+        "if(JSONHas(arg, '{key}'), JSONExtract(arg, '{key}', 'Array(Nullable(UInt16))'), [NULL])"
+    )
 }
 
 impl Query {
@@ -81,22 +116,32 @@ impl Query {
     ) -> Result<(), LookupError> {
         let periods = rest
             .within(async {
-                let levels = "SELECT DISTINCT levels FROM bigbrotr.config_log";
-                let levels = self.read(levels, "levels of the periods", rest).await?;
-                let periods = Periods::of(&levels);
+                let periods = self.periods(rest).await?;
                 self.mark(doc, by_key, &periods, rest).await?;
                 Ok(periods)
             })
             .await?;
-        let references = match CITING.iter().find(|k| !self.has_tags(**k, &periods)) {
-            Some(kind) => Err(self.not_known(*kind)),
-            None => self.references(&doc.event.id, rest).await?,
+        let references = match self.citing(&periods) {
+            Err(word) => Err(word),
+            Ok(()) => self.references(&doc.event.id, rest).await?,
         };
         match references {
             Ok(found) => doc.references = Some(found),
             Err(word) => doc.missing.0.push(("references".to_owned(), word)),
         }
         Ok(())
+    }
+
+    async fn periods(&self, rest: Rest) -> Result<Periods, LookupError> {
+        let sql = Periods::sql();
+        let levels: Vec<String> = self.read(&sql, "levels of the periods", rest).await?;
+        Ok(Periods::of(&levels))
+    }
+
+    /// The word of `references` where the record can hold an event of a kind that it counts with no tags.
+    fn citing(&self, periods: &Periods) -> Result<(), MissingWord> {
+        let unknown = CITING.iter().find(|kind| !self.has_tags(**kind, periods));
+        unknown.map_or(Ok(()), |kind| Err(self.not_known(*kind)))
     }
 
     /// The page of the collected relays of the event `id` at `at_ms` that `filter` names, with the summary of all of
@@ -314,6 +359,11 @@ impl Query {
             let counts: Vec<(u16, u64)> = self.read(&sql, "references of the event", rest).await?;
             if before.proves_miss(&look().await?).is_err() {
                 return Ok(Err(MissingWord::NotMeasured));
+            }
+            // An import, or a collect that starts, names a kind at `meta` before its first row: what the count has seen
+            // of a writer beside it is whole only if no kind has a name by now.
+            if let Err(word) = self.citing(&self.periods(rest).await?) {
+                return Ok(Err(word));
             }
             let of = |kinds: &[u16]| {
                 let of = counts.iter().filter(|(kind, _)| kinds.contains(kind));

@@ -197,6 +197,7 @@ fn conditions(columns: &str, mut terms: Vec<Term>) -> Vec<String> {
 fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
     let requests = rows.iter().flat_map(|b| of(b).requests()).collect();
     let winners = rows.iter().filter_map(|b| of(b).winner()).collect();
+    let periods = Periods::sql();
     let requests = conditions("tk, target, author", requests)
         .into_iter()
         .map(|c| {
@@ -205,7 +206,7 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
                  FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target \
                  UNION ALL SELECT 'day', '', toUInt64(max(done_ins)) \
                  FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion' \
-                 UNION ALL SELECT DISTINCT 'levels', levels, toUInt64(0) FROM bigbrotr.config_log"
+                 UNION ALL SELECT 'levels', levels, toUInt64(0) FROM ({periods})"
             )
         });
     let winners = conditions("kind, pubkey, d", winners).into_iter().map(|c| {
