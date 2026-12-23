@@ -2318,7 +2318,7 @@ async fn shared_prefix_split_deeper() {
 /// The `epoch-cut` text of docs/spec/cli.md#doctor for epoch `epoch` and `k` sightings.
 fn cut_text(epoch: i64, k: u64) -> String {
     format!(
-        "collect stopped in epoch {epoch} after its bodies; its next start writes their {k} sightings"
+        "collect stopped in the middle of the write {epoch}; its next start writes the {k} sightings that are missing"
     )
 }
 

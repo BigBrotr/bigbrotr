@@ -1,0 +1,5 @@
+$ bigbrotr status backup
+There is no backup: if the disk is lost, everything is lost.
+fix: bigbrotr config env && docker compose up -d
+target    none: this installation has no backup
+last ok   none yet

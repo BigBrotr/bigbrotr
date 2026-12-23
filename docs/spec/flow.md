@@ -621,9 +621,9 @@ Release: v0.2.
 
 From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the part of the product that each measures and follow the name rule of [code.md#metrics](code.md#metrics).
 
-Built today: #2421 replaces the names `bb_bigbrotr_…` and `bb_core_…` of the tables below, which a gate test reads (`metrics::every_metric_has_help_and_unit`). Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
+Built today: #2421 replaces the names `bb_bigbrotr_…` and `bb_core_…` of the tables below, which a gate test reads (`metrics::every_metric_has_help_and_unit`). Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr relay show` ([#status](#status)).
 
-Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no item waits. How many items wait is the `IN FLIGHT` column of `bigbrotr status collect` ([#status](#status)).
+Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no item waits. How many items wait is the `IN FLIGHT` column of `bigbrotr status collect -v` ([#status](#status)).
 
 | Stage | From → to | Normal (estimate) | Metric | Type | Unit |
 |---|---|---|---|---|---|
@@ -701,11 +701,11 @@ Each rule is defined once in the code, with its condition, its severity, what it
 | `HistoryCreditZero` | `warn` | credit 0 for 30 min (only while collect ticks: the `collect` part of the `governor` row is fresh; the tick of a job with collect stopped has no history pool and writes credit 0, [#governor](#governor)) | history has had no credit for half an hour: the engine is saturated (parts, merges or disk) or cannot be read, or the day's share of the monthly transfer limit is spent | `bigbrotr status history` |
 | `CollectionPaused` | `critical` | collect has closed its live subscriptions at the collection guard ([#disk](#disk)): its role state is `paused` | live collection is stopped: what relays send now is not read, and its first-seen times cannot be had later | `bigbrotr status disk` |
 | `InsertRejected` | `critical` | any rejected insert | the engine refused an insert: its last defence fired | `bigbrotr status disk`; free space with `bigbrotr prune --before` or more disk |
-| `RepeatedBodies` | `warn` | > 1% | the dedupe map leaks: memory or a bug | `bigbrotr status collect` (dedupe line); report it with `bigbrotr doctor --report` |
+| `RepeatedBodies` | `warn` | > 1% | the dedupe map leaks: memory or a bug | `bigbrotr status collect -v` (dedupe line); report it with `bigbrotr doctor --report` |
 | `DerivedLag` | `warn` | read indexes or statistics > 24 h behind | searches by id or tag, or statistics, are incomplete | `bigbrotr status` (derived line); check that maintain runs: `docker compose ps maintain` |
 | `DiskLow` | `warn` | the 7-day growth reaches the history guard in less than 14 days, or free below 2 × `disk_free_min` for 10 min | history stops at the history guard, then live at the collection guard | `bigbrotr status disk` |
 | `ClockOffset` | `warn` | absolute offset > 100 ms | first-seen times can no longer be compared across relays | check time synchronisation on the host (`timedatectl status`) |
-| `SeenOnNoOtherHigh` | `warn` | the seen-on-no-other share of one relay is above 25% ([#seen-on-no-other](#seen-on-no-other)) | past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the person decides | `bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so |
+| `SeenOnNoOtherHigh` | `warn` | the seen-on-no-other share of one relay is above 25% ([#seen-on-no-other](#seen-on-no-other)) | past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the person decides | `bigbrotr relay show <url>` shows what it sends; `bigbrotr relay block <url>` if the person decides so |
 | `RefusedHigh` | `warn` | more than 5% of the active hosts refused this installation more than once on the current UTC day: the day counters of `relay_status`, summed per host; a host is active with a row of that day ([collect.md#limits](collect.md#limits)) | relays rate-limit or block this installation; coverage falls where they do | `bigbrotr relay list --socket refused`; the operators page says what relays see |
 | `BackupLate` | `warn` | a backup target is set, and the last successful backup is more than 26 h old (or, with no backup yet, the target was set more than 26 h ago); without a target the rule does not exist. The rule reads the `job` rows `backup` ([data.md#postgresql](data.md#postgresql)): the `ended` of the newest backup run in state `done`, else the `started` of the row in state `queued` that maintain writes when it first sees the target | the backup schedule fails | `bigbrotr backup run` shows the error; `bigbrotr backup list` |
 | `RoleDown` | `critical` | a role's status row is older than 3 ticks (30 s) and does not say `stopped` (a clean stop: the operator stopped the role), or a role restarted more than 3 times in 10 min (maintain counts the changes of `since`; collect counts those of maintain) | the role is down or restarts again and again | `docker compose ps`; `docker compose logs <role>` |
@@ -714,7 +714,7 @@ Each rule is defined once in the code, with its condition, its severity, what it
 | `RecordPartBroken` | `critical` | `system.detached_parts` holds a broken or unexpected part of a record table ([data.md#unclean-stop](data.md#unclean-stop)) | the engine set record rows aside; a record row cannot be rebuilt | delete nothing; `bigbrotr doctor --report` into an issue; if the rows matter, restore a backup into a new data folder |
 | `ScrubFailed` | `critical` | maintain's daily scrub sample found a stored event whose id or signature does not verify ([code.md#roles](code.md#roles)) | record rows are damaged: the disk, memory or a bug | delete nothing; `bigbrotr scrub` over every row, then open an issue with its `--json` output |
 | `TextIndexStopped` | `warn` | maintain stopped the text index for memory, and the key is still on ([config.md#search-guard](config.md#search-guard)) | search answers as off; collection and merges go on without the index | `bigbrotr status` names the largest part and the ClickHouse share; raise `memory` to the row of [config.md#search-cost](config.md#search-cost), then `bigbrotr config env && docker compose up -d`, or set `[search] enabled = false` ([deploy.md#troubleshooting](deploy.md#troubleshooting)) |
-| `CommitSlow` | `warn` | the limit of the epoch transaction above 5 s for 10 min (`commit_limit_ms` of the `store` part of the `governor` row, [#commit-limit](#commit-limit)) | epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each one can now hold the chain up to the limit | `bigbrotr status collect` (chain line); check the disk and the load of PostgreSQL |
+| `CommitSlow` | `warn` | the limit of the epoch transaction above 5 s for 10 min (`commit_limit_ms` of the `store` part of the `governor` row, [#commit-limit](#commit-limit)) | epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each one can now hold the chain up to the limit | `bigbrotr status collect -v` (chain line); check the disk and the load of PostgreSQL |
 | `RelayMapCycle` | `warn` | the relay map holds an alias chain longer than 8 steps or a cycle ([data.md#canonical](data.md#canonical)); the value names each address of it by its number, 20 at most and then the count of the others | the addresses of that chain map to themselves, so their sightings count apart | `bigbrotr relay show <url>` for each address named; report it with `bigbrotr doctor --report` |
 
 **Which roles `RoleDown` judges.** The file decides for collect: where it stores some kind, a collect that has no status row is down as one whose row is old; where every kind is `skip`, no collect is meant to run, so the rule never names it, also with a row that an earlier file left ([config.md#questions](config.md#questions)). The rules on the values of collect (`LiveLagHigh`, `HistoryCreditZero`, `RepeatedBodies`, `SeenOnNoOtherHigh`) do not exist there, so one that fires when the file changes ends at the next tick. A census that never ran has no row, and is not judged.
@@ -725,8 +725,8 @@ Two warnings wake nobody (no change of them is posted, and they stop no heartbea
 
 | Warning | Condition (start value) | What it says | Fix |
 |---|---|---|---|
-| `PartsHigh` | P > 300 for 10 min | merges fall behind the inserts: the parts of one partition pile up | `bigbrotr status collect` (engine line); `bigbrotr status history` |
-| `ChainSlow` | chain > 50% of the epoch for 10 min | the chain uses more than half of each epoch: the engine or the disk slows the writer | `bigbrotr status collect` (chain line); with parts high, `bigbrotr status history` |
+| `PartsHigh` | P > 300 for 10 min | merges fall behind the inserts: the parts of one partition pile up | `bigbrotr status collect -v` (engine line); `bigbrotr status history` |
+| `ChainSlow` | chain > 50% of the epoch for 10 min | the chain uses more than half of each epoch: the engine or the disk slows the writer | `bigbrotr status collect -v` (chain line); with parts high, `bigbrotr status history` |
 
 **Where alerts go.** Two optional secret files turn on the two outputs; either can exist without the other. They are secrets, not configuration, because a chat or webhook URL is a credential; the file rules are in [security.md#secrets](security.md#secrets), and [deploy.md#monitoring](deploy.md#monitoring) shows how to set them. `config check` and `status` print which of the two is on (`notify on · heartbeat off`), never a URL.
 
@@ -755,47 +755,9 @@ collect writes two kinds of rows in PostgreSQL, so `status` works when ClickHous
 - the `governor` row, every 10 s ([#governor](#governor)), with the stage summary in `stages`: `transfer` (the count of the month, [#transfer](#transfer)) and `store` (`tables_bytes`, the bytes of the active parts of every table of the record and of what is derived from it; `volume_bytes`, the size of the volume; `disk_free_min_bytes`, the value of the tick, and `largest_partition`, `{table, partition, bytes}`, its source with `"auto"` ([#disk](#disk)): `status` takes the four disk thresholds from this row, never from the file, which gives `"auto"` only its floor: from a stale row too, as the last state ([web.md#status](web.md#status)); a row with no `disk_free_min_bytes`, which only an older build writes, is broken: `status` exits 1 with problem `status-row`, as for `tables_bytes` and `volume_bytes` ([api.md#res-status](api.md#res-status)); the alerts take them from a fresh row, as they take `disk_free`; the tick of a job whose value is 0 (a prune on an engine where no maintain has written the refusal) keeps the `disk_free_min_bytes` of the row, and writes 0 only when the row has none; from v0.3 `commit_limit_ms`, the limit of the epoch transaction of the writer of collect when it has sent one ([#commit-limit](#commit-limit)), `wanted_max`, the bound on `wanted` of this tick ([#wanted-share](#wanted-share)), and `delayed_inserts` and, from v0.3, `rejected_inserts`, the delayed and the rejected inserts of its tick: the columns `delayed` and `rejected` are the engine counters since its start, and the bottleneck rule reads the first difference; `InsertRejected` ([#alerts](#alerts)) reads no key but compares the column `rejected` with its own last reading (a value below it is a server restart: the new value), so a job's tick with no key or a restart of collect loses no refusal, and the alert ends after a refusal; maintain keeps that reading in the column `reading` of the `alert_state` row of the rule, so a refusal while maintain restarts fires the alert at its first tick after the start; no key at the first tick of a governor, which has no earlier value, and at a tick that could not read the counters, so no reader takes an unmeasured 0; and, for the parts of `status`, `most_parts` (`{table, partition}`, the partition of P), `months` (the whole months before the current one that `events` or `sightings` hold: their count and bytes, and the oldest three with theirs) and, while the history credit is 0, `credit_zero_since_ms`) from the governor, and `collect`, which collect builds at its own 10 s tick and gives the governor on a `watch` channel: the time of that tick (`at_ms`), its start, the relay counts, the ingest rates and shares, the lag of admission, of the locators and of live, its memory, the history line and its rows of `status collect`. `status` owns the shape of `collect`. A governor that no collect feeds (the tick of a job while collect is stopped, or a tick before the first value of collect) writes no `collect` key, and the upsert keeps the `collect` part of the row as it was, so `status` shows the last state. A job's tick makes the row new, so `status` reads the state of collect and its heartbeat age from `at_ms`, never from the time of the row: `at_ms` older than 3 ticks (30 s) is `stale`;
 - one per-relay status row, upserted at the 10 s tick for the relays whose values changed: socket state, the outcome of the last connection and the failed run (counters for `status`; the census evidence is the `checks` rows, [collect.md#backoff](collect.md#backoff)), attempts, next attempt, last error, live rate and bucket, read pauses and the live sessions they ended, credit in flight, bytes served today, cold bytes, `pinned`, wanted rows, invalid shares, silence closes, spot checks today, the broad-filters flag, the depth limit, seen-on-no-other share ([data.md#postgresql](data.md#postgresql)); from v0.3 also the new connections, requests and refusals of the day, each counted when it happens and read per host ([collect.md#limits](collect.md#limits)).
 
-`bigbrotr status collect` shows each stage and names the bottleneck:
+`bigbrotr status collect` says in its first sentence whether collect keeps up and what limits it, or history; with `-v` it shows each stage and names the bottleneck:
 
-```
-$ bigbrotr status collect
-collect   ● running   up 6 d 3 h · last tick 3 s ago
-STAGE     IN FLIGHT         OLDEST  RATE              USE
-sockets   1,744 live        —       10.2 MB/s         read pauses 0 s in 10 min
-                                                      0 relays out of live
-          214 requests      —       59.8 MB/s         █████████▁ 99 % of 60MB/s
-hosts     3 paused          —       —                 11 of 1,240 hosts
-                                                      refused in 24 h
-                                                      0 hold a due request
-                                                      at most 20 connections/s
-permits   live 4.1 MB       —       —                 █▁▁▁▁▁▁▁▁▁ 3 % of 152 MB
-          history 612 MB    —       —                 █████████▁ 96 % of 640 MB
-admission 0.3 MB            8 ms    27,970 events     new 2.1 %
-                                    received/s        verify busy 20 %
-dedupe    fallback 1,204    41 ms   —                 █▁▁▁▁▁▁▁▁▁ 2 % of 50,000
-                                                      map 6,120,334 ids
-                                                      unproven 0.4 % of new
-writer    hot 3 months      1.2 s   —                 cold 41 MB
-                                                      █▁▁▁▁▁▁▁▁▁ 8 % of 512 MB
-chain     epoch 10:42:08Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
-engine    parts 87          —       —                 slow above 300 parts,
-                                                      history stops above 600
-                                                      merges 31 %
-                                                      delayed inserts 0
-wanted    12,408 ids        6 min   2,400 ids/s       █▁▁▁▁▁▁▁▁▁ 1 %
-                                                      of 2,308,752
-derived   id_index, tags    1.4 s   —                 marked days 0
-
-governor  credit 100 % · parts 87 · merges 31 % · wanted 12,408
-chain     0.31 s of the 2 s epoch (16 %)
-lag       admission 0.03 s (p95) · locators 0.9 s (p95) · live 1.9 s behind
-dedupe    answered by the dedupe map 99.6 %
-          repeated bodies 0.02 %
-memory    collect 2.1 of 2.48 GB
-          clickhouse — of 5.49 GB
-          postgres — of 0.27 GB
-bottleneck now: history bandwidth (60MB/s).
-```
+Screens: [status/collect.txt](../../crates/bigbrotr/screens/status/collect.txt), [status/collect-detail.txt](../../crates/bigbrotr/screens/status/collect-detail.txt).
 
 Each cell breaks between its words in its own column, two cells always have a space between them, and the second line of `sockets` is history and that of `permits` the history pool. The bar has ten cells: one for each tenth that has begun, the last one only at the limit. `epoch 10:42:08Z` = the last acknowledged epoch of collect, by the time of its seal: from v0.4 the number of an epoch is that time in milliseconds ([#epoch-number](#epoch-number)), and the view prints it as a time of day (UTC). In a pipe a stage is one record: its name, the four cells, then the other facts of the last cell. `map` = the ids that the dedupe map holds at collect's tick: one read of the map gives this part and `bb_store_dedupe_entries` ([#metrics](#metrics)). The read never waits for the map: a tick that finds the map being written keeps the count of the tick before, in the part and in the gauge; the gauge keeps its last value until the next read. `map —` when the part has no count: a part written before collect counted the map, or a tick before collect's first read of it. The line after `map` gives `unproven` (`unproven_share`): the share of the new events, since collect started or went on after a pause, that lay in no proven range of the map ([collect.md#proven-ranges](collect.md#proven-ranges)), so that a fallback read decided them, or nothing did while its queue was full; `unproven —` before the first new event, or in a part of an older collect. `verify busy` = the time that the threads of the verify pool worked since the tick before, over that time of every thread; `verify busy —` at the first tick of a run, which has no tick before: the bottleneck rule reads a share that is not measured as not busy. `repeated bodies` = the bodies that the chain found stored (`Ack.repeated`, [collect.md#dedupe-map](collect.md#dedupe-map)) over the bodies sent to it, both since the chain started: a pause starts a new chain. The last line answers the question of this file: what limits now. It names no idle resource: no row holds the idle cores or the disk write, and no exit row reads them; a load test report that needs what stays idle is the trigger to add them (#1419). `status --json` carries it as `roles.collect.bottleneck`: a name of the `STAGE` column, `bandwidth`, or `none` ([cli.md#status](cli.md#status)).
 
@@ -810,32 +772,13 @@ Each cell breaks between its words in its own column, two cells always have a sp
 
 So with history work left the answer is always a name of the `STAGE` column, never `bandwidth` or `none`, at any history rate. Why: the checks of [../EXIT.md#v0.3](../EXIT.md#v0.3) row 1 and [../EXIT.md#v1.0](../EXIT.md#v1.0) row 2 judge the minute after a status sample by the name in that sample. A name that only tells the rate of the last minute would fail a correct collect when history falls in the next one: the cold total reaches its quota, or a host pauses.
 
-`bigbrotr status relay <relay>` shows one relay's sockets and limits:
+`bigbrotr relay show <relay>` gives the per-relay row below the facts of the registry, as `now` of its document ([cli.md#relay](cli.md#relay)):
 
-```
-$ bigbrotr status relay wss://relay.example.org
-wss://relay.example.org · relay 912 · paged
-  socket    ● connected
-  live      412 events/s · bucket 1,840 · read pauses today 41 s
-            asks the known kinds
-  history   2.1 MB of credit in flight · 3.40 GB served today
-  host      requests today 8,204 (at most 20 a minute) · refusals today 0
-            no pause
-            new connections this hour 3 of 12 (host 7 of 60)
-  checks    spot checks today 6 passed · 0 failed
-            broad filters served · no depth limit
-  cold      6.2 MB of 32 MB · oldest unconfirmed 2027-05-12 08:50:02 UTC
-  wanted    0 ids
-  invalid   none today
-  silence   0 requests closed after 30 s today
-  no other  0.4 % of the bodies that live made new in the last 24 h
-            came from no other relay
-  written   2027-05-12 08:53:58 UTC
-```
+Screens: [relay/show.txt](../../crates/bigbrotr/screens/relay/show.txt), [relay/show-detail.txt](../../crates/bigbrotr/screens/relay/show-detail.txt).
 
-One group of facts a line, and one mark, that of the socket: `●` connected and `revisit`, `◌` before a probe, `○` `backoff` and `refused`, with the failed attempts, the next one and the last error; under those two the command `bigbrotr relay show 912`, by the number of the relay, because a URL can hold what a shell reads as more than text. `asks` is the kinds of the last live subscription that the relay took ([collect.md#live-filter](collect.md#live-filter)): the kinds of the configuration, the known kinds, the known kinds but the private ones, or all kinds. `written` is the last write of the row. The host line counts what both roles and the CLI asked of the host against the limits of [collect.md#limits](collect.md#limits): `status` runs in a process of its own and sees the counts of the row, so it gives the requests of the day beside the most in any minute, and no rate. The checks line gives the spot checks of the day by result, `not checkable` only when there is one, then what the relay refuses: `broad filters refused`, and with a depth limit `no history before` its time.
+`asks` is the kinds of the last live subscription that the relay took ([collect.md#live-filter](collect.md#live-filter)): the kinds of the configuration, the known kinds, the known kinds but the private ones, or all kinds. `written`, the last row under `-v`, is the last write of the row. The `host` line counts what both roles and the CLI asked of the host against the limits of [collect.md#limits](collect.md#limits): the command runs in a process of its own and sees the counts of the row, so it gives the requests of the day beside the most in any minute, and no rate. The `spot checks` line gives those of the day by result, `not checkable` only when there is one; `serves` says what the relay refuses: `broad filters refused`, and with a depth limit `no history before` its time.
 
-While `seen_on_no_other` is NULL ([#seen-on-no-other](#seen-on-no-other)) the line is `no other  not measured: collect does not ask this relay, or its sample holds fewer than 1,000 ids`, and the document of `--json` carries `null` ([cli.md#json-contract](cli.md#json-contract)). An installation that gets fewer than about 64,000 new bodies from live in 24 h (1,000 × 64; the sample varies with the key) shows this line all the time.
+While `seen_on_no_other` is NULL ([#seen-on-no-other](#seen-on-no-other)) the line `on no other relay` reads `not measured`, because collect does not ask this relay or its sample holds fewer than 1,000 ids, and the document of `--json` carries `null` ([cli.md#json-contract](cli.md#json-contract)). An installation that gets fewer than about 64,000 new bodies from live in 24 h (1,000 × 64; the sample varies with the key) shows this line all the time.
 
 The status page of the web interface shows the same stages ([web.md](web.md)).
 

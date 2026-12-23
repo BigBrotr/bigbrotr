@@ -1,0 +1,10 @@
+$ bigbrotr backup run
+✓ backup 2027-05-16T0911Z (pre-0.5.0) is complete: 96.00 GB written in 1 h 26
+  min
+target      file:///mnt/usb/bigbrotr-backups
+events      12 of 12 partitions copied
+            whole 202612, 202611, 202610 … 9 more
+postgres    14 tables · 41,204 rows · 1.2 MB
+config      no file found
+manifest    12 pieces · 0 of them from earlier backups
+removed     nothing: every backup is in the time that is kept

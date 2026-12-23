@@ -53,17 +53,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
         ],
     ),
     ("identity", &["name", "contact", "nip05", "licence"]),
-    (
-        "census",
-        &[
-            "canary",
-            "write_probe",
-            "directories",
-            "geo_database",
-            "asn_database",
-            "geohash_precision",
-        ],
-    ),
+    ("census", &["write_probe", "geo_database", "asn_database"]),
     (
         "census.publish",
         &["enabled", "relays", "key_file", "extended", "vantage"],
@@ -72,19 +62,18 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
     ("rank.publish", &["enabled", "relays"]),
     (
         "resources",
-        &[
-            "memory",
-            "disk_free_min",
-            "bandwidth",
-            "transfer_per_month",
-            "connections",
-            "new_connections_per_second",
-        ],
+        &["memory", "disk_free_min", "bandwidth", "transfer_per_month"],
     ),
     (
         "serve",
         &["access", "allowed_origins", "trusted_proxies", "surfaces"],
     ),
+];
+
+/// The keys that a person rarely sets: comments at the end of the file, below the name of their table.
+pub(super) const ADVANCED: &[(&str, &[&str])] = &[
+    ("census", &["canary", "directories", "geohash_precision"]),
+    ("resources", &["connections", "new_connections_per_second"]),
 ];
 
 /// The texts of the files that depend on nothing but their inputs.
@@ -131,6 +120,13 @@ fn toml(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
             s.push_str(&kind_lines(answers, draft));
         }
     }
+    s.push_str("\n# advanced: rarely set; to set one, write its line in its table above\n");
+    for (table, names) in ADVANCED {
+        let _ = writeln!(s, "# [{table}]");
+        for name in *names {
+            s.push_str(&key(answers, draft, host, table, name));
+        }
+    }
     s
 }
 
@@ -174,7 +170,7 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
          # this machine: {}{DOT}{} GB RAM ({} GB available){DOT}{}\n\
          # answers: {}\n\
          # same file: {same}\n\
-         # A line that starts with \"#\" shows the default and why. Every key: docs/config.md\n\
+         # A line that starts with \"#\" shows the default and why. The value of every key: bigbrotr config check -v\n\
          # Check a change before a restart: bigbrotr config check\n",
         host.version,
         host.today,
@@ -535,12 +531,12 @@ Another user of this host takes it over with the stack stopped: chown the
 folder and the data folder, set BIGBROTR_UID and BIGBROTR_GID in .env, then
 run ./bigbrotr config env and docker compose up -d.
 
-Documentation of this version: https://bigbrotr.com/docs/{release}/
+Documentation of this version: {docs}
 ",
         instance = one_line(&host.instance),
         version = host.version,
         today = host.today,
-        release = host.release(),
+        docs = host.docs(""),
     )
 }
 

@@ -138,12 +138,14 @@ pub(crate) const PIPE: Style = Style {
     tty: false,
     color: false,
     quiet: false,
+    detail: true,
     width: 80,
 };
 pub(crate) const TTY: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    detail: true,
     width: 80,
 };
 
@@ -211,16 +213,20 @@ async fn stale_collect() {
         first.contains("\nfix\tdocker compose up -d collect\n"),
         "{first}"
     );
-    for part in [
-        text::collect(&v.collect_part(), &PIPE),
-        text::history(&v.history_part(), &PIPE),
+    for (answer, part) in [
+        (
+            "Collect has not started yet: nothing is stored.",
+            text::collect(&v.collect_part(), &PIPE),
+        ),
+        (
+            "History does not go on, because collect does not run.",
+            text::history(&v.history_part(), &PIPE),
+        ),
     ] {
         assert!(
-            part.contains("collect has not given a first tick yet"),
-            "{part}"
-        );
-        assert!(
-            part.contains("\nfix\tdocker compose up -d collect\n"),
+            part.starts_with(&format!(
+                "answer\t{answer}\nfix\tdocker compose up -d collect\n"
+            )),
             "{part}"
         );
     }
@@ -258,7 +264,8 @@ async fn stale_collect() {
 // bottleneck", step 2) and #neg; the bound of a `memory` of 9 GB in the table of #wanted-share.
 #[test]
 fn wanted_against_the_bound_of_the_row() {
-    const HOLDS: &str = "no new NIP-77 session starts until wanted ids are fetched";
+    const HOLDS: &str =
+        " It fetches the ids that it knows before it asks for more. Nothing to do.\n";
     let d = derived();
     let at = |bound: Option<u64>, wanted: i64, credit: i64| {
         let mut g = governor(NOW, Some(part(NOW)));
@@ -272,36 +279,37 @@ fn wanted_against_the_bound_of_the_row() {
         (v.doc.roles.collect.unwrap().bottleneck, stages, credit)
     };
     let full = governor(NOW, None).credit;
+    let full_speed = "answer\tHistory goes on at full speed.";
     for (bound, max) in [(Some(1_142_086), 1_142_086), (None, 5_000_000)] {
         let (bottleneck, stages, credit) = at(bound, max + 1, full);
         assert_eq!(bottleneck, "wanted");
         assert!(stages.contains(&format!("of {max}")), "{stages}");
         let line = format!(
-            "wanted\t{}\tno new NIP-77 session above {max}\twarning:",
+            "to fetch\t{} known ids\tno new NIP-77 list above {max}\twarning:",
             max + 1
         );
         assert!(credit.contains(&line), "{credit}");
-        assert!(credit.contains(HOLDS), "{credit}");
-        assert!(credit.contains("nothing holds the credit."), "{credit}");
-        // A low credit beside it has another cause: the last climb.
-        let (_, _, credit) = at(bound, max + 1, full / 2);
-        assert!(credit.contains("credit 50 % of"), "{credit}");
-        assert!(credit.contains(HOLDS), "{credit}");
         assert!(
-            credit.contains("nothing holds the credit now.\n->\tIt climbs 5 % at each calm tick"),
+            credit.starts_with(&format!("{full_speed}{HOLDS}")),
             "{credit}"
         );
+        // A low speed beside it has another cause: the last climb.
+        let (_, _, credit) = at(bound, max + 1, full / 2);
+        let half = "answer\tHistory goes on at 50 % of its full speed and gets faster.";
+        assert!(credit.starts_with(&format!("{half}{HOLDS}")), "{credit}");
 
         let (bottleneck, _, credit) = at(bound, max, full);
         assert_eq!(bottleneck, "sockets");
-        assert!(!credit.contains(HOLDS), "{credit}");
-        assert!(credit.contains("nothing holds the credit"), "{credit}");
+        assert!(
+            credit.starts_with(&format!("{full_speed} Nothing to do.\n")),
+            "{credit}"
+        );
     }
 }
 
 // Property: `status history` marks exactly the inputs past their threshold, and gives for each cause a sentence and a
-// command; with the cold total at its quota it names the cold rows. Source of truth: docs/spec/cli.md#status (the
-// example: parts 412 and merges 0.94 marked, chain, wanted and disk not) and docs/spec/flow.md#cold-quota.
+// command; with the cold total at its quota it names the old months. Source of truth: the thresholds of
+// docs/spec/flow.md#governor (parts 412 and merges 0.94 are past them, the writes, the ids and the disk not) and docs/spec/flow.md#cold-quota.
 #[test]
 fn history_part_names_what_holds() {
     let d = derived();
@@ -314,15 +322,14 @@ fn history_part_names_what_holds() {
         .filter(|l| l.ends_with("\twarning:"))
         .map(|l| l.split('\t').next().unwrap())
         .collect();
-    assert_eq!(marked, ["parts max", "merges"], "{out}");
+    assert_eq!(marked, ["parts", "merges"], "{out}");
     let checked = out.lines().filter(|l| l.ends_with("\tok")).count();
     assert_eq!(checked, 4, "{out}");
     assert!(
-        out.ends_with(
-            "\n->\tmerges are behind the inserts.\n\
-             ->\tCredit comes back when parts < 150 and merges < 70 %.\n\
-             ->\tUsual cause: an HDD under ClickHouse, or memory below the computed need.\n\
-             fix\tbigbrotr config check\n"
+        out.starts_with(
+            "answer\tHistory waits: the database cannot keep up with the writes, mostly because of a slow disk or too \
+             little memory. Full speed comes back below 150 parts, 70 % of the merge threads and 25 % of the time of \
+             a write.\nfix\tbigbrotr config check\n"
         ),
         "{out}"
     );
@@ -336,16 +343,19 @@ fn history_part_names_what_holds() {
         .filter(|l| l.ends_with("\twarning:"))
         .map(|l| l.split('\t').next().unwrap())
         .collect();
-    assert_eq!(marked, ["cold rows"], "{out}");
+    assert_eq!(marked, ["old months"], "{out}");
     assert!(
-        out.contains("->\tthe cold rows hold history: it waits"),
+        out.starts_with("answer\tHistory waits: the events of old months fill their part"),
         "{out}"
     );
     assert_eq!(v.doc.roles.collect.unwrap().bottleneck, "writer");
 
     let calm = build(&rows(governor(NOW, Some(part(NOW)))), &d, NOW).unwrap();
     let out = text::history(&calm.history_part(), &TTY);
-    assert!(out.ends_with("→ nothing holds the credit.\n"), "{out}");
+    assert!(
+        out.starts_with("History goes on at full speed. Nothing to do.\n"),
+        "{out}"
+    );
 }
 
 // Property: history work is left by `history_done` below `history` or by `wanted` alone, judged on the document's own
@@ -612,14 +622,14 @@ fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) 
 #[test]
 fn history_says_when_traffic_goes_on() {
     let may_10 = DAY_10 / 86_400_000 - 1;
-    let june = "until 2027-06-01 00:00 UTC.";
-    let cap = "the traffic of this month is at its cap: history waits";
-    let live = "live alone uses what the cap leaves of this month: history waits";
+    let june = "until 2027-06-01 00:00 UTC";
+    let cap = "the traffic of this month is at transfer_per_month,";
+    let live = "live alone uses what transfer_per_month leaves,";
     for (day, bytes, want) in [
         (
             may_10,
             [1_000, 4, 60, 4],
-            "history has used the traffic of today: it goes on at 00:00 UTC.".to_owned(),
+            "it has used the traffic of today, and goes on at 00:00 UTC".to_owned(),
         ),
         (may_10, [2_100, 0, 0, 0], format!("{cap} {june}")),
         (may_10, [2_000, 0, 0, 0], format!("{cap} {june}")),
@@ -630,31 +640,34 @@ fn history_says_when_traffic_goes_on() {
         (
             may_10,
             [1_900, 10, 0, 10],
-            format!("{live}, at this pace {june}"),
+            format!("{live} at this pace {june}"),
         ),
         (
             may_10,
             [1_900, 90, 0, 100],
-            "live alone uses more than the cap gives: history waits until live takes less."
-                .to_owned(),
+            "live alone uses more traffic than transfer_per_month gives".to_owned(),
         ),
         // As much live as each day of June gives, 66 GB and a rest.
         (
             may_10,
             [2_100, 67, 0, 67],
-            "live alone uses more than the cap gives: history waits until live takes less."
-                .to_owned(),
+            "live alone uses more traffic than transfer_per_month gives".to_owned(),
         ),
     ] {
         let out = capped(day, bytes);
-        assert!(out.contains(&format!("\n->\t{want}\n")), "{bytes:?}: {out}");
-        let quota = out.lines().find(|l| l.starts_with("transfer\t")).unwrap();
+        assert!(
+            out.starts_with(&format!("answer\tHistory waits: {want}. A higher")),
+            "{bytes:?}: {out}"
+        );
+        let quota = out.lines().find(|l| l.starts_with("traffic\t")).unwrap();
         assert!(quota.ends_with("\twarning:"), "{quota}");
         assert!(!quota.contains("waits at 0 MB"), "{quota}");
     }
     let out = capped(may_10, [1_000, 4, 40, 4]);
-    assert!(!out.contains("traffic"), "{out}");
-    assert!(out.ends_with("->\tnothing holds the credit.\n"), "{out}");
+    assert!(
+        out.starts_with("answer\tHistory goes on at full speed. Nothing to do.\n"),
+        "{out}"
+    );
 }
 
 // Property: `status disk` never gives an old reading as the state of now: it says how old the reading is, and with a
@@ -685,7 +698,7 @@ fn disk_part_says_what_is_old() {
     assert!(!job.contains("\tread "), "{job}");
     assert!(job.contains(fix) && !job.contains("within 60 s"), "{job}");
     let never = text(1_000, None);
-    assert!(never.contains("\ncollect\tno state\t"), "{never}");
+    assert!(never.contains(" Collect has not started yet: "), "{never}");
     assert!(
         never.contains(fix) && !never.contains("within 60 s"),
         "{never}"
@@ -756,18 +769,19 @@ async fn renders_from_document() {
             }
         }
         let first = text::status(&v.doc, &TTY);
-        assert!(first.contains("1,642 of 1,812 relays live"), "{first}");
+        assert!(first.contains("1,642 of 1,812 relays answer"), "{first}");
         let stages = text::collect(&v.collect_part(), &TTY);
         assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
     }
-    let doc = relay(&url, &relay_url, d.collect.cold_per_relay, true)
+    let now = relay_now(&url, &relay_url, d.collect.cold_per_relay, NOW)
         .await
-        .ok()
         .unwrap();
-    let saved: RelayDoc = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let doc = crate::relay::RelayShown {
+        relay: crate::render::examples::golden("relay"),
+        now,
+    };
     for style in [PIPE, TTY] {
-        let out = text::relay(&saved, &style);
-        assert_eq!(out, text::relay(&doc, &style));
+        let out = saved(&doc, |doc| crate::render::relay::relay(doc, &style));
         assert!(
             !out.chars()
                 .any(|c| c.is_control() && c != '\n' && c != '\t'),
@@ -777,22 +791,12 @@ async fn renders_from_document() {
         assert!(out.contains("\\u{001b}[31mred\\u{202e}txt"), "{out}");
         assert!(out.contains("bad\\u{0007}sig 2"), "{out}");
     }
-    assert!(matches!(
-        relay(
-            &url,
-            &canonical("wss://no.such.example.org").unwrap(),
-            1,
-            true
-        )
-        .await,
-        Err(Failed::NoRelay(_))
-    ));
+    // A relay of the registry with no row yet, and a URL of no relay.
     let added = canonical("wss://added.example.org").unwrap();
     db.store().relay_id(&added, "operator").await.unwrap();
-    assert!(matches!(
-        relay(&url, &added, 1, true).await,
-        Err(Failed::NoRelayRow { url, collects: true }) if url == added.as_str()
-    ));
+    for none in [added, canonical("wss://no.such.example.org").unwrap()] {
+        assert_eq!(relay_now(&url, &none, 1, NOW).await.unwrap(), None);
+    }
 }
 
 // Property (`status::seen_days`): `events_today` and `events_yesterday` are the new events of the two UTC days of the
@@ -1080,7 +1084,7 @@ fn not_read_lines() {
     let history = v.history_part();
     assert_eq!(history.held_by, []);
     let credit = text::history(&history, &PIPE);
-    for input in ["parts", "merges", "chain", "delayed"] {
+    for input in ["parts", "merges", "writes", "slowed"] {
         assert!(
             line(&credit, input).contains("not read"),
             "{input}: {credit}"

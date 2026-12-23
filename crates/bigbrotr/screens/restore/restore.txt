@@ -1,0 +1,26 @@
+$ bigbrotr restore pre-0.5.0
+✓ backup 2027-05-16T0911Z (pre-0.5.0) is restored; next:
+    mv bigbrotr.toml.restored bigbrotr.toml
+    bigbrotr config env && docker compose up -d
+    bigbrotr doctor
+config      bigbrotr.toml.restored is the file of the backup: compare it first
+publish     off after a restore: NIP-66, NIP-85
+            to publish again: enabled = true in [census.publish], [rank.publish]
+schema      clickhouse 0012 · postgres 0008
+            the first start brings both to this release
+postgres    14 tables · 41,204 rows
+events      88 partitions · 857,204,118 rows
+sightings   88 partitions · 8,301,557,004 rows
+sessions    1 partition · 88,120,411 rows
+cursors     41 of 3,604 moved back to what the sessions prove
+relays      2 copied to clickhouse · 0 copied to postgres
+numbers     the next relay is 19413, not 19410
+sample      100,000 events checked: every id and signature is right ✓
+orphans     1,204 events with no sighting in the backup removed
+            they came while it was written; collect fetches them again
+indexes     no backup holds them: maintain builds each one again, id_index
+            first and by_arrival last; until then a search that misses says
+            "index incomplete", never "not found"
+            to build one now: bigbrotr rebuild <index>
+            2 insert days marked for them
+            statistics after them: kind_day, relay_day, author_day … 1 more

@@ -1,10 +1,10 @@
 //! `bigbrotr status relays` (docs/spec/cli.md#status, "Parts"): the relays that collect does not read live now, in
 //! three groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
 
-use super::super::form::{age_between, count, counted, minute, word};
+use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
-use super::{LABEL, last_tick, no_state, relays as relay_count, runs, start, state_mark};
+use super::{LABEL, NO_COLLECT, last_tick, relays as relay_count, runs, start};
 use crate::cli::Style;
 use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, RevisitReason};
 
@@ -13,25 +13,15 @@ const SHOWN: usize = 10;
 
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
-    match doc.collect {
-        None => no_state(&mut s, doc.collects),
-        Some(state) if !runs(state) => {
-            let tick = last_tick(doc.heartbeat_age_s.unwrap_or(0));
-            let last = vec![format!("{tick}, its last sockets:")];
-            s.state("collect", state_mark(state), &word(&state), &[last]);
-            s.fix(LABEL, &start("collect"));
-        }
-        Some(_) => {}
-    }
-    let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
+    answer(&mut s, doc, style);
     // The pause of a host holds for the census too; the other two groups are of the sockets of collect.
     if doc.collects {
         group(
             &mut s,
             style,
-            "revisit",
+            "daily",
             &format!(
-                "{} without a live socket, read once a day",
+                "{} read once a day",
                 relay_count(style, n(doc.revisit.len()))
             ),
             doc.revisit.iter().map(revisit),
@@ -40,7 +30,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     group(
         &mut s,
         style,
-        "paused",
+        "waiting",
         &counted(
             style,
             n(doc.paused.len()),
@@ -53,7 +43,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
         group(
             &mut s,
             style,
-            "backoff",
+            "down",
             &format!(
                 "{} after a failed connection",
                 relay_count(style, n(doc.backoff.len()))
@@ -61,14 +51,67 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
             doc.backoff.iter().map(|b| backoff(style, b, doc.as_of_ms)),
         );
     }
-    s.row(
-        "more",
-        &[vec![
-            "bigbrotr status relay <relay>".to_owned(),
-            "bigbrotr relay show <relay>".to_owned(),
-        ]],
-    );
+    s.row("more", &[vec!["bigbrotr relay show <relay>".to_owned()]]);
     s.end()
+}
+
+fn n(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+/// How many relays are not read live, and why.
+fn answer(s: &mut Screen<'_>, doc: &RelaysDoc, style: &Style) {
+    if !doc.collects {
+        s.answer::<&str>(NO_COLLECT, &[]);
+        return;
+    }
+    let Some(state) = doc.collect else {
+        s.answer(
+            "Collect has not started yet: it reads no relay.",
+            &start("collect"),
+        );
+        return;
+    };
+    if !runs(state) {
+        let tick = last_tick(doc.heartbeat_age_s.unwrap_or(0));
+        s.answer(
+            &format!("Collect does not run: it reads no relay. The lists are of its {tick}."),
+            &start("collect"),
+        );
+        return;
+    }
+    let hosts = |state: PauseState| {
+        let of = doc.paused.iter().filter(|p| p.state == state);
+        of.map(|p| n(p.relays.len())).sum::<u64>()
+    };
+    let parts = [
+        (
+            n(doc.revisit.len()),
+            "is read once a day",
+            "are read once a day",
+        ),
+        (hosts(PauseState::Paused), "waits", "wait"),
+        (hosts(PauseState::Refusing), "refuses", "refuse"),
+        (n(doc.backoff.len()), "is down", "are down"),
+    ];
+    let all: u64 = parts.iter().map(|(n, ..)| n).sum();
+    if all == 0 {
+        s.answer::<&str>("Every relay is read live. Nothing to do.", &[]);
+        return;
+    }
+    let named: Vec<String> = parts
+        .into_iter()
+        .filter(|(n, ..)| *n > 0)
+        .map(|(n, one, many)| counted(style, n, one, many))
+        .collect();
+    s.answer::<&str>(
+        &format!(
+            "{} not read live now: {}. Nothing to do: each is asked again by itself.",
+            counted(style, all, "relay is", "relays are"),
+            named.join(", ")
+        ),
+        &[],
+    );
 }
 
 /// A name and the facts beside it.
@@ -98,21 +141,23 @@ fn group(
         s.name(&format!("  {name}"), &facts);
     }
     if len > SHOWN {
-        let more = count(style, u64::try_from(len - SHOWN).unwrap_or(u64::MAX));
+        let more = count(style, n(len - SHOWN));
         s.line(&format!("  {more} more: bigbrotr status relays --json"));
     }
 }
 
 fn revisit(r: &Revisit) -> Item {
     let reason = match r.reason {
-        RevisitReason::LiveBudgetOrAddressCap => "beyond the live budget or the per-address cap",
+        RevisitReason::LiveBudgetOrAddressCap => {
+            "over the limit of live relays, or of live relays at one address"
+        }
     };
     (inert(&r.url), vec![reason.to_owned()])
 }
 
 fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {
     let mut facts = vec![match p.state {
-        PauseState::Paused => "paused (rate limit)".to_owned(),
+        PauseState::Paused => "waits (rate limit)".to_owned(),
         PauseState::Refusing => "refuses this installation".to_owned(),
     }];
     facts.extend(p.reasons.iter().map(|r| inert_field(style, r)));
@@ -121,8 +166,7 @@ fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {
         p.refused_since_ms
             .map(|since| format!("since {} UTC", minute(since))),
     );
-    let of_host = u64::try_from(p.relays.len()).unwrap_or(u64::MAX);
-    facts.push(relay_count(style, of_host));
+    facts.push(relay_count(style, n(p.relays.len())));
     (inert(&p.host), facts)
 }
 

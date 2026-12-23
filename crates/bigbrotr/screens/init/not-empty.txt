@@ -1,0 +1,4 @@
+$ bigbrotr init
+error: found bigbrotr.toml, .env, secrets/
+init never overwrites. To start again:
+  mkdir ../bigbrotr-new && cd ../bigbrotr-new

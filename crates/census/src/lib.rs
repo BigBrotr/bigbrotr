@@ -35,7 +35,7 @@ use bigbrotr_core::doc::Document;
 /// `bigbrotr census`, the role (docs/spec/cli.md#short-commands): no argument besides the global options.
 #[derive(clap::Subcommand, Debug)]
 pub enum CensusCmd {
-    /// Keep the relay registry: checks, health, discovery, NIP-66 (docs/spec/census.md)
+    /// Keep the relay registry: checks, health, discovery, NIP-66
     Census,
 }
 

@@ -28,11 +28,10 @@ use bigbrotr_core::doc::{
     Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus, CollectRelays,
     CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag, MaintainStatus,
     Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, Seen, SetupGap, SetupId,
-    SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState, VerifyCycle,
+    SetupState, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState, VerifyCycle,
     every_key_required,
 };
 use bigbrotr_core::pace::HOST_PER_HOUR;
-use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
 use bigbrotr_store::Error;
@@ -746,20 +745,12 @@ impl View {
     }
 }
 
-/// `bigbrotr.status.relay/1`: the status row of one relay, as `status relay <relay>` prints it.
+/// `now` of `relay show --json`: what collect does with one relay now, from its status row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub(crate) struct RelayDoc {
-    pub(crate) format: RelayFormat,
-    pub(crate) ok: bool,
-    /// The canonical URL (URL rules v1).
-    pub(crate) url: String,
-    pub(crate) relay: i32,
+#[schemars(transform = every_key_required)]
+pub(crate) struct RelayNow {
     /// The last write of the row, Unix ms.
     pub(crate) at_ms: i64,
-    /// The socket state: `probe`, `connected`, `backoff`, `refused` or `revisit`.
-    pub(crate) socket: String,
-    /// `nip77`, `paged` or `live`; null before a probe.
-    pub(crate) class: Option<String>,
     pub(crate) attempts: i32,
     pub(crate) next_attempt_ms: Option<i64>,
     /// The text of the last error; it can hold bytes of the relay.
@@ -841,24 +832,12 @@ fn spot_checks(day: &serde_json::Value) -> BTreeMap<String, u64> {
     sums
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(crate) enum RelayFormat {
-    #[serde(rename = "bigbrotr.status.relay/1")]
-    V1,
-}
-
-impl RelayDoc {
+impl RelayNow {
     /// `cold_per_relay`: the quota of the file (`Collect::cold_per_relay`).
-    pub(crate) fn of(url: &str, r: &RelayStatus, cold_per_relay: u64, host: HostDoc) -> RelayDoc {
+    fn of(r: &RelayStatus, cold_per_relay: u64, host: HostDoc) -> RelayNow {
         let t = &r.tick;
-        RelayDoc {
-            format: RelayFormat::V1,
-            ok: true,
-            url: url.to_owned(),
-            relay: t.relay,
+        RelayNow {
             at_ms: unix_ms(r.at),
-            socket: t.socket.as_str().to_owned(),
-            class: t.class.map(|c| c.as_str().to_owned()),
             attempts: t.attempts,
             next_attempt_ms: t.next_attempt.map(unix_ms),
             last_error: t.last_error.clone(),
@@ -890,12 +869,6 @@ pub(crate) enum Failed {
     Unread(Unread, &'static str),
     /// The views gave no counts of the census.
     Counts(LookupError),
-    NoRelay(String),
-    /// A relay of the registry with no `relay_status` row of now: collect has not written it yet, or none is to run.
-    NoRelayRow {
-        url: String,
-        collects: bool,
-    },
 }
 
 /// The view of the database of `postgres_url` at `now_ms`.
@@ -916,34 +889,23 @@ pub(crate) async fn view(
     build(&rows, derived, now_ms).map_err(|why| Failed::Unread(why, writer))
 }
 
-/// The row of the relay of `url`. Only a URL of no relay is "not found": a relay with no row yet cannot answer, and
-/// neither can one whose row an earlier file's collect left where none runs (`collects`).
-async fn relay(
+/// What collect does now with the relay of `url`; `None` while it has written no row for it.
+pub(crate) async fn relay_now(
     postgres_url: &str,
     url: &RelayUrl,
     cold_per_relay: u64,
-    collects: bool,
-) -> Result<RelayDoc, Failed> {
-    let c = Coordination::connect(postgres_url)
-        .await
-        .map_err(Failed::Store)?;
-    let now_ms = crate::date::now_ms();
-    match c.relay(url).await.map_err(Failed::Store)? {
-        RelayLookup::Row(r) if collects => {
-            let host = c.url_host(url, instant(now_ms)).await;
-            // `None` is a host with no relay: this one left the registry between the two reads.
-            let Some((counts, host)) = host.map_err(Failed::Store)? else {
-                return Err(Failed::NoRelay(url.as_str().to_owned()));
-            };
-            let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
-            Ok(RelayDoc::of(url.as_str(), &r, cold_per_relay, host))
-        }
-        RelayLookup::NoRelay => Err(Failed::NoRelay(url.as_str().to_owned())),
-        RelayLookup::Row(_) | RelayLookup::NoRow => {
-            let url = url.as_str().to_owned();
-            Err(Failed::NoRelayRow { url, collects })
-        }
-    }
+    now_ms: i64,
+) -> Result<Option<RelayNow>, Error> {
+    let c = Coordination::connect(postgres_url).await?;
+    let RelayLookup::Row(row) = c.relay(url).await? else {
+        return Ok(None);
+    };
+    // `None` is a host with no relay: this one left the registry between the two reads.
+    let host = c.url_host(url, instant(now_ms)).await?;
+    Ok(host.map(|(counts, host)| {
+        let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
+        RelayNow::of(&row, cold_per_relay, host)
+    }))
 }
 
 /// The relays out of live at the time of the view `v`. `only`: the URLs of an explicit `[collect] relays` list.
@@ -976,11 +938,6 @@ enum Source {
         part: Part,
         limits: Box<(Config, Derived)>,
     },
-    Relay {
-        url: RelayUrl,
-        cold_per_relay: u64,
-        collects: bool,
-    },
     /// The census counts, from both engines, with the canary pool of the file and what it turns on.
     Census {
         clickhouse: String,
@@ -1008,7 +965,6 @@ enum Reading {
     Relays(Box<relays::RelaysDoc>),
     Disk(Box<parts::DiskDoc>),
     Backup(Box<backup::BackupDoc>),
-    Relay(Box<RelayDoc>),
     Census(Box<bigbrotr_census::status::CensusStatusDoc>),
 }
 
@@ -1039,20 +995,6 @@ impl Source {
                     outward: crate::census::outward(&config),
                 })
             }
-            Some(StatusPart::Relay { relay }) => {
-                let url = crate::cli::relay_reference(&relay, out)?;
-                // The quota of one relay is a part of the cold total of the file (docs/spec/flow.md#cold-quota).
-                let derived = crate::derived(
-                    global,
-                    out,
-                    "status relay has no cold quota to compare with",
-                )?;
-                Ok(Source::Relay {
-                    url,
-                    cold_per_relay: derived.collect.cold_per_relay,
-                    collects: derived.collects,
-                })
-            }
         }
     }
 
@@ -1080,13 +1022,6 @@ impl Source {
                     Part::Backup => Reading::Backup(Box::new(v.backup_part())),
                 })
             }
-            Source::Relay {
-                url,
-                cold_per_relay,
-                collects,
-            } => relay(postgres_url, url, *cold_per_relay, *collects)
-                .await
-                .map(|doc| Reading::Relay(Box::new(doc))),
             Source::Census {
                 clickhouse,
                 pools,
@@ -1125,7 +1060,6 @@ impl Reading {
             Reading::Relays(d) => give(d, |style| text::relays_part(d, style), out, again),
             Reading::Disk(d) => give(d, |style| text::disk(d, style), out, again),
             Reading::Backup(d) => give(d, |style| text::backup_part(d, style), out, again),
-            Reading::Relay(d) => give(d, |style| text::relay(d, style), out, again),
             Reading::Census(d) => give(
                 d,
                 |style| crate::render::census::status(d, style),
@@ -1140,7 +1074,7 @@ impl Reading {
 /// part of the census asks ClickHouse. `--watch` reads and prints again every 2 s until Ctrl-C: a reading that fails
 /// after one that did not prints its problem, and the next one is tried.
 pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
-    let ready = crate::postgres_url("status reads the status rows in PostgreSQL")
+    let ready = crate::postgres_url()
         .map_err(|failure| failure.print(out))
         .and_then(|pg| Source::of(args.part, global, out).map(|source| (pg, source)))
         .and_then(|(pg, source)| crate::runtime(out).map(|runtime| (pg, source, runtime)));
@@ -1193,42 +1127,6 @@ impl Failed {
                 "collect",
                 writer,
                 format!("stages.collect: {}", crate::render::inert(why)),
-            )
-            .print(out),
-            Failed::NoRelay(url) => Failure::not_found(
-                Sought::Relay,
-                "no relay has this URL".into(),
-                format!(
-                    "{}: no relay of the registry has this URL",
-                    crate::render::inert(url)
-                ),
-                vec!["bigbrotr relay list".into()],
-            )
-            .print(out),
-            Failed::NoRelayRow {
-                url,
-                collects: false,
-            } => Failure::unavailable(
-                ProblemType::NoStatus,
-                "no collect runs, so this relay has no status".into(),
-                format!(
-                    "{}: every kind of the configuration is skip; the census measures the relay",
-                    crate::render::inert(url)
-                ),
-                vec![format!(
-                    "bigbrotr relay show {}",
-                    shell_word(&crate::render::inert(url))
-                )],
-            )
-            .print(out),
-            Failed::NoRelayRow { url, .. } => Failure::unavailable(
-                ProblemType::NoStatus,
-                "collect has not written the status row of this relay yet".into(),
-                format!(
-                    "{}: the relay is in the registry, and collect has written no row for it yet",
-                    crate::render::inert(url)
-                ),
-                vec!["docker compose up -d collect".into()],
             )
             .print(out),
         }

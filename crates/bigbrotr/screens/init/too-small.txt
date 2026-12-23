@@ -1,0 +1,11 @@
+$ bigbrotr init
+bigbrotr init 0.3.0 · this folder becomes an installation
+this machine   2 cores · 4.0 GB RAM, 3.4 GB available
+data folder    ./data on /dev/sda2 (ext4, SSD) · 466 GB free
+network rate   3.0 M new events a day (seed list of 2027-01-20)
+error: BigBrotr does not run on this machine
+3.4 GB of memory available, and the smallest supported memory is 6GB.
+The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD
+(https://bigbrotr.com/docs/0.3/requirements). Nothing was written.
+To prepare the files here for another host:
+  bigbrotr init --force

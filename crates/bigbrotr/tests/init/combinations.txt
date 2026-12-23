@@ -225,25 +225,25 @@ without 3 4 13 14 19 20 21
  24 "10002" = "meta"                     # relay list metadata
  25 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --store nothing
-without 3 4 13 14 19 52 55 56
+without 3 4 13 14 19 49 52 66
   3 # answers: relays discovered · store nothing · since all · memory 6GB
   4 # same file: bigbrotr init --yes --store nothing
  13 # provenance = "all"                 # "off": no sightings; saves disk, NIP-77 history costs more
  14 default = "skip"                     # store no event: collect does not run, and the census measures the relays
  19 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 52 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 55 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 56 # connections = "auto"               # the sockets of collect, which does not run
+ 49 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 52 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 66 # connections = "auto"               # the sockets of collect, which does not run
 ## --store nothing --provenance off
-without 3 4 13 14 19 52 55 56
+without 3 4 13 14 19 49 52 66
   3 # answers: relays discovered · store nothing · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --store nothing --provenance off
  13 provenance = "off"                   # no sightings; saves disk, NIP-77 history costs more
  14 default = "skip"                     # store no event: collect does not run, and the census measures the relays
  19 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 52 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 55 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 56 # connections = "auto"               # the sockets of collect, which does not run
+ 49 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 52 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 66 # connections = "auto"               # the sockets of collect, which does not run
 ## --store nothing --encrypted full
 without 3 4 14 19
   3 # answers: relays discovered · store nothing · encrypted full · since all · memory 11GB
@@ -262,7 +262,7 @@ without 3 4 13 14 19
  20 "5" = "lean"                         # deletion requests: keep current state honest
  21 "62" = "lean"                        # vanish requests: keep current state honest
 ## --store nothing --kinds 0,3,10002,30000-30099
-without 3 4 13 14 19 20 21 52 55 56
+without 3 4 13 14 19 20 21 49 52 66
   3 # answers: relays discovered · store nothing · kinds 0,3,10002,30000-30099 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --store nothing --kinds 0,3,10002,30000-30099
  13 # provenance = "all"                 # "off": no sightings; saves disk, NIP-77 history costs more
@@ -272,11 +272,11 @@ without 3 4 13 14 19 20 21 52 55 56
  21 "3" = "skip"                         # follow list
  22 "10002" = "skip"                     # relay list metadata
  23 "30000-30099" = "skip"               # kinds 30000 to 30099
- 54 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 57 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 58 # connections = "auto"               # the sockets of collect, which does not run
+ 51 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 54 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 68 # connections = "auto"               # the sockets of collect, which does not run
 ## --store nothing --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 13 14 19 20 21 52 55 56
+without 3 4 13 14 19 20 21 49 52 66
   3 # answers: relays discovered · store nothing · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --store nothing --kinds 0,3,10002,30000-30099 --provenance off
  13 provenance = "off"                   # no sightings; saves disk, NIP-77 history costs more
@@ -286,9 +286,9 @@ without 3 4 13 14 19 20 21 52 55 56
  21 "3" = "skip"                         # follow list
  22 "10002" = "skip"                     # relay list metadata
  23 "30000-30099" = "skip"               # kinds 30000 to 30099
- 54 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 57 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 58 # connections = "auto"               # the sockets of collect, which does not run
+ 51 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 54 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 68 # connections = "auto"               # the sockets of collect, which does not run
 ## --store nothing --kinds 0,3,10002,30000-30099 --encrypted full
 without 3 4 14 19 20 21
   3 # answers: relays discovered · store nothing · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 11GB
@@ -541,25 +541,25 @@ without 3 4 34 35 40 41 42
  45 "10002" = "meta"                     # relay list metadata
  46 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relays seeds:20 --store nothing
-without 3 4 34 35 40 73 76 77
+without 3 4 34 35 40 70 73 87
   3 # answers: relays seeds:20 · store nothing · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store nothing
  34 # provenance = "all"                 # "off": no sightings; saves disk, NIP-77 history costs more
  35 default = "skip"                     # store no event: collect does not run, and the census measures the relays
  40 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 73 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 76 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 77 # connections = "auto"               # the sockets of collect, which does not run
+ 70 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 73 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 87 # connections = "auto"               # the sockets of collect, which does not run
 ## --relays seeds:20 --store nothing --provenance off
-without 3 4 34 35 40 73 76 77
+without 3 4 34 35 40 70 73 87
   3 # answers: relays seeds:20 · store nothing · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store nothing --provenance off
  34 provenance = "off"                   # no sightings; saves disk, NIP-77 history costs more
  35 default = "skip"                     # store no event: collect does not run, and the census measures the relays
  40 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 73 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 76 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 77 # connections = "auto"               # the sockets of collect, which does not run
+ 70 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 73 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 87 # connections = "auto"               # the sockets of collect, which does not run
 ## --relays seeds:20 --store nothing --encrypted full
 without 3 4 35 40
   3 # answers: relays seeds:20 · store nothing · encrypted full · since all · memory 6GB
@@ -578,7 +578,7 @@ without 3 4 34 35 40
  41 "5" = "lean"                         # deletion requests: keep current state honest
  42 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relays seeds:20 --store nothing --kinds 0,3,10002,30000-30099
-without 3 4 34 35 40 41 42 73 76 77
+without 3 4 34 35 40 41 42 70 73 87
   3 # answers: relays seeds:20 · store nothing · kinds 0,3,10002,30000-30099 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store nothing --kinds 0,3,10002,30000-30099
  34 # provenance = "all"                 # "off": no sightings; saves disk, NIP-77 history costs more
@@ -588,11 +588,11 @@ without 3 4 34 35 40 41 42 73 76 77
  42 "3" = "skip"                         # follow list
  43 "10002" = "skip"                     # relay list metadata
  44 "30000-30099" = "skip"               # kinds 30000 to 30099
- 75 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 78 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 79 # connections = "auto"               # the sockets of collect, which does not run
+ 72 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 75 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 89 # connections = "auto"               # the sockets of collect, which does not run
 ## --relays seeds:20 --store nothing --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 34 35 40 41 42 73 76 77
+without 3 4 34 35 40 41 42 70 73 87
   3 # answers: relays seeds:20 · store nothing · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store nothing --kinds 0,3,10002,30000-30099 --provenance off
  34 provenance = "off"                   # no sightings; saves disk, NIP-77 history costs more
@@ -602,9 +602,9 @@ without 3 4 34 35 40 41 42 73 76 77
  42 "3" = "skip"                         # follow list
  43 "10002" = "skip"                     # relay list metadata
  44 "30000-30099" = "skip"               # kinds 30000 to 30099
- 75 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 78 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 79 # connections = "auto"               # the sockets of collect, which does not run
+ 72 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 75 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 89 # connections = "auto"               # the sockets of collect, which does not run
 ## --relays seeds:20 --store nothing --kinds 0,3,10002,30000-30099 --encrypted full
 without 3 4 35 40 41 42
   3 # answers: relays seeds:20 · store nothing · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 6GB
@@ -857,25 +857,25 @@ without 3 4 13 14 19 20 21
  24 "10002" = "meta"                     # relay list metadata
  25 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store nothing
-without 3 4 13 14 19 52 55 56
+without 3 4 13 14 19 49 52 66
   3 # answers: relays wss://relay.example.org · store nothing · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store nothing
  13 # provenance = "all"                 # "off": no sightings; saves disk, NIP-77 history costs more
  14 default = "skip"                     # store no event: collect does not run, and the census measures the relays
  19 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 52 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 55 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 56 # connections = "auto"               # the sockets of collect, which does not run
+ 49 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 52 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 66 # connections = "auto"               # the sockets of collect, which does not run
 ## --relay wss://relay.example.org --store nothing --provenance off
-without 3 4 13 14 19 52 55 56
+without 3 4 13 14 19 49 52 66
   3 # answers: relays wss://relay.example.org · store nothing · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store nothing --provenance off
  13 provenance = "off"                   # no sightings; saves disk, NIP-77 history costs more
  14 default = "skip"                     # store no event: collect does not run, and the census measures the relays
  19 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 52 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 55 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 56 # connections = "auto"               # the sockets of collect, which does not run
+ 49 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 52 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 66 # connections = "auto"               # the sockets of collect, which does not run
 ## --relay wss://relay.example.org --store nothing --encrypted full
 without 3 4 14 19
   3 # answers: relays wss://relay.example.org · store nothing · encrypted full · since all · memory 6GB
@@ -894,7 +894,7 @@ without 3 4 13 14 19
  20 "5" = "lean"                         # deletion requests: keep current state honest
  21 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relay wss://relay.example.org --store nothing --kinds 0,3,10002,30000-30099
-without 3 4 13 14 19 20 21 52 55 56
+without 3 4 13 14 19 20 21 49 52 66
   3 # answers: relays wss://relay.example.org · store nothing · kinds 0,3,10002,30000-30099 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store nothing --kinds 0,3,10002,30000-30099
  13 # provenance = "all"                 # "off": no sightings; saves disk, NIP-77 history costs more
@@ -904,11 +904,11 @@ without 3 4 13 14 19 20 21 52 55 56
  21 "3" = "skip"                         # follow list
  22 "10002" = "skip"                     # relay list metadata
  23 "30000-30099" = "skip"               # kinds 30000 to 30099
- 54 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 57 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 58 # connections = "auto"               # the sockets of collect, which does not run
+ 51 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 54 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 68 # connections = "auto"               # the sockets of collect, which does not run
 ## --relay wss://relay.example.org --store nothing --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 13 14 19 20 21 52 55 56
+without 3 4 13 14 19 20 21 49 52 66
   3 # answers: relays wss://relay.example.org · store nothing · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store nothing --kinds 0,3,10002,30000-30099 --provenance off
  13 provenance = "off"                   # no sightings; saves disk, NIP-77 history costs more
@@ -918,9 +918,9 @@ without 3 4 13 14 19 20 21 52 55 56
  21 "3" = "skip"                         # follow list
  22 "10002" = "skip"                     # relay list metadata
  23 "30000-30099" = "skip"               # kinds 30000 to 30099
- 54 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
- 57 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
- 58 # connections = "auto"               # the sockets of collect, which does not run
+ 51 memory = "6GB"                       # the whole installation; computed need for these answers: 2.1 GB; the smallest supported memory
+ 54 # transfer_per_month = "0"           # "0" = no limit; collect does not run, so nothing counts
+ 68 # connections = "auto"               # the sockets of collect, which does not run
 ## --relay wss://relay.example.org --store nothing --kinds 0,3,10002,30000-30099 --encrypted full
 without 3 4 14 19 20 21
   3 # answers: relays wss://relay.example.org · store nothing · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 6GB

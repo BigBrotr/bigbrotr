@@ -1,0 +1,10 @@
+$ bigbrotr migrate
+✓ clickhouse 0014_tags_codec applied
+backup  pre-0.5.0 of 2027-05-18T0911Z ✓
+rewrite 0014_tags_codec waiting
+  bigbrotr migrate --confirm=0014_tags_codec
+rewrite 0014_tags_codec running
+  progress: bigbrotr status
+rewrite 0014_tags_codec done
+rewrite 0014_tags_codec failed
+✓ applied · schema clickhouse 0014 · postgres 0009

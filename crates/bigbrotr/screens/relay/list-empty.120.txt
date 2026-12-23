@@ -1,0 +1,6 @@
+$ bigbrotr relay list --search zebra
+URL  STATE  HEALTH  CLASS  OPEN P50  SEEN 30D  ON NO OTHER
+0 matching
+collected 1,482 on 1,103 addresses and 58 CDN addresses · known 21,604
+wait (rate limit) 9 · refuse this installation 3
+candidates 1,184 (--candidates) · aliases 27 (--aliases)

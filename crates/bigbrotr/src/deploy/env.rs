@@ -382,7 +382,7 @@ fn read(toml: &str, (memory, split): Shares) -> Result<Input, Refusal> {
     let password = |why: String| {
         Refusal::new(
             format!("the secret file {} cannot be used: {why}", admin.display()),
-            "bigbrotr init --secrets writes a missing one; its file rules: docs/spec/security.md#secrets",
+            "bigbrotr init --secrets writes a missing one",
         )
     };
     let secret = read_secret(admin).map_err(|why| password(why.to_string()))?;
@@ -391,8 +391,7 @@ fn read(toml: &str, (memory, split): Shares) -> Result<Input, Refusal> {
     let npub = crate::key::npub_of(key).map_err(|why| {
         Refusal::new(
             format!("the secret file {IDENTITY} cannot be used: {why}"),
-            "bigbrotr key import identity <file>, with your copy of the key; its file rules: \
-             docs/spec/security.md#secrets",
+            "bigbrotr key import identity <file>, with your copy of the key",
         )
     })?;
     let there = |name: &str| Path::new("secrets").join(name).is_file();
@@ -491,7 +490,7 @@ impl Machine {
             url => Some(Address::parse(url).map_err(|e| {
                 Refusal::new(
                     e.to_string(),
-                    "correct BIGBROTR_BACKUP_URL in .env (docs/spec/deploy.md#backup)",
+                    "correct BIGBROTR_BACKUP_URL in .env: file:///<folder> or s3://<bucket>/<prefix>",
                 )
             })?),
         };
@@ -647,7 +646,7 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
     let mut lines = vec![
         format!("{FILES}={files}"),
         format!(
-            "{:<44}# the memory limits in bytes, from memory (config.md#shares)",
+            "{:<44}# the memory limits in bytes, from memory: bigbrotr config check",
             limit("CLICKHOUSE", split.clickhouse)
         ),
         limit("POSTGRES", split.postgres),

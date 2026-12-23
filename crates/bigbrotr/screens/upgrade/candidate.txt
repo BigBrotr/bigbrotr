@@ -1,0 +1,22 @@
+$ bigbrotr upgrade --from ./next --confirm=0.4.0-next
+release   0.3.0 →
+          0.4.0-next.20270518.dev-0123456789abcdef0123456789abcdef01234567
+          candidate build, not a release ✓
+fetch     compose.yaml, SHA256SUMS · checksum ✓
+          from
+          /work/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
+images    bigbrotr 1.5.0 · clickhouse 26.8.62.4 (was 26.8.59.11) · postgres 18.1
+          ! no digest: bigbrotr, clickhouse, postgres
+backup    none, because no backup target is set !
+compose   kept compose.yaml.0.3.0
+          wrote compose.yaml
+          (0.4.0-next.20270518.dev-0123456789abcdef0123456789abcdef01234567)
+next:
+  bigbrotr config env         (now runs
+                              0.4.0-next.20270518.dev-0123456789abcdef0123456789
+                              abcdef01234567: deploy/, the .env block, missing
+                              secrets, the key check)
+  bigbrotr migrate --dry-run  (optional: what the migrations do)
+  docker compose up -d
+  bigbrotr doctor
+roll back: not possible, because there is no backup

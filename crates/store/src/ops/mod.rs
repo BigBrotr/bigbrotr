@@ -145,8 +145,7 @@ impl Facts {
             None if url.starts_with("file://") => Err(refused(
                 "--from takes an s3:// target: a file:// target is the folder that bigbrotr config env mounts at \
                  /backups from BIGBROTR_BACKUP_URL",
-                "set BIGBROTR_BACKUP_URL to the file:// target in .env, then bigbrotr config env \
-                 (docs/spec/deploy.md#backup)",
+                "set BIGBROTR_BACKUP_URL to the file:// target in .env, then bigbrotr config env",
             )),
             // A refusal names the flag that gave the URL.
             None => {
@@ -180,10 +179,10 @@ impl Facts {
 
 #[derive(clap::Subcommand, Debug)]
 pub enum OpsCmd {
-    /// run | verify | list
+    /// The backups of this installation
     #[command(subcommand)]
     Backup(backup::BackupCmd),
-    /// Check engines, schema, data and the invariants of the record (docs/spec/cli.md#doctor)
+    /// The record: a full check that it is whole and backed up
     Doctor {
         /// Read every insert day of the record again, in place of the stored checks of the closed days
         #[arg(long)]
@@ -201,16 +200,16 @@ pub enum OpsCmd {
     },
     /// Rebuild cursors and identities from the record
     Reconcile,
-    /// Compute ids and verify signatures of stored events again (docs/spec/cli.md#short-commands)
+    /// Compute ids and verify signatures of stored events again
     Scrub {
         /// Check N random events instead of every one
         // A sample of 0 checks nothing and would print ok: usage, exit 2.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
         sample: Option<u64>,
     },
-    /// Drop whole created_at months of the record (docs/spec/cli.md#prune)
+    /// Delete data by month, import, provenance, kinds, author, id
     Prune(prune::Args),
-    /// Restore a backup into empty engines (<id>)
+    /// Restore a backup into empty engines
     // Boxed: its options and `Facts` make it the largest command, and `StoreCmd` holds `OpsCmd` inline.
     Restore(Box<restore::Args>),
 }
@@ -459,27 +458,6 @@ impl<'a, P> Hooks<'a, P> {
         {
             then.await;
         }
-    }
-}
-
-/// The two marks of a report line (docs/spec/cli.md#output): `✓` and `✗` on a terminal, `ok` and `error:` in a
-/// pipe. The binary knows the terminal and the color, so it gives them.
-#[derive(Clone, Copy, Debug)]
-pub struct Marks<'a> {
-    pub ok: &'a str,
-    pub error: &'a str,
-}
-
-impl Marks<'static> {
-    pub const PIPE: Self = Marks {
-        ok: "ok",
-        error: "error:",
-    };
-}
-
-impl Marks<'_> {
-    fn of(&self, good: bool) -> &str {
-        if good { self.ok } else { self.error }
     }
 }
 

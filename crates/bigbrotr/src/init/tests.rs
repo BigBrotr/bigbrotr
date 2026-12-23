@@ -13,6 +13,7 @@ use super::*;
 use crate::cli::{Cli, Command};
 use crate::config::GB;
 use crate::config::check_tests::{block, fixture, large_machine, spec};
+use crate::render::screens::{Reference, TTY};
 
 /// The bytes of a release `compose.yaml` that is no other file.
 const COMPOSE_YAML: &[u8] = b"# compose.yaml of the release\nservices: {}\n";
@@ -71,13 +72,11 @@ struct Shown {
     doc: Result<InitDoc, Failure>,
 }
 
-/// `text` of uid and gid 1000, those of the golden copies and of the sessions of the specification, with the ones of
-/// `host`.
+/// `text` of uid and gid 1000, those of the golden copies, with the ones of `host`.
 fn of_user(text: &str, host: &Host<'_>) -> String {
     let (uid, gid) = (host.uid, host.gid);
     text.replace("_UID=1000\n", &format!("_UID={uid}\n"))
         .replace("_GID=1000\n", &format!("_GID={gid}\n"))
-        .replace("uid 1000 · gid 1000", &format!("uid {uid} · gid {gid}"))
 }
 
 /// `init FLAGS` on `host` with `answers` typed at its questions, in the working folder.
@@ -97,7 +96,7 @@ fn session(flags: &[&str], host: &Host<'_>, answers: &[&str]) -> Shown {
     let doc = run(&args, host, COMPOSE_YAML, backup.as_ref(), &mut terminal);
     assert!(answers.is_empty(), "not asked for {answers:?}: {text}");
     if let Ok(doc) = &doc {
-        text.push_str(&text::installed(doc, host, args.yes, &TERMINAL));
+        text.push_str(&text::installed(doc, host, args.yes, &TTY));
     }
     Shown { text, doc }
 }
@@ -119,14 +118,9 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[5],
     files::TABLES[6],
     files::TABLES[7],
+    files::ADVANCED[0],
+    files::ADVANCED[1],
 ];
-
-const TERMINAL: Style = Style {
-    tty: true,
-    color: false,
-    quiet: false,
-    width: 80,
-};
 
 /// `init FLAGS --yes`, which asks nothing.
 fn yes(flags: &[&str], host: &Host<'_>) -> Shown {
@@ -185,7 +179,7 @@ fn failure(shown: Shown) -> (u8, String) {
     let Err(failure) = shown.doc else {
         panic!("no failure: {}", shown.text);
     };
-    let text = crate::render::problem(&failure.problem, &TERMINAL);
+    let text = crate::render::problem(&failure.problem, &TTY);
     (crate::exit_code(failure.class), text)
 }
 
@@ -499,7 +493,7 @@ fn enter_at_every_question() {
 }
 
 /// Property: the default file has the lines of the example of the specification, without its version, its date and the
-/// keys of later releases, and each key of this release has its line. Source of truth: the example of
+/// keys of later releases, each key of this release has its line, and the keys that are rarely set stand last. Source of truth: the example of
 /// docs/spec/config.md#example-default, and the table of the keys that the parser reads.
 #[test]
 fn every_key_has_its_line() {
@@ -510,6 +504,11 @@ fn every_key_has_its_line() {
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
             .then(|| name.to_owned())
     };
+    // `[census]`, or `# [census]` in the last part of the file.
+    let table_of = |line: &str| {
+        let name = line.trim_start_matches("# ").strip_prefix('[')?;
+        name.strip_suffix(']').map(str::to_owned)
+    };
     let known: Vec<(&str, &str)> = TABLES_AND_KINDS
         .iter()
         .flat_map(|(table, names)| names.iter().map(move |name| (*table, *name)))
@@ -518,10 +517,12 @@ fn every_key_has_its_line() {
     let mut table = String::new();
     let mut tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut head = Vec::new();
+    let mut advanced = false;
     for line in example.lines().skip(1).filter(|l| !l.is_empty()) {
-        if line.starts_with('[') {
-            table = line.trim_matches(['[', ']']).to_owned();
-        } else if table.is_empty() {
+        advanced |= line.starts_with("# advanced: ");
+        if let Some(name) = table_of(line) {
+            table = name;
+        } else if table.is_empty() || line.starts_with("# advanced: ") {
             head.push(line.to_owned());
         } else if key(line).is_none_or(|key| known.contains(&(&table, &key))) {
             tables
@@ -530,16 +531,13 @@ fn every_key_has_its_line() {
                 .push(line.to_owned());
         }
     }
+    assert!(advanced);
     let file = golden("discovered.toml");
     let mut table = String::new();
     for line in file.lines().skip(1).filter(|l| !l.is_empty()) {
-        if line.starts_with('[') {
-            assert!(
-                tables.get(&table).is_none_or(Vec::is_empty),
-                "{table}: {tables:?}"
-            );
-            table = line.trim_matches(['[', ']']).to_owned();
-        } else if table.is_empty() {
+        if let Some(name) = table_of(line) {
+            table = name;
+        } else if table.is_empty() || line.starts_with("# advanced: ") {
             assert_eq!(line, head.remove(0));
         } else {
             assert_eq!(line, tables.get_mut(&table).unwrap().remove(0));
@@ -878,13 +876,12 @@ fn backup_flag_writes_env() {
 }
 
 /// Property: `init --yes --json` holds the download of history that question 3 and the summary print, and with no history
-/// neither the document nor the text has one. Source of truth: the first session of docs/spec/cli.md#init, read from
-/// the spec text.
+/// neither the document nor the text has one. Source of truth: the reference screen of the questions.
 #[test]
 fn history_download_lines() {
-    let cli = spec("cli.md");
-    let session = cli.split("? 3/4 How far back").nth(1).unwrap();
-    let session = session.split("\n```").next().unwrap();
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let screen = std::fs::read_to_string(format!("{folder}/screens/init/init.txt")).unwrap();
+    let (_, session) = screen.split_once("? 3/4 How far back").unwrap();
     let seeds = fixture(3_000_000);
     empty("download");
     let shown = yes(&[], &host(&seeds));
@@ -920,29 +917,10 @@ fn history_download_lines() {
     );
 }
 
-/// Property: each session of the specification is what `init` prints, line by line, and no line of it but the command
-/// of the shell is longer than 80 columns. Source of truth: docs/spec/cli.md#init; the machines are its first lines.
-#[test]
-fn session_text() {
-    let cli = spec("cli.md");
-    let section = cli.split("<a id=\"init\"></a>").nth(1).unwrap();
-    let section = section.split("<a id=").next().unwrap();
-    let shell = "```\n~/bigbrotr $ docker run ";
-    let sessions: Vec<Vec<&str>> = section
-        .split(shell)
-        .skip(1)
-        .map(|s| {
-            s.split("\n```")
-                .next()
-                .unwrap()
-                .lines()
-                .skip(2)
-                .map(str::trim_end)
-                .collect()
-        })
-        .collect();
-    assert_eq!(sessions.len(), 3);
-
+/// The reference screens of `init`: a session with the answers taken, one on a small machine with answers of its own, a
+/// machine that is too small, no questions at all with a backup target, and a folder that is not empty. It moves to a
+/// folder of its own, as every test of `init`.
+pub(crate) fn references() -> Vec<Reference> {
     let seeds = fixture(3_000_000);
     let little = Host {
         cores: 2,
@@ -953,25 +931,38 @@ fn session_text() {
         ..small(&seeds)
     };
     let again = ["", "", "", "", "", "2", "", "", "180d", ""];
+    let s3 = ["--yes", "--backup", "s3://bucket/bigbrotr"];
     let cases = [
-        (host(&seeds), &[""; 4][..]),
-        (small(&seeds), &again),
-        (little, &[]),
+        ("init/init", host(&seeds), &[][..], &[""; 4][..]),
+        ("init/changed", small(&seeds), &[], &again),
+        ("init/too-small", little, &[], &[]),
+        ("init/yes-backup", small(&seeds), &s3, &[]),
     ];
-    for (example, (host, answers)) in sessions.iter().zip(cases) {
+    let screen = |(name, host, flags, answers): (&'static str, Host<'_>, &[&str], &[&str])| {
         empty("bigbrotr");
-        let shown = session(&[], &host, answers);
+        let shown = session(flags, &host, answers);
         let mut text = shown.text;
         if let Err(failure) = shown.doc {
-            text.push_str(&crate::render::problem(&failure.problem, &TERMINAL));
-            text.push_str(&format!("$ echo $?\n{}\n", crate::exit_code(failure.class)));
+            text.push_str(&crate::render::problem(&failure.problem, &TTY));
         }
-        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-        assert_eq!(lines.join("\n"), of_user(&example.join("\n"), &host));
-        for line in lines {
-            assert!(line.chars().count() <= 80, "{line}");
-        }
-    }
+        // An answer that is taken leaves the space of its prompt at the end of the line.
+        let lines = text.lines().map(|l| format!("{}\n", l.trim_end()));
+        let of_host = format!("uid {} · gid {}", host.uid, host.gid);
+        let text = lines
+            .collect::<String>()
+            .replace(&of_host, "uid 1000 · gid 1000");
+        let typed = [&["bigbrotr", "init"][..], flags].concat().join(" ");
+        Reference::dialog(name, typed, text)
+    };
+    let mut screens: Vec<_> = cases.into_iter().map(screen).collect();
+    let found = ["bigbrotr.toml", ".env", "secrets/"].map(str::to_owned);
+    let refused = files::never_overwrites(&found).problem;
+    screens.push(Reference::fixed(
+        "init/not-empty",
+        "bigbrotr init",
+        move |style| crate::render::problem(&refused, style),
+    ));
+    screens
 }
 
 /// Property: a wrong answer says what is right and asks again, a flag answers its question for the first round, a relay

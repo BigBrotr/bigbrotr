@@ -1,11 +1,12 @@
-//! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): the free space, what stops at which free
-//! space, what a prune can drop now, and the ways forward.
+//! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): whether there is room, what stops at which
+//! free space, what a prune can drop now, and the ways forward.
 
 use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
 use super::super::inert::{inert, inert_line};
 use super::super::screen::Screen;
-use super::{LABEL, NOTHING_LOST, days_words, docs, last_tick, no_state, runs, start, state_mark};
+use super::{LABEL, NOTHING_LOST, days_words, last_tick, runs, start, state_mark};
 use crate::cli::Style;
+use crate::site::docs;
 use crate::status::STALE_MS;
 use crate::status::parts::{DiskDoc, Months};
 
@@ -17,6 +18,7 @@ const EFFECT: usize = 22;
 
 pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
+    answer(&mut s, doc);
     let mark = if doc.free_bytes < doc.collection_guard_bytes {
         format!(" {}", style.fail())
     } else if doc.free_bytes < doc.alert_bytes {
@@ -34,14 +36,14 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
         free.push(vec![format!("read {age} ago")]);
     }
     s.row("disk", &free);
-    match &doc.collect {
-        None => no_state(&mut s, doc.collects),
-        Some(c) if !runs(c.state) => {
-            let tick = vec![last_tick(c.heartbeat_age_s)];
-            s.state("collect", state_mark(c.state), &word(&c.state), &[tick]);
-            s.fix(LABEL, &start("collect"));
-        }
-        Some(_) => {}
+    if !doc.collects {
+        s.row(
+            "collect",
+            &[vec!["does not run: every kind is skip".to_owned()]],
+        );
+    } else if let Some(c) = doc.collect.as_ref().filter(|c| !runs(c.state)) {
+        let tick = vec![last_tick(c.heartbeat_age_s)];
+        s.state("collect", state_mark(c.state), &word(&c.state), &[tick]);
     }
     let of_volume = |bytes: u64| {
         format!(
@@ -65,10 +67,54 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     months(&mut s, style, doc.months.as_ref());
     s.gap();
     ways(&mut s, style, doc);
-    if doc.guard != "none" {
-        s.line(NOTHING_LOST);
-    }
     s.end()
+}
+
+/// Whether there is room, and what the disk stops now.
+fn answer(s: &mut Screen<'_>, doc: &DiskDoc) {
+    let runs = doc.collect.as_ref().is_some_and(|c| runs(c.state)) && !old(doc);
+    let text = if history_stops(doc) {
+        let stops = match (runs, collection_stops(doc)) {
+            (false, _) => "",
+            (true, true) => ": nothing new is stored",
+            (true, false) => ": history waits, and new events are still stored",
+        };
+        format!("The disk is almost full{stops}. {NOTHING_LOST} Make room: the ways are below.")
+    } else if doc.free_bytes < doc.alert_bytes {
+        format!(
+            "The disk fills up: history stops when less than {} is free. Make room: the ways are below.",
+            disk_size(doc.history_guard_bytes)
+        )
+    } else {
+        let left = doc
+            .days_to_history_guard
+            .filter(|days| *days > 0)
+            .map(|days| format!(", for about {} at this growth", days_words(days)));
+        format!(
+            "The disk has room{}. Nothing to do.",
+            left.unwrap_or_default()
+        )
+    };
+    if runs || !doc.collects {
+        s.answer::<&str>(&text, &[]);
+        return;
+    }
+    let text = text.trim_end_matches(" Nothing to do.");
+    let collect = if doc.collect.is_some() {
+        "Collect does not run: nothing new is stored."
+    } else {
+        "Collect has not started yet: nothing is stored."
+    };
+    s.answer(&format!("{text} {collect}"), &start("collect"));
+}
+
+/// A guard holds until the free space is above its margin (docs/spec/flow.md#disk), so the governor says it.
+fn history_stops(doc: &DiskDoc) -> bool {
+    doc.guard != "none" || doc.free_bytes < doc.history_guard_bytes
+}
+
+fn collection_stops(doc: &DiskDoc) -> bool {
+    doc.guard == "collection" || doc.free_bytes < doc.collection_guard_bytes
 }
 
 /// The reading is of a governor that ticks no more, so it is not the state of now.
@@ -127,9 +173,6 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
             format!("{} above it", disk_size(doc.free_bytes.saturating_sub(at)))
         }
     };
-    // A guard holds until the free space is above its margin (docs/spec/flow.md#disk), so the governor says it.
-    let history = doc.guard != "none" || doc.free_bytes < doc.history_guard_bytes;
-    let collection = doc.guard == "collection" || doc.free_bytes < doc.collection_guard_bytes;
     let rows = [
         (
             doc.alert_bytes,
@@ -139,12 +182,12 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
         (
             doc.history_guard_bytes,
             "history, audit, rebuild, compaction",
-            room(doc.history_guard_bytes, history, "stopped"),
+            room(doc.history_guard_bytes, history_stops(doc), "stopped"),
         ),
         (
             doc.collection_guard_bytes,
             "every live subscription",
-            room(doc.collection_guard_bytes, collection, "stopped"),
+            room(doc.collection_guard_bytes, collection_stops(doc), "stopped"),
         ),
         (
             doc.refuse_bytes,

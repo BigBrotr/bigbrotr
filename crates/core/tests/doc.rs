@@ -1583,6 +1583,20 @@ fn spec_line(file: &str, anchor: &str, prefix: &str) -> String {
         .to_owned()
 }
 
+/// The first line of a reference screen of the terminal (docs/spec/cli.md#reference-screens) that starts with `prefix`.
+fn screen_line(screen: &str, prefix: &str) -> String {
+    let path = format!(
+        "{}/../bigbrotr/screens/{screen}.txt",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
+        .lines()
+        .find(|l| l.starts_with(prefix))
+        .unwrap_or_else(|| panic!("{path}: no line {prefix:?}"))
+        .to_owned()
+}
+
 /// The numbers of a line of text, in order.
 fn numbers(line: &str) -> Vec<u64> {
     line.split(|c: char| !c.is_ascii_digit())
@@ -1616,9 +1630,10 @@ fn relay_with(edit: impl FnOnce(&mut Value)) -> Result<RelayDoc, String> {
 }
 
 // Property: every fact that the `limited` and `pace` lines of docs/spec/census.md#reading print, and the target that
-// the alias view of docs/spec/cli.md#relay prints, is a field of `bigbrotr.relay/1` that reads and writes back
+// the screen of an alias (docs/spec/cli.md#relay) prints, is a field of `bigbrotr.relay/1` that reads and writes back
 // unchanged and is valid under its schema: so the render prints those lines from the document alone (#1722).
-// Source of truth: the lines of the specification, parsed here; the document is built from what the parse found.
+// Source of truth: the lines of the specification and of that screen, parsed here; the document is built from what the
+// parse found.
 #[test]
 fn relay_lines_are_fields() {
     // limited   12 rounds in 24 h: new connections fail while … (HTTP 503 without Retry-After)
@@ -1669,11 +1684,9 @@ fn relay_lines_are_fields() {
     );
 
     // An alias: its address, `state` alias, its target, and no pace: the census does not measure it.
-    let head = spec_line("cli.md", "relay", "wss://relay.example.com/inbox · ");
-    let state = spec_line("cli.md", "relay", "state       ○ alias ");
+    let head = screen_line("relay/show-alias", "wss://relay.example.com/inbox · ");
+    let state = screen_line("relay/show-alias", "state       ○ alias ");
     let target = between(&state, " of ", "\n");
-    let under = spec_line("cli.md", "relay", "under ");
-    assert_eq!(between(&under, "under ", "\n"), target, "one target");
     let doc = relay_with(|d| {
         d["url"] = json!(head.split(" · ").next().unwrap());
         d["state"] = json!("alias");
@@ -1931,13 +1944,13 @@ fn hostile_limited_answers() {
 }
 
 // Property: `bigbrotr.event/1` holds the count of stored versions of a coordinate that the address line of
-// docs/spec/cli.md#event prints ("current version of 3"); the count includes the event itself, so 0 is refused by
+// the screen event/coordinate prints ("current version of 3"); the count includes the event itself, so 0 is refused by
 // the type and by the schema; an event stored at `meta` keeps its count, an addressable one too
 // (docs/spec/data.md#current-state, "Levels"), while its fields `tags`, `content` and `sig` are `null`. Source of
-// truth: the line of cli.md#event, parsed here, and data.md#current-state.
+// truth: the line of that screen (docs/spec/cli.md#event), parsed here, and data.md#current-state.
 #[test]
 fn event_holds_its_versions() {
-    let line = spec_line("cli.md", "event", "         current version of ");
+    let line = screen_line("event/coordinate", "         current version of ");
     let versions = numbers(&line)[0];
     let event: Value = serde_json::from_str(&golden("event")).unwrap();
     assert_eq!(event["versions"], Value::Null, "kind 1 has no coordinate");

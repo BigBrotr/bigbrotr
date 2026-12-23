@@ -1,0 +1,10 @@
+$ bigbrotr key show
+identity  npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+          secrets/identity_key, mode 0600
+          written 2027-05-18 09:11 UTC
+          used by no role: [collect] auth and [census.publish] enabled are off
+          keep a copy off this host: it is never in a backup
+probe     none
+          made by: bigbrotr key new probe, when [census] write_probe = true
+nip85     none
+          made by: bigbrotr key new nip85

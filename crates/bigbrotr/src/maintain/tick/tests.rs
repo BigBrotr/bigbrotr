@@ -1881,7 +1881,7 @@ async fn setup_gaps_do_not_set_verdict() {
     assert_eq!(v.doc.alerts, Some(Vec::new()));
     assert!(stored(&db).await.iter().all(|r| r.alert != "BackupLate"));
     let line = |text: String| {
-        let line = text.lines().find(|l| l.starts_with("setup"));
+        let line = text.lines().find(|l| l.trim_start().starts_with("setup"));
         line.map(str::to_owned)
     };
     let doctor = async |setup| {
@@ -1897,7 +1897,7 @@ async fn setup_gaps_do_not_set_verdict() {
     let (no_warn, no_fail, whole) = doctor(Vec::new()).await;
     assert_eq!((warn, fail), (no_warn, no_fail));
     for style in [&PIPE, &TTY] {
-        let shown = line(render::doctor(&with_gaps, style)).unwrap();
+        let shown = line(render::doctor::doctor(&with_gaps, style)).unwrap();
         let status = line(render::status::status(&v.doc, style)).unwrap();
         assert_eq!(
             shown.split_whitespace().collect::<Vec<_>>(),
@@ -1906,6 +1906,6 @@ async fn setup_gaps_do_not_set_verdict() {
         for gap in ["backup none", "notify off", "heartbeat off"] {
             assert!(shown.contains(gap), "{shown}");
         }
-        assert_eq!(line(render::doctor(&whole, style)), None);
+        assert_eq!(line(render::doctor::doctor(&whole, style)), None);
     }
 }

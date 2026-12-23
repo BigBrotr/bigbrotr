@@ -33,6 +33,7 @@ mod render;
 mod report;
 mod restore;
 mod serve;
+mod site;
 mod status;
 mod transfer;
 #[cfg(test)]
@@ -53,8 +54,8 @@ use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::restore::whole;
 use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
+use clap::FromArgMatches;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use clap::{CommandFactory, Parser};
 
 use cli::{
     Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, RelayCmd, Role, SchemaCmd,
@@ -65,7 +66,8 @@ use login::User;
 use render::screen::{WIDTH, words};
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let read = cli::help::command().try_get_matches();
+    let cli = match read.and_then(|m| Cli::from_arg_matches(&m)) {
         Ok(cli) => cli,
         Err(e) => return ExitCode::from(usage(e)),
     };
@@ -81,10 +83,7 @@ fn main() -> ExitCode {
 /// `stats` 4, with `--json` also as a problem document.
 fn usage(mut e: clap::Error) -> u8 {
     if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
-        return match e.print() {
-            Ok(()) => 0,
-            Err(_) => 1,
-        };
+        return cli::own_text(&e.to_string());
     }
     suggest_command(&mut e);
     let whole = e.to_string();
@@ -135,7 +134,7 @@ fn no_secret(text: &str) -> String {
 /// commands of the group; clap names only one that is near to the word.
 fn suggest_command(e: &mut clap::Error) {
     let tip = match e.get(ContextKind::InvalidArg) {
-        Some(ContextValue::String(word)) => Cli::command()
+        Some(ContextValue::String(word)) => cli::help::command()
             .find_subcommand(word)
             .map(|_| format!("a command of this name exists: 'bigbrotr {word}'")),
         _ if e.kind() == ErrorKind::InvalidSubcommand => commands_of_group(e),
@@ -158,7 +157,7 @@ fn commands_of_group(e: &clap::Error) -> Option<String> {
     let usage = usage.to_string();
     let path = usage.split_whitespace().skip(2);
     let path: Vec<&str> = path.take_while(|w| !w.starts_with(['[', '<'])).collect();
-    let root = Cli::command();
+    let root = cli::help::command();
     let group = path
         .iter()
         .try_fold(&root, |group, word| group.find_subcommand(word))?;
@@ -300,7 +299,10 @@ fn event_reference(text: &str) -> Result<bigbrotr_core::nip19::Input, Failure> {
             "an author reference names no event: bigbrotr author takes it (v0.4)".into(),
         )),
         Ok(input) => Ok(input),
-        Err(bad) => Err(refuse(format!("the reference is refused: {bad}"))),
+        Err(bad) => {
+            let forms = ["an id", "note1…, nevent1… or naddr1…"];
+            Err(refuse(read::refused_reference(text.trim(), bad, forms)))
+        }
     }
 }
 
@@ -554,13 +556,8 @@ fn schema_docs(out: &Out) -> u8 {
     }
 }
 
-/// What the file of `-c` gives, checked as `config check` checks it. `Err` is the exit code after the problem, whose
-/// title ends with `without`: what the command cannot do without the file.
-fn derived(global: &Global, out: &Out, without: &str) -> Result<config::Derived, u8> {
-    checked_file(global, out, without).map(|(_, derived)| derived)
-}
-
-/// `derived`, and the file itself.
+/// The file of `-c`, checked as `config check` checks it, and what it gives. `Err` is the exit code after the problem,
+/// whose title ends with `without`: what the command cannot do without the file.
 fn checked_file(
     global: &Global,
     out: &Out,
@@ -586,6 +583,17 @@ fn file_error(global: &Global, errors: &[config::Finding], without: &str) -> Fai
     )
 }
 
+/// What a command that reads the engines says with no address of them: it runs in no installation.
+fn no_installation(missing: &str) -> Failure {
+    Failure::new(
+        Class::Usage,
+        ProblemType::EngineUrl,
+        "this command needs a running installation".into(),
+        format!("{missing} is not set; ./bigbrotr sets it"),
+        vec!["in the install folder: ./bigbrotr status".into()],
+    )
+}
+
 /// A variable of the environment; one that is not UTF-8 counts as not set.
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
@@ -601,33 +609,15 @@ fn engines(user: User, out: &Out) -> Result<(String, String), u8> {
         Ok((Some(ch), Some(pg))) => return Ok((ch, pg)),
         Ok((None, Some(_))) => "BIGBROTR_CLICKHOUSE_URL",
         Ok((Some(_), None)) => "BIGBROTR_POSTGRES_URL",
-        Ok((None, None)) => "BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
+        Ok((None, None)) => "BIGBROTR_CLICKHOUSE_URL or BIGBROTR_POSTGRES_URL",
         Err(refused) => return Err(Failure::from(refused).print(out)),
     };
-    Err(Failure::new(
-        Class::Usage,
-        ProblemType::EngineUrl,
-        format!("{missing} not set"),
-        "the engine addresses come from the environment, never from bigbrotr.toml".into(),
-        vec![
-            "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
-                .into(),
-        ],
-    )
-    .print(out))
+    Err(no_installation(missing).print(out))
 }
 
-/// `BIGBROTR_POSTGRES_URL` with its login, for a command that reads PostgreSQL alone; `why` says what it reads there.
-fn postgres_url(why: &str) -> Result<String, Failure> {
-    login::postgres(&env)?.ok_or_else(|| {
-        Failure::new(
-            Class::Usage,
-            ProblemType::EngineUrl,
-            "BIGBROTR_POSTGRES_URL not set".into(),
-            format!("{why}; the address comes from the environment"),
-            vec!["set BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
-        )
-    })
+/// `BIGBROTR_POSTGRES_URL` with its login, for a command that reads PostgreSQL alone.
+fn postgres_url() -> Result<String, Failure> {
+    login::postgres(&env)?.ok_or_else(|| no_installation("BIGBROTR_POSTGRES_URL"))
 }
 
 /// The async runtime of a command that talks to the engines or the relays.
@@ -964,6 +954,7 @@ fn clickhouse_refused(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser as _;
 
     // Property: each class of failure exits with its code, and "cannot answer" is never "not found": an
     // `index-incomplete` problem exits 1, a `not-found` problem 4. Source of truth: the table of

@@ -4,7 +4,7 @@
 //! file breaks, never a byte of the file.
 
 use std::fmt;
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -161,9 +161,10 @@ fn rules(meta: &Metadata, uid: u32) -> Result<(), Refused> {
 
 /// The bytes of `file`, at most `MOST_BYTES`: one byte past the limit tells a larger file, also one that grows while
 /// it is read or that states no size (a file of /proc).
-fn most(file: File) -> Result<Vec<u8>, Refused> {
+/// The bytes of a secret that `from` gives, at most `MOST_BYTES`.
+pub fn most(from: impl Read) -> Result<Vec<u8>, Refused> {
     let mut bytes = Vec::new();
-    file.take(MOST_BYTES + 1)
+    from.take(MOST_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(io)?;
     if u64::try_from(bytes.len()).map_or(true, |n| n > MOST_BYTES) {

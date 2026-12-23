@@ -1,0 +1,9 @@
+$ bigbrotr key import identity ./registered.nsec
+✓ imported identity key
+  npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+checked   nsec, one line, mode 0600
+file      secrets/identity_key, mode 0600
+old file  secrets/identity_key.old-2027-05-18
+wrote     .env
+          restart the roles that use it:
+          docker compose up -d --force-recreate collect census

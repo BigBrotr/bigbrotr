@@ -113,8 +113,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<Token>, Failure> {
         _ => refused(what, path, &why),
     })?;
     let form = |why: String| {
-        let form =
-            "one token a line: name, secret, rows per minute, scope (docs/spec/api.md#access)";
+        let form = "one token a line: name, secret, rows per minute, scope";
         unusable(what, path, why, vec![form.to_owned()])
     };
     let text = std::str::from_utf8(secret.bytes()).map_err(|_| form("not UTF-8 text".into()))?;
@@ -130,7 +129,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<Token>, Failure> {
 pub(crate) fn refused(what: &str, path: &Path, why: &Refused) -> Failure {
     let fix = match why {
         Refused::Mode(_) => format!("chmod 600 {}", shell_word(&crate::key::shown(path))),
-        _ => "see the file rules: docs/spec/security.md#secrets".into(),
+        _ => "write it again as a file of at most 4 KiB that only you can read".into(),
     };
     unusable(what, path, why.to_string(), vec![fix])
 }

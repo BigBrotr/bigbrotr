@@ -1,0 +1,7 @@
+$ bigbrotr rebuild author_day --drop-removed --dry-run
+plan     drop 2 months of author_day · 1,204,118 rows · 2024-11 → 2024-12
+         active_authors, relay_list_stats and author_cohort go with author_day:
+         they lose these months too, when they are counted again
+         these numbers cannot be computed again: the record rows of these months
+         are gone
+dry run: nothing was changed

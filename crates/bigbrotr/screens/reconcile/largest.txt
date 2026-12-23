@@ -1,0 +1,9 @@
+$ bigbrotr reconcile
+✓ PostgreSQL is repaired from the record; nothing was deleted
+cursors     9,999,999,999,999 of 9,999,999,999,999 moved back to what the
+            sessions prove
+relays      9,999,999,999,999 copied to clickhouse
+            9,999,999,999,999 copied to postgres
+            not copied: relay 4294967295, 4294967294, 4294967293 … 37 more
+            postgres has another number for the URL or the host
+numbers     the next session is 9999999999999, not 9999999999999

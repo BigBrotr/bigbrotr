@@ -7,11 +7,10 @@ pub(crate) mod env;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use clap::CommandFactory;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::{Cli, Failure, Global, Out, Shell, Style};
+use crate::cli::{Failure, Global, Out, Shell, Style};
 use crate::config::{Checked, Finding};
 
 /// The command that starts what `config env` wrote.
@@ -204,7 +203,12 @@ pub(crate) fn completions(shell: Shell, out: &Out) -> Result<u8, Failure> {
         Shell::Fish => Of::Fish,
     };
     let mut script = Vec::new();
-    clap_complete::generate(shell, &mut Cli::command(), "bigbrotr", &mut script);
+    clap_complete::generate(
+        shell,
+        &mut crate::cli::help::command(),
+        "bigbrotr",
+        &mut script,
+    );
     let script = String::from_utf8(script).map_err(|e| {
         Failure::internal("the completion script is not text".into(), e.to_string())
     })?;

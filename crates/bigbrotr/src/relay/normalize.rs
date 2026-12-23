@@ -2,7 +2,7 @@
 //! under URL rules v1 and the rules that changed it, or the rule that rejects it. Nothing is written; exit 3 when a URL
 //! is rejected.
 
-use bigbrotr_core::url::{RelayUrl, UrlError, canonical};
+use bigbrotr_core::url::{RelayUrl, UrlError, typed};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -55,7 +55,7 @@ pub(crate) fn command(inputs: &[String], out: &Out) -> u8 {
 }
 
 pub(crate) fn normalized(input: &str) -> Normalized {
-    match canonical(input) {
+    match typed(input) {
         Ok(url) => Normalized {
             input: input.to_owned(),
             network: Some(url.network().as_str().to_owned()),

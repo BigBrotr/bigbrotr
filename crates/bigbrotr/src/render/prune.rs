@@ -1,0 +1,438 @@
+//! `bigbrotr prune` (docs/spec/cli.md#prune): the plan, which a person reads before the question, then what the command
+//! did.
+
+use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, PruneDoc, named_kinds};
+use bigbrotr_store::ops::{LOCATORS, OpsReport};
+
+use super::form::{counted, disk_size};
+use super::inert::inert;
+use super::ops::ops;
+use super::screen::Screen;
+use crate::cli::Style;
+use crate::rebuild::month_runs;
+
+/// The column of the facts.
+const AT: usize = 9;
+
+/// The plan, then the result.
+pub(crate) fn prune(doc: &PruneDoc, style: &Style) -> String {
+    if found(doc) {
+        plan(doc, style) + &result(doc, style)
+    } else {
+        result(doc, style)
+    }
+}
+
+/// The plan of a prune, before its question.
+pub(crate) fn prune_plan(report: &OpsReport, style: &Style) -> String {
+    match report {
+        OpsReport::Prune(doc) => plan(doc, style),
+        _ => ops(report, style),
+    }
+}
+
+/// The end of a prune whose plan was read at the question.
+pub(crate) fn prune_result(report: &OpsReport, style: &Style) -> String {
+    match report {
+        OpsReport::Prune(doc) => result(doc, style),
+        _ => ops(report, style),
+    }
+}
+
+/// With nothing to remove, that.
+fn plan(doc: &PruneDoc, style: &Style) -> String {
+    let mut s = Screen::new(style, AT);
+    if !found(doc) {
+        s.done(true, &nothing(doc));
+        return s.end();
+    }
+    match doc.what.as_str() {
+        "months" | "provenance" => drop_plan(&mut s, doc, style),
+        "import" => import_plan(&mut s, doc, style),
+        _ => rewrite_plan(&mut s, doc, style),
+    }
+    s.end()
+}
+
+/// What the command did, or that a dry run did nothing: all that is left to print once a person has read the plan.
+fn result(doc: &PruneDoc, style: &Style) -> String {
+    let mut s = Screen::new(style, AT);
+    for id in &doc.finished {
+        s.done(
+            true,
+            &format!("finished prune {id}, which had stopped in the middle"),
+        );
+    }
+    if !found(doc) {
+        s.done(true, &nothing(doc));
+        return s.end();
+    }
+    let Some(free) = doc.free_bytes else {
+        s.line("dry run: nothing was changed");
+        return s.end();
+    };
+    match doc.what.as_str() {
+        "months" | "provenance" => dropped(&mut s, doc, free, style),
+        "import" => undone(&mut s, doc, style),
+        _ => rewritten(&mut s, doc, style),
+    }
+    s.end()
+}
+
+/// Whether the plan found a row to remove or to rewrite.
+fn found(doc: &PruneDoc) -> bool {
+    let run = doc.import.as_ref().is_some_and(|i| i.source.is_some());
+    run || !doc.months.is_empty() || !doc.samples_months.is_empty()
+}
+
+fn nothing(doc: &PruneDoc) -> String {
+    let before = inert(doc.before.as_deref().unwrap_or_default());
+    let kinds = || {
+        let kinds: Vec<u16> = doc.kinds.iter().map(|k| k.kind).collect();
+        named_kinds(&kinds)
+    };
+    if let Some(import) = &doc.import {
+        return format!("nothing to remove: no import {}", import.import_id);
+    }
+    match (doc.what.as_str(), &doc.to, &doc.author, &doc.event) {
+        ("months", ..) => format!("nothing to drop before {before}"),
+        ("provenance", ..) => format!("no sightings and no transitions to drop before {before}"),
+        ("author", _, Some(npub), _) => {
+            format!(
+                "nothing to remove: no stored event of author {}",
+                inert(npub)
+            )
+        }
+        ("id", _, _, Some(id)) => format!("nothing to remove: no stored event {}", inert(id)),
+        (_, Some(to), ..) => format!(
+            "nothing to rewrite: no row of {} above {}",
+            kinds(),
+            inert(to)
+        ),
+        _ => format!("nothing to remove: no stored event of {}", kinds()),
+    }
+}
+
+/// `--before` and `--provenance`: whole months go, and their space comes back at once.
+fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
+    let tables = match doc.what.as_str() {
+        "provenance" => "their sightings and transitions; the events stay",
+        _ => "their events, sightings, transitions, samples and indexes",
+    };
+    if doc.months.is_empty() {
+        // Samples have the month in which they were asked, so they can be all that is left before the month.
+        let before = inert(doc.before.as_deref().unwrap_or_default());
+        s.row(
+            "plan",
+            &[
+                vec![format!(
+                    "drop the samples asked in {}",
+                    month_runs(&doc.samples_months)
+                )],
+                vec![format!("no event before {before} is stored")],
+            ],
+        );
+    } else {
+        s.row(
+            "plan",
+            &[
+                vec![format!("drop {}", months(doc, style))],
+                vec![tables.to_owned()],
+            ],
+        );
+    }
+    s.row(
+        "frees",
+        &[vec![format!("{} at once", disk_size(doc.bytes))]],
+    );
+    if !doc.months.is_empty() {
+        s.row(
+            "keeps",
+            &[
+                vec![
+                    "the statistics, which count what was observed; to remove it there too:"
+                        .to_owned(),
+                ],
+                vec!["bigbrotr rebuild <table> --drop-removed".to_owned()],
+            ],
+        );
+    }
+}
+
+/// `49 months, 2020-11 → 2024-12`.
+fn months(doc: &PruneDoc, style: &Style) -> String {
+    let n = number(doc.months.len());
+    format!(
+        "{}, {}",
+        counted(style, n, "month", "months"),
+        month_runs(&doc.months)
+    )
+}
+
+fn dropped(s: &mut Screen<'_>, doc: &PruneDoc, free: u64, style: &Style) {
+    let rows = counted(style, doc.rows, "row", "rows");
+    let what = if doc.months.is_empty() {
+        "the samples".to_owned()
+    } else if doc.what == "provenance" {
+        format!("the sightings and transitions of {}", months(doc, style))
+    } else {
+        months(doc, style)
+    };
+    s.done(
+        true,
+        &format!("dropped {what}: {rows}, {} are free now", disk_size(free)),
+    );
+    if !doc.months.is_empty() {
+        s.row(
+            "after",
+            &[vec![
+                "a read of these months says unknown, removed; never absent".to_owned(),
+            ]],
+        );
+    }
+}
+
+fn import_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
+    let Some(import) = &doc.import else { return };
+    let ImportDoc {
+        import_id: run,
+        sightings,
+        events_kept: kept,
+        start_over,
+        ..
+    } = import;
+    let events = doc.events.unwrap_or_default();
+    let mut lines = vec![
+        vec![match (&import.source, &import.day) {
+            (Some(source), Some(day)) => {
+                format!("import {run}, from {} on {}", inert(source), inert(day))
+            }
+            _ => format!("import {run}, and no row says what it read"),
+        }],
+        vec![format!(
+            "{} go: each one with src = {run}",
+            counted(style, *sightings, "sighting", "sightings")
+        )],
+        vec![format!(
+            "{} go: no other source has a sighting of them",
+            counted(style, events, "event", "events")
+        )],
+    ];
+    if *kept > 0 {
+        lines.push(vec![format!(
+            "{} stay: collect can have received them with no trace,",
+            counted(style, *kept, "event", "events")
+        )]);
+        lines.push(vec![
+            "as provenance was off or pruned since they came".to_owned(),
+        ]);
+    }
+    lines.push(vec![
+        "the relays that it added to the registry stay".to_owned(),
+    ]);
+    for other in start_over {
+        lines.push(vec![format!(
+            "import {other} did not end: it reads its source again when it goes on"
+        )]);
+    }
+    s.row("plan", &lines);
+    if !doc.months.is_empty() {
+        s.row("frees", &compacted(doc, style));
+    }
+    s.row(
+        "rebuild",
+        &[
+            vec![format!("every statistics table, without import {run}:")],
+            vec!["an import is not an observation".to_owned()],
+        ],
+    );
+}
+
+fn undone(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
+    let Some(import) = &doc.import else { return };
+    s.done(
+        true,
+        &format!(
+            "removed import {}: {}, {}",
+            import.import_id,
+            counted(style, import.sightings, "sighting", "sightings"),
+            counted(style, doc.events.unwrap_or_default(), "event", "events")
+        ),
+    );
+    let locators = LOCATORS.map(|l| format!("rebuild:{}", l.as_str()));
+    let statistics = doc.rebuilds.iter().filter(|job| !locators.contains(job));
+    let tables = number(statistics.count());
+    s.row(
+        "later",
+        &[
+            vec![format!(
+                "maintain compacts {}",
+                partitions(doc.months.len(), style)
+            )],
+            vec![format!(
+                "and rebuilds {}",
+                counted(style, tables, "statistics table", "statistics tables")
+            )],
+            vec!["progress: bigbrotr status".to_owned()],
+        ],
+    );
+}
+
+/// `--kinds`, `--kinds --to`, `--author`, `--id`: the forms that rewrite partitions. One line per kind, then what
+/// goes of each row, when the space returns, and one check per kind.
+fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
+    let mut lines: Vec<Vec<String>> = Vec::new();
+    match (&doc.author, &doc.event) {
+        (Some(npub), _) => lines.push(vec![format!("author {}", inert(npub))]),
+        (_, Some(id)) => lines.push(vec![format!("event {}", inert(id))]),
+        _ => lines.extend(kind_groups(doc).map(|g| kind_line(doc, g, style))),
+    }
+    if doc.kinds.is_empty() {
+        lines.push(vec![
+            counted(style, doc.events.unwrap_or_default(), "event", "events"),
+            format!(
+                "{} in {}",
+                counted(style, doc.rows, "row", "rows"),
+                partitions(doc.months.len(), style)
+            ),
+        ]);
+    }
+    let what: &[&str] = match doc.to.as_deref() {
+        Some("meta") => &[
+            "content, signature and the tags but d and expiration go;",
+            "id, author, kind and time stay",
+        ],
+        Some(_) => &["content goes; id, author, time, tags and signature stay"],
+        None if doc.event.is_some() => &["the event goes, with its sightings and transitions"],
+        None => &["the events go, with their sightings and transitions"],
+    };
+    lines.extend(what.iter().map(|&line| vec![line.to_owned()]));
+    if doc.kinds.is_empty() {
+        let (one, whose) = match doc.event {
+            Some(_) => ("event", "this event can"),
+            None => ("author", "events of this author can"),
+        };
+        lines.push(vec![format!("bigbrotr.toml has no filter for one {one}:")]);
+        lines.push(vec![format!("{whose} arrive again from relays")]);
+    }
+    s.row("plan", &lines);
+    let mut frees = compacted(doc, style);
+    frees.push(vec![
+        "statistics keep these rows until the next rebuild".to_owned(),
+    ]);
+    s.row("frees", &frees);
+    for group in kind_groups(doc) {
+        let kinds: Vec<u16> = group.iter().map(|k| k.kind).collect();
+        let stores = group.first().map(|k| inert(&k.stores)).unwrap_or_default();
+        s.row(
+            "check",
+            &[vec![format!(
+                "bigbrotr.toml stores {} as {stores} {}",
+                named_kinds(&kinds),
+                style.ok()
+            )]],
+        );
+    }
+}
+
+/// What a form that rewrites partitions frees, and when.
+fn compacted(doc: &PruneDoc, style: &Style) -> Vec<Vec<String>> {
+    vec![
+        vec![format!(
+            "about {} (estimate), as maintain compacts",
+            disk_size(doc.bytes)
+        )],
+        vec![format!(
+            "{} ({}),",
+            partitions(doc.months.len(), style),
+            month_runs(&doc.months)
+        )],
+        vec!["one at a time at its daily heavy hour, above the history guard".to_owned()],
+    ]
+}
+
+/// The kinds of the list, each alone; consecutive kinds with no row and one level in the file together, so a range
+/// over kinds that the record does not hold is one line.
+fn kind_groups(doc: &PruneDoc) -> impl Iterator<Item = &[KindDoc]> {
+    doc.kinds.chunk_by(|a, b| {
+        a.events == 0
+            && b.events == 0
+            && a.stores == b.stores
+            && a.kind.checked_add(1) == Some(b.kind)
+    })
+}
+
+/// `kind 4 full → lean · 12,804,117 rows in 61 partitions`, `kind 4 · 12 events, 36 rows in 4 partitions`.
+fn kind_line(doc: &PruneDoc, group: &[KindDoc], style: &Style) -> Vec<String> {
+    let kinds: Vec<u16> = group.iter().map(|k| k.kind).collect();
+    let kinds = named_kinds(&kinds);
+    let Some(of) = group.first().filter(|of| of.events > 0) else {
+        return vec![kinds, "0 rows".to_owned()];
+    };
+    let rows = |n| {
+        format!(
+            "{} in {}",
+            counted(style, n, "row", "rows"),
+            partitions(of.months.len(), style)
+        )
+    };
+    match &doc.to {
+        Some(to) => vec![
+            format!("{kinds} {} → {}", inert(&of.from.join(", ")), inert(to)),
+            rows(of.events),
+        ],
+        None => vec![
+            kinds,
+            format!(
+                "{}, {}",
+                counted(style, of.events, "event", "events"),
+                rows(of.rows)
+            ),
+        ],
+    }
+}
+
+/// The result of a form that rewrites partitions: one line per kind that had a row, then the partitions.
+fn rewritten(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
+    for of in doc.kinds.iter().filter(|k| k.events > 0) {
+        let text = match &doc.to {
+            Some(to) => format!(
+                "rewrote {} of kind {} to {}",
+                counted(style, of.events, "row", "rows"),
+                of.kind,
+                inert(to)
+            ),
+            None => format!(
+                "removed {} of kind {}",
+                counted(style, of.rows, "row", "rows"),
+                of.kind
+            ),
+        };
+        s.done(true, &text);
+    }
+    if doc.kinds.is_empty() {
+        s.done(
+            true,
+            &format!("removed {}", counted(style, doc.rows, "row", "rows")),
+        );
+    }
+    s.row(
+        "later",
+        &[
+            vec![format!(
+                "maintain compacts {}",
+                partitions(doc.months.len(), style)
+            )],
+            vec!["progress: bigbrotr status".to_owned()],
+        ],
+    );
+}
+
+fn number(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// `61 partitions`.
+fn partitions(n: usize, style: &Style) -> String {
+    counted(style, number(n), "partition", "partitions")
+}

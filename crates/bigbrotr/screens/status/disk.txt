@@ -1,0 +1,32 @@
+$ bigbrotr status disk
+The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
+stored was lost. Make room: the ways are below.
+disk      41 GB free of 466 GB ✗
+used by   clickhouse 412 GB (88 %) · other files 13 GB (3 %)
+growth    clickhouse +1.4 GB/day over 7 days
+guard     disk_free_min = auto: 1.2 × the largest record partition
+          (events/202705, 26 GB), 10 GB at least = 31 GB
+
+  when free space is   what stops                           now
+    below 62 GB        alert DiskLow                        firing
+    below 52 GB        history, audit, rebuild, compaction  stopped
+    below 41 GB        every live subscription              stopped
+    below 31 GB        ClickHouse refuses inserts           10 GB above it
+
+whole months that prune --before can drop at once
+  2026-11      events 22 GB · sightings 4.9 GB
+  2026-12      events 23 GB · sightings 5.2 GB
+  2027-01      events 23 GB · sightings 5.1 GB
+  3 more       events 70 GB · sightings 16 GB
+
+ways forward
+    free space on this file system, or grow it
+                      collection resumes within 60 s; nothing to restart
+    bigbrotr prune --before 2027-02 --dry-run
+                      what dropping the months before 2027-02 frees (move since
+                      forward first); the other prune forms free space only
+                      above the history guard
+    a lower level in [collect.kinds], then bigbrotr config check
+                      keep less from now on
+    move the data to a bigger disk
+                      https://bigbrotr.com/docs/0.5/disk#move

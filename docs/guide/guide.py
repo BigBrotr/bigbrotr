@@ -233,18 +233,10 @@ def run(binary, *args):
 
 
 def help_commands(text):
-    """The commands of the "Commands:" list of a clap help text, in order, without help."""
-    out, inside = [], False
-    for line in text.split("\n"):
-        if line.strip() == "Commands:":
-            inside = True
-        elif inside and not line.strip():
-            break
-        elif inside:
-            m = re.match(r"^  (\S+)(\s|$)", line)
-            if m and m.group(1) != "help":
-                out.append(m.group(1))
-    return out
+    """The commands that a help lists, in order: each stands two columns in, and no option does. Those of `bigbrotr`
+    itself are in groups."""
+    listed = text.split("\nGlobal options:\n")[0]
+    return re.findall(r"^  ([a-z][a-z0-9-]*)(?:\s|$)", listed, re.M)
 
 
 def pre(text):
@@ -371,6 +363,25 @@ def reference_schemas(binary, out_dir):
     return "\n".join(parts)
 
 
+def reference_screens(root):
+    """One section per command: each reference screen of the terminal (docs/spec/cli.md#reference-screens), as its file
+    has it. They are files of the tree, which a test compares with what this version prints."""
+    folder = root / "crates/bigbrotr/screens"
+    names = sorted(p.relative_to(folder).with_suffix("").as_posix() for p in folder.glob("*/*.txt"))
+    if not names:
+        raise SystemExit("build: %s holds no screen" % folder)
+    parts = ["# Terminal screens", "",
+             "What each command prints on a terminal of 80 columns. A name that ends with `.120` is the same screen on a "
+             "terminal of 120 columns. Every value is an example.", ""]
+    command = None
+    for name in names:
+        if name.split("/")[0] != command:
+            command = name.split("/")[0]
+            parts += ["## " + html.escape(command), ""]
+        parts += ["### " + html.escape(name), "", pre((folder / (name + ".txt")).read_text(encoding="utf-8")), ""]
+    return "\n".join(parts)
+
+
 # ---------- the build ----------
 
 
@@ -384,7 +395,8 @@ def same_build(binary, root, commit):
     #user-agent): a plain version passes, and the check of every command catches one of another commit."""
     plain = "bigbrotr %s" % workspace_version(root)
     want = "%s+%s" % (plain, commit[:7])
-    got = run(binary, "--version").strip()
+    # The schema and the target follow the version (docs/spec/cli.md).
+    got = " ".join(run(binary, "--version").split()[:2])
     if got not in (plain, want):
         raise SystemExit("build: the binary prints %r but the guide is of %r: build both from one commit" % (got, want))
 
@@ -475,6 +487,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin):
     (ref / "configuration.md").write_text(reference_configuration(binary), encoding="utf-8")
     (ref / "metrics.md").write_text(reference_metrics(binary), encoding="utf-8")
     (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")
+    (ref / "screens.md").write_text(reference_screens(root), encoding="utf-8")
     (src / "alerts.md").write_text(reference_alerts(binary), encoding="utf-8")
     assets(src / "assets", root)
     theme(guide, work / "theme", "../../", "documents for " + label, commit,

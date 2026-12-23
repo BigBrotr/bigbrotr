@@ -1,0 +1,10 @@
+$ bigbrotr status backup
+The last backup failed. The newest good one is 31 h old.
+fix: bigbrotr backup run
+target    s3
+last ok   31 h ago · 2027-05-11 01:54 UTC · 2027-05-11T0140Z
+backup    ✗ failed 7 h ago
+          clickhouse: BACKUP of events/202705: the target answered HTTP 403
+          AccessDenied; the last complete backup stays
+verify    ✓ ended 30 h ago
+cycle     verified 41 of 112 partitions

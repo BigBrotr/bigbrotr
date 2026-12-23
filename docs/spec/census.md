@@ -66,28 +66,7 @@ Rules:
 - **Excluded URLs.** Placeholder relays of an import (`network = import`, [data.md](data.md)) are never candidates, never measured, never published, never counted as relays. From v0.9 the installation's own archive relay URL (`[serve] url`, [config.md#serve](config.md#serve)) is never a candidate.
 - **Discovery provenance.** Each registry row keeps `discovered_at`, `discovered_source` and `discovered_from` (the id of the first source event, empty for seed, operator and directory). No later job can rebuild these facts.
 
-Example: a pass that writes nothing.
-
-```
-$ bigbrotr relay discover --dry-run --since 24h
-discovery pass over rows inserted 2026-12-08 → 2026-12-09 UTC
-  source              events read   urls found   distinct
-  nip65 (10002)            41,207      388,912      9,114
-  kind 3 content            2,016       21,544      1,903
-  nip66 (30166)            34,880       34,880      1,977
-  links in tags           611,402       73,018      3,446
-  after URL rules v1                                12,742
-  rejected                                           1,388
-    private or reserved address 612 · bad host 401 · bad scheme 203
-    userinfo 97 · invalid overlay name 75
-  capped per event        2 events (kept the first 100 URLs)
-  capped per host         3 hosts, 1,140 URLs dropped
-    bots.example.com 1,020 · relay.example.net 88 · many.example.org 32
-  already known                                     11,077
-  new candidates                                       525
-    clearnet 503 · tor 19 · i2p 3 · loki 0
-dry run: nothing written.
-```
+Screen, a pass that writes nothing: [relay/discover.txt](../../crates/bigbrotr/screens/relay/discover.txt).
 
 The command reads whole insert days: `--since D` starts at the day that holds D, reads every source from there to now, and moves no position; without it the pass goes on from the positions, as a pass of the census. Each URL counts once after the rules, whatever sources name it: `after URL rules v1` is `already known`, the URLs dropped per host and `new candidates` together. It does not read the directories nor the own subscription. While another pass writes, it exits 1 with the problem `busy`; with `--dry-run` it takes no lock. `--json` prints `bigbrotr.relay.discover/1`.
 
@@ -580,7 +559,7 @@ Rules:
 
 | Run of refused rounds | Words | What happens |
 |---|---|---|
-| shorter than 7 days (start value) | "paused (rate limit) until <time>", beside the health word | the per-host pause of [collect.md#backoff](collect.md#backoff): at least 60 s, doubling up to 6 h; both roles obey it |
+| shorter than 7 days (start value) | "waiting (rate limit) until <time>", beside the health word | the per-host pause of [collect.md#backoff](collect.md#backoff): at least 60 s, doubling up to 6 h; both roles obey it |
 | 7 days or more | "refuses this installation since <date>", in place of the health word | the same pause; nothing new is published ([nip66.md#cadence](nip66.md#cadence)) |
 | 7 days or more, every refused round of the run HTTP 403 on the upgrade or `CLOSED blocked:` | "refuses this installation since <date> (HTTP 403)", or "(blocked)" for a run of `blocked:` answers; when the 403 answers carry the header `cf-mitigated`, "blocked by the CDN's bot protection since <date>" | the pause of the host is 24 h (`refused_wait` = 86,400 s), renewed at each further 403; collect drops the actors of the host's relays that hold no open socket, so the census's daily re-check is the only new connection: one a day per installation |
 | 30 days or more (start value) | `dormant` with the reason `refused-30d`: "dormant (refused since <date>)" | the daily re-check of dormant relays; one answered round makes it `active` again |
@@ -595,7 +574,7 @@ The first round that is not refused ends the run, and with it the 403 rule: the 
 | `active` · `down` | reconnects on the retry ladder of [collect.md#backoff](collect.md#backoff); no new history session | the same ladder, only for relays that collect does not read ([cadence](#cadence)) | nothing new; the last event expires |
 | `active` · `unknown` | connects normally | first round as soon as possible | nothing |
 | `active`, `limited` round | keeps its sockets; new connections wait for the pause, when one is set | same as up | nothing from this round; the next answered round gives the event ([nip66.md#rules](nip66.md#rules), G1) |
-| `active`, paused (rate limit) or refuses this installation | waits for the per-host pause; established sockets stay | waits for the per-host pause | as `up` while an established socket delivers (at an interval above 2 h: nothing new during the pause); else nothing new, and the last event expires |
+| `active`, waiting (rate limit) or refuses this installation | waits for the per-host pause; established sockets stay | waits for the per-host pause | as `up` while an established socket delivers (at an interval above 2 h: nothing new during the pause); else nothing new, and the last event expires |
 | `active`, refuses with HTTP 403 for 7 days | no new connection; actors without an open socket dropped | one re-check a day | nothing new; the last event expires |
 | `dormant` (reason `down-7d` or `refused-30d`) | no connection | the daily re-check | nothing |
 | `alias` | no connection | the endpoint test (path alias) or the pair test (pair alias) every 30 days | never |
@@ -1038,7 +1017,7 @@ Release: v0.3 (`User-Agent` without contact), v0.5 (the contact)
 7. **How to block it.** Every installation: HTTP 403 on the upgrade for the `User-Agent` token `bigbrotr`, or `CLOSED blocked:` to its live `REQ`. One installation: its address. A relay that refuses for 7 days is shown as "refuses this installation", never as unreachable. After 7 days of HTTP 403 or `blocked:` only, an installation opens no new connection to the relay but one a day, to see whether the block has ended; after 30 days of refusals the relay is `dormant` with the reason `refused-30d` and gets the same daily connection ([refusals](#refusals)). An IP block that drops packets reads as `timeout`, so the relay is "unreachable from this installation", then `dormant`. No NIP lets a relay say "do not read me", and BigBrotr reads no `robots.txt`: there is no opt-out file (a later row; trigger: a relay operator asks).
 8. **What it writes.** Nothing by default. The write probe, only when its user turns it on: kind 30078, two slots, an expiration, its own key ([write probe](#write-probe)). NIP-66 events about the relay, on the relays that the installer lists.
 9. **What it does with what it reads.** It stores public events with the relay that had them, encrypted kinds without the ciphertext by default; its user may serve and export them. The project holds no data: a request about data goes to the operator of the installation.
-10. **How a relay is shown.** The words "paused (rate limit)", "refuses this installation" and `down` (unreachable from this installation), and the session words `violation` and `inconsistent` ([collect.md#spot-checks](collect.md#spot-checks)), each with what it means and how to report a wrong one.
+10. **How a relay is shown.** The words "waiting (rate limit)", "refuses this installation" and `down` (unreachable from this installation), and the session words `violation` and `inconsistent` ([collect.md#spot-checks](collect.md#spot-checks)), each with what it means and how to report a wrong one.
 11. **Contact.** The person who runs an installation: the contact in the `User-Agent`, when its user set one. The project cannot reach installations (no telemetry). It takes the report of a build that misbehaves in an issue of the repository, and it takes a relay out of the default seed list on request ([seed list](#seeds-exclude)).
 12. **What BigBrotr never does.** Pay, mine proof of work, publish without its user's setting, change its key per session, hide its `User-Agent`.
 
@@ -1079,23 +1058,7 @@ The same measurements, on four surfaces. This section fixes the content; the loo
 
 **CLI** (`--json` gives the same fields with `"format": "bigbrotr.status.census/1"`):
 
-```
-$ bigbrotr status census
-census    ● running   since 2026-12-02 09:14 UTC · last check 1 min ago
-                      round 1748 · a round is 5 min · open + read every 30 min
-registry  19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
-active    2,183 relays on 1,186 addresses and 64 CDN addresses
-          up 1,733 · flaky 96 · down 345 · unknown 0 · refuse 9
-          paused (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
-dormant   16,904 relays on 9,870 addresses and 412 CDN addresses
-          checked once a day · down 16,880 · refuse 24
-blocked   3 relays
-vantage   v4 and v6 · geohash u0 · AS 24940
-          every latency and "unreachable" is from here
-checks    265,180 rows · rounds unknown 0
-canary    pool of 9, asked now:
-          wss://nos.lol · wss://relay.damus.io · wss://relay.primal.net
-```
+Screen: [status/census.txt](../../crates/bigbrotr/screens/status/census.txt).
 
 A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d census`. `unknown` counts the `active` relays whose health this installation cannot tell; one that refuses it for 7 days or more is an `active` relay too, counted under `refuse` in place of its health ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
 
@@ -1118,7 +1081,7 @@ The table has one row per network with relays (aliases are none): its `active` r
 The refusal and pace lines have this exact text (one constant each in `census`; `cli.md#relay` prints them unchanged):
 
 ```
-refused   paused (rate limit) until 14:32:10 (HTTP 429 with Retry-After 600)
+refused   waiting (rate limit) until 14:32:10 (HTTP 429 with Retry-After 600)
 refused   refuses this installation since 2026-11-02 (HTTP 429 with Retry-After; host paused until 14:32:10)
 refused   refuses this installation since 2026-11-02 (HTTP 403; one connection a day)
 refused   refuses this installation since 2026-11-02 (blocked; one connection a day)
@@ -1230,7 +1193,7 @@ Release: v0.3 (`open` + `read`), v0.5 (the rest).
 |---|---|---|
 | v0.2 | the vectors of [URL rules](#url-rules) and [dial guard](#dial-guard), and the collision check on the 19,286 URLs of the test corpus | [../EXIT.md#v0.2](../EXIT.md#v0.2), row 8 |
 | v0.3 | `cycle::one_executor` | collect runs alone for 7 simulated days against replay relays that die; `relay.state` and `relay.health` do not change. Then the census runs; it alone moves them |
-| v0.3 | `cycle::refused_never_judges` | a replay relay answers HTTP 429, 403, and 503 with `Retry-After` on the upgrade, `CLOSED rate-limited:`, and a rate `NOTICE`: after 100 rounds its health is unchanged, both roles obey the host pause (`Retry-After` and the NIP-01 parameter included), `relay show` prints "paused (rate limit)" before 7 simulated days and "refuses this installation" after, and after 30 simulated days the relay is `dormant` with the reason `refused-30d`, re-checked once a day; its first answered round makes it `active`. A replay relay that answers 503 without `Retry-After`, with no socket of this installation to its host, becomes `down`, then `dormant` |
+| v0.3 | `cycle::refused_never_judges` | a replay relay answers HTTP 429, 403, and 503 with `Retry-After` on the upgrade, `CLOSED rate-limited:`, and a rate `NOTICE`: after 100 rounds its health is unchanged, both roles obey the host pause (`Retry-After` and the NIP-01 parameter included), `relay show` prints "waiting (rate limit)" before 7 simulated days and "refuses this installation" after, and after 30 simulated days the relay is `dormant` with the reason `refused-30d`, re-checked once a day; its first answered round makes it `active`. A replay relay that answers 503 without `Retry-After`, with no socket of this installation to its host, becomes `down`, then `dormant` |
 | v0.3 | `cycle::refusing_live_answers` | a replay relay refuses every new connection with HTTP 429 while collect's open live socket keeps receiving events: every round is `limited`; after 30 simulated days it is not shown as refusing, stays `active` and `up`, and collect still reads it |
 | v0.3 | `cycle::live_socket_limits` | replay mode `LimitConn`: the relay accepts 2 connections per address and answers the third with HTTP 503 without `Retry-After`; a second relay drops new connections (`timeout`) while its live socket delivers. Over 30 simulated days every census round of both is `limited`, health stays `up`, neither becomes `down` or `dormant`, collect keeps both sockets, and `relay_state_log` holds the `limited` outcome. Then the first relay's process stops and its proxy keeps answering 503: 7 simulated days after its last answered round its rounds are failed, it becomes `down`, then `dormant` |
 | v0.3 | `cycle::blocked_403_daily` | a replay relay answers HTTP 403 to every upgrade: after 7 simulated days it gets one connection a day from the installation and none from collect, and `relay show` prints "refuses this installation since <date> (HTTP 403)"; a second one adds `cf-mitigated: challenge` and prints "blocked by the CDN's bot protection"; its first 101 brings collect back. A third relay on the same host keeps its live socket, which delivers, through the whole test |

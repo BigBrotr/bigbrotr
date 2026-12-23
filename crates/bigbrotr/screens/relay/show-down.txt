@@ -1,0 +1,26 @@
+$ bigbrotr relay show wss://relay.example.com
+This relay is down: it is asked again by itself. Nothing to do.
+relay       wss://relay.example.com
+            204 · clearnet · class nip77
+state       ○ active    unreachable from this installation
+discovered  2024-03-11 08:02:51 UTC · source event
+aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
+            their sightings count here
+twin        same host also as ws://relay.example.com
+live        socket backoff · sockets live 0, history 0
+            no live session
+            3.40 GB of history today
+            asks the known kinds
+            4 attempts failed · next attempt 2026-12-09 10:45:17 UTC
+            last error: timeout: no TCP connect in 10 s
+            0.4 % of the new events of the last 24 h came from no other relay
+received    544,918 in the sessions of the last 24 h · 0 announced
+            1,733,207 in all sessions · 9,104,331 announced · 0 rejected
+history     from 2021-01-01 · 98.0 % of the window covered
+            last history session ok
+checks      14:05 UTC · open 187 ms fail timeout: no TCP connect in 10 s · v4
+            dns 18 · tcp 61 · tls 72 · upgrade 54
+latency     24 h median from this installation · 48 checks
+            open 188 ms · read 240 ms
+rounds      7 d: 331 ok · 2 limited · 0 refused · 3 unknown of 336
+alerts      none

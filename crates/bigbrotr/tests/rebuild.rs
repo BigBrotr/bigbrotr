@@ -804,7 +804,7 @@ async fn statistics_from_the_record() {
     assert_eq!(
         lines[..2],
         [
-            format!("relay_day · epoch 0 → 1 · up to insert day {day} · 3 months"),
+            format!("relay_day · version 0 → 1 · up to insert day {day} · 3 months"),
             "stop\tsafe\tthe old table answers until the last step; the same command starts the table again".to_owned()
         ]
     );

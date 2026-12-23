@@ -11,17 +11,18 @@ use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::{self, LookupError};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::{collect, refused, relay_line};
+use super::{collect, refused};
 use crate::cli::{Action, Confirm, Failure, Out, RelayAliasArgs, Style, relay_url};
 use crate::config::Config;
 use crate::login::User;
 use crate::render::form::{thousands, word};
 use crate::render::inert::inert_line;
+use crate::render::screen::{Screen, WIDTH, words};
 
 /// `bigbrotr.relay.alias/1`: the address after the decision, and the version of the relay map that holds it.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct AliasDoc {
     pub(crate) format: AliasFormat,
     pub(crate) ok: bool,
@@ -39,7 +40,7 @@ pub(crate) struct AliasDoc {
     pub(crate) map_loaded: bool,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub(crate) enum AliasFormat {
     #[serde(rename = "bigbrotr.relay.alias/1")]
     V1,
@@ -122,7 +123,7 @@ impl Wanted {
             return Err(self.unchanged(refusal));
         }
         let (url, id) = (inert_line(self.url.as_str()), address.relay_id);
-        Ok(match to {
+        let question = match to {
             Some(to) => {
                 let of = inert_line(&to.url);
                 format!(
@@ -138,7 +139,9 @@ impl Wanted {
                  under {url} from the next relay map.\n",
                 inert_line(address.alias_of.as_deref().unwrap_or_default())
             ),
-        })
+        };
+        let lines = question.lines().flat_map(|line| words(line, WIDTH));
+        Ok(lines.map(|line| line + "\n").collect())
     }
 
     async fn decide(&self, store: &Store, pg: &str) -> Result<AliasDoc, Failure> {
@@ -234,23 +237,77 @@ impl Wanted {
 }
 
 fn text(doc: &AliasDoc, style: &Style) -> String {
+    let mut s = Screen::new(style, 10);
+    let url = inert_line(&doc.url);
+    s.done(
+        doc.ok,
+        &match &doc.alias_of {
+            Some(to) => format!("{url} is an alias of {} now", inert_line(to)),
+            None => format!("{url} is a relay of its own again"),
+        },
+    );
+    s.row("relay", &[vec![doc.relay.to_string(), word(&doc.state)]]);
     let map = if doc.map_loaded {
-        format!("relay map version {} holds it", doc.map_version)
+        "the counts say it already".to_owned()
     } else {
-        format!("relay map version {} at the next day pass", doc.map_version)
+        "the counts say it from the next day pass".to_owned()
     };
-    match &doc.alias_of {
-        Some(to) => format!(
-            "{} alias of {} · {map} · undo: bigbrotr relay alias {} --none\n",
-            style.ok(),
-            inert_line(to),
-            shell_word(&doc.url)
-        ),
-        None => format!(
-            "{} {} · {} · {map}\n",
-            style.ok(),
-            relay_line(&doc.url, Some(doc.relay)),
-            word(&doc.state)
-        ),
+    s.row(
+        "counts",
+        &[vec![map, format!("relay map version {}", doc.map_version)]],
+    );
+    if doc.alias_of.is_some() {
+        s.whole(
+            "undo",
+            &format!("bigbrotr relay alias {} --none", shell_word(&url)),
+        );
+    }
+    s.end()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::render::screens::Reference;
+
+    pub(crate) fn references() -> Vec<Reference> {
+        let url = "wss://relay.example.com/inbox";
+        let alias = AliasDoc {
+            format: AliasFormat::V1,
+            ok: true,
+            url: url.into(),
+            relay: 4_118,
+            state: RelayState::Alias,
+            was: RelayState::Active,
+            alias_of: Some("wss://relay.example.com".into()),
+            map_version: 12,
+            map_loaded: false,
+        };
+        let largest = AliasDoc {
+            url: format!("wss://{}.example.com/{}", "a".repeat(63), "b".repeat(180)),
+            relay: u32::MAX,
+            alias_of: Some(format!("wss://{}.example.com", "a".repeat(63))),
+            map_version: u32::MAX,
+            ..serde_json::from_value(serde_json::json!(&alias)).unwrap()
+        };
+        let own = AliasDoc {
+            state: RelayState::Active,
+            was: RelayState::Alias,
+            alias_of: None,
+            map_loaded: true,
+            ..serde_json::from_value(serde_json::json!(&alias)).unwrap()
+        };
+        let typed = "bigbrotr relay alias wss://relay.example.com/inbox";
+        let of = format!("{typed} --of wss://relay.example.com");
+        vec![
+            Reference::new("relay/alias", of, &alias, text),
+            Reference::new(
+                "relay/alias-largest",
+                "bigbrotr relay alias",
+                &largest,
+                text,
+            ),
+            Reference::new("relay/alias-none", format!("{typed} --none"), &own, text),
+        ]
     }
 }

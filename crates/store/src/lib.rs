@@ -603,11 +603,11 @@ pub(crate) fn clickhouse_client(url: &ClickHouseUrl) -> clickhouse::Client {
 /// The database commands of the binary, flattened into its command tree (docs/spec/code.md#workspace).
 #[derive(clap::Subcommand, Debug)]
 pub enum StoreCmd {
-    /// Apply the pending migrations of both engines, then exit (docs/spec/cli.md#migrate)
+    /// Apply pending schema migrations; --dry-run prints the plan
     Migrate(migrations::MigrateCmd),
     #[command(flatten)]
     Ops(ops::OpsCmd),
-    /// Run SQL, or open the ClickHouse client, as the reader user (docs/spec/cli.md#sql)
+    /// Run SQL, or open the ClickHouse client, as the reader user
     Sql(sql::SqlCmd),
 }
 

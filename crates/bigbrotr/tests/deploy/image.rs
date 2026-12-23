@@ -89,8 +89,8 @@ fn built_version(image: &str) -> String {
     format!("{}+{}", workspace_version(), &commit[..7])
 }
 
-// Property: a build that is not a release names its commit: `bigbrotr --version` prints the version of the workspace,
-// `+` and the first 7 digits of the commit, and the line `relays see` of `config check` has the same token in the
+// Property: a build that is not a release names its commit: `bigbrotr --version` starts with the version of the
+// workspace, `+` and the first 7 digits of the commit, and the line `relays see` of `config check` has the same token in the
 // header that relays read. Sources of truth: the commit in the label of the image, which the build does not read, the
 // version of the workspace Cargo.toml, and the lines of docs/spec/config.md#config-check and
 // docs/spec/collect.md#user-agent.
@@ -100,9 +100,10 @@ fn image_names_its_commit() {
     let image = var(IMAGE);
     let version = built_version(&image);
     let said = |args: &[&str]| String::from_utf8(docker(args).stdout).unwrap();
-    assert_eq!(
-        said(&["run", "--rm", &image, "--version"]),
-        format!("bigbrotr {version}\n")
+    let line = said(&["run", "--rm", &image, "--version"]);
+    assert!(
+        line.starts_with(&format!("bigbrotr {version} · ")) && line.ends_with("-linux-musl\n"),
+        "{line}"
     );
     let config = format!("{}:/config:ro", root().join("config").display());
     let shown = said(&[

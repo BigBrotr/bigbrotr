@@ -4,7 +4,7 @@
 use bigbrotr_core::doc::{self as core_doc, Document};
 use bigbrotr_store::{StoreCmd, disk};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::around::Around;
 use crate::config::{
@@ -156,11 +156,6 @@ pub(crate) fn documents() -> Vec<Document> {
             major: 1,
             schema: || schemars::schema_for!(crate::status::backup::BackupDoc),
         },
-        Document {
-            name: "status.relay",
-            major: 1,
-            schema: || schemars::schema_for!(crate::status::RelayDoc),
-        },
     ];
     core_doc::DOCUMENTS
         .iter()
@@ -174,7 +169,7 @@ pub(crate) fn documents() -> Vec<Document> {
 
 /// `bigbrotr.migrate/1`: the document of the store, which knows no key of the file, then what the release of this binary
 /// changes in `bigbrotr.toml` (docs/spec/cli.md#migrate).
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct MigrateDoc {
     #[serde(flatten)]
     pub(crate) store: bigbrotr_store::MigrateDoc,
