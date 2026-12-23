@@ -113,7 +113,8 @@ CREATE TABLE bigbrotr.events (
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) CODEC(ZSTD(1)),
   ins         UInt16               CODEC(ZSTD(3)),   -- insert day of the first body row of this id
   lowered     UInt8 DEFAULT 0      CODEC(ZSTD(1)),   -- 1: a marked event, kept at this level for good (#marked-level); v0.5
-  ver         UInt32 MATERIALIZED 65536 * toUInt8(level) + (65535 - ins) CODEC(ZSTD(1)),   -- with `lowered` (v0.5): #marked-level
+  ver         UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
+                                  + (65535 - ins) CODEC(ZSTD(1)),
   INDEX ins_mm ins TYPE minmax GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(ver)
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
@@ -1111,15 +1112,17 @@ CREATE TABLE collect_stop (              -- v0.3: one row, written by migrate (i
   clean    boolean NOT NULL DEFAULT false   -- true only after a clean stop: the chain of collect sets it when it ends normally; the first take of the collect lock by a writer clears it
 );
 
-CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
+CREATE TABLE wanted (                    -- NIP-77 ids announced without a body, and the stored ids that a refetch asks (cli.md#refetch)
   id       bytea,
   relay    integer REFERENCES relay(id),
   at       timestamptz NOT NULL,
   attempts smallint NOT NULL DEFAULT 0,
+  job      bigint,                       -- job.id of the refetch that asks the id; NULL: a NIP-77 id
   PRIMARY KEY (id, relay)
 );
+CREATE INDEX wanted_job ON wanted (job) WHERE job IS NOT NULL;
 
-CREATE TABLE wanted_count (              -- the rows of wanted, by relay: the sum of n over the rows of the relay (#wanted-count)
+CREATE TABLE wanted_count (              -- the NIP-77 rows of wanted, by relay: the sum of n over the rows of the relay (#wanted-count)
   relay integer NOT NULL,
   n     bigint NOT NULL                  -- the rows that one statement added (above 0) or deleted (below 0), or the sum of such rows
 );
@@ -1344,8 +1347,8 @@ Rules:
 - `governor` and `relay_status` let `status` work when ClickHouse is down and show the last state when collect is stopped ([flow.md#status](flow.md#status)). They are state, not history: metrics keep the history. `relay_status.seen_on_no_other` is the share of [flow.md#seen-on-no-other](flow.md#seen-on-no-other): of the bodies that live copies made new in the last 24 h, the share that no other relay gave, counted on a sample of 1 id in 64; NULL while the sample holds fewer than 1,000 ids, and for a relay that collect does not ask.
 - **`role_status`.** census and maintain from v0.3, and serve from v0.6 (the release of the role, [code.md](code.md#roles)), each upsert their one row at each 10 s tick through `store::Coordination`, in one statement that replaces every column: the heartbeat `at`, the `state` (`running`, `idle`, or `stopped` at a clean stop), the start of the run `since`, and `fields`; the `fields` of maintain also hold the list `setup` of that document, because maintain is the role that reads the three targets, and `answered_ms`, the end of the last tick that both engines answered, which its readiness reads ([deploy.md#monitoring](deploy.md#monitoring)): `null` until the first such tick of the run has ended. maintain writes the row again at the end of each, and its start takes the time of the run before out of the row. census reads its `fields` from the registry and its checks at its start and after each stored round, beside the ticks; they are `{}` until the first read of the run has ended. A role that never ran has no row. collect has no row here: its heartbeat is `at_ms` of the `collect` part of the `governor` row ([flow.md#status](flow.md#status)), so one row per role holds each heartbeat. A reader judges `stale` from `at`: older than 3 ticks (30 s), the role is down (`RoleDown`, [flow.md#alerts](flow.md#alerts)), but for a row that says `stopped`: its operator stopped the role, and the row stays until the role runs again. `status` reads every row in the one snapshot that reads the `governor` row, so all roles come from one committed state ([api.md#res-status](api.md#res-status)).
 - `wanted`: at most the rows that the PostgreSQL share holds, and per relay a fifth of what the others leave ([flow.md#wanted-share](flow.md#wanted-share)); a session that names more ids than there is room for covers nothing, so no announced id is lost ([collect.md#wanted-room](collect.md#wanted-room)); after 3 attempts the id leaves and counts in the session's `missing` ([collect.md#nip77](collect.md#nip77)).
-- <a id="wanted-count"></a>**`wanted_count`: the number of `wanted` rows, beside the table.** The number of a relay is the sum of `n` over its rows, and the number of all ids is the sum over all rows. The governor reads the second at each tick ([flow.md#governor](flow.md#governor)) and the history plan reads the first for each NIP-77 relay, against the two caps, so neither reads a row of `wanted`.
-  - *Written by triggers.* `wanted_added` and `wanted_gone` run after each statement that adds or deletes rows of `wanted` and add one row for each relay that the statement touched, in its transaction. So the numbers are those of the committed rows after a commit, a rollback, a lost answer, a restart and a crash, whatever wrote the rows. The key of a `wanted` row never changes, so an `UPDATE` of its attempts writes no count. A `TRUNCATE` runs neither trigger: only `restore` makes one, and it empties both tables.
+- <a id="wanted-count"></a>**`wanted_count`: the number of NIP-77 rows of `wanted`, beside the table.** A row of a refetch (`job` set) is not counted: it takes no room from the NIP-77 ids, and its job bounds the number of such rows ([collect.md#refetch](collect.md#refetch)). The number of a relay is the sum of `n` over its rows, and the number of all ids is the sum over all rows. The governor reads the second at each tick ([flow.md#governor](flow.md#governor)) and the history plan reads the first for each NIP-77 relay, against the two caps, so neither reads a row of `wanted`.
+  - *Written by triggers.* `wanted_added` and `wanted_gone` run after each statement that adds or deletes rows of `wanted` and add one row for each relay that the statement touched, in its transaction. So the numbers are those of the committed rows after a commit, a rollback, a lost answer, a restart and a crash, whatever wrote the rows. The key and the `job` of a `wanted` row never change, so an `UPDATE` of its attempts writes no count. A `TRUNCATE` runs neither trigger: only `restore` makes one, and it empties both tables.
   - *One row per statement, never an `UPDATE` of one row per relay.* The epoch transaction deletes rows of many relays and would hold their counts until its `COMMIT`; each other writer of such a relay would wait for it, or end in a deadlock.
   - *Folded.* Each governor tick replaces the rows of a relay by their sum, in one statement on the rows it deletes, so a count that commits beside it stays.
   - *Counted new once per start.* The first tick of a collect counts the rows of `wanted` in one read of the whole table and writes the table new, in one snapshot. Why: `restore` loads both tables, and its load of `wanted` runs the triggers, so the counts of a restored database are double until then. The tick of a job while collect is stopped takes the counts as they are.

@@ -13,7 +13,7 @@ use tokio_postgres::GenericClient;
 use super::{get, json, text_enum};
 use crate::coordination::Coordination;
 use crate::pg::Again;
-use crate::{Error, pg_error};
+use crate::{Error, Store, pg_error};
 
 /// The job of the commands that hold the job lock `backup` (docs/spec/deploy.md#backup, "One writer at the target").
 pub const BACKUP: &str = "backup";
@@ -86,6 +86,19 @@ pub async fn states(
     .iter()
     .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
     .collect()
+}
+
+/// Whether a job waits or runs whose name starts with `prefix`, which holds no `%` and no `_`.
+pub async fn open_named(store: &Store, prefix: &str) -> Result<bool, Error> {
+    let at = "read the open jobs";
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM job WHERE name LIKE $1 AND state IN ('queued', 'running'))";
+    let like = format!("{prefix}%");
+    let read = async |pg: &tokio_postgres::Client| {
+        let row = pg.query_one(sql, &[&like]).await.map_err(pg_error(at))?;
+        get(&row, 0, at)
+    };
+    store.postgres_run(Again::Always, read).await
 }
 
 /// Writes a new row of `name` in state `running` since `at` and returns its id.

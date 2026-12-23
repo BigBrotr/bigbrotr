@@ -70,7 +70,8 @@ pub(super) async fn mark(job: Job<'_>, session: &Session) -> Result<(), Error> {
     Ok(())
 }
 
-/// A mark waits this long for the import that brings the richer rows (docs/spec/statistics.md#level-raise).
+/// With no refetch, a mark waits this long for the import that brings the richer rows
+/// (docs/spec/statistics.md#level-raise).
 const WAIT: Duration = Duration::from_secs(86_400);
 /// Richer rows that came after a rebuild wait until the last one is this old.
 const LATE_WAIT: Duration = Duration::from_secs(7 * 86_400);
@@ -78,7 +79,8 @@ const LATE_WAIT: Duration = Duration::from_secs(7 * 86_400);
 /// A mark whose rebuild is due: its kind, and its `late` at the start of the rebuild.
 pub(super) type Mark = (i32, i64);
 
-/// The marks of `table` whose rebuild is due at `now`.
+/// The marks of `table` whose rebuild is due at `now`. None is due while a refetch of its kind waits or runs; one that
+/// ended after the raise brought its rows, so its mark waits no longer.
 pub(super) async fn due(
     session: &Session,
     table: &str,
@@ -87,8 +89,12 @@ pub(super) async fn due(
     let rows = session
         .pg
         .query(
-            "SELECT kind, late FROM level_raise WHERE tbl = $1 \
-               AND (state = 'waiting' AND raised <= $2 OR late > 0 AND rebuilt_at <= $3)",
+            "SELECT kind, late FROM level_raise AS l WHERE tbl = $1 \
+               AND (late > 0 AND rebuilt_at <= $3 OR state = 'waiting' \
+                    AND (raised <= $2 OR EXISTS (SELECT 1 FROM job \
+                                                 WHERE name = 'refetch:' || l.kind AND ended >= l.raised))) \
+               AND NOT EXISTS (SELECT 1 FROM job \
+                               WHERE name = 'refetch:' || l.kind AND state IN ('queued', 'running'))",
             &[&table, &(now - WAIT), &(now - LATE_WAIT)],
         )
         .await

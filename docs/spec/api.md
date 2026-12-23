@@ -1539,7 +1539,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `relay-timeout` | 504 | 1 | a probe with no class in its time |
 | `relay-refused`, `host-paused`, `probe-limit` | 429 | 1 | a probe with no class: the relay refused this installation; its host is paused after a refusal; the shared connections of this hour are used |
 | `interrupted` | 499 | 130 | Ctrl-C |
-| `backup-refused`, `export-refused`, `import-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
+| `backup-refused`, `export-refused`, `import-refused`, `prune-refused`, `refetch-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
 | `no-backup-target` | 400 | 2 | the command needs a backup target, and `BIGBROTR_BACKUP_URL` in `.env` names none |
 | `backup-failed`, `export-failed` | 503 | 1 | a backup or an export that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |

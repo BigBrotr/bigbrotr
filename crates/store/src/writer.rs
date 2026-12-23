@@ -2258,7 +2258,7 @@ fn is_single_letter(name: &str) -> bool {
 }
 
 /// The stored number of a level: meta 10, lean 20, full 30; `skip` stores nothing.
-fn level_value(level: Level) -> Option<i8> {
+pub(crate) fn level_value(level: Level) -> Option<i8> {
     match level {
         Level::Full => Some(30),
         Level::Lean => Some(20),

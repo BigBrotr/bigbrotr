@@ -1,7 +1,8 @@
 //! `wanted`: the NIP-77 ids that a relay announced and whose body is missing, the pending sightings on disk
-//! (docs/spec/collect.md#nip77). At most 1,000,000 rows per relay: the history plan reads `count_relay` and gives a
+//! (docs/spec/collect.md#nip77), and the stored ids that a refetch asks again for a richer body, each with the id of
+//! its job (docs/spec/collect.md#refetch). Of the first at most 1,000,000 rows per relay: the history plan reads `count_relay` and gives a
 //! relay at its cap no NIP-77 credit; after 3 failed attempts an id leaves and counts in the session's `missing`.
-//! `wanted_count` holds the number of rows beside the table (docs/spec/data.md#wanted-count).
+//! `wanted_count` holds their number beside the table (docs/spec/data.md#wanted-count).
 
 use std::time::SystemTime;
 
@@ -34,7 +35,8 @@ fn columns(keys: &[Key]) -> (Vec<&[u8]>, Vec<i32>) {
 }
 
 /// Adds the ids that `relay` announced at `at`. An id already wanted from that relay keeps its row and its
-/// attempts. Returns the rows added.
+/// attempts; the row of a refetch gives its place, as its id is stored no more, and the triggers count the new one.
+/// Returns the rows added.
 pub async fn insert(
     c: &impl GenericClient,
     relay: i32,
@@ -43,12 +45,54 @@ pub async fn insert(
 ) -> Result<u64, Error> {
     let ids: Vec<&[u8]> = ids.iter().map(|id| &id[..]).collect();
     c.execute(
+        "DELETE FROM wanted WHERE job IS NOT NULL AND relay = $2 AND id = ANY($1)",
+        &[&ids, &relay],
+    )
+    .await
+    .map_err(pg_error("insert wanted rows"))?;
+    c.execute(
         "INSERT INTO wanted (id, relay, at) SELECT id, $2, $3 FROM unnest($1::bytea[]) AS u(id) \
          ON CONFLICT (id, relay) DO NOTHING",
         &[&ids, &relay, &at],
     )
     .await
     .map_err(pg_error("insert wanted rows"))
+}
+
+/// Adds the rows of `keys`, in key order, for the refetch `job`. An id that a NIP-77 session already wants from the
+/// relay keeps its row. Returns the rows added.
+pub async fn insert_refetch(
+    c: &impl GenericClient,
+    job: i64,
+    at: SystemTime,
+    keys: &[Key],
+) -> Result<u64, Error> {
+    let (ids, relays) = columns(keys);
+    c.execute(
+        "INSERT INTO wanted (id, relay, at, job) \
+         SELECT id, relay, $3, $4 FROM unnest($1::bytea[], $2::integer[]) AS u(id, relay) \
+         ON CONFLICT (id, relay) DO NOTHING",
+        &[&ids, &relays, &at, &job],
+    )
+    .await
+    .map_err(pg_error("insert the wanted rows of a refetch"))
+}
+
+/// Deletes every row of the refetch `job`. Returns the rows deleted.
+pub async fn delete_refetch(c: &impl GenericClient, job: i64) -> Result<u64, Error> {
+    c.execute("DELETE FROM wanted WHERE job = $1", &[&job])
+        .await
+        .map_err(pg_error("delete the wanted rows of a refetch"))
+}
+
+/// The rows of the refetch `job`.
+pub async fn count_refetch(c: &impl GenericClient, job: i64) -> Result<i64, Error> {
+    let at = "count the wanted rows of a refetch";
+    let row = c
+        .query_one("SELECT count(*) FROM wanted WHERE job = $1", &[&job])
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
 }
 
 /// Deletes the rows of `keys`: their bodies arrived (in the epoch transaction), or their session ended
@@ -80,7 +124,7 @@ pub async fn set_attempts(c: &impl GenericClient, rows: &[(Key, i16)]) -> Result
     Ok(())
 }
 
-/// Counts the rows of `wanted` themselves and writes `wanted_count` new: one read of the whole table, so only at the
+/// Counts the NIP-77 rows of `wanted` themselves and writes `wanted_count` new: one read of the whole table, so only at the
 /// first tick of a governor. The triggers of `wanted` keep the counts right through a rollback, a restart and a crash;
 /// a restore does not: it loads the rows and the counts, and its load of the rows counts them once more. One message
 /// without `BEGIN` is one transaction, and an error leaves none open. In one snapshot: the count of a statement that
@@ -90,7 +134,8 @@ pub async fn recount(c: &impl GenericClient) -> Result<(), Error> {
     c.batch_execute(
         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; \
          DELETE FROM wanted_count; \
-         INSERT INTO wanted_count (relay, n) SELECT relay, count(*) FROM wanted GROUP BY relay",
+         INSERT INTO wanted_count (relay, n) \
+           SELECT relay, count(*) FROM wanted WHERE job IS NULL GROUP BY relay",
     )
     .await
     .map_err(pg_error("count wanted rows"))
@@ -111,7 +156,7 @@ pub async fn fold(c: &impl GenericClient) -> Result<(), Error> {
     Ok(())
 }
 
-/// The number of rows of `wanted`, from `wanted_count`: the `wanted` signal of the governor
+/// The number of NIP-77 rows of `wanted`, from `wanted_count`: the `wanted` signal of the governor
 /// (docs/spec/flow.md#governor).
 pub async fn count(c: &impl GenericClient) -> Result<i64, Error> {
     let row = c
@@ -121,7 +166,7 @@ pub async fn count(c: &impl GenericClient) -> Result<i64, Error> {
     get(&row, 0, "read the counts of wanted")
 }
 
-/// The number of rows of one relay, from `wanted_count`, against its cap of 1,000,000.
+/// The number of NIP-77 rows of one relay, from `wanted_count`, against its cap of 1,000,000.
 pub async fn count_relay(c: &impl GenericClient, relay: i32) -> Result<i64, Error> {
     let row = c
         .query_one(

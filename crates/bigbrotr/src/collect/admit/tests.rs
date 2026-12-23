@@ -164,13 +164,13 @@ impl Run {
         let role_read = read_of(Arc::clone(&store));
         let (role_want, announcers) = wanted_of(db.store_as("collect").await);
         let read_gate = gate.clone();
-        let read: Read = Arc::new(move |keys| {
+        let read: Read = Arc::new(move |keys, refetched| {
             let (role, gate) = (Arc::clone(&role_read), read_gate.clone());
             Box::pin(async move {
                 if let Some(g) = gate {
                     drop(g.acquire().await.unwrap());
                 }
-                role(keys).await
+                role(keys, refetched).await
             })
         });
         let want: Want = Arc::new(move |relay, ids| {
@@ -382,14 +382,14 @@ async fn runner_rows_with(provenance: bool) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let announcers: Announcers = {
         let asked = Arc::clone(&asked);
-        Arc::new(move |ids: Vec<EventId>| {
+        Arc::new(move |ids: Vec<EventId>, _| {
             asked.lock().unwrap().push(ids.clone());
             let pairs = rows
                 .iter()
                 .filter(|(id, _)| ids.contains(id))
                 .flat_map(|(id, relays)| relays.iter().map(|r| (*id, *r)))
                 .collect();
-            Box::pin(async move { pairs })
+            Box::pin(async move { (pairs, Vec::new()) })
         })
     };
     let stage = tokio::spawn(stage(
@@ -398,7 +398,7 @@ async fn runner_rows_with(provenance: bool) {
         items,
         acks_rx,
         Admission {
-            read: Arc::new(|_| Box::pin(async { Vec::new() })),
+            read: Arc::new(|_, _| Box::pin(async { Default::default() })),
             want: Arc::new(|_, _| Box::pin(async { 0 })),
             announcers,
             bounds: Bounds::default(),
@@ -491,7 +491,7 @@ async fn runner_rows_with(provenance: bool) {
                     .map(|id| hex::encode(id.0))
                     .collect::<Vec<_>>()
             )),
-            Item::Copy(c, ..) => Some(format!(
+            Item::Copy(c, ..) | Item::Raised(c, ..) => Some(format!(
                 "copy {} {}",
                 c.relay().0,
                 hex::encode(c.event().id.0)
@@ -551,19 +551,19 @@ fn hub_stage_read(
 ) {
     let (hub, toward, _) = Hub::new();
     let of_runner = hub.clone();
-    let announcers: Announcers = Arc::new(move |ids: Vec<EventId>| {
+    let announcers: Announcers = Arc::new(move |ids: Vec<EventId>, _| {
         let pairs = ids
             .iter()
             .flat_map(|id| relays.iter().map(|r| (*id, *r)))
             .collect();
         at_read(&of_runner);
-        Box::pin(async move { pairs })
+        Box::pin(async move { (pairs, Vec::new()) })
     });
     let (items, chain) = mpsc::channel(64);
     let s = Stage::new(
         items,
         Admission {
-            read: Arc::new(|_| Box::pin(async { Vec::new() })),
+            read: Arc::new(|_, _| Box::pin(async { Default::default() })),
             want: Arc::new(|_, _| Box::pin(async { 0 })),
             announcers,
             bounds: Bounds::default(),
@@ -658,6 +658,7 @@ fn body_of(e: &Event, server: RelayId) -> Body {
         id: e.id,
         server: Some(server),
         at_ms: now_ms(),
+        refetch: false,
     }
 }
 
@@ -1077,9 +1078,9 @@ async fn final_rows_wait_for_w() {
 /// The admission of a stage with no engine: every fallback read finds nothing, and no `wanted` row is written.
 fn bare() -> Admission {
     Admission {
-        read: Arc::new(|_| Box::pin(async { Vec::new() })),
+        read: Arc::new(|_, _| Box::pin(async { Default::default() })),
         want: Arc::new(|_, _| Box::pin(async { 0 })),
-        announcers: Arc::new(|_| Box::pin(async { Vec::new() })),
+        announcers: Arc::new(|_, _| Box::pin(async { Rows::default() })),
         bounds: Bounds::default(),
         metrics: AdmitMetrics::default(),
         queue_max: 8,
@@ -1281,7 +1282,7 @@ async fn final_rows_keep_order() {
     assert_eq!(sent(&mut chain, &mut w), [(6, Change::Clear)]);
     let read = s.next_read();
     assert!(read.is_some());
-    s.answered(Vec::new()).await.ok().unwrap();
+    s.answered(Default::default()).await.ok().unwrap();
     assert_eq!(
         sent(&mut chain, &mut w),
         [(4, Change::Set(6_000)), (5, Change::Clear)]
@@ -1671,7 +1672,7 @@ async fn later_copies_need_no_read() {
     assert_eq!(ids_of(&s.queue), [stored.id, new.id, new.id]);
 
     let found = answer(&s, &[stored]);
-    assert!(s.answered(found).await.is_ok());
+    assert!(s.answered((found, Vec::new())).await.is_ok());
     assert_eq!(
         ids_of(&s.queue),
         [new.id, new.id],
@@ -1680,7 +1681,7 @@ async fn later_copies_need_no_read() {
     assert!(s.next_read().is_some());
     assert_eq!(ids_of(&s.asked), [new.id, new.id]);
     let found = answer(&s, &[stored]);
-    assert!(s.answered(found).await.is_ok());
+    assert!(s.answered((found, Vec::new())).await.is_ok());
 
     let c = tally.collect(now_ms(), &stages::Reading::default());
     assert_eq!(c.ingest.dedupe_hit_share, 2.0 / 3.0);
@@ -1719,11 +1720,10 @@ async fn no_other_counts_dropped_and_needed_copies() {
     hub.run(SessionId(3), c, true);
     let admission = Admission {
         shares: shares.clone(),
-        announcers: Arc::new(move |ids: Vec<EventId>| {
+        announcers: Arc::new(move |ids: Vec<EventId>, _| {
             Box::pin(async move {
-                rows.into_iter()
-                    .filter(|(id, _)| ids.contains(id))
-                    .collect()
+                let announced = rows.into_iter().filter(|(id, _)| ids.contains(id));
+                (announced.collect(), Vec::new())
             })
         }),
         hub: Some(hub),
@@ -1748,7 +1748,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
         assert!(s.report(copy(e, a, 1, Method::Live, now)).await.is_ok());
     }
     assert!(s.next_read().is_some());
-    assert!(s.answered(Vec::new()).await.is_ok());
+    assert!(s.answered(Default::default()).await.is_ok());
     // The rows of the bodies that came.
     assert!(s.line_out().await.is_ok());
     // The share of A in the 24 h and in the 7 days.
@@ -1775,9 +1775,10 @@ async fn no_other_counts_dropped_and_needed_copies() {
             id: e.id,
             server: Some(a),
             at_ms: now,
+            refetch: false,
         };
         let delivery = s.delivery(vec![body], Vec::new()).unwrap();
-        let items = s.bodies(delivery, rows.to_vec());
+        let items = s.bodies(delivery, (rows.to_vec(), Vec::new()));
         assert_eq!(of_a(), [share; 2], "the body that another relay announced");
         let sightings = items.iter().filter(|i| matches!(i, Item::Announced { .. }));
         assert_eq!(sightings.count(), sighted);
@@ -1832,7 +1833,7 @@ async fn permit_goes_whole_to_the_chain() {
     assert_eq!(pool.in_use(PoolKind::Live), bytes(new));
 
     assert!(s.next_read().is_some());
-    assert!(s.answered(Vec::new()).await.is_ok());
+    assert!(s.answered(Default::default()).await.is_ok());
     assert_eq!(pool.in_use(PoolKind::Live), bytes(new), "its item waits");
     let (id, permit) = next_copy(&mut chain);
     assert_eq!((id, permit.bytes()), (new.id, bytes(new)));
@@ -2056,7 +2057,7 @@ async fn late_body_leaves_no_session() {
     assert!(s.report(body(0, 5)).await.is_ok());
     assert!(s.report(fetched(5)).await.is_ok());
     assert!(s.sessions.contains_key(&SessionId(5)), "its row is open");
-    assert!(s.next_read().is_some() && s.answered(Vec::new()).await.is_ok());
+    assert!(s.next_read().is_some() && s.answered(Default::default()).await.is_ok());
     hub.end(SessionId(5), Vec::new());
     let end = neg_end(5, a, Status::NoCredit);
     let Report::SessionEnd(e) = &end else {
@@ -3051,7 +3052,7 @@ mod dedupe {
                 .ok()
                 .unwrap();
             assert!(s.next_read().is_some());
-            s.answered(Vec::new()).await.ok().unwrap();
+            s.answered(Default::default()).await.ok().unwrap();
         }
         let again = copy(&recent[0], relay, 3, Method::Req, came + HOUR_MS);
         s.report(again).await.ok().unwrap();
@@ -3103,7 +3104,7 @@ mod dedupe {
             .ok()
             .unwrap();
         assert!(s.next_read().is_some());
-        s.answered(Vec::new()).await.ok().unwrap();
+        s.answered(Default::default()).await.ok().unwrap();
         assert!(held(&s, 10_000));
         // The epoch in flight when the copy came, and a later one sealed before the next W.
         s.confirm(1_000);
