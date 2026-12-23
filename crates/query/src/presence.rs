@@ -43,14 +43,16 @@ struct Writer {
     end: End,
 }
 
-/// The time after which the writer wrote no more, in Unix milliseconds, or the import run that has it.
+/// The time after which the writer wrote no more, in Unix milliseconds, or the import run that has it. `Rebuild`: every
+/// event has its tags, and `deletion` lacks some until its next rebuild.
 enum End {
     At(i64),
     Import(u16),
+    Rebuild,
 }
 
-/// A row of `Periods::sql`: `until` and a time in Unix milliseconds, or `import` and the number of a run, about the
-/// levels between them.
+/// A row of `Periods::sql`: `until` and a time in Unix milliseconds, `import` and the number of a run, or `unread` and 0,
+/// about the levels between them.
 pub(crate) type PeriodRow = (String, String, u64);
 
 impl Periods {
@@ -73,6 +75,8 @@ impl Periods {
                  UNION ALL SELECT 'until', {left}, until FROM (\
                    SELECT arg, toUInt64(toUnixTimestamp64Milli(updated)) AS until FROM bigbrotr.prune_log FINAL \
                    WHERE what = 'import' AND (state = 'done' OR JSONHas(arg, 'meta')) ORDER BY id DESC LIMIT 1) \
+                 UNION ALL SELECT 'unread', JSONExtract(arg, 'unread', 'Array(Nullable(UInt16))'), 0 \
+                 FROM bigbrotr.prune_log FINAL WHERE what = 'import' \
                  UNION ALL SELECT 'until', if(JSONHas(arg, 'marked'), [{citing}], {lowered}), \
                    if(state = 'done', toUInt64(toUnixTimestamp64Milli(updated)), {NEVER}) \
                  FROM bigbrotr.prune_log FINAL WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta')) \
@@ -90,13 +94,14 @@ impl Periods {
         let is_read = CITING.contains(&kind) || self.raises.in_deletion.contains(&kind);
         let served = self.raises.served.get(&kind).filter(|_| is_read);
         self.writers.iter().any(|writer| {
-            let end = match &writer.end {
-                End::At(ms) => Some(ms),
-                End::Import(run) => self.raises.ended.get(run),
+            let is_after = |end: &i64| served.is_some_and(|served| served > end);
+            let is_over = match &writer.end {
+                End::At(ms) => is_after(ms),
+                End::Import(run) => self.raises.ended.get(run).is_some_and(is_after),
+                End::Rebuild => self.raises.is_rebuilt,
             };
             let levels = writer.levels.as_ref();
-            levels.is_none_or(|levels| levels.level(Kind(kind)) == Level::Meta)
-                && !served.zip(end).is_some_and(|(served, end)| served > end)
+            levels.is_none_or(|levels| levels.level(Kind(kind)) == Level::Meta) && !is_over
         })
     }
 }
@@ -178,10 +183,10 @@ impl Query {
     pub(crate) async fn periods_of(&self, rows: Vec<PeriodRow>) -> Result<Periods, Error> {
         let writer = |(source, levels, n): PeriodRow| Writer {
             levels: policy(&levels),
-            end: if source == "import" {
-                End::Import(u16::try_from(n).unwrap_or(0))
-            } else {
-                End::At(i64::try_from(n).unwrap_or(i64::MAX))
+            end: match &*source {
+                "import" => End::Import(u16::try_from(n).unwrap_or(0)),
+                "unread" => End::Rebuild,
+                _ => End::At(i64::try_from(n).unwrap_or(i64::MAX)),
             },
         };
         let mut periods = Periods {
@@ -198,7 +203,7 @@ impl Query {
                 .iter()
                 .filter_map(|writer| match writer.end {
                     End::Import(run) => Some(run),
-                    End::At(_) => None,
+                    End::At(_) | End::Rebuild => None,
                 });
             let runs: Vec<u16> = runs.collect();
             periods.raises = self.coordination.lock().await.raises(&kinds, &runs).await?;

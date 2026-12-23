@@ -56,9 +56,13 @@ pub(in crate::ops) struct Undo {
     /// brings every event before the first sighting. `None` for a run that is done: each of its events has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     since: Option<u16>,
-    /// The kinds that an import stored at `meta` and that have such an event still (`meta_left`); `None` until the end.
+    /// The kinds that an import stored at `meta` and that have such an event still (`name_left`); `None` until the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) meta: Option<Vec<u16>>,
+    meta: Option<Vec<u16>>,
+    /// Those of the kinds 5 and 62 that `meta` names no more: `deletion` lacks the tags that another import gave to such
+    /// an event until its next rebuild.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<u16>,
 }
 
 impl Undo {
@@ -72,6 +76,7 @@ impl Undo {
             import,
             since,
             meta: None,
+            unread: Vec::new(),
         })
     }
 }
@@ -422,11 +427,11 @@ pub(super) async fn next(
     keys::first_left(store, &steps).await
 }
 
-/// The kinds of which the record holds an event at `meta` now, of those that the `imports` row of the run and the last
-/// prune of an import name: an event that another source has too stays when its import goes, with no tags, and then no
-/// `imports` row says so. A row that is not there, or whose kinds are not known, stands for any kind. After a stop the
-/// row of this action names them, as the `imports` row can be gone.
-pub(super) async fn meta_left(store: &Store, id: u64, undo: &Undo) -> Result<Vec<u16>, Error> {
+/// Puts into `undo` the kinds of which the record holds an event at `meta` now, of those that the `imports` row of the
+/// run and the last prune of an import name: an event that another source has too stays when its import goes, with no
+/// tags, and then no `imports` row says so. A row that is not there, or whose kinds are not known, stands for any kind.
+/// After a stop the row of this action names them, as the `imports` row can be gone.
+pub(super) async fn name_left(store: &Store, id: u64, undo: &mut Undo) -> Result<(), Error> {
     let at = "read the kinds at meta of the imports";
     let ch = store.clickhouse();
     let kinds: Option<Vec<u16>> = match &undo.meta {
@@ -454,19 +459,28 @@ pub(super) async fn meta_left(store: &Store, id: u64, undo: &Undo) -> Result<Vec
         }
     };
     let of = match &kinds {
-        Some(kinds) if kinds.is_empty() => return Ok(Vec::new()),
+        Some(kinds) if kinds.is_empty() => {
+            undo.meta = Some(Vec::new());
+            return Ok(());
+        }
         Some(kinds) => {
             let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
             format!(" AND kind IN ({})", kinds.join(", "))
         }
         None => String::new(),
     };
-    ch.query(&format!(
-        "SELECT DISTINCT kind FROM events FINAL WHERE level = 'meta'{of} ORDER BY kind {PER_PARTITION}"
-    ))
-    .fetch_all()
-    .await
-    .map_err(ch_error("read the kinds with an event at meta"))
+    let left: Vec<u16> = ch
+        .query(&format!(
+            "SELECT DISTINCT kind FROM events FINAL WHERE level = 'meta'{of} ORDER BY kind {PER_PARTITION}"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the kinds with an event at meta"))?;
+    let is_named = |kind: &u16| kinds.as_ref().is_none_or(|kinds| kinds.contains(kind));
+    undo.unread
+        .extend([5, 62].iter().filter(|k| is_named(k) && !left.contains(k)));
+    undo.meta = Some(left);
+    Ok(())
 }
 
 /// The end: the rebuild jobs of the statistics tables, and then the `imports` row, by which the cut of an answer names

@@ -143,10 +143,10 @@ async fn world() -> TempDb {
     insert(
         &db,
         "imports",
-        "id, job, source, format, started, ended",
+        "id, job, source, format, started, ended, meta_kinds",
         &[
-            &format!("3, 1, 'jsonl:one', 'jsonl', {0}, {0}", at(FIRST)),
-            &format!("7, 2, 'jsonl:two', 'jsonl', {0}, {0}", at(D + 1) + 60),
+            &format!("3, 1, 'jsonl:one', 'jsonl', {0}, {0}, []", at(FIRST)),
+            &format!("7, 2, 'jsonl:two', 'jsonl', {0}, {0}, []", at(D + 1) + 60),
         ],
     )
     .await;

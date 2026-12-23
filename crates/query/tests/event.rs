@@ -421,6 +421,11 @@ async fn kinds_with_no_tags() {
             pruned(&[("import", r#"{"import":1,"meta":[5]}"#, "running")]),
             [true, false, true],
         ),
+        // no rebuild of `deletion` waits
+        (
+            pruned(&[("import", r#"{"import":1,"meta":[],"unread":[5]}"#, "done")]),
+            [true; 3],
+        ),
         (
             pruned(&[
                 ("import", r#"{"import":1,"meta":[5,7]}"#, "done"),

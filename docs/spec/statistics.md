@@ -828,7 +828,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 INSERT INTO bigbrotr.deletion
 SELECT if(t[1] = 'e', 'e', 'a') AS tk, if(t[1] = 'e', unhex(t[2]), t[2]) AS target, pubkey, '', max(created_at)
-FROM (SELECT * FROM bigbrotr.day_new WHERE kind = 5 AND readded = 0) ARRAY JOIN tags AS t
+FROM (SELECT * FROM bigbrotr.day_new WHERE kind = 5) ARRAY JOIN tags AS t   -- readded rows too: a mark is about a stored event, it counts nothing
 WHERE length(t) >= 2 AND (t[1] = 'a' OR (t[1] = 'e' AND match(t[2], '^[0-9a-f]{64}$')))   -- unhex of another text is no id
 GROUP BY tk, target, pubkey;
 
@@ -836,7 +836,7 @@ INSERT INTO bigbrotr.deletion                -- vanish requests (kind 62): the t
 SELECT 'v', substring(pubkey, 1, 32), pubkey, scope, max(created_at)
 FROM (SELECT pubkey, created_at, arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'relay', tags)) AS r,
              multiIf(length(r) = 0, 'none', has(r, 'ALL_RELAYS'), '', arrayStringConcat(arraySort(r), ' ')) AS scope
-      FROM bigbrotr.day_new WHERE kind = 62 AND readded = 0)
+      FROM bigbrotr.day_new WHERE kind = 62)
 GROUP BY pubkey, scope;
 -- the job puts each relay tag in canonical form with the URL rules v1 before the insert, as relay_list does: a tag that
 -- the rules reject is left out, and a request with no other relay tag gets 'none'
