@@ -485,8 +485,7 @@ fn exec_gives_the_command_no_stdin() {
     }
 }
 
-/// The stack of the Compose files `files` as Compose resolves it, with the values of the .env that
-/// deploy/staging/install writes (compose.yaml alone needs none): the uid and gid are 4242 and 4343.
+/// The stack of the Compose files `files` as Compose resolves it, for the uid 4242 and the gid 4343.
 fn stack(files: &[&str]) -> serde_json::Value {
     let mut cmd = Command::new("docker");
     cmd.arg("compose");
@@ -496,8 +495,6 @@ fn stack(files: &[&str]) -> serde_json::Value {
     let out = cmd
         .args(["config", "--format", "json"])
         .current_dir(root())
-        .env("BIGBROTR_STAGING_SHA", "0".repeat(40))
-        .env("BIGBROTR_STAGING_ADMIN_SHA256", "0".repeat(64))
         .env("BIGBROTR_UID", "4242")
         .env("BIGBROTR_GID", "4343")
         .output()

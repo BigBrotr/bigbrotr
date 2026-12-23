@@ -573,7 +573,8 @@ fn engines_and_runtime(
     Ok((urls, runtime(out)?))
 }
 
-/// Runs `work` on a store of the engines of the environment, as the ClickHouse user `user`; `Err` is the exit code after the problem.
+/// Runs `work` on a store of the engines of the environment, as the ClickHouse user `user`; `Err` is the exit code after
+/// the problem.
 fn with_store<T>(
     user: User,
     out: &Out,
