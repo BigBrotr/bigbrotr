@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use bigbrotr_core::Kind;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_jobs::io::Error;
-use bigbrotr_jobs::io::export::{ExportCmd, Run};
+use bigbrotr_jobs::io::export::{ExportCmd, Run, Said};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -593,6 +593,17 @@ pub(crate) async fn export(
     db: &TempDb,
     cmd: ExportCmd,
 ) -> Result<(Option<Manifest>, String), Error> {
+    export_beside(db, cmd, "", async {}).await
+}
+
+/// `export`, which stands still while `then` runs, once it has written the table `at`.
+pub(crate) async fn export_beside(
+    db: &TempDb,
+    cmd: ExportCmd,
+    at: &str,
+    then: impl Future<Output = ()>,
+) -> Result<(Option<Manifest>, String), Error> {
+    let mut then = Some(Box::pin(then));
     let mut said = String::new();
     let run = Run {
         // No disk is that full: with no collect, the go-ahead is there at once.
@@ -606,7 +617,14 @@ pub(crate) async fn export(
         now_ms: NOON,
     };
     let manifest = cmd
-        .run(run, &mut |line| said.push_str(&line.to_string()))
+        .run(run, &mut |line| {
+            said.push_str(&line.to_string());
+            if matches!(line, Said::Table { name, .. } if name == at)
+                && let Some(then) = then.take()
+            {
+                tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(then));
+            }
+        })
         .await?;
     Ok((manifest, said))
 }

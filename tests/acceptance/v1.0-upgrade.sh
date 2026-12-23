@@ -11,10 +11,10 @@
 # 0. 24 h of collect: the sightings of this installation (src 0) first seen since RUN_START span at least 86,400 s less
 #    300 s of slack, by the script's own SQL;
 # 1. collect and census stop and stay stopped (a compose.override.yaml puts them in a profile that is never turned on);
-#    a backup (`backup run`); the cut is `epoch.ins` of its BACKUP.json;
+#    a backup (`backup run`); the cut is `epoch.insert_day` of its BACKUP.json;
 # 2. the documented upgrade to the candidate build (CI artefact `candidate` of the commit under test,
 #    docs/spec/code.md#artefacts), its image pinned by digest (`@sha256:` on its image line), with `upgrade --from`
-#    the files of its push run: `upgrade --from`, `config env`, `migrate --plan`, `docker compose up -d --wait`; then
+#    the files of its push run: `upgrade --from`, `config env`, `migrate --dry-run`, `docker compose up -d --wait`; then
 #    the upgrade happened: maintain runs the build of the commit under test (same_build) and the migration ledger of
 #    each engine equals the migrations of that commit (ledger_equal); `doctor` exit 0 and equal bb.* counts;
 # 3. the documented rollback from the `pre-<version>` backup: `docker compose down`, the kept compose.yaml.<old>,
@@ -23,11 +23,11 @@
 #    the migration ledger equals the migrations of the tag 0.1.0; `doctor` exit 0 and equal bb.* counts;
 # 4. the upgrade again, as in 2, on the rolled-back install: the same build and ledger checks, `doctor` exit 0 and
 #    equal bb.* counts.
-# Equal bb.* counts: for each scan view of the database bb, the count of the rows inserted at or before the cut (`ins`
-# at or before `epoch.ins`; a view with no `ins` column counts every row), by the script's own SQL, equals its count
+# Equal bb.* counts: for each scan view of the database bb, the count of the rows inserted at or before the cut
+# (`insert_day` at or before `epoch.insert_day`; a view with no such column counts every row), by the script's own SQL, equals its count
 # at the backup (as v0.3 row 3), except bb.relay_check_latest, bb.relay_health_day and bb.derived_state: they read
 # derived tables that no backup holds and that census and maintain write again (v0.3 row 3). Limit: maintain still runs, and its day job (after 00:15 UTC) can add rows to a view
-# with no `ins` column after the backup; then the counts differ while the row holds. Start the check so that it ends
+# with no `insert_day` column after the backup; then the counts differ while the row holds. Start the check so that it ends
 # before 00:15 UTC, or run it again.
 # Tools: docker, docker compose, gh, git, jq, sha256sum, python3.
 set -eu
@@ -78,14 +78,14 @@ check "$span" ">=" $((COLLECT_S - 300)) "span of the sightings (src 0) since RUN
 hold "$a" collect census
 bb "$a" backup run > "$a/backup.out" || acc_fail "backup run exited $?"
 bid=$(bb "$a" backup list --json | jq -r '.items | sort_by(.id) | last | .id // empty')
-cut=$(jq -r 'select(.format == "bigbrotr.backup/1") | .epoch.ins // empty' "$BACKUP_DIR/backups/$bid/BACKUP.json" 2> /dev/null || true)
-echo "$cut" | grep -qxE '[0-9]+' || acc_fail "no epoch.ins in BACKUP.json of the backup $bid"
-counts() {  # counts DIR: "<view> <rows>" of each scan view of bb, rows with ins <= cut where the view has ins
+cut=$(jq -r 'select(.format == "bigbrotr.backup/1") | .epoch.insert_day // empty' "$BACKUP_DIR/backups/$bid/BACKUP.json" 2> /dev/null || true)
+echo "$cut" | grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || acc_fail "no epoch.insert_day in BACKUP.json of the backup $bid"
+counts() {  # counts DIR: "<view> <rows>" of each scan view of bb, rows with insert_day <= cut where the view has it
   for v in $(ch "$1" "SELECT name FROM system.tables WHERE database = 'bb' AND engine = 'View'
                        AND position(create_table_query, '{') = 0
                        AND name NOT IN ('relay_check_latest', 'relay_health_day', 'derived_state') ORDER BY name"); do
-    if [ "$(ch "$1" "SELECT count() FROM system.columns WHERE database = 'bb' AND table = '$v' AND name = 'ins'")" = 1 ]; then
-      echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\` WHERE ins <= $cut")"
+    if [ "$(ch "$1" "SELECT count() FROM system.columns WHERE database = 'bb' AND table = '$v' AND name = 'insert_day'")" = 1 ]; then
+      echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\` WHERE insert_day <= '$cut'")"
     else
       echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\`")"
     fi
@@ -108,7 +108,7 @@ upgrade() {  # upgrade STEP: the documented upgrade to the candidate
   bb "$a" upgrade --from next > "$a/upgrade-$1.out" || acc_fail "$1: upgrade --from exited $?"
   test -s "$a/compose.yaml.$old" || acc_fail "$1: upgrade kept no compose.yaml.$old"
   bb "$a" config env > /dev/null || acc_fail "$1: config env after the upgrade failed"
-  bb "$a" migrate --plan > "$a/migrate-plan-$1.out" || acc_fail "$1: migrate --plan failed"
+  bb "$a" migrate --dry-run > "$a/migrate-plan-$1.out" || acc_fail "$1: migrate --dry-run failed"
   (cd "$a" && docker compose up -d --wait > /dev/null 2>&1) || acc_fail "$1: docker compose up -d after the upgrade failed"
   same_build "$a" maintain
   ledger_equal "$a"

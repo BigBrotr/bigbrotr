@@ -127,6 +127,21 @@ impl ExportCmd {
         select.as_of = cut::last_day(job, base.as_ref().map(|b| b.day)).await?;
         select.first_ins = base.as_ref().map_or(0, |b| b.day.saturating_add(1));
         let canon = cut::map(job).await?;
+        // Before the first read of a table of the folder: an action that is `done` here has changed all that it changes.
+        let (last_prune, not_ended) = cut::prunes(job, u64::MAX).await?;
+        if let Some(prune) = not_ended {
+            return Err(Error::Failed {
+                reason: format!(
+                    "{prune} has not ended, so a folder could hold a part of what it removes"
+                ),
+                fix: format!(
+                    "wait until it has ended. One that stopped goes on with: docker compose restart maintain. One that \
+                     waits for room or for id_index goes on only when that is there: the same prune, run again, says \
+                     what it waits for and what to do. Then run: {}",
+                    self.again(&filter)
+                ),
+            });
+        }
         let months = months(job).await?;
         let plan = Plan {
             form: self.format,
@@ -153,11 +168,13 @@ impl ExportCmd {
             .ok_or_else(|| not_empty(&self.out))?;
         let mut work = Work {
             job,
+            last_prune,
             folder,
             select,
             form: self.format,
             tables: BTreeMap::new(),
             imports: BTreeSet::new(),
+            left_out: Vec::new(),
         };
         let done = async {
             for source in &SOURCES {
@@ -169,7 +186,7 @@ impl ExportCmd {
                 });
             }
             if self.format == Form::Jsonl {
-                said(Said::LeftOut(&work.left_out(&months).await?));
+                said(Said::LeftOut(&work.left_out));
             }
             if cut::map(job).await? != canon {
                 return Err(Stop::Text(
@@ -223,8 +240,9 @@ impl ExportCmd {
         let manifest = done.await.map_err(|stop: Stop| Error::Failed {
             reason: format!("export stopped: {stop}"),
             fix: format!(
-                "{} has no {MANIFEST}, so it is not complete: delete it, and run export again",
-                self.out.display()
+                "{} has no {MANIFEST}, so it is not complete: delete it, and run again: {}",
+                self.out.display(),
+                self.again(&plan.filter)
             ),
         })?;
         said(Said::Done {
@@ -233,6 +251,21 @@ impl ExportCmd {
             manifest: &manifest,
         });
         Ok(Some(manifest))
+    }
+
+    /// The command of this run, with the times of its filter as they were read.
+    fn again(&self, filter: &Filter) -> String {
+        let path =
+            |flag: &str, path: &Path| format!(" {flag} {}", shell_word(&path.to_string_lossy()));
+        format!(
+            "bigbrotr export{}{}{}{}",
+            self.after
+                .as_deref()
+                .map_or_else(String::new, |after| path("--after", after)),
+            path("--out", &self.out),
+            flags(filter, self.format),
+            if self.dry_run { " --dry-run" } else { "" }
+        )
     }
 
     /// The filter as the manifest names it, and as the reads take it, with no insert day yet.
@@ -341,16 +374,21 @@ impl From<Error> for Stop {
 /// An export after its plan.
 struct Work<'s> {
     job: Job<'s>,
+    /// The newest id of `prune_log` before the first read.
+    last_prune: u64,
     folder: Folder,
     select: Select,
     form: Form,
     tables: BTreeMap<String, TableFiles>,
     imports: BTreeSet<u16>,
+    /// The events of the filter up to the cut that are in no JSONL folder, by level.
+    left_out: Vec<(String, u64)>,
 }
 
 impl Work<'_> {
     /// Writes the files of a table, and gives its rows and files. A table with no row has one file with no row, so its
-    /// columns are in the folder and each view reads.
+    /// columns are in the folder and each view reads. Its last look at the prunes is after its last read, also when a
+    /// month that went gave no file: an action that begins after the one of the last table takes nothing from the folder.
     async fn table(&mut self, source: &Source, months: &Months) -> Result<(u64, u64), Stop> {
         let name = source.table.name;
         let mut total = TableFiles::default();
@@ -372,6 +410,10 @@ impl Work<'_> {
             self.file(source, name, 0, &select, None).await?;
             total.files = 1;
         }
+        if name == "events" && self.form == Form::Jsonl {
+            self.left_out = self.left_out(source, months).await?;
+        }
+        self.no_prune().await?;
         let counts = (total.rows, total.files);
         self.tables.insert(name.to_owned(), total);
         Ok(counts)
@@ -431,8 +473,10 @@ impl Work<'_> {
                 written
             }
         };
+        self.no_prune().await?;
         let rows = file.map_or(0, |f| f.rows);
         if written != rows {
+            // A prune of `samples` months alone writes no row of `prune_log`.
             return Err(Stop::Text(format!(
                 "{folder} had {rows} rows when its files were planned and {written} when they were written: the \
                  record lost rows meanwhile (prune)"
@@ -444,14 +488,24 @@ impl Work<'_> {
         Ok(self.folder.end(part, Some(rows), created_at)?)
     }
 
-    /// The events of the filter up to the cut that are no signed event, by level.
-    async fn left_out(&self, months: &Months) -> Result<Vec<(String, u64)>, Stop> {
+    /// Stops the export once an action of `prune_log` began after its plan, whatever the action takes: `sightings` are
+    /// read long after the `events` of the same month, a mark follows a request of any month, and `samples` go by the
+    /// month of `asked_at`.
+    async fn no_prune(&self) -> Result<(), Stop> {
+        match cut::prunes(self.job, self.last_prune).await?.1 {
+            None => Ok(()),
+            Some(prune) => Err(Stop::Text(format!(
+                "{prune} began while export ran, so the folder could hold a part of what it removes"
+            ))),
+        }
+    }
+
+    /// The rows of `events` that are no signed event, by level.
+    async fn left_out(&self, events: &Source, months: &Months) -> Result<Vec<(String, u64)>, Stop> {
         let mut levels: BTreeMap<String, u64> = BTreeMap::new();
-        for source in SOURCES.iter().filter(|s| s.table.name == "events") {
-            for (_, select) in self.selects(source, months) {
-                for (level, rows) in source.levels(self.job, &select).await? {
-                    *levels.entry(level).or_default() += rows;
-                }
+        for (_, select) in self.selects(events, months) {
+            for (level, rows) in events.levels(self.job, &select).await? {
+                *levels.entry(level).or_default() += rows;
             }
         }
         Ok(levels.into_iter().collect())

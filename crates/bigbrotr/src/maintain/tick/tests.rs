@@ -5,6 +5,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::{Checked, Facts};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status;
@@ -19,8 +20,29 @@ use crate::status::tests::{NOW, at, derived, governor, part};
 
 const HOUR: i64 = 3_600_000;
 
-/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url`.
-async fn maintain<'a>(db: &'a TempDb, url: &str, courier: Courier) -> Maintain<'a> {
+/// The checked `config/example.toml` for the jobs of a test, with a guard that the disk of the test engine never meets.
+pub(in crate::maintain) fn checked() -> Checked {
+    Checked {
+        path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml").into(),
+        disk_free_min: DiskFreeMin::Bytes(1),
+        clickhouse_share: derived().split.clickhouse,
+    }
+}
+
+/// A second store on the pair of `db`, as the admin user of the test engine.
+async fn admin(db: &TempDb) -> Store {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
+    Store::connect(&ch, &db.postgres_url()).await.unwrap()
+}
+
+/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job.
+pub(in crate::maintain) async fn maintain<'a>(
+    db: &'a TempDb,
+    url: &str,
+    courier: Courier,
+) -> Maintain<'a> {
     Maintain {
         store: db.store(),
         coordination: Coordination::connect(url).await.unwrap(),
@@ -39,11 +61,18 @@ async fn maintain<'a>(db: &'a TempDb, url: &str, courier: Courier) -> Maintain<'
         locked_ms: 0,
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
+        jobs: Jobs::new(
+            &[],
+            admin(db).await,
+            db.postgres_url(),
+            checked(),
+            Facts::default(),
+        ),
     }
 }
 
 /// The end of a maintain whose test goes on: its schema lock is free again.
-async fn unlock(m: Maintain<'_>) {
+pub(in crate::maintain) async fn unlock(m: Maintain<'_>) {
     if let Some(lock) = m.lock {
         lock.release().await.unwrap();
     }
@@ -72,7 +101,7 @@ async fn stored(db: &TempDb) -> Vec<Alert> {
 }
 
 /// The stored row of `alert`.
-async fn stored_row(db: &TempDb, alert: &str) -> Alert {
+pub(in crate::maintain) async fn stored_row(db: &TempDb, alert: &str) -> Alert {
     let rows = stored(db).await;
     rows.into_iter().find(|r| r.alert == alert).unwrap()
 }
@@ -101,7 +130,7 @@ fn doc(got: &Got) -> NotifyDoc {
 }
 
 // maintain::tick_writes_its_row (part of #625). Property: on the engines of compose.yaml, each tick of injected time
-// takes the shared schema lock, writes the status row of maintain (`running`, its heartbeat at the tick, its start
+// takes the shared schema lock, writes the status row of maintain (`idle`, its heartbeat at the tick, its start
 // `since`, the setup gaps of an installation with no target), evaluates the rules on the rows and writes the result: a
 // collect whose part is 31 s old fires `RoleDown`, and a fresh part resolves it, in `alert_state` as another process
 // reads it, with one row for each rule that exists. A clean stop writes `stopped`. Source of truth:
@@ -134,7 +163,7 @@ async fn tick_writes_its_row() {
         assert_eq!(roles.len(), 1);
         assert_eq!(
             (roles[0].role, roles[0].state, roles[0].at, roles[0].since),
-            (Role::Maintain, State::Running, at(now), at(NOW - 60_000))
+            (Role::Maintain, State::Idle, at(now), at(NOW - 60_000))
         );
         let gaps: Vec<&str> = roles[0].fields["setup"]
             .as_array()
@@ -420,6 +449,41 @@ async fn backup_rules_read_the_jobs() {
         .unwrap();
     run(&mut m, late + 40_000).await;
     assert_eq!(firing(&db).await, Vec::<String>::new());
+    unlock(m).await;
+}
+
+// Property: after a backup that ended a year from now, by a clock that was ahead, `BackupLate` is not silent until that
+// date: it counts 26 h from the first tick on the right clock, a backup that is done then resolves it, and it fires
+// again 26 h after that one. Source of truth: docs/spec/data.md#postgresql ("Backup runs"), docs/spec/flow.md#alerts
+// (`BackupLate`), the rows planted here by SQL.
+#[tokio::test]
+async fn backup_late_speaks_after_a_clock_ahead() {
+    let db = TempDb::new().await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    m.target = true;
+    let mut tick = async |ms: i64| {
+        row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
+        m.tick(at(ms)).await;
+        let row = stored_row(&db, "BackupLate").await;
+        (row.state, row.value)
+    };
+    let done = async |ended: i64| {
+        let sql = "INSERT INTO job (name, args, state, started, ended) \
+                   VALUES ('backup', '{\"by\": \"backup run\"}', 'done', $1, $1)";
+        db.postgres().execute(sql, &[&at(ended)]).await.unwrap();
+    };
+    done(NOW + 365 * 24 * HOUR).await;
+    assert_eq!(tick(NOW).await.0, alert_state::State::Resolved);
+    let late = NOW + 26 * HOUR + 1;
+    let (state, value) = tick(late).await;
+    assert_eq!(state, alert_state::State::Firing);
+    let text = "no backup since the target was set 26 h ago";
+    assert_eq!(value.as_deref(), Some(text));
+    done(late).await;
+    assert_eq!(tick(late + 10_000).await.0, alert_state::State::Resolved);
+    let (state, value) = tick(late + 27 * HOUR).await;
+    assert_eq!(state, alert_state::State::Firing);
+    assert_eq!(value.as_deref(), Some("last backup 27 h ago"));
     unlock(m).await;
 }
 
@@ -883,7 +947,7 @@ async fn migrate_under(replaced: bool) {
         assert_eq!(m.courier.heartbeat_row(), beaten, "a heartbeat at {now}");
         let mut reader = Coordination::connect(&url).await.unwrap();
         let own = reader.snapshot(0).await.unwrap().roles.remove(0);
-        assert_eq!((own.at, own.state), (at(now), State::Running));
+        assert_eq!((own.at, own.state), (at(now), State::Idle));
     }
     if replaced {
         m.stop(at(next + 45_000)).await;

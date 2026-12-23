@@ -2344,11 +2344,15 @@ async fn maintain_state(db: &TempDb) -> Option<String> {
         .map(|r| r.get(0))
 }
 
-/// `bigbrotr maintain` with `env`, at its first tick: its status row says `running`, so its start is over.
+/// `bigbrotr maintain` with `env`, at its first tick: its status row says `idle`, or `running` with a job, so its start
+/// is over.
 async fn maintain_ticks(db: &TempDb, env: &[(&str, String)]) -> common::role::Collect {
     let role = common::role::Collect::role("maintain", env, &[], Stdio::null());
     common::role::wait_until("the first tick of maintain", &role, || async {
-        maintain_state(db).await.as_deref() == Some("running")
+        matches!(
+            maintain_state(db).await.as_deref(),
+            Some("idle" | "running")
+        )
     })
     .await;
     role
@@ -2951,7 +2955,7 @@ mod doc {
         assert_eq!(
             listed["items"],
             json!([{
-                "id": "2027-02-02T0300Z", "tag": "daily", "bytes_written": 612_004_118, "pieces": 1,
+                "id": "2027-02-02T0300Z", "tag": null, "bytes_written": 612_004_118, "pieces": 1,
                 "pieces_shared": 0, "verified_partitions": 0, "partitions": 1
             }])
         );

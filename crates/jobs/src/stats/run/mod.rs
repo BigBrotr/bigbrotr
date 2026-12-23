@@ -81,13 +81,22 @@ pub async fn rows<T: RowOwned + RowRead>(
     params: Params<'_>,
     kind: &str,
 ) -> Result<Vec<T>, Error> {
-    let query = open(job.store, sql, params, kind)?;
     may_start(job).await;
+    read(job, sql, params, kind).await
+}
+
+/// The rows of `sql`, a `SELECT` that waits for no go-ahead: a small table, or what a person reads before a question.
+pub(crate) async fn read<T: RowOwned + RowRead>(
+    job: Job<'_>,
+    sql: &str,
+    params: Params<'_>,
+    kind: &str,
+) -> Result<Vec<T>, Error> {
+    let query = open(job.store, sql, params, kind)?;
     query.fetch_all().await.map_err(failed(kind))
 }
 
-/// The wait before a block that is not one statement of this module: a file of `export`, a block of `import`, a month of
-/// `keep`.
+/// The wait before a block that is not one statement of this module: a file of `export`, a block of `import`.
 pub async fn may_start(job: Job<'_>) {
     while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
         tokio::time::sleep(GO_AHEAD_POLL).await;
@@ -102,7 +111,7 @@ pub(crate) const FROM_SIGHTINGS: &[&str] = &["months", "keep", "provenance"];
 /// `running` action marks its months already (docs/spec/data.md#small-record).
 pub(crate) async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<(u32, u64)>, Error> {
     const FILE: &str = "removed_months";
-    rows(job, sql::load(FILE)?, &[("what", what.into())], FILE).await
+    read(job, sql::load(FILE)?, &[("what", what.into())], FILE).await
 }
 
 /// `sql` on the bulk door with its parameters, not sent yet. A `?` of the SQL stays a `?`: the values of a job
