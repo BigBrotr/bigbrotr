@@ -355,7 +355,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ClockOffset",
         severity: Severity::Warn,
-        when: "the absolute offset of the host clock above 100 ms",
+        when: "the absolute offset of the host clock above 60 s",
         condition: |i| {
             let s = i.clock_offset_s.filter(|s| !may_sign(Some(*s)))?;
             Some(format!("clock offset {s} s"))
