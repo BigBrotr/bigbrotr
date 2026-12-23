@@ -194,6 +194,9 @@ pub(crate) struct RelayShown {
     pub(crate) relay: d::RelayDoc,
     /// Null for a relay that is not collected, and while collect has written no row for it.
     pub(crate) now: Option<RelayNow>,
+    /// Whether collect gave a tick in the last 30 s; with `false`, `live` and `now` are what it left. Null for a relay
+    /// that is not collected.
+    pub(crate) collect_runs: Option<bool>,
 }
 
 /// What `relay show` read: the relay document, or a page of its sessions or of its checks.
@@ -283,14 +286,19 @@ pub(crate) async fn shown(
         let relay = lookup::relay(store, url, &file.collect, now_ms)
             .await
             .map_err(|e| refused(&e, Some(url)))?;
-        let now = if relay.live.is_some() {
+        let (collect_runs, now) = if relay.live.is_some() {
             status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
                 .await
+                .map(|(runs, now)| (Some(runs), now))
                 .map_err(|e| Failure::store(&e))?
         } else {
-            None
+            (None, None)
         };
-        return Ok(Shown::Relay(Box::new(RelayShown { relay, now })));
+        return Ok(Shown::Relay(Box::new(RelayShown {
+            relay,
+            now,
+            collect_runs,
+        })));
     }
     let shown = if args.sessions {
         let filter = SessionFilter::default();

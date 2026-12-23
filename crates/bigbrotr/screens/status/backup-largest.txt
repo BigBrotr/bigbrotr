@@ -1,6 +1,6 @@
 $ bigbrotr status backup
-The backup is damaged: 9,999,999,999,999 parts did not pass the check.
-fix: bigbrotr backup run
+The backup is damaged: 9,999,999,999,999 parts did not pass the check. A run
+that started 24 h ago has not ended yet.
 target    s3
 last ok   31 h ago · 2027-05-11 01:54 UTC · 2027-05-11T0140Z
 running   bigbrotr backup verify --all · started 24 h ago, no end yet

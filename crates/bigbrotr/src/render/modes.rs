@@ -19,6 +19,7 @@ fn shown() -> RelayShown {
     RelayShown {
         relay: golden("relay"),
         now: Some(super::status::tests::relay_now()),
+        collect_runs: Some(true),
     }
 }
 

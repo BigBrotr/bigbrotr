@@ -1,7 +1,7 @@
 $ bigbrotr status backup
-The backup works: the newest is 31 h old. Nothing to do.
+The backup works: the newest is 7 h old. Nothing to do.
 target    s3
-last ok   31 h ago · 2027-05-11 01:54 UTC · 2027-05-11T0140Z
-backup    ✓ ended 30 h ago
+last ok   7 h ago · 2027-05-12 01:54 UTC · 2027-05-12T0140Z
+backup    ✓ ended 7 h ago
 verify    ✓ ended 30 h ago
 cycle     verified 41 of 112 partitions

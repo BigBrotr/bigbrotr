@@ -72,6 +72,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
                 "init --kinds 0,3,10002,10050",
                 "profiles, follow and relay lists",
             ),
+            ("init --store nothing", "measure relays, store no event"),
         ],
     ),
     (
@@ -636,7 +637,7 @@ pub(crate) mod tests {
     }
 
     /// The words of a command line as a shell reads them, up to the first pipe or the file of its output.
-    fn shell(line: &str) -> Vec<String> {
+    pub(crate) fn shell(line: &str) -> Vec<String> {
         let (mut words, mut quoted) = (vec![String::new()], false);
         let own = line.split(" | ").next().unwrap();
         for c in own.split(" > ").next().unwrap().chars() {

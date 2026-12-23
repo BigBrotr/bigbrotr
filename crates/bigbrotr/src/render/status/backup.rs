@@ -6,7 +6,7 @@ use super::super::inert::{inert, inert_field, inert_line};
 use super::super::screen::Screen;
 use super::{LABEL, inert_all};
 use crate::cli::Style;
-use crate::status::backup::{BackupDoc, NO_TARGET, RunRow, RunState};
+use crate::status::backup::{BackupDoc, NO_TARGET, RunRow, RunState, late};
 
 pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
@@ -112,16 +112,23 @@ fn answer(doc: &BackupDoc, style: &Style) -> String {
         format!("The last backup failed. {good}")
     } else if failed(&doc.verify_run) {
         format!("The last check of the backup failed. {good}")
-    } else if doc.last_ok_ms.is_some() {
-        good.replacen("The newest good one", "The backup works: the newest", 1)
+    } else if let Some(at) = doc.last_ok_ms {
+        match late(at, doc.as_of_ms) {
+            true => format!("The backup is late. {good}"),
+            false => format!("The backup works: the newest is {} old.", old(at)),
+        }
     } else if doc.target.is_none() {
         "Maintain has not started yet: no backup was made.".to_owned()
     } else {
         good
     };
-    if doc.fix.is_empty() {
-        format!("{text} Nothing to do.")
-    } else {
-        text
+    match &doc.running {
+        _ if !doc.fix.is_empty() => text,
+        // Its row stays after its process died, so only its start is known.
+        Some(r) => format!(
+            "{text} A run that started {} ago has not ended yet.",
+            old(r.started_ms)
+        ),
+        None => format!("{text} Nothing to do."),
     }
 }

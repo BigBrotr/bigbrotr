@@ -145,7 +145,8 @@ async fn reference_forms() {
 }
 
 // Property: `relay show`, `relay block`, `relay unblock` and the question of `relay block` print the canonical URL and
-// the number of the relay, for each way to name it, and `relay show` prints what collect does with the relay now.
+// the number of the relay, for each way to name it, and `relay show` prints what collect does with the relay now: here
+// its row says `connected`, and no collect gives a tick.
 // Source of truth: docs/spec/cli.md#grammar ("the answer prints the canonical URL and the number") and the rows written
 // here.
 #[tokio::test]
@@ -169,7 +170,8 @@ async fn header_names_url_and_number() {
         let show = run(&["relay", "show", name], &env);
         assert!(
             show.starts_with(
-                "answer\tThis relay was not checked yet, and is read live. Nothing to do.\n"
+                "answer\tThis relay was not checked yet. Collect does not run: it reads no relay.\n\
+                 fix\tdocker compose up -d collect\n"
             ),
             "{show}"
         );

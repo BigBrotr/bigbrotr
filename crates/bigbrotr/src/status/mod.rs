@@ -889,23 +889,28 @@ pub(crate) async fn view(
     build(&rows, derived, now_ms).map_err(|why| Failed::Unread(why, writer))
 }
 
-/// What collect does now with the relay of `url`; `None` while it has written no row for it.
+/// Whether collect runs, by its last tick, and what it does now with the relay of `url`; `None` while it has written no
+/// row for it.
 pub(crate) async fn relay_now(
     postgres_url: &str,
     url: &RelayUrl,
     cold_per_relay: u64,
     now_ms: i64,
-) -> Result<Option<RelayNow>, Error> {
-    let c = Coordination::connect(postgres_url).await?;
+) -> Result<(bool, Option<RelayNow>), Error> {
+    let mut c = Coordination::connect(postgres_url).await?;
+    let tick = c.snapshot(CHAIN_EPOCHS).await?.governor;
+    let tick = tick.and_then(|g| g.stages.get("collect")?.get("at_ms")?.as_i64());
+    let runs = tick.is_some_and(|at| now_ms.saturating_sub(at) <= STALE_MS);
     let RelayLookup::Row(row) = c.relay(url).await? else {
-        return Ok(None);
+        return Ok((runs, None));
     };
     // `None` is a host with no relay: this one left the registry between the two reads.
     let host = c.url_host(url, instant(now_ms)).await?;
-    Ok(host.map(|(counts, host)| {
+    let now = host.map(|(counts, host)| {
         let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
         RelayNow::of(&row, cold_per_relay, host)
-    }))
+    });
+    Ok((runs, now))
 }
 
 /// The relays out of live at the time of the view `v`. `only`: the URLs of an explicit `[collect] relays` list.
