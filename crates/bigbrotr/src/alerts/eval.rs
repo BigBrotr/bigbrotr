@@ -204,7 +204,11 @@ impl Previous {
             _ => None,
         };
         next.rejected = i.rejected_total.or(self.rejected);
-        let others = counted.roles.iter_mut().filter(|r| r.role != MAINTAIN);
+        // The first row of a role is no restart.
+        let others = counted
+            .roles
+            .iter_mut()
+            .filter(|r| r.role != MAINTAIN && r.age_ms.is_some());
         next.starts.count(others, now_ms);
         (counted, next)
     }

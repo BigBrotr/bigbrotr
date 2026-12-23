@@ -25,6 +25,7 @@ use super::Handles;
 /// capability.
 pub(crate) const COLLECT_PORT: u16 = 9464;
 pub(crate) const CENSUS_PORT: u16 = 9465;
+pub(crate) const SERVE_PORT: u16 = 9466;
 pub(crate) const MAINTAIN_PORT: u16 = 9467;
 const LISTEN: &str = "BIGBROTR_METRICS_LISTEN";
 /// A request head over this many bytes gets 431 and the connection ends.
@@ -136,6 +137,7 @@ async fn readiness(role: Role, ch: &str, pg: &str) -> Result<(), String> {
         Role::Collect => crate::collect::readiness(ch, pg).await,
         Role::Census => crate::census::readiness(ch, pg).await,
         Role::Maintain => crate::maintain::readiness(ch, pg).await,
+        Role::Serve => crate::serve::readiness(ch, pg).await,
     }
 }
 
@@ -145,6 +147,7 @@ fn port(role: Role) -> u16 {
         Role::Collect => COLLECT_PORT,
         Role::Census => CENSUS_PORT,
         Role::Maintain => MAINTAIN_PORT,
+        Role::Serve => SERVE_PORT,
     }
 }
 

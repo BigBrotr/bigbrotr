@@ -233,6 +233,7 @@ dependencies = [
  "bigbrotr-net",
  "bigbrotr-query",
  "bigbrotr-replay",
+ "bigbrotr-serve",
  "bigbrotr-store",
  "bytes",
  "clap",

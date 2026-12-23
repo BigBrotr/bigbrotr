@@ -894,7 +894,7 @@ async fn start(
     // Before the lock: its take clears the mark.
     let clean = store.collect_clean().await?;
     let lock = collect_lock(&store, || connect(ch, pg)).await?;
-    let schema = schema(&store).await?;
+    let schema = schema(&store, flow::ROLE).await?;
     let mut writer = store
         .collect_writer(lock)
         .await?
@@ -1082,12 +1082,12 @@ async fn migrated(store: &Store) -> Result<(), Error> {
 
 /// Start step 2 (docs/spec/deploy.md#upgrade, the start table): the schema lock in shared mode, kept when no migration
 /// is announced and both ledgers are those of this binary. The ledgers are read under the lock, so no `migrate` applies
-/// between the read and the run. An announcement or an older database: the lock goes and collect waits for `migrate`,
+/// between the read and the run. An announcement or an older database: the lock goes and `role` waits for `migrate`,
 /// reading again after `SCHEMA_WAIT`; a newer database or a changed migration is the error (exit 2).
-async fn schema(store: &Store) -> Result<SchemaLock, Error> {
+pub(crate) async fn schema(store: &Store, role: &str) -> Result<SchemaLock, Error> {
     let mut said = None;
     loop {
-        let why = match SchemaLock::shared(store, flow::ROLE).await? {
+        let why = match SchemaLock::shared(store, role).await? {
             None => "a migration is announced",
             Some(lock) => {
                 if migrations::migrate(store, Mode::Check).await?.is_empty() {
@@ -1098,7 +1098,7 @@ async fn schema(store: &Store) -> Result<SchemaLock, Error> {
             }
         };
         if said != Some(why) {
-            tracing::warn!(why, "collect waits for migrate");
+            tracing::warn!(why, "{role} waits for migrate");
             said = Some(why);
         }
         tokio::time::sleep(SCHEMA_WAIT).await;

@@ -81,6 +81,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::key::WrittenDoc<crate::key::ImportFormat>),
         },
         Document {
+            name: "open",
+            major: 1,
+            schema: || schemars::schema_for!(crate::open::OpenDoc),
+        },
+        Document {
             name: "maintain.rebuild",
             major: 1,
             schema: || schemars::schema_for!(crate::rebuild::RebuildDoc),
@@ -334,6 +339,9 @@ impl DiskPlan {
 /// The numbers of docs/spec/config.md#init-files, all from the header of the seed list.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct EstimateDoc {
+    /// `false`: every kind is `skip`, so collect does not run: the census measures the relays, no event is stored, and
+    /// the numbers of events and of the disk are 0.
+    pub(crate) collects: bool,
     pub(crate) relays: u64,
     /// The computed need of the answers.
     pub(crate) memory_need_bytes: u64,
@@ -359,7 +367,7 @@ pub(crate) struct EstimateDoc {
     /// The free space at which history stops when the largest partition is a month of these events; `null` also for a
     /// `disk_free_min` in percent.
     pub(crate) history_guard_bytes: Option<u64>,
-    /// `null` when history does not fit, or a number of it is not known.
+    /// `null` when history does not fit, a number of it is not known, or nothing is stored.
     pub(crate) months_to_history_guard: Option<u64>,
     pub(crate) live_month_bytes: Option<u64>,
     /// `null`: `since = "none"`, or the seed list does not have every relay.
@@ -393,6 +401,7 @@ impl EstimateDoc {
         let disk = derived.estimate.as_ref().ok().and_then(|e| e.disk.as_ref());
         let guarded = disk.filter(|_| !matches!(config.disk_free_min, DiskFreeMin::Percent(_)));
         EstimateDoc {
+            collects: derived.collects,
             relays: derived.load.relays,
             memory_need_bytes: derived.need,
             events_per_day: derived.load.events_per_day,
@@ -417,7 +426,10 @@ impl EstimateDoc {
             history_bytes: disk.map(|d| d.history),
             disk_free_min_bytes: guarded.map(|d| d.refuse),
             history_guard_bytes: guarded.map(|d| d.guard),
-            months_to_history_guard: guarded.zip(free).and_then(|(d, free)| d.months(free)),
+            months_to_history_guard: guarded
+                .filter(|_| derived.collects)
+                .zip(free)
+                .and_then(|(d, free)| d.months(free)),
             live_month_bytes: derived.load.known.then(|| derived.load.live_month()),
             history_download: derived.history_download.clone(),
         }

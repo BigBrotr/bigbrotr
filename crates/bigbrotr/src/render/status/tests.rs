@@ -20,7 +20,7 @@ use crate::config::DiskFreeMin;
 use crate::status::backup::{BackupDoc, FailedProof};
 use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
 use crate::status::relays::RelaysDoc;
-use crate::status::tests::{NOW, derived, governor, part, rows};
+use crate::status::tests::{NOW, derived, governor, monitor_only, part, rows};
 use crate::status::{RelayDoc, build};
 
 pub(in crate::render) const TTY: Style = Style {
@@ -192,7 +192,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
-        "collect": "running", "heartbeat_age_s": 4,
+        "collects": true, "collect": "running", "heartbeat_age_s": 4,
         "revisit": [
             { "url": "wss://small.example.net", "relay": 1741, "reason": "live_budget_or_address_cap" }
         ],
@@ -792,6 +792,51 @@ fn a_role_that_does_not_run_has_its_fix() {
     doc.roles.census = None;
     doc.roles.maintain = None;
     assert!(!status(&doc, &TTY).contains("· up "));
+}
+
+// Property: with a file that runs no collect, the first screen and each part that names collect say so or leave it out,
+// also over the part and the counts that a collect of an earlier file left: no command starts it, nothing waits for a
+// first tick or a first start. What an earlier collect saw stays. `status relays` keeps the paused hosts, which the census
+// asks no more either. Source of truth: docs/spec/cli.md#status ("Where every kind of the file is `skip`").
+#[test]
+fn no_collect_is_to_run() {
+    let no_collect = "collect   does not run: every kind is skip\n";
+    let counts = first_screen().seen;
+    for (left, seen) in [(None, None), (Some(part(NOW - 90_000_000)), counts)] {
+        let mut r = rows(governor(NOW, left));
+        r.epochs.clear();
+        let v = build(&r, &monitor_only(), NOW).unwrap();
+        let mut first = v.doc.clone();
+        first.seen = seen;
+        let mut relays = out_of_live();
+        relays.collects = false;
+        (relays.collect, relays.heartbeat_age_s) = (None, None);
+        relays.revisit.clear();
+        relays.backoff.clear();
+        let screen = status(&first, &TTY);
+        for label in ["collect", "history", "try"] {
+            assert_eq!(lines_of(&screen, label), Vec::<&str>::new(), "{screen}");
+        }
+        let has_seen = usize::from(first.seen.is_some());
+        assert_eq!(lines_of(&screen, "seen").len(), has_seen, "{screen}");
+        assert_eq!(lines_of(&screen, "verdict"), ["verdict   ok"], "{screen}");
+        let disk = disk(&v.disk_part(DiskFreeMin::Auto), &TTY);
+        let relays = relays_part(&relays, &TTY);
+        assert_eq!(collect(&v.collect_part(), &TTY), no_collect);
+        assert_eq!(history(&v.history_part(), &TTY), no_collect);
+        for text in [&disk, &relays] {
+            assert!(text.contains(no_collect), "{text}");
+        }
+        assert_eq!(lines_of(&relays, "paused").len(), 1, "{relays}");
+        for label in ["revisit", "backoff"] {
+            assert_eq!(lines_of(&relays, label), Vec::<&str>::new(), "{relays}");
+        }
+        for text in [&screen, &disk, &relays] {
+            for word in ["up -d collect", "no state", "first"] {
+                assert!(!text.contains(word), "{word}: {text}");
+            }
+        }
+    }
 }
 
 // Property: a record of one relay and one event reads as one, and an empty registry as none, not as an unread value.

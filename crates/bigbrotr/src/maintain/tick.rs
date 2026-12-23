@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
+use bigbrotr_store::governor;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::{doctor, repair};
 use bigbrotr_store::pg::rows::alert_state::Alert;
@@ -131,6 +132,9 @@ impl Maintain<'_> {
             Err(e) => {
                 tracing::warn!(error = %e, "the writers of the open epoch numbers were not read; the next tick reads them")
             }
+        }
+        if let Err(e) = self.governor(now).await {
+            tracing::warn!(error = %e, "the governor row was not written; the next tick writes it");
         }
         let evaluation = match self.evaluate(now).await {
             Ok(e) => e,
@@ -327,6 +331,16 @@ impl Maintain<'_> {
             }
         }
         self.coordination.growth_per_day(now).await
+    }
+
+    /// The `governor` row at `now` where the file runs no collect: no other process writes it, and `status` and the
+    /// rules of the disk and of the engine read it (docs/spec/flow.md#governor). A collect that an earlier file started
+    /// still writes its own.
+    async fn governor(&self, now: SystemTime) -> Result<(), Error> {
+        if !self.derived.collects && !self.store.collect_locked().await? {
+            governor::tick_alone(self.store, self.disk_free_min, now).await?;
+        }
+        Ok(())
     }
 
     /// The rules on the rows at `now`; `None` in the 30 s after maintain took the schema lock while the row of a role is

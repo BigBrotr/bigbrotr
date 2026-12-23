@@ -76,7 +76,7 @@ pub(crate) fn role_file(config: &Config, service: Service) -> String {
     let default = Config::default();
     let mut text = String::new();
     let mut table = "";
-    for key in KEYS.iter().filter(|k| k.readers.contains(&service)) {
+    for key in KEYS.iter().filter(|k| k.read_by(service)) {
         let value = (key.write)(config);
         let Some(written) = value.as_ref().filter(|_| value != (key.write)(&default)) else {
             continue;
@@ -113,7 +113,7 @@ pub(crate) struct Given<'a> {
 )]
 pub(crate) fn role_hash(config: &Config, service: Service, given: &Given<'_>) -> String {
     let (backup, instance, secrets): (bool, bool, &[&str]) = match service {
-        Service::Collect | Service::Census => (false, false, &[]),
+        Service::Collect | Service::Census | Service::Serve => (false, false, &[]),
         Service::Migrate => (true, false, &[]),
         Service::Maintain => (
             true,

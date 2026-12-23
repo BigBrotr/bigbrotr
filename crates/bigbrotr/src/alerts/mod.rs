@@ -108,8 +108,8 @@ impl Rule {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RoleRow {
     pub(crate) role: &'static str,
-    /// The age of its heartbeat, ms.
-    pub(crate) age_ms: i64,
+    /// The age of its heartbeat, ms; `None`: a collect that never wrote its part of the `governor` row.
+    pub(crate) age_ms: Option<i64>,
     /// The row says the role stopped cleanly: its operator stopped it, so it is not down.
     pub(crate) stopped: bool,
     /// The start of this run of the role, Unix ms: a new value is a start.
@@ -123,7 +123,7 @@ pub(crate) struct RoleRow {
 impl RoleRow {
     /// The role did not tick for 3 ticks, and did not stop cleanly.
     fn silent(&self) -> bool {
-        !self.stopped && self.age_ms > STALE_MS
+        !self.stopped && self.age_ms.is_none_or(|age| age > STALE_MS)
     }
 }
 
@@ -185,7 +185,7 @@ pub(crate) struct Inputs {
     pub(crate) shares: BTreeMap<i32, Option<f64>>,
     /// The hosts refused more than once on the day of the counters, and the hosts with a status row of that day.
     pub(crate) refused_hosts: (u32, u32),
-    /// Each role with a status row: collect from the part of the `governor` row, the others from `role_status`.
+    /// collect where the file runs it, from its part of the `governor` row, and each other role with a status row.
     pub(crate) roles: Vec<RoleRow>,
     /// P and L of the `governor` row; `None` when its tick could not read the engine.
     pub(crate) parts: Option<f64>,
@@ -406,7 +406,8 @@ pub(crate) const RULES: &[Rule] = &[
         says: "the backup schedule fails",
         fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`",
     },
-    // The roles that never ran have no row; a row that says `stopped` is a role that its operator stopped.
+    // collect is judged by the file: down with no row where some kind is stored, and never where none is. Another role
+    // that never ran has no row; a row that says `stopped` is a role that its operator stopped.
     Rule {
         name: "RoleDown",
         severity: Severity::Critical,
@@ -565,7 +566,7 @@ pub(crate) fn role_rows(rows: &[RoleStatus], now_ms: i64) -> Vec<RoleRow> {
     rows.iter()
         .map(|r| RoleRow {
             role: role_name(r.role),
-            age_ms: now_ms.saturating_sub(unix_ms(r.at)),
+            age_ms: Some(now_ms.saturating_sub(unix_ms(r.at))),
             stopped: r.state == State::Stopped,
             since_ms: unix_ms(r.since),
             restarts: 0,
@@ -585,7 +586,10 @@ fn roles_down(roles: &[RoleRow]) -> Option<String> {
                     r.role, r.restarts
                 ))
             } else if r.silent() {
-                Some(format!("{} status row {} s old", r.role, r.age_ms / 1000))
+                Some(match r.age_ms {
+                    Some(age) => format!("{} status row {} s old", r.role, age / 1000),
+                    None => format!("{} has no status row", r.role),
+                })
             } else {
                 None
             }
@@ -658,8 +662,9 @@ fn refused_hosts(relays: &[Listed], now_ms: i64) -> (u32, u32) {
 
 /// The inputs of the rules at `now_ms`: the rows that `status` reads, through the same `status::build`, so a rule
 /// and `status` read one value the same way, the `relay_status` rows, and what maintain reads `beside` them. No
-/// write. `Err` is the answer of `status` on the same rows (no row, or a part that no collect writes): no inputs,
-/// which a caller takes as a failure, never as "no rule holds".
+/// write. Before the first `governor` row its rules have no value, and `RoleDown` judges the roles. `Err` is the
+/// answer of `status` on the same rows (a part that no collect writes): no inputs, which a caller takes as a failure,
+/// never as "no rule holds".
 pub(crate) fn inputs(
     rows: &Rows,
     relays: &[Listed],
@@ -667,28 +672,31 @@ pub(crate) fn inputs(
     beside: &Beside,
     now_ms: i64,
 ) -> Result<Inputs, Unread> {
-    let view = status::build(rows, derived, now_ms)?;
+    let view = match status::build(rows, derived, now_ms) {
+        Ok(view) => Some(view),
+        Err(Unread::NoRow) => None,
+        Err(e) => return Err(e),
+    };
+    let part = view.as_ref().and_then(|v| v.collect.as_ref());
     // A stale part or row holds no rule but `RoleDown`, which judges it.
-    let collect = view
-        .collect
+    let is_fresh = |at_ms: i64| now_ms.saturating_sub(at_ms) <= STALE_MS;
+    let collect = part.filter(|c| is_fresh(c.at_ms));
+    let g = view
         .as_ref()
-        .filter(|c| now_ms.saturating_sub(c.at_ms) <= STALE_MS);
-    let g = &view.governor;
-    let fresh = now_ms.saturating_sub(g.at_ms) <= STALE_MS;
-    let guards = fresh.then(|| g.guards());
-    let mut roles: Vec<RoleRow> = view
-        .collect
-        .as_ref()
-        .map(|c| RoleRow {
+        .map(|v| &v.governor)
+        .filter(|g| is_fresh(g.at_ms));
+    let guards = g.map(|g| g.guards());
+    let mut roles: Vec<RoleRow> = Vec::new();
+    if derived.collects {
+        roles.push(RoleRow {
             role: "collect",
-            age_ms: now_ms.saturating_sub(c.at_ms),
+            age_ms: part.map(|c| now_ms.saturating_sub(c.at_ms)),
             stopped: false,
-            since_ms: c.since_ms,
+            since_ms: part.map_or(now_ms, |c| c.since_ms),
             restarts: 0,
-            restarts_known: now_ms - c.since_ms > RESTARTS_MS,
-        })
-        .into_iter()
-        .collect();
+            restarts_known: part.is_none_or(|c| now_ms - c.since_ms > RESTARTS_MS),
+        });
+    }
     roles.extend(role_rows(&rows.roles, now_ms));
     // maintain cannot count its own starts, and collect does: without them its verdict is `ok` while `status` says
     // `fail`, and its heartbeat goes on. What collect says of the age of its row is old once maintain ticks.
@@ -742,17 +750,17 @@ pub(crate) fn inputs(
         })
         .collect();
     Ok(Inputs {
-        fresh,
+        fresh: g.is_some(),
         live_lag_p95_s: collect.map(|c| c.lag.live_p95_s),
-        credit: collect.map(|_| g.credit),
+        credit: collect.and(g).map(|g| g.credit),
         rejected_total: rows
             .governor
             .as_ref()
-            .and_then(|r| u64::try_from(r.rejected).ok())
-            .filter(|_| fresh),
+            .filter(|_| g.is_some())
+            .and_then(|r| u64::try_from(r.rejected).ok()),
         rejected_inserts: None,
         repeated_bodies: collect.map(|c| c.ingest.repeated_bodies_share),
-        disk_free: fresh.then_some(g.disk_free),
+        disk_free: g.map(|g| g.disk_free),
         disk_alert: guards.map(|g| g.alert),
         history_guard: guards.map(|g| g.history),
         growth_per_day: beside.growth_per_day,
@@ -760,9 +768,9 @@ pub(crate) fn inputs(
         shares,
         refused_hosts: refused_hosts(relays, now_ms),
         roles,
-        parts: g.parts.filter(|_| fresh),
-        chain: g.chain.filter(|_| fresh),
-        commit_limit_ms: g.commit_limit_ms.filter(|_| fresh),
+        parts: g.and_then(|g| g.parts),
+        chain: g.and_then(|g| g.chain),
+        commit_limit_ms: g.and_then(|g| g.commit_limit_ms),
         backup: beside.backup.clone(),
         listed_down,
         record_parts_broken: beside.record_parts_broken,

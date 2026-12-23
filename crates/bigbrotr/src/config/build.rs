@@ -23,6 +23,11 @@ pub(super) fn not_applied(key: &str) -> Option<&'static str> {
         "collect.keep" => {
             Some("history of this build still fetches the months that keep removes (#2140)")
         }
+        "serve.access" => Some("serve of this build asks no reader for a token (#791)"),
+        "serve.allowed_origins" => {
+            Some("serve of this build answers no page of another origin (#791)")
+        }
+        "serve.trusted_proxies" => Some("serve of this build has no limit per address (#797)"),
         "identity.licence" => Some("the export of this build names no licence (#2397)"),
         _ => None,
     }

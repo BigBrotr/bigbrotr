@@ -315,7 +315,7 @@
           }
         },
         "key": {
-          "description": "The key of this document that the finding is about, as a path: `invariants.sessions_beyond_data`.",
+          "description": "What the finding is about, as a path: a key of this document (`invariants.sessions_beyond_data`), or a setting\nof `bigbrotr.toml` (`serve.access`).",
           "type": "string"
         },
         "severity": {

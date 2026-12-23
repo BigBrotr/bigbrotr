@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::RoleState;
+use bigbrotr_core::doc::{RoleState, VerdictState};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state;
@@ -12,7 +12,7 @@ use bigbrotr_store::testkit::TempDb;
 
 use super::*;
 use crate::status::read;
-use crate::status::tests::{NOW, at, derived, governor, hostile_relay, part, rows};
+use crate::status::tests::{NOW, at, derived, governor, hostile_relay, monitor_only, part, rows};
 
 /// A row of the alerts table or of the warnings table of docs/spec/flow.md#alerts, as written; a warning has no
 /// severity cell.
@@ -135,7 +135,7 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
 fn role(role: &'static str, age_ms: i64) -> RoleRow {
     RoleRow {
         role,
-        age_ms,
+        age_ms: Some(age_ms),
         stopped: false,
         since_ms: NOW,
         restarts: 0,
@@ -620,7 +620,11 @@ async fn inputs_from_status_rows() {
     assert_eq!(relays.len(), 3);
     let hostile = relays.iter().find(|l| l.url == hostile.as_str()).unwrap();
     let i = inputs(&rows, &relays, &derived(), &asked(&relays), NOW).unwrap();
-    let ages: Vec<(&str, i64)> = i.roles.iter().map(|r| (r.role, r.age_ms)).collect();
+    let ages: Vec<(&str, i64)> = i
+        .roles
+        .iter()
+        .map(|r| (r.role, r.age_ms.unwrap()))
+        .collect();
     assert_eq!(
         (i.shares[&hostile.row.tick.relay], ages, i.rejected_total),
         (
@@ -644,7 +648,8 @@ async fn inputs_from_status_rows() {
 // relay row with a share that is not a number hides no other relay: the highest share names its relay by id, with no
 // byte of any URL. A job's governor tick renews the row and keeps the part of a collect that stopped: `RoleDown` reads
 // the age of the part, never of the row, and holds exactly when `status` calls collect stale; the shares are then not
-// read. A governor row with no part of collect gives no role, so no `RoleDown`. Source of truth:
+// read. A governor row with no part of collect is a collect that the file runs and that never started: `RoleDown`.
+// Source of truth: docs/spec/flow.md#alerts (`RoleDown`),
 // docs/spec/flow.md#seen-on-no-other, docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale"; a governor
 // that no collect feeds keeps the part), docs/spec/security.md#outbound (`notify_has_no_relay_bytes`).
 #[tokio::test]
@@ -675,8 +680,8 @@ async fn inputs_hostile_and_race() {
         NOW,
     )
     .unwrap();
-    assert_eq!(i.roles, Vec::new());
-    assert_eq!(holding(&i), Vec::<&str>::new());
+    assert_eq!(roles_down(&i.roles).unwrap(), "collect has no status row");
+    assert_eq!(holding(&i), ["RoleDown"]);
 
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
@@ -711,6 +716,66 @@ async fn inputs_hostile_and_race() {
             assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
         }
     }
+}
+
+// alerts::monitor_only_no_collect. Property: on a database with the rows of census and of maintain and no part of
+// collect, a file in which every kind is `skip` fires nothing and its verdict is `ok`, before the first `governor` row,
+// on the row that maintain writes, and on a row with the part of a collect that an earlier file ran and that stopped an
+// hour ago; its document lists no collect. On the same rows the default file fires `RoleDown` for collect. A census
+// that is 31 s old fires in both. Source of truth: docs/spec/flow.md#alerts (`RoleDown`), docs/spec/config.md#questions
+// (when every kind is `skip`, collect does not run).
+#[tokio::test]
+async fn monitor_only_no_collect() {
+    let db = TempDb::new().await;
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let beat = async |c: &Coordination, role: Role, at_ms: i64| {
+        let row = RoleStatus {
+            role,
+            at: at(at_ms),
+            state: State::Running,
+            since: at(NOW - DAY_MS),
+            fields: serde_json::Map::new(),
+        };
+        c.upsert_role_status(&row).await.unwrap();
+    };
+    beat(&c, Role::Census, NOW - 5_000).await;
+    beat(&c, Role::Maintain, NOW).await;
+    let judged = |rows: &Rows, derived: &Derived| {
+        let i = inputs(rows, &[], derived, &Beside::default(), NOW).unwrap();
+        let e = evaluate(&i, &Previous::default(), NOW);
+        let down = e.next.rows().into_iter().find(|r| r.alert == "RoleDown");
+        (e.verdict.state, down.unwrap().value.clone())
+    };
+    let never = "collect has no status row";
+    let hour = 3_600_000;
+    for (governor_row, with_collect) in [
+        (None, never),
+        (Some(governor(NOW, None)), never),
+        (
+            Some(governor(NOW, Some(part(NOW - hour)))),
+            "collect status row 3600 s old",
+        ),
+    ] {
+        if let Some(row) = &governor_row {
+            row::upsert(db.postgres(), row).await.unwrap();
+        }
+        let rows = read(&mut c, at(NOW)).await.unwrap();
+        assert_eq!(judged(&rows, &monitor_only()), (VerdictState::Ok, None));
+        assert_eq!(
+            judged(&rows, &derived()),
+            (VerdictState::Fail, Some(with_collect.to_owned()))
+        );
+        if governor_row.is_some() {
+            let doc = status::build(&rows, &monitor_only(), NOW).unwrap().doc;
+            assert_eq!(doc.roles.collect, None);
+            assert_eq!(doc.verdict.state, VerdictState::Ok);
+        }
+    }
+
+    beat(&c, Role::Census, NOW - 31_000).await;
+    let rows = read(&mut c, at(NOW)).await.unwrap();
+    let census = Some("census status row 31 s old".to_owned());
+    assert_eq!(judged(&rows, &monitor_only()), (VerdictState::Fail, census));
 }
 
 // Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live

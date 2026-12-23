@@ -2,6 +2,7 @@
 //! its lists (docs/spec/cli.md#grammar, #relay, #output).
 
 use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use bigbrotr_replay::{Config, Rate, Server};
@@ -651,7 +652,7 @@ async fn checks_since_a_span() {
 }
 
 // Property: `relay show --json` prints the newest result of every census check type in `latest`, and `--checks --json`
-// one item per row with the same facts; each document is valid under the schema that `schema json` prints, and control
+// one item per row with the same facts, also with a file in which every kind is `skip`, so that no collect runs; each document is valid under the schema that `schema json` prints, and control
 // characters of a relay reach the terminal only as JSON escapes. Source of truth: docs/spec/api.md#res-relay, and the
 // one row of each type written here.
 #[tokio::test]
@@ -780,6 +781,21 @@ async fn show_every_check() {
             }
         }
     }
+    // The answers of the census are the same where no collect runs.
+    let file = env.iter().find(|(name, _)| *name == "BIGBROTR_CONFIG");
+    let monitor = db.name().to_owned() + "-monitor.toml";
+    let monitor = Path::new(&file.unwrap().1).with_file_name(monitor);
+    let skip = "[collect]\nrelays = [\"wss://nos.lol\"]\ndefault = \"skip\"\n[collect.kinds]\n\
+                encrypted = \"skip\"\n[resources]\nmemory = \"8GB\"\n";
+    std::fs::write(&monitor, skip).unwrap();
+    let mut alone = env.clone();
+    alone.push(("BIGBROTR_CONFIG", monitor.display().to_string()));
+    let shown = document(&["relay", "show", "wss://nos.lol"], &alone);
+    assert_eq!(shown["latest"], *latest);
+    assert_eq!(shown["collected"], false);
+    let checks = document(&["relay", "show", "wss://nos.lol", "--checks"], &alone);
+    assert_eq!(checks["items"], page["items"]);
+
     assert_eq!(probe["retained"]["probe_event"], "0b".repeat(32));
     assert_eq!(latest["nip11"]["conformance_errors"][0], "cors");
     assert_eq!(latest["http"]["server"], "nginx\u{1b}[31m");

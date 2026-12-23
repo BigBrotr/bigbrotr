@@ -303,6 +303,16 @@ impl Load {
         }
     }
 
+    /// The same relays where collect does not run: they are measured, and are known to bring no event.
+    pub(crate) fn unread(self) -> Load {
+        Load {
+            events_per_day: 0,
+            copies_per_day: 0,
+            known: true,
+            ..self
+        }
+    }
+
     /// The live bytes of a month (estimate: 2,500 B a copy, 30.4 days).
     pub(crate) fn live_month(&self) -> u64 {
         mul_div(
