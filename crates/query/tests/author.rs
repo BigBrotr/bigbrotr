@@ -12,11 +12,11 @@ mod fixture;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, DeclaredRelay, FoundOn, Marker, MissingWord, Sighting, Stored,
+    AuthorDoc, DeclaredRelay, FoundOn, Marker, MissingWord, PresenceWord, Stored, UnknownReason,
 };
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
-use bigbrotr_query::{Query, ReadError, Word};
+use bigbrotr_query::{EventRelayFilter, Query, ReadError};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
@@ -932,26 +932,23 @@ fn verdicts(doc: &AuthorDoc) -> BTreeMap<String, String> {
 async fn presences(q: &Query, n: u8) -> BTreeMap<String, String> {
     let (id, at) = (EventId([n; 32]), i64::from(D + 1) * 86_400_000);
     let mut out = BTreeMap::new();
-    for word in [Word::Seen, Word::Absent, Word::Unknown] {
-        let page = q.sightings(&id, Some(at), word, 100, None, ANSWER);
-        for item in page.await.unwrap().items {
-            let (relay, word) = match item {
-                Sighting::Seen { relay, .. } => (relay, "seen"),
-                Sighting::Absent { relay, .. } => (relay, "missed"),
-                Sighting::Unknown { relay, reason, .. } => {
-                    let reason = serde_json::to_value(reason).unwrap();
-                    let word = match reason.as_str().unwrap() {
-                        "removed" => "Removed",
-                        // it is no event of the check
-                        "restricted_kind" => "NoEvents",
-                        "not_provable" | "refused" | "not_asked" => "NotCovered",
-                        other => panic!("{other}"),
-                    };
-                    (relay, word)
-                }
-            };
-            out.insert(relay, word.to_owned());
-        }
+    let all = EventRelayFilter::Words(vec![
+        PresenceWord::Served,
+        PresenceWord::Announced,
+        PresenceWord::Absent,
+        PresenceWord::Unknown,
+    ]);
+    let page = q.event_relays(&id, Some(at), &all, 100, None, ANSWER);
+    for item in page.await.unwrap().items {
+        let word = match (item.presence, item.reason) {
+            (PresenceWord::Served | PresenceWord::Announced, _) => "seen",
+            (PresenceWord::Absent, _) => "missed",
+            (PresenceWord::Unknown, Some(UnknownReason::Removed)) => "Removed",
+            // it is no event of the check
+            (PresenceWord::Unknown, Some(UnknownReason::RestrictedKind)) => "NoEvents",
+            (PresenceWord::Unknown, _) => "NotCovered",
+        };
+        out.insert(item.relay, word.to_owned());
     }
     out
 }
@@ -961,8 +958,8 @@ async fn presences(q: &Query, n: u8) -> BTreeMap<String, String> {
 // a prune took it. Two differences are meant: an event of a restricted kind, or that a prune removed, is not expected on
 // a relay that holds it either (`NOT_EXPECTED`), and an event that no relay has to hold any more is in neither number,
 // whether it is seen or absent (`NOT_HELD`). A replaced version of a removed month is removed. Source of truth: the
-// answers of the event `1` by hand, and for each pair of an event and a relay the answer of `Query::sightings`, which
-// `every_reason_of_the_rule` holds against the rule of docs/spec/data.md#presence.
+// answers of the event `1` by hand, and for each pair of an event and a relay the answer of `Query::event_relays`,
+// which `every_reason_of_the_rule` holds against the rule of docs/spec/data.md#presence.
 #[tokio::test]
 async fn a_miss_is_an_absence() {
     const ALL: [u32; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18];

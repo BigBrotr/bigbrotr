@@ -53,7 +53,8 @@ CREATE TABLE batch (                     -- one row per acknowledged epoch: the 
 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
-  writer   text NOT NULL                 -- collect | import:<id>
+  writer   text NOT NULL,                -- collect | import:<id>
+  days     integer[] NOT NULL DEFAULT '{}' -- insert days of the bodies of an import block: marked_day gets them when its writer stopped
 );
 
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'
@@ -328,6 +329,17 @@ CREATE TABLE collect_stop (              -- v0.3: one row, written by migrate (i
 );
 
 INSERT INTO collect_stop (id) VALUES (1) ON CONFLICT DO NOTHING;
+
+CREATE TABLE seen (                      -- v0.3: one row, made by the first epoch transaction of collect and added to by each one (migrate writes none): what collect has written since its first start; an import is not in it
+  id            smallint PRIMARY KEY CHECK (id = 1),
+  events        bigint NOT NULL,         -- new bodies: an id that the record held before the epoch is not one
+  sightings     bigint NOT NULL,         -- sighting rows
+  relays        integer[] NOT NULL,      -- the relays that gave a sighting, each once
+  since         timestamptz NOT NULL,    -- the seal of the first epoch
+  ins           integer NOT NULL,        -- the insert day of the newest epoch, a day number as ins of the record
+  events_ins    bigint NOT NULL,         -- the new bodies of the day ins
+  events_before bigint NOT NULL          -- and of the day before it
+);
 
 CREATE TABLE role_status (               -- v0.3: one row per role but collect, upserted at each 10 s tick of the role; the status row of collect is governor (flow.md#status)
   role   text PRIMARY KEY CHECK (role IN ('census', 'serve', 'maintain')),

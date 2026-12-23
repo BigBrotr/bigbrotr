@@ -32,6 +32,7 @@ use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_store::governor::{self, Clock, Governor, Live, Neg};
+use bigbrotr_store::lookup::SEEN_ON_NO_OTHER_HIGH;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
 use bigbrotr_store::transfer::Received;
@@ -51,9 +52,6 @@ use crate::metrics::BigbrotrMetrics;
 use crate::render::form::ratio;
 use crate::status::stages::NoOther;
 
-/// `SeenOnNoOtherHigh` (docs/spec/flow.md#alerts): a relay whose seen-on-no-other share is above this value closes its
-/// live subscription first past the history guard (start value).
-pub(super) const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
 /// The spans over which `Shares` counts: 24 h in hours for the seen-on-no-other share, and 7 days in parts of 6 h for
 /// the order of the live budget (docs/spec/collect.md#relays, rule 2).
 const DAY: Span = Span {

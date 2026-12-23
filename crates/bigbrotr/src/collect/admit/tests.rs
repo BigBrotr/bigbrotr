@@ -10,7 +10,7 @@ use bigbrotr_core::verify::{Check, admit};
 use bigbrotr_core::{Kind, KindPolicy, Level, Received, Window};
 use bigbrotr_net::actor::{self, IdOutcome, Ids, Limits, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
-use bigbrotr_net::dial::{Guard, HostResolver};
+use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
@@ -2141,10 +2141,7 @@ impl Actors {
         let names: Vec<String> = (0..net.urls().len())
             .map(|i| format!("r{i}.replay.test=127.0.0.1"))
             .collect();
-        let resolver = Resolver {
-            host: HostResolver::from_host().unwrap(),
-            fixed: super::super::fixed(true, Some(&names.join(","))),
-        };
+        let resolver = Resolver::of_test(&names.join(",")).unwrap();
         let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
         let shared = Shared {
             guard: Guard::default(),

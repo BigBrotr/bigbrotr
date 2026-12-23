@@ -480,14 +480,14 @@ async fn cut(r: Reads<'_>, day: u16, states: &BTreeMap<String, State>) -> Result
         config_hash,
     } = found.into_iter().next().unwrap_or_default();
     let done = || states.values().filter(|s| s.done_ins > 0);
-    let of_relays = done().filter(|s| !NO_RELAY.contains(&s.tbl.as_str()));
-    let canon = of_relays.map(|s| s.canon).min();
+    let of_relays = || done().filter(|s| !NO_RELAY.contains(&s.tbl.as_str()));
+    let canon = of_relays().map(|s| s.canon).min();
     let schema = migrations::list(Engine::ClickHouse).last();
     Ok(Cut {
         as_of: date(day.into()),
         source: r.q.source.clone(),
         canon: canon.or(done().map(|s| s.canon).min()).unwrap_or_default(),
-        canon_removed: done().filter_map(|s| s.canon_removed).min(),
+        canon_removed: of_relays().filter_map(|s| s.canon_removed).min(),
         imports,
         config_hash: if config_hash.is_empty() {
             "none".to_owned()

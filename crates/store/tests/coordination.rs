@@ -14,6 +14,7 @@ use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Liv
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Refusal, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
+use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::json;
 
@@ -157,6 +158,7 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
             epochs: batches(db).await,
             marked_days: marked_day::list(pg).await.unwrap(),
             roles: role_status::list(pg).await.unwrap(),
+            seen: seen::read(pg).await.unwrap(),
         }
     );
     assert_eq!(
@@ -527,6 +529,7 @@ async fn snapshot_is_one_state() {
                     .unwrap(),
                 marked_days: marked_day::list(&plain).await.unwrap(),
                 roles: role_status::list(&plain).await.unwrap(),
+                seen: seen::read(&plain).await.unwrap(),
             }
         };
         let commit = async {
