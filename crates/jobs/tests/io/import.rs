@@ -1532,14 +1532,16 @@ async fn goes_on_after_a_stop() {
 async fn meta_kinds_before_rows() {
     let of = |at, kind| stored(1, at, kind, &[], "text", CUT);
     let here = Here::new().await;
-    let at_meta = "SELECT toString(arraySort(groupUniqArray(kind))) FROM events FINAL WHERE level = 'meta'";
+    let at_meta =
+        "SELECT toString(arraySort(groupUniqArray(kind))) FROM events FINAL WHERE level = 'meta'";
     let named = async |n: u16| {
         let row = "SELECT concat(toString(arraySort(meta_kinds)), if(toUnixTimestamp64Milli(ended) = 0, '', ' ended'))";
         here.ch(&format!("{row} FROM imports FINAL WHERE id = {n}"))
             .await
     };
 
-    // The first block waits for its number, which it takes before its first row: the kind is there, and no event.
+    // The first block, a file of October, waits for its number, which it takes before its first row: its kind is there,
+    // and no event. The kind of the next block comes with that block.
     let (_first, first) = folder_of(&[
         (of(OCT, 7).at_meta(&[]), 1),
         (of(NOV, 6), 1),
@@ -1565,12 +1567,13 @@ async fn meta_kinds_before_rows() {
         seen
     };
     let (report, seen) = tokio::join!(import, looked);
-    assert_eq!(seen, (vec!["[1,7]".to_owned()], vec!["0".to_owned()]));
+    assert_eq!(seen, (vec!["[7]".to_owned()], vec!["0".to_owned()]));
     assert_eq!(report.unwrap().0.import_id, 1);
     assert_eq!(named(1).await, ["[1,7] ended"]);
     assert_eq!(here.ch(at_meta).await, ["[1,7]"]);
 
-    let (_second, second) = folder_of(&[(of(NOV + 2, 5).at_meta(&[]), 1), (of(NOV + 3, 6), 1)]).await;
+    let (_second, second) =
+        folder_of(&[(of(NOV + 2, 5).at_meta(&[]), 1), (of(NOV + 3, 6), 1)]).await;
     assert!(here.stopped_at(2, here.cmd(&second, None)).await.is_none());
     assert_eq!(here.ch(at_meta).await, ["[1,5,7]"]);
     assert_eq!(named(2).await, ["[5]"]);
@@ -1604,7 +1607,9 @@ async fn meta_kinds_before_rows() {
     let columns = "id, job, source, format, relay, alias_map, started, ended, events, sightings, not_verifiable, rejected";
     exec(
         &here.db,
-        &format!("INSERT INTO imports ({columns}) SELECT {columns} FROM imports FINAL WHERE id = 3"),
+        &format!(
+            "INSERT INTO imports ({columns}) SELECT {columns} FROM imports FINAL WHERE id = 3"
+        ),
     )
     .await;
     assert_eq!(named(3).await, ["[NULL] ended"]);

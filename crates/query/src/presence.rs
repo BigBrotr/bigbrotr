@@ -48,8 +48,8 @@ impl Periods {
                  k -> concat('\"', toString(k), '\":\"meta\",'), meta)), '\"default\":\"full\"}}')) \
                FROM (SELECT arrayFilter(k -> k IS NULL OR k IN ({read}), kinds) AS meta FROM (\
                  SELECT meta_kinds AS kinds FROM bigbrotr.imports FINAL \
-                 UNION ALL SELECT {left} FROM (SELECT argMax(arg, id) AS arg FROM bigbrotr.prune_log FINAL \
-                   WHERE what = 'import' AND (state = 'done' OR JSONHas(arg, 'meta')) HAVING count() > 0) \
+                 UNION ALL SELECT {left} FROM (SELECT arg FROM bigbrotr.prune_log FINAL \
+                   WHERE what = 'import' AND (state = 'done' OR JSONHas(arg, 'meta')) ORDER BY id DESC LIMIT 1) \
                  UNION ALL SELECT {lowered} FROM bigbrotr.prune_log FINAL \
                    WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta')) \
                WHERE notEmpty(meta))",

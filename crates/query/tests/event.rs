@@ -370,6 +370,94 @@ async fn not_known_is_null() {
     }
 }
 
+// Property: with every period at `full`, the rows of `imports` and `prune_log` say which kinds the record can hold with no
+// tags: the references are `null` for a kind that they count, and each mark for the kind of its request, and no value of
+// another kind. A run from before the list, and a done prune of an import that names none, stand for every kind; so does a
+// list with an unknown part. The last prune of an import counts alone, before its end too once it names its kinds; a prune
+// to `lean`, and a kind that no value reads, change nothing. Source of truth: docs/spec/data.md#import-meta-kinds,
+// docs/spec/data.md#small-record (the `prune_log` row) and docs/spec/api.md#res-event.
+#[tokio::test]
+async fn kinds_with_no_tags() {
+    let db = database().await;
+    events(&db, &[(1, 1, A1, AT, "[]".to_owned())]).await;
+    done(&db, "deletion", 20_786, "ok").await;
+    run(
+        &db,
+        r#"INSERT INTO config_log (at, provenance, levels) VALUES (now64(3), 'all', '{"default":"full"}')"#,
+    )
+    .await;
+    let q = query(&db).await;
+    let import = |list: &str| format!("INSERT INTO imports (id, meta_kinds) VALUES (1, {list})");
+    let pruned = |rows: &[(&str, &str, &str)]| {
+        let row = |(id, (what, arg, state)): (usize, &(&str, &str, &str))| {
+            format!("({}, '{what}', '{arg}', '{state}')", id + 1)
+        };
+        let rows: Vec<String> = rows.iter().enumerate().map(row).collect();
+        let columns = "id, what, arg, state";
+        format!(
+            "INSERT INTO prune_log ({columns}) VALUES {}",
+            rows.join(", ")
+        )
+    };
+    let kinds = |list: &str| format!(r#"{{"kinds":{list},"to":"meta"}}"#);
+    let (seven, five) = (kinds("[7]"), kinds("[5]"));
+    // (rows, whether the references, the mark of a deletion and that of a vanish are known)
+    for (sql, known) in [
+        (import("[]"), [true; 3]),
+        (import("[0, 30023]"), [true; 3]),
+        (import("[9735, 30023]"), [false, true, true]),
+        (import("[5]"), [true, false, true]),
+        (import("[62, 1]"), [false, true, false]),
+        (import("[NULL, 0]"), [false; 3]),
+        ("INSERT INTO imports (id) VALUES (1)".to_owned(), [false; 3]),
+        (pruned(&[("import", r#"{"import":1}"#, "done")]), [false; 3]),
+        // it has not looked yet, and the `imports` row still names the kinds
+        (
+            pruned(&[("import", r#"{"import":1}"#, "running")]),
+            [true; 3],
+        ),
+        (
+            pruned(&[("import", r#"{"import":1,"meta":[5]}"#, "running")]),
+            [true, false, true],
+        ),
+        (
+            pruned(&[
+                ("import", r#"{"import":1,"meta":[5,7]}"#, "done"),
+                ("import", r#"{"import":2,"meta":[7]}"#, "done"),
+                ("months", "[202411]", "done"),
+            ]),
+            [false, true, true],
+        ),
+        (
+            pruned(&[
+                ("level", &seven, "running"),
+                ("level", &five, "done"),
+                ("level", r#"{"kinds":[62],"to":"lean"}"#, "done"),
+            ]),
+            [false, false, true],
+        ),
+    ] {
+        run(&db, &sql).await;
+        let doc = get(&q, 1).await;
+        let marks = [doc.marks.deletion_requested, doc.marks.vanish_requested];
+        let zero = known[0].then_some(References {
+            cited_by_notes: 0,
+            reactions: 0,
+            reposts: 0,
+            zaps: 0,
+        });
+        let no = |is_known: bool| is_known.then_some(false);
+        assert_eq!(
+            (doc.references, marks),
+            (zero, [no(known[1]), no(known[2])]),
+            "{sql}"
+        );
+        for table in ["imports", "prune_log"] {
+            run(&db, &format!("TRUNCATE TABLE {table}")).await;
+        }
+    }
+}
+
 mod lookup {
     use bigbrotr_core::doc::EventRequest;
 

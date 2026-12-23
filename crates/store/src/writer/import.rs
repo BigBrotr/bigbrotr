@@ -564,7 +564,10 @@ impl ImportWriter {
             .map_err(ch_error("read the imports row"))?;
         let row = row.ok_or_else(|| self.error("it has no row in imports"))?;
         named.extend(row.into_iter().flatten());
-        let new: Vec<u16> = kinds.into_iter().filter(|kind| !named.contains(kind)).collect();
+        let new: Vec<u16> = kinds
+            .into_iter()
+            .filter(|kind| !named.contains(kind))
+            .collect();
         if !new.is_empty() {
             self.prove().await?;
             // The row keeps its version, `ended`: of two rows with one version the later insert wins.

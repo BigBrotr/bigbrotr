@@ -9,8 +9,10 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_core::{KindPolicy, Level};
 use bigbrotr_query::{Budget, Collect, Filter, Query, Relays};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::ops::prune::{self, Action, History, Month};
-use bigbrotr_store::ops::{Hooks, repair};
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
+use bigbrotr_store::ops::rebuild;
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::oneshot;
 
 use crate::fixture::{CUT, Dir, NOV, OCT, Stored, exec, stored};
@@ -104,7 +106,10 @@ async fn core(here: &Here) -> Query {
 async fn requests_read(here: &Here) {
     let sql = include_str!("../../sql/deletion.sql")
         .replace("INSERT INTO deletion_next", "INSERT INTO deletion")
-        .replace("FROM day_new", "FROM (SELECT *, 0 AS readded FROM events FINAL)");
+        .replace(
+            "FROM day_new",
+            "FROM (SELECT *, 0 AS readded FROM events FINAL)",
+        );
     for sql in [
         "TRUNCATE TABLE deletion",
         &sql,
@@ -121,7 +126,7 @@ async fn requests_read(here: &Here) {
 /// fields that `missing` names.
 type Said = (Option<References>, [Option<bool>; 2], Vec<String>);
 
-async fn doc(q: &Query, of: &Stored) -> EventDoc {
+async fn doc_of(q: &Query, of: &Stored) -> EventDoc {
     q.event(&Input::Event(of.event.id), None, ANSWER)
         .await
         .unwrap()
@@ -170,9 +175,10 @@ async fn counted(here: &Here, of: &Stored) -> Said {
     (Some(references), marks, Vec::new())
 }
 
-/// The locators are whole again after a prune.
+/// `tags` holds the events of the record alone again, as once maintain has run the rebuild that a prune queued.
 async fn rebuilt(here: &Here) {
-    repair::rebuild_marked_with(here.db.store(), None, Hooks::default())
+    let free = DiskFreeMin::Bytes(0);
+    rebuild::run(here.db.store(), Locator::Tags, free, &mut |_| {})
         .await
         .unwrap();
 }
@@ -189,9 +195,7 @@ async fn import_pruned(here: &Here, n: u16) {
 
 /// The kinds at `meta` that the `imports` row of the run `n` names.
 async fn named(here: &Here, n: u16) -> Vec<String> {
-    let sql = format!(
-        "SELECT toString(arraySort(meta_kinds)) FROM imports FINAL WHERE id = {n}"
-    );
+    let sql = format!("SELECT toString(arraySort(meta_kinds)) FROM imports FINAL WHERE id = {n}");
     here.ch(&sql).await
 }
 
@@ -215,13 +219,13 @@ async fn import_at_meta() {
         imported(&here, &own, Some("own")).await;
         requests_read(&here).await;
         let q = core(&here).await;
-        let before = said(&doc(&q, &note).await);
+        let before = said(&doc_of(&q, &note).await);
         assert_eq!(before, counted(&here, &note).await);
         assert_eq!(before.0.unwrap().reactions, 1);
 
         let (_dir, beside) = folder(vec![other.at_meta(&[])]).await;
         imported(&here, &beside, None).await;
-        assert_eq!(said(&doc(&q, &note).await), before);
+        assert_eq!(said(&doc_of(&q, &note).await), before);
 
         let brought = vec![
             at(level, reaction(2, &note)),
@@ -231,7 +235,7 @@ async fn import_at_meta() {
         let (_dir, folder) = folder(brought).await;
         let n = imported(&here, &folder, None).await;
         requests_read(&here).await;
-        let now = doc(&q, &note).await;
+        let now = doc_of(&q, &note).await;
         let scan = q.event_scan(&note.event.id, NOV).await.unwrap();
         let by_id = format!(r#"{{"ids": ["{}"]}}"#, note.id());
         let page = q
@@ -245,7 +249,10 @@ async fn import_at_meta() {
             let words: Vec<&str> = page.missing.0.iter().map(|(field, _)| &**field).collect();
             assert_eq!(
                 words,
-                ["items.marks.deletion_requested", "items.marks.vanish_requested"]
+                [
+                    "items.marks.deletion_requested",
+                    "items.marks.vanish_requested"
+                ]
             );
             unknown()
         } else {
@@ -290,7 +297,7 @@ async fn import_at_meta_removed_month() {
         } else {
             counted(&here, &note).await
         };
-        assert_eq!(said(&doc(&core(&here).await, &note).await), want);
+        assert_eq!(said(&doc_of(&core(&here).await, &note).await), want);
     }
 }
 
@@ -331,24 +338,24 @@ async fn import_at_meta_pruned() {
     }
     requests_read(&here).await;
     let q = core(&here).await;
-    assert_eq!(said(&doc(&q, &note).await), unknown());
+    assert_eq!(said(&doc_of(&q, &note).await), unknown());
 
     import_pruned(&here, 5).await;
-    assert_eq!(said(&doc(&q, &note).await), unknown());
+    assert_eq!(said(&doc_of(&q, &note).await), unknown());
 
     import_pruned(&here, 2).await;
     let (references, [_, vanished], _) = counted(&here, &note).await;
     assert_eq!(references.unwrap().reactions, 1);
     let missing = [MARKS[0], MARKS[2]].map(str::to_owned).to_vec();
     assert_eq!(
-        said(&doc(&q, &note).await),
+        said(&doc_of(&q, &note).await),
         (references, [None, vanished], missing)
     );
 
     import_pruned(&here, 4).await;
     let known = counted(&here, &note).await;
     assert_eq!(known.1, [Some(false); 2]);
-    assert_eq!(said(&doc(&q, &note).await), known);
+    assert_eq!(said(&doc_of(&q, &note).await), known);
     let left = "SELECT concat(toString(id), ' ', arg) FROM prune_log FINAL";
     assert_eq!(
         here.ch(left).await,
@@ -358,6 +365,39 @@ async fn import_at_meta_pruned() {
             r#"3 {"import":4,"meta":[]}"#,
         ]
     );
+}
+
+// Property: `prune --kinds 7 --to meta` takes the tags of the stored reactions, so the references are `null` from there,
+// while every period is at `full`; `--to lean` keeps the tags, and the numbers. The marks, of other kinds, stay known.
+// Source of truth: docs/spec/data.md#prune ("Order of `--to`"), docs/spec/api.md#res-event, and direct SQL over the bodies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kind_pruned_to_meta() {
+    let here = at_full().await;
+    let note = note(NOV);
+    let own = here.file("own.jsonl");
+    write_dump(&own, &[line(&note), line(&reaction(2, &note))]);
+    imported(&here, &own, Some("own")).await;
+    requests_read(&here).await;
+    let q = core(&here).await;
+    for to in [Poorer::Lean, Poorer::Meta] {
+        let before = counted(&here, &note).await;
+        assert_eq!(before.0.unwrap().reactions, 1);
+        let action = Action::Kinds {
+            list: KindList::parse("7").unwrap(),
+            to: Some(to),
+            before: None,
+            stores: vec![Level::Lean],
+        };
+        let name = action.name();
+        let doc = prune::apply(here.db.store(), action, Some(&name), false).await;
+        assert_eq!(doc.unwrap().events, Some(1));
+        rebuilt(&here).await;
+        let now = said(&doc_of(&q, &note).await);
+        match to {
+            Poorer::Lean => assert_eq!(now, before),
+            Poorer::Meta => assert_eq!(now, (None, before.1, vec!["references".to_owned()])),
+        }
+    }
 }
 
 // Property (race): an answer beside an import that brings reactions with their tags and without them, in one block, has
@@ -371,7 +411,11 @@ async fn an_answer_beside_an_import() {
     write_dump(&own, &[line(&note)]);
     imported(&here, &own, Some("own")).await;
     let reactions = (2..60).map(|key| {
-        let level = if key % 2 == 0 { Level::Meta } else { Level::Full };
+        let level = if key % 2 == 0 {
+            Level::Meta
+        } else {
+            Level::Full
+        };
         at(level, reaction(key, &note))
     });
     let (_dir, folder) = folder(reactions.collect()).await;
@@ -380,18 +424,18 @@ async fn an_answer_beside_an_import() {
     let answers = async {
         let mut counts = Vec::new();
         while ended.try_recv().is_err() {
-            let references = doc(&q, &note).await.references;
+            let references = doc_of(&q, &note).await.references;
             counts.push(references.map(|r| r.reactions));
         }
         counts
     };
     let import = async {
         // the first answers are from before the import
-        doc(&q, &note).await;
+        doc_of(&q, &note).await;
         imported(&here, &folder, None).await;
         end.send(()).unwrap();
     };
     let (counts, ()) = tokio::join!(answers, import);
     assert!(counts.iter().flatten().all(|n| *n == 0), "{counts:?}");
-    assert_eq!(doc(&q, &note).await.references, None);
+    assert_eq!(doc_of(&q, &note).await.references, None);
 }
