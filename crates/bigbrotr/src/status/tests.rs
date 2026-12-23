@@ -1023,6 +1023,35 @@ fn not_read_lines() {
     }
 }
 
+// status::collect_part_without_entries (#2126). Property: a part with no count of the dedupe map, or with a null one,
+// is read, and its dedupe line says `map —`; a count of 0 is a count. Hostile: a count as a string, below 0 or with a
+// fraction refuses the whole part, never read as 0. Source of truth: docs/spec/flow.md#status (`map —`),
+// docs/spec/api.md#res-status ("Not read is null").
+#[test]
+fn collect_part_without_entries() {
+    let d = derived();
+    let view = |entries: Option<Value>| {
+        let mut p = part(NOW);
+        let dedupe = p["stages"]["dedupe"].as_object_mut().unwrap();
+        dedupe.remove("entries");
+        dedupe.extend(entries.map(|n| ("entries".to_owned(), n)));
+        build(&rows(governor(NOW, Some(p))), &d, NOW)
+    };
+    for (entries, want) in [
+        (None, "map —"),
+        (Some(Value::Null), "map —"),
+        (Some(json!(0)), "map 0 ids"),
+    ] {
+        let out = text::collect(&view(entries).unwrap().collect_part(), &PIPE);
+        let line = out.lines().find(|l| l.starts_with("dedupe")).unwrap();
+        assert!(line.ends_with(&format!("\t{want}")), "{line}");
+    }
+    for entries in [json!("24"), json!(-1), json!(24.0)] {
+        let refused = view(Some(entries.clone()));
+        assert!(matches!(refused, Err(Unread::Collect(_))), "{entries}");
+    }
+}
+
 // Property: a `governor` row whose `store` part lacks `tables_bytes`, `volume_bytes` or `disk_free_min_bytes` is
 // refused, never read as 0 bytes nor as the value of the file; the governor writes the three with each row. A value
 // that is no whole number of bytes is no value. A `disk_free_min_bytes` of 0 is one (a file with "0GB", or a prune on
