@@ -2452,15 +2452,16 @@ async fn skipped_kind_present() {
 // neg::known_ids_of_a_kind_at_skip (docs/spec/collect.md#spot-checks, the NIP-77 rows). Property: no check of a NIP-77
 // session asks an id of a kind that is at `skip` now and was kept before, as collect keeps no copy that would say that
 // the relay served it: a relay that serves all that it lists ends `ok` with no `missing`. The record holds 100 events
-// of kind 7 and 100 of kind 1 of 2023-11, the relay lists and serves these 200, and kind 7 is at `skip`. The record
+// of kind 7 and 25 of kind 1 of 2023-11, the relay lists and serves these 125, and kind 7 is at `skip`. The record
 // also says that the relay had 25 more of kind 7 and 2 of kind 1, which it left out since: the have sample asks the 2.
-// Hostile: a relay that withholds 10 of the 100 of kind 1 still ends `violation`, so the ids of kind 7 hide nothing.
+// Hostile: a relay that withholds 10 of the 25 of kind 1 still ends `violation`, so the ids of kind 7 hide nothing: a
+// sample of 20 always holds 5 of the 10, so the session asks the other ids too.
 // Sources of truth: the request logs of the relays; `sessions FINAL` by SQL; the kinds of the events made here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn known_ids_of_a_kind_at_skip() {
     let db = TempDb::new().await;
     let skipped = of_kind(100, 7, NOV_1 + 86_400);
-    let kept = of_kind(100, 1, NOV_1 + 2 * 86_400);
+    let kept = of_kind(25, 1, NOV_1 + 2 * 86_400);
     let left_skipped = of_kind(25, 7, NOV_1 + 3 * 86_400);
     let left_kept = of_kind(2, 1, NOV_1 + 4 * 86_400);
     let listed: Vec<Event> = skipped.iter().chain(&kept).cloned().collect();
