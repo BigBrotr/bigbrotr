@@ -1315,8 +1315,13 @@ async fn overlap_outside_top() {
     assert_eq!(cut_short, expected);
 }
 
-/// The content groups of the pairs of `month`, in a time longer than a stall of the shared server (`ANSWER`) and short
-/// enough to end a test that stands.
+/// Longer than a stall of the shared server (`ANSWER`), and short enough to end a read that stands.
+const A_MINUTE: Budget = Budget {
+    max_time: Duration::from_secs(60),
+    ..ANSWER
+};
+
+/// The content groups of `month`.
 async fn groups_of(q: &Query, month: u32) -> Result<Value, ReadError> {
     let ask = OverlapAsk {
         range: Range::month(month),
@@ -1325,11 +1330,6 @@ async fn groups_of(q: &Query, month: u32) -> Result<Value, ReadError> {
     let doc = stats::overlap(q, &ask, WHOLE, A_MINUTE).await?;
     Ok(serde_json::to_value(doc).unwrap()["groups"]["months"].take())
 }
-
-const A_MINUTE: Budget = Budget {
-    max_time: Duration::from_secs(60),
-    ..ANSWER
-};
 
 // Property: with 2 CPU slots, as `reads` has on a host with 4 cores, six reads of `overlap` that start together end
 // within their time, round after round, and so does another read of `reader` beside them. The groups are right for the
