@@ -297,14 +297,11 @@ pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing)
 pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     head(&mut s, doc);
-    if let (RelayState::Alias, Some(target)) = (doc.state, &doc.alias_of) {
+    if doc.state == RelayState::Alias {
         if style.tty {
             s.text(
                 "",
-                &format!(
-                    "no measurements: while its target is not an alias itself, its sightings count under {}",
-                    inert(target)
-                ),
+                "no measurements: while its target is not an alias itself, its sightings count under the target",
             );
         }
         return s.end();

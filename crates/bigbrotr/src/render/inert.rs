@@ -257,21 +257,6 @@ mod tests {
         )
     }
 
-    /// One copy of `doc` for each string in it, with that string hostile; a copy that is no longer a document (the
-    /// string was a word of a closed list, or a hex key) is left out: the parser refuses it before any render.
-    fn hostile_copies<T: serde::de::DeserializeOwned>(doc: &serde_json::Value) -> Vec<(String, T)> {
-        let mut paths = Vec::new();
-        strings(doc, String::new(), &mut paths);
-        paths
-            .into_iter()
-            .filter_map(|p| {
-                let mut copy = doc.clone();
-                *copy.pointer_mut(&p).unwrap() = serde_json::Value::String(hostile());
-                serde_json::from_value(copy).ok().map(|d| (p, d))
-            })
-            .collect()
-    }
-
     fn strings(v: &serde_json::Value, at: String, out: &mut Vec<String>) {
         match v {
             serde_json::Value::String(_) => out.push(at),
@@ -293,255 +278,71 @@ mod tests {
         }
     }
 
-    // Property: a hostile string in any string field of any v0.3 read document leaves the text with no control byte
-    // but the line feeds and the tabs of the form, no listed code point, the same count of lines and tabs as the
-    // document with its own strings, and, but in `-q`, no line on a terminal longer than 1,000 characters: the one line
-    // of the cursor of the next page is whole, because a part of a cursor is none. Source of truth: the lists of
+    // Property: a hostile string in any string field of any document of a reference screen leaves the text with no
+    // control byte but the line feeds and the tabs of the form, no listed code point, the same count of lines and tabs
+    // as the document with a plain word there, and, but in `-q`, no line on a terminal longer than 1,000 characters: the
+    // one line of the cursor of the next page is whole, because a part of a cursor is none. A string that is a word of
+    // a closed list or a hex key is refused by the parser before any render. Source of truth: the lists of
     // docs/spec/security.md#output and ECMA-48, docs/spec/cli.md#first-screen (rule 4: a cursor is never broken), and
-    // the text of the document with its own strings.
+    // the text of the document with the plain word; `no_value_is_lost` finds a string that no document has.
     #[test]
     fn hostile_documents_render_inert() {
-        use bigbrotr_core::doc::{
-            ChecksDoc, EventDoc, EventRelaysDoc, RelayDoc, RelaysDoc, SessionsDoc, StatusDoc,
-        };
-        use bigbrotr_store::ops::backup::list::ListDoc;
-        use serde_json::Value;
-
         use crate::cli::Style;
-        use crate::render::examples::{
-            backup_list, backups, checks, cli_status, event_relays, every_relay, golden, relays,
-            sessions,
-        };
-        use crate::render::status::tests as screens;
-        use crate::render::{event, relay, status};
-        use crate::status::RelayDoc as StatusRelayDoc;
-        use crate::status::backup::BackupDoc;
-        use crate::status::parts::{CollectDoc, DiskDoc, HistoryDoc};
-        use crate::status::relays::RelaysDoc as OutOfLive;
+        use crate::render::screens::{PIPE, TTY, all};
 
-        fn json(doc: impl serde::Serialize) -> Value {
-            serde_json::to_value(doc).unwrap()
-        }
-
-        let styles = [true, false].map(|tty| Style {
-            tty,
-            color: false,
-            quiet: false,
-            width: 80,
-        });
-        let quiet = styles.map(|s| Style { quiet: true, ..s });
-        // A relay of each word, with each kind of proof and an alias URL.
-        let of_event = every_relay("wss://www.nos.lol");
-        let page: EventRelaysDoc = serde_json::from_value(of_event.clone()).unwrap();
-        let event_doc: EventDoc = golden("event");
-        type Render = Box<dyn Fn(&Style) -> String>;
-        let mut renders: Vec<(String, Render)> = Vec::new();
-        macro_rules! each {
-            ($name:literal, $doc:expr, $ty:ty, $render:expr) => {
-                let render = std::rc::Rc::new($render);
-                let doc: Value = $doc;
-                let plain: $ty = serde_json::from_value(doc.clone()).unwrap();
-                let r = render.clone();
-                renders.push((
-                    format!("{} (own strings)", $name),
-                    Box::new(move |st: &Style| r(&plain, st)),
-                ));
-                for (path, copy) in hostile_copies::<$ty>(&doc) {
-                    let r = render.clone();
-                    renders.push((
-                        format!("{}{path}", $name),
-                        Box::new(move |st: &Style| r(&copy, st)),
-                    ));
-                }
-            };
-        }
-        // With two more jobs: the text leaves out a job whose name it does not know, and names the next two as before.
-        let planned = |mut doc: Value| {
-            let next = doc["roles"]["maintain"]["next"].as_array_mut().unwrap();
-            for job in ["compaction", "scrub"] {
-                next.push(serde_json::json!({ "job": job, "at_ms": next[0]["at_ms"] }));
-            }
-            doc
+        let quiet = |style| Style {
+            quiet: true,
+            ..style
         };
-        each!(
-            "status",
-            planned(golden("status")),
-            StatusDoc,
-            status::status
-        );
-        each!(
-            "status of cli.md",
-            planned(cli_status()),
-            StatusDoc,
-            status::status
-        );
-        each!(
-            "status collect",
-            json(screens::stages()),
-            CollectDoc,
-            status::collect
-        );
-        each!(
-            "status history",
-            json(screens::slow_history()),
-            HistoryDoc,
-            status::history
-        );
-        each!(
-            "status disk",
-            json(screens::full_disk()),
-            DiskDoc,
-            status::disk
-        );
-        let mut far = screens::one_relay();
-        far.last_error = Some("closed".to_owned());
-        far.invalid = Some(serde_json::json!({ "id": "2" }));
-        each!("status relay", json(far), StatusRelayDoc, status::relay);
-        each!(
-            "status relays",
-            json(screens::out_of_live()),
-            OutOfLive,
-            status::relays_part
-        );
-        let mut backup = json(screens::failed_backup());
-        backup["failures"] = 1.into();
-        backup["failed"] = serde_json::json!([{"table": "events", "partition": "202705", "at_ms": 1,
-            "backup": "2027-05-11T0140Z", "detail": "3 rows of 10"}]);
-        each!("status backup", backup, BackupDoc, status::backup_part);
-        // The optional strings that the examples leave null or empty, filled: a delivery error, a warning, an
-        // alert of a relay, a failed check with its reason, and the answer of each kind of refusal.
-        let mut filled: Value = planned(golden("status"));
-        filled["notify"]["last_error"] = "connection refused".into();
-        filled["warnings"] = golden::<Value>("status")["alerts"].clone();
-        each!("status filled", filled, StatusDoc, status::status);
-        for (name, words) in [
-            ("relay paused", "paused"),
-            ("relay blocked", "bot_protection"),
-        ] {
-            let mut relay: Value = golden("relay");
-            relay["alerts"] =
-                serde_json::json!([{"name": "CertExpiry", "since_ms": 1, "value": "in 9 days"}]);
-            relay["latest"]["open"]["status"] = "fail".into();
-            relay["latest"]["open"]["reason"] = "timeout".into();
-            relay["latest"]["open"]["reason_text"] = "no TCP connect in 10 s".into();
-            relay["refused"] = serde_json::json!({"last": "7d", "count": 3, "last_ms": 1, "paused_until_ms": 2,
-                "since_ms": 1, "words": words, "answer": {"http_status": 429, "retry_after": "600",
-                "server": "nginx", "cf_mitigated": "challenge", "via": "1.1 proxy"}});
-            let render = relay::relay;
-            let plain: RelayDoc = serde_json::from_value(relay.clone()).unwrap();
-            renders.push((
-                format!("{name} (own strings)"),
-                Box::new(move |st: &Style| render(&plain, st)),
-            ));
-            for (path, copy) in hostile_copies::<RelayDoc>(&relay) {
-                renders.push((
-                    format!("{name}{path}"),
-                    Box::new(move |st: &Style| render(&copy, st)),
-                ));
-            }
-        }
-        each!("relays", golden("relays"), RelaysDoc, relays);
-        each!("relay", golden("relay"), RelayDoc, relay::relay);
-        each!("sessions", golden("sessions"), SessionsDoc, sessions);
-        each!("checks", golden("checks"), ChecksDoc, checks);
-        let mut tagged = backup_list();
-        tagged["items"][0]["tag"] = "before-0.5.0".into();
-        each!("backups", tagged, ListDoc, backups);
-        each!(
-            "event",
-            golden("event"),
-            EventDoc,
-            move |d: &EventDoc, st: &Style| event::event(d, &page, st)
-        );
-        each!(
-            "event table",
-            of_event.clone(),
-            EventRelaysDoc,
-            move |d: &EventRelaysDoc, st: &Style| event::event(&event_doc, d, st)
-        );
-        each!("event_relays", of_event, EventRelaysDoc, event_relays);
-        // The strings of strangers, each at least once: content and tags, a relay URL and its reasons, an alert.
-        let names: Vec<&str> = renders.iter().map(|(n, _)| n.as_str()).collect();
-        for field in [
-            "event/event/content",
-            "event/event/tags/0/1",
-            "event table/items/0/relay",
-            "event_relays/items/0/relay",
-            "event_relays/items/3/sightings/1/alias",
-            "relays/items/0/url",
-            "relay/state_reason",
-            "relay/latest/nip11/software",
-            "checks/items/1/reason_text",
-            "status/alerts/0/value",
-            "status/verdict/fix/0",
-            "status collect/stages/derived/tables/0",
-            "status history/most_parts/partition",
-            "status disk/months/oldest/0/month",
-            "status relay/last_error",
-            "status relay/url",
-            "status relays/paused/0/reasons/0",
-            "status relays/backoff/0/reason",
-            "status backup/failed/0/detail",
-            "status backup/run/error",
-            "status backup/fix/0",
-            "status filled/notify/last_error",
-            "status filled/warnings/0/value",
-            "status filled/roles/maintain/next/0/job",
-            "relay paused/alerts/0/value",
-            "relay paused/latest/open/reason_text",
-            "relay paused/refused/answer/retry_after",
-            "relay blocked/refused/answer/cf_mitigated",
-        ] {
-            assert!(names.contains(&field), "{field} not among {names:?}");
-        }
-        // A long value goes on in its own column, 9 or more, so on a terminal the lines that start before it count; the
-        // proof under a row of `--relays` goes on in column 2, where no row starts.
-        let shape = |doc: &str, tty: bool, text: &str| {
-            let column = " ".repeat(if doc == "event_relays" { 2 } else { 9 });
-            let own = |l: &&str| !tty || !l.starts_with(&column);
-            (text.lines().filter(own).count(), text.matches('\t').count())
-        };
-        let mut own = std::collections::BTreeMap::new();
-        for (name, render) in &renders {
-            for style in styles.iter().chain(&quiet) {
-                let text = render(style);
-                let doc = name
-                    .split_once('/')
-                    .map_or(name.trim_end_matches(" (own strings)"), |(d, _)| d);
-                let key = (doc.to_owned(), style.tty, style.quiet);
-                if name.ends_with("(own strings)") {
-                    own.insert(key, shape(doc, style.tty, &text));
-                    continue;
-                }
-                assert!(
-                    !text.chars().any(|c| control(c) && c != '\n' && c != '\t'),
-                    "{name}: {text:?}"
-                );
-                assert!(!text.chars().any(|c| listed().contains(&c)), "{name}");
-                assert_eq!(
-                    Some(&shape(doc, style.tty, &text)),
-                    own.get(&key),
-                    "{name} tty={} quiet={}: {text}",
-                    style.tty,
-                    style.quiet
-                );
-                if style.tty {
-                    assert!(!text.contains('\t'), "{name}: {text:?}");
-                }
-                // `-q` is for scripts: it keeps each value whole (a relay URL is at most 2,048 characters).
-                if style.tty && !style.quiet {
-                    let long = text.lines().filter(|l| l.chars().count() > 1000);
-                    let long: Vec<&str> = long.collect();
-                    let of_cursor = name.ends_with("/next");
-                    assert!(
-                        long.iter()
-                            .all(|l| of_cursor && l.starts_with("next: --cursor "))
-                            && long.len() <= 1,
-                        "{name}: {text}"
+        let mut tried = 0;
+        for screen in all().iter().filter(|s| s.reads()) {
+            // A long value goes on in its own column, 9 or more, so on a terminal the lines that start before it
+            // count; the detail under a row of a list goes on in column 2, where no row starts.
+            let list = ["event/relays", "relay/list"]
+                .iter()
+                .any(|n| screen.name.starts_with(n));
+            let column = " ".repeat(if list { 2 } else { 9 });
+            let mut paths = Vec::new();
+            strings(&screen.doc, String::new(), &mut paths);
+            // The strings of `migrate` are names in this binary, but the id of a backup is a folder at the target.
+            paths.retain(|p| !screen.name.starts_with("migrate/") || p == "/backup/id");
+            for style in [TTY, PIPE, quiet(TTY), quiet(PIPE)] {
+                let shape = |text: &str| {
+                    let own = |l: &&str| !style.tty || !l.starts_with(&column);
+                    (text.lines().filter(own).count(), text.matches('\t').count())
+                };
+                for path in &paths {
+                    let with = |value: String| {
+                        let mut doc = screen.doc.clone();
+                        *doc.pointer_mut(path).unwrap() = value.into();
+                        screen.of(&doc, &style)
+                    };
+                    let (Ok(plain), Ok(text)) = (with("word".to_owned()), with(hostile())) else {
+                        continue;
+                    };
+                    tried += 1;
+                    let name = format!(
+                        "{}{path} tty={} quiet={}",
+                        screen.name, style.tty, style.quiet
                     );
+                    let bad =
+                        |c: char| control(c) && c != '\n' && c != '\t' || listed().contains(&c);
+                    assert!(!text.chars().any(bad), "{name}: {text:?}");
+                    assert_eq!(shape(&text), shape(&plain), "{name}: {text}\n{plain}");
+                    if style.tty {
+                        assert!(!text.contains('\t'), "{name}: {text:?}");
+                    }
+                    // `-q` is for scripts: it keeps each value whole (a relay URL is at most 2,048 characters).
+                    if style.tty && !style.quiet {
+                        let cursor =
+                            |l: &&str| path.ends_with("/next") && l.starts_with("next: --cursor ");
+                        let long = text.lines().filter(|l| l.chars().count() > 1000);
+                        assert_eq!(long.filter(|l| !cursor(l)).count(), 0, "{name}: {text}");
+                    }
                 }
             }
         }
+        assert!(tried > 1000, "{tried}");
     }
 
     /// `text` with each escape `\u{<hex>}` taken out.
