@@ -261,7 +261,7 @@ Release: v0.4
 <a id="checkpoint"></a>
 ## Checkpoint
 
-Each table has a row in the PostgreSQL table `derived` (`tbl`, `done_ins`, `epoch`, `canon`, `canon_removed`, `kept_months`, `rolled`, `state`) ([data.md#postgresql](data.md#postgresql)). After each step the job writes the new values first to ClickHouse, then commits them to PostgreSQL, which is the authority. The statistics tables and `derived_state` sync the files and the rename of each part on insert ([data.md#engines](data.md#engines)), so after a power loss a committed `done_ins` never points past rows that were lost. `epoch` counts the rebuilds of the table; nothing reads it.
+Each table has a row in the PostgreSQL table `derived` (`tbl`, `done_ins`, `epoch`, `canon`, `canon_removed`, `kept_months`, `rolled`, `state`) ([data.md#postgresql](data.md#postgresql)). After each step the job writes the new values first to ClickHouse, then commits them to PostgreSQL, which is the authority. The statistics tables and `derived_state` sync the files and the rename of each part on insert ([data.md#engines](data.md#engines)), so after a power loss a committed `done_ins` never points past rows that were lost. `epoch` counts the rebuilds of the table. The run of a whole table of the month end reads it, to see that no table that it reads was rebuilt between two of its chunks ([#monthly-whole](#monthly-whole)).
 
 ```sql
 CREATE TABLE bigbrotr.derived_state (

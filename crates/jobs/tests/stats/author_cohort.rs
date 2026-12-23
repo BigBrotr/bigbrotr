@@ -248,13 +248,13 @@ async fn a_stopped_run_begins_again() {
     let new = rig.read(ROWS).await;
     assert_eq!(new, rig.read(DIRECT).await);
     assert_ne!(new, old);
-    let all: u64 = rig
+    let all: usize = rig
         .read("SELECT intDiv(count() + 3, 4) FROM author_day")
         .await[0]
         .parse()
         .unwrap();
-    let sent = sent(&rig, "author_cohort", 1).await.len() - before - chunks;
-    assert_eq!(u64::try_from(sent).unwrap(), all);
+    let every = before + chunks + all;
+    assert_eq!(sent(&rig, "author_cohort", every).await.len(), every);
     for name in ["rebuild:author_cohort", "day:author_day"] {
         assert!(other.try_lock(name).await.unwrap(), "{name} is free");
     }

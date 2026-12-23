@@ -141,7 +141,7 @@ async fn locked(
             }
         }
     }
-    // A rebuild does not take the lock of the day job, so it can put another table in place between two chunks.
+    // A rebuild takes `day_pass` and not `day:<table>`, so it can put another table in place between two chunks.
     if reads(session, table).await? != read {
         return Ok(None);
     }
