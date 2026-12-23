@@ -409,9 +409,6 @@ fn role_file_is_a_fixpoint() {
         let text = toml(&set);
         let config = whole(case, &text);
         for (service, name) in SERVICES {
-            if case == "memory" && service == Service::Collect {
-                continue; // collect of this build refuses "discovered"
-            }
             let first = role_file(&config, service);
             for text in [&first, &text] {
                 let start = start(service, &format!("fixpoint-{case}-{name}"), text)

@@ -127,16 +127,16 @@ jq -e --arg id "$id" --arg pk "$pubkey" --argjson k "$kind" --argjson c "$create
 # product lists as `served`. `bigbrotr event <id>` (the command of the row) prints the first page of
 # bigbrotr.sightings/1, one line per relay and method (docs/spec/cli.md#event); when that page is full (100 lines, the
 # default limit of docs/spec/api.md) and lacks the relay, the full list is bb.sightings_of as reader: a row of that
-# relay, src 0, with a method other than neg (neg is `announced`).
+# relay, import_id NULL, with a method other than neg (neg is `announced`).
 bb "$a" event "$id" > "$a/event.txt" || acc_fail "event $id exited $? (want 0)"
 lines=$(awk '$1 ~ /^wss?:\/\// && ($2 == "served" || $2 == "announced")' "$a/event.txt" | wc -l)
 if awk -v u="$url" '{ r = tolower($1); sub(/\/+$/, "", r) } r == u && $2 == "served" { f = 1 } END { exit !f }' "$a/event.txt"; then
   echo "$ACC_NAME: event $id lists $url as served"
 elif [ "$lines" -ge 100 ]; then
-  bb "$a" sql "SELECT relay_url, method, src FROM bb.sightings_of(id = '$id')" --json > "$a/sightings-of.json" \
+  bb "$a" sql "SELECT relay, method, import_id FROM bb.sightings_of(id = '$id')" --json > "$a/sightings-of.json" \
     || acc_fail "sql of bb.sightings_of as reader exited $?"
-  jq -e --arg u "$url" '.format == "bigbrotr.sql/1" and any(.items[]; (if type == "object" then [.relay_url, .method, .src] else . end)
-      | (.[0] | ascii_downcase | sub("/+$"; "")) == $u and .[1] != "neg" and (.[2] | tostring) == "0")' "$a/sightings-of.json" > /dev/null \
+  jq -e --arg u "$url" '.format == "bigbrotr.sql/1" and any(.items[]; (if type == "object" then [.relay, .method, .import_id] else . end)
+      | (.[0] | ascii_downcase | sub("/+$"; "")) == $u and .[1] != "neg" and .[2] == null)' "$a/sightings-of.json" > /dev/null \
     || acc_fail "the product does not list $url, the relay the oracle got $id from, as served (event: first page full; bb.sightings_of)"
   echo "$ACC_NAME: bb.sightings_of($id) lists $url as served (the first page of event is full)"
 else

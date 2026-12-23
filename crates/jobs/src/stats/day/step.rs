@@ -89,6 +89,28 @@ impl Step {
             _ => None,
         }
     }
+
+    /// The month of a row, as a partition value, and the condition on a row that counts an event of the months
+    /// `{gone}`. `None`: a row has no such time.
+    pub(in crate::stats) fn of_months(&self) -> Option<(&'static str, String)> {
+        let month = match self.fill {
+            Fill::Periods(_) => OF_PERIOD,
+            _ => self.month?,
+        };
+        let of_gone = format!("{month} IN {{gone:Array(UInt32)}}");
+        let counts = match self.fill {
+            // A week can lie in two months, and then it stays with the days of the other one: each day that it counts
+            // has a row of its own.
+            Fill::Periods(_) => format!(
+                "if(period = 'week', \
+                    start IN (SELECT toDate(dateTrunc('week', start)) FROM {} WHERE period = 'day' AND {of_gone}), \
+                    {of_gone})",
+                self.table
+            ),
+            _ => of_gone,
+        };
+        Some((month, counts))
+    }
 }
 
 /// The rows that one fill of a step writes, and where.
@@ -109,6 +131,9 @@ const OF_MONTH: &str = "multiIf(month < 202001, 0, month >= 204001, 1, month)";
 /// Of a `month` that is a `Date`.
 pub(in crate::stats) const OF_DATE: &str =
     "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
+/// The month of the first day of a period of `active_authors`.
+const OF_PERIOD: &str =
+    "multiIf(start < '2020-01-01', 0, start >= '2040-01-01', 1, toYYYYMM(start))";
 
 /// Every step, each one below the steps of `after`.
 pub(in crate::stats) const STEPS: &[Step] = &[

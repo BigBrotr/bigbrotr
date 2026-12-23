@@ -1,5 +1,5 @@
-//! The cut of a folder: the last insert day that is closed and whose statistics have ended, and the relay map that the
-//! relay URLs follow (docs/spec/data.md#export).
+//! The cut of a folder: the last insert day that is closed and whose statistics have ended, the relay map that the
+//! relay URLs follow, and the prune actions that end before its first read (docs/spec/data.md#export).
 
 use crate::io::Error;
 use crate::io::time::date;
@@ -70,4 +70,30 @@ pub(super) async fn map(job: Job<'_>) -> Result<u32, Error> {
         Some((version, _)) => Ok(*version),
         None => Ok(0),
     }
+}
+
+/// The newest id of `prune_log`, and in words the first action after the id `last` or that has not ended. The row of an
+/// action is written before its first change of the record and is `done` after its last one.
+pub(super) async fn prunes(job: Job<'_>, last: u64) -> Result<(u64, Option<String>), Error> {
+    let found: Vec<(u64, u64, String, String)> = run::rows(
+        job,
+        include_str!("sql/prunes.sql"),
+        &[("last", last.into())],
+        "export.prunes",
+    )
+    .await?;
+    let Some((newest, id, what, arg)) = found.into_iter().next() else {
+        return Ok((0, None));
+    };
+    let months: Vec<u32> = serde_json::from_str(&arg).unwrap_or_default();
+    let name = |month: &u32| super::month(&month.to_string()).map_or(arg.clone(), |m| m.0);
+    let arg = match &months[..] {
+        [] => arg,
+        [month] => name(month),
+        [first, .., end] => format!("{} → {}", name(first), name(end)),
+    };
+    Ok((
+        newest,
+        (id > 0).then(|| format!("prune {id} ({what} {arg})")),
+    ))
 }

@@ -92,6 +92,7 @@ async fn role_on(db: &TempDb, clock: &Moved, limits: governor::Limits) -> Role {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(store_chain::Wall),
         stage: Arc::new(store_chain::Wall),
         checks: false,
@@ -244,6 +245,7 @@ async fn collect_rows_are_checks() {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(store_chain::Wall),
         stage: Arc::new(store_chain::Wall),
         checks: true,
@@ -451,6 +453,7 @@ async fn open_row_fields() {
         Wiring {
             hot: Hot::Every,
             cold_quota: store_chain::COLD_QUOTA_MAX,
+            cold_per_relay: config::COLD_PER_RELAY,
             clock: Arc::new(store_chain::Wall),
             stage: Arc::new(store_chain::Wall),
             checks: false,

@@ -11,6 +11,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde_json::{Value, json};
 
 use super::event::event;
@@ -24,7 +25,8 @@ use super::status::status;
 use super::{plan, prune_plan, prune_result};
 use crate::cli::Style;
 use crate::rebuild::{
-    Month, RebuildDoc, RebuildFormat, Statistics, first_line, month_line, rebuilt_text,
+    Dropped, Month, RebuildDoc, RebuildFormat, Statistics, Table, first_line, month_line,
+    plan_text, rebuilt_text,
 };
 
 const TTY: Style = Style {
@@ -419,7 +421,7 @@ fn pages_of_one_table() {
 
 /// The document of `bigbrotr rebuild <table>` with these months.
 fn rebuilt(
-    table: &str,
+    table: Table,
     statistics: Option<Statistics>,
     months: Vec<(String, f64)>,
     elapsed_s: f64,
@@ -427,9 +429,11 @@ fn rebuilt(
     RebuildDoc {
         format: RebuildFormat::V1,
         ok: true,
-        stop: crate::rebuild::stop(statistics.as_ref()),
-        table: table.to_owned(),
+        dry_run: false,
+        stop: crate::rebuild::stop(table),
+        table: table.name().to_owned(),
         statistics,
+        drop: None,
         months: months
             .into_iter()
             .map(|(month, took_s)| Month { month, took_s })
@@ -458,6 +462,7 @@ fn rebuild_of_cli_md() {
         epoch: 4,
         insert_day: "2027-05-11".to_owned(),
         rows: 19_812_334,
+        not_counted: Vec::new(),
     };
     let mut statistics = months_of(53, 9.8);
     statistics.drain(1..13);
@@ -466,17 +471,19 @@ fn rebuild_of_cli_md() {
     locator.push(("from 2040".to_owned(), 0.1));
     for (doc, pipe) in [
         (
-            rebuilt("relay_day", Some(day), statistics, 389.0),
+            rebuilt(Table::Statistics("relay_day"), Some(day), statistics, 389.0),
             "relay_day\trebuilt\t41\t389\t4\t2027-05-11\t19812334\n",
         ),
         (
-            rebuilt("id_index", None, locator, 131.0),
+            rebuilt(Table::Locator(Locator::IdIndex), None, locator, 131.0),
             "id_index\trebuilt\t43\t131\n",
         ),
     ] {
         let shown: Vec<String> = std::iter::once(first_line(
             &doc.table,
-            doc.statistics.as_ref().map(|s| (s, doc.months.len())),
+            doc.statistics
+                .as_ref()
+                .map(|s| (s.epoch, s.insert_day.as_str(), Some(doc.months.len()))),
         ))
         .chain([plan::stop(&doc.stop, &TTY)])
         .chain(doc.months.iter().map(|m| {
@@ -498,6 +505,92 @@ fn rebuild_of_cli_md() {
         assert_eq!(got[got.len() - last..].join("\n") + "\n", tail);
         assert_eq!(rebuilt_text(&doc, &Style { tty: false, ..TTY }), pipe);
     }
+}
+
+/// Property: the plan of `rebuild --drop-removed` prints each of its examples of docs/spec/cli.md#rebuild on a terminal,
+/// each line in at most 80 columns, and one row with every month in a pipe; months in a row are one run, over the end of a
+/// year and at both overflow partitions, and a gap is shown. A table that loses its months with another one, or that
+/// counts them again, says so. Only a table with months and none removed says that every row stays. Source of truth: the
+/// examples, and the calendar by hand.
+#[test]
+fn drop_plan_of_cli_md() {
+    let names = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
+    let drop = |months: &[&str], rows| Dropped {
+        months: names(months),
+        rows,
+        tables: Vec::new(),
+        not_counted: Vec::new(),
+        made_from: Vec::new(),
+    };
+    let gone = ["2024-11", "2024-12"];
+    let two = drop(&gone, 184_201);
+    let source = Dropped {
+        tables: names(&["active_authors", "relay_list_stats", "author_cohort"]),
+        ..drop(&gone, 1_204_118)
+    };
+    let no_month = Dropped {
+        not_counted: names(&gone),
+        ..drop(&[], 0)
+    };
+    for (table, plan) in [
+        ("relay_day", &two),
+        ("author_day", &source),
+        ("author_kind", &no_month),
+    ] {
+        let command = format!("$ ./bigbrotr rebuild {table} --drop-removed --dry-run");
+        let shown = plan_text(table, plan, &TTY) + "dry run: nothing was changed\n";
+        assert_eq!(shown, output("cli.md", "rebuild", &command));
+        assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
+    }
+    let pipe = Style { tty: false, ..TTY };
+    let for_good =
+        "these numbers cannot be computed again: the record rows of these months are gone\n";
+    assert_eq!(
+        plan_text("relay_day", &two, &pipe),
+        format!("plan\tdrop\trelay_day\t2024-11,2024-12\t184201\n{for_good}")
+    );
+    for (months, runs) in [
+        (&["2024-11"][..], "drop 1 month of t · 1 row · 2024-11"),
+        (
+            &["before 2020", "2020-01", "2024-12", "2025-01", "2025-03"],
+            "drop 5 months of t · 1 row · before 2020 → 2020-01, 2024-12 → 2025-01, 2025-03",
+        ),
+        (
+            &["2039-12", "from 2040"],
+            "drop 2 months of t · 1 row · 2039-12 → from 2040",
+        ),
+    ] {
+        let shown = plan_text("t", &drop(months, 1), &TTY);
+        assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
+        assert_eq!(
+            content(&shown.replace('\n', " ")),
+            [format!("plan {runs} {}", for_good.trim_end())]
+        );
+    }
+    let of = |from: &[&str], months: &[&str]| Dropped {
+        made_from: names(from),
+        ..drop(months, 1)
+    };
+    let last = |plan: &Dropped| {
+        let shown = plan_text("t", plan, &pipe);
+        shown.lines().last().unwrap().to_owned()
+    };
+    assert_eq!(
+        last(&of(&["a"], &gone)),
+        "these months are still in a: a later run of t counts them again"
+    );
+    assert_eq!(
+        last(&of(&["a"], &[])),
+        "t has no month in its rows: it counts what a holds now"
+    );
+    assert_eq!(
+        last(&of(&["a", "b"], &[])),
+        "t has no month in its rows: it counts what a and b hold now"
+    );
+    assert_eq!(
+        last(&drop(&[], 0)),
+        "no removed month in t: every row of it stays"
+    );
 }
 
 /// Property: on a terminal each column of a table starts at the same place in every row and its header. Source of
@@ -657,7 +750,7 @@ fn stop_line_of_each_long_command() {
             writes_nothing,
         ),
         (
-            Plan::Stop(crate::rebuild::stop(None)),
+            Plan::Stop(crate::rebuild::stop(Table::Locator(Locator::IdIndex))),
             "safe",
             "safe",
             "the same command starts the table again; until it ends, a read can miss a stored event",

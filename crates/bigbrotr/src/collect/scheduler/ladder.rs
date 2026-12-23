@@ -3,6 +3,7 @@
 //! relays of `plan::next`, so its window closes 10 min after its last session and its last final row (rule 2), and
 //! another month gets work. A window that ended `violation` or `inconsistent` waits by itself too, after the other
 //! windows of its relay (`turn`).
+//! The probes of the class have a `Ladder` of their own, where a failed probe is a failure and a result covers.
 //!
 //! In RAM only: after a restart no relay waits. No clock and no random: the role passes the time and the spread of
 //! each end. This wait shares no state with the failure ladder of the live loop.
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use bigbrotr_core::retry;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{RelayId, Window};
+use bigbrotr_core::{Class, RelayId, Window};
 
 use super::plan::{self, Inputs};
 
@@ -22,8 +23,10 @@ pub(crate) struct End {
     /// When it ended, Unix milliseconds.
     pub(crate) at_ms: u64,
     pub(crate) status: Status,
-    /// The window that it asked; empty for a body request that broke the 1% rule and ended no session of its relay.
-    pub(crate) asked: Window,
+    /// The window that it asked and the class that the relay had then. That is not always the method of the session: the
+    /// `refused_size` window of a NIP-77 relay goes by paged `REQ`. `None`: a probe, or a body request that broke the
+    /// 1% rule and ended no session of its relay.
+    pub(crate) asked: Option<(Class, Window)>,
     /// Its written window is not empty: it covered a window, also only a part of the one it asked.
     pub(crate) covered: bool,
     /// A close of the failure class on the relay's own history connection ended it: its dial, its socket, silence,
@@ -45,6 +48,7 @@ pub(crate) struct Ladder {
 /// A window whose last session ended `violation` or `inconsistent`. No session covered a part of it since.
 #[derive(Clone, Copy, Debug)]
 struct Failed {
+    class: Class,
     window: Window,
     /// Its sessions that ended so.
     sessions: u32,
@@ -97,13 +101,13 @@ impl Ladder {
     /// The asked window of `end` among the failed ones of `relay`: a window that failed replaces the part of it that
     /// failed before and counts on from it, and a window with a covered part is no failed one.
     fn window(&mut self, relay: RelayId, end: &End, violates: bool) {
-        if end.asked.is_empty() || !(violates || end.covered) {
+        let Some((class, window)) = end.asked.filter(|_| violates || end.covered) else {
             return;
-        }
+        };
         let failed = self.failed.entry(relay).or_default();
         let mut sessions = 0;
         failed.retain(|f| {
-            let apart = f.window.t_to <= end.asked.t_from || end.asked.t_to <= f.window.t_from;
+            let apart = f.window.t_to <= window.t_from || window.t_to <= f.window.t_from;
             if !apart {
                 sessions = sessions.max(f.sessions);
             }
@@ -112,7 +116,8 @@ impl Ladder {
         if violates {
             let sessions = sessions.saturating_add(1);
             failed.push(Failed {
-                window: end.asked,
+                class,
+                window,
                 sessions,
                 until_ms: after(end.at_ms, retry::violation(sessions, end.spread)),
             });
@@ -123,11 +128,13 @@ impl Ladder {
     }
 
     /// Leaves in `relay` what the plan may ask it at `now_ms`: its failed windows count as covered while it has another
-    /// window to ask; with none left, all but the one whose wait ended first (docs/spec/collect.md#history-wait).
-    pub(crate) fn turn(&self, relay: &mut plan::Relay, inputs: &Inputs, now_ms: u64) {
-        let Some(failed) = self.failed.get(&relay.id) else {
+    /// window to ask; with none left, all but the one whose wait ended first. A window that failed while the relay had
+    /// another class is no failed one any more (docs/spec/collect.md#history-wait).
+    pub(crate) fn turn(&mut self, relay: &mut plan::Relay, inputs: &Inputs, now_ms: u64) {
+        let Some(failed) = self.failed.get_mut(&relay.id) else {
             return;
         };
+        failed.retain(|f| f.class == relay.class);
         let covered = std::mem::take(&mut relay.covered);
         let mut due: Vec<&Failed> = failed.iter().filter(|f| f.until_ms <= now_ms).collect();
         due.sort_by_key(|f| f.until_ms);
@@ -162,6 +169,11 @@ impl Ladder {
             .is_some_and(|runs| now_ms < runs.until_ms)
     }
 
+    /// The failures of `relay` in a row; 0: no run.
+    pub(crate) fn failures(&self, relay: RelayId) -> u32 {
+        self.relays.get(&relay).map_or(0, |runs| runs.failures)
+    }
+
     /// Drops the runs of every relay for which `in_registry` is false: a relay that leaves the registry loses them,
     /// and starts with none when it comes back.
     pub(crate) fn retain(&mut self, in_registry: impl Fn(RelayId) -> bool) {
@@ -188,6 +200,7 @@ mod tests {
 
     use super::{End, Ladder};
     use crate::collect::scheduler::plan::{self, Assign, Inputs, Open, Relay};
+    use crate::collect::scheduler::ways::Ways;
 
     const DAY: u64 = 86_400;
     /// 2026-12-15 12:00 UTC.
@@ -289,10 +302,7 @@ mod tests {
         Some(End {
             at_ms,
             status,
-            asked: Window {
-                t_from: SEP,
-                t_to: OCT,
-            },
+            asked: Some((Class::Paged, MONTH_OF_SEP)),
             covered,
             own_close,
             spread,
@@ -393,7 +403,7 @@ mod tests {
                 relays: Vec::new(),
                 open: open.clone(),
                 credit: 1 << 30,
-                slots,
+                ways: Ways::free(slots),
                 nip77: true,
                 wanted_start: 1_000_000,
                 memory: u64::MAX,
@@ -429,9 +439,9 @@ mod tests {
                         o.idle_since = clock;
                         let k = kind(relay, window).unwrap_or(Kind::Ok);
                         let mut end = end_of(k, clock * 1_000, spread()).unwrap();
-                        end.asked = window;
+                        let r = state.iter_mut().find(|r| r.id == relay).unwrap();
+                        end.asked = Some((r.class, window));
                         if end.covered {
-                            let r = state.iter_mut().find(|r| r.id == relay).unwrap();
                             r.covered.push(window);
                             let top = plan::top(r.cursor, None, clock);
                             let held = ladder.as_deref();
@@ -600,7 +610,7 @@ mod tests {
                 relays: Vec::new(),
                 open: Vec::new(),
                 credit: 1,
-                slots: 1,
+                ways: Ways::free(1),
                 nip77: true,
                 wanted_start: 1_000_000,
                 memory: u64::MAX,
@@ -657,6 +667,75 @@ mod tests {
         assert!(!ladder.failed_above(RelayId(1), MONTH_OF_SEP, NOV));
     }
 
+    // Property: a NIP-77 relay whose `refused_size` window always fails its paged walk finishes its older months first:
+    // the failed window is a failed one like any, also when the session asked it by another method than that of the
+    // class. It is asked again after them, by its own wait, 7 times in 24 h. Source of truth:
+    // docs/spec/collect.md#history-wait ("a relay that fails one window finishes all others"), #history-asks (the paged
+    // `REQ`); the violation wait by hand (15 min doubling), the plan's steps of 30 s, one session of the relay at each.
+    #[test]
+    fn failed_paged_walk_of_a_nip77_relay() {
+        let mut relay = month_relay(1, 0, JUL, NOV);
+        relay.class = Class::Nip77;
+        relay.refused = vec![plan::Refused {
+            status: Status::RefusedSize,
+            top: NOV,
+            started_ms: 0,
+        }];
+        let kind = |_, w: Window| (w.t_from == OCT).then_some(Kind::Violation);
+        let mut ladder = Ladder::default();
+        let relays = std::slice::from_ref(&relay);
+        let got = run_for(DAY_STEPS, relays, 100, Some(&mut ladder), kind, || 0);
+        let older = [(900, 1, SEP), (930, 1, AUG), (960, 1, JUL)];
+        let october = [0, 990, 2_790, 6_390, 13_590, 27_990, 56_790].map(|s| (s, 1, OCT));
+        let mut want = vec![october[0]];
+        want.extend(older);
+        want.extend(&october[1..]);
+        assert_eq!(got.asked, want);
+    }
+
+    // Property: a window that failed under one class is a window as any other once the class of the relay
+    // changed: the new method asks it at once, before the older months, and the cursor passes it. The violation run and
+    // its wait stay: 3 failures give 1 h. Source of truth: docs/spec/collect.md#history-wait; the wait by hand.
+    #[test]
+    fn failed_windows_go_with_the_class() {
+        let october = Window {
+            t_from: OCT,
+            t_to: NOV,
+        };
+        let id = RelayId(1);
+        let mut ladder = Ladder::default();
+        for _ in 0..3 {
+            let asked = Some((Class::Nip77, october));
+            let end = violate(NOW * 1_000, 0);
+            ladder.end(id, End { asked, ..end });
+        }
+        let turn = |ladder: &mut Ladder, class: Class| {
+            let input = Inputs {
+                clock: NOW,
+                since: 0,
+                relays: Vec::new(),
+                open: Vec::new(),
+                credit: 1,
+                ways: Ways::free(1),
+                nip77: true,
+                wanted_start: 1_000_000,
+                memory: u64::MAX,
+                floor: 0,
+                density: Vec::new(),
+            };
+            let mut relay = month_relay(1, 0, JUL, NOV);
+            relay.class = class;
+            ladder.turn(&mut relay, &input, NOW * 1_000);
+            plan::left(&relay, &input).unwrap().t_to
+        };
+        assert_eq!(turn(&mut ladder, Class::Nip77), OCT);
+        assert!(ladder.failed_above(id, MONTH_OF_SEP, NOV));
+        assert_eq!(turn(&mut ladder, Class::Paged), NOV);
+        assert!(!ladder.failed_above(id, MONTH_OF_SEP, NOV));
+        let over = (NOW + 3_600) * 1_000;
+        assert!(ladder.waits(id, over - 1) && !ladder.waits(id, over));
+    }
+
     const MONTH_OF_SEP: Window = Window {
         t_from: SEP,
         t_to: OCT,
@@ -707,7 +786,7 @@ mod tests {
             relays: planned,
             open: Vec::new(),
             credit: 1,
-            slots: 1,
+            ways: Ways::free(1),
             nip77: true,
             wanted_start: 1_000_000,
             memory: u64::MAX,
@@ -880,9 +959,8 @@ mod tests {
     }
 
     impl Model {
-        fn until(&self, relay: RelayId) -> u64 {
-            let run: Vec<Ended> = self
-                .log
+        fn run(&self, relay: RelayId) -> Vec<Ended> {
+            self.log
                 .iter()
                 .filter(|(r, _)| *r == relay)
                 .rev()
@@ -902,16 +980,22 @@ mod tests {
                 .collect::<Vec<_>>()
                 .into_iter()
                 .rev()
-                .collect();
-            let failures: Vec<&Ended> = run
-                .iter()
-                .filter(|(_, k, _)| {
-                    matches!(
-                        k,
-                        Kind::Dial | Kind::Lost | Kind::Silence | Kind::Closed | Kind::OwnUnsent
-                    )
-                })
-                .collect();
+                .collect()
+        }
+
+        fn failures(&self, relay: RelayId) -> Vec<Ended> {
+            let mut run = self.run(relay);
+            run.retain(|(_, k, _)| {
+                matches!(
+                    k,
+                    Kind::Dial | Kind::Lost | Kind::Silence | Kind::Closed | Kind::OwnUnsent
+                )
+            });
+            run
+        }
+
+        fn until(&self, relay: RelayId) -> u64 {
+            let (run, failures) = (self.run(relay), self.failures(relay));
             let violations = run.iter().filter(|(_, k, _)| {
                 matches!(
                     k,
@@ -941,10 +1025,11 @@ mod tests {
     proptest! {
         // Property: over random ends of 3 relays (every kind of #history-wait), registry leaves and clock steps that
         // cross 1 h and 24 h of a run, a relay waits exactly while a wait of the model runs, checked at each step and
-        // at the last millisecond of the model's wait and the one after. No failure: `ok`, `refused`, `no_credit`,
-        // `violation`, unserved ids, an `unsent` id of another holder, a stop, a live recovery. Hostile: a run of
-        // only failures and violations never ends, however long. Source of truth: docs/spec/collect.md#history-wait;
-        // the model folds the ends again with `core::retry` (the waits of docs/spec/collect.md#backoff).
+        // at the last millisecond of the model's wait and the one after, and has the failures of the model. No failure:
+        // `ok`, `refused`, `no_credit`, `violation`, unserved ids, an `unsent` id of another holder, a stop, a live
+        // recovery. Hostile: a run of only failures and violations never ends, however long. Source of truth:
+        // docs/spec/collect.md#history-wait; the model folds the ends again with `core::retry` (the waits of
+        // docs/spec/collect.md#backoff).
         #[test]
         fn waits_match_retry(
             events in prop::collection::vec(
@@ -968,6 +1053,8 @@ mod tests {
                 for r in (1..=3).map(RelayId) {
                     let until = model.until(r);
                     prop_assert_eq!(ladder.waits(r, at), at < until, "{:?} at {}", r, at);
+                    let failures = usize::try_from(ladder.failures(r)).unwrap();
+                    prop_assert_eq!(failures, model.failures(r).len(), "{:?} at {}", r, at);
                     if until > at {
                         prop_assert!(ladder.waits(r, until - 1) && !ladder.waits(r, until), "{:?}", r);
                     }

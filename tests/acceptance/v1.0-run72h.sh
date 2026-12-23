@@ -13,7 +13,7 @@
 #                                              up at each sample), the two
 #                                              shares of status/1 `roles.collect.ingest` (shares.tsv), the open alerts
 #                                              with their fix (alerts.tsv) and, when HistoryCreditZero starts to fire,
-#                                              the text of `status --why credit` (credit.txt). In one random hour between
+#                                              the text of `status history` (credit.txt). In one random hour between
 #                                              hour 12 and hour 70 it runs the live oracle.
 #   sh tests/acceptance/v1.0-run72h.sh         the check, after the run and before the soak takes the stack back
 # The check counts only what was written since RUN_START, with its own SQL. Pass values (start values unless the spec
@@ -39,7 +39,7 @@
 #   (the first 4 of config/tracer-relays.txt; done.relays holds 4) is in the [collect] relays list; 0 missing, 0 found
 #   only by another method, covered >= 90%;
 # - no InsertRejected (no_insert_rejected: system.query_log and alert_state);
-# - each HistoryCreditZero is printed with the `status --why credit` text taken when it started; when alert_state shows
+# - each HistoryCreditZero is printed with the `status history` text taken when it started; when alert_state shows
 #   that it fired since RUN_START, that text must exist. Limit: alert_state keeps one row per alert, so a script cannot
 #   count firings; once credit.txt holds one text, a second firing that starts and ends between two minute samples has
 #   no text of its own;
@@ -111,11 +111,11 @@ if [ "${1:-}" = start ]; then
     t=$(date +%s)
     echo "$t $(mem_now)" >> "$RUN_LOG/memory.tsv"
     st=$(status_json)
-    echo "$st" | jq -r --arg t "$t" '"\($t) \(.roles.collect.ingest.dedupe_hit_ratio // "null") \(.roles.collect.ingest.repeated_bodies_ratio // "null")"' \
+    echo "$st" | jq -r --arg t "$t" '"\($t) \(.roles.collect.ingest.dedupe_hit_share // "null") \(.roles.collect.ingest.repeated_bodies_share // "null")"' \
       2> /dev/null | grep . >> "$RUN_LOG/shares.tsv" || echo "$t null null" >> "$RUN_LOG/shares.tsv"
     echo "$st" | jq -r --arg t "$t" '.alerts[]? | "\($t)\t\(.name)\t\(.fix // [] | join(" ; "))"' >> "$RUN_LOG/alerts.tsv" 2> /dev/null || true
     if echo "$st" | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
-      if [ "$credit_was" = 0 ]; then { echo "--- $t"; bb "$DIR" status --why credit 2>&1 || true; } >> "$RUN_LOG/credit.txt"; fi
+      if [ "$credit_was" = 0 ]; then { echo "--- $t"; bb "$DIR" status history 2>&1 || true; } >> "$RUN_LOG/credit.txt"; fi
       credit_was=1
     else
       credit_was=0
@@ -219,7 +219,7 @@ fired=$(pg "$DIR" "SELECT count(*) FROM alert_state WHERE alert = 'HistoryCredit
 if [ -s "$RUN_LOG/credit.txt" ]; then
   echo "HistoryCreditZero fired; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
 elif [ "$fired" != 0 ]; then
-  fail "HistoryCreditZero fired since RUN_START (alert_state), but no sample took its status --why credit text"
+  fail "HistoryCreditZero fired since RUN_START (alert_state), but no sample took its status history text"
 fi
 
 # One line per relay and day: "0 <url> <day> <connection attempts> <refusals>" (the refused class, census.md#refused);

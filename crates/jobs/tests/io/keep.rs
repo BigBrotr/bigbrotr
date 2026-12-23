@@ -1,0 +1,1299 @@
+//! `keep` (docs/spec/config.md#keep) on a record of six whole months, 2026-01 to 2026-06, by a clock of the test. What
+//! must be left is counted here: the events that the test planted in each month, and the bytes that SQL of the test
+//! reads from `system.parts`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::session::Status;
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::verify::{Admitted, admit};
+use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round};
+use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::dedupe::fallback::{Key, resolve};
+use bigbrotr_store::dedupe::{Hold, Map, Seen};
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::{self as go, Bulk, Disk, Live};
+use bigbrotr_store::migrations::Target;
+use bigbrotr_store::ops::compact::snapshot;
+use bigbrotr_store::ops::doctor::{self, DoctorDoc};
+use bigbrotr_store::ops::prune::{self, Month};
+use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, rebuild, repair};
+use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::{SessionMethod, SessionRow};
+
+/// The first second of each month, by `date -u -d 2026-01-01 +%s` and so on.
+const MONTHS: [(&str, u64); 6] = [
+    ("202601", 1_767_225_600),
+    ("202602", 1_769_904_000),
+    ("202603", 1_772_323_200),
+    ("202604", 1_775_001_600),
+    ("202605", 1_777_593_600),
+    ("202606", 1_780_272_000),
+];
+/// 2026-07-01 00:00:00 UTC, the first second after the six months.
+const JULY: u64 = 1_782_864_000;
+const DAY: u64 = 86_400;
+/// The events of each month: enough that a month is larger than all that the rounds themselves write.
+const EVENTS: usize = 120;
+/// The day of the epoch that writes the record, 2026-12-09.
+const SEAL_MS: i64 = 1_796_860_799_900;
+const W_MS: i64 = SEAL_MS - 300_000;
+/// 2100-01-01, after every row of a test.
+const LATER_MS: i64 = 4_102_444_800_000;
+
+struct Rig {
+    db: TempDb,
+    url: String,
+    /// Every event of the record, with the partition that it is in.
+    events: Vec<(&'static str, Event)>,
+    relays: Vec<RelayId>,
+    epochs: u64,
+}
+
+impl Rig {
+    async fn new() -> Rig {
+        Rig::of(EVENTS).await
+    }
+
+    /// `n` events in each month, the first one at its first second and the last one at its last, and one in each
+    /// overflow partition, at 2019-12-31 23:59:59 and 2040-01-01 00:00:00. Relay 0 served each of them; a closed `req`
+    /// session of each relay covers them all, so relay 1 did not hold them. Two samples were asked in each month.
+    async fn of(n: usize) -> Rig {
+        let db = TempDb::new().await;
+        let url = db.postgres_url();
+        // The reads of presence need the user of the dictionary.
+        for sql in [
+            "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'"
+                .to_owned(),
+            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        ] {
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        let mut events = vec![
+            ("0", synthetic_at(1, 1_577_836_799).remove(0)),
+            ("1", synthetic_at(1, 2_208_988_800).remove(0)),
+        ];
+        let ends = MONTHS.iter().skip(1).map(|m| m.1).chain([JULY]);
+        for ((name, start), end) in MONTHS.into_iter().zip(ends) {
+            events.extend(synthetic_at(1, start).into_iter().map(|e| (name, e)));
+            let within = synthetic_at(n - 2, start + DAY);
+            events.extend(within.into_iter().map(|e| (name, e)));
+            events.extend(synthetic_at(1, end - 1).into_iter().map(|e| (name, e)));
+        }
+        let mut relays = Vec::new();
+        for i in 0..2 {
+            let url = canonical(&format!("wss://relay{i}.example.com")).unwrap();
+            relays.push(db.store().relay_id(&url, "operator").await.unwrap());
+        }
+        let mut writer = db.writer().await;
+        let mut epoch = testkit::epoch(1);
+        for (_, e) in &events {
+            epoch.push(copy(e, relays[0]), Seen::New);
+        }
+        let mut ids = writer.session_ids();
+        for &relay in &relays {
+            epoch.push_session(SessionRow {
+                id: ids.next().await.unwrap(),
+                relay,
+                access: Access::Anon,
+                method: SessionMethod::Req,
+                filter: "{}".to_owned(),
+                t_from: 0,
+                t_to: 2_300_000_000,
+                started_ms: W_MS - 60_000,
+                ended_ms: W_MS,
+                found: 0,
+                missing: 0,
+                remote_ids: 0,
+                bytes: 0,
+                messages: 0,
+                pages: 1,
+                rejected: Vec::new(),
+                unserved: Vec::new(),
+                tls: true,
+                status: Status::Ok,
+            });
+        }
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        writer.commit(&epoch).await.unwrap();
+        // A slow engine makes the writer skip a locator insert and mark its day; maintain builds it again. Presence
+        // knows a removed id by its locator row alone, so the rows must be there before a removal.
+        repair::rebuild_marked(db.store()).await.unwrap();
+        let rig = Rig {
+            db,
+            url,
+            events,
+            relays,
+            epochs: 1,
+        };
+        for (_, start) in MONTHS {
+            rig.ch(&format!(
+                "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
+                 SELECT 1, number + 1, unhex(repeat('ab', 32)), 1700000000, 1, 'known', 'served', \
+                        toDateTime64({start} + number * 86400, 3, 'UTC'), 20796 FROM numbers(2)"
+            ))
+            .await;
+        }
+        rig
+    }
+
+    /// An epoch sealed at `seal_ms` with `events` of the month `name`, which relay 0 served.
+    async fn arrive(&mut self, name: &'static str, events: Vec<Event>, seal_ms: i64) {
+        self.epochs += 1;
+        let mut epoch = testkit::epoch(self.epochs);
+        for e in events {
+            epoch.push(copy(&e, self.relays[0]), Seen::New);
+            self.events.push((name, e));
+        }
+        testkit::seal(&mut epoch, seal_ms, W_MS);
+        self.db.writer().await.commit(&epoch).await.unwrap();
+    }
+
+    /// Merges every table, so that no merge of the engine changes the bytes between a read of the test and a round.
+    async fn merged(&self) {
+        let tables: Vec<String> = self
+            .db
+            .clickhouse()
+            .query("SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'")
+            .fetch_all()
+            .await
+            .unwrap();
+        for table in tables {
+            self.ch(&format!("OPTIMIZE TABLE `{table}` FINAL")).await;
+        }
+    }
+
+    /// Builds the four locators again, as maintain does for the rows that a removal queues, and merges.
+    async fn rebuilt(&self) {
+        for locator in LOCATORS {
+            let free = DiskFreeMin::Bytes(1);
+            rebuild::run(self.db.store(), locator, free, &mut |_| {})
+                .await
+                .unwrap();
+        }
+        self.merged().await;
+    }
+
+    /// The bytes and the rows of each locator, and the rows of `events` in the months `names`.
+    async fn locators(&self, names: &[&str]) -> (Vec<(u64, u64)>, u64) {
+        let mut held = Vec::new();
+        for locator in LOCATORS {
+            let of = format!(
+                "FROM system.parts WHERE active AND database = currentDatabase() AND table = '{}'",
+                locator.as_str()
+            );
+            let bytes = self
+                .number(&format!("SELECT sum(bytes_on_disk) {of}"))
+                .await;
+            held.push((bytes, self.number(&format!("SELECT sum(rows) {of}")).await));
+        }
+        let names = names.join("', '");
+        let events = format!(
+            "SELECT sum(rows) FROM system.parts WHERE active AND database = currentDatabase() AND table = 'events' \
+             AND partition_id IN ('{names}')"
+        );
+        (held, self.number(&events).await)
+    }
+
+    /// Takes the months `names` out of the record, with no trace of a prune.
+    async fn drop(&self, names: &[&str]) {
+        for table in ["events", "sightings", "samples"] {
+            for name in names {
+                self.ch(&format!("ALTER TABLE {table} DROP PARTITION {name}"))
+                    .await;
+            }
+        }
+    }
+
+    /// No disk is that full, and no collect runs: the go-ahead is the tick of the job itself.
+    fn job(&self) -> Job<'_> {
+        Job {
+            store: self.db.store(),
+            postgres_url: &self.url,
+            disk_free_min: DiskFreeMin::Bytes(1),
+        }
+    }
+
+    async fn ch(&self, sql: &str) {
+        if let Err(e) = self.db.clickhouse().query(sql).execute().await {
+            panic!("{sql}: {e}");
+        }
+    }
+
+    async fn number(&self, sql: &str) -> u64 {
+        match self.db.clickhouse().query(sql).fetch_one().await {
+            Ok(n) => n,
+            Err(e) => panic!("{sql}: {e}"),
+        }
+    }
+
+    async fn plan(&self, keep: &Keep, now: u64) -> Plan {
+        keep::plan(self.job(), keep, at(now)).await.unwrap()
+    }
+
+    async fn round(&self, keep: &Keep, now: u64) -> Round {
+        let round = keep::round(self.job(), keep, at(now)).await.unwrap();
+        round.unwrap_or_else(|| panic!("another round holds the lock"))
+    }
+
+    /// The round at `now` removes nothing.
+    async fn quiet(&self, keep: &Keep, now: u64) -> Plan {
+        let before = self.partitions().await;
+        let round = self.round(keep, now).await;
+        assert_eq!((round.finished, round.removed), (vec![], None));
+        assert_eq!(self.partitions().await, before);
+        round.plan
+    }
+
+    /// The round at `now` removes the month `name`, `YYYY-MM`.
+    async fn removes(&self, keep: &Keep, now: u64, name: &str) -> Plan {
+        let round = self.round(keep, now).await;
+        let (month, kept) = round.removed.unwrap();
+        assert_eq!(month.to_string(), name);
+        assert!(kept.id.is_some() && kept.rows > 0 && kept.bytes > 0);
+        round.plan
+    }
+
+    /// The partitions of each table that a month removal takes from.
+    async fn partitions(&self) -> BTreeSet<(String, String)> {
+        let rows: Vec<(String, String)> = self
+            .db
+            .clickhouse()
+            .query(
+                "SELECT DISTINCT table, partition_id FROM system.parts WHERE active AND database = currentDatabase() \
+                 AND table IN ('events', 'sightings', 'samples')",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        rows.into_iter().collect()
+    }
+
+    /// The record holds the planted events of every partition but `gone`, each with its sighting, and the samples of
+    /// every month but `gone`; nothing else.
+    async fn holds_all_but(&self, gone: &[&str]) {
+        let kept = |name: &str| !gone.contains(&name);
+        let want: BTreeSet<String> = self
+            .events
+            .iter()
+            .filter(|(name, _)| kept(name))
+            .map(|(_, e)| hex::encode(e.id.0))
+            .collect();
+        for table in ["events", "sightings"] {
+            let ids: Vec<String> = self
+                .db
+                .clickhouse()
+                .query(&format!("SELECT lower(hex(id)) FROM {table} FINAL"))
+                .fetch_all()
+                .await
+                .unwrap();
+            assert_eq!(ids.len(), want.len(), "{table}");
+            assert_eq!(ids.into_iter().collect::<BTreeSet<_>>(), want, "{table}");
+        }
+        let samples: Vec<(u32, u64)> = self
+            .db
+            .clickhouse()
+            .query("SELECT toYYYYMM(asked_at) AS m, count() FROM samples GROUP BY m ORDER BY m")
+            .fetch_all()
+            .await
+            .unwrap();
+        let want: Vec<(u32, u64)> = MONTHS
+            .iter()
+            .filter(|(name, _)| kept(name))
+            .map(|(name, _)| (name.parse().unwrap(), 2))
+            .collect();
+        assert_eq!(samples, want);
+    }
+
+    /// The bytes on disk of all ClickHouse data of the installation.
+    async fn bytes(&self) -> u64 {
+        self.number(
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase()",
+        )
+        .await
+    }
+
+    /// The bytes of the months `names` in the tables that a month removal takes from.
+    async fn bytes_of(&self, names: &[&str]) -> u64 {
+        self.number(&format!(
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase() \
+             AND table IN ('events', 'sightings', 'samples') AND partition_id IN ('{}')",
+            names.join("', '")
+        ))
+        .await
+    }
+
+    /// The job rows `keep`, oldest first: the state and the `args`.
+    async fn rows(&self) -> Vec<(String, serde_json::Value)> {
+        let rows = self
+            .db
+            .postgres()
+            .query(
+                "SELECT state, args::text FROM job WHERE name = 'keep' ORDER BY id",
+                &[],
+            )
+            .await
+            .unwrap();
+        rows.iter()
+            .map(|r| (r.get(0), serde_json::from_str(r.get(1)).unwrap()))
+            .collect()
+    }
+
+    /// The announced month, its time in seconds and the value of the key.
+    async fn announced(&self) -> Option<(String, u64, String)> {
+        let rows = self.rows().await;
+        let mut queued = rows.iter().filter(|(state, _)| state == "queued");
+        let args = queued.next()?.1.clone();
+        assert!(queued.next().is_none());
+        assert_eq!(args.as_object().unwrap().len(), 3, "{args}");
+        let at_ms = args["at_ms"].as_u64().unwrap();
+        assert_eq!(at_ms % 1_000, 0);
+        Some((
+            args["month"].as_str().unwrap().to_owned(),
+            at_ms / 1_000,
+            args["keep"].as_str().unwrap().to_owned(),
+        ))
+    }
+
+    /// The rows of `prune_log` after the merge: what, arg, state.
+    async fn log(&self) -> Vec<(String, String, String)> {
+        self.db
+            .clickhouse()
+            .query("SELECT toString(what), arg, toString(state) FROM prune_log FINAL ORDER BY id")
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    /// The rows and the sum of the row hashes of every table that a month removal does not name: the statistics
+    /// tables, `sessions`, `checks` and the others.
+    async fn others(&self) -> BTreeMap<String, (u64, u64)> {
+        let ch = self.db.clickhouse();
+        let tables: Vec<String> = ch
+            .query(
+                "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree' \
+                 AND name NOT IN ('events', 'sightings', 'samples', 'prune_log', 'prune_keys', \
+                                  'id_index', 'tags', 'by_time', 'by_author')",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        let mut out = BTreeMap::new();
+        for table in tables {
+            let rows = ch
+                .query(&format!(
+                    "SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM `{table}`"
+                ))
+                .fetch_one()
+                .await
+                .unwrap();
+            out.insert(table, rows);
+        }
+        out
+    }
+
+    /// Three rows with fixed random values in each table of `others` that is empty.
+    async fn fill_others(&self) {
+        for (table, (rows, _)) in self.others().await {
+            if rows > 0 {
+                continue;
+            }
+            let columns: String = self
+                .db
+                .clickhouse()
+                .query(
+                    "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', type)), ', ') FROM system.columns \
+                     WHERE database = currentDatabase() AND table = ? AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
+                )
+                .bind(&table)
+                .fetch_one()
+                .await
+                .unwrap();
+            let columns = columns.replace('\'', "\\'");
+            self.ch(&format!(
+                "INSERT INTO `{table}` SELECT * FROM generateRandom('{columns}', 1991, 8, 2) LIMIT 3"
+            ))
+            .await;
+        }
+    }
+
+    /// The answer of each relay for `e`, from `bb.presence_of`: the relay that served it, then the relay whose session
+    /// covered it.
+    async fn presence(&self, e: &Event) -> Vec<(String, String)> {
+        let target = Target {
+            database: self.db.name().to_owned(),
+            reads_threads: 1,
+        };
+        self.db
+            .clickhouse_as(&self.db.reader().await)
+            .query(&target.statement(&format!(
+                "SELECT presence, ifNull(reason, '') FROM bb.presence_of(id = '{}', at = {LATER_MS}) ORDER BY relay",
+                hex::encode(e.id.0)
+            )))
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    /// The first event of the month `name`.
+    fn event(&self, name: &str) -> &Event {
+        &self.events.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    /// `doctor` after a clean stop of collect.
+    async fn doctor(&self) -> DoctorDoc {
+        self.db
+            .postgres()
+            .execute("UPDATE collect_stop SET clean = true", &[])
+            .await
+            .unwrap();
+        let args = doctor::Args::waiting(Duration::ZERO);
+        doctor::run_with(self.db.store(), args).await.unwrap()
+    }
+
+    /// `doctor` exits 0: no orphan row, no lost part.
+    async fn healthy(&self) {
+        let doc = self.doctor().await;
+        let code = OpsReport::Doctor(Box::new(doc.clone())).exit_code();
+        assert_eq!(code, 0, "{doc:?}");
+    }
+}
+
+fn at(s: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(s)
+}
+
+fn months(n: u32) -> Keep {
+    Keep {
+        written: format!("{n} months"),
+        limit: Limit::Months(n),
+    }
+}
+
+fn size(bytes: u64) -> Keep {
+    Keep {
+        written: format!("{bytes}B"),
+        limit: Limit::Size(bytes),
+    }
+}
+
+fn off() -> Keep {
+    Keep {
+        written: "off".to_owned(),
+        limit: Limit::Off,
+    }
+}
+
+fn month(text: &str) -> Month {
+    Month::parse(text).unwrap()
+}
+
+fn removal(name: &str, at: u64) -> Option<Removal> {
+    Some(Removal {
+        month: month(name),
+        at_ms: i64::try_from(at * 1_000).unwrap(),
+    })
+}
+
+fn announced(name: &str, at: u64, keep: &Keep) -> Option<(String, u64, String)> {
+    Some((name.to_owned(), at, keep.written.clone()))
+}
+
+fn pair(a: &str, b: &str) -> (String, String) {
+    (a.to_owned(), b.to_owned())
+}
+
+/// The copy of `e` that `relay` served, as collect admits it.
+fn copy(e: &Event, relay: RelayId) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
+    let received = Received {
+        relay,
+        session: SessionId(1),
+        method: Method::Req,
+        raw: raw.into(),
+        recv_ms: W_MS - 1_000,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+    };
+    admit(&received, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap()
+}
+
+// Property (docs/EXIT.md#v0.4, row 11): with `keep = "4 months"` just after six whole months, two rounds remove the two
+// oldest, one each, and a third removes none; the first second that a month is older than the duration is the first
+// second of a month in UTC. With a size below all ClickHouse data and above that data without the oldest month, one
+// round removes the oldest month and the next one none. After each case the record holds the planted events of every
+// other month, at both ends of the month, and of the two overflow partitions; each other table, the statistics,
+// `sessions` and `checks` among them, has the rows of before; presence answers `unknown`, `removed` for the removed
+// months, on the relay that served the event and on the relay whose session covered it; and `doctor` finds no lost part
+// after the snapshot of the parts. Source of truth: the events planted here by month, the sizes that SQL of the test
+// reads from `system.parts`, and the month starts of `date -u`.
+#[tokio::test]
+async fn keep_removes_whole_months() {
+    let rig = Rig::new().await;
+    rig.fill_others().await;
+    let others = rig.others().await;
+    assert!(others.contains_key("relay_day") && others.contains_key("checks"));
+    assert!(others.values().all(|(rows, _)| *rows > 0));
+    assert!(snapshot(rig.db.store()).await.unwrap() > 0);
+    let served = [pair("served", ""), pair("absent", "")];
+    let gone = [pair("unknown", "removed"), pair("unknown", "removed")];
+    assert_eq!(rig.presence(rig.event("202601")).await, served);
+
+    let keep = months(4);
+    let last_of_june = rig.plan(&keep, JULY - 1).await;
+    assert_eq!(last_of_june.first_kept, Some(month("2026-02")));
+    let plan = rig.quiet(&keep, JULY).await;
+    assert_eq!(plan.first_kept, Some(month("2026-03")));
+    assert_eq!(plan.next, removal("2026-01", JULY + DAY));
+    let plan = rig.removes(&keep, JULY + DAY, "2026-01").await;
+    rig.holds_all_but(&["202601"]).await;
+    assert_eq!(plan.next, removal("2026-02", JULY + 2 * DAY));
+    let plan = rig.removes(&keep, JULY + 2 * DAY, "2026-02").await;
+    rig.holds_all_but(&["202601", "202602"]).await;
+    // March goes a day after July has ended: 2026-08-02.
+    assert!(!plan.asked);
+    assert_eq!(plan.next, removal("2026-03", JULY + 32 * DAY));
+    assert_eq!(rig.quiet(&keep, JULY + 3 * DAY).await, plan);
+    assert_eq!(rig.announced().await, None);
+    assert_eq!(rig.others().await, others);
+    let done = |arg: &str| ("keep".to_owned(), arg.to_owned(), "done".to_owned());
+    assert_eq!(rig.log().await, [done("[202601]"), done("[202602]")]);
+    for name in ["202601", "202602"] {
+        assert_eq!(rig.presence(rig.event(name)).await, gone, "{name}");
+    }
+    assert_eq!(rig.presence(rig.event("202603")).await, served);
+    // Its exit code says nothing here: the random rows hold ids that no sequence gave.
+    assert_eq!(rig.doctor().await.parts.unwrap().uncovered, 0);
+
+    let rig = Rig::new().await;
+    rig.fill_others().await;
+    let others = rig.others().await;
+    let keep = size(rig.bytes().await - rig.bytes_of(&["202601"]).await / 2);
+    let plan = rig.quiet(&keep, JULY).await;
+    assert_eq!(plan.first_kept, Some(month("2026-02")));
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-01", JULY + DAY, &keep)
+    );
+    let plan = rig.removes(&keep, JULY + DAY, "2026-01").await;
+    assert_eq!(
+        (plan.asked, plan.next, plan.newest_bytes),
+        (false, None, None)
+    );
+    rig.quiet(&keep, JULY + 2 * DAY).await;
+    rig.holds_all_but(&["202601"]).await;
+    assert_eq!(rig.others().await, others);
+    assert_eq!(rig.presence(rig.event("202601")).await, gone);
+    assert_eq!(rig.presence(rig.event("202602")).await, served);
+
+    // The first removal does not free enough: one month a round, each one announced for its 24 h.
+    rig.rebuilt().await;
+    let keep = size(rig.bytes().await - rig.bytes_of(&["202602", "202603"]).await * 3 / 4);
+    let plan = rig.quiet(&keep, JULY + 3 * DAY).await;
+    assert_eq!(plan.first_kept, Some(month("2026-04")));
+    rig.removes(&keep, JULY + 4 * DAY, "2026-02").await;
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-03", JULY + 5 * DAY, &keep)
+    );
+    rig.quiet(&keep, JULY + 5 * DAY - 1).await;
+    rig.removes(&keep, JULY + 5 * DAY, "2026-03").await;
+    rig.quiet(&keep, JULY + 6 * DAY).await;
+    rig.holds_all_but(&["202601", "202602", "202603"]).await;
+}
+
+// Property: a round that finds a month to remove writes the job row `keep`, `queued`, with the month, its own time and
+// 24 h, and the value of the key, and drops nothing; a round 1 s before that time drops nothing and leaves the row; a
+// longer `keep`, `"off"` and a size above the data each take the row back and drop nothing, and a later round that asks
+// for the month again gives it 24 h of its own. A `keep` that changes and still asks for the month keeps the time and
+// shows its new value. The round at that time removes the month with the `samples` asked in it, and the row is `done`.
+// An older month that comes into the record after the announcement does not take its place. Source of truth:
+// docs/spec/data.md#postgresql ("The `keep` announcement"), and the events and samples planted here.
+#[tokio::test]
+async fn announces_first() {
+    let mut rig = Rig::new().await;
+    assert!(snapshot(rig.db.store()).await.unwrap() > 0);
+    let four = months(4);
+    rig.quiet(&four, JULY).await;
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-01", JULY + DAY, &four)
+    );
+    rig.quiet(&four, JULY + DAY - 1).await;
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-01", JULY + DAY, &four)
+    );
+    for (i, longer) in [months(6), off(), size(1 << 50)].iter().enumerate() {
+        rig.quiet(&four, JULY).await;
+        assert!(rig.announced().await.is_some());
+        rig.quiet(longer, JULY + DAY).await;
+        assert_eq!(rig.rows().await, [], "{i}");
+    }
+    rig.holds_all_but(&[]).await;
+
+    rig.quiet(&four, JULY + DAY).await;
+    let five = months(5);
+    rig.quiet(&five, JULY + DAY + 60).await;
+    let row = announced("2026-01", JULY + 2 * DAY, &five);
+    assert_eq!(rig.announced().await, row);
+    // An event of 2025-06-15 enters, as an import brings it.
+    rig.arrive("202506", synthetic_at(1, 1_749_945_600), SEAL_MS)
+        .await;
+    rig.removes(&five, JULY + 2 * DAY, "2026-01").await;
+    assert_eq!(
+        rig.announced().await,
+        announced("2025-06", JULY + 3 * DAY, &five)
+    );
+    assert_eq!(rig.rows().await[0].0, "done");
+    rig.removes(&five, JULY + 3 * DAY, "2025-06").await;
+    rig.holds_all_but(&["202601", "202506"]).await;
+    rig.healthy().await;
+}
+
+// Property: `plan` and a round refuse a duration below 3 months with exit 2, and the round removes nothing; at 3 months
+// the plan stands. A size that the 3 newest months alone exceed asks for no month, though older ones are there, and the
+// plan gives the bytes of those three; at exactly their bytes it asks for every older month and for none of the three.
+// An empty record asks for nothing. Source of truth: docs/spec/config.md#keep ("the 3 newest months are never
+// removed"), and the bytes that SQL of the test reads.
+#[tokio::test]
+async fn short_and_small() {
+    let rig = Rig::new().await;
+    for n in [0, 1, 2] {
+        for e in [
+            keep::plan(rig.job(), &months(n), at(JULY))
+                .await
+                .unwrap_err(),
+            keep::round(rig.job(), &months(n), at(JULY))
+                .await
+                .unwrap_err(),
+        ] {
+            let bigbrotr_jobs::Error::Store(e) = e else {
+                panic!("{e}")
+            };
+            assert_eq!(e.exit_code(), 2);
+            assert!(e.to_string().contains(&format!("\"{n} months\"")), "{e}");
+        }
+    }
+    let three = rig.plan(&months(3), JULY).await;
+    assert_eq!(three.first_kept, Some(month("2026-04")));
+
+    let newest = rig.bytes_of(&["202604", "202605", "202606"]).await;
+    rig.merged().await;
+    let total = rig.bytes().await;
+    for bytes in [0, newest - 1] {
+        let plan = rig.quiet(&size(bytes), JULY).await;
+        assert_eq!(plan.above, Some(total - bytes));
+        assert_eq!((plan.asked, plan.next), (false, None));
+        assert_eq!(plan.newest_bytes, Some(newest));
+        assert_eq!(plan.first_kept, Some(month("2026-01")));
+    }
+    assert_eq!(rig.rows().await, []);
+    let plan = rig.plan(&size(newest), JULY).await;
+    assert_eq!((plan.asked, plan.newest_bytes), (true, None));
+    assert_eq!(plan.first_kept, Some(month("2026-04")));
+    rig.holds_all_but(&[]).await;
+
+    let empty = Rig {
+        db: TempDb::new().await,
+        ..rig
+    };
+    let url = empty.db.postgres_url();
+    let job = Job {
+        postgres_url: &url,
+        ..empty.job()
+    };
+    for keep in [months(4), size(0)] {
+        let round = keep::round(job, &keep, at(JULY)).await.unwrap().unwrap();
+        assert_eq!((round.removed, round.plan.next), (None, None));
+    }
+}
+
+// Property: a copy of an id of a removed month that comes back after the row `done`, judged by a new dedupe map as
+// collect builds it after the pause, is new: its body is stored with its sighting, and `doctor` exits 0. Source of truth:
+// docs/spec/collect.md#prune-pause, and the rows read with SQL.
+#[tokio::test]
+async fn removed_id_comes_back() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    rig.quiet(&keep, JULY).await;
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
+    let e = rig.event("202601").clone();
+    let id = hex::encode(e.id.0);
+    let count = async |table: &str| {
+        rig.number(&format!(
+            "SELECT count() FROM {table} WHERE id = unhex('{id}')"
+        ))
+        .await
+    };
+    assert_eq!((count("events").await, count("sightings").await), (0, 0));
+
+    let store = rig.db.store();
+    let mut map = Map::new();
+    let back = copy(&e, rig.relays[1]);
+    assert_eq!(map.lookup(&e.id), Seen::Unsure);
+    assert!(resolve(store, &[Key::of(&e)]).await.unwrap().is_empty());
+    let seen = map.enter(&back, 1, Hold::Arrival);
+    assert_eq!(seen, Seen::New);
+    let lock = store.collect_lock().await.unwrap();
+    let mut writer = store.collect_writer(lock).await.unwrap();
+    let mut epoch = testkit::epoch(2);
+    epoch.push(back, seen);
+    testkit::seal(&mut epoch, SEAL_MS + 1_000, W_MS + 1_000);
+    writer.commit(&epoch).await.unwrap();
+    drop(writer);
+    assert_eq!((count("events").await, count("sightings").await), (1, 1));
+    rig.healthy().await;
+}
+
+// Property: with a duration the removals end. A month that came back with some rows stays, whatever number of rounds
+// asks, and no round announces it; with a size that it alone would bring the data under, the next month goes. It goes
+// once it holds a tenth of a month, the largest one first, with its 24 h; never before a month that no round removed yet,
+// which takes its place also when it was announced. Source of truth: docs/spec/config.md#keep; the bytes that SQL of the test reads,
+// after a merge: the part of one event takes 6 KB whatever it holds, so the months here are larger than in the others.
+#[tokio::test]
+async fn few_rows_stay() {
+    let mut rig = Rig::of(600).await;
+    let (january, february) = (MONTHS[0].1 + 20 * DAY, MONTHS[1].1 + 20 * DAY);
+    let (three, four) = (months(3), months(4));
+    rig.quiet(&four, JULY).await;
+    rig.removes(&four, JULY + DAY, "2026-01").await;
+    rig.arrive("202601", synthetic_at(1, january), SEAL_MS)
+        .await;
+    let plan = rig.removes(&four, JULY + 2 * DAY, "2026-02").await;
+    assert_eq!(plan.next, removal("2026-03", JULY + 32 * DAY));
+    let tenth = rig.bytes_of(&["202604", "202605", "202606"]).await / 30;
+    for day in 3..10 {
+        rig.arrive("202601", synthetic_at(1, january + day), SEAL_MS)
+            .await;
+        rig.merged().await;
+        assert!(rig.bytes_of(&["202601"]).await < tenth);
+        assert_eq!(rig.quiet(&four, JULY + day * DAY).await, plan);
+        assert_eq!(rig.announced().await, None);
+    }
+    rig.rebuilt().await;
+    let over = size(rig.bytes().await - 1);
+    rig.quiet(&over, JULY + 9 * DAY).await;
+    let row = announced("2026-03", JULY + 10 * DAY, &over);
+    assert_eq!(rig.announced().await, row);
+
+    rig.arrive("202601", synthetic_at(100, january + DAY), SEAL_MS)
+        .await;
+    rig.arrive("202602", synthetic_at(200, february), SEAL_MS)
+        .await;
+    let at = JULY + 10 * DAY;
+    rig.quiet(&four, at).await;
+    let row = announced("2026-02", at + DAY, &four);
+    assert_eq!(rig.announced().await, row);
+    rig.quiet(&three, at + DAY).await;
+    let row = announced("2026-03", at + 2 * DAY, &three);
+    assert_eq!(rig.announced().await, row);
+    rig.quiet(&four, at + 2 * DAY).await;
+    let row = announced("2026-02", at + 3 * DAY, &four);
+    assert_eq!(rig.announced().await, row);
+    rig.removes(&four, at + 3 * DAY, "2026-02").await;
+    let row = announced("2026-01", at + 4 * DAY, &four);
+    assert_eq!(rig.announced().await, row);
+    rig.removes(&four, at + 4 * DAY, "2026-01").await;
+    assert_eq!(rig.announced().await, None);
+    rig.holds_all_but(&["202601", "202602"]).await;
+}
+
+// Property: with a size, a month below a tenth of a month stays and counts as not freed, whether a round removed it before
+// or not: with four small months of each kind before 2026-01, and the data above the size by half of what the eight hold,
+// the round takes 2026-01, and the next one none. A larger month goes in its order, the oldest first, also when it came
+// back. Once only small months are left before the 3 newest, no round takes one, and the plan gives the bytes that stay
+// above the size, already while the last ones are announced: there it takes off the months with their rows in the locators. With a duration the four that no round removed go, one a
+// round, and the others stay. Source of truth: docs/spec/config.md#keep, and the bytes that SQL of the test reads, merged.
+#[tokio::test]
+async fn small_months_free_nothing() {
+    const OLD: [(&str, &str); 8] = [
+        ("202501", "2025-01"),
+        ("202502", "2025-02"),
+        ("202503", "2025-03"),
+        ("202504", "2025-04"),
+        ("202505", "2025-05"),
+        ("202506", "2025-06"),
+        ("202507", "2025-07"),
+        ("202508", "2025-08"),
+    ];
+    // The events once 2026-01 and the many of 2025-06 are gone: 600 in each of five months, one in each overflow partition
+    // and in each small month but 2025-06.
+    const LEFT: u64 = 5 * 600 + 2 + 7;
+    let mut rig = Rig::of(600).await;
+    for (_, text) in &OLD[4..] {
+        let once = synthetic_at(1, month(text).start_s());
+        rig.arrive("once", once, SEAL_MS).await;
+        prune::keep(rig.db.store(), month(text)).await.unwrap();
+    }
+    for (name, text) in OLD {
+        let one = synthetic_at(1, month(text).start_s() + DAY);
+        rig.arrive(name, one, SEAL_MS).await;
+    }
+    rig.merged().await;
+    let newest = rig.bytes_of(&["202604", "202605", "202606"]).await;
+    let small = rig.bytes_of(&OLD.map(|(name, _)| name)).await;
+    assert!(small / 8 < newest / 30);
+
+    let keep = size(rig.bytes().await - small / 2);
+    let plan = rig.quiet(&keep, JULY).await;
+    assert_eq!(plan.next, removal("2026-01", JULY + DAY));
+    assert_eq!(plan.first_kept, Some(month("2026-02")));
+    assert_eq!(plan.above, None);
+    let plan = rig.removes(&keep, JULY + DAY, "2026-01").await;
+    assert_eq!((plan.next, plan.above), (None, None));
+
+    let many = synthetic_at(100, month("2025-06").start_s() + 2 * DAY);
+    rig.arrive("202506", many, SEAL_MS).await;
+    rig.rebuilt().await;
+    let keep = size(rig.bytes().await - 1);
+    rig.quiet(&keep, JULY + 2 * DAY).await;
+    rig.removes(&keep, JULY + 3 * DAY, "2025-06").await;
+
+    let keep = size(newest);
+    rig.rebuilt().await;
+    let gone = rig.bytes_of(&["202602", "202603"]).await;
+    // The locators lose the part of the two months, each rounded down.
+    let (locators, events) = rig.locators(&["202602", "202603"]).await;
+    assert_eq!(events, 1_200);
+    let held: u64 = locators.iter().map(|l| l.0).sum();
+    let stays = rig.bytes().await - gone - held * 600 / LEFT - held * 600 / LEFT;
+    let plan = rig.quiet(&keep, JULY + 4 * DAY).await;
+    assert_eq!(plan.next, removal("2026-02", JULY + 5 * DAY));
+    assert_eq!((plan.above, plan.waiting), (Some(stays - newest), None));
+    rig.removes(&keep, JULY + 5 * DAY, "2026-02").await;
+    rig.removes(&keep, JULY + 6 * DAY, "2026-03").await;
+    rig.rebuilt().await;
+    let over = rig.bytes().await - newest;
+    let plan = rig.quiet(&keep, JULY + 7 * DAY).await;
+    assert_eq!((plan.asked, plan.next), (false, None));
+    assert_eq!((plan.above, plan.newest_bytes), (Some(over), None));
+    assert_eq!(rig.announced().await, None);
+    let mut gone = vec!["once", "202506", "202601", "202602", "202603"];
+    rig.holds_all_but(&gone).await;
+
+    let keep = months(3);
+    let at = JULY + 8 * DAY;
+    rig.quiet(&keep, at).await;
+    for (day, (name, text)) in (1..).zip(&OLD[..4]) {
+        rig.removes(&keep, at + day * DAY, text).await;
+        gone.push(name);
+    }
+    let plan = rig.quiet(&keep, at + 5 * DAY).await;
+    assert_eq!((plan.asked, plan.above), (false, None));
+    assert_eq!(plan.next, removal("2026-04", JULY + 32 * DAY));
+    rig.holds_all_but(&gone).await;
+}
+
+// Property: with a size, a month takes its part of the locators with it, whether their rebuild has run or not. The size is
+// one that two of the three older months reach only with their rows in the locators: the plan of the first day says that
+// they are enough. After both removals, with no rebuild, the data is above the size: the round announces no third month
+// and says no `above`, only the bytes that wait in the locators. A size one byte below the data without these bytes does
+// ask for the third month, so the wait holds no removal back that the rebuild leaves due. The rebuild then brings the data
+// below the first size, and nothing waits. The same with the third month, after which none is left to go: there the plan
+// gives that byte as `above`. Source of truth: the bytes on disk that SQL of the
+// test reads before and after the rebuild of the store, and the rows of each table.
+#[tokio::test]
+async fn locators_go_with_their_month() {
+    let rig = Rig::of(600).await;
+    rig.merged().await;
+    let mut at = JULY;
+    let cases = [
+        (
+            &["202601", "202602"][..],
+            &["2026-01", "2026-02"][..],
+            "2026-03",
+        ),
+        (&["202603"][..], &["2026-03"][..], "2026-04"),
+    ];
+    for (names, texts, kept) in cases {
+        let (locators, rows) = rig.locators(names).await;
+        let events = locators[0].1;
+        let held: u64 = locators.iter().map(|l| l.0).sum();
+        let (parts, part) = (rig.bytes_of(names).await, held * rows / events);
+        let bytes = rig.bytes().await - parts - part / 2;
+        let keep = size(bytes);
+        let plan = rig.quiet(&keep, at).await;
+        assert_eq!(plan.first_kept, Some(month(kept)));
+        assert_eq!((plan.above, plan.waiting), (None, None));
+        for text in texts {
+            at += DAY;
+            rig.removes(&keep, at, text).await;
+        }
+        rig.merged().await;
+        assert!(rig.bytes().await > bytes);
+        at += DAY;
+        let plan = rig.quiet(&keep, at).await;
+        assert_eq!((plan.asked, plan.next, plan.above), (false, None, None));
+        assert_eq!(rig.announced().await, None);
+        let (locators, _) = rig.locators(names).await;
+        let left = events - rows;
+        let dead = |&(bytes, _): &(u64, u64)| bytes - bytes * left / events;
+        let waiting: u64 = locators.iter().map(dead).sum();
+        assert_eq!(plan.waiting, Some(waiting));
+        let least = rig.bytes().await - waiting;
+        assert!(!rig.plan(&size(least), at).await.asked);
+        let short = rig.plan(&size(least - 1), at).await;
+        let more = kept == "2026-03";
+        assert_eq!((short.asked, short.above), (more, (!more).then_some(1)));
+        let fits = rig.plan(&size(least + waiting), at).await;
+        assert_eq!((fits.above, fits.waiting), (None, None));
+        if more {
+            // The third month takes its part of what the locators hold for the events that are left, not of what waits.
+            let live = locators.iter().map(|l| l.0).sum::<u64>() - waiting;
+            let least = least - rig.bytes_of(&["202603"]).await - live * 600 / left;
+            assert_eq!(rig.plan(&size(least), at).await.above, None);
+            assert_eq!(rig.plan(&size(least - 1), at).await.above, Some(1));
+        }
+
+        rig.rebuilt().await;
+        assert!(rig.bytes().await <= bytes);
+        let plan = rig.quiet(&keep, at).await;
+        assert_eq!((plan.next, plan.above, plan.waiting), (None, None, None));
+    }
+    rig.holds_all_but(&["202601", "202602", "202603"]).await;
+}
+
+// Property: a disk guard holds the rebuild of the locators back, so under it their rows of a removed month count as data and
+// the months go on. The history guard holds, and the size is one that 2026-01 reaches only with its rows in the locators:
+// after its removal the round announces 2026-02 and takes it a day later, and the data is below the size with no rebuild.
+// The same record with a free disk asks for no second month and says what waits. With a size that all older months
+// together do not reach, `above` is larger under the guard by exactly the bytes that wait without it. Source of truth:
+// docs/spec/flow.md#disk ("Compaction, rebuilds and imports stay stopped under both guards"), the free space that
+// `system.disks` gives, and the bytes on disk that SQL of the test reads.
+#[tokio::test]
+async fn a_disk_guard_counts_the_locators() {
+    let rig = Rig::of(600).await;
+    rig.merged().await;
+    // The history guard holds below 5/3 of `disk_free_min`, the collection guard below 4/3: 3/2 is between them.
+    let free = rig.number("SELECT min(free_space) FROM system.disks").await;
+    let guarded = Job {
+        disk_free_min: DiskFreeMin::Bytes(free / 3 * 2),
+        ..rig.job()
+    };
+    let held = go::go_ahead(guarded.store, guarded.disk_free_min).await;
+    assert_eq!(held, Bulk::Pause);
+
+    let (locators, rows) = rig.locators(&["202601"]).await;
+    let part = locators.iter().map(|l| l.0).sum::<u64>() * rows / locators[0].1;
+    let bytes = rig.bytes().await - rig.bytes_of(&["202601"]).await - part / 2;
+    let keep = size(bytes);
+    let round = async |now| {
+        let round = keep::round(guarded, &keep, at(now)).await.unwrap().unwrap();
+        (round.removed.map(|(month, _)| month), round.plan)
+    };
+    let (removed, plan) = round(JULY).await;
+    assert_eq!((removed, plan.first_kept), (None, Some(month("2026-02"))));
+    let (removed, plan) = round(JULY + DAY).await;
+    assert_eq!(removed, Some(month("2026-01")));
+    assert_eq!(plan.next, removal("2026-02", JULY + 2 * DAY));
+    assert_eq!((plan.above, plan.waiting), (None, None));
+
+    rig.merged().await;
+    let plan = rig.plan(&keep, JULY + DAY).await;
+    assert_eq!((plan.asked, plan.above), (false, None));
+    let waiting = plan.waiting.unwrap();
+    let least = size(rig.bytes_of(&["202604", "202605", "202606"]).await);
+    let calm = rig.plan(&least, JULY + DAY).await;
+    let held = keep::plan(guarded, &least, at(JULY + DAY)).await.unwrap();
+    assert_eq!((calm.waiting, held.waiting), (Some(waiting), None));
+    assert_eq!(held.above, Some(calm.above.unwrap() + waiting));
+
+    let (removed, plan) = round(JULY + 2 * DAY).await;
+    assert_eq!(removed, Some(month("2026-02")));
+    assert_eq!((plan.asked, plan.above, plan.waiting), (false, None, None));
+    assert_eq!(rig.announced().await, None);
+    assert!(rig.bytes().await <= bytes);
+    rig.holds_all_but(&["202601", "202602"]).await;
+}
+
+// Property: events with a date in the future, which anyone can write, move neither the end of the record nor its 3
+// newest months. The record stopped in 2026-06 with one event in each of 2027-04, 2027-05 and 2027-06, and the clock is
+// right, 2027-07-01: a duration of 4 months takes 2026-01 and 2026-02, as without them, and then no round removes one; a
+// size below the months from 2026-04 on takes none. Once an event of 2027-07 arrives, the 3 newest are 2026-05, 2026-06
+// and 2027-07. Source of truth: docs/spec/config.md#keep, and the insert days given here.
+#[tokio::test]
+async fn stopped_record() {
+    const NOW: u64 = 1_814_400_000;
+    let mut rig = Rig::new().await;
+    let ahead = [
+        ("202704", 1_807_747_200),
+        ("202705", 1_810_339_200),
+        ("202706", 1_813_017_600),
+    ];
+    for (name, at) in ahead {
+        rig.arrive(name, synthetic_at(1, at), SEAL_MS).await;
+    }
+    let keep = months(4);
+    let plan = rig.quiet(&keep, NOW).await;
+    assert_eq!(plan.first_kept, Some(month("2026-03")));
+    rig.removes(&keep, NOW + DAY, "2026-01").await;
+    rig.removes(&keep, NOW + 2 * DAY, "2026-02").await;
+    for day in 3..6 {
+        assert_eq!(rig.quiet(&keep, NOW + day * DAY).await.next, None);
+        assert_eq!(rig.announced().await, None);
+    }
+    rig.holds_all_but(&["202601", "202602"]).await;
+
+    let newest = rig
+        .bytes_of(&["202604", "202605", "202606", "202704", "202705", "202706"])
+        .await;
+    let plan = rig.quiet(&size(newest - 1), NOW + 6 * DAY).await;
+    assert_eq!((plan.next, plan.newest_bytes), (None, Some(newest)));
+    let plan = rig.plan(&size(newest), NOW + 6 * DAY).await;
+    assert_eq!(plan.first_kept, Some(month("2026-04")));
+
+    let now_ms = i64::try_from(NOW * 1_000).unwrap();
+    rig.arrive("202707", synthetic_at(1, NOW), now_ms).await;
+    let plan = rig.plan(&keep, NOW + 7 * DAY).await;
+    assert_eq!(plan.first_kept, Some(month("2026-05")));
+
+    // With future dates alone nothing says where the record ends, so none goes, also years later.
+    rig.drop(&["202603", "202604", "202605", "202606", "202707"])
+        .await;
+    assert_eq!(rig.plan(&keep, NOW + 1_000 * DAY).await.next, None);
+}
+
+// Property: the 3 newest months of the record stay with a duration too, however old they are: with 2026-01, 2026-02 and
+// 2026-06 alone, `"3 months"` on 2026-07-01 takes none. Source of truth: docs/spec/config.md#keep ("the 3 newest months
+// are never removed"), and the months left here.
+#[tokio::test]
+async fn a_gap_keeps_the_newest() {
+    let rig = Rig::new().await;
+    let hole = ["202603", "202604", "202605"];
+    rig.drop(&hole).await;
+    let plan = rig.quiet(&months(3), JULY).await;
+    assert_eq!(plan.first_kept, Some(month("2026-01")));
+    assert_eq!(rig.announced().await, None);
+    rig.holds_all_but(&hole).await;
+}
+
+// Property: a clock ten years ahead asks for no month that the clock of the record would not, also with events of those
+// years in the record that arrived before the jump, and the round at that
+// clock removes nothing, though the time of the announcement is long past: it announces the month again, for 24 h of
+// that clock. Set right again, the clock is before that time by years: the month is announced again for 24 h from now,
+// with a size too, and goes then. Source of truth: docs/spec/config.md#keep (the 24 h, the months kept), the months
+// planted here and the two clocks.
+#[tokio::test]
+async fn clock_jumps() {
+    let mut rig = Rig::new().await;
+    let years_on = [
+        ("203604", 2_091_830_400),
+        ("203605", 2_094_422_400),
+        ("203606", 2_097_100_800),
+    ];
+    for (name, at) in years_on {
+        rig.arrive(name, synthetic_at(1, at), SEAL_MS).await;
+    }
+    let keep = months(4);
+    // 2036-07-01, by `date -u`.
+    let ahead = 2_098_483_200;
+    rig.quiet(&keep, JULY).await;
+    let plan = rig.quiet(&keep, ahead).await;
+    assert_eq!(plan.first_kept, Some(month("2026-03")));
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-01", ahead + DAY, &keep)
+    );
+    let small = size(rig.bytes().await - rig.bytes_of(&["202601"]).await / 2);
+    rig.quiet(&small, JULY + 60).await;
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-01", JULY + 60 + DAY, &small)
+    );
+    rig.quiet(&keep, JULY + DAY).await;
+    rig.removes(&keep, JULY + 60 + DAY, "2026-01").await;
+
+    // In March, before the newest months of the record: the 3 newest of the calendar begin with January.
+    let small = size(rig.bytes().await - 1);
+    let plan = rig.plan(&small, MONTHS[3].1 - 1).await;
+    assert_eq!(plan.next, None);
+
+    // Years before the record: nothing is old.
+    let plan = rig.quiet(&keep, 0).await;
+    assert_eq!(
+        (plan.asked, plan.first_kept),
+        (false, Some(month("1970-01")))
+    );
+    rig.holds_all_but(&["202601"]).await;
+}
+
+// Property: a prune of an operator that runs makes the round fail and removes nothing; the announcement stands with its
+// time, so the next round after it removes the month, also some days late; more than a week late it is announced again.
+// Source of truth: docs/spec/data.md#postgresql ("The `keep` announcement"), and the lock `prune` taken here.
+#[tokio::test]
+async fn missed_rounds() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    rig.quiet(&keep, JULY).await;
+    let pg = rig.db.postgres();
+    pg.execute("SELECT pg_advisory_lock(hashtext('prune'))", &[])
+        .await
+        .unwrap();
+    let e = keep::round(rig.job(), &keep, at(JULY + DAY)).await;
+    assert!(
+        matches!(
+            e,
+            Err(bigbrotr_jobs::Error::Store(
+                bigbrotr_store::Error::PruneRunning { .. }
+            ))
+        ),
+        "{e:?}"
+    );
+    pg.execute("SELECT pg_advisory_unlock(hashtext('prune'))", &[])
+        .await
+        .unwrap();
+    let row = announced("2026-01", JULY + DAY, &keep);
+    assert_eq!(rig.announced().await, row);
+    rig.holds_all_but(&[]).await;
+
+    rig.quiet(&keep, JULY + 8 * DAY + 1).await;
+    let row = announced("2026-01", JULY + 9 * DAY + 1, &keep);
+    assert_eq!(rig.announced().await, row);
+    rig.removes(&keep, JULY + 16 * DAY + 1, "2026-01").await;
+}
+
+// Property: a removal that stopped after its step 2 is finished by the next round, before anything else, and the round
+// removes no second month: it announces the next one. A round beside another one does nothing. Source of truth:
+// docs/spec/data.md#prune-restart, the `prune_log` rows, and the lock taken here on a session of the test.
+#[tokio::test]
+async fn stopped_removal() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    rig.quiet(&keep, JULY).await;
+    prune::keep_with(rig.db.store(), month("2026-01"), Hooks::killed(2))
+        .await
+        .unwrap();
+    assert_eq!(rig.log().await[0].2, "running");
+
+    let pg = rig.db.postgres();
+    pg.execute("SELECT pg_advisory_lock(hashtext('keep'))", &[])
+        .await
+        .unwrap();
+    let beside = keep::round(rig.job(), &keep, at(JULY + DAY)).await.unwrap();
+    assert_eq!(beside, None);
+    assert_eq!(rig.log().await[0].2, "running");
+    pg.execute("SELECT pg_advisory_unlock(hashtext('keep'))", &[])
+        .await
+        .unwrap();
+
+    let round = rig.round(&keep, JULY + DAY).await;
+    assert_eq!((round.finished, round.removed), (vec![1], None));
+    assert_eq!(rig.log().await[0].2, "done");
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-02", JULY + 2 * DAY, &keep)
+    );
+    rig.holds_all_but(&["202601"]).await;
+    rig.healthy().await;
+}
+
+// Property: with the go-ahead `pause` and free disk the round removes nothing, however often it asks, and with
+// `may_start` it removes the month. Source of truth: the `governor` row that the test writes as collect does, and the
+// table `governor`, which the test takes twice: `pg_locks` shows each read of the round, and the second one proves that
+// the first answer did not let it go.
+#[tokio::test]
+async fn waits_for_the_go_ahead() {
+    const LOCK: &str = "BEGIN; LOCK TABLE governor IN ACCESS EXCLUSIVE MODE";
+    let rig = Rig::new().await;
+    let keep = months(4);
+    rig.quiet(&keep, JULY).await;
+    let before = rig.partitions().await;
+    let (pg, connection) = tokio_postgres::connect(&rig.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    // The lock of collect (docs/spec/data.md#postgresql, "One collect per database"): with it held, its row counts.
+    pg.execute("SELECT pg_advisory_lock(x'6262636f6c6c6563'::bigint)", &[])
+        .await
+        .unwrap();
+    governor(&pg, Bulk::Pause).await;
+    let steer = async {
+        for _ in 0..2 {
+            pg.batch_execute(LOCK).await.unwrap();
+            asked(&pg).await;
+            assert_eq!(rig.partitions().await, before);
+            governor(&pg, Bulk::Pause).await;
+            pg.batch_execute("COMMIT").await.unwrap();
+        }
+        governor(&pg, Bulk::MayStart).await;
+        // Collect stops its writer for the pause of the prune.
+        pg.execute("SELECT pg_advisory_unlock_all()", &[])
+            .await
+            .unwrap();
+    };
+    let (round, ()) = tokio::join!(rig.round(&keep, JULY + DAY), steer);
+    assert_eq!(round.removed.unwrap().0, month("2026-01"));
+    rig.holds_all_but(&["202601"]).await;
+}
+
+/// Writes a fresh `governor` row, with no disk guard.
+async fn governor(pg: &tokio_postgres::Client, bulk: Bulk) {
+    let row = row::Governor {
+        at: SystemTime::now(),
+        credit: 0,
+        cap: 1,
+        epoch_ms: 2_000,
+        live: Live::Reading,
+        bulk,
+        guard: Disk::None,
+        p: None,
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 1,
+        wanted: 0,
+        reason: "test".to_owned(),
+        stages: serde_json::json!({}),
+    };
+    row::upsert(pg, &row).await.unwrap();
+}
+
+/// Returns once a session waits for the table `governor`, which `pg` holds.
+async fn asked(pg: &tokio_postgres::Client) {
+    let wait = async {
+        loop {
+            let waits: bool = pg
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'governor'::regclass AND NOT granted \
+                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waits {
+                return;
+            }
+        }
+    };
+    // A round that never asks turns the test red instead of hanging the gate.
+    tokio::time::timeout(Duration::from_secs(1_800), wait)
+        .await
+        .unwrap();
+}
+
+// Property: a removal waits for the go-ahead of the governor, but a disk guard, which holds that back too, does not hold
+// the removal: on a disk below every guard the month goes. Source of truth: docs/spec/flow.md#disk ("Dropping whole
+// partitions … runs under every guard, also the collection guard"), and `prune_log`.
+#[tokio::test]
+async fn runs_under_the_disk_guards() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    rig.quiet(&keep, JULY).await;
+    let full = Job {
+        disk_free_min: DiskFreeMin::Bytes(u64::MAX / 4),
+        ..rig.job()
+    };
+    let held = go::go_ahead(full.store, full.disk_free_min).await;
+    assert_eq!(held, Bulk::Stop);
+    let round = keep::round(full, &keep, at(JULY + DAY)).await.unwrap();
+    assert_eq!(round.unwrap().removed.unwrap().0, month("2026-01"));
+    rig.holds_all_but(&["202601"]).await;
+}

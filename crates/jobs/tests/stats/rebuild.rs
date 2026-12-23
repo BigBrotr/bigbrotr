@@ -2,11 +2,12 @@
 //! keeps what the record cannot give again, and runs for each of its triggers.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::monthly::{self, whole};
-use bigbrotr_jobs::stats::rebuild::{self, Removed, Report};
+use bigbrotr_jobs::stats::rebuild::{self, Ended, Leaving, Removed, Report, Said};
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::canon::{self, Change};
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
@@ -86,7 +87,7 @@ async fn months(rig: &Rig) -> Vec<&'static str> {
 }
 
 /// Rebuilds `tables` at 00:15 UTC after the insert day `day`, and none of them fails.
-async fn run(rig: &Rig, tables: &[&str], removed: Removed, day: i32, k: u64) -> Report {
+async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64) -> Report {
     let report = rebuild::run(rig.job(), tables, removed, after(day), k).await;
     let report = report.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -413,12 +414,19 @@ async fn removed_months() {
         "SELECT month, key, authors FROM author_cohort WHERE class = 'cohort' ORDER BY month";
     let [of_old, of_new] = ["2026-10-01 2026-10 1", "2026-11-01 2026-11 1"];
     assert_eq!(rig.read(cohorts).await, [of_old, of_new]);
-    run(&rig, &["author_cohort"], Removed::Drop, D + 1, ONE).await;
+    run(
+        &rig,
+        &["author_cohort"],
+        Removed::Drop(&[202_610]),
+        D + 1,
+        ONE,
+    )
+    .await;
     assert_eq!(rig.read(cohorts).await, [of_new]);
     rig.pg("UPDATE derived SET epoch = 5 WHERE tbl = 'author_cohort'")
         .await;
 
-    run(&rig, &all(), Removed::Drop, D + 1, ONE).await;
+    run(&rig, &all(), Removed::Drop(&[202_610]), D + 1, ONE).await;
     let mut rows = of_month(&rig, 202_610).await;
     rows.sort();
     assert_eq!(rows, dropped);
@@ -434,6 +442,355 @@ async fn removed_months() {
     }
     assert_eq!(rig.read(november).await, ["1 202611 1"]);
     assert_eq!(rig.read(cohorts).await, [of_new]);
+}
+
+/// Rebuilds `table` at 00:15 UTC after the insert day `day` as a person asks for it, without the rows of the removed
+/// months `drop`: how it ended, the rows that it counted, and what it said, each month with no time.
+async fn asked(rig: &Rig, table: &str, drop: &[u32], day: i32) -> ((Ended, u64), Vec<Said>) {
+    let said = Mutex::new(Vec::new());
+    let tell = |mut what: Said| {
+        if let Said::Month { took, .. } = &mut what {
+            *took = Duration::ZERO;
+        }
+        said.lock().unwrap().push(what);
+    };
+    let ended = rebuild::asked(rig.job(), table, drop, after(day), ONE, &tell).await;
+    let ended = ended.unwrap().unwrap();
+    assert_eq!(ended.0.table, table);
+    (ended, said.into_inner().unwrap())
+}
+
+fn read_month(month: u32) -> Said {
+    Said::Month {
+        month,
+        took: Duration::ZERO,
+    }
+}
+
+/// `prune --before month`.
+async fn prune_before(rig: &Rig, month: &str) {
+    let until = Month::parse(month).unwrap();
+    prune::before(rig.db.store(), until, History::LiveOnly, Some(month), false)
+        .await
+        .unwrap();
+}
+
+// Property: for each table, the months and the rows that `leaving` names are those that a rebuild without these months
+// takes away: as many rows as it names are gone or, for a week that lies in October and in November, count less, no row
+// of another month changes but in `author_cohort`, and a second plan names nothing. That of `author_day` alone names
+// tables that lose them too. The tables whose rows have no month lose nothing by the plan; it names both months for those
+// made from the record, and so does their rebuild. The plan changes nothing and writes no `governor` row. With no removed
+// month it is empty. Source of truth: the rows before and after, and the events written here.
+#[tokio::test]
+async fn leaving_is_what_goes() {
+    let rig = rig().await;
+    let author = hex32(0xa1, 1);
+    let ev = |at: u64, n: u64| Ev::new(1, &author, at, &hex32(1, n), D);
+    rig.write(&[
+        ev(START - 40 * DAY, 1).seen(2, "req", T, D),
+        ev(START - 40 * DAY, 5),
+        ev(START - 5 * DAY, 2).seen(2, "req", T, D),
+        Ev::new(1, &hex32(0xa2, 1), START - DAY, &hex32(1, 3), D),
+        ev(START, 4).seen(2, "req", T, D),
+    ])
+    .await;
+    rig.run(D).await;
+    months(&rig).await;
+    for table in all() {
+        let leaving = rebuild::leaving(rig.job(), table).await.unwrap();
+        let none = Leaving {
+            made_from: leaving.made_from.clone(),
+            ..Leaving::default()
+        };
+        assert_eq!(leaving, none, "{table}");
+    }
+    prune_before(&rig, "2026-11").await;
+    // Two rows of one key, as two insert days leave them until a merge, are one row for a reader.
+    rig.ch("INSERT INTO relay_day SELECT * FROM relay_day WHERE toYYYYMM(day) < 202611")
+        .await;
+    let start = every_row(&rig).await;
+    // The ticks of the jobs above.
+    rig.pg("DELETE FROM governor").await;
+    let of_the_record = [
+        "relay_span",
+        "author_kind",
+        "current",
+        "deletion",
+        "author_relay",
+    ];
+    let mut of_months = Vec::new();
+    let mut plans = BTreeMap::new();
+    for table in all() {
+        let leaving = rebuild::leaving(rig.job(), table).await.unwrap();
+        if !leaving.months.is_empty() {
+            assert_eq!(leaving.months, [202_609, 202_610], "{table}");
+            of_months.push(table);
+        }
+        let with: &[&str] = if table == "author_day" {
+            &["active_authors", "relay_list_stats", "author_cohort"]
+        } else {
+            &[]
+        };
+        assert_eq!(leaving.tables, with, "{table}");
+        let uncounted: &[u32] = if of_the_record.contains(&table) {
+            &[202_609, 202_610]
+        } else {
+            &[]
+        };
+        assert_eq!(leaving.uncounted, uncounted, "{table}");
+        plans.insert(table, leaving);
+    }
+    assert_eq!(every_row(&rig).await, start);
+    let ticks = rig
+        .db
+        .postgres()
+        .query("SELECT id FROM governor", &[])
+        .await;
+    assert!(ticks.unwrap().is_empty());
+    of_months.sort_unstable();
+    let with_a_month = [
+        "active_authors",
+        "author_cohort",
+        "author_day",
+        "author_volume_month",
+        "delay_first",
+        "facet_month",
+        "holder_month",
+        "kind_day",
+        "overlap",
+        "relay_day",
+        "relay_kind_month",
+        "replication",
+        "replication_month",
+        "seen_day",
+        "seen_only_here",
+    ];
+    assert_eq!(of_months, with_a_month);
+
+    // `replication_month` reads `overlap`, which this order rebuilds before it.
+    for table in all() {
+        let Leaving {
+            months,
+            rows: named,
+            ..
+        } = &plans[table];
+        let ((ended, count), _) = asked(&rig, table, months, D).await;
+        let left = rows(&rig, table).await;
+        if of_months.contains(&table) {
+            let kept = start[table].iter().filter(|row| left.contains(row)).count();
+            // The first month of an author is another one then, so its rows of November change too. Of the 14 rows, by
+            // hand: 3 of `cohort`, 4 of `flow`, 2 of `days` and 2 of `first_month` count events of the two months.
+            let gone = if table == "author_cohort" {
+                assert_eq!((start[table].len(), left.len()), (14, 4));
+                11
+            } else {
+                start[table].len() - kept
+            };
+            assert_eq!(gone, usize::try_from(*named).unwrap(), "{table}");
+            let again = rebuild::leaving(rig.job(), table).await.unwrap();
+            assert_eq!(again.rows, 0, "{table}");
+            assert_eq!(&ended.not_counted, months, "{table}");
+        }
+        if of_the_record.contains(&table) {
+            assert_eq!(ended.not_counted, [202_609, 202_610], "{table}");
+        }
+        // `rows` sums the rows that two slices wrote of one key of a monthly table.
+        if !MONTHLY.contains(&table) {
+            assert_eq!(count, u64::try_from(left.len()).unwrap(), "{table}");
+        }
+    }
+    let weeks = "SELECT start, n FROM active_authors FINAL WHERE period = 'week'";
+    assert_eq!(rig.read(weeks).await, ["2026-10-26 1"]);
+}
+
+// Property: with the removed months gone from the tables that others are made from, a rebuild that drops nothing takes them
+// away only where the plan of the source said so. The monthly tables made from `relay_day`, `kind_day` and `overlap` keep
+// every row. `active_authors` and `author_cohort` keep theirs while `author_day` has the months; after it lost them, they
+// lose them too, and `uncounted` names them before and the run after. The next rebuild loses nothing. Source of truth: the
+// rows before each rebuild.
+#[tokio::test]
+async fn a_month_goes_only_with_its_source() {
+    let rig = rig().await;
+    for (at, n) in [(START - 40 * DAY, 1), (START - 5 * DAY, 3), (START, 5)] {
+        rig.write(&on_three_and_one(at, n)).await;
+    }
+    rig.run(D).await;
+    months(&rig).await;
+    prune_before(&rig, "2026-11").await;
+    let gone = [202_609, 202_610];
+    let start = every_row(&rig).await;
+    let of_authors = ["active_authors", "author_cohort"];
+    let of_the_rest = [
+        "seen_only_here",
+        "replication_month",
+        "holder_month",
+        "author_volume_month",
+    ];
+    let keeps = async |tables: &[&'static str]| {
+        for table in tables {
+            let lost = rebuild::uncounted(rig.job(), table).await.unwrap();
+            assert_eq!(lost, Vec::<u32>::new(), "{table}");
+            let ((ended, _), _) = asked(&rig, table, &[], D).await;
+            assert_eq!(ended.not_counted, Vec::<u32>::new(), "{table}");
+            assert_eq!(rows(&rig, table).await, start[table], "{table}");
+        }
+    };
+    for source in ["relay_day", "kind_day", "overlap"] {
+        asked(&rig, source, &gone, D).await;
+        assert_ne!(rows(&rig, source).await, start[source], "{source}");
+    }
+    keeps(&of_the_rest).await;
+    keeps(&of_authors).await;
+    for table in of_authors {
+        let plan = rebuild::leaving(rig.job(), table).await.unwrap();
+        assert_eq!(plan.made_from, ["author_day"], "{table}");
+    }
+
+    asked(&rig, "author_day", &gone, D).await;
+    for table in of_authors {
+        let plan = rebuild::leaving(rig.job(), table).await.unwrap();
+        assert_eq!((plan.months, plan.made_from), (gone.to_vec(), vec![]));
+        let lost = rebuild::uncounted(rig.job(), table).await.unwrap();
+        assert_eq!(lost, gone, "{table}");
+        let ((ended, _), _) = asked(&rig, table, &[], D).await;
+        assert_eq!(ended.not_counted, gone, "{table}");
+        let left = rebuild::leaving(rig.job(), table).await.unwrap();
+        assert_eq!(left, Leaving::default(), "{table}");
+        let ((ended, _), _) = asked(&rig, table, &[], D).await;
+        assert_eq!(ended.not_counted, Vec::<u32>::new(), "{table}");
+    }
+}
+
+// Property: a month that a prune removes after the plan was read keeps its rows, in a table that is read month by month,
+// in one made from another table and in a monthly one: the run takes only the months that it is given. Source of truth:
+// the rows of the jobs before both removals.
+#[tokio::test]
+async fn a_month_removed_after_the_plan_stays() {
+    let rig = rig().await;
+    for (at, n) in [(START - 40 * DAY, 1), (START - 5 * DAY, 3), (START, 5)] {
+        rig.write(&on_three_and_one(at, n)).await;
+    }
+    rig.run(D).await;
+    months(&rig).await;
+    let active = "SELECT period, start, n FROM active_authors FINAL WHERE toYYYYMM(start) = 202610 ORDER BY ALL";
+    let (october, active_october) = (of_month(&rig, 202_610).await, rig.read(active).await);
+    prune_before(&rig, "2026-10").await;
+    let plan = rebuild::leaving(rig.job(), "relay_day").await.unwrap();
+    assert_eq!(plan.months, [202_609]);
+    prune_before(&rig, "2026-11").await;
+    for table in ["relay_day", "active_authors", "overlap"] {
+        let ((ended, _), said) = asked(&rig, table, &plan.months, D).await;
+        assert_eq!(ended.not_counted, [202_609], "{table}");
+        let months: Vec<&Said> = said
+            .iter()
+            .filter(|said| matches!(said, Said::Month { .. }))
+            .collect();
+        let read = if table == "active_authors" {
+            vec![]
+        } else {
+            vec![read_month(202_611)]
+        };
+        assert_eq!(months, read.iter().collect::<Vec<_>>(), "{table}");
+        let left = rebuild::leaving(rig.job(), table).await.unwrap();
+        assert_eq!(left.months, [202_610], "{table}");
+    }
+    assert_eq!(of_month(&rig, 202_610).await, october);
+    assert_eq!(rig.read(active).await, active_october);
+}
+
+// Property: a rebuild that a person asks for of a table that counts relays writes the changes of the registry that wait
+// as the next map version, loads it and counts by it, also when a version before it was written and never loaded, whose
+// rows it undoes; that of `kind_day` loads nothing, and with no change that waits nor does the other one. The other
+// tables of relays are due after it, this one is not. A monthly table made from an `overlap` of the map before counts by
+// that one, so it stays due with it. Source of truth: the registry, the map and the sightings written here.
+#[tokio::test]
+async fn asked_loads_the_relay_map() {
+    let rig = rig().await;
+    // The relay 3 is an alias of 1 in the loaded map, and of 2 in the registry.
+    rig.pg(
+        "INSERT INTO relay (id, url, norm_version, network, state, state_at, alias_of, discovered_at, discovered_source) \
+         OVERRIDING SYSTEM VALUE \
+         SELECT id, 'wss://' || id || '.example', 1, 'clearnet', CASE id WHEN 3 THEN 'alias' ELSE 'active' END, now(), \
+                CASE id WHEN 3 THEN 2 END, now(), 'seed' FROM generate_series(1, 3) AS id",
+    )
+    .await;
+    let at = START - 5 * DAY;
+    let ev = |n: u64| Ev::new(1, &hex32(0xa1, 1), at, &hex32(1, n), D);
+    rig.write(&[ev(1).seen(3, "req", T, D), ev(2).seen(2, "req", T, D)])
+        .await;
+    rig.run(D).await;
+    months(&rig).await;
+    let pairs = "SELECT relay, sum(n) FROM relay_day FINAL GROUP BY relay ORDER BY relay";
+    assert_eq!(rig.read(pairs).await, ["1 2", "2 1"]);
+    let begins = |epoch, months| Said::Begins {
+        epoch,
+        day: D,
+        months,
+    };
+
+    let (_, said) = asked(&rig, "kind_day", &[], D).await;
+    assert_eq!(
+        said,
+        [
+            begins(4, Some(1)),
+            read_month(202_610),
+            Said::InPlace,
+            Said::Ended
+        ]
+    );
+    // A version that was written and never loaded: the relay 1 as an alias of 2.
+    rig.ch("INSERT INTO relay_canon VALUES (1, 2, 2, now64(3), 'never loaded')")
+        .await;
+    let ((ended, count), said) = asked(&rig, "relay_day", &[], D).await;
+    let loaded = Said::MapLoaded {
+        version: 3,
+        changes: 1,
+    };
+    assert_eq!(
+        said,
+        [
+            loaded,
+            begins(4, Some(1)),
+            read_month(202_610),
+            Said::InPlace,
+            Said::Ended
+        ]
+    );
+    assert_eq!((ended.epoch, ended.day, count), (4, D, 2));
+    assert_eq!(rig.read(pairs).await, ["1 2", "2 2"]);
+    let map = "SELECT relay, canonical, reason FROM relay_canon WHERE version = 3 ORDER BY relay";
+    assert_eq!(rig.read(map).await, ["1 1 rebuild", "3 2 rebuild"]);
+    let (_, said) = asked(&rig, "relay_day", &[], D).await;
+    assert_eq!(
+        said,
+        [
+            begins(5, Some(1)),
+            read_month(202_610),
+            Said::InPlace,
+            Said::Ended
+        ]
+    );
+
+    asked(&rig, "replication_month", &[], D).await;
+    let canon = async |table: &str| {
+        let checkpoint = checkpoints(&rig).await[table].clone();
+        checkpoint.split(' ').nth(2).unwrap().to_owned()
+    };
+    assert_eq!(canon("relay_day").await, "3");
+    assert_eq!(canon("overlap").await, "0");
+    assert_eq!(canon("replication_month").await, "0");
+    rig.pg("UPDATE derived SET epoch = 3").await;
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let others: Vec<&str> = OF_RELAYS
+        .into_iter()
+        .filter(|&t| t != "relay_day")
+        .collect();
+    assert_eq!(rebuilt(&rig).await, others);
+    for table in OF_RELAYS {
+        assert_eq!(canon(table).await, "3", "{table}");
+    }
+    assert!(trigger(&rig, D).await.is_none());
 }
 
 // Property: after `prune --before` removed October, a rebuild of `seen_day` and `facet_month` leaves the rows of that month
@@ -957,7 +1314,7 @@ async fn waits_or_changes_nothing() {
         assert_eq!(checkpoints(&rig).await, start);
         other.unlock("day_pass").await.unwrap();
     };
-    let (ran, ()) = tokio::join!(of(&["kind_day"]), waiting);
-    assert!(ran.unwrap().unwrap().failed.is_empty());
+    let ((_, said), ()) = tokio::join!(asked(&rig, "kind_day", &[], D), waiting);
+    assert_eq!(said[0], Said::Waits);
     assert_eq!(rebuilt(&rig).await, ["kind_day"]);
 }
