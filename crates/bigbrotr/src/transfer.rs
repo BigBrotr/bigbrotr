@@ -13,7 +13,7 @@ use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::ops::Facts;
 use bigbrotr_store::{Error, Store, interrupt};
 
-use crate::cli::{Global, Out};
+use crate::cli::{Failure, Global, Out};
 use crate::config::{self, Identity};
 use crate::deploy::owner::Owner;
 use crate::key;
@@ -181,12 +181,12 @@ fn text(said: &impl Display) -> String {
 fn failed(e: &io::Error, name: Name, out: &Out) -> u8 {
     match e {
         io::Error::Job(bigbrotr_jobs::Error::Store(e)) => store_failed(e, out),
-        e => out.problem(&e.problem(name), e.exit_code()),
+        e => Failure::exit(e.problem(name), e.exit_code()).print(out),
     }
 }
 
 fn store_failed(e: &Error, out: &Out) -> u8 {
-    out.problem(&crate::store_problem(e), crate::store_exit(e))
+    Failure::store(e).print(out)
 }
 
 fn interrupted(done: String, fix: String, out: &Out) -> u8 {
