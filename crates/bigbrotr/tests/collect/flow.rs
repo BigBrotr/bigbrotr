@@ -673,16 +673,17 @@ async fn history_pool_returns_to_zero() {
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 }
 
-/// The relays of `relays` with no second left between their oldest and their newest one that a history session names:
-/// the windows of their `ok` sessions cover it.
-async fn covered(db: &TempDb, relays: &[u32]) -> u64 {
+/// The relays of `relays` whose `ok` history sessions cover all from `oldest` to `newest` or beyond.
+async fn covered(db: &TempDb, relays: &[u32], oldest: u64, newest: u64) -> u64 {
     db.clickhouse()
         .query(
-            "SELECT count() FROM (SELECT relay, sumIf(t_to - t_from, status = 'ok') AS ok, max(t_to) - min(t_from) AS \
-             span FROM sessions FINAL WHERE method IN ('req', 'neg') AND has(?, relay) GROUP BY relay) \
-             WHERE ok > 0 AND ok >= span",
+            "SELECT count() FROM (SELECT relay, sumIf(t_to - t_from, status = 'ok') AS ok, min(t_from) AS from, \
+             max(t_to) AS to, to - from AS span FROM sessions FINAL WHERE method IN ('req', 'neg') AND has(?, relay) \
+             GROUP BY relay) WHERE ok >= span AND from <= ? AND to >= ?",
         )
         .bind(relays)
+        .bind(oldest)
+        .bind(newest)
         .fetch_one()
         .await
         .unwrap()
@@ -727,15 +728,21 @@ async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, done:
     assert!(limited.contains("20KB/s") && limited.contains("40 days"));
     std::fs::write(&file.1, limited).unwrap();
     env.push(("BB_TEST_TICK", "1".to_owned()));
+    let newest = now_s();
+    // `since` is the start of a day, which can end while the test runs.
+    let oldest = newest - 39 * 86_400;
     let c = Collect::spawn(&env, &[], Stdio::null());
     wait_until(want, &c, || async {
         let text = status(&env, &["collect"]);
         let doc: serde_json::Value = serde_json::from_str(&status(&env, &["--json"])).unwrap();
         let relays_of = &doc["roles"]["collect"]["relays"];
+        let by_sql = covered(&db, &ids, oldest, newest).await;
+        // The rows of the record come before the count that the plan makes of them.
+        assert!(relays_of["history_done"].as_u64() <= Some(by_sql), "{doc}");
         text.trim_end().ends_with(want)
             && relays_of["history"] == relays
             && relays_of["history_done"] == done
-            && covered(&db, &ids).await == done
+            && by_sql == done
     })
     .await;
     let (status, log) = c.term().await;
